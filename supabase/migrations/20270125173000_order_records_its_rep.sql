@@ -23,8 +23,8 @@
 --
 -- ALSO (attack run, Taha 18 Nov): a quote records its creating rep; a new chemical-sale draft copies its sale's rep, and
 -- the backfill gives blank drafts their sale's rep; an over-draw's extra sale takes its booking's rep.
--- NOT CHANGED: commission (orders.commission_split), the guards, posted invoices (they keep the rep they were posted
--- with), every creator's body.
+-- A sale's rep changes only before it's billed (Taha, 18 Nov, option A), so a sale and its invoices always show the
+-- same rep. NOT CHANGED: commission (orders.commission_split), the guards, posted invoices, every creator's body.
 --
 -- ROLLBACK (its own reviewed migration): drop the trigger, its function and set_order_salesman. The backfilled reps
 -- stay (they are what the quote already said).
@@ -85,8 +85,10 @@ CREATE FUNCTION public._overdraw_booking_rep_20270125(p_program_notes text, p_cu
 AS $function$
   SELECT o.salesman_id
     FROM orders o
+    JOIN quotes q ON q.id = o.quote_id
    WHERE o.order_number = substring(p_program_notes FROM '^Taken over booking .+ \(booking order ([^)]+)\)$')
-     AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL AND o.customer_id = p_customer_id
+     AND q.quote_number = substring(p_program_notes FROM '^Taken over booking (.+) \(booking order [^)]+\)$')
+     AND o.deleted_at IS NULL AND o.customer_id = p_customer_id
    LIMIT 1
 $function$;
 
@@ -213,6 +215,14 @@ BEGIN
        SELECT 1 FROM profiles WHERE id = p_salesman_id AND role = 'sales_rep' AND is_active) THEN
     RAISE EXCEPTION 'ORDER_REP_NOT_A_REP: pick an active sales rep, or no rep' USING ERRCODE = '22023';
   END IF;
+  -- Only before billing (Taha, 18 Nov, option A): once any invoice of the sale is posted (or was, and is unposted),
+  -- the sale and its invoices keep the rep they were billed with, like their tax and discount.
+  IF v_order.salesman_id IS DISTINCT FROM p_salesman_id AND EXISTS (
+       SELECT 1 FROM invoices i
+        WHERE i.order_id = p_order_id AND i.deleted_at IS NULL AND i.status NOT IN ('draft', 'cancelled', 'voided')) THEN
+    RAISE EXCEPTION 'ORDER_REP_BILLED: this sale is already billed, so its rep can''t change. Void and reissue its invoices to change it'
+      USING ERRCODE = '55000';
+  END IF;
   -- A governed field-split draft can't change its rep (its identity guard), so the sale can't either: the rep would
   -- own a sale whose draft they can't open.
   IF v_order.salesman_id IS DISTINCT FROM p_salesman_id AND EXISTS (
@@ -229,8 +239,7 @@ BEGIN
     VALUES ('order_updated', 'order', p_order_id, v_actor, (SELECT role FROM profiles WHERE id = v_actor),
             jsonb_build_object('salesman_id', v_order.salesman_id), jsonb_build_object('salesman_id', p_salesman_id), 0,
             CASE WHEN p_salesman_id IS NULL THEN 'Sales rep cleared' ELSE 'Sales rep set' END);
-    -- The sale's chemical-sale drafts follow. Posted invoices keep the rep they were posted with, like their tax and
-    -- discount (a rep change is for setting a sale right before it's billed).
+    -- The sale's chemical-sale drafts follow (the sale has no billed invoice, checked above).
     UPDATE invoices i SET salesman_id = p_salesman_id
      WHERE i.order_id = p_order_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
        AND i.salesman_id IS DISTINCT FROM p_salesman_id;
@@ -256,19 +265,28 @@ UPDATE quotes q
  WHERE q.salesman_id IS NULL AND q.deleted_at IS NULL
    AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = q.created_by AND p.role = 'sales_rep' AND p.is_active);
 
--- 3b. Open sales from a quote get the quote's rep; cancelled and voided sales stay as they are.
+-- 3b. Open, unbilled sales from a quote get the quote's rep. Cancelled, voided and billed sales, and sales with a
+--     field-split draft (which can't change its rep), stay as they are, so a sale and its invoices always agree.
 UPDATE orders o
    SET salesman_id = public._quote_rep_20270125(o.quote_id), updated_at = now()
  WHERE o.salesman_id IS NULL AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL
    AND o.status NOT IN ('cancelled', 'voided')
-   AND public._quote_rep_20270125(o.quote_id) IS NOT NULL;
+   AND public._quote_rep_20270125(o.quote_id) IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.deleted_at IS NULL
+                     AND i.status NOT IN ('draft', 'cancelled', 'voided'))
+   AND NOT EXISTS (SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
+                    WHERE i.order_id = o.id AND i.status = 'draft' AND i.deleted_at IS NULL);
 
 -- 3c. Open over-draw extra sales get their booking order's rep.
 UPDATE orders o
    SET salesman_id = public._overdraw_booking_rep_20270125(o.program_notes, o.customer_id), updated_at = now()
  WHERE o.salesman_id IS NULL AND o.quote_id IS NULL AND o.deleted_at IS NULL
    AND o.status NOT IN ('cancelled', 'voided')
-   AND public._overdraw_booking_rep_20270125(o.program_notes, o.customer_id) IS NOT NULL;
+   AND public._overdraw_booking_rep_20270125(o.program_notes, o.customer_id) IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.deleted_at IS NULL
+                     AND i.status NOT IN ('draft', 'cancelled', 'voided'))
+   AND NOT EXISTS (SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
+                    WHERE i.order_id = o.id AND i.status = 'draft' AND i.deleted_at IS NULL);
 
 -- 3d. Chemical-sale drafts with no rep take their sale's rep (governed field-split drafts can't change and keep theirs).
 UPDATE invoices i
@@ -302,7 +320,11 @@ BEGIN
      OR EXISTS (SELECT 1 FROM orders o
                  WHERE o.salesman_id IS NULL AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL
                    AND o.status NOT IN ('cancelled', 'voided')
-                   AND public._quote_rep_20270125(o.quote_id) IS NOT NULL) THEN
+                   AND public._quote_rep_20270125(o.quote_id) IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.deleted_at IS NULL
+                                     AND i.status NOT IN ('draft', 'cancelled', 'voided'))
+                   AND NOT EXISTS (SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
+                                    WHERE i.order_id = o.id AND i.status = 'draft' AND i.deleted_at IS NULL)) THEN
     RAISE EXCEPTION 'ORDER_REP_POSTFLIGHT: a trigger, grant or backfill is not as written';
   END IF;
 END

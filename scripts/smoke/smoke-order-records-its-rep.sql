@@ -90,6 +90,9 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
   INSERT INTO quotes (quote_number, customer_id, created_by)
     VALUES ('SMK-OREP-Q-' || v_suffix, v_customer, v_quote_rep) RETURNING id INTO v_quote;
+  -- ...and the sale is created with the admin signed in: the quote's rep still wins.
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
     VALUES ('SMK-OREP-C-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed')
     RETURNING id INTO v_order;

@@ -169,10 +169,19 @@ AS $function$
 DECLARE
   v_rep uuid;
 BEGIN
-  IF NEW.order_id IS NULL OR NEW.invoice_type IS DISTINCT FROM 'chemical_sale' OR NEW.status IS DISTINCT FROM 'draft' THEN
+  IF NEW.order_id IS NULL OR NEW.invoice_type IS DISTINCT FROM 'chemical_sale' THEN
     RETURN NEW;
   END IF;
-  IF TG_OP = 'UPDATE' AND NEW.salesman_id IS NOT DISTINCT FROM OLD.salesman_id THEN
+  IF TG_OP = 'INSERT' AND NEW.status IS DISTINCT FROM 'draft' THEN
+    RETURN NEW;
+  END IF;
+  -- An update is checked when it moves the rep, the sale or the type of a draft (before or after the update), so a
+  -- draft can't be posted, moved or retyped into a rep that isn't its sale's. (The API roles can't update invoices;
+  -- this binds the definer functions too.)
+  IF TG_OP = 'UPDATE' AND (
+       (NEW.salesman_id IS NOT DISTINCT FROM OLD.salesman_id AND NEW.order_id IS NOT DISTINCT FROM OLD.order_id
+        AND NEW.invoice_type IS NOT DISTINCT FROM OLD.invoice_type)
+       OR (OLD.status IS DISTINCT FROM 'draft' AND NEW.status IS DISTINCT FROM 'draft')) THEN
     RETURN NEW;
   END IF;
   -- FOR SHARE: a rep change in progress holds the sale, so this waits and reads the new rep.
@@ -193,7 +202,7 @@ REVOKE ALL ON FUNCTION public._invoice_fill_salesman_20270125() FROM PUBLIC, ano
 
 -- "a0" runs before the other invoice triggers, as if the creator had sent the rep.
 CREATE TRIGGER a0_invoices_fill_salesman_20270125
-  BEFORE INSERT OR UPDATE OF salesman_id ON public.invoices
+  BEFORE INSERT OR UPDATE OF salesman_id, order_id, invoice_type ON public.invoices
   FOR EACH ROW EXECUTE FUNCTION public._invoice_fill_salesman_20270125();
 
 -- 2. The office sets or changes a sale's rep -----------------------------------------------------------------------
@@ -221,6 +230,9 @@ BEGIN
     RETURN v_replay -> 'result';
   END IF;
 
+  -- Its invoices first, then the sale: the same order a draft save takes (the invoice row, then the sale through the
+  -- draft-rep trigger), so the two can't deadlock; and a post can't slip in before the "already billed" check.
+  PERFORM 1 FROM invoices WHERE order_id = p_order_id FOR UPDATE;
   SELECT * INTO v_order FROM orders WHERE id = p_order_id AND deleted_at IS NULL FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ORDER_REP_NOT_FOUND: that sale doesn''t exist' USING ERRCODE = 'P0002';
@@ -233,9 +245,7 @@ BEGIN
     RAISE EXCEPTION 'ORDER_REP_NOT_A_REP: pick an active sales rep, or no rep' USING ERRCODE = '22023';
   END IF;
   -- Only before billing (Taha, 18 Nov, option A): once any invoice of the sale is posted (or was, and is unposted),
-  -- the sale and its invoices keep the rep they were billed with, like their tax and discount. Its invoices are locked
-  -- first, so a post can't slip in between this check and the drafts' update.
-  PERFORM 1 FROM invoices WHERE order_id = p_order_id FOR UPDATE;
+  -- the sale and its invoices keep the rep they were billed with, like their tax and discount (invoices locked above).
   IF v_order.salesman_id IS DISTINCT FROM p_salesman_id AND EXISTS (
        SELECT 1 FROM invoices i
         WHERE i.order_id = p_order_id AND i.deleted_at IS NULL AND i.status NOT IN ('draft', 'cancelled', 'voided')) THEN

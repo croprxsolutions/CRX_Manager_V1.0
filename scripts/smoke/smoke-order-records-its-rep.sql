@@ -4,7 +4,7 @@
 -- Migration 20270125173000_order_records_its_rep.
 --   A  A sales rep's New Order (create_direct_order) records that rep
 --   B  An admin's New Order with no rep chosen stays blank
---   C  A sale from a rep's quote records the quote's rep, even when another person creates it (the smoke makes the quote)
+--   C  A rep's new quote records that rep; a sale from it records the quote's rep, even when another person creates it
 --   D  set_order_salesman: an admin sets and clears a rep (with audit entries); a rep is refused; a non-rep is
 --      refused; a replay with the same key repeats its answer; a cancelled sale is refused
 --   E  The anonymous role can't call set_order_salesman
@@ -92,6 +92,9 @@ BEGIN
     RETURNING id INTO v_order;
   IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_quote_rep THEN
     v_fails := v_fails || ' (C) a sale from a rep''s quote did not record the quote''s rep;';
+  END IF;
+  IF (SELECT salesman_id FROM quotes WHERE id = v_quote) IS DISTINCT FROM v_quote_rep THEN
+    v_fails := v_fails || ' (C) a rep''s new quote did not record its rep;';
   END IF;
 
   -- D: the office sets and clears a sale's rep (v_order is B's blank sale when C was skipped)

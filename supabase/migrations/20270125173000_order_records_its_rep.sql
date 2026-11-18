@@ -49,7 +49,8 @@ BEGIN
      OR to_regprocedure('public.check_idempotency_intent(text,text,uuid,text)') IS NULL
      OR to_regprocedure('public._replay_fingerprint_20261015(jsonb)') IS NULL
      OR to_regprocedure('public._bind_replay_receipt_20261015(text,text,text)') IS NULL
-     OR to_regprocedure('public.save_idempotency(text,text,jsonb)') IS NULL THEN
+     OR to_regprocedure('public.save_idempotency(text,text,jsonb)') IS NULL
+     OR to_regclass('public.split_invoice_provenance') IS NULL THEN
     RAISE EXCEPTION 'ORDER_REP_PREFLIGHT: the rep guard, quotes.salesman_id or the replay helpers are missing';
   END IF;
 END
@@ -70,6 +71,22 @@ $function$;
 
 REVOKE ALL ON FUNCTION public._quote_rep_20270125(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- The booking order's rep named in an over-draw extra sale's note (draw-down's own wording, 20260810 draw impl).
+CREATE FUNCTION public._overdraw_booking_rep_20270125(p_program_notes text)
+ RETURNS uuid
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  SELECT o.salesman_id
+    FROM orders o
+   WHERE o.order_number = substring(p_program_notes FROM '^Taken over booking .+ \(booking order ([^)]+)\)$')
+     AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL
+   LIMIT 1
+$function$;
+
+REVOKE ALL ON FUNCTION public._overdraw_booking_rep_20270125(text) FROM PUBLIC, anon, authenticated, service_role;
+
 -- 1. Fill a blank rep on every new sale --------------------------------------------------------------------------
 CREATE FUNCTION public._order_fill_salesman_20270125()
  RETURNS trigger
@@ -81,6 +98,10 @@ BEGIN
   IF NEW.salesman_id IS NULL THEN
     IF NEW.quote_id IS NOT NULL THEN
       NEW.salesman_id := public._quote_rep_20270125(NEW.quote_id);
+    ELSE
+      -- An over-draw's extra sale (Taha 18 Nov: the booking's rep): draw-down writes it with no quote_id and the note
+      -- 'Taken over booking <quote> (booking order <order>)', right after inserting that booking order.
+      NEW.salesman_id := public._overdraw_booking_rep_20270125(NEW.program_notes);
     END IF;
     IF NEW.salesman_id IS NULL AND public.is_sales_rep() IS TRUE THEN
       NEW.salesman_id := (SELECT auth.uid());
@@ -97,6 +118,54 @@ CREATE TRIGGER z_orders_fill_salesman_20270125
   BEFORE INSERT ON public.orders
   FOR EACH ROW EXECUTE FUNCTION public._order_fill_salesman_20270125();
 
+-- 1b. A quote records its rep: the creating sales rep. A season rollover already copies the old quote's rep (the
+--     guard accepts it through crx.quote_rollover_source, Mason 15 Oct), so a booking rolled over by another rep stays
+--     its original rep's (attack run, 18 Nov: before this, quotes never carried a rep, so the roller became it).
+CREATE FUNCTION public._quote_fill_salesman_20270125()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+  IF NEW.salesman_id IS NULL AND EXISTS (
+       SELECT 1 FROM profiles WHERE id = NEW.created_by AND role = 'sales_rep' AND is_active) THEN
+    NEW.salesman_id := NEW.created_by;
+  END IF;
+  RETURN NEW;
+END
+$function$;
+
+REVOKE ALL ON FUNCTION public._quote_fill_salesman_20270125() FROM PUBLIC, anon, authenticated, service_role;
+
+-- After quotes_guard_rep_salesman_20261015 ("z"), so the guard judges what the caller sent.
+CREATE TRIGGER z_quotes_fill_salesman_20270125
+  BEFORE INSERT ON public.quotes
+  FOR EACH ROW EXECUTE FUNCTION public._quote_fill_salesman_20270125();
+
+-- 1c. A new chemical-sale draft copies its sale's rep when it has none, so the rep can see it and tick its tax (attack
+--     run, 18 Nov: delivery completion and quick delivery drafted with a blank rep).
+CREATE FUNCTION public._invoice_fill_salesman_20270125()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+  IF NEW.salesman_id IS NULL AND NEW.order_id IS NOT NULL AND NEW.invoice_type = 'chemical_sale' THEN
+    NEW.salesman_id := (SELECT o.salesman_id FROM orders o WHERE o.id = NEW.order_id);
+  END IF;
+  RETURN NEW;
+END
+$function$;
+
+REVOKE ALL ON FUNCTION public._invoice_fill_salesman_20270125() FROM PUBLIC, anon, authenticated, service_role;
+
+-- "a0" runs before the other insert triggers, as if the creator had sent the rep.
+CREATE TRIGGER a0_invoices_fill_salesman_20270125
+  BEFORE INSERT ON public.invoices
+  FOR EACH ROW EXECUTE FUNCTION public._invoice_fill_salesman_20270125();
+
 -- 2. The office sets or changes a sale's rep -----------------------------------------------------------------------
 CREATE FUNCTION public.set_order_salesman(p_order_id uuid, p_salesman_id uuid, p_idempotency_key text DEFAULT NULL)
  RETURNS jsonb
@@ -110,6 +179,8 @@ DECLARE
   v_fingerprint text;
   v_replay jsonb;
   v_result jsonb;
+  v_drafts int := 0;
+  v_kept jsonb := '[]'::jsonb;
 BEGIN
   IF v_actor IS NULL OR public.is_admin() IS NOT TRUE THEN
     RAISE EXCEPTION 'ORDER_REP_ADMIN_ONLY: only an admin can change a sale''s rep' USING ERRCODE = '42501';
@@ -140,10 +211,22 @@ BEGIN
     VALUES ('order_updated', 'order', p_order_id, v_actor, (SELECT role FROM profiles WHERE id = v_actor),
             jsonb_build_object('salesman_id', v_order.salesman_id), jsonb_build_object('salesman_id', p_salesman_id), 0,
             CASE WHEN p_salesman_id IS NULL THEN 'Sales rep cleared' ELSE 'Sales rep set' END);
+    -- The sale's chemical-sale drafts follow (posted invoices keep the rep they were posted with). A governed field
+    -- split's draft can't change its rep (guard_split_invoice_provenance_identity), so it keeps it and is listed.
+    UPDATE invoices i SET salesman_id = p_salesman_id
+     WHERE i.order_id = p_order_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
+       AND i.salesman_id IS DISTINCT FROM p_salesman_id
+       AND NOT EXISTS (SELECT 1 FROM split_invoice_provenance sip WHERE sip.invoice_id = i.id);
+    GET DIAGNOSTICS v_drafts = ROW_COUNT;
+    SELECT COALESCE(jsonb_agg(i.id ORDER BY i.id), '[]'::jsonb) INTO v_kept
+      FROM invoices i
+     WHERE i.order_id = p_order_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
+       AND i.salesman_id IS DISTINCT FROM p_salesman_id;
   END IF;
 
   v_result := jsonb_build_object('order_id', p_order_id, 'salesman_id', p_salesman_id,
-                                 'changed', v_order.salesman_id IS DISTINCT FROM p_salesman_id);
+                                 'changed', v_order.salesman_id IS DISTINCT FROM p_salesman_id,
+                                 'drafts_updated', v_drafts, 'drafts_kept', v_kept);
   PERFORM public.save_idempotency(p_idempotency_key, 'set_order_salesman', v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'set_order_salesman', v_fingerprint);
   RETURN v_result;
@@ -153,17 +236,49 @@ $function$;
 REVOKE ALL ON FUNCTION public.set_order_salesman(uuid, uuid, text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.set_order_salesman(uuid, uuid, text) TO authenticated, service_role;
 
--- 3. Existing open sales from a quote get the quote's rep (Q3); cancelled and voided sales stay as they are ----------
+-- 3. Existing data (Q3) ---------------------------------------------------------------------------------------------
+-- 3a. Quotes made by an active sales rep record that rep, so later rollovers carry it.
+UPDATE quotes q
+   SET salesman_id = q.created_by
+ WHERE q.salesman_id IS NULL AND q.deleted_at IS NULL
+   AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = q.created_by AND p.role = 'sales_rep' AND p.is_active);
+
+-- 3b. Open sales from a quote get the quote's rep; cancelled and voided sales stay as they are.
 UPDATE orders o
    SET salesman_id = public._quote_rep_20270125(o.quote_id), updated_at = now()
  WHERE o.salesman_id IS NULL AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL
    AND o.status NOT IN ('cancelled', 'voided')
    AND public._quote_rep_20270125(o.quote_id) IS NOT NULL;
 
+-- 3c. Open over-draw extra sales get their booking order's rep.
+UPDATE orders o
+   SET salesman_id = public._overdraw_booking_rep_20270125(o.program_notes), updated_at = now()
+ WHERE o.salesman_id IS NULL AND o.quote_id IS NULL AND o.deleted_at IS NULL
+   AND o.status NOT IN ('cancelled', 'voided')
+   AND public._overdraw_booking_rep_20270125(o.program_notes) IS NOT NULL;
+
+-- 3d. Chemical-sale drafts with no rep take their sale's rep (governed field-split drafts can't change and keep theirs).
+UPDATE invoices i
+   SET salesman_id = o.salesman_id
+  FROM orders o
+ WHERE o.id = i.order_id AND o.salesman_id IS NOT NULL
+   AND i.salesman_id IS NULL AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
+   AND NOT EXISTS (SELECT 1 FROM split_invoice_provenance sip WHERE sip.invoice_id = i.id);
+
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'z_orders_fill_salesman_20270125'
                   AND tgrelid = 'public.orders'::regclass)
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'z_quotes_fill_salesman_20270125'
+                     AND tgrelid = 'public.quotes'::regclass)
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a0_invoices_fill_salesman_20270125'
+                     AND tgrelid = 'public.invoices'::regclass)
+     OR (SELECT proacl FROM pg_proc WHERE oid = 'public._quote_fill_salesman_20270125()'::regprocedure)
+          IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
+     OR (SELECT proacl FROM pg_proc WHERE oid = 'public._invoice_fill_salesman_20270125()'::regprocedure)
+          IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
+     OR (SELECT proacl FROM pg_proc WHERE oid = 'public._overdraw_booking_rep_20270125(text)'::regprocedure)
+          IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
      OR (SELECT proacl FROM pg_proc WHERE oid = 'public._order_fill_salesman_20270125()'::regprocedure)
           IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
      OR (SELECT proacl FROM pg_proc WHERE oid = 'public._quote_rep_20270125(uuid)'::regprocedure)

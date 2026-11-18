@@ -535,6 +535,9 @@ describe('sanitizeError', () => {
     expect(sanitizeError('ORDER_REP_NOT_A_REP: pick an active sales rep, or no rep')).toBe(
       'Nothing was changed. Pick an active sales rep, or no rep',
     );
+    expect(sanitizeError("ORDER_REP_SPLIT_LOCKED: this sale has a field-split draft, which can't change its rep")).toBe(
+      "Nothing was changed. This sale has a field-split draft, which can't change its rep. Void the group and redraft it, then change the rep",
+    );
     expect(sanitizeError("ORDER_REP_ORDER_CLOSED: a cancelled or voided sale can't change its rep")).toBe(
       "Nothing was changed. A cancelled or voided sale can't change its rep",
     );

@@ -21,8 +21,10 @@
 --   3. Existing sales (Q3): an open sale from a quote gets the quote's rep when blank (cancelled and voided sales are
 --      left as they are); sales entered directly stay blank for the office to set on the sale page.
 --
--- NOT CHANGED: commission (orders.commission_split), the guard, invoices already drafted (a draft keeps the rep it
--- was drafted with; new drafts copy the sale's rep, as today), every creator's body.
+-- ALSO (attack run, Taha 18 Nov): a quote records its creating rep; a new chemical-sale draft copies its sale's rep, and
+-- the backfill gives blank drafts their sale's rep; an over-draw's extra sale takes its booking's rep.
+-- NOT CHANGED: commission (orders.commission_split), the guards, posted invoices (they keep the rep they were posted
+-- with), every creator's body.
 --
 -- ROLLBACK (its own reviewed migration): drop the trigger, its function and set_order_salesman. The backfilled reps
 -- stay (they are what the quote already said).
@@ -63,16 +65,19 @@ CREATE FUNCTION public._quote_rep_20270125(p_quote_id uuid)
  STABLE SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
 AS $function$
+  -- Its own rep if active, else its creator if an active sales rep.
   SELECT p.id
     FROM quotes q
-    JOIN profiles p ON p.id = COALESCE(q.salesman_id, q.created_by)
-   WHERE q.id = p_quote_id AND p.role = 'sales_rep' AND p.is_active
+    JOIN profiles p ON p.id IN (q.salesman_id, q.created_by) AND p.role = 'sales_rep' AND p.is_active
+   WHERE q.id = p_quote_id
+   ORDER BY (p.id = q.salesman_id) DESC
+   LIMIT 1
 $function$;
 
 REVOKE ALL ON FUNCTION public._quote_rep_20270125(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- The booking order's rep named in an over-draw extra sale's note (draw-down's own wording, 20260810 draw impl).
-CREATE FUNCTION public._overdraw_booking_rep_20270125(p_program_notes text)
+CREATE FUNCTION public._overdraw_booking_rep_20270125(p_program_notes text, p_customer_id uuid)
  RETURNS uuid
  LANGUAGE sql
  STABLE SECURITY DEFINER
@@ -81,11 +86,11 @@ AS $function$
   SELECT o.salesman_id
     FROM orders o
    WHERE o.order_number = substring(p_program_notes FROM '^Taken over booking .+ \(booking order ([^)]+)\)$')
-     AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL
+     AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL AND o.customer_id = p_customer_id
    LIMIT 1
 $function$;
 
-REVOKE ALL ON FUNCTION public._overdraw_booking_rep_20270125(text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._overdraw_booking_rep_20270125(text, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- 1. Fill a blank rep on every new sale --------------------------------------------------------------------------
 CREATE FUNCTION public._order_fill_salesman_20270125()
@@ -101,7 +106,9 @@ BEGIN
     ELSE
       -- An over-draw's extra sale (Taha 18 Nov: the booking's rep): draw-down writes it with no quote_id and the note
       -- 'Taken over booking <quote> (booking order <order>)', right after inserting that booking order.
-      NEW.salesman_id := public._overdraw_booking_rep_20270125(NEW.program_notes);
+      -- Only draw-down and convert write program_notes (the API roles can't insert orders), and the booking order
+      -- must be the same customer's.
+      NEW.salesman_id := public._overdraw_booking_rep_20270125(NEW.program_notes, NEW.customer_id);
     END IF;
     IF NEW.salesman_id IS NULL AND public.is_sales_rep() IS TRUE THEN
       NEW.salesman_id := (SELECT auth.uid());
@@ -128,8 +135,11 @@ CREATE FUNCTION public._quote_fill_salesman_20270125()
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
-  IF NEW.salesman_id IS NULL AND EXISTS (
-       SELECT 1 FROM profiles WHERE id = NEW.created_by AND role = 'sales_rep' AND is_active) THEN
+  -- Every quote insert is a definer function writing created_by = the signed-in user (the API roles can't insert
+  -- quotes); the creator is still bound to the caller here, or to a service-side insert with no user.
+  IF NEW.salesman_id IS NULL
+     AND (NEW.created_by = (SELECT auth.uid()) OR (SELECT auth.uid()) IS NULL)
+     AND EXISTS (SELECT 1 FROM profiles WHERE id = NEW.created_by AND role = 'sales_rep' AND is_active) THEN
     NEW.salesman_id := NEW.created_by;
   END IF;
   RETURN NEW;
@@ -153,7 +163,8 @@ CREATE FUNCTION public._invoice_fill_salesman_20270125()
 AS $function$
 BEGIN
   IF NEW.salesman_id IS NULL AND NEW.order_id IS NOT NULL AND NEW.invoice_type = 'chemical_sale' THEN
-    NEW.salesman_id := (SELECT o.salesman_id FROM orders o WHERE o.id = NEW.order_id);
+    -- FOR SHARE: a rep change in progress holds the order, so the draft waits and copies the new rep.
+    NEW.salesman_id := (SELECT o.salesman_id FROM orders o WHERE o.id = NEW.order_id FOR SHARE);
   END IF;
   RETURN NEW;
 END
@@ -180,7 +191,6 @@ DECLARE
   v_replay jsonb;
   v_result jsonb;
   v_drafts int := 0;
-  v_kept jsonb := '[]'::jsonb;
 BEGIN
   IF v_actor IS NULL OR public.is_admin() IS NOT TRUE THEN
     RAISE EXCEPTION 'ORDER_REP_ADMIN_ONLY: only an admin can change a sale''s rep' USING ERRCODE = '42501';
@@ -203,6 +213,14 @@ BEGIN
        SELECT 1 FROM profiles WHERE id = p_salesman_id AND role = 'sales_rep' AND is_active) THEN
     RAISE EXCEPTION 'ORDER_REP_NOT_A_REP: pick an active sales rep, or no rep' USING ERRCODE = '22023';
   END IF;
+  -- A governed field-split draft can't change its rep (its identity guard), so the sale can't either: the rep would
+  -- own a sale whose draft they can't open.
+  IF v_order.salesman_id IS DISTINCT FROM p_salesman_id AND EXISTS (
+       SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
+        WHERE i.order_id = p_order_id AND i.status = 'draft' AND i.deleted_at IS NULL) THEN
+    RAISE EXCEPTION 'ORDER_REP_SPLIT_LOCKED: this sale has a field-split draft, which can''t change its rep. Void the group and redraft it, then change the rep'
+      USING ERRCODE = '55000';
+  END IF;
 
   IF v_order.salesman_id IS DISTINCT FROM p_salesman_id THEN
     UPDATE orders SET salesman_id = p_salesman_id, updated_at = now() WHERE id = p_order_id;
@@ -211,22 +229,17 @@ BEGIN
     VALUES ('order_updated', 'order', p_order_id, v_actor, (SELECT role FROM profiles WHERE id = v_actor),
             jsonb_build_object('salesman_id', v_order.salesman_id), jsonb_build_object('salesman_id', p_salesman_id), 0,
             CASE WHEN p_salesman_id IS NULL THEN 'Sales rep cleared' ELSE 'Sales rep set' END);
-    -- The sale's chemical-sale drafts follow (posted invoices keep the rep they were posted with). A governed field
-    -- split's draft can't change its rep (guard_split_invoice_provenance_identity), so it keeps it and is listed.
+    -- The sale's chemical-sale drafts follow. Posted invoices keep the rep they were posted with, like their tax and
+    -- discount (a rep change is for setting a sale right before it's billed).
     UPDATE invoices i SET salesman_id = p_salesman_id
      WHERE i.order_id = p_order_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
-       AND i.salesman_id IS DISTINCT FROM p_salesman_id
-       AND NOT EXISTS (SELECT 1 FROM split_invoice_provenance sip WHERE sip.invoice_id = i.id);
-    GET DIAGNOSTICS v_drafts = ROW_COUNT;
-    SELECT COALESCE(jsonb_agg(i.id ORDER BY i.id), '[]'::jsonb) INTO v_kept
-      FROM invoices i
-     WHERE i.order_id = p_order_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
        AND i.salesman_id IS DISTINCT FROM p_salesman_id;
+    GET DIAGNOSTICS v_drafts = ROW_COUNT;
   END IF;
 
   v_result := jsonb_build_object('order_id', p_order_id, 'salesman_id', p_salesman_id,
                                  'changed', v_order.salesman_id IS DISTINCT FROM p_salesman_id,
-                                 'drafts_updated', v_drafts, 'drafts_kept', v_kept);
+                                 'drafts_updated', v_drafts);
   PERFORM public.save_idempotency(p_idempotency_key, 'set_order_salesman', v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'set_order_salesman', v_fingerprint);
   RETURN v_result;
@@ -239,7 +252,7 @@ GRANT EXECUTE ON FUNCTION public.set_order_salesman(uuid, uuid, text) TO authent
 -- 3. Existing data (Q3) ---------------------------------------------------------------------------------------------
 -- 3a. Quotes made by an active sales rep record that rep, so later rollovers carry it.
 UPDATE quotes q
-   SET salesman_id = q.created_by
+   SET salesman_id = q.created_by, updated_at = now()
  WHERE q.salesman_id IS NULL AND q.deleted_at IS NULL
    AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = q.created_by AND p.role = 'sales_rep' AND p.is_active);
 
@@ -252,10 +265,10 @@ UPDATE orders o
 
 -- 3c. Open over-draw extra sales get their booking order's rep.
 UPDATE orders o
-   SET salesman_id = public._overdraw_booking_rep_20270125(o.program_notes), updated_at = now()
+   SET salesman_id = public._overdraw_booking_rep_20270125(o.program_notes, o.customer_id), updated_at = now()
  WHERE o.salesman_id IS NULL AND o.quote_id IS NULL AND o.deleted_at IS NULL
    AND o.status NOT IN ('cancelled', 'voided')
-   AND public._overdraw_booking_rep_20270125(o.program_notes) IS NOT NULL;
+   AND public._overdraw_booking_rep_20270125(o.program_notes, o.customer_id) IS NOT NULL;
 
 -- 3d. Chemical-sale drafts with no rep take their sale's rep (governed field-split drafts can't change and keep theirs).
 UPDATE invoices i
@@ -277,7 +290,7 @@ BEGIN
           IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
      OR (SELECT proacl FROM pg_proc WHERE oid = 'public._invoice_fill_salesman_20270125()'::regprocedure)
           IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
-     OR (SELECT proacl FROM pg_proc WHERE oid = 'public._overdraw_booking_rep_20270125(text)'::regprocedure)
+     OR (SELECT proacl FROM pg_proc WHERE oid = 'public._overdraw_booking_rep_20270125(text,uuid)'::regprocedure)
           IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
      OR (SELECT proacl FROM pg_proc WHERE oid = 'public._order_fill_salesman_20270125()'::regprocedure)
           IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]

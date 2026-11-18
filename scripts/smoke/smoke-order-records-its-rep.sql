@@ -85,6 +85,9 @@ BEGIN
 
   -- C: a sale from a rep's quote, created by someone else, gets the quote's rep
   v_quote_rep := v_rep;
+  -- The quote is made with the rep signed in (a quote records its creator only when that's the signed-in user).
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
   INSERT INTO quotes (quote_number, customer_id, created_by)
     VALUES ('SMK-OREP-Q-' || v_suffix, v_customer, v_quote_rep) RETURNING id INTO v_quote;
   INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
@@ -102,12 +105,13 @@ BEGIN
    ORDER BY created_at DESC LIMIT 1;
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  UPDATE orders SET updated_at = now() - interval '1 day' WHERE id = v_order;
   BEGIN
     SET LOCAL ROLE authenticated;
     v_res := set_order_salesman(v_order, v_rep, 'smk-orep-d1-' || v_suffix);
     RESET ROLE;
     IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep OR (v_res ->> 'changed')::boolean IS NOT TRUE
-       OR (SELECT updated_at FROM orders WHERE id = v_order) IS DISTINCT FROM now() THEN
+       OR (SELECT updated_at FROM orders WHERE id = v_order) < now() - interval '1 hour' THEN
       v_fails := v_fails || ' (D) the admin could not set the rep (or updated_at did not move);';
     END IF;
   EXCEPTION WHEN OTHERS THEN

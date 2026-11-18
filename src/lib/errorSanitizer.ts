@@ -196,6 +196,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    "Nothing was changed. Only an admin can change a sale's rep"],
   [/^ORDER_REP_NOT_A_REP\b/,
    'Nothing was changed. Pick an active sales rep, or no rep'],
+  [/^ORDER_REP_SPLIT_LOCKED\b/,
+   "Nothing was changed. This sale has a field-split draft, which can't change its rep. Void the group and redraft it, then change the rep"],
   [/^ORDER_REP_ORDER_CLOSED\b/,
    "Nothing was changed. A cancelled or voided sale can't change its rep"],
   [/^BILL_SPLIT_SLIVER_LOCKED\b/,

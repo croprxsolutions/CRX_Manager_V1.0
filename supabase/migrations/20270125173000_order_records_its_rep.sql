@@ -18,8 +18,8 @@
 --      still judges what the caller typed, and a rep filled from the quote isn't refused.
 --   2. set_order_salesman(order, rep, idempotency key): admin only; sets or clears a sale's rep (an active sales rep
 --      or NULL), with an audit entry; refused for a cancelled or voided sale; replay-safe.
---   3. Existing sales (Q3): a sale from a quote gets the quote's rep when blank; sales entered directly stay blank for
---      the office to set on the sale page.
+--   3. Existing sales (Q3): an open sale from a quote gets the quote's rep when blank (cancelled and voided sales are
+--      left as they are); sales entered directly stay blank for the office to set on the sale page.
 --
 -- NOT CHANGED: commission (orders.commission_split), the guard, invoices already drafted (a draft keeps the rep it
 -- was drafted with; new drafts copy the sale's rep, as today), every creator's body.
@@ -38,15 +38,18 @@ BEGIN
      OR (SELECT transaction_id FROM pg_temp.order_records_its_rep_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'ORDER_REP_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
-  IF to_regprocedure('public.set_order_salesman(uuid,uuid,text)') IS NOT NULL THEN
-    RAISE EXCEPTION 'ORDER_REP_PREFLIGHT: already applied';
+  IF to_regprocedure('public.set_order_salesman(uuid,uuid,text)') IS NOT NULL
+     OR to_regprocedure('public.set_order_salesman(uuid,uuid)') IS NOT NULL THEN
+    RAISE EXCEPTION 'ORDER_REP_PREFLIGHT: already applied (or a set_order_salesman overload exists)';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'orders_guard_rep_salesman_20261015'
                   AND tgrelid = 'public.orders'::regclass)
      OR NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'quotes'
                      AND column_name = 'salesman_id')
      OR to_regprocedure('public.check_idempotency_intent(text,text,uuid,text)') IS NULL
-     OR to_regprocedure('public._replay_fingerprint_20261015(jsonb)') IS NULL THEN
+     OR to_regprocedure('public._replay_fingerprint_20261015(jsonb)') IS NULL
+     OR to_regprocedure('public._bind_replay_receipt_20261015(text,text,text)') IS NULL
+     OR to_regprocedure('public.save_idempotency(text,text,jsonb)') IS NULL THEN
     RAISE EXCEPTION 'ORDER_REP_PREFLIGHT: the rep guard, quotes.salesman_id or the replay helpers are missing';
   END IF;
 END
@@ -131,7 +134,7 @@ BEGIN
   END IF;
 
   IF v_order.salesman_id IS DISTINCT FROM p_salesman_id THEN
-    UPDATE orders SET salesman_id = p_salesman_id WHERE id = p_order_id;
+    UPDATE orders SET salesman_id = p_salesman_id, updated_at = now() WHERE id = p_order_id;
     INSERT INTO financial_audit_log (operation_type, entity_type, entity_id, actor_user_id, actor_role, old_values,
                                      new_values, total_impact_cents, description)
     VALUES ('order_updated', 'order', p_order_id, v_actor, (SELECT role FROM profiles WHERE id = v_actor),
@@ -150,10 +153,11 @@ $function$;
 REVOKE ALL ON FUNCTION public.set_order_salesman(uuid, uuid, text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.set_order_salesman(uuid, uuid, text) TO authenticated, service_role;
 
--- 3. Existing sales from a quote get the quote's rep (Q3) --------------------------------------------------------
+-- 3. Existing open sales from a quote get the quote's rep (Q3); cancelled and voided sales stay as they are ----------
 UPDATE orders o
-   SET salesman_id = public._quote_rep_20270125(o.quote_id)
+   SET salesman_id = public._quote_rep_20270125(o.quote_id), updated_at = now()
  WHERE o.salesman_id IS NULL AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL
+   AND o.status NOT IN ('cancelled', 'voided')
    AND public._quote_rep_20270125(o.quote_id) IS NOT NULL;
 
 DO $postflight$
@@ -169,6 +173,7 @@ BEGIN
      OR has_function_privilege('anon', 'public.set_order_salesman(uuid,uuid,text)', 'EXECUTE')
      OR EXISTS (SELECT 1 FROM orders o
                  WHERE o.salesman_id IS NULL AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL
+                   AND o.status NOT IN ('cancelled', 'voided')
                    AND public._quote_rep_20270125(o.quote_id) IS NOT NULL) THEN
     RAISE EXCEPTION 'ORDER_REP_POSTFLIGHT: a trigger, grant or backfill is not as written';
   END IF;

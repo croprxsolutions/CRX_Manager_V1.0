@@ -4,8 +4,7 @@
 -- Migration 20270125173000_order_records_its_rep.
 --   A  A sales rep's New Order (create_direct_order) records that rep
 --   B  An admin's New Order with no rep chosen stays blank
---   C  A sale from a rep's quote records the quote's rep, even when another person creates it (skipped when this
---      database has no quote made by an active sales rep)
+--   C  A sale from a rep's quote records the quote's rep, even when another person creates it (the smoke makes the quote)
 --   D  set_order_salesman: an admin sets and clears a rep (with audit entries); a rep is refused; a non-rep is
 --      refused; a replay with the same key repeats its answer; a cancelled sale is refused
 --   E  The anonymous role can't call set_order_salesman
@@ -85,16 +84,14 @@ BEGIN
   SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
 
   -- C: a sale from a rep's quote, created by someone else, gets the quote's rep
-  SELECT q.id, p.id INTO v_quote, v_quote_rep
-    FROM quotes q JOIN profiles p ON p.id = COALESCE(q.salesman_id, q.created_by)
-   WHERE p.role = 'sales_rep' AND p.is_active ORDER BY q.created_at LIMIT 1;
-  IF v_quote IS NOT NULL THEN
-    INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
-      SELECT 'SMK-OREP-C-' || v_suffix, v_quote, q.customer_id, CURRENT_DATE, 'confirmed' FROM quotes q WHERE q.id = v_quote
-      RETURNING id INTO v_order;
-    IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_quote_rep THEN
-      v_fails := v_fails || ' (C) a sale from a rep''s quote did not record the quote''s rep;';
-    END IF;
+  v_quote_rep := v_rep;
+  INSERT INTO quotes (quote_number, customer_id, created_by)
+    VALUES ('SMK-OREP-Q-' || v_suffix, v_customer, v_quote_rep) RETURNING id INTO v_quote;
+  INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
+    VALUES ('SMK-OREP-C-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed')
+    RETURNING id INTO v_order;
+  IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_quote_rep THEN
+    v_fails := v_fails || ' (C) a sale from a rep''s quote did not record the quote''s rep;';
   END IF;
 
   -- D: the office sets and clears a sale's rep (v_order is B's blank sale when C was skipped)
@@ -106,8 +103,9 @@ BEGIN
     SET LOCAL ROLE authenticated;
     v_res := set_order_salesman(v_order, v_rep, 'smk-orep-d1-' || v_suffix);
     RESET ROLE;
-    IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep OR (v_res ->> 'changed')::boolean IS NOT TRUE THEN
-      v_fails := v_fails || ' (D) the admin could not set the rep;';
+    IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep OR (v_res ->> 'changed')::boolean IS NOT TRUE
+       OR (SELECT updated_at FROM orders WHERE id = v_order) IS DISTINCT FROM now() THEN
+      v_fails := v_fails || ' (D) the admin could not set the rep (or updated_at did not move);';
     END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (D) setting the rep failed: ' || SQLERRM || ';';
@@ -124,6 +122,17 @@ BEGIN
     v_fails := v_fails || ' (D) a replay failed: ' || SQLERRM || ';';
   END;
   RESET ROLE;
+  v_err := NULL;
+  BEGIN  -- the same key with another rep is refused, not replayed
+    SET LOCAL ROLE authenticated;
+    PERFORM set_order_salesman(v_order, COALESCE(v_rep2, v_admin), 'smk-orep-d1-' || v_suffix);
+    RESET ROLE;
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  RESET ROLE;
+  IF v_err IS NULL OR v_err NOT LIKE '%IDEMPOTENCY%' THEN
+    v_fails := v_fails || ' (D) the same key with another rep was not refused: ' || COALESCE(v_err, 'it worked') || ';';
+  END IF;
   v_err := NULL;
   BEGIN  -- an admin isn't a sales rep
     SET LOCAL ROLE authenticated;

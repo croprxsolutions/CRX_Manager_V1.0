@@ -535,6 +535,9 @@ describe('sanitizeError', () => {
     expect(sanitizeError('ORDER_REP_NOT_A_REP: pick an active sales rep, or no rep')).toBe(
       'Nothing was changed. Pick an active sales rep, or no rep',
     );
+    expect(sanitizeError("INVOICE_REP_FOLLOWS_SALE: a sale's draft invoices carry the sale's rep")).toBe(
+      "Nothing was saved. A sale's draft invoices carry the sale's rep. Change the rep on the sale instead",
+    );
     expect(sanitizeError("ORDER_REP_BILLED: this sale is already billed, so its rep can't change")).toBe(
       "Nothing was changed. This sale is already billed, so its rep can't change. Void and reissue its invoices to change it",
     );

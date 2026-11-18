@@ -86,6 +86,7 @@ AS $function$
   SELECT o.salesman_id
     FROM orders o
     JOIN quotes q ON q.id = o.quote_id
+    JOIN profiles p ON p.id = o.salesman_id AND p.role = 'sales_rep' AND p.is_active
    WHERE o.order_number = substring(p_program_notes FROM '^Taken over booking .+ \(booking order ([^)]+)\)$')
      AND q.quote_number = substring(p_program_notes FROM '^Taken over booking (.+) \(booking order [^)]+\)$')
      AND o.deleted_at IS NULL AND o.customer_id = p_customer_id
@@ -155,28 +156,44 @@ CREATE TRIGGER z_quotes_fill_salesman_20270125
   BEFORE INSERT ON public.quotes
   FOR EACH ROW EXECUTE FUNCTION public._quote_fill_salesman_20270125();
 
--- 1c. A new chemical-sale draft copies its sale's rep when it has none, so the rep can see it and tick its tax (attack
---     run, 18 Nov: delivery completion and quick delivery drafted with a blank rep).
+-- 1c. A chemical-sale draft always carries its sale's rep (Taha, 18 Nov: "always"), so the rep can see it and tick its
+--     tax, and a sale and its invoices never disagree. A new draft takes the sale's rep (whatever its creator sent);
+--     changing an existing draft's rep away from its sale's is refused: change the sale's rep instead. A sale with no
+--     rep leaves its drafts as they are.
 CREATE FUNCTION public._invoice_fill_salesman_20270125()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
 AS $function$
+DECLARE
+  v_rep uuid;
 BEGIN
-  IF NEW.salesman_id IS NULL AND NEW.order_id IS NOT NULL AND NEW.invoice_type = 'chemical_sale' THEN
-    -- FOR SHARE: a rep change in progress holds the order, so the draft waits and copies the new rep.
-    NEW.salesman_id := (SELECT o.salesman_id FROM orders o WHERE o.id = NEW.order_id FOR SHARE);
+  IF NEW.order_id IS NULL OR NEW.invoice_type IS DISTINCT FROM 'chemical_sale' OR NEW.status IS DISTINCT FROM 'draft' THEN
+    RETURN NEW;
   END IF;
-  RETURN NEW;
+  IF TG_OP = 'UPDATE' AND NEW.salesman_id IS NOT DISTINCT FROM OLD.salesman_id THEN
+    RETURN NEW;
+  END IF;
+  -- FOR SHARE: a rep change in progress holds the sale, so this waits and reads the new rep.
+  v_rep := (SELECT o.salesman_id FROM orders o WHERE o.id = NEW.order_id FOR SHARE);
+  IF v_rep IS NULL OR NEW.salesman_id IS NOT DISTINCT FROM v_rep THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    NEW.salesman_id := v_rep;
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'INVOICE_REP_FOLLOWS_SALE: a sale''s draft invoices carry the sale''s rep. Change the sale''s rep instead'
+    USING ERRCODE = '55000';
 END
 $function$;
 
 REVOKE ALL ON FUNCTION public._invoice_fill_salesman_20270125() FROM PUBLIC, anon, authenticated, service_role;
 
--- "a0" runs before the other insert triggers, as if the creator had sent the rep.
+-- "a0" runs before the other invoice triggers, as if the creator had sent the rep.
 CREATE TRIGGER a0_invoices_fill_salesman_20270125
-  BEFORE INSERT ON public.invoices
+  BEFORE INSERT OR UPDATE OF salesman_id ON public.invoices
   FOR EACH ROW EXECUTE FUNCTION public._invoice_fill_salesman_20270125();
 
 -- 2. The office sets or changes a sale's rep -----------------------------------------------------------------------
@@ -216,7 +233,9 @@ BEGIN
     RAISE EXCEPTION 'ORDER_REP_NOT_A_REP: pick an active sales rep, or no rep' USING ERRCODE = '22023';
   END IF;
   -- Only before billing (Taha, 18 Nov, option A): once any invoice of the sale is posted (or was, and is unposted),
-  -- the sale and its invoices keep the rep they were billed with, like their tax and discount.
+  -- the sale and its invoices keep the rep they were billed with, like their tax and discount. Its invoices are locked
+  -- first, so a post can't slip in between this check and the drafts' update.
+  PERFORM 1 FROM invoices WHERE order_id = p_order_id FOR UPDATE;
   IF v_order.salesman_id IS DISTINCT FROM p_salesman_id AND EXISTS (
        SELECT 1 FROM invoices i
         WHERE i.order_id = p_order_id AND i.deleted_at IS NULL AND i.status NOT IN ('draft', 'cancelled', 'voided')) THEN
@@ -288,12 +307,14 @@ UPDATE orders o
    AND NOT EXISTS (SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
                     WHERE i.order_id = o.id AND i.status = 'draft' AND i.deleted_at IS NULL);
 
--- 3d. Chemical-sale drafts with no rep take their sale's rep (governed field-split drafts can't change and keep theirs).
+-- 3d. Chemical-sale drafts carry their sale's rep (governed field-split drafts can't change and keep theirs; their sales
+--     were left blank above).
 UPDATE invoices i
    SET salesman_id = o.salesman_id
   FROM orders o
  WHERE o.id = i.order_id AND o.salesman_id IS NOT NULL
-   AND i.salesman_id IS NULL AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
+   AND i.salesman_id IS DISTINCT FROM o.salesman_id
+   AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM split_invoice_provenance sip WHERE sip.invoice_id = i.id);
 
 DO $postflight$

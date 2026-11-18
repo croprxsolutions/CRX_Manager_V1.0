@@ -2303,6 +2303,12 @@
       "covers": ["_billing_m4_guard_20270117", "_billing_m4_enabled_20270117", "set_order_sales_tax", "set_invoice_standing_discount"],
       "area": ["billing", "security", "regression"]
     },
+    "order_records_its_rep": {
+      "chain": "smoke-order-records-its-rep.sql",
+      "description": "Migration 20270125173000: a sales rep's New Order (create_direct_order) records that rep; an admin's New Order with no rep chosen stays blank; a sale from a rep's quote records the quote's rep even when someone else creates it; set_order_salesman lets only an admin set and clear a sale's rep (one audit entry each, replay-safe, active sales reps only, refused on a cancelled sale); the anonymous role can't call it. Terminal rollback.",
+      "covers": ["_order_fill_salesman_20270125", "_quote_rep_20270125", "set_order_salesman", "create_direct_order"],
+      "area": ["permissions", "regression"]
+    },
     "epa_long_name_cas_match": {
       "chain": "smoke-epa_long_name_cas_match.sql",
       "description": "REQUIRES 20270107100000 (#1810 follow-up). On an invented product with one Glyphosate row, an admin starts an EPA lookup and the epa-lookup role records an answer listing Glyphosate by CAS under a 250-character name: the proposal shows that entry as an unticked conflict with no change, shows the product's row beside it, and does not list the row as missing from EPA. Fails before the migration. Terminal rollback.",

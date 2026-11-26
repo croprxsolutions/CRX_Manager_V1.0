@@ -185,6 +185,7 @@ describe('FieldSeasonReports', () => {
     for (let n = 1; n <= 4; n += 1) {
       fireEvent.change(seasonInput, { target: { value: String(nextSeason).slice(0, n) } });
       expect(seasonInput).toHaveValue(String(nextSeason).slice(0, n));
+      if (n === 3) expect(screen.getByRole('button', { name: 'Download CSV' })).toBeDisabled();
     }
 
     expect(seasonInput).toHaveValue(String(nextSeason));

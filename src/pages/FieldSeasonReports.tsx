@@ -94,7 +94,8 @@ function summarizeAcres(
 function serviceOptions(rows: SeasonAcresReportRow[]): ServiceOption[] {
   const services = new Map<string, string>();
   rows.forEach((row) => {
-    if (row.applicationServiceId !== null) services.set(row.applicationServiceId, formatServiceName(row));
+    // First row's label wins, matching the service totals.
+    if (row.applicationServiceId !== null && !services.has(row.applicationServiceId)) services.set(row.applicationServiceId, formatServiceName(row));
   });
   return [...services.entries()]
     .map(([id, label]) => ({ id, label }))
@@ -395,6 +396,8 @@ export default function FieldSeasonReports() {
     ? (seasonLoadedKey === seasonFilterKey ? seasonState : 'loading')
     : (blendLoadedKey === blendFilterKey ? blendState : 'loading');
   const currentCount = reportRowCount(tab, seasonRows, blendRows);
+  // A half-typed season still shows the old season's rows: no print or export until it is whole.
+  const exportReady = currentState === 'ready' && currentCount > 0 && seasonInput === String(season);
 
   function downloadCsv(): void {
     if (tab === 'acres') exportSeasonCsv(seasonRows);
@@ -442,10 +445,10 @@ export default function FieldSeasonReports() {
           subtitle="Review sprayed acres and blend loads by season. Cancelled jobs and closed unsprayed acres are excluded by the field database."
           actions={(
             <div className="field-report-screen-controls flex gap-2">
-              <Button type="button" variant="secondary" icon={<Printer className="h-4 w-4" />} onClick={() => window.print()} disabled={currentState !== 'ready' || currentCount === 0}>
+              <Button type="button" variant="secondary" icon={<Printer className="h-4 w-4" />} onClick={() => window.print()} disabled={!exportReady}>
                 Print
               </Button>
-              <Button type="button" variant="secondary" icon={<Download className="h-4 w-4" />} onClick={downloadCsv} disabled={currentState !== 'ready' || currentCount === 0}>
+              <Button type="button" variant="secondary" icon={<Download className="h-4 w-4" />} onClick={downloadCsv} disabled={!exportReady}>
                 Download CSV
               </Button>
             </div>

@@ -1,6 +1,9 @@
 import { assertRpcResult, supabaseUntyped } from './db';
 import { fetchAllRows, pageWithList } from './pagedRead';
 
+// Set true after the field reports database functions are deployed.
+export const FIELD_SEASON_REPORTS_DB_READY = false;
+
 export interface SeasonAcresProduct {
   productId: string;
   name: string;
@@ -79,7 +82,8 @@ function finiteNonNegativeNumber(value: unknown): number | null {
   return parsed !== null && parsed >= 0 ? parsed : null;
 }
 
-function isMissingRpc(error: unknown, rpcName: string): boolean {
+export function isMissingRpc(error: unknown, rpcName: string, dbReady = FIELD_SEASON_REPORTS_DB_READY): boolean {
+  if (dbReady) return false;
   if (!isRecord(error)) return false;
   if (error.code === 'PGRST202') return true;
   return error.code === '42883' && typeof error.message === 'string' && error.message.toLowerCase().includes(rpcName.toLowerCase());

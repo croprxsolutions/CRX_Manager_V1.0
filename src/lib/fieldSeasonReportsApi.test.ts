@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadBlendReport, loadSeasonAcresReport } from './fieldSeasonReportsApi';
+import {
+  FIELD_SEASON_REPORTS_DB_READY,
+  isMissingRpc,
+  loadBlendReport,
+  loadSeasonAcresReport,
+} from './fieldSeasonReportsApi';
 
 const dbMocks = vi.hoisted(() => ({ rpc: vi.fn() }));
 
@@ -68,6 +73,17 @@ function mockRpcError(error: { code: string; message: string }) {
 
 describe('field season reports API', () => {
   beforeEach(() => dbMocks.rpc.mockReset());
+
+  it('treats missing report functions as unavailable only before the database lane is ready', () => {
+    const pgrstMissing = { code: 'PGRST202', message: 'could not find the function' };
+    const postgresMissing = { code: '42883', message: 'function public.field_season_acres_report does not exist' };
+
+    expect(FIELD_SEASON_REPORTS_DB_READY).toBe(false);
+    expect(isMissingRpc(pgrstMissing, 'field_season_acres_report')).toBe(true);
+    expect(isMissingRpc(postgresMissing, 'field_season_acres_report')).toBe(true);
+    expect(isMissingRpc(pgrstMissing, 'field_season_acres_report', true)).toBe(false);
+    expect(isMissingRpc(postgresMissing, 'field_season_acres_report', true)).toBe(false);
+  });
 
   it('returns unavailable when the report RPC lookup says it is not installed', async () => {
     mockRpcError({ code: 'PGRST202', message: 'could not find the function' });

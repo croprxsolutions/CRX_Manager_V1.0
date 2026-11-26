@@ -102,6 +102,12 @@ function serviceOptions(rows: SeasonAcresReportRow[]): ServiceOption[] {
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
+function serviceScopeName(choices: ServiceOption[], serviceId: string): string {
+  const selected = choices.find((service) => service.id === serviceId);
+  if (selected) return selected.label;
+  return serviceId ? 'Selected service' : 'All services';
+}
+
 function SeasonAcresTable({ rows }: { rows: SeasonAcresReportRow[] }) {
   return (
     <div className="px-4 pb-4 sm:px-5">
@@ -125,7 +131,7 @@ function SeasonAcresTable({ rows }: { rows: SeasonAcresReportRow[] }) {
             const spokenRow = `${dateOnly(row.sprayDate)} · ${row.customerName} · ${row.fieldName} · ${row.acres.toFixed(2)} ac · ${products} · ${service} · billed: ${billed.toLowerCase()}`;
             return (
               <tr key={row.workEntryId} aria-label={spokenRow}>
-                <td>{dateOnly(row.sprayDate)}</td>
+                <td data-label="Date">{dateOnly(row.sprayDate)}</td>
                 <td data-label="Grower"><span className="font-medium">{row.customerName}</span></td>
                 <td data-label="Field">{row.fieldName}</td>
                 <td data-label="Acres" className="text-right tabular-nums">{row.acres.toFixed(2)} ac</td>
@@ -150,7 +156,7 @@ function AcresTotalsTable({ groupLabel, rows }: { groupLabel: string; rows: Arra
       <tbody>
         {rows.map((row) => (
           <tr key={row.key ?? 'no-service'}>
-            <td><span className="font-medium">{row.label}</span></td>
+            <td data-label={groupLabel}><span className="font-medium">{row.label}</span></td>
             <td data-label="Acres" className="text-right tabular-nums">{row.acres.toFixed(2)} ac</td>
           </tr>
         ))}
@@ -213,7 +219,7 @@ function BlendTable({ rows }: { rows: BlendReportRow[] }) {
                 data-no-work={row.linkedWorkCount === 0 ? 'true' : 'false'}
                 className={row.linkedWorkCount === 0 ? 'border-l-4 border-amber-500 bg-amber-50' : undefined}
               >
-                <td>{date}</td>
+                <td data-label="Date">{date}</td>
                 <td data-label="Rig">{row.vehicleName || 'Rig not listed'}</td>
                 <td data-label="Job(s)">{jobNames}</td>
                 <td data-label="Grower(s)">{growers}</td>
@@ -269,6 +275,22 @@ function BlendPanel({ state, rows, skippedCount, onRetry }: { state: LoadState; 
   );
 }
 
+function CurrentReportPanel(props: {
+  seasonInputMatches: boolean;
+  tab: ReportTab;
+  currentState: LoadState;
+  seasonRows: SeasonAcresReportRow[];
+  seasonSkippedCount: number;
+  blendRows: BlendReportRow[];
+  blendSkippedCount: number;
+  onRetry: () => void;
+}) {
+  const { seasonInputMatches, tab, currentState, seasonRows, seasonSkippedCount, blendRows, blendSkippedCount, onRetry } = props;
+  if (!seasonInputMatches) return <p className="px-4 py-3 text-sm text-secondary">Enter a valid four-digit season to load its report.</p>;
+  if (tab === 'acres') return <SeasonPanel state={currentState} rows={seasonRows} skippedCount={seasonSkippedCount} onRetry={onRetry} />;
+  return <BlendPanel state={currentState} rows={blendRows} skippedCount={blendSkippedCount} onRetry={onRetry} />;
+}
+
 function toSeasonCsvRows(rows: SeasonAcresReportRow[]): SeasonCsvRow[] {
   return rows.map((row) => ({
     date: dateOnly(row.sprayDate),
@@ -295,7 +317,11 @@ function toBlendCsvRows(rows: BlendReportRow[]): BlendCsvRow[] {
   }));
 }
 
-function exportSeasonCsv(rows: SeasonAcresReportRow[]): void {
+function filenameSlug(value: string): string {
+  return value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'service';
+}
+
+function exportSeasonCsv(rows: SeasonAcresReportRow[], season: number, serviceName: string): void {
   exportToCSV(toSeasonCsvRows(rows), [
     { key: 'date', header: 'Date' },
     { key: 'grower', header: 'Grower' },
@@ -304,10 +330,13 @@ function exportSeasonCsv(rows: SeasonAcresReportRow[]): void {
     { key: 'products', header: 'Products in tank' },
     { key: 'service', header: 'Service' },
     { key: 'billedByCrx', header: 'Billed by CRX' },
-  ], 'field_season_acres');
+  ], `season-acres-${season}-${filenameSlug(serviceName)}`);
 }
 
-function exportBlendCsv(rows: BlendReportRow[]): void {
+function exportBlendCsv(rows: BlendReportRow[], season: number, fromDate: string, toDate: string): void {
+  const dateRange = fromDate || toDate
+    ? `-${fromDate ? `from-${fromDate}` : 'from-any'}-${toDate ? `to-${toDate}` : 'to-any'}`
+    : '';
   exportToCSV(toBlendCsvRows(rows), [
     { key: 'date', header: 'Date' },
     { key: 'rig', header: 'Rig' },
@@ -318,7 +347,7 @@ function exportBlendCsv(rows: BlendReportRow[]): void {
     { key: 'unit', header: 'Unit' },
     { key: 'source', header: 'Sourced from' },
     { key: 'linkedWorkCount', header: 'Linked work count' },
-  ], 'field_blend_report');
+  ], `blend-report-${season}${dateRange}`);
 }
 
 function reportRowCount(tab: ReportTab, acresRows: SeasonAcresReportRow[], blendRows: BlendReportRow[]): number {
@@ -392,16 +421,17 @@ export default function FieldSeasonReports() {
   }, [tab, season, fromDate, toDate, retryVersion, blendFilterKey]);
 
   const serviceChoices = useMemo(() => serviceOptions(allSeasonRows), [allSeasonRows]);
+  const selectedServiceName = serviceScopeName(serviceChoices, serviceId);
   const currentState: LoadState = tab === 'acres'
     ? (seasonLoadedKey === seasonFilterKey ? seasonState : 'loading')
     : (blendLoadedKey === blendFilterKey ? blendState : 'loading');
   const currentCount = reportRowCount(tab, seasonRows, blendRows);
-  // A half-typed season still shows the old season's rows: no print or export until it is whole.
+  const seasonInputMatches = seasonInput === String(season);
   const exportReady = currentState === 'ready' && currentCount > 0 && seasonInput === String(season);
 
   function downloadCsv(): void {
-    if (tab === 'acres') exportSeasonCsv(seasonRows);
-    else exportBlendCsv(blendRows);
+    if (tab === 'acres') exportSeasonCsv(seasonRows, season, selectedServiceName);
+    else exportBlendCsv(blendRows, season, fromDate, toDate);
     toast('success', `${tab === 'acres' ? 'Season acres' : 'Blend'} CSV downloaded`);
   }
 
@@ -429,15 +459,24 @@ export default function FieldSeasonReports() {
   return (
     <div className="space-y-6">
       <style>{`
+        .field-report-print-heading { display: none; }
         @media print {
           body * { visibility: hidden !important; }
           .field-season-report-print, .field-season-report-print * { visibility: visible !important; }
           .field-season-report-print { position: absolute !important; inset: 0 !important; width: 100% !important; padding: 0 !important; }
           .field-report-screen-controls { display: none !important; }
+          .field-report-print-heading { display: block !important; margin-bottom: 1rem; }
           .field-season-report-print tr { break-inside: avoid; }
         }
       `}</style>
       <div className="field-season-report-print space-y-6">
+        <div className="field-report-print-heading">
+          <h1 className="text-2xl font-bold">{tab === 'acres' ? 'Season acres report' : 'Blend report'}</h1>
+          <p className="text-sm">Season {season}
+            {tab === 'acres' ? ` · Application service: ${selectedServiceName}` : ''}
+            {tab === 'blend' && (fromDate || toDate) ? ` · Date range: ${fromDate || 'Any start'} to ${toDate || 'Any end'}` : ''}
+          </p>
+        </div>
         <PageHeader
           title="Field"
           accent="Reports"
@@ -494,9 +533,16 @@ export default function FieldSeasonReports() {
         </div>
 
         <div id="field-season-report-panel" role="tabpanel" aria-labelledby={`field-season-report-tab-${tab}`}>
-          {tab === 'acres'
-            ? <SeasonPanel state={currentState} rows={seasonRows} skippedCount={seasonSkippedCount} onRetry={retry} />
-            : <BlendPanel state={currentState} rows={blendRows} skippedCount={blendSkippedCount} onRetry={retry} />}
+          <CurrentReportPanel
+            seasonInputMatches={seasonInputMatches}
+            tab={tab}
+            currentState={currentState}
+            seasonRows={seasonRows}
+            seasonSkippedCount={seasonSkippedCount}
+            blendRows={blendRows}
+            blendSkippedCount={blendSkippedCount}
+            onRetry={retry}
+          />
         </div>
       </div>
     </div>

@@ -32,7 +32,7 @@ const acresRows = [
 
 const blendRows = [
   {
-    loadId: 'load-shared', confirmedAt: '2027-04-12T10:00:00Z', vehicleName: 'Rig 1',
+    loadId: 'load-shared', loadInputId: 'input-shared', confirmedAt: '2027-04-12T10:00:00Z', vehicleName: 'Rig 1',
     jobs: [
       { jobId: 'job-1', jobNumber: 'J-1001', customerName: 'Grower 1' },
       { jobId: 'job-2', jobNumber: 'J-1002', customerName: 'Grower 2' },
@@ -41,7 +41,7 @@ const blendRows = [
     sourceVendorId: 'vendor-1', sourceVendorName: 'Vendor V', linkedWorkCount: 2,
   },
   {
-    loadId: 'load-unlinked', confirmedAt: '2027-04-13T10:00:00Z', vehicleName: 'Rig 2', jobs: [],
+    loadId: 'load-unlinked', loadInputId: 'input-unlinked', confirmedAt: '2027-04-13T10:00:00Z', vehicleName: 'Rig 2', jobs: [],
     productId: 'product-2', productName: 'X', amount: 5, unit: 'gal',
     sourceVendorId: null, sourceVendorName: null, linkedWorkCount: 0,
   },
@@ -68,6 +68,29 @@ afterEach(() => {
 });
 
 describe('FieldSeasonReports', () => {
+  it('links the report tabs to their panel and supports left/right arrow movement', () => {
+    render(<FieldSeasonReports />);
+
+    const acresTab = screen.getByRole('tab', { name: 'Season acres' });
+    const blendTab = screen.getByRole('tab', { name: 'Blend' });
+    const panel = screen.getByRole('tabpanel');
+    expect(acresTab).toHaveAttribute('id', 'field-season-report-tab-acres');
+    expect(acresTab).toHaveAttribute('aria-controls', 'field-season-report-panel');
+    expect(acresTab).toHaveAttribute('aria-selected', 'true');
+    expect(blendTab).toHaveAttribute('aria-controls', 'field-season-report-panel');
+    expect(blendTab).toHaveAttribute('aria-selected', 'false');
+    expect(panel).toHaveAttribute('aria-labelledby', acresTab.id);
+
+    fireEvent.keyDown(acresTab, { key: 'ArrowRight' });
+    expect(blendTab).toHaveFocus();
+    expect(blendTab).toHaveAttribute('aria-selected', 'true');
+    expect(panel).toHaveAttribute('aria-labelledby', blendTab.id);
+
+    fireEvent.keyDown(blendTab, { key: 'ArrowLeft' });
+    expect(acresTab).toHaveFocus();
+    expect(acresTab).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('shows the S34 example row, service and grower totals, and the copied billed flag without a cost column', async () => {
     render(<FieldSeasonReports />);
 

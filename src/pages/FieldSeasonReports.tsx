@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { Beaker, Download, Printer, Sprout } from 'lucide-react';
 import Button from '../components/ui/Button';
 import EmptyState, { LoadFailedState } from '../components/ui/EmptyState';
@@ -207,7 +207,7 @@ function BlendTable({ rows }: { rows: BlendReportRow[] }) {
             const spokenRow = `${date} · ${row.vehicleName || 'Rig not listed'} · ${jobNames} · ${growers} · ${row.productName} · ${formatAmount(row.amount)} ${row.unit} · sourced from ${source} · ${row.linkedWorkCount} linked work`;
             return (
               <tr
-                key={`${row.loadId}:${row.productId}:${row.sourceVendorId || 'stock'}`}
+                key={row.loadInputId}
                 aria-label={spokenRow}
                 data-no-work={row.linkedWorkCount === 0 ? 'true' : 'false'}
                 className={row.linkedWorkCount === 0 ? 'border-l-4 border-amber-500 bg-amber-50' : undefined}
@@ -412,6 +412,15 @@ export default function FieldSeasonReports() {
     setAllSeasonRows([]);
   }
 
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number): void {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const nextIndex = (index + 1) % 2;
+    const target = event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="tab"]')[nextIndex];
+    target?.focus();
+    setTab(nextIndex === 0 ? 'acres' : 'blend');
+  }
+
   const retry = () => setRetryVersion((version) => version + 1);
 
   return (
@@ -445,10 +454,10 @@ export default function FieldSeasonReports() {
 
         <div className="field-report-screen-controls space-y-4">
           <div role="tablist" aria-label="Field reports" className="flex gap-2 border-b border-gray-200">
-            <button type="button" role="tab" aria-selected={tab === 'acres'} onClick={() => setTab('acres')} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'acres' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
+            <button type="button" id="field-season-report-tab-acres" role="tab" aria-controls="field-season-report-panel" aria-selected={tab === 'acres'} tabIndex={tab === 'acres' ? 0 : -1} onClick={() => setTab('acres')} onKeyDown={(event) => handleTabKeyDown(event, 0)} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'acres' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
               Season acres
             </button>
-            <button type="button" role="tab" aria-selected={tab === 'blend'} onClick={() => setTab('blend')} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'blend' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
+            <button type="button" id="field-season-report-tab-blend" role="tab" aria-controls="field-season-report-panel" aria-selected={tab === 'blend'} tabIndex={tab === 'blend' ? 0 : -1} onClick={() => setTab('blend')} onKeyDown={(event) => handleTabKeyDown(event, 1)} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'blend' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
               Blend
             </button>
           </div>
@@ -481,7 +490,7 @@ export default function FieldSeasonReports() {
           </div>
         </div>
 
-        <div role="tabpanel" aria-label={tab === 'acres' ? 'Season acres report' : 'Blend report'}>
+        <div id="field-season-report-panel" role="tabpanel" aria-labelledby={`field-season-report-tab-${tab}`}>
           {tab === 'acres'
             ? <SeasonPanel state={currentState} rows={seasonRows} skippedCount={seasonSkippedCount} onRetry={retry} />
             : <BlendPanel state={currentState} rows={blendRows} skippedCount={blendSkippedCount} onRetry={retry} />}

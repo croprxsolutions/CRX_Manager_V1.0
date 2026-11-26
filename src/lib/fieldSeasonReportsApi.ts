@@ -1,4 +1,5 @@
 import { assertRpcResult, supabaseUntyped } from './db';
+import { fetchAllRows, pageWithList } from './pagedRead';
 
 export interface SeasonAcresProduct {
   productId: string;
@@ -32,6 +33,7 @@ export interface BlendReportJob {
 
 export interface BlendReportRow {
   loadId: string;
+  loadInputId: string;
   confirmedAt: string;
   vehicleName: string | null;
   jobs: BlendReportJob[];
@@ -50,6 +52,7 @@ export type ReportReadResult<T> =
 
 const TODO_CONFIRM_FIELD_SEASON_ACRES_REPORT_RPC = 'field_season_acres_report';
 const TODO_CONFIRM_FIELD_BLEND_REPORT_RPC = 'field_blend_report';
+const TODO_CONFIRM_BLEND_LOAD_INPUT_ID_KEY = 'load_input_id';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -76,9 +79,10 @@ function finiteNonNegativeNumber(value: unknown): number | null {
   return parsed !== null && parsed >= 0 ? parsed : null;
 }
 
-function isMissingRpc(error: unknown): boolean {
+function isMissingRpc(error: unknown, rpcName: string): boolean {
   if (!isRecord(error)) return false;
-  return error.code === 'PGRST202' || error.code === '42883';
+  if (error.code === 'PGRST202') return true;
+  return error.code === '42883' && typeof error.message === 'string' && error.message.toLowerCase().includes(rpcName.toLowerCase());
 }
 
 function readRows<T>(
@@ -160,6 +164,7 @@ function parseBlendJob(value: unknown): BlendReportJob | null {
 
 function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | null {
   const loadId = nonEmptyString(row.load_id);
+  const loadInputId = nonEmptyString(row[TODO_CONFIRM_BLEND_LOAD_INPUT_ID_KEY]);
   const confirmedAt = nonEmptyString(row.confirmed_at);
   const productId = nonEmptyString(row.product_id);
   const productName = nonEmptyString(row.product_name);
@@ -167,14 +172,16 @@ function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | nul
   const unit = nonEmptyString(row.unit);
   const linkedWorkCount = finiteNumber(row.linked_work_count);
   if (
-    !loadId || !confirmedAt || Number.isNaN(Date.parse(confirmedAt)) || !productId || !productName || amount === null || !unit ||
-    !Array.isArray(row.jobs) || linkedWorkCount === null || !Number.isInteger(linkedWorkCount) || linkedWorkCount < 0
+    !loadId || !loadInputId || !confirmedAt || Number.isNaN(Date.parse(confirmedAt)) || !productId || !productName || amount === null || !unit ||
+    !Array.isArray(row.jobs) || linkedWorkCount === null || !Number.isInteger(linkedWorkCount) || linkedWorkCount < 0 ||
+    (row.source_vendor_id !== null && !nonEmptyString(row.source_vendor_id))
   ) return null;
 
   const jobs = row.jobs.map(parseBlendJob);
   if (jobs.some((job) => job === null)) return null;
   return {
     loadId,
+    loadInputId,
     confirmedAt,
     vehicleName: nullableString(row.vehicle_name),
     jobs: jobs.filter((job): job is BlendReportJob => job !== null),
@@ -182,7 +189,7 @@ function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | nul
     productName,
     amount,
     unit,
-    sourceVendorId: nullableString(row.source_vendor_id),
+    sourceVendorId: row.source_vendor_id === null ? null : nonEmptyString(row.source_vendor_id),
     sourceVendorName: nullableString(row.source_vendor_name),
     linkedWorkCount,
   };
@@ -191,11 +198,22 @@ function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | nul
 async function callReport<T>(
   rpcName: string,
   args: Record<string, unknown>,
+  orderBy: string[],
   parseRow: (row: Record<string, unknown>) => T | null,
 ): Promise<ReportReadResult<T>> {
-  const { data, error } = await supabaseUntyped.rpc(rpcName, args);
+  // Unique sort keys agreed with the field database lane, so pages never skip or repeat a row.
+  const { data, error } = await fetchAllRows<Record<string, unknown>>((from, to) => {
+    let query = supabaseUntyped.rpc(rpcName, args, { count: 'exact' });
+    for (const column of orderBy) query = query.order(column, { ascending: true });
+    return pageWithList(query.range(from, to)).then((page) => {
+      if (!page.error && typeof page.count !== 'number') {
+        return { data: null, error: { message: 'The report total could not be confirmed.' }, count: null };
+      }
+      return page;
+    });
+  });
   if (error) {
-    if (isMissingRpc(error)) return { status: 'unavailable', rows: [], skippedCount: 0 };
+    if (isMissingRpc(error, rpcName)) return { status: 'unavailable', rows: [], skippedCount: 0 };
     throw error;
   }
   const rows = assertRpcResult<unknown>(data, rpcName);
@@ -209,6 +227,7 @@ export function loadSeasonAcresReport(
   return callReport(
     TODO_CONFIRM_FIELD_SEASON_ACRES_REPORT_RPC,
     { p_season: season, p_application_service_id: applicationServiceId },
+    ['spray_date', 'work_entry_id'],
     parseSeasonAcresRow,
   );
 }
@@ -221,6 +240,7 @@ export function loadBlendReport(
   return callReport(
     TODO_CONFIRM_FIELD_BLEND_REPORT_RPC,
     { p_season: season, p_from: from, p_to: to },
+    ['confirmed_at', 'load_id', 'product_id', 'source_vendor_id', TODO_CONFIRM_BLEND_LOAD_INPUT_ID_KEY],
     parseBlendReportRow,
   );
 }

@@ -25,36 +25,98 @@ const validAcresRow = {
   outside_vendor_name: 'V',
 };
 
+function mockPagedRows(rows: unknown[], count: number | null = rows.length) {
+  const ranges: Array<[number, number]> = [];
+  const orders: string[][] = [];
+  dbMocks.rpc.mockImplementation(() => {
+    let from = 0;
+    let to = Number.POSITIVE_INFINITY;
+    const orderedColumns: string[] = [];
+    orders.push(orderedColumns);
+    const query = {
+      order: vi.fn((column: string) => {
+        orderedColumns.push(column);
+        return query;
+      }),
+      range: vi.fn((start: number, end: number) => {
+        from = start;
+        to = end;
+        ranges.push([start, end]);
+        return query;
+      }),
+      then: (resolve?: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => Promise.resolve({
+        data: rows.slice(from, to + 1),
+        error: null,
+        count,
+      }).then(resolve, reject),
+    };
+    return query as never;
+  });
+  return { ranges, orders };
+}
+
+function mockRpcError(error: { code: string; message: string }) {
+  dbMocks.rpc.mockImplementation(() => {
+    const query = {
+      order: vi.fn(() => query),
+      range: vi.fn(() => query),
+      then: (resolve?: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => Promise.resolve({ data: null, error, count: null }).then(resolve, reject),
+    };
+    return query as never;
+  });
+}
+
 describe('field season reports API', () => {
   beforeEach(() => dbMocks.rpc.mockReset());
 
-  it('returns unavailable when either report function is not installed', async () => {
-    dbMocks.rpc.mockResolvedValueOnce({ data: null, error: { code: 'PGRST202' } });
+  it('returns unavailable when the report RPC lookup says it is not installed', async () => {
+    mockRpcError({ code: 'PGRST202', message: 'could not find the function' });
     await expect(loadSeasonAcresReport(2027)).resolves.toEqual({ status: 'unavailable', rows: [], skippedCount: 0 });
 
-    dbMocks.rpc.mockResolvedValueOnce({ data: null, error: { code: '42883' } });
+    mockRpcError({ code: '42883', message: 'function public.field_blend_report does not exist' });
     await expect(loadBlendReport(2027)).resolves.toEqual({ status: 'unavailable', rows: [], skippedCount: 0 });
   });
 
+  it('throws for an unrelated 42883 instead of treating another missing function as an unavailable report', async () => {
+    mockRpcError({ code: '42883', message: 'function public.other_report does not exist' });
+    await expect(loadSeasonAcresReport(2027)).rejects.toMatchObject({ code: '42883' });
+  });
+
+  it('pages a 1,001-row season report to completion and confirms the exact count', async () => {
+    const rows = Array.from({ length: 1001 }, (_, index) => ({ ...validAcresRow, work_entry_id: `work-${index + 1}` }));
+    const { ranges, orders } = mockPagedRows(rows);
+
+    const result = await loadSeasonAcresReport(2027);
+
+    expect(result.status).toBe('available');
+    expect(result.rows).toHaveLength(1001);
+    expect(result.rows[1000].workEntryId).toBe('work-1001');
+    expect(ranges).toEqual([[0, 999], [1000, 1999], [0, 999], [1000, 1999]]);
+    expect(orders[0]).toEqual(['spray_date', 'work_entry_id']);
+  });
+
+  it('fails the report read when PostgREST does not return its exact total', async () => {
+    mockPagedRows([validAcresRow], null);
+
+    await expect(loadSeasonAcresReport(2027)).rejects.toMatchObject({ message: 'The report total could not be confirmed.' });
+  });
+
   it('passes the season and optional application service to the acres RPC and skips malformed rows', async () => {
-    dbMocks.rpc.mockResolvedValueOnce({
-      data: [
+    mockPagedRows([
         { ...validAcresRow, acres: '49', products: [{ product_id: 'product-1', name: 'X', amount: '12.4649', unit: 'gal' }] },
         { ...validAcresRow, work_entry_id: 'work-no-service', application_service_id: null, service_name: null },
         { ...validAcresRow, work_entry_id: '' },
         { ...validAcresRow, work_entry_id: 'work-bad-product', products: [{ product_id: 'p', name: 'X', amount: 'bad', unit: 'gal' }] },
         { ...validAcresRow, work_entry_id: 'work-bad-number', acres: '0x10' },
         null,
-      ],
-      error: null,
-    });
+      ]);
 
     const result = await loadSeasonAcresReport(2027, 'service-1');
 
     expect(dbMocks.rpc).toHaveBeenCalledWith('field_season_acres_report', {
       p_season: 2027,
       p_application_service_id: 'service-1',
-    });
+    }, { count: 'exact' });
     expect(result.status).toBe('available');
     expect(result.skippedCount).toBe(4);
     expect(result.rows).toHaveLength(2);
@@ -69,10 +131,10 @@ describe('field season reports API', () => {
   });
 
   it('passes the season and date range to the blend RPC and skips invalid load rows', async () => {
-    dbMocks.rpc.mockResolvedValueOnce({
-      data: [
+    const { orders } = mockPagedRows([
         {
           load_id: 'load-1',
+          load_input_id: 'input-1',
           confirmed_at: '2027-04-12T10:00:00Z',
           vehicle_name: 'Rig 1',
           jobs: [
@@ -93,9 +155,7 @@ describe('field season reports API', () => {
           load_id: 'bad-time', confirmed_at: 'not a time', jobs: [], product_id: 'p', product_name: 'Z',
           amount: 1, unit: 'gal', source_vendor_id: null, source_vendor_name: null, linked_work_count: 0,
         },
-      ],
-      error: null,
-    });
+      ]);
 
     const result = await loadBlendReport(2027, '2027-04-01', '2027-04-30');
 
@@ -103,16 +163,41 @@ describe('field season reports API', () => {
       p_season: 2027,
       p_from: '2027-04-01',
       p_to: '2027-04-30',
-    });
+    }, { count: 'exact' });
     expect(result.status).toBe('available');
     expect(result.skippedCount).toBe(3);
+    expect(orders[0]).toEqual(['confirmed_at', 'load_id', 'product_id', 'source_vendor_id', 'load_input_id']);
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]).toMatchObject({
       loadId: 'load-1',
+      loadInputId: 'input-1',
       jobs: [{ jobNumber: 'J-1001' }, { jobNumber: 'J-1002' }],
       sourceVendorName: 'Vendor V',
       linkedWorkCount: 2,
       amount: 10.25,
     });
+  });
+
+  it('skips blend rows unless source_vendor_id is explicitly null or a non-empty string', async () => {
+    const crxStockRow = {
+      load_id: 'load-crx', load_input_id: 'input-crx', confirmed_at: '2027-04-12T10:00:00Z', vehicle_name: null, jobs: [],
+      product_id: 'product-1', product_name: 'Z', amount: 10, unit: 'gal',
+      source_vendor_id: null, source_vendor_name: null, linked_work_count: 0,
+    };
+    const missingSourceRow = { ...crxStockRow, load_id: 'load-missing-source' };
+    Reflect.deleteProperty(missingSourceRow, 'source_vendor_id');
+    mockPagedRows([
+      crxStockRow,
+      missingSourceRow,
+      { ...crxStockRow, load_id: 'load-non-string-source', source_vendor_id: 42 },
+      { ...crxStockRow, load_id: 'load-empty-source', source_vendor_id: '  ' },
+    ]);
+
+    const result = await loadBlendReport(2027);
+
+    expect(result.status).toBe('available');
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].sourceVendorId).toBeNull();
+    expect(result.skippedCount).toBe(3);
   });
 });

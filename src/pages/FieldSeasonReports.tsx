@@ -1,0 +1,452 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Beaker, Download, Printer, Sprout } from 'lucide-react';
+import Button from '../components/ui/Button';
+import EmptyState, { LoadFailedState } from '../components/ui/EmptyState';
+import PageHeader from '../components/ui/PageHeader';
+import SectionCard from '../components/ui/SectionCard';
+import { useToast } from '../components/ui/Toast';
+import { Sentry } from '../lib/sentry';
+import { exportToCSV } from '../lib/csvExport';
+import { loadBlendReport, loadSeasonAcresReport } from '../lib/fieldSeasonReportsApi';
+import type { BlendReportRow, ReportReadResult, SeasonAcresReportRow } from '../lib/fieldSeasonReportsApi';
+import { computeSeason } from '../utils/season';
+
+type ReportTab = 'acres' | 'blend';
+type LoadState = 'loading' | 'ready' | 'unavailable' | 'failed';
+type ServiceOption = { id: string; label: string };
+type SeasonCsvRow = Record<string, unknown> & {
+  date: string;
+  grower: string;
+  field: string;
+  acres: number;
+  products: string;
+  service: string;
+  billedByCrx: string;
+};
+type BlendCsvRow = Record<string, unknown> & {
+  date: string;
+  rig: string;
+  jobs: string;
+  growers: string;
+  product: string;
+  amount: number;
+  unit: string;
+  source: string;
+  linkedWorkCount: number;
+};
+
+const REPORTS_UNAVAILABLE_MESSAGE = 'These reports are not available yet — waiting for the field database.';
+
+function formatServiceName(row: SeasonAcresReportRow): string {
+  const vendor = row.outsideVendorName;
+  if (!vendor || row.serviceName.includes(vendor)) return row.serviceName;
+  return `${row.serviceName} ${vendor}`;
+}
+
+function formatAmount(amount: number): string {
+  return amount.toLocaleString('en-US', { maximumFractionDigits: 4 });
+}
+
+function formatProductList(row: SeasonAcresReportRow): string {
+  return row.products.map((product) => `${product.name} ${formatAmount(product.amount)} ${product.unit}`).join(', ');
+}
+
+function dateOnly(value: string): string {
+  return value.slice(0, 10);
+}
+
+function blendSource(row: BlendReportRow): string {
+  if (row.sourceVendorId === null) return 'CRX stock';
+  return row.sourceVendorName || 'Vendor name unavailable';
+}
+
+function blendJobs(row: BlendReportRow): string {
+  return row.jobs.map((job) => job.jobNumber || job.jobId).join(', ') || 'No work linked';
+}
+
+function blendGrowers(row: BlendReportRow): string {
+  return [...new Set(row.jobs.map((job) => job.customerName))].join(', ') || 'No work linked';
+}
+
+function summarizeAcres(rows: SeasonAcresReportRow[], label: (row: SeasonAcresReportRow) => string): Array<{ label: string; acres: number }> {
+  const totals = new Map<string, number>();
+  rows.forEach((row) => {
+    const key = label(row);
+    totals.set(key, (totals.get(key) || 0) + row.acres);
+  });
+  return [...totals.entries()]
+    .map(([group, acres]) => ({ label: group, acres }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function serviceOptions(rows: SeasonAcresReportRow[]): ServiceOption[] {
+  const services = new Map<string, string>();
+  rows.forEach((row) => services.set(row.applicationServiceId, formatServiceName(row)));
+  return [...services.entries()]
+    .map(([id, label]) => ({ id, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function SeasonAcresTable({ rows }: { rows: SeasonAcresReportRow[] }) {
+  return (
+    <div className="px-4 pb-4 sm:px-5">
+      <table className="phone-stack w-full text-sm">
+        <thead>
+          <tr>
+            <th scope="col">Date</th>
+            <th scope="col">Grower</th>
+            <th scope="col">Field</th>
+            <th scope="col" className="text-right">Acres</th>
+            <th scope="col">Products in tank</th>
+            <th scope="col">Service</th>
+            <th scope="col">Billed by CRX</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const products = formatProductList(row);
+            const service = formatServiceName(row);
+            const billed = row.billsCustomer ? 'Yes' : 'No';
+            const spokenRow = `${dateOnly(row.sprayDate)} · ${row.customerName} · ${row.fieldName} · ${row.acres.toFixed(2)} ac · ${products} · ${service} · billed: ${billed.toLowerCase()}`;
+            return (
+              <tr key={row.workEntryId} aria-label={spokenRow}>
+                <td>{dateOnly(row.sprayDate)}</td>
+                <td data-label="Grower"><span className="font-medium">{row.customerName}</span></td>
+                <td data-label="Field">{row.fieldName}</td>
+                <td data-label="Acres" className="text-right tabular-nums">{row.acres.toFixed(2)} ac</td>
+                <td data-label="Products in tank">{products || 'No product details'}</td>
+                <td data-label="Service">{service}</td>
+                <td data-label="Billed by CRX">{billed}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AcresTotalsTable({ groupLabel, rows }: { groupLabel: string; rows: Array<{ label: string; acres: number }> }) {
+  return (
+    <table className="phone-stack w-full text-sm">
+      <thead>
+        <tr><th scope="col">{groupLabel}</th><th scope="col" className="text-right">Acres</th></tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr key={row.label}>
+            <td><span className="font-medium">{row.label}</span></td>
+            <td data-label="Acres" className="text-right tabular-nums">{row.acres.toFixed(2)} ac</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function SeasonAcresPanel({ rows }: { rows: SeasonAcresReportRow[] }) {
+  const serviceTotals = summarizeAcres(rows, formatServiceName);
+  const growerTotals = summarizeAcres(rows, (row) => row.customerName);
+  const totalAcres = rows.reduce((total, row) => total + row.acres, 0);
+  return (
+    <div className="space-y-5">
+      <SectionCard id="season-acres-rows" icon={<Sprout className="h-5 w-5" />} title="Season acres">
+        <div className="px-4 pt-4 text-sm text-secondary sm:px-5">
+          {rows.length} work entr{rows.length === 1 ? 'y' : 'ies'} · {totalAcres.toFixed(2)} ac total
+        </div>
+        <SeasonAcresTable rows={rows} />
+      </SectionCard>
+      <div className="grid gap-5 lg:grid-cols-2">
+        <SectionCard id="season-acres-by-service" icon={<Sprout className="h-5 w-5" />} title="Totals by service">
+          <div className="p-4 sm:p-5"><AcresTotalsTable groupLabel="Service" rows={serviceTotals} /></div>
+        </SectionCard>
+        <SectionCard id="season-acres-by-grower" icon={<Sprout className="h-5 w-5" />} title="Totals by grower">
+          <div className="p-4 sm:p-5"><AcresTotalsTable groupLabel="Grower" rows={growerTotals} /></div>
+        </SectionCard>
+      </div>
+    </div>
+  );
+}
+
+function BlendTable({ rows }: { rows: BlendReportRow[] }) {
+  return (
+    <div className="px-4 pb-4 sm:px-5">
+      <table className="phone-stack w-full text-sm">
+        <thead>
+          <tr>
+            <th scope="col">Date</th>
+            <th scope="col">Rig</th>
+            <th scope="col">Job(s)</th>
+            <th scope="col">Grower(s)</th>
+            <th scope="col">Product</th>
+            <th scope="col" className="text-right">Amount</th>
+            <th scope="col">Sourced from</th>
+            <th scope="col">Linked work</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const jobNames = blendJobs(row);
+            const growers = blendGrowers(row);
+            const date = dateOnly(row.confirmedAt);
+            const source = blendSource(row);
+            const spokenRow = `${date} · ${row.vehicleName || 'Rig not listed'} · ${jobNames} · ${growers} · ${row.productName} · ${formatAmount(row.amount)} ${row.unit} · sourced from ${source} · ${row.linkedWorkCount} linked work`;
+            return (
+              <tr
+                key={`${row.loadId}:${row.productId}:${row.sourceVendorId || 'stock'}`}
+                aria-label={spokenRow}
+                data-no-work={row.linkedWorkCount === 0 ? 'true' : 'false'}
+                className={row.linkedWorkCount === 0 ? 'border-l-4 border-amber-500 bg-amber-50' : undefined}
+              >
+                <td>{date}</td>
+                <td data-label="Rig">{row.vehicleName || 'Rig not listed'}</td>
+                <td data-label="Job(s)">{jobNames}</td>
+                <td data-label="Grower(s)">{growers}</td>
+                <td data-label="Product"><span className="font-medium">{row.productName}</span></td>
+                <td data-label="Amount" className="text-right tabular-nums">{formatAmount(row.amount)} {row.unit}</td>
+                <td data-label="Sourced from">{source}</td>
+                <td data-label="Linked work">
+                  {row.linkedWorkCount === 0 ? <span className="font-semibold text-amber-800">0 · No work linked</span> : row.linkedWorkCount}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ReportSkeleton() {
+  return (
+    <div aria-label="Loading report" className="space-y-3 px-5 py-6">
+      {[0, 1, 2, 3].map((row) => <div key={row} className="h-8 animate-pulse rounded bg-gray-100" />)}
+    </div>
+  );
+}
+
+function SeasonPanel({ state, rows, onRetry }: { state: LoadState; rows: SeasonAcresReportRow[]; onRetry: () => void }) {
+  if (state === 'loading') return <ReportSkeleton />;
+  if (state === 'unavailable') return <EmptyState title={REPORTS_UNAVAILABLE_MESSAGE} />;
+  if (state === 'failed') return <LoadFailedState title="Season acres could not be loaded" onRetry={onRetry} />;
+  if (rows.length === 0) return <EmptyState icon={<Sprout className="h-6 w-6" />} title="No season acres found" description="No sprayed work entries were returned for these filters." />;
+  return <SeasonAcresPanel rows={rows} />;
+}
+
+function BlendPanel({ state, rows, onRetry }: { state: LoadState; rows: BlendReportRow[]; onRetry: () => void }) {
+  if (state === 'loading') return <ReportSkeleton />;
+  if (state === 'unavailable') return <EmptyState title={REPORTS_UNAVAILABLE_MESSAGE} />;
+  if (state === 'failed') return <LoadFailedState title="The blend report could not be loaded" onRetry={onRetry} />;
+  if (rows.length === 0) return <EmptyState icon={<Beaker className="h-6 w-6" />} title="No blend loads found" description="No loads were returned for this season and date range." />;
+  return (
+    <SectionCard id="blend-report-rows" icon={<Beaker className="h-5 w-5" />} title="Blend">
+      <div className="px-4 pt-4 text-sm text-secondary sm:px-5">One row per load, product and source. Shared loads list all linked jobs and growers once per row.</div>
+      <BlendTable rows={rows} />
+    </SectionCard>
+  );
+}
+
+function toSeasonCsvRows(rows: SeasonAcresReportRow[]): SeasonCsvRow[] {
+  return rows.map((row) => ({
+    date: dateOnly(row.sprayDate),
+    grower: row.customerName,
+    field: row.fieldName,
+    acres: row.acres,
+    products: formatProductList(row),
+    service: formatServiceName(row),
+    billedByCrx: row.billsCustomer ? 'Yes' : 'No',
+  }));
+}
+
+function toBlendCsvRows(rows: BlendReportRow[]): BlendCsvRow[] {
+  return rows.map((row) => ({
+    date: dateOnly(row.confirmedAt),
+    rig: row.vehicleName || 'Rig not listed',
+    jobs: blendJobs(row),
+    growers: blendGrowers(row),
+    product: row.productName,
+    amount: row.amount,
+    unit: row.unit,
+    source: blendSource(row),
+    linkedWorkCount: row.linkedWorkCount,
+  }));
+}
+
+function exportSeasonCsv(rows: SeasonAcresReportRow[]): void {
+  exportToCSV(toSeasonCsvRows(rows), [
+    { key: 'date', header: 'Date' },
+    { key: 'grower', header: 'Grower' },
+    { key: 'field', header: 'Field' },
+    { key: 'acres', header: 'Acres', format: (value) => Number(value).toFixed(2) },
+    { key: 'products', header: 'Products in tank' },
+    { key: 'service', header: 'Service' },
+    { key: 'billedByCrx', header: 'Billed by CRX' },
+  ], 'field_season_acres');
+}
+
+function exportBlendCsv(rows: BlendReportRow[]): void {
+  exportToCSV(toBlendCsvRows(rows), [
+    { key: 'date', header: 'Date' },
+    { key: 'rig', header: 'Rig' },
+    { key: 'jobs', header: 'Job(s)' },
+    { key: 'growers', header: 'Grower(s)' },
+    { key: 'product', header: 'Product' },
+    { key: 'amount', header: 'Amount' },
+    { key: 'unit', header: 'Unit' },
+    { key: 'source', header: 'Sourced from' },
+    { key: 'linkedWorkCount', header: 'Linked work count' },
+  ], 'field_blend_report');
+}
+
+function reportRowCount(tab: ReportTab, acresRows: SeasonAcresReportRow[], blendRows: BlendReportRow[]): number {
+  return tab === 'acres' ? acresRows.length : blendRows.length;
+}
+
+export default function FieldSeasonReports() {
+  const { toast } = useToast();
+  const [tab, setTab] = useState<ReportTab>('acres');
+  const [season, setSeason] = useState(computeSeason());
+  const [serviceId, setServiceId] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [retryVersion, setRetryVersion] = useState(0);
+  const [seasonState, setSeasonState] = useState<LoadState>('loading');
+  const [blendState, setBlendState] = useState<LoadState>('loading');
+  const [seasonRows, setSeasonRows] = useState<SeasonAcresReportRow[]>([]);
+  const [allSeasonRows, setAllSeasonRows] = useState<SeasonAcresReportRow[]>([]);
+  const [blendRows, setBlendRows] = useState<BlendReportRow[]>([]);
+
+  useEffect(() => {
+    if (tab !== 'acres') return undefined;
+    let current = true;
+    setSeasonState('loading');
+    loadSeasonAcresReport(season, serviceId || null)
+      .then((result: ReportReadResult<SeasonAcresReportRow>) => {
+        if (!current) return;
+        setSeasonRows(result.rows);
+        if (!serviceId) setAllSeasonRows(result.rows);
+        setSeasonState(result.status === 'available' ? 'ready' : 'unavailable');
+      })
+      .catch((error: unknown) => {
+        if (!current) return;
+        Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_field_season_acres_report' } });
+        setSeasonState('failed');
+      });
+    return () => { current = false; };
+  }, [tab, season, serviceId, retryVersion]);
+
+  useEffect(() => {
+    if (tab !== 'blend') return undefined;
+    let current = true;
+    setBlendState('loading');
+    loadBlendReport(season, fromDate || null, toDate || null)
+      .then((result: ReportReadResult<BlendReportRow>) => {
+        if (!current) return;
+        setBlendRows(result.rows);
+        setBlendState(result.status === 'available' ? 'ready' : 'unavailable');
+      })
+      .catch((error: unknown) => {
+        if (!current) return;
+        Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_field_blend_report' } });
+        setBlendState('failed');
+      });
+    return () => { current = false; };
+  }, [tab, season, fromDate, toDate, retryVersion]);
+
+  const serviceChoices = useMemo(() => serviceOptions(allSeasonRows), [allSeasonRows]);
+  const currentState = tab === 'acres' ? seasonState : blendState;
+  const currentCount = reportRowCount(tab, seasonRows, blendRows);
+
+  function downloadCsv(): void {
+    if (tab === 'acres') exportSeasonCsv(seasonRows);
+    else exportBlendCsv(blendRows);
+    toast('success', `${tab === 'acres' ? 'Season acres' : 'Blend'} CSV downloaded`);
+  }
+
+  function updateSeason(value: string): void {
+    if (!/^\d{4}$/.test(value)) return;
+    const nextSeason = Number(value);
+    if (!Number.isInteger(nextSeason) || nextSeason < 1900 || nextSeason > 2200) return;
+    setSeason(nextSeason);
+    setServiceId('');
+    setAllSeasonRows([]);
+  }
+
+  const retry = () => setRetryVersion((version) => version + 1);
+
+  return (
+    <div className="space-y-6">
+      <style>{`
+        @media print {
+          body * { visibility: hidden !important; }
+          .field-season-report-print, .field-season-report-print * { visibility: visible !important; }
+          .field-season-report-print { position: absolute !important; inset: 0 !important; width: 100% !important; padding: 0 !important; }
+          .field-report-screen-controls { display: none !important; }
+          .field-season-report-print tr { break-inside: avoid; }
+        }
+      `}</style>
+      <div className="field-season-report-print space-y-6">
+        <PageHeader
+          title="Field"
+          accent="Reports"
+          large
+          subtitle="Review sprayed acres and blend loads by season. Cancelled jobs and closed unsprayed acres are excluded by the field database."
+          actions={(
+            <div className="field-report-screen-controls flex gap-2">
+              <Button type="button" variant="secondary" icon={<Printer className="h-4 w-4" />} onClick={() => window.print()} disabled={currentState !== 'ready' || currentCount === 0}>
+                Print
+              </Button>
+              <Button type="button" variant="secondary" icon={<Download className="h-4 w-4" />} onClick={downloadCsv} disabled={currentState !== 'ready' || currentCount === 0}>
+                Download CSV
+              </Button>
+            </div>
+          )}
+        />
+
+        <div className="field-report-screen-controls space-y-4">
+          <div role="tablist" aria-label="Field reports" className="flex gap-2 border-b border-gray-200">
+            <button type="button" role="tab" aria-selected={tab === 'acres'} onClick={() => setTab('acres')} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'acres' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
+              Season acres
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'blend'} onClick={() => setTab('blend')} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'blend' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
+              Blend
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-end gap-4 rounded-lg border border-gray-200 bg-white p-4">
+            <label className="flex flex-col gap-1 text-sm font-medium text-nav-dark">
+              Season
+              <input type="number" min="1900" max="2200" step="1" value={season} onChange={(event) => updateSeason(event.target.value)} className="h-10 w-32 rounded-lg border border-gray-300 px-3" />
+            </label>
+            {tab === 'acres' ? (
+              <label className="flex flex-col gap-1 text-sm font-medium text-nav-dark">
+                Application service
+                <select value={serviceId} onChange={(event) => setServiceId(event.target.value)} className="h-10 min-w-52 rounded-lg border border-gray-300 bg-white px-3">
+                  <option value="">All services</option>
+                  {serviceChoices.map((service) => <option key={service.id} value={service.id}>{service.label}</option>)}
+                </select>
+              </label>
+            ) : (
+              <>
+                <label className="flex flex-col gap-1 text-sm font-medium text-nav-dark">
+                  From
+                  <input type="date" value={fromDate} max={toDate || undefined} onChange={(event) => setFromDate(event.target.value)} className="h-10 rounded-lg border border-gray-300 px-3" />
+                </label>
+                <label className="flex flex-col gap-1 text-sm font-medium text-nav-dark">
+                  To
+                  <input type="date" value={toDate} min={fromDate || undefined} onChange={(event) => setToDate(event.target.value)} className="h-10 rounded-lg border border-gray-300 px-3" />
+                </label>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-label={tab === 'acres' ? 'Season acres report' : 'Blend report'}>
+          {tab === 'acres'
+            ? <SeasonPanel state={seasonState} rows={seasonRows} onRetry={retry} />
+            : <BlendPanel state={blendState} rows={blendRows} onRetry={retry} />}
+        </div>
+      </div>
+    </div>
+  );
+}

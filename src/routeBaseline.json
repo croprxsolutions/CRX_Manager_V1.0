@@ -641,6 +641,22 @@
         "driver, field-profitability denied": "/ shows / (index)"
       }
     },
+    "/field-season-reports": {
+      "url": "/field-season-reports",
+      "pageKey": "field-season-reports",
+      "page": {
+        "type": "lazy pages/FieldSeasonReports"
+      },
+      "access": {
+        "admin": "/field-season-reports shows /field-season-reports",
+        "sales_rep": "/field-season-reports shows /field-season-reports",
+        "sales_rep, field-season-reports denied": "/ shows / (index)",
+        "applicator": "/ shows / (index)",
+        "applicator, field-season-reports denied": "/ shows / (index)",
+        "driver": "/ shows / (index)",
+        "driver, field-season-reports denied": "/ shows / (index)"
+      }
+    },
     "/fields": {
       "url": "/fields",
       "pageKey": "fields",
@@ -3895,6 +3911,16 @@
         ]
       },
       {
+        "key": "field-season-reports",
+        "path": "/field-season-reports",
+        "label": "Season Acres & Blend Reports",
+        "category": "Spray Fields",
+        "roles": [
+          "admin",
+          "sales_rep"
+        ]
+      },
+      {
         "key": "customers",
         "path": "/customers",
         "label": "Customers",
@@ -4322,6 +4348,7 @@
           "program-tracker",
           "recipes",
           "field",
+          "field-season-reports",
           "customers",
           "call-lists",
           "fields",
@@ -4394,6 +4421,7 @@
           "program-tracker",
           "recipes",
           "field",
+          "field-season-reports",
           "customers",
           "call-lists",
           "fields",

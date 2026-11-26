@@ -127,6 +127,7 @@ const officeNavigation: NavEntry[] = [
         { path: '/program-tracker', label: 'Program Tracker', icon: <CalendarCheck className="w-4 h-4" /> },
         { path: '/recipes', label: 'Blend Recipes', icon: <Beaker className="w-4 h-4" /> },
         { path: '/field', label: 'Field Crew View', icon: <MapPin className="w-4 h-4" /> },
+        { path: '/field-season-reports', label: 'Season Reports', icon: <BarChart3 className="w-4 h-4" /> },
       ],
     },
   },

@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import FieldSeasonReports from './FieldSeasonReports';
+
+const mocks = vi.hoisted(() => ({
+  loadSeasonAcresReport: vi.fn(),
+  loadBlendReport: vi.fn(),
+  toast: vi.fn(),
+}));
+
+vi.mock('../lib/fieldSeasonReportsApi', () => ({
+  loadSeasonAcresReport: mocks.loadSeasonAcresReport,
+  loadBlendReport: mocks.loadBlendReport,
+}));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
+
+const acresRows = [
+  {
+    workEntryId: 'work-1', sprayDate: '2027-04-12', jobId: 'job-1', jobNumber: 'J-1001',
+    customerId: 'customer-1', customerName: 'Grower 1', fieldId: 'field-1', fieldName: 'Field A',
+    acres: 49, products: [{ productId: 'product-1', name: 'X', amount: 12.4649, unit: 'gal' }],
+    applicationServiceId: 'service-custom', serviceName: 'Custom applicator', billsCustomer: false, outsideVendorName: 'V',
+  },
+  {
+    workEntryId: 'work-2', sprayDate: '2027-04-13', jobId: 'job-2', jobNumber: 'J-1002',
+    customerId: 'customer-2', customerName: 'Grower 2', fieldId: 'field-2', fieldName: 'Field B',
+    acres: 10.5, products: [{ productId: 'product-2', name: 'Y', amount: 2, unit: 'gal' }],
+    applicationServiceId: 'service-crx', serviceName: 'CRX application', billsCustomer: true, outsideVendorName: null,
+  },
+];
+
+const blendRows = [
+  {
+    loadId: 'load-shared', confirmedAt: '2027-04-12T10:00:00Z', vehicleName: 'Rig 1',
+    jobs: [
+      { jobId: 'job-1', jobNumber: 'J-1001', customerName: 'Grower 1' },
+      { jobId: 'job-2', jobNumber: 'J-1002', customerName: 'Grower 2' },
+    ],
+    productId: 'product-1', productName: 'Z', amount: 10, unit: 'gal',
+    sourceVendorId: 'vendor-1', sourceVendorName: 'Vendor V', linkedWorkCount: 2,
+  },
+  {
+    loadId: 'load-unlinked', confirmedAt: '2027-04-13T10:00:00Z', vehicleName: 'Rig 2', jobs: [],
+    productId: 'product-2', productName: 'X', amount: 5, unit: 'gal',
+    sourceVendorId: null, sourceVendorName: null, linkedWorkCount: 0,
+  },
+];
+
+async function readBlob(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.loadSeasonAcresReport.mockResolvedValue({ status: 'available', rows: acresRows });
+  mocks.loadBlendReport.mockResolvedValue({ status: 'available', rows: blendRows });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('FieldSeasonReports', () => {
+  it('shows the S34 example row, service and grower totals, and the copied billed flag without a cost column', async () => {
+    render(<FieldSeasonReports />);
+
+    const exampleRow = await screen.findByRole('row', {
+      name: '2027-04-12 · Grower 1 · Field A · 49.00 ac · X 12.4649 gal · Custom applicator V · billed: no',
+    });
+    expect(within(exampleRow).getByText('No')).toBeInTheDocument();
+    const crxRow = screen.getByRole('row', { name: /2027-04-13 · Grower 2 · Field B/ });
+    expect(within(crxRow).getByText('Yes')).toBeInTheDocument();
+    expect(screen.getByText('Totals by service')).toBeInTheDocument();
+    expect(screen.getByText('Totals by grower')).toBeInTheDocument();
+    expect(screen.getAllByText('49.00 ac').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('columnheader', { name: 'Billed by CRX' })).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: /cost|price/i })).not.toBeInTheDocument();
+  });
+
+  it('shows the waiting empty state when the report RPC is missing', async () => {
+    mocks.loadSeasonAcresReport.mockResolvedValue({ status: 'unavailable', rows: [] });
+    render(<FieldSeasonReports />);
+    expect(await screen.findByText('These reports are not available yet — waiting for the field database.')).toBeInTheDocument();
+  });
+
+  it('sends service and blend date filters with their report reads', async () => {
+    render(<FieldSeasonReports />);
+    await screen.findByRole('row', { name: /Grower 1 · Field A/ });
+
+    fireEvent.change(screen.getByLabelText('Application service'), { target: { value: 'service-custom' } });
+    await waitFor(() => expect(mocks.loadSeasonAcresReport).toHaveBeenLastCalledWith(expect.any(Number), 'service-custom'));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
+    await screen.findByRole('row', { name: /J-1001, J-1002/ });
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2027-04-01' } });
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2027-04-30' } });
+    await waitFor(() => expect(mocks.loadBlendReport).toHaveBeenLastCalledWith(expect.any(Number), '2027-04-01', '2027-04-30'));
+  });
+
+  it('renders shared blend work in one row and highlights a load with no linked work', async () => {
+    render(<FieldSeasonReports />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
+
+    const sharedRow = await screen.findByRole('row', { name: /J-1001, J-1002 · Grower 1, Grower 2/ });
+    expect(within(sharedRow).getByText('10 gal')).toBeInTheDocument();
+    expect(within(sharedRow).getByText('Vendor V')).toBeInTheDocument();
+    expect(within(sharedRow).getByText('2')).toBeInTheDocument();
+    expect(sharedRow).toHaveAttribute('data-no-work', 'false');
+
+    const unlinkedRow = screen.getByRole('row', { name: /No work linked/ });
+    expect(unlinkedRow).toHaveAttribute('data-no-work', 'true');
+    expect(unlinkedRow).toHaveClass('bg-amber-50');
+    expect(within(unlinkedRow).getByText(/0 · No work linked/)).toBeInTheDocument();
+  });
+
+  it('prints and downloads the season and blend CSV contents', async () => {
+    const blobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      blobs.push(blob);
+      return `blob:report-${blobs.length}`;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+    render(<FieldSeasonReports />);
+
+    await screen.findByRole('row', { name: /Grower 1 · Field A/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Print' }));
+    expect(print).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    await waitFor(() => expect(blobs).toHaveLength(1));
+    const seasonCsv = await readBlob(blobs[0]);
+    expect(seasonCsv).toContain('"Date","Grower","Field","Acres","Products in tank","Service","Billed by CRX"');
+    expect(seasonCsv).toContain('"2027-04-12","Grower 1","Field A","49.00","X 12.4649 gal","Custom applicator V","No"');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
+    await screen.findByRole('row', { name: /J-1001, J-1002/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    await waitFor(() => expect(blobs).toHaveLength(2));
+    const blendCsv = await readBlob(blobs[1]);
+    expect(blendCsv).toContain('"Date","Rig","Job(s)","Grower(s)","Product","Amount","Unit","Sourced from","Linked work count"');
+    expect(blendCsv).toContain('"2027-04-12","Rig 1","J-1001, J-1002","Grower 1, Grower 2","Z",10,"gal","Vendor V",2');
+  });
+});

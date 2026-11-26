@@ -54,7 +54,13 @@ const H = vi.hoisted(() => {
     from: () => makeBuilder(),
     // Chainable like a table read: a page may page a function's rows with
     // .order().range() (Goal 4), and awaiting it still resolves { data: [], error: null }.
-    rpc: () => makeBuilder(),
+    // EPA setup needs its preview RPC's object shape to render the empty case.
+    rpc: (name: string) => name === 'preview_epa_registration_seed'
+      ? Promise.resolve({
+        data: { registrations: [], invalid_numbers: [], registration_count: 0, disagreement_count: 0, fingerprint: 'smoke', rup_default: 'no' },
+        error: null,
+      })
+      : makeBuilder(),
     auth: {
       getUser: () => Promise.resolve({ data: { user: { id: 'u' } }, error: null }),
       getSession: () => Promise.resolve({ data: { session: null }, error: null }),
@@ -93,6 +99,7 @@ vi.mock('../../lib/db', async (importOriginal) => {
   return {
     ...actual,
     supabase: H.supabaseStub,
+    supabaseUntyped: H.supabaseStub,
     checkMutationResult: vi.fn(),
     assertRpcResult: (d: unknown) => d,
   };
@@ -221,6 +228,7 @@ const COVERED = new Set<string>([
   'FieldAppSplitInvoiceEditor',
   'FieldApplicationInvoice',
   'FieldProfitability',
+  'FieldSeasonReports',
   'FieldSetup',
   'Fields',
   'FinancialDashboard',

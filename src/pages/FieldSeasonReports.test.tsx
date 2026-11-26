@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import FieldSeasonReports from './FieldSeasonReports';
+import { computeSeason } from '../utils/season';
 
 const mocks = vi.hoisted(() => ({
   loadSeasonAcresReport: vi.fn(),
@@ -57,8 +58,8 @@ async function readBlob(blob: Blob): Promise<string> {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.loadSeasonAcresReport.mockResolvedValue({ status: 'available', rows: acresRows });
-  mocks.loadBlendReport.mockResolvedValue({ status: 'available', rows: blendRows });
+  mocks.loadSeasonAcresReport.mockResolvedValue({ status: 'available', rows: acresRows, skippedCount: 0 });
+  mocks.loadBlendReport.mockResolvedValue({ status: 'available', rows: blendRows, skippedCount: 0 });
 });
 
 afterEach(() => {
@@ -83,6 +84,45 @@ describe('FieldSeasonReports', () => {
     expect(screen.queryByRole('columnheader', { name: /cost|price/i })).not.toBeInTheDocument();
   });
 
+  it('keeps separate grower and service totals when display names match', async () => {
+    const rows = [
+      { ...acresRows[0], workEntryId: 'work-green-1', customerId: 'customer-green-1', customerName: 'Green Acres', acres: 10, applicationServiceId: 'service-one', serviceName: 'Custom applicator', outsideVendorName: null },
+      { ...acresRows[1], workEntryId: 'work-green-2', customerId: 'customer-green-2', customerName: 'Green Acres', acres: 20, applicationServiceId: 'service-two', serviceName: 'Custom applicator' },
+      { ...acresRows[1], workEntryId: 'work-no-service', customerId: 'customer-no-service', customerName: 'Other grower', acres: 5, applicationServiceId: null, serviceName: null },
+    ];
+    mocks.loadSeasonAcresReport.mockResolvedValue({ status: 'available', rows, skippedCount: 0 });
+    render(<FieldSeasonReports />);
+
+    await screen.findByRole('row', { name: /Green Acres · Field A/ });
+    const growerSection = document.getElementById('season-acres-by-grower');
+    const serviceSection = document.getElementById('season-acres-by-service');
+    expect(growerSection).not.toBeNull();
+    expect(serviceSection).not.toBeNull();
+    const growerRows = within(growerSection!).getAllByRole('row');
+    expect(within(growerRows[1]).getByText('Green Acres')).toBeInTheDocument();
+    expect(within(growerRows[1]).getByText('10.00 ac')).toBeInTheDocument();
+    expect(within(growerRows[2]).getByText('Green Acres')).toBeInTheDocument();
+    expect(within(growerRows[2]).getByText('20.00 ac')).toBeInTheDocument();
+
+    const serviceRows = within(serviceSection!).getAllByRole('row');
+    expect(within(serviceRows[1]).getByText('Custom applicator')).toBeInTheDocument();
+    expect(within(serviceRows[1]).getByText('10.00 ac')).toBeInTheDocument();
+    expect(within(serviceRows[2]).getByText('Custom applicator')).toBeInTheDocument();
+    expect(within(serviceRows[2]).getByText('20.00 ac')).toBeInTheDocument();
+    expect(within(serviceRows[3]).getByText('No service')).toBeInTheDocument();
+    expect(within(serviceRows[3]).getByText('5.00 ac')).toBeInTheDocument();
+  });
+
+  it('warns when season or blend rows were skipped', async () => {
+    mocks.loadSeasonAcresReport.mockResolvedValue({ status: 'available', rows: acresRows, skippedCount: 2 });
+    mocks.loadBlendReport.mockResolvedValue({ status: 'available', rows: blendRows, skippedCount: 3 });
+    render(<FieldSeasonReports />);
+
+    expect(await screen.findByText('2 rows could not be read and are not in these totals — tell the office admin')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
+    expect(await screen.findByText('3 rows could not be read and are not in these totals — tell the office admin')).toBeInTheDocument();
+  });
+
   it('shows the waiting empty state when the report RPC is missing', async () => {
     mocks.loadSeasonAcresReport.mockResolvedValue({ status: 'unavailable', rows: [] });
     render(<FieldSeasonReports />);
@@ -103,6 +143,36 @@ describe('FieldSeasonReports', () => {
     await waitFor(() => expect(mocks.loadBlendReport).toHaveBeenLastCalledWith(expect.any(Number), '2027-04-01', '2027-04-30'));
   });
 
+  it('accepts a season typed one digit at a time and disables export while the new rows load', async () => {
+    const currentSeason = computeSeason();
+    const nextSeason = currentSeason + 1;
+    let resolveNextSeason: ((result: { status: 'available'; rows: typeof acresRows; skippedCount: number }) => void) | undefined;
+    mocks.loadSeasonAcresReport.mockImplementation((requestedSeason: number) => {
+      if (requestedSeason === nextSeason) {
+        return new Promise((resolve) => { resolveNextSeason = resolve; });
+      }
+      return Promise.resolve({ status: 'available', rows: acresRows, skippedCount: 0 });
+    });
+    render(<FieldSeasonReports />);
+    await screen.findByRole('row', { name: /Grower 1 · Field A/ });
+
+    const seasonInput = screen.getByLabelText('Season');
+    // Type one digit at a time: partial years must stay in the box.
+    fireEvent.change(seasonInput, { target: { value: '' } });
+    for (let n = 1; n <= 4; n += 1) {
+      fireEvent.change(seasonInput, { target: { value: String(nextSeason).slice(0, n) } });
+      expect(seasonInput).toHaveValue(String(nextSeason).slice(0, n));
+    }
+
+    expect(seasonInput).toHaveValue(String(nextSeason));
+    await waitFor(() => expect(mocks.loadSeasonAcresReport).toHaveBeenLastCalledWith(nextSeason, null));
+    expect(screen.getByRole('button', { name: 'Download CSV' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Print' })).toBeDisabled();
+    expect(resolveNextSeason).toBeDefined();
+    resolveNextSeason?.({ status: 'available', rows: acresRows, skippedCount: 0 });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Download CSV' })).toBeEnabled());
+  });
+
   it('renders shared blend work in one row and highlights a load with no linked work', async () => {
     render(<FieldSeasonReports />);
     fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
@@ -117,6 +187,19 @@ describe('FieldSeasonReports', () => {
     expect(unlinkedRow).toHaveAttribute('data-no-work', 'true');
     expect(unlinkedRow).toHaveClass('bg-amber-50');
     expect(within(unlinkedRow).getByText(/0 · No work linked/)).toBeInTheDocument();
+  });
+
+  it('shows blend confirmation timestamps as Chicago calendar dates', async () => {
+    mocks.loadBlendReport.mockResolvedValue({
+      status: 'available',
+      rows: [{ ...blendRows[0], confirmedAt: '2027-04-12T02:00:00Z' }],
+      skippedCount: 0,
+    });
+    render(<FieldSeasonReports />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
+
+    const row = await screen.findByRole('row', { name: /2027-04-11 · Rig 1/ });
+    expect(within(row).getByText('2027-04-11')).toBeInTheDocument();
   });
 
   it('prints and downloads the season and blend CSV contents', async () => {

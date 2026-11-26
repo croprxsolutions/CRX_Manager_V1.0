@@ -30,18 +30,20 @@ describe('field season reports API', () => {
 
   it('returns unavailable when either report function is not installed', async () => {
     dbMocks.rpc.mockResolvedValueOnce({ data: null, error: { code: 'PGRST202' } });
-    await expect(loadSeasonAcresReport(2027)).resolves.toEqual({ status: 'unavailable', rows: [] });
+    await expect(loadSeasonAcresReport(2027)).resolves.toEqual({ status: 'unavailable', rows: [], skippedCount: 0 });
 
     dbMocks.rpc.mockResolvedValueOnce({ data: null, error: { code: '42883' } });
-    await expect(loadBlendReport(2027)).resolves.toEqual({ status: 'unavailable', rows: [] });
+    await expect(loadBlendReport(2027)).resolves.toEqual({ status: 'unavailable', rows: [], skippedCount: 0 });
   });
 
   it('passes the season and optional application service to the acres RPC and skips malformed rows', async () => {
     dbMocks.rpc.mockResolvedValueOnce({
       data: [
-        validAcresRow,
+        { ...validAcresRow, acres: '49', products: [{ product_id: 'product-1', name: 'X', amount: '12.4649', unit: 'gal' }] },
+        { ...validAcresRow, work_entry_id: 'work-no-service', application_service_id: null, service_name: null },
         { ...validAcresRow, work_entry_id: '' },
         { ...validAcresRow, work_entry_id: 'work-bad-product', products: [{ product_id: 'p', name: 'X', amount: 'bad', unit: 'gal' }] },
+        { ...validAcresRow, work_entry_id: 'work-bad-number', acres: '0x10' },
         null,
       ],
       error: null,
@@ -54,7 +56,8 @@ describe('field season reports API', () => {
       p_application_service_id: 'service-1',
     });
     expect(result.status).toBe('available');
-    expect(result.rows).toHaveLength(1);
+    expect(result.skippedCount).toBe(4);
+    expect(result.rows).toHaveLength(2);
     expect(result.rows[0]).toMatchObject({
       workEntryId: 'work-1',
       customerName: 'Grower 1',
@@ -62,6 +65,7 @@ describe('field season reports API', () => {
       billsCustomer: false,
       products: [{ name: 'X', amount: 12.4649, unit: 'gal' }],
     });
+    expect(result.rows[1]).toMatchObject({ applicationServiceId: null, serviceName: null });
   });
 
   it('passes the season and date range to the blend RPC and skips invalid load rows', async () => {
@@ -77,13 +81,18 @@ describe('field season reports API', () => {
           ],
           product_id: 'product-1',
           product_name: 'Z',
-          amount: 10,
+          amount: '10.25',
           unit: 'gal',
           source_vendor_id: 'vendor-1',
           source_vendor_name: 'Vendor V',
-          linked_work_count: 2,
+          linked_work_count: '2',
         },
         { load_id: 'bad-load', linked_work_count: -1 },
+        { load_id: 'non-decimal-count', linked_work_count: '0x2' },
+        {
+          load_id: 'bad-time', confirmed_at: 'not a time', jobs: [], product_id: 'p', product_name: 'Z',
+          amount: 1, unit: 'gal', source_vendor_id: null, source_vendor_name: null, linked_work_count: 0,
+        },
       ],
       error: null,
     });
@@ -96,12 +105,14 @@ describe('field season reports API', () => {
       p_to: '2027-04-30',
     });
     expect(result.status).toBe('available');
+    expect(result.skippedCount).toBe(3);
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]).toMatchObject({
       loadId: 'load-1',
       jobs: [{ jobNumber: 'J-1001' }, { jobNumber: 'J-1002' }],
       sourceVendorName: 'Vendor V',
       linkedWorkCount: 2,
+      amount: 10.25,
     });
   });
 });

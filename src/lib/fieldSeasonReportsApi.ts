@@ -18,8 +18,8 @@ export interface SeasonAcresReportRow {
   fieldName: string;
   acres: number;
   products: SeasonAcresProduct[];
-  applicationServiceId: string;
-  serviceName: string;
+  applicationServiceId: string | null;
+  serviceName: string | null;
   billsCustomer: boolean;
   outsideVendorName: string | null;
 }
@@ -45,8 +45,8 @@ export interface BlendReportRow {
 }
 
 export type ReportReadResult<T> =
-  | { status: 'available'; rows: T[] }
-  | { status: 'unavailable'; rows: [] };
+  | { status: 'available'; rows: T[]; skippedCount: number }
+  | { status: 'unavailable'; rows: []; skippedCount: 0 };
 
 const TODO_CONFIRM_FIELD_SEASON_ACRES_REPORT_RPC = 'field_season_acres_report';
 const TODO_CONFIRM_FIELD_BLEND_REPORT_RPC = 'field_blend_report';
@@ -64,8 +64,16 @@ function nullableString(value: unknown): string | null {
   return nonEmptyString(value);
 }
 
+function finiteNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function finiteNonNegativeNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+  const parsed = finiteNumber(value);
+  return parsed !== null && parsed >= 0 ? parsed : null;
 }
 
 function isMissingRpc(error: unknown): boolean {
@@ -76,13 +84,19 @@ function isMissingRpc(error: unknown): boolean {
 function readRows<T>(
   value: unknown,
   parseRow: (row: Record<string, unknown>) => T | null,
-): T[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    if (!isRecord(item)) return [];
+): { rows: T[]; skippedCount: number } {
+  if (!Array.isArray(value)) return { rows: [], skippedCount: 0 };
+  let skippedCount = 0;
+  const rows = value.flatMap((item) => {
+    if (!isRecord(item)) {
+      skippedCount += 1;
+      return [];
+    }
     const parsed = parseRow(item);
+    if (!parsed) skippedCount += 1;
     return parsed ? [parsed] : [];
   });
+  return { rows, skippedCount };
 }
 
 function parseSeasonProduct(value: unknown): SeasonAcresProduct | null {
@@ -104,11 +118,15 @@ function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow
   const fieldId = nonEmptyString(row.field_id);
   const fieldName = nonEmptyString(row.field_name);
   const acres = finiteNonNegativeNumber(row.acres);
-  const applicationServiceId = nonEmptyString(row.application_service_id);
-  const serviceName = nonEmptyString(row.service_name);
+  const applicationServiceId = nullableString(row.application_service_id);
+  const serviceName = nullableString(row.service_name);
   if (
     !workEntryId || !sprayDate || !jobId || !customerId || !customerName || !fieldId || !fieldName ||
-    acres === null || !applicationServiceId || !serviceName || typeof row.bills_customer !== 'boolean' ||
+    acres === null || row.application_service_id === undefined ||
+    (row.application_service_id !== null && !applicationServiceId) ||
+    (row.service_name !== null && row.service_name !== undefined && !serviceName) ||
+    (applicationServiceId !== null && !serviceName) ||
+    typeof row.bills_customer !== 'boolean' ||
     !Array.isArray(row.products)
   ) return null;
 
@@ -147,10 +165,10 @@ function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | nul
   const productName = nonEmptyString(row.product_name);
   const amount = finiteNonNegativeNumber(row.amount);
   const unit = nonEmptyString(row.unit);
-  const linkedWorkCount = row.linked_work_count;
+  const linkedWorkCount = finiteNumber(row.linked_work_count);
   if (
-    !loadId || !confirmedAt || !productId || !productName || amount === null || !unit ||
-    !Array.isArray(row.jobs) || !Number.isInteger(linkedWorkCount) || (linkedWorkCount as number) < 0
+    !loadId || !confirmedAt || Number.isNaN(Date.parse(confirmedAt)) || !productId || !productName || amount === null || !unit ||
+    !Array.isArray(row.jobs) || linkedWorkCount === null || !Number.isInteger(linkedWorkCount) || linkedWorkCount < 0
   ) return null;
 
   const jobs = row.jobs.map(parseBlendJob);
@@ -166,7 +184,7 @@ function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | nul
     unit,
     sourceVendorId: nullableString(row.source_vendor_id),
     sourceVendorName: nullableString(row.source_vendor_name),
-    linkedWorkCount: linkedWorkCount as number,
+    linkedWorkCount,
   };
 }
 
@@ -177,11 +195,11 @@ async function callReport<T>(
 ): Promise<ReportReadResult<T>> {
   const { data, error } = await supabaseUntyped.rpc(rpcName, args);
   if (error) {
-    if (isMissingRpc(error)) return { status: 'unavailable', rows: [] };
+    if (isMissingRpc(error)) return { status: 'unavailable', rows: [], skippedCount: 0 };
     throw error;
   }
   const rows = assertRpcResult<unknown>(data, rpcName);
-  return { status: 'available', rows: readRows(rows, parseRow) };
+  return { status: 'available', ...readRows(rows, parseRow) };
 }
 
 export function loadSeasonAcresReport(

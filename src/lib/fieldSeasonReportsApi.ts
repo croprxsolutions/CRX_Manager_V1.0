@@ -53,8 +53,9 @@ export type ReportReadResult<T> =
   | { status: 'available'; rows: T[]; skippedCount: number }
   | { status: 'unavailable'; rows: []; skippedCount: 0 };
 
-const TODO_CONFIRM_FIELD_SEASON_ACRES_REPORT_RPC = 'field_season_acres_report';
-const TODO_CONFIRM_FIELD_BLEND_REPORT_RPC = 'field_blend_report';
+type ReportRpcRow = Record<string, unknown>;
+
+// TODO_CONFIRM
 const TODO_CONFIRM_BLEND_LOAD_INPUT_ID_KEY = 'load_input_id';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -199,52 +200,80 @@ function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | nul
   };
 }
 
-async function callReport<T>(
+function finishReport<T>(
+  result: { data: unknown; error: unknown },
   rpcName: string,
-  args: Record<string, unknown>,
-  orderBy: string[],
   parseRow: (row: Record<string, unknown>) => T | null,
-): Promise<ReportReadResult<T>> {
-  // Unique sort keys agreed with the field database lane, so pages never skip or repeat a row.
-  const { data, error } = await fetchAllRows<Record<string, unknown>>((from, to) => {
-    let query = supabaseUntyped.rpc(rpcName, args, { count: 'exact' });
-    for (const column of orderBy) query = query.order(column, { ascending: true });
-    return pageWithList(query.range(from, to)).then((page) => {
-      if (!page.error && typeof page.count !== 'number') {
-        return { data: null, error: { message: 'The report total could not be confirmed.' }, count: null };
-      }
-      return page;
-    });
-  });
+  assertResult: (data: unknown) => unknown,
+): ReportReadResult<T> {
+  const { data, error } = result;
   if (error) {
     if (isMissingRpc(error, rpcName)) return { status: 'unavailable', rows: [], skippedCount: 0 };
     throw error;
   }
-  const rows = assertRpcResult<unknown>(data, rpcName);
+  const rows = assertResult(data);
   return { status: 'available', ...readRows(rows, parseRow) };
 }
 
-export function loadSeasonAcresReport(
+export async function loadSeasonAcresReport(
   season: number,
   applicationServiceId: string | null = null,
 ): Promise<ReportReadResult<SeasonAcresReportRow>> {
-  return callReport(
-    TODO_CONFIRM_FIELD_SEASON_ACRES_REPORT_RPC,
-    { p_season: season, p_application_service_id: applicationServiceId },
-    ['spray_date', 'work_entry_id'],
+  // Unique sort keys agreed with the field database lane, so pages never skip or repeat a row.
+  const { data, error } = await fetchAllRows<ReportRpcRow>((from, to) =>
+    pageWithList(
+      supabaseUntyped.rpc('field_season_acres_report', {
+        p_season: season,
+        p_application_service_id: applicationServiceId,
+      }, { count: 'exact' })
+        .order('spray_date', { ascending: true })
+        .order('work_entry_id', { ascending: true })
+        .range(from, to),
+    ).then((page) => {
+      if (!page.error && typeof page.count !== 'number') {
+        return { data: null, error: { message: 'The report total could not be confirmed.' }, count: null };
+      }
+      return page;
+    }),
+  );
+  return finishReport(
+    { data, error },
+    'field_season_acres_report',
     parseSeasonAcresRow,
+    (result) => assertRpcResult<unknown>(result, 'field_season_acres_report'),
   );
 }
 
-export function loadBlendReport(
+export async function loadBlendReport(
   season: number,
   from: string | null = null,
   to: string | null = null,
 ): Promise<ReportReadResult<BlendReportRow>> {
-  return callReport(
-    TODO_CONFIRM_FIELD_BLEND_REPORT_RPC,
-    { p_season: season, p_from: from, p_to: to },
-    ['confirmed_at', 'load_id', 'product_id', 'source_vendor_id', TODO_CONFIRM_BLEND_LOAD_INPUT_ID_KEY],
+  // Unique sort keys agreed with the field database lane, so pages never skip or repeat a row.
+  const { data, error } = await fetchAllRows<ReportRpcRow>((fromRow, toRow) =>
+    pageWithList(
+      supabaseUntyped.rpc('field_blend_report', {
+        p_season: season,
+        p_from: from,
+        p_to: to,
+      }, { count: 'exact' })
+        .order('confirmed_at', { ascending: true })
+        .order('load_id', { ascending: true })
+        .order('product_id', { ascending: true })
+        .order('source_vendor_id', { ascending: true })
+        .order(TODO_CONFIRM_BLEND_LOAD_INPUT_ID_KEY, { ascending: true })
+        .range(fromRow, toRow),
+    ).then((page) => {
+      if (!page.error && typeof page.count !== 'number') {
+        return { data: null, error: { message: 'The report total could not be confirmed.' }, count: null };
+      }
+      return page;
+    }),
+  );
+  return finishReport(
+    { data, error },
+    'field_blend_report',
     parseBlendReportRow,
+    (result) => assertRpcResult<unknown>(result, 'field_blend_report'),
   );
 }

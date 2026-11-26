@@ -21,13 +21,13 @@ const acresRows = [
   {
     workEntryId: 'work-1', sprayDate: '2027-04-12', jobId: 'job-1', jobNumber: 'J-1001',
     customerId: 'customer-1', customerName: 'Grower 1', fieldId: 'field-1', fieldName: 'Field A',
-    acres: 49, products: [{ productId: 'product-1', name: 'X', amount: 12.4649, unit: 'gal' }],
+    acres: 49, acresHundredths: 4900n, products: [{ productId: 'product-1', name: 'X', amount: 12.4649, unit: 'gal' }],
     applicationServiceId: 'service-custom', serviceName: 'Custom applicator', billsCustomer: false, outsideVendorName: 'V',
   },
   {
     workEntryId: 'work-2', sprayDate: '2027-04-13', jobId: 'job-2', jobNumber: 'J-1002',
     customerId: 'customer-2', customerName: 'Grower 2', fieldId: 'field-2', fieldName: 'Field B',
-    acres: 10.5, products: [{ productId: 'product-2', name: 'Y', amount: 2, unit: 'gal' }],
+    acres: 10.5, acresHundredths: 1050n, products: [{ productId: 'product-2', name: 'Y', amount: 2, unit: 'gal' }],
     applicationServiceId: 'service-crx', serviceName: 'CRX application', billsCustomer: true, outsideVendorName: null,
   },
 ];
@@ -110,11 +110,25 @@ describe('FieldSeasonReports', () => {
     expect(screen.queryByRole('columnheader', { name: /cost|price/i })).not.toBeInTheDocument();
   });
 
+  it('rounds acre rows half-up and sums hundredths without binary float drift', async () => {
+    const rows = [
+      { ...acresRows[0], workEntryId: 'work-half-acre', acres: 1.005, acresHundredths: 101n },
+      { ...acresRows[1], workEntryId: 'work-tenth-1', customerId: 'customer-tenths', customerName: 'Tenth Grower', fieldName: 'Field C', acres: 0.1, acresHundredths: 10n, applicationServiceId: 'service-tenths', serviceName: 'Tenth service' },
+      { ...acresRows[1], workEntryId: 'work-tenth-2', customerId: 'customer-tenths', customerName: 'Tenth Grower', fieldName: 'Field D', acres: 0.2, acresHundredths: 20n, applicationServiceId: 'service-tenths', serviceName: 'Tenth service' },
+    ];
+    mocks.loadSeasonAcresReport.mockResolvedValue({ status: 'available', rows, skippedCount: 0 });
+    render(<FieldSeasonReports />);
+
+    expect(await screen.findByRole('row', { name: /Field A · 1\.01 ac/ })).toBeInTheDocument();
+    expect(screen.getByText(/3 work entries · 1\.31 ac total/)).toBeInTheDocument();
+    expect(screen.getAllByText('0.30 ac')).toHaveLength(2);
+  });
+
   it('keeps separate grower and service totals when display names match', async () => {
     const rows = [
-      { ...acresRows[0], workEntryId: 'work-green-1', customerId: 'customer-green-1', customerName: 'Green Acres', acres: 10, applicationServiceId: 'service-one', serviceName: 'Custom applicator', outsideVendorName: null },
-      { ...acresRows[1], workEntryId: 'work-green-2', customerId: 'customer-green-2', customerName: 'Green Acres', acres: 20, applicationServiceId: 'service-two', serviceName: 'Custom applicator' },
-      { ...acresRows[1], workEntryId: 'work-no-service', customerId: 'customer-no-service', customerName: 'Other grower', acres: 5, applicationServiceId: null, serviceName: null },
+      { ...acresRows[0], workEntryId: 'work-green-1', customerId: 'customer-green-1', customerName: 'Green Acres', acres: 10, acresHundredths: 1000n, applicationServiceId: 'service-one', serviceName: 'Custom applicator', outsideVendorName: null },
+      { ...acresRows[1], workEntryId: 'work-green-2', customerId: 'customer-green-2', customerName: 'Green Acres', acres: 20, acresHundredths: 2000n, applicationServiceId: 'service-two', serviceName: 'Custom applicator' },
+      { ...acresRows[1], workEntryId: 'work-no-service', customerId: 'customer-no-service', customerName: 'Other grower', acres: 5, acresHundredths: 500n, applicationServiceId: null, serviceName: null },
     ];
     mocks.loadSeasonAcresReport.mockResolvedValue({ status: 'available', rows, skippedCount: 0 });
     render(<FieldSeasonReports />);
@@ -211,6 +225,26 @@ describe('FieldSeasonReports', () => {
     expect(resolveNextSeason).toBeDefined();
     resolveNextSeason?.({ status: 'available', rows: acresRows, skippedCount: 0 });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Download CSV' })).toBeEnabled());
+  });
+
+  it('disables exports when returning to a tab before its refreshed rows resolve', async () => {
+    let seasonReadCount = 0;
+    mocks.loadSeasonAcresReport.mockImplementation(() => {
+      seasonReadCount += 1;
+      if (seasonReadCount === 1) return Promise.resolve({ status: 'available', rows: acresRows, skippedCount: 0 });
+      return new Promise(() => {});
+    });
+    mocks.loadBlendReport.mockReturnValue(new Promise(() => {}));
+    render(<FieldSeasonReports />);
+    await screen.findByRole('row', { name: /Grower 1 · Field A/ });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
+    await waitFor(() => expect(mocks.loadBlendReport).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('tab', { name: 'Season acres' }));
+
+    expect(screen.queryByRole('row', { name: /Grower 1 · Field A/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Print' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Download CSV' })).toBeDisabled();
   });
 
   it('hides the loaded season rows while the season input is incomplete', async () => {

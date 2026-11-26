@@ -19,7 +19,7 @@ type SeasonCsvRow = Record<string, unknown> & {
   date: string;
   grower: string;
   field: string;
-  acres: number;
+  acres: string;
   products: string;
   service: string;
   billedByCrx: string;
@@ -35,6 +35,7 @@ type BlendCsvRow = Record<string, unknown> & {
   source: string;
   linkedWorkCount: number;
 };
+type AcresTotal = { key: string | null; label: string; acresHundredths: bigint };
 
 const REPORTS_UNAVAILABLE_MESSAGE = 'These reports are not available yet — waiting for the field database.';
 
@@ -48,6 +49,12 @@ function formatServiceName(row: SeasonAcresReportRow): string {
 
 function formatAmount(amount: number): string {
   return amount.toLocaleString('en-US', { maximumFractionDigits: 4 });
+}
+
+function formatAcres(hundredths: bigint): string {
+  const whole = hundredths / 100n;
+  const fraction = (hundredths % 100n).toString().padStart(2, '0');
+  return `${whole}.${fraction}`;
 }
 
 function formatProductList(row: SeasonAcresReportRow): string {
@@ -79,12 +86,15 @@ function summarizeAcres(
   rows: SeasonAcresReportRow[],
   groupKey: (row: SeasonAcresReportRow) => string | null,
   label: (row: SeasonAcresReportRow) => string,
-): Array<{ key: string | null; label: string; acres: number }> {
-  const totals = new Map<string | null, { label: string; acres: number }>();
+): AcresTotal[] {
+  const totals = new Map<string | null, { label: string; acresHundredths: bigint }>();
   rows.forEach((row) => {
     const key = groupKey(row);
     const current = totals.get(key);
-    totals.set(key, { label: current?.label ?? label(row), acres: (current?.acres ?? 0) + row.acres });
+    totals.set(key, {
+      label: current?.label ?? label(row),
+      acresHundredths: (current?.acresHundredths ?? 0n) + row.acresHundredths,
+    });
   });
   return [...totals.entries()]
     .map(([key, total]) => ({ key, ...total }))
@@ -128,13 +138,13 @@ function SeasonAcresTable({ rows }: { rows: SeasonAcresReportRow[] }) {
             const products = formatProductList(row);
             const service = formatServiceName(row);
             const billed = row.billsCustomer ? 'Yes' : 'No';
-            const spokenRow = `${dateOnly(row.sprayDate)} · ${row.customerName} · ${row.fieldName} · ${row.acres.toFixed(2)} ac · ${products} · ${service} · billed: ${billed.toLowerCase()}`;
+            const spokenRow = `${dateOnly(row.sprayDate)} · ${row.customerName} · ${row.fieldName} · ${formatAcres(row.acresHundredths)} ac · ${products} · ${service} · billed: ${billed.toLowerCase()}`;
             return (
               <tr key={row.workEntryId} aria-label={spokenRow}>
                 <td data-label="Date">{dateOnly(row.sprayDate)}</td>
                 <td data-label="Grower"><span className="font-medium">{row.customerName}</span></td>
                 <td data-label="Field">{row.fieldName}</td>
-                <td data-label="Acres" className="text-right tabular-nums">{row.acres.toFixed(2)} ac</td>
+                <td data-label="Acres" className="text-right tabular-nums">{formatAcres(row.acresHundredths)} ac</td>
                 <td data-label="Products in tank">{products || 'No product details'}</td>
                 <td data-label="Service">{service}</td>
                 <td data-label="Billed by CRX">{billed}</td>
@@ -147,7 +157,7 @@ function SeasonAcresTable({ rows }: { rows: SeasonAcresReportRow[] }) {
   );
 }
 
-function AcresTotalsTable({ groupLabel, rows }: { groupLabel: string; rows: Array<{ key: string | null; label: string; acres: number }> }) {
+function AcresTotalsTable({ groupLabel, rows }: { groupLabel: string; rows: AcresTotal[] }) {
   return (
     <table className="phone-stack w-full text-sm">
       <thead>
@@ -157,7 +167,7 @@ function AcresTotalsTable({ groupLabel, rows }: { groupLabel: string; rows: Arra
         {rows.map((row) => (
           <tr key={row.key ?? 'no-service'}>
             <td data-label={groupLabel}><span className="font-medium">{row.label}</span></td>
-            <td data-label="Acres" className="text-right tabular-nums">{row.acres.toFixed(2)} ac</td>
+            <td data-label="Acres" className="text-right tabular-nums">{formatAcres(row.acresHundredths)} ac</td>
           </tr>
         ))}
       </tbody>
@@ -168,12 +178,12 @@ function AcresTotalsTable({ groupLabel, rows }: { groupLabel: string; rows: Arra
 function SeasonAcresPanel({ rows }: { rows: SeasonAcresReportRow[] }) {
   const serviceTotals = summarizeAcres(rows, (row) => row.applicationServiceId, formatServiceName);
   const growerTotals = summarizeAcres(rows, (row) => row.customerId, (row) => row.customerName);
-  const totalAcres = rows.reduce((total, row) => total + row.acres, 0);
+  const totalAcresHundredths = rows.reduce((total, row) => total + row.acresHundredths, 0n);
   return (
     <div className="space-y-5">
       <SectionCard id="season-acres-rows" icon={<Sprout className="h-5 w-5" />} title="Season acres">
         <div className="px-4 pt-4 text-sm text-secondary sm:px-5">
-          {rows.length} work entr{rows.length === 1 ? 'y' : 'ies'} · {totalAcres.toFixed(2)} ac total
+          {rows.length} work entr{rows.length === 1 ? 'y' : 'ies'} · {formatAcres(totalAcresHundredths)} ac total
         </div>
         <SeasonAcresTable rows={rows} />
       </SectionCard>
@@ -296,7 +306,7 @@ function toSeasonCsvRows(rows: SeasonAcresReportRow[]): SeasonCsvRow[] {
     date: dateOnly(row.sprayDate),
     grower: row.customerName,
     field: row.fieldName,
-    acres: row.acres,
+    acres: formatAcres(row.acresHundredths),
     products: formatProductList(row),
     service: formatServiceName(row),
     billedByCrx: row.billsCustomer ? 'Yes' : 'No',
@@ -326,7 +336,7 @@ function exportSeasonCsv(rows: SeasonAcresReportRow[], season: number, serviceNa
     { key: 'date', header: 'Date' },
     { key: 'grower', header: 'Grower' },
     { key: 'field', header: 'Field' },
-    { key: 'acres', header: 'Acres', format: (value) => Number(value).toFixed(2) },
+    { key: 'acres', header: 'Acres' },
     { key: 'products', header: 'Products in tank' },
     { key: 'service', header: 'Service' },
     { key: 'billedByCrx', header: 'Billed by CRX' },
@@ -435,6 +445,13 @@ export default function FieldSeasonReports() {
     toast('success', `${tab === 'acres' ? 'Season acres' : 'Blend'} CSV downloaded`);
   }
 
+  function selectTab(nextTab: ReportTab): void {
+    if (nextTab === tab) return;
+    if (nextTab === 'acres') setSeasonState('loading');
+    else setBlendState('loading');
+    setTab(nextTab);
+  }
+
   function updateSeason(value: string): void {
     setSeasonInput(value);
     if (!/^\d{4}$/.test(value)) return;
@@ -451,7 +468,7 @@ export default function FieldSeasonReports() {
     const nextIndex = (index + 1) % 2;
     const target = event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="tab"]')[nextIndex];
     target?.focus();
-    setTab(nextIndex === 0 ? 'acres' : 'blend');
+    selectTab(nextIndex === 0 ? 'acres' : 'blend');
   }
 
   const retry = () => setRetryVersion((version) => version + 1);
@@ -496,10 +513,10 @@ export default function FieldSeasonReports() {
 
         <div className="field-report-screen-controls space-y-4">
           <div role="tablist" aria-label="Field reports" className="flex gap-2 border-b border-gray-200">
-            <button type="button" id="field-season-report-tab-acres" role="tab" aria-controls="field-season-report-panel" aria-selected={tab === 'acres'} tabIndex={tab === 'acres' ? 0 : -1} onClick={() => setTab('acres')} onKeyDown={(event) => handleTabKeyDown(event, 0)} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'acres' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
+            <button type="button" id="field-season-report-tab-acres" role="tab" aria-controls="field-season-report-panel" aria-selected={tab === 'acres'} tabIndex={tab === 'acres' ? 0 : -1} onClick={() => selectTab('acres')} onKeyDown={(event) => handleTabKeyDown(event, 0)} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'acres' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
               Season acres
             </button>
-            <button type="button" id="field-season-report-tab-blend" role="tab" aria-controls="field-season-report-panel" aria-selected={tab === 'blend'} tabIndex={tab === 'blend' ? 0 : -1} onClick={() => setTab('blend')} onKeyDown={(event) => handleTabKeyDown(event, 1)} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'blend' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
+            <button type="button" id="field-season-report-tab-blend" role="tab" aria-controls="field-season-report-panel" aria-selected={tab === 'blend'} tabIndex={tab === 'blend' ? 0 : -1} onClick={() => selectTab('blend')} onKeyDown={(event) => handleTabKeyDown(event, 1)} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'blend' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
               Blend
             </button>
           </div>

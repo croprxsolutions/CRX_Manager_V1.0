@@ -139,11 +139,21 @@ describe('field season reports API', () => {
     expect(result.rows[0]).toMatchObject({
       workEntryId: 'work-1',
       customerName: 'Grower 1',
-      acres: 49,
+      acres: '49',
+      acresHundredths: 4900n,
       billsCustomer: false,
       products: [{ name: 'X', amount: 12.4649, unit: 'gal' }],
     });
     expect(result.rows[1]).toMatchObject({ applicationServiceId: null, serviceName: null });
+  });
+
+  it('preserves decimal acre strings and rounds them half-up to integer hundredths', async () => {
+    mockPagedRows([{ ...validAcresRow, acres: '1.005' }]);
+
+    const result = await loadSeasonAcresReport(2027);
+
+    expect(result.status).toBe('available');
+    expect(result.rows[0]).toMatchObject({ acres: '1.005', acresHundredths: 101n });
   });
 
   it('passes the season and date range to the blend RPC and skips invalid load rows', async () => {

@@ -20,7 +20,8 @@ export interface SeasonAcresReportRow {
   customerName: string;
   fieldId: string;
   fieldName: string;
-  acres: number;
+  acres: number | string;
+  acresHundredths: bigint;
   products: SeasonAcresProduct[];
   applicationServiceId: string | null;
   serviceName: string | null;
@@ -83,6 +84,39 @@ function finiteNonNegativeNumber(value: unknown): number | null {
   return parsed !== null && parsed >= 0 ? parsed : null;
 }
 
+function finiteNonNegativeDecimal(value: unknown): number | string | null {
+  const parsed = finiteNumber(value);
+  return parsed !== null && parsed >= 0 && (typeof value === 'number' || typeof value === 'string') ? value : null;
+}
+
+function acresToHundredths(value: number | string): bigint | null {
+  const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(String(value));
+  if (!match) return null;
+
+  const whole = match[2] ?? '0';
+  const fraction = match[3] ?? match[4] ?? '';
+  const digits = BigInt(`${whole}${fraction}`);
+  if (digits === 0n) return 0n;
+  const hundredthsScale = Number(match[5] ?? 0) - fraction.length + 2;
+  const sign = match[1] === '-' ? -1n : 1n;
+  if (!Number.isSafeInteger(hundredthsScale)) return hundredthsScale < 0 ? 0n : null;
+  if (hundredthsScale >= 0) return sign * digits * 10n ** BigInt(hundredthsScale);
+
+  const divisorPower = -hundredthsScale;
+  if (divisorPower > digits.toString().length) return 0n;
+  const divisor = 10n ** BigInt(divisorPower);
+  const quotient = digits / divisor;
+  const remainder = digits % divisor;
+  return sign * (quotient + (remainder * 2n >= divisor ? 1n : 0n));
+}
+
+function parseAcres(value: unknown): { acres: number | string; acresHundredths: bigint } | null {
+  const acres = finiteNonNegativeDecimal(value);
+  if (acres === null) return null;
+  const acresHundredths = acresToHundredths(acres);
+  return acresHundredths === null ? null : { acres, acresHundredths };
+}
+
 export function isMissingRpc(error: unknown, rpcName: string, dbReady = FIELD_SEASON_REPORTS_DB_READY): boolean {
   if (dbReady) return false;
   if (!isRecord(error)) return false;
@@ -126,12 +160,12 @@ function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow
   const customerName = nonEmptyString(row.customer_name);
   const fieldId = nonEmptyString(row.field_id);
   const fieldName = nonEmptyString(row.field_name);
-  const acres = finiteNonNegativeNumber(row.acres);
+  const parsedAcres = parseAcres(row.acres);
   const applicationServiceId = nullableString(row.application_service_id);
   const serviceName = nullableString(row.service_name);
   if (
     !workEntryId || !sprayDate || !jobId || !customerId || !customerName || !fieldId || !fieldName ||
-    acres === null || row.application_service_id === undefined ||
+    !parsedAcres || row.application_service_id === undefined ||
     (row.application_service_id !== null && !applicationServiceId) ||
     (row.service_name !== null && row.service_name !== undefined && !serviceName) ||
     (applicationServiceId !== null && !serviceName) ||
@@ -150,7 +184,8 @@ function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow
     customerName,
     fieldId,
     fieldName,
-    acres,
+    acres: parsedAcres.acres,
+    acresHundredths: parsedAcres.acresHundredths,
     products: products.filter((product): product is SeasonAcresProduct => product !== null),
     applicationServiceId,
     serviceName,

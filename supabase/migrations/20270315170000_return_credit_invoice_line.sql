@@ -34,9 +34,20 @@
 --   trigger, every money amount already stored, lines priced before #2066 ('unrecorded'). Each re-emitted body is the
 --   current body (pinned below) plus only the hunks marked (A2). CREATE OR REPLACE keeps each OID, owner and exact ACL.
 --
--- ROLLBACK (its own reviewed migration): re-emit the four bodies pinned in the preflight, drop get_return_line_sources and
---   the six _20270315 helpers, put back the priced_from check without 'invoice_lines' after setting such lines to
---   'billed_share' (their stored cents stay), then drop return_item_sources. Credits issued meanwhile keep their lines.
+-- ROLLBACK (its own reviewed migration): refuse while any open return (not credited, cancelled or rejected) is priced
+--   from invoice lines: the old bodies would strand it (Sol r1 H7; finish or cancel those first). Then re-emit the four
+--   bodies pinned in the preflight, drop get_return_line_sources and the six _20270315 helpers, put back the priced_from
+--   check without 'invoice_lines' after setting such (closed) lines to 'billed_share' (their stored cents stay), then drop
+--   return_item_sources. Credits issued meanwhile keep their lines. The prover runs exactly this.
+--
+-- SOL ROUND 1 (27 Nov; Taha: fix all 7 HIGH and five MED): a part never credits more than its own units' share of the lot
+--   (H1); a whole line stays within what its lots billed, counting what credits naming no lot really refunded (H2);
+--   parts keep a lot's 4 decimal places (H3); receive refuses a line with a posted lot in another unit before restocking
+--   (H4); units on no invoice when the return was made are priced at receive or credit once billed, or wait on a draft
+--   (H5); the credit implementation itself re-checks, so the service_role entry point cannot skip it (H6); the rollback
+--   above (H7); the draft test matches product and unit (M12); a sales rep cannot return unbilled units and never learns
+--   whether a draft it cannot read exists (M13); a return of only unbilled units has nothing to credit
+--   (RETURN_NOTHING_TO_CREDIT, M17); the preview lists draft lines (M19).
 
 SET LOCAL lock_timeout = '5s';
 
@@ -86,7 +97,7 @@ $preflight$;
 CREATE TABLE public.return_item_sources (
   return_item_id uuid NOT NULL REFERENCES public.return_items (id) ON DELETE CASCADE,
   source_invoice_item_id uuid NOT NULL REFERENCES public.invoice_items (id),
-  quantity numeric(10,2) NOT NULL CHECK (quantity > 0),
+  quantity numeric(14,4) NOT NULL CHECK (quantity > 0 AND quantity < 'Infinity'),  -- (Sol r1 H3) a lot can carry 4 places
   extended_cents bigint NOT NULL CHECK (extended_cents >= 0),
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (return_item_id, source_invoice_item_id)
@@ -183,9 +194,12 @@ CREATE FUNCTION public._return_lot_part_cents_20270315(p_lot_qty numeric, p_lot_
  IMMUTABLE
  SET search_path TO 'public', 'pg_temp'
 AS $function$
+  -- (Sol r1 H1) also never more than these units' own share of the lot (rounded up), so the running total cannot
+  -- hand an earlier under-credit back on later units
   SELECT greatest(0, least(
     round(p_lot_cents * (p_used_qty + p_take) / p_lot_qty)::bigint - p_used_cents,
-    p_lot_cents - p_used_cents))::bigint;
+    p_lot_cents - p_used_cents,
+    ceil(p_lot_cents * p_take / p_lot_qty)::bigint))::bigint;
 $function$;
 
 -- 4. (A2) Price p_quantity returned units from the returner's posted lines: the picked line only, or oldest first -----
@@ -204,6 +218,8 @@ AS $function$
 DECLARE
   v_need numeric := p_quantity;
   v_unlinked numeric;
+  v_unlinked_cents bigint;
+  v_line_left bigint;
   v_lot record;
   v_free numeric;
   v_skip numeric;
@@ -214,7 +230,7 @@ BEGIN
   -- used billed units: retire them against the oldest lots first.
   -- ponytail: oldest by posted_at here, by created_at in _issue_return_credit_impl's legacy arm; both only ever shrink
   -- what is left, so a credit never exceeds a lot. Exact for every line A2 writes (those always name their lot).
-  SELECT coalesce(sum(-cl.quantity), 0) INTO v_unlinked
+  SELECT coalesce(sum(-cl.quantity), 0), coalesce(sum(-cl.extended_cents), 0)::bigint INTO v_unlinked, v_unlinked_cents
     FROM public.invoice_items cl
     JOIN public.invoices ci ON ci.id = cl.invoice_id
     JOIN public.order_items oi ON oi.id = cl.order_item_id
@@ -228,6 +244,11 @@ BEGIN
      AND ci.invoice_type = 'credit_memo'
      AND ci.deleted_at IS NULL
      AND ci.status IN ('posted', 'overdue', 'paid');
+  -- (Sol r1 H2) What is left of the whole line for this payer: what its lots billed, less every credit and open part on
+  -- them and what the credits naming no lot really refunded. No part goes past it.
+  SELECT coalesce(sum(u.lot_cents - u.used_cents), 0)::bigint - v_unlinked_cents INTO v_line_left
+    FROM public._return_line_lots_20270315(p_order_id, p_order_item_id, p_customer_id) l
+    CROSS JOIN LATERAL public._return_lot_use_20270315(l.id, p_exclude_return_id) u;
   FOR v_lot IN
     SELECT l.id, u.lot_qty, u.lot_cents, u.used_qty, u.used_cents
       FROM public._return_line_lots_20270315(p_order_id, p_order_item_id, p_customer_id) l
@@ -243,8 +264,9 @@ BEGIN
     v_used := v_lot.used_qty + v_skip;
     source_invoice_item_id := v_lot.id;
     quantity := v_take;
-    extended_cents := public._return_lot_part_cents_20270315(v_lot.lot_qty, v_lot.lot_cents, v_used,
-      v_lot.used_cents + round(v_lot.lot_cents * v_skip / v_lot.lot_qty)::bigint, v_take);
+    extended_cents := greatest(0, least(v_line_left, public._return_lot_part_cents_20270315(v_lot.lot_qty, v_lot.lot_cents,
+      v_used, v_lot.used_cents + round(v_lot.lot_cents * v_skip / v_lot.lot_qty)::bigint, v_take)));
+    v_line_left := v_line_left - extended_cents;
     RETURN NEXT;
     v_need := v_need - v_take;
   END LOOP;
@@ -301,24 +323,26 @@ BEGIN
     END IF;
     -- Units still on a draft wait until it is posted, with or without tax (Mason, 26 Nov; A2). The words name the draft
     -- only to a caller who can read every live invoice of the order (Taha, 27 Nov); anyone else gets the old words.
+    -- (Sol r1 M13) a caller who cannot read every live invoice of the order never learns whether a draft exists
+    IF NOT public.is_admin() AND EXISTS (
+      SELECT 1 FROM public.invoices hidden
+       WHERE hidden.order_id = v_ri.order_id
+         AND hidden.invoice_type <> 'credit_memo'
+         AND hidden.deleted_at IS NULL
+         AND hidden.status IN ('draft', 'unposted', 'posted', 'overdue', 'paid')
+         AND NOT (hidden.created_by IS NOT DISTINCT FROM auth.uid()
+                  OR hidden.salesman_id IS NOT DISTINCT FROM auth.uid())
+    ) THEN RAISE EXCEPTION 'RETURN_QUANTITY_EXCEEDS_BILLED_SHARE'; END IF;
     IF EXISTS (
       SELECT 1 FROM public.invoice_items di JOIN public.invoices i ON i.id = di.invoice_id
+        JOIN public.order_items oi ON oi.id = di.order_item_id
        WHERE di.order_item_id = v_ri.order_item_id AND di.quantity > 0
+         -- (Sol r1 M12) only a draft line of this product in this unit can ever back the credit
+         AND di.product_id = oi.product_id AND di.unit_size IS NOT DISTINCT FROM coalesce(oi.unit_size, 'ea')
          AND i.order_id = v_ri.order_id AND i.customer_id = v_ri.customer_id
          AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL AND i.status IN ('draft', 'unposted')
     ) THEN
-      IF public.is_admin() OR NOT EXISTS (
-        SELECT 1 FROM public.invoices hidden
-         WHERE hidden.order_id = v_ri.order_id
-           AND hidden.invoice_type <> 'credit_memo'
-           AND hidden.deleted_at IS NULL
-           AND hidden.status IN ('draft', 'unposted', 'posted', 'overdue', 'paid')
-           AND NOT (hidden.created_by IS NOT DISTINCT FROM auth.uid()
-                    OR hidden.salesman_id IS NOT DISTINCT FROM auth.uid())
-      ) THEN
-        RAISE EXCEPTION 'RETURN_UNITS_ON_DRAFT: some returned units are still on a draft invoice of this sale; post that invoice first';
-      END IF;
-      RAISE EXCEPTION 'RETURN_QUANTITY_EXCEEDS_BILLED_SHARE';
+      RAISE EXCEPTION 'RETURN_UNITS_ON_DRAFT: some returned units are still on a draft invoice of this sale; post that invoice first';
     END IF;
     -- Units on no invoice of this sale get no credit (Taha, 27 Nov): Bill the rest takes them off what is still owed (X9).
   END IF;
@@ -363,11 +387,31 @@ BEGIN
           AND NOT (hidden.created_by IS NOT DISTINCT FROM auth.uid()
                    OR hidden.salesman_id IS NOT DISTINCT FROM auth.uid())
      ) THEN RAISE EXCEPTION 'RETURN_SPLIT_INVOICE_NOT_VISIBLE'; END IF;
+  -- (Sol r1 H4) A posted sale line of the order line in another unit can never back the credit
+  -- (_issue_return_credit_impl refuses it): refuse before anything is restocked or re-priced.
+  IF EXISTS (
+    SELECT 1
+      FROM public.return_items ri
+      JOIN public.invoice_items ii ON ii.order_item_id = ri.order_item_id AND ii.product_id = ri.product_id AND ii.quantity > 0
+      JOIN public.invoices i ON i.id = ii.invoice_id
+     WHERE ri.return_id = p_return_id
+       AND ri.priced_from IN ('order_price', 'invoice_lines')
+       AND i.invoice_type <> 'credit_memo'
+       AND i.status IN ('posted', 'overdue', 'paid')
+       AND i.deleted_at IS NULL
+       AND ii.unit_size IS DISTINCT FROM ri.unit
+  ) THEN RAISE EXCEPTION 'RETURN_CREDIT_UNIT_MISMATCH'; END IF;
   -- A line priced at the order price before A2 (#2066) is priced from its posted lines now, oldest first, whatever the
-  -- sale's tax or prices (this lifts #2066's RETURN_REPRICE_MIXED_RATES), with one audit row.
+  -- sale's tax or prices (this lifts #2066's RETURN_REPRICE_MIXED_RATES), with one audit row. (Sol r1 H5) So is a line
+  -- some of whose units were on no invoice when it was made: if they have been billed since, they are priced from those
+  -- lines now (or wait while they are on a draft).
   FOR v_line IN
     SELECT ri.id, ri.order_item_id, ri.extended_cents FROM public.return_items ri
-     WHERE ri.return_id = p_return_id AND ri.priced_from = 'order_price'
+     WHERE ri.return_id = p_return_id
+       AND (ri.priced_from = 'order_price'
+            OR (ri.priced_from = 'invoice_lines'
+                AND coalesce((SELECT sum(s.quantity) FROM public.return_item_sources s WHERE s.return_item_id = ri.id), 0)
+                    < ri.quantity))
      ORDER BY ri.order_item_id
   LOOP
     PERFORM public._return_store_lot_allocation_20270315(v_line.id, NULL);
@@ -378,6 +422,8 @@ BEGIN
       INTO v_lines, v_delta
       FROM public.return_items ri WHERE ri.id = v_line.id;
   END LOOP;
+  v_lines := (SELECT coalesce(jsonb_agg(x), '[]'::jsonb) FROM jsonb_array_elements(v_lines) x
+               WHERE (x->>'old_extended_cents')::bigint IS DISTINCT FROM (x->>'extended_cents')::bigint);
   IF jsonb_array_length(v_lines) > 0 THEN
     INSERT INTO public.financial_audit_log (
       operation_type, entity_type, entity_id, actor_user_id, old_values, new_values, total_impact_cents, description
@@ -427,6 +473,33 @@ BEGIN
                                    AND ci.invoice_type = 'credit_memo' AND ci.deleted_at IS NULL
                                    AND ci.status IN ('posted', 'overdue', 'paid'))
   ) THEN RAISE EXCEPTION 'RETURN_SPLIT_SHARE_REPRICED'; END IF;
+  -- (Sol r1 H2) The whole line for this payer: every credit (those naming no lot at what they really refunded) and every
+  -- open part, this return's included, stays within what its posted lines billed.
+  IF EXISTS (
+    SELECT 1
+      FROM (SELECT DISTINCT ri.order_item_id FROM public.return_items ri
+             WHERE ri.return_id = p_return_id AND ri.priced_from = 'invoice_lines') li
+     WHERE (SELECT coalesce(sum(u.lot_cents - u.used_cents), 0)
+              FROM public._return_line_lots_20270315(v_order_id, li.order_item_id, v_customer_id) l
+              CROSS JOIN LATERAL public._return_lot_use_20270315(l.id, NULL) u)
+           < (SELECT coalesce(sum(-cl.extended_cents), 0)
+                FROM public.invoice_items cl JOIN public.invoices ci ON ci.id = cl.invoice_id
+               WHERE cl.order_item_id = li.order_item_id AND cl.quantity < 0
+                 AND cl.return_credit_source_item_id IS NULL
+                 AND ci.order_id = v_order_id AND ci.customer_id = v_customer_id
+                 AND ci.invoice_type = 'credit_memo' AND ci.deleted_at IS NULL
+                 AND ci.status IN ('posted', 'overdue', 'paid'))
+  ) THEN
+    RAISE EXCEPTION 'RETURN_SOURCE_LINE_CHANGED: an invoice line this return is credited from changed (voided, or credited by another return); cancel this return and create it again';
+  END IF;
+  -- (Sol r1 M17) A return whose units were all on no invoice has nothing to credit: it is complete once received, and no
+  -- credit memo is started.
+  IF p_operation = 'return_credit_issued'
+     AND coalesce((SELECT sum(ri.extended_cents) FROM public.return_items ri WHERE ri.return_id = p_return_id), 0) = 0
+     AND NOT EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.return_id = p_return_id
+                      AND ri.priced_from IS DISTINCT FROM 'invoice_lines') THEN
+    RAISE EXCEPTION 'RETURN_NOTHING_TO_CREDIT: none of these units was billed, so there is nothing to credit; the return is complete once received';
+  END IF;
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._return_line_lots_20270315(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -440,7 +513,7 @@ REVOKE ALL ON FUNCTION public._return_price_from_invoice_lines_20270315(uuid, te
 --    what is already used of it, so the screen prices a preview by the same formula (src/lib/returnCreditPreview.ts) ---
 CREATE FUNCTION public.get_return_line_sources(p_order_id uuid, p_customer_id uuid)
  RETURNS TABLE(order_item_id uuid, invoice_item_id uuid, invoice_number text, posted_at timestamptz,
-               lot_qty numeric, lot_cents bigint, used_qty numeric, used_cents bigint)
+               lot_qty numeric, lot_cents bigint, used_qty numeric, used_cents bigint, on_draft boolean)
  LANGUAGE plpgsql
  STABLE
  SECURITY DEFINER
@@ -465,14 +538,29 @@ BEGIN
                 OR hidden.salesman_id IS NOT DISTINCT FROM auth.uid())
   ) THEN RETURN; END IF;
   RETURN QUERY
-  SELECT oi.id, ii.id, i.invoice_number, l.posted_at, u.lot_qty, u.lot_cents, u.used_qty, u.used_cents
-    FROM public.order_items oi
-    CROSS JOIN LATERAL public._return_line_lots_20270315(p_order_id, oi.id, p_customer_id) l
-    JOIN public.invoice_items ii ON ii.id = l.id
-    JOIN public.invoices i ON i.id = ii.invoice_id
-    CROSS JOIN LATERAL public._return_lot_use_20270315(l.id, NULL) u
-   WHERE oi.order_id = p_order_id
-   ORDER BY oi.id, l.posted_at NULLS LAST, l.created_at, l.id;
+  SELECT x.order_item_id, x.invoice_item_id, x.invoice_number, x.posted_at, x.lot_qty, x.lot_cents, x.used_qty,
+         x.used_cents, x.on_draft
+    FROM (
+      SELECT oi.id AS order_item_id, ii.id AS invoice_item_id, i.invoice_number, l.posted_at, l.created_at,
+             u.lot_qty, u.lot_cents, u.used_qty, u.used_cents, false AS on_draft
+        FROM public.order_items oi
+        CROSS JOIN LATERAL public._return_line_lots_20270315(p_order_id, oi.id, p_customer_id) l
+        JOIN public.invoice_items ii ON ii.id = l.id
+        JOIN public.invoices i ON i.id = ii.invoice_id
+        CROSS JOIN LATERAL public._return_lot_use_20270315(l.id, NULL) u
+       WHERE oi.order_id = p_order_id
+      UNION ALL
+      -- (Sol r1 M19) units on this customer's drafts of the line: create_return makes them wait until it is posted
+      SELECT oi.id, di.id, i.invoice_number, NULL::timestamptz, di.created_at,
+             di.quantity, public._standing_discount_net_cents_20261231(di.id), 0::numeric, 0::bigint, true
+        FROM public.order_items oi
+        JOIN public.invoice_items di ON di.order_item_id = oi.id AND di.product_id = oi.product_id
+         AND di.unit_size IS NOT DISTINCT FROM coalesce(oi.unit_size, 'ea') AND di.quantity > 0
+        JOIN public.invoices i ON i.id = di.invoice_id
+       WHERE oi.order_id = p_order_id AND i.order_id = p_order_id AND i.customer_id = p_customer_id
+         AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL AND i.status IN ('draft', 'unposted')
+    ) x
+   ORDER BY x.order_item_id, x.on_draft, x.posted_at NULLS LAST, x.created_at, x.invoice_item_id;
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.get_return_line_sources(uuid, uuid) FROM PUBLIC, anon;
@@ -671,6 +759,12 @@ BEGIN
     ) RETURNING id INTO v_return_item_id;
     PERFORM public._return_store_lot_allocation_20270315(
       v_return_item_id, nullif(v_item->>'source_invoice_item_id', '')::uuid);
+    -- (Sol r1 M13) Units on no invoice get no credit (Taha, 27 Nov), but only an admin may return them: a sales rep is
+    -- told what it may still return, whether or not a draft it cannot read exists.
+    IF NOT public.is_admin() AND coalesce((SELECT sum(s.quantity) FROM public.return_item_sources s
+                                            WHERE s.return_item_id = v_return_item_id), 0) < v_qty THEN
+      RAISE EXCEPTION 'RETURN_QUANTITY_EXCEEDS_BILLED_SHARE';
+    END IF;
     v_count := v_count + 1;
   END LOOP;
 
@@ -1549,6 +1643,9 @@ BEGIN
   LOOP
     PERFORM pg_advisory_xact_lock(hashtextextended(v_lock_order_item_id::text, 361));
   END LOOP;
+  -- (A2; Sol r1 H6) every entry point, the service_role one included, prices and re-checks the invoice-line parts
+  -- under these locks before the memo is written
+  PERFORM public._return_price_from_invoice_lines_20270315(p_return_id, 'return_credit_issued');
 
   -- The delegated header helper uses CURRENT_DATE for its period gate and
   -- invoice/due dates. Bind that entire header to the same Chicago business

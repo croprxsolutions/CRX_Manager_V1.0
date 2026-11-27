@@ -13,6 +13,8 @@ export interface ReturnLineSource {
   lot_cents: number;
   used_qty: number;
   used_cents: number;
+  /** a line of a draft invoice: its units wait until it is posted (create_return refuses them meanwhile) */
+  on_draft: boolean;
 }
 
 export interface ReturnCreditPart {
@@ -26,7 +28,9 @@ export interface ReturnCreditPart {
 
 export interface ReturnCreditPreview {
   parts: ReturnCreditPart[];
-  /** units on no posted line: they get no credit */
+  /** units on a draft invoice: the return waits until it is posted */
+  draftQty: number;
+  /** units on no invoice at all: they get no credit */
   unbilledQty: number;
   totalCents: number;
 }
@@ -52,6 +56,7 @@ export function previewReturnCredit(sources: ReturnLineSource[], qty: number): R
   let total = 0n;
   for (const s of sources) {
     if (need <= 0n) break;
+    if (s.on_draft) continue;
     const lotUnits = toUnits(s.lot_qty);
     const usedUnits = toUnits(s.used_qty);
     const free = lotUnits - usedUnits;
@@ -68,5 +73,8 @@ export function previewReturnCredit(sources: ReturnLineSource[], qty: number): R
     total += cents;
     need -= take;
   }
-  return { parts, unbilledQty: fromUnits(need > 0n ? need : 0n), totalCents: Number(total) };
+  const onDrafts = sources.filter((s) => s.on_draft).reduce((sum, s) => sum + toUnits(s.lot_qty), 0n);
+  const left = need > 0n ? need : 0n;
+  const draft = left < onDrafts ? left : onDrafts;
+  return { parts, draftQty: fromUnits(draft), unbilledQty: fromUnits(left - draft), totalCents: Number(total) };
 }

@@ -3,8 +3,9 @@ import { previewReturnCredit, type ReturnLineSource } from './returnCreditPrevie
 
 const lot = (id: string, lotQty: number, lotCents: number, usedQty = 0, usedCents = 0): ReturnLineSource => ({
   order_item_id: 'oi-1', invoice_item_id: id, invoice_number: `INV-${id}`, posted_at: null,
-  lot_qty: lotQty, lot_cents: lotCents, used_qty: usedQty, used_cents: usedCents,
+  lot_qty: lotQty, lot_cents: lotCents, used_qty: usedQty, used_cents: usedCents, on_draft: false,
 });
+const draft = (id: string, qty: number, cents: number): ReturnLineSource => ({ ...lot(id, qty, cents), on_draft: true });
 
 describe('previewReturnCredit (A2: the same per-line rule as create_return)', () => {
   it('credits what the invoice billed, not the order price ($46.80, not $48.80)', () => {
@@ -41,6 +42,15 @@ describe('previewReturnCredit (A2: the same per-line rule as create_return)', ()
     expect(p.parts.map((x) => x.qty)).toEqual([5]);
     expect(p.unbilledQty).toBe(3);
     expect(p.totalCents).toBe(23400);
-    expect(previewReturnCredit([], 2)).toEqual({ parts: [], unbilledQty: 2, totalCents: 0 });
+    expect(previewReturnCredit([], 2)).toEqual({ parts: [], unbilledQty: 2, draftQty: 0, totalCents: 0 });
+  });
+
+  it('units on a draft read as waiting for that draft, not as no credit (Sol r1 M19)', () => {
+    const p = previewReturnCredit([lot('a', 5, 23400), draft('d', 3, 14040)], 8);
+    expect(p.parts.map((x) => x.invoiceItemId)).toEqual(['a']);
+    expect(p.draftQty).toBe(3);
+    expect(p.unbilledQty).toBe(0);
+    const q = previewReturnCredit([lot('a', 5, 23400), draft('d', 1, 4680)], 8);
+    expect([q.draftQty, q.unbilledQty]).toEqual([1, 2]);
   });
 });

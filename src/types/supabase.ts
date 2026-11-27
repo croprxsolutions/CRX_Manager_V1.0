@@ -20931,6 +20931,7 @@ export type Database = {
           invoice_number: string
           lot_cents: number
           lot_qty: number
+          on_draft: boolean
           order_item_id: string
           posted_at: string
           used_cents: number

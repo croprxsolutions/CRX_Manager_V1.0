@@ -57,6 +57,16 @@ describe('20270315170000 a return credits the exact posted invoice line', () => 
     expect(b).toContain('JOIN public.return_item_sources s ON s.return_item_id = rs.id');
     expect(b).toContain('COALESCE(-s.exact_cents');
     expect(b).toContain("WHERE rs.priced_from IS DISTINCT FROM 'invoice_lines'");
+    // Sol r1 H6: the implementation itself (service_role can call it) re-checks under its own locks
+    const lock = b.indexOf('pg_advisory_xact_lock(hashtextextended(v_lock_order_item_id::text, 361))');
+    expect(b.indexOf("_return_price_from_invoice_lines_20270315(p_return_id, 'return_credit_issued')")).toBeGreaterThan(lock);
+  });
+
+  it('Sol r1: a part is capped at its own units, parts keep 4 places, a rep cannot return unbilled units', () => {
+    expect(body('_return_lot_part_cents_20270315')).toContain('ceil(p_lot_cents * p_take / p_lot_qty)');
+    expect(MIGRATION).toContain('quantity numeric(14,4) NOT NULL');
+    expect(body('_create_return_intent_impl_20260812')).toContain("RAISE EXCEPTION 'RETURN_QUANTITY_EXCEEDS_BILLED_SHARE'");
+    expect(body('_return_price_from_invoice_lines_20270315')).toContain('RETURN_NOTHING_TO_CREDIT');
   });
 
   it('one formula prices a part of a lot, and receive/credit re-check against it', () => {

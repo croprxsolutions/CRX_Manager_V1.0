@@ -9,10 +9,11 @@
  *      none because its fixture failed; the guards (6, 7, 10) pass; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing;
  *   3. APPLY (committed): POSTFLIGHT_OK;
- *   4. AFTER: the new chain passes (all 11 cases); every covering chain that passed before still passes; #2066's chain
+ *   4. AFTER: the new chain passes (all 21 cases; 12-21 run only with A2 and pin the Sol round 1 fixes); every covering chain that passed before still passes; #2066's chain
  *      differs only where A2 changes the rule on purpose (see A2_CHANGES_2066);
  *   5. RE-APPLY: refused by the preflight;
- *   6. ROLLBACK: re-emitting the four pinned bodies and dropping what A2 added restores the BEFORE behaviour.
+ *   6. ROLLBACK: refused while an open return is priced from invoice lines (Sol r1 H7: it would be stranded); once that
+ *      return is cancelled, re-emitting the four pinned bodies and dropping what A2 added restores the BEFORE behaviour.
  *
  * Run: node scripts/smoke/prove-return-credit-invoice-line-real-schema.mjs   (needs Docker)
  * Prints RETURN_CREDIT_INVOICE_LINE_PROOF_PASS on success. UNDO_PATHS_CONTAINER=<name> names the container.
@@ -20,7 +21,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { NAME, ROOT, buildContainer, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
+import { NAME, ROOT, USERS, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
 const CANDIDATE = '20270315170000_return_credit_invoice_line.sql';
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
@@ -189,7 +190,7 @@ async function main() {
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the new chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: all 11 cases pass: $46.80 billed credits $93.60; a picked line credits from that line and an over-pick is refused; a return across two invoices credits each line its own rate ($193.20, then $93.60, together what was billed); after a credited $100 lot one unit credits its own $110 (or $50) lot; a split payer credits its own line; one taxed lot; never more than paid; units on a draft wait; damaged without the tick does not restock; an older order-price return on a line billed at two prices is priced from its line at receive');
+  console.log('[case] 4a AFTER: all 21 cases pass (12-21: the Sol round 1 fixes, each red on A2 before its fix): $46.80 billed credits $93.60; a picked line credits from that line and an over-pick is refused; a return across two invoices credits each line its own rate ($193.20, then $93.60, together what was billed); after a credited $100 lot one unit credits its own $110 (or $50) lot; a split payer credits its own line; one taxed lot; never more than paid; units on a draft wait; damaged without the tick does not restock; an older order-price return on a line billed at two prices is priced from its line at receive');
   covering('AFTER', passedBefore);
   console.log('[case] 4b AFTER: every covering chain that passed before still passes');
   expectTaxChainAfter();
@@ -198,12 +199,58 @@ async function main() {
   assert.notEqual(again.status, 0);
   assert.match(again.stderr, /RETURN_CREDIT_INVOICE_LINE_PREFLIGHT: already applied/);
   console.log('[case] 5 RE-APPLY: refused by the preflight');
-  // 6. ROLLBACK
-  psql(`BEGIN;\n${oldBodies.join(';\n')};\n${HELPERS.map((h) => `DROP FUNCTION ${h};`).join('\n')}
+  // 6. ROLLBACK (Sol r1 H7): refused while an open return is priced from invoice lines; it runs once that return is done.
+  const { admin } = USERS;
+  psql(`BEGIN;\n${claims(admin)}
+    DO $s$
+    DECLARE v_order uuid; v_delivery uuid; v_inv uuid; v_ret uuid;
+    BEGIN
+      INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id)
+        VALUES ('A2-ROLLBACK-OPEN', '${pid('c1')}', CURRENT_DATE, 'confirmed', '${admin}') RETURNING id INTO v_order;
+      PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+      INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+        total_units_needed, total_price, quantity_delivered, quantity_remaining)
+        VALUES (v_order, '${pid('f1')}', '[PROVER] A2 open return', 'gal', 46.80, 24, 10, 468.00, 0, 10);
+      PERFORM set_config('app.crx_below_cost_operation', '', true);
+      INSERT INTO deliveries (delivery_number, order_id, customer_id, status, scheduled_date, created_by)
+        VALUES ('A2-ROLLBACK-OPEN', v_order, '${pid('c1')}', 'scheduled', CURRENT_DATE, '${admin}') RETURNING id INTO v_delivery;
+      INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
+        SELECT v_delivery, oi.id, oi.product_id, 10, 'gal' FROM order_items oi WHERE oi.order_id = v_order;
+      PERFORM confirm_delivery(v_delivery, '${admin}', 'a2-rb-confirm');
+      PERFORM complete_delivery(v_delivery, 'No proof — recorded by office', '${admin}', NULL, NULL, NULL,
+        'a2-rb-complete', NULL, 'no_proof', 'Real-schema proof; A2 rollback with an open return');
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      SELECT id INTO v_inv FROM invoices WHERE order_id = v_order AND invoice_type <> 'credit_memo';
+      PERFORM post_invoice(v_inv, _invoice_post_version(v_inv), 'a2-rb-post');
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      v_ret := (create_return(jsonb_build_object('customer_id', '${pid('c1')}', 'order_id', v_order, 'reason', 'damaged'),
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 2, 'condition', 'unopened'))
+           FROM order_items oi WHERE oi.order_id = v_order), 'a2-rb-ret') ->> 'return_id')::uuid;
+    END $s$;
+    COMMIT;`);
+  const openId = scalar(`SELECT r.id FROM returns r JOIN orders o ON o.id = r.order_id WHERE o.order_number = 'A2-ROLLBACK-OPEN';`);
+  assert.ok(openId, 'ROLLBACK: the open return fixture was not committed');
+  const rollbackSql = `BEGIN;
+    DO $g$ BEGIN
+      IF EXISTS (SELECT 1 FROM public.return_items ri JOIN public.returns r ON r.id = ri.return_id
+                  WHERE ri.priced_from = 'invoice_lines' AND r.deleted_at IS NULL AND r.credit_invoice_id IS NULL
+                    AND r.status NOT IN ('rejected', 'cancelled')) THEN
+        RAISE EXCEPTION 'RETURN_CREDIT_INVOICE_LINE_ROLLBACK_OPEN_RETURNS: finish or cancel every open return priced from invoice lines first';
+      END IF;
+    END $g$;
+    ${oldBodies.join(';\n')};\n${HELPERS.map((h) => `DROP FUNCTION ${h};`).join('\n')}
     UPDATE public.return_items SET priced_from = 'billed_share' WHERE priced_from = 'invoice_lines';
     ALTER TABLE public.return_items DROP CONSTRAINT return_items_priced_from_check;
     ALTER TABLE public.return_items ADD CONSTRAINT return_items_priced_from_check CHECK (priced_from IN ('order_price', 'billed_share', 'unrecorded'));
-    DROP TABLE public.return_item_sources;\nCOMMIT;`);
+    DROP TABLE public.return_item_sources;\nCOMMIT;`;
+  const refused = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
+    { input: rollbackSql, allowFailure: true });
+  assert.notEqual(refused.status, 0, 'ROLLBACK: it must be refused while an open return is priced from invoice lines');
+  assert.match(refused.stderr, /RETURN_CREDIT_INVOICE_LINE_ROLLBACK_OPEN_RETURNS/);
+  assert.equal(scalar(`SELECT to_regclass('public.return_item_sources') IS NOT NULL;`), 't', 'ROLLBACK: a refused rollback changed something');
+  console.log('[case] 6a ROLLBACK: refused while an open return is priced from invoice lines (it would be stranded)');
+  psql(`BEGIN;\n${claims(admin)}\nSELECT cancel_return('${openId}', 'Real-schema proof: cancel before rollback', '${admin}', 'a2-rb-cancel');\nCOMMIT;`);
+  psql(rollbackSql);
   assert.equal(md5s(), oldMd5, 'ROLLBACK: the bodies are not the pinned ones');
   expectBefore('ROLLBACK');
   assert.ok(chain(TAX_CHAIN).pass, 'ROLLBACK: #2066\'s chain must pass again');

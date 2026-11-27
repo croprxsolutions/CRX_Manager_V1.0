@@ -350,7 +350,7 @@ export default function Returns() {
     } else {
       sources = (sourcesResult.data || []).map((row) => ({
         ...row, lot_qty: Number(row.lot_qty), lot_cents: Number(row.lot_cents),
-        used_qty: Number(row.used_qty), used_cents: Number(row.used_cents),
+        used_qty: Number(row.used_qty), used_cents: Number(row.used_cents), on_draft: Boolean(row.on_draft),
       }));
     }
     const returnableItems = ((itemsResult.data || []) as Omit<ReturnableOrderItem, 'quantity_returnable' | 'share_left_qty' | 'share_left_cents' | 'sources'>[])
@@ -874,7 +874,8 @@ export default function Returns() {
 
   // A2: a line is credited at what its posted invoice lines billed, oldest first, never the order price.
   const billedRateLabel = (line: ReturnableOrderItem) => {
-    const open = line.sources.find((source) => source.lot_qty > source.used_qty);
+    const open = line.sources.find((source) => !source.on_draft && source.lot_qty > source.used_qty);
+    if (!open && line.sources.some((source) => source.on_draft)) return 'on a draft invoice: post it first';
     if (!open) return 'not billed yet: no credit';
     const rate = previewReturnCredit([open], 1).parts[0]?.rateCents ?? 0;
     return `billed ${formatCents(rate)}/${line.unit_size || 'ea'}`;
@@ -891,6 +892,7 @@ export default function Returns() {
             {' · '}{part.invoiceNumber || 'invoice'}: {part.qty} {unit} × {formatCents(part.rateCents)} = {formatCents(part.cents)}
           </span>
         ))}
+        {preview.draftQty > 0 && <span>{' · '}{preview.draftQty} {unit} on a draft invoice: post it first</span>}
         {preview.unbilledQty > 0 && <span>{' · '}{preview.unbilledQty} {unit} not billed yet: no credit</span>}
       </div>
     );

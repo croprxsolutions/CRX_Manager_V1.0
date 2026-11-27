@@ -354,10 +354,10 @@ describe('map pages only print', () => {
 
   it.each([false, true])('prints hidden hazards even without any map image (maps only: %s)', async (mapsOnly) => {
     const { default: autoTable } = await import('jspdf-autotable');
-    const data = makeSheetData({ maps: null, fieldMapPagesRequested: true });
+    const data = makeSheetData({ maps: { overview: null, perField: [], tooDetailedFields: ['detailed-field'] }, fieldMapPagesRequested: true });
     const [field] = data.fields;
     data.fields = [
-      { ...field, hazards: { complete: false, markers: [{ name: 'Washout', note: 'Stay west', pinIdentity: null }] } },
+      { ...field, field_id: 'detailed-field', hazards: { complete: false, markers: [{ name: 'Washout', note: 'Stay west', pinIdentity: null }] } },
       { ...field, stop: 2, field_name: 'South', hazards: { complete: true, markers: [] } },
     ];
 
@@ -371,7 +371,7 @@ describe('map pages only print', () => {
     expect(table?.body).toEqual([
       ['1', 'North 40', 'Washout · Stay west · Pin could not be placed'],
       ['1', 'North 40', 'Obstacles could not be checked — confirm on site'],
-      ['1', 'North 40', 'Map picture unavailable for this stop'],
+      ['1', 'North 40', 'No picture: field too detailed'],
       ['2', 'South', 'None recorded'],
       ['2', 'South', 'Map picture unavailable for this stop'],
     ]);

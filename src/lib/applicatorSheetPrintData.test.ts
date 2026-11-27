@@ -16,14 +16,21 @@ vi.mock('./db', () => ({
 vi.mock('./jobMapImages', () => ({ fetchJobMapImages: vi.fn(), fetchJobFieldLocations: vi.fn(async () => new Map()) }));
 vi.mock('./fieldMarkerData', () => ({ MARKER_REQUEST_TIMEOUT_MS: 15_000, readFieldMarkers: vi.fn() }));
 
-import { fetchApplicatorSheetBillingSplits, prepareApplicatorSheetPrintData } from './applicatorSheetPrintData';
+import { fetchApplicatorSheetBillingSplits, INCOMPLETE_PRINT_FIELDS, prepareApplicatorSheetPrintData } from './applicatorSheetPrintData';
 import { DEFAULT_APPLICATOR_PRINT_OPTIONS } from './applicatorPrintOptions';
 import { readFieldMarkers } from './fieldMarkerData';
 import { fetchJobMapImages } from './jobMapImages';
 import type { ApplicatorSheetData } from './applicatorSheetData';
 import type { FieldObstacle } from '../types';
 
+function savedFieldReply(ids: string[], count = ids.length, error: unknown = null) {
+  return {
+    select: () => ({ eq: () => ({ abortSignal: async () => ({ data: ids.map((field_id) => ({ field_id })), count, error }) }) }),
+  };
+}
+
 it('attaches unfiltered hazards by saved field and only treats a verified empty read as none', async () => {
+  mockFrom.mockReturnValue(savedFieldReply(['a', 'b', 'c']));
   const data: ApplicatorSheetData = {
     job_number: 'JOB-HAZARD', customers: [], scheduled_date: '', scheduled_time: null, applicator_name: null,
     vehicle_name: null, total_acres: 3, loader_comment: null, products: [],
@@ -62,6 +69,7 @@ it('attaches unfiltered hazards by saved field and only treats a verified empty 
 
   vi.useFakeTimers();
   try {
+    mockFrom.mockReturnValue(savedFieldReply(['a', 'b', 'c', 'd']));
     vi.mocked(readFieldMarkers).mockClear();
     vi.mocked(readFieldMarkers).mockImplementation((id) => id === 'd'
       ? Promise.resolve({ available: true, count: 1, markers: [{ ...marker, field_id: 'd' }] })
@@ -80,6 +88,25 @@ it('attaches unfiltered hazards by saved field and only treats a verified empty 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([
+  { ids: ['a', 'b'], count: 2, error: null },
+  { ids: ['b'], count: 1, error: null },
+  { ids: ['a'], count: 2, error: null },
+  { ids: ['a'], count: 1, error: { message: 'read denied' } },
+])('stops a saved print before reading hazards or maps when the field list is unverified', async ({ ids, count, error }) => {
+  vi.clearAllMocks();
+  mockFrom.mockReturnValue(savedFieldReply(ids, count, error));
+  const data: ApplicatorSheetData = {
+    job_number: 'JOB-INCOMPLETE', customers: [], scheduled_date: '', scheduled_time: null, applicator_name: null,
+    vehicle_name: null, total_acres: 1, loader_comment: null, products: [],
+    fields: [{ field_id: 'a', stop: 1, field_name: 'A', county: null, state: null, acres: 1, crop: null, pest: null }],
+  };
+  await expect(prepareApplicatorSheetPrintData('job-1', data, DEFAULT_APPLICATOR_PRINT_OPTIONS))
+    .rejects.toThrow(INCOMPLETE_PRINT_FIELDS);
+  expect(readFieldMarkers).not.toHaveBeenCalled();
+  expect(fetchJobMapImages).not.toHaveBeenCalled();
 });
 
 describe('fetchApplicatorSheetBillingSplits', () => {
@@ -111,7 +138,10 @@ describe('fetchApplicatorSheetBillingSplits', () => {
 });
 
 describe('prepareApplicatorSheetPrintData safety sheet', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFrom.mockReturnValue(savedFieldReply([]));
+  });
   const line = (name: string, id: string | null, rei: number | null, phi: number | null) => ({ product_name: name, product_id: id,
     rate_per_acre: 1, rate_unit: 'pt', total_applied: 1, total_unit: 'pt', total_gl_lb: null, product_form: null,
     rei_hours: rei, phi_days: phi, epa_registration: null });
@@ -123,12 +153,14 @@ describe('prepareApplicatorSheetPrintData safety sheet', () => {
   };
   const options = { mapPages: 'none' as const, includePreviousApplications: false, previousApplicationsPerField: 3,
     blankSections: 0, includeBillingSplits: false, showBanner: true };
-  const reply = (result: unknown) => mockFrom.mockReturnValue({ select: () => ({ in: async () => result }) });
+  const reply = (result: unknown) => mockFrom.mockImplementation((table: string) => (
+    table === 'job_fields' ? savedFieldReply([]) : { select: () => ({ in: async () => result }) }
+  ));
 
   it('leaves safety off, even if the input carried some, and reads nothing extra when not chosen', async () => {
     const result = await prepareApplicatorSheetPrintData('job-1', data, { ...options, includeSafetySheet: false });
     expect(result.safety).toBeUndefined();
-    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockFrom.mock.calls).toEqual([['job_fields']]);
   });
 
   it('ignores saved billing-split preferences for crew and retains only the payer list', async () => {
@@ -141,7 +173,7 @@ describe('prepareApplicatorSheetPrintData safety sheet', () => {
     );
     expect(result.customers).toEqual(customers);
     expect(result.billingSplits).toEqual([]);
-    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockFrom.mock.calls).toEqual([['job_fields']]);
     expect(mockRpc).not.toHaveBeenCalled();
   });
 

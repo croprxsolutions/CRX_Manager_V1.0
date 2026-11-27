@@ -23,7 +23,7 @@ import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
-import { prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
+import { INCOMPLETE_PRINT_FIELDS, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
 import {
   buildApplicatorSheetData,
@@ -1401,7 +1401,7 @@ export default function JobDetail() {
       setPrintOptionsOpen(false);
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'applicator_sheet_pdf' } });
-      toast('error', 'Failed to generate field sheet');
+      toast('error', err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS ? INCOMPLETE_PRINT_FIELDS : 'Failed to generate field sheet');
     }
     setGeneratingSheet(null);
   };
@@ -1418,8 +1418,8 @@ export default function JobDetail() {
       if (sheetData) await printApplicatorMapPages(id, sheetData);
       else toast('error', 'Could not load the job — try again before printing its maps.');
     } catch (err) {
-      if (err instanceof Error && err.message === NO_MAP_PAGES_MESSAGE) {
-        toast('error', NO_MAP_PAGES_MESSAGE);
+      if (err instanceof Error && [NO_MAP_PAGES_MESSAGE, INCOMPLETE_PRINT_FIELDS].includes(err.message)) {
+        toast('error', err.message);
       } else {
         Sentry.captureException(toSentryError(err), { extra: { context: 'applicator_map_pages_pdf' } });
         toast('error', 'Failed to print the field maps');

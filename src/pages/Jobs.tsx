@@ -28,7 +28,7 @@ import { generateLoaderWorksheetBatchPdf, generateLoaderWorksheetPdf } from '../
 import { fetchApplicatorSheetData, fetchChemicalApplicationReportData } from '../lib/chemicalApplicationReportFetch';
 import { generateChemicalApplicationReportPdf } from '../lib/chemicalApplicationReportPdf';
 import { generateApplicatorSheetPdf } from '../lib/applicatorSheetPdf';
-import { prepareApplicatorSheetPrintData } from '../lib/applicatorSheetPrintData';
+import { INCOMPLETE_PRINT_FIELDS, prepareApplicatorSheetPrintData } from '../lib/applicatorSheetPrintData';
 import { loadApplicatorPrintOptions } from '../lib/applicatorPrintOptions';
 import { parseCustomConfig, SHEET_FORMAT_LABELS, type ApplicatorSheetCustomConfig } from '../lib/applicatorSheetData';
 import { fetchChemicalSummaryData } from '../lib/chemicalSummaryReportFetch';
@@ -1221,7 +1221,7 @@ export default function Jobs() {
       toast('success', 'Applicator sheet generated');
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_applicator_sheet' } });
-      toast('error', sanitizeError(err));
+      toast('error', err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS ? INCOMPLETE_PRINT_FIELDS : sanitizeError(err));
     } finally {
       setRowSheetId(null);
     }
@@ -1261,7 +1261,8 @@ export default function Jobs() {
           });
           printedIds.push(job.id);
         } catch (err) {
-          failedJobNumbers.push(job.job_number);
+          const incomplete = err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS;
+          failedJobNumbers.push(incomplete ? `${job.job_number} (could not verify saved fields)` : job.job_number);
           if (failedJobNumbers.length === 1) {
             Sentry.captureException(toSentryError(err), {
               extra: { context: 'jobs_bulk_applicator_sheets', job_id: job.id, job_number: job.job_number },

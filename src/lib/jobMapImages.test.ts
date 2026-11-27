@@ -417,7 +417,10 @@ describe('fetchJobMapImages', () => {
       [-89.1, 39.2],
       [-89.1, 39.1],
     ];
-    setupRpc(JSON.stringify({ type: 'Polygon', coordinates: [originalCoordinates] }));
+    const hole = [[-89.08, 39.12], [-89.08, 39.14], [-89.06, 39.14], [-89.08, 39.12]];
+    const otherPart = [[-89.3, 39.1], [-89.2, 39.1], [-89.2, 39.2], [-89.3, 39.1]];
+    const original = { type: 'MultiPolygon', coordinates: [[originalCoordinates, hole], [otherPart]] };
+    setupRpc(JSON.stringify(original));
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -430,9 +433,9 @@ describe('fetchJobMapImages', () => {
     const url = String(mockFetch.mock.calls[0][0]);
     const encodedOverlay = url.match(/geojson\((.+)\)\/auto/);
     const overlay = JSON.parse(decodeURIComponent(encodedOverlay?.[1] ?? '')) as {
-      features: Array<{ geometry: { coordinates: number[][][] } }>;
+      features: Array<{ geometry: unknown }>;
     };
-    expect(overlay.features[0].geometry.coordinates[0]).toEqual(originalCoordinates);
+    expect(overlay.features[0].geometry).toEqual(original);
   });
 
   it('does not call Supabase or Mapbox when no token is configured', async () => {
@@ -446,19 +449,19 @@ describe('fetchJobMapImages', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('guards Mapbox against an un-simplifiable oversized polygon instead of requesting an overlong URL', async () => {
+  it('marks an oversized detailed outline without sending a changed outline to Mapbox', async () => {
     const vertices = Array.from({ length: 1_500 }, (_, index) => [
       -89 + (index % 2 === 0 ? 0 : 0.02),
       39 + index * 0.00001,
     ]);
-    vertices.push(vertices[0]);
+    vertices.push([-89.02, 39.015], [-89.02, 39], vertices[0]);
     setupRpc(JSON.stringify({ type: 'Polygon', coordinates: [vertices] }));
     const mockFetch = vi.fn();
     vi.stubGlobal('fetch', mockFetch);
 
-    const result = await fetchJobMapImages('job-1', { perField: false, hazards: noHazards });
+    const result = await fetchJobMapImages('job-1', { hazards: noHazards });
 
-    expect(result).toBeNull();
+    expect(result).toEqual({ overview: null, perField: [], tooDetailedFields: ['field-1'] });
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });

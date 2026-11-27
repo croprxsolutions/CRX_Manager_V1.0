@@ -12,6 +12,8 @@ import { MARKER_REQUEST_TIMEOUT_MS, readFieldMarkers } from './fieldMarkerData';
 import { fieldObstacleName, fieldObstaclePinIdentity, isFieldObstaclePoint } from './fieldObstacles';
 import type { FieldObstacle } from '../types';
 
+export const INCOMPLETE_PRINT_FIELDS = 'Could not verify every saved field on this job. Refresh the job before printing.';
+
 interface ApplicationRecordJoin {
   application_date: string;
   product_data: unknown;
@@ -305,6 +307,18 @@ async function readSheetHazards(fields: ApplicatorSheetData['fields']) {
   }
 }
 
+async function verifySavedPrintFields(jobId: string, fields: ApplicatorSheetData['fields']): Promise<void> {
+  const { data: saved, count, error } = await supabase.from('job_fields')
+    .select('field_id', { count: 'exact' })
+    .eq('job_id', jobId)
+    .abortSignal(AbortSignal.timeout(5_000));
+  const fieldIds = new Set(fields.map(({ field_id }) => field_id));
+  if (error || !saved || count !== fields.length || saved.length !== count || fieldIds.size !== count
+    || saved.some(({ field_id }) => !field_id || !fieldIds.has(field_id))) {
+    throw new Error(INCOMPLETE_PRINT_FIELDS);
+  }
+}
+
 /** Load maps/history/billing additions for every print entry point in one place. */
 export async function prepareApplicatorSheetPrintData(
   jobId: string,
@@ -312,6 +326,7 @@ export async function prepareApplicatorSheetPrintData(
   options: ApplicatorPrintOptions,
   office = true,
 ): Promise<ApplicatorSheetData> {
+  await verifySavedPrintFields(jobId, data.fields);
   const mapOptions = mapImageOptions(options.mapPages);
   const hazardSnapshot = readSheetHazards(data.fields);
   const [maps, previousApplications, billingSplits, locations, safety, hazards] = await Promise.all([

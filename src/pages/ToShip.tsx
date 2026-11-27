@@ -19,6 +19,7 @@ import PageHeader from '../components/ui/PageHeader';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows } from '../lib/pagedRead';
 import { QUANTITY_TOLERANCE } from '../lib/inventoryShortage';
+import { exactDecimalSum, exactDecimalText } from '../lib/chemCalculator';
 import { Sentry } from '../lib/sentry';
 import { daysSinceBusinessDate, parseLocalDate } from '../lib/dateUtils';
 import type { InventoryPositionRow } from '../types';
@@ -78,6 +79,7 @@ type PORow = {
 };
 
 const fmtUnits = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1 });
+const fmtOwed = (n: number) => n > 0 && n < 0.1 ? n.toString() : fmtUnits(n);
 const fmtMoney = (n: number) => '$' + Math.round(n).toLocaleString();
 const daysAgo = (d: string) => daysSinceBusinessDate(d);
 const readFailure = (error: unknown) => ({ data: null, error: toSentryError(error) });
@@ -158,6 +160,7 @@ export default function ToShip() {
       if (!Array.isArray(result.lines) || !Array.isArray(result.stock) ||
           result.lines.some(line => !line || !line.id || !line.order_id || !line.customer_id || !line.product_id ||
             ![line.id, line.order_id, line.customer_id, line.product_id].every(id => typeof id === 'string') ||
+            typeof line.product_name !== 'string' || typeof line.customer_name !== 'string' ||
             !Number.isFinite(line.quantity_remaining) || line.quantity_remaining <= 0 || !Number.isFinite(line.price_per_unit))) {
         throw new Error('Load-Out snapshot returned an invalid list');
       }
@@ -240,19 +243,23 @@ export default function ToShip() {
 
   // Grouped by product
   const products = useMemo(() => {
-    const map = new Map<string, { product_id: string; product_name: string; unit_size: string | null; owed: number; value: number; lines: OpenLine[] }>();
+    const map = new Map<string, { product_id: string; product_name: string; unit_size: string | null; value: number; lines: OpenLine[] }>();
     for (const l of lines) {
       let g = map.get(l.product_id);
       if (!g) {
-        g = { product_id: l.product_id, product_name: l.product_name, unit_size: l.unit_size, owed: 0, value: 0, lines: [] };
+        g = { product_id: l.product_id, product_name: l.product_name, unit_size: l.unit_size, value: 0, lines: [] };
         map.set(l.product_id, g);
       }
-      g.owed += l.quantity_remaining;
       g.value += l.quantity_remaining * l.price_per_unit;
       g.lines.push(l);
     }
     return [...map.values()]
-      .map((g) => ({ ...g, ...classify(g.product_id, g.owed), lines: [...g.lines].sort((a, b) => b.quantity_remaining - a.quantity_remaining) }))
+      .map((g) => {
+        const total = exactDecimalSum(g.lines.map(line => line.quantity_remaining));
+        // The snapshot validates each quantity before it reaches this aggregation.
+        const owed = total ? Number(exactDecimalText(total)) : NaN;
+        return { ...g, owed, ...classify(g.product_id, owed), lines: [...g.lines].sort((a, b) => b.quantity_remaining - a.quantity_remaining) };
+      })
       .sort((a, b) => b.value - a.value);
   }, [lines, classify]);
 
@@ -470,7 +477,7 @@ export default function ToShip() {
                 <div className="text-sm text-secondary">{fmtMoney(p.value)} to ship</div>
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-secondary mt-2">
-                <span><strong className="text-nav-dark font-medium">{fmtUnits(p.owed)}</strong> owed</span>
+                <span><strong className="text-nav-dark font-medium">{fmtOwed(p.owed)}</strong> owed</span>
                 {p.freeNow !== null && <span><strong className="text-nav-dark font-medium">{fmtUnits(p.freeNow)}</strong> free</span>}
                 {p.inbound !== null && p.inbound > 0 && <span><strong className="text-amber-600 font-medium">{fmtUnits(p.inbound)}</strong> inbound</span>}
               </div>
@@ -613,10 +620,10 @@ export default function ToShip() {
                         <td className={`text-right font-medium ${p.stock && p.stock.net < 0 ? 'text-red-600' : ''}`}>{p.stock ? fmtUnits(p.stock.net) : '—'}</td>
                         <td className="text-right">{p.stock && p.stock.on_order > 0 ? fmtUnits(p.stock.on_order) : '—'}</td>
                         <td className="text-right text-secondary">{p.stock && p.stock.reorder > 0 ? fmtUnits(p.stock.reorder) : '—'}</td>
-                        <td className="text-right">{p.owed > 0 ? fmtUnits(p.owed) : '—'}</td>
+                        <td className="text-right">{p.owed > 0 ? fmtOwed(p.owed) : '—'}</td>
                         <td className="text-right">{!p.stock
                           ? <Badge variant="default">Unknown</Badge>
-                          : p.owed > p.stock.net ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>
+                          : p.owed - p.stock.net > QUANTITY_TOLERANCE ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>
                         <td className="text-right">
                           {p.stock && (
                           <button

@@ -39,7 +39,7 @@ export function exactDecimalSum(values: number[]): ExactDecimal | null {
   const decimals = values.map((value) => exactDecimal(value));
   if (decimals.some((value) => value == null)) return null;
   const exactValues = decimals as ExactDecimal[];
-  const scale = Math.max(0, ...exactValues.map((value) => value.scale));
+  const scale = exactValues.reduce((max, value) => Math.max(max, value.scale), 0);
   return {
     coefficient: exactValues.reduce(
       (sum, value) => sum + value.coefficient * (10n ** BigInt(scale - value.scale)),
@@ -49,7 +49,7 @@ export function exactDecimalSum(values: number[]): ExactDecimal | null {
   };
 }
 
-function exactDecimalText(value: ExactDecimal): string {
+export function exactDecimalText(value: ExactDecimal): string {
   const negative = value.coefficient < 0n;
   const digits = (negative ? -value.coefficient : value.coefficient).toString();
   const sign = negative ? '-' : '';

@@ -25,7 +25,7 @@ interface JobMapImageOptions {
 
 export interface JobFieldMapImage {
   fieldId: string;
-  hazardPinIdentities?: string[];
+  hazardPins?: Array<{ identity: string; label: string }>;
   /** Spray order on this job, 1-based (from job_fields.sort_order; restarts per job). */
   sprayNumber?: number;
   fieldName: string;
@@ -577,23 +577,35 @@ async function customerNamesById(customerIds: string[], signal: AbortSignal): Pr
   return names;
 }
 
-interface FieldHazardPin { identity: string; feature: BoundaryFeature }
+interface FieldHazardPin { identities: string[]; label: string; feature: BoundaryFeature }
+
+const HAZARD_PIN_LABELS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 function fieldObstacleFeatures(markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[]): FieldHazardPin[] {
-  const pins: FieldHazardPin[] = [];
+  const pins = new Map<string, FieldHazardPin>();
   for (const { id, point_geojson } of markers) {
     if (!isFieldObstaclePoint(point_geojson)) continue;
     const [longitude, latitude] = point_geojson.coordinates;
-    pins.push({
-      identity: fieldObstaclePinIdentity(id, point_geojson),
+    const identity = fieldObstaclePinIdentity(id, point_geojson);
+    const location = JSON.stringify([longitude, latitude]);
+    const existing = pins.get(location);
+    if (existing) {
+      existing.identities.push(identity);
+      continue;
+    }
+    const label = HAZARD_PIN_LABELS[pins.size];
+    if (!label) continue;
+    pins.set(location, {
+      identities: [identity],
+      label,
       feature: {
         type: 'Feature',
-        properties: { 'marker-color': '#dc2626', 'marker-size': 'small' },
+        properties: { 'marker-color': '#dc2626', 'marker-size': 'medium', 'marker-symbol': label.toLowerCase() },
         geometry: { type: 'Point', coordinates: [longitude, latitude] },
       },
     });
   }
-  return pins;
+  return [...pins.values()];
 }
 
 /**
@@ -783,7 +795,9 @@ async function collectJobMapImages(
         const includedFeatures = new Set(image.features);
         result.perField.push({
           fieldId: field.id,
-          hazardPinIdentities: fieldObstacles.filter(({ feature }) => includedFeatures.has(feature)).map(({ identity }) => identity),
+          hazardPins: fieldObstacles.flatMap(({ feature, identities, label }) => (
+            includedFeatures.has(feature) ? identities.map((identity) => ({ identity, label })) : []
+          )),
           sprayNumber: field.sprayNumber,
           fieldName: field.name,
           customerName: customerNames.get(field.customerId) ?? null,

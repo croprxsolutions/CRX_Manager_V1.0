@@ -405,18 +405,20 @@ function drawFieldHazards(
   const tooDetailedFields = new Set(data.maps?.tooDetailedFields);
   const rows = data.fields.flatMap(({ stop, field_name, field_id, hazards }) => {
     const markers = hazards?.markers ?? [];
-    const details = markers.map(({ name, note, pinIdentity }) => [name, note,
-      pinIdentity ? null : 'Pin could not be placed'].filter(Boolean).join(' · '));
+    const image = field_id ? imagesByField.get(field_id) : undefined;
+    const pinLabels = new Map(image?.hazardPins?.map(({ identity, label }) => [identity, label] as const));
+    const details = markers.map(({ name, note, pinIdentity }) => {
+      const label = pinIdentity ? pinLabels.get(pinIdentity) : null;
+      const pinNotice = pinIdentity ? (image && !label ? 'No pin on this map' : null) : 'Pin could not be placed';
+      return [label ? `Pin ${label}` : null, name, note, pinNotice]
+        .filter(Boolean).join(' · ');
+    });
     if (!hazards?.complete) details.push('Obstacles could not be checked — confirm on site');
     if (details.length === 0) details.push('None recorded');
-    const image = field_id ? imagesByField.get(field_id) : undefined;
     if (data.fieldMapPagesRequested && !image) {
       details.push(field_id && tooDetailedFields.has(field_id)
         ? 'No picture: field too detailed'
         : 'Map picture unavailable for this stop');
-    }
-    if (image && markers.some(({ pinIdentity }) => pinIdentity && !image.hazardPinIdentities?.includes(pinIdentity))) {
-      details.push('Some listed hazards may not appear as map pins');
     }
     return details.map((text) => [String(stop), field_name, text]);
   });

@@ -384,24 +384,28 @@ describe('map pages only print', () => {
       centroidLat: null, centroidLng: null, dataUrl: 'data:image/png;base64,ZmllbGQtMQ==' }],
   };
 
-  it('warns about a missing overview and a pin that moved after the field picture was made', async () => {
+  it.each([false, true])('matches the picture label to its hazard and warns about missing pins (maps only: %s)', async (mapsOnly) => {
     const { default: autoTable } = await import('jspdf-autotable');
     const data = makeSheetData({
       overviewMapRequested: true,
       fieldMapPagesRequested: true,
-      maps: { overview: null, perField: [{ ...maps.perField[0], hazardPinIdentities: [JSON.stringify(['saved-hazard', -89, 39])] }] },
+      maps: { overview: null, perField: [{ ...maps.perField[0], hazardPins: [
+        { identity: JSON.stringify(['saved-hazard', -89, 39]), label: 'A' },
+        { identity: JSON.stringify(['well', -89.02, 39]), label: 'B' },
+      ] }] },
     });
     data.fields[0].field_id = 'field-1';
     data.fields[0].hazards = { complete: true, markers: [
       { name: 'Washout', note: 'Stay west', pinIdentity: JSON.stringify(['saved-hazard', -89.01, 39]) },
+      { name: 'Well', note: 'Check north', pinIdentity: JSON.stringify(['well', -89.02, 39]) },
     ] };
 
-    await generateApplicatorSheetPdf(data, 'original', null);
+    await generateApplicatorSheetPdf(data, 'original', null, { mapsOnly });
 
     expect(mockDoc.text).toHaveBeenCalledWith('Overview map picture unavailable', 40, expect.any(Number));
     expect(autoTable).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ body: [
-      ['1', 'North 40', 'Washout · Stay west'],
-      ['1', 'North 40', 'Some listed hazards may not appear as map pins'],
+      ['1', 'North 40', 'Washout · Stay west · No pin on this map'],
+      ['1', 'North 40', 'Pin B · Well · Check north'],
     ] }));
     expect(mockDoc.addImage).toHaveBeenCalled();
   });

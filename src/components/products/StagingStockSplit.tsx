@@ -38,8 +38,7 @@ interface StagingStockSplitProps {
   onStockChanged: () => void;
 }
 
-function checkedSplit(data: unknown, rpc: string): SplitView {
-  const view = assertRpcResult<SplitView>(data, rpc);
+function checkedSplit(view: SplitView): SplitView {
   if (view.state === 'unavailable') return view;
   if (view.state === 'completed' && view.po_id && view.po_number && view.lot && Number.isFinite(view.quantity)) return view;
   if (view.state === 'ready' && view.receipt_id && view.target_id && view.target_name && view.lot
@@ -91,7 +90,7 @@ export default function StagingStockSplit({
       const reply = await supabaseUntyped.rpc('preview_staging_fixture_stock_split', { p_source_product_id: productId });
       if (request !== previewRequest.current) return;
       if (reply.error) throw reply.error;
-      const preview = checkedSplit(reply.data, 'preview_staging_fixture_stock_split');
+      const preview = checkedSplit(assertRpcResult<SplitView>(reply.data, 'preview_staging_fixture_stock_split'));
       if (preview.state === 'completed') onStockChanged();
       setView(preview);
     } catch (err) {
@@ -121,7 +120,7 @@ export default function StagingStockSplit({
         p_idempotency_key: getKey(),
       });
       if (reply.error) throw reply.error;
-      const completed = checkedSplit(reply.data, 'split_staging_fixture_stock');
+      const completed = checkedSplit(assertRpcResult<SplitView>(reply.data, 'split_staging_fixture_stock'));
       if (completed.state !== 'completed') throw new Error('Unexpected split result');
       resetKey();
       setView(completed);

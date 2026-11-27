@@ -240,6 +240,21 @@ describe('field season reports API', () => {
     expect(result.rows[1].linkedWork).toEqual([]);
   });
 
+  it('skips blend rows when linked-work count disagrees with the linked-work list', async () => {
+    const linkedWork = [{ work_entry_id: 'work-1', field_name: 'Field A', spray_date: '2027-04-11' }];
+    mockPagedRows([
+      { ...validBlendRow, load_input_id: 'input-count-too-high', linked_work_count: 1, linked_work: [] },
+      { ...validBlendRow, load_input_id: 'input-count-too-low', linked_work_count: 0, linked_work: linkedWork },
+      { ...validBlendRow, load_input_id: 'input-consistent-empty', linked_work_count: 0, linked_work: [] },
+    ]);
+
+    const result = await loadBlendReport(2027);
+
+    expect(result.status).toBe('available');
+    expect(result.skippedCount).toBe(2);
+    expect(result.rows.map((row) => row.loadInputId)).toEqual(['input-consistent-empty']);
+  });
+
   it('passes the season and date range to the blend RPC and skips invalid load rows', async () => {
     const { orders } = mockPagedRows([
         {
@@ -248,8 +263,8 @@ describe('field season reports API', () => {
           confirmed_at: '2027-04-12T10:00:00Z',
           vehicle_name: 'Rig 1',
           jobs: [
-            { job_id: 'job-1', job_number: 'J-1001', customer_name: 'Grower 1' },
-            { job_id: 'job-2', job_number: 'J-1002', customer_name: 'Grower 2' },
+            { job_id: 'job-1', job_number: 'J-1001', customer_id: 'customer-1', customer_name: 'Grower 1' },
+            { job_id: 'job-2', job_number: 'J-1002', customer_id: 'customer-2', customer_name: 'Grower 2' },
           ],
           linked_work: [
             { work_entry_id: 'work-1', field_name: 'Field A', spray_date: '2027-04-11' },

@@ -40,8 +40,8 @@ const blendRows = [
   {
     loadId: 'load-shared', loadInputId: 'input-shared', confirmedAt: '2027-04-12T10:00:00Z', vehicleName: 'Rig 1',
     jobs: [
-      { jobId: 'job-1', jobNumber: 'J-1001', customerName: 'Grower 1' },
-      { jobId: 'job-2', jobNumber: 'J-1002', customerName: 'Grower 2' },
+      { jobId: 'job-1', jobNumber: 'J-1001', customerId: 'customer-1', customerName: 'Grower 1' },
+      { jobId: 'job-2', jobNumber: 'J-1002', customerId: 'customer-2', customerName: 'Grower 2' },
     ],
     linkedWork: [
       { workEntryId: 'work-1', fieldName: 'Field A', sprayDate: '2027-04-11' },
@@ -164,8 +164,12 @@ describe('FieldSeasonReports', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     await waitFor(() => expect(blobs).toHaveLength(1));
     const csv = await readBlob(blobs[0]);
-    expect(csv).toContain('"Date","Grower","Field","Note","Acres"');
-    expect(csv).toContain('"2027-04-12","Grower 1","Field not assigned yet","Low spot by the gate","49.00"');
+    // Mason 2026-11-26: crew notes are screen only; the CSV can go to outside applicators.
+    expect(csv).toContain('"Date","Grower","Field","Acres"');
+    expect(csv).not.toContain('Low spot by the gate');
+    expect(csv).toContain('"2027-04-12","Grower 1","Field not assigned yet","49.004"');
+    expect(csv).toContain('"2027-04-13","Grower 1","Field B","10.004"');
+    expect(csv).toContain('"Total","","","59.01","","",""');
   });
 
   it('keeps separate grower and service totals when display names match', async () => {
@@ -366,6 +370,7 @@ describe('FieldSeasonReports', () => {
     fireEvent.change(to, { target: { value: '2027-04-01' } });
 
     expect(screen.getByRole('alert')).toHaveTextContent('From must be on or before To.');
+    expect(within(screen.getByRole('tabpanel')).getByRole('status')).toHaveTextContent('From must be on or before To.');
     expect(mocks.loadBlendReport).toHaveBeenCalledTimes(requestCount);
     expect(screen.getByRole('button', { name: 'Download CSV' })).toBeDisabled();
   });
@@ -454,6 +459,40 @@ describe('FieldSeasonReports', () => {
     expect(within(unlinkedRow).getByText('No linked entries')).toBeInTheDocument();
   });
 
+  it('deduplicates shared-load growers by customer and labels repeated names with job numbers', async () => {
+    mocks.loadBlendReport.mockResolvedValue({
+      status: 'available',
+      skippedCount: 0,
+      rows: [{
+        ...blendRows[0],
+        jobs: [
+          { jobId: 'job-a1', jobNumber: 'J-1001', customerId: 'customer-a', customerName: 'Same Grower' },
+          { jobId: 'job-a2', jobNumber: 'J-1002', customerId: 'customer-a', customerName: 'Same Grower' },
+          { jobId: 'job-b', jobNumber: 'J-1003', customerId: 'customer-b', customerName: 'Same Grower' },
+        ],
+      }],
+    });
+    render(<FieldSeasonReports />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
+
+    const sharedRow = await screen.findByRole('row', { name: /Same Grower \[J-1001\], Same Grower \[J-1003\]/ });
+    expect(within(sharedRow).getByText('Same Grower [J-1001], Same Grower [J-1003]')).toBeInTheDocument();
+  });
+
+  it('bases the no-work highlight on the linked-work list', async () => {
+    mocks.loadBlendReport.mockResolvedValue({
+      status: 'available',
+      skippedCount: 0,
+      rows: [{ ...blendRows[1], linkedWorkCount: 1, linkedWork: [] }],
+    });
+    render(<FieldSeasonReports />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
+
+    const unlinkedRow = await screen.findByRole('row', { name: /No work linked/ });
+    expect(unlinkedRow).toHaveAttribute('data-no-work', 'true');
+    expect(unlinkedRow).toHaveClass('bg-amber-50');
+  });
+
   it('shows blend confirmation timestamps as Chicago calendar dates', async () => {
     mocks.loadBlendReport.mockResolvedValue({
       status: 'available',
@@ -485,8 +524,8 @@ describe('FieldSeasonReports', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     await waitFor(() => expect(blobs).toHaveLength(1));
     const seasonCsv = await readBlob(blobs[0]);
-    expect(seasonCsv).toContain('"Date","Grower","Field","Note","Acres","Products in tank","Service","Billed by CRX"');
-    expect(seasonCsv).toContain('"2027-04-12","Grower 1","Field A","","49.00","X 12.4649 gal","Custom applicator · V","No"');
+    expect(seasonCsv).toContain('"Date","Grower","Field","Acres","Products in tank","Service","Billed by CRX"');
+    expect(seasonCsv).toContain('"2027-04-12","Grower 1","Field A","49","X 12.4649 gal","Custom applicator · V","No"');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
     await screen.findByRole('row', { name: /J-1001, J-1002/ });

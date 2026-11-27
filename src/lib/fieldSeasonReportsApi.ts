@@ -34,6 +34,7 @@ export interface SeasonAcresReportRow {
 export interface BlendReportJob {
   jobId: string;
   jobNumber: string | null;
+  customerId: string;
   customerName: string;
 }
 
@@ -286,9 +287,10 @@ function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow
 function parseBlendJob(value: unknown): BlendReportJob | null {
   if (!isRecord(value)) return null;
   const jobId = nonEmptyString(value.job_id);
+  const customerId = nonEmptyString(value.customer_id);
   const customerName = nonEmptyString(value.customer_name);
-  if (!jobId || !customerName) return null;
-  return { jobId, jobNumber: nullableString(value.job_number), customerName };
+  if (!jobId || !customerId || !customerName) return null;
+  return { jobId, jobNumber: nullableString(value.job_number), customerId, customerName };
 }
 
 function parseBlendLinkedWork(value: unknown): BlendReportLinkedWork | null {
@@ -318,7 +320,11 @@ function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | nul
 
   const jobs = row.jobs.map(parseBlendJob);
   const linkedWork = (row[TODO_CONFIRM_BLEND_LINKED_WORK_KEY] as unknown[]).map(parseBlendLinkedWork);
-  if (jobs.some((job) => job === null) || linkedWork.some((entry) => entry === null)) return null;
+  if (
+    jobs.some((job) => job === null) ||
+    linkedWork.some((entry) => entry === null) ||
+    linkedWorkCount !== linkedWork.length
+  ) return null;
   return {
     loadId,
     loadInputId,

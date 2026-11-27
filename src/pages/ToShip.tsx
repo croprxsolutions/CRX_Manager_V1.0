@@ -78,8 +78,9 @@ type PORow = {
   items: POItem[] | null;
 };
 
-const fmtUnits = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1 });
-const fmtOwed = (n: number) => n > 0 && n < 0.1 ? n.toString() : fmtUnits(n);
+const fmtUnits = (n: number) => n.toLocaleString(undefined, Math.abs(n) < 0.1
+  ? { maximumSignificantDigits: 15 }
+  : { maximumFractionDigits: 1 });
 const fmtMoney = (n: number) => '$' + Math.round(n).toLocaleString();
 const daysAgo = (d: string) => daysSinceBusinessDate(d);
 const readFailure = (error: unknown) => ({ data: null, error: toSentryError(error) });
@@ -477,7 +478,7 @@ export default function ToShip() {
                 <div className="text-sm text-secondary">{fmtMoney(p.value)} to ship</div>
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-secondary mt-2">
-                <span><strong className="text-nav-dark font-medium">{fmtOwed(p.owed)}</strong> owed</span>
+                <span><strong className="text-nav-dark font-medium">{fmtUnits(p.owed)}</strong> owed</span>
                 {p.freeNow !== null && <span><strong className="text-nav-dark font-medium">{fmtUnits(p.freeNow)}</strong> free</span>}
                 {p.inbound !== null && p.inbound > 0 && <span><strong className="text-amber-600 font-medium">{fmtUnits(p.inbound)}</strong> inbound</span>}
               </div>
@@ -620,7 +621,7 @@ export default function ToShip() {
                         <td className={`text-right font-medium ${p.stock && p.stock.net < 0 ? 'text-red-600' : ''}`}>{p.stock ? fmtUnits(p.stock.net) : '—'}</td>
                         <td className="text-right">{p.stock && p.stock.on_order > 0 ? fmtUnits(p.stock.on_order) : '—'}</td>
                         <td className="text-right text-secondary">{p.stock && p.stock.reorder > 0 ? fmtUnits(p.stock.reorder) : '—'}</td>
-                        <td className="text-right">{p.owed > 0 ? fmtOwed(p.owed) : '—'}</td>
+                        <td className="text-right">{p.owed > 0 ? fmtUnits(p.owed) : '—'}</td>
                         <td className="text-right">{!p.stock
                           ? <Badge variant="default">Unknown</Badge>
                           : p.owed - p.stock.net > QUANTITY_TOLERANCE ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>

@@ -85,7 +85,7 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
       (gen_random_uuid(), '${order}', '${missing}', '${missingName}', 'Gal', 12, 0, 12, 12, 8),
       (gen_random_uuid(), '${order}', '${inboundOnly}', '${inboundOnlyName}', 'Gal', 6, 0, 6, 12, 8),
       (gen_random_uuid(), '${order}', '${zero}', '${zeroName}', 'Gal', 3, 0, 3, 12, 8),
-      (gen_random_uuid(), '${order}', '${fraction}', '${fractionName}', 'Gal', 0.06, 0, 0.06, 12, 8),
+      (gen_random_uuid(), '${order}', '${fraction}', '${fractionName}', 'Gal', 0.06, 0, 0.06, 8.25, 8),
       (gen_random_uuid(), '${order}', '${multi}', '${multiName}', 'Gal', 50, 0, 50, 0.29, 0.1);
     COMMIT;`);
   try {
@@ -153,7 +153,9 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
 
     const knownCard = page.getByRole('group', { name, exact: true });
     await expect(knownCard.getByText('Short 5', { exact: true })).toBeVisible();
-    await expect(page.getByRole('group', { name: fractionName }).getByText('Ready to ship', { exact: true })).toBeVisible();
+    const fractionalCard = page.getByRole('group', { name: fractionName });
+    await expect(fractionalCard.getByText('Ready to ship', { exact: true })).toBeVisible();
+    await expect(fractionalCard.getByText('$1 to ship', { exact: true })).toBeVisible();
     const multiCard = page.getByRole('group', { name: multiName });
     await expect(multiCard.getByText('Short 15', { exact: true })).toBeVisible();
     await expect(multiCard.getByText('$15 to ship', { exact: true })).toBeVisible();
@@ -192,7 +194,7 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
       SET LOCAL session_replication_role = replica;
       UPDATE public.order_items SET quantity_delivered = total_units_needed, quantity_remaining = 0
         WHERE order_id = '${order}' AND product_id IN ('${product}', '${zero}', '${multi}');
-      UPDATE public.inventory SET quantity_available = 50, reorder_point = 0
+      UPDATE public.inventory SET quantity_available = CASE WHEN product_id = '${zero}' THEN 0 ELSE 50 END, reorder_point = 0
         WHERE product_id IN ('${product}', '${zero}', '${reorder}');
       COMMIT;`);
     await page.reload();

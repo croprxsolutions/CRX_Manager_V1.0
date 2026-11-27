@@ -12,10 +12,11 @@ import { render, cleanup, screen, waitFor, fireEvent, act } from '@testing-libra
 //  4. Partial success (interaction committed, follow-up failed) warns and
 //     still completes the log — the interaction-first UX.
 
-const { toastSpy, rpcSpy, lookupSpy } = vi.hoisted(() => ({
+const { toastSpy, rpcSpy, lookupSpy, logActivitySpy } = vi.hoisted(() => ({
   toastSpy: vi.fn(),
   rpcSpy: vi.fn(),
   lookupSpy: vi.fn(),
+  logActivitySpy: vi.fn(),
 }));
 vi.mock('../ui/Toast', () => ({
   useToast: () => ({ toast: toastSpy }),
@@ -24,20 +25,20 @@ vi.mock('../ui/Toast', () => ({
 
 vi.mock('../../lib/db', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/db')>();
-  const chain = () => {
+  const chain = (table: string) => {
     const self: Record<string, unknown> = {};
     for (const method of ['select', 'eq', 'neq', 'is', 'order', 'limit']) {
       self[method] = () => self;
     }
-    self.then = (resolve: (v: unknown) => unknown) => lookupSpy().then(resolve);
+    self.then = (resolve: (v: unknown) => unknown) => lookupSpy(table).then(resolve);
     return self;
   };
   return {
     ...actual,
-    supabase: { from: () => chain(), rpc: rpcSpy },
+    supabase: { from: chain, rpc: rpcSpy },
   };
 });
-vi.mock('../../lib/activityLogger', () => ({ logActivity: vi.fn(async () => undefined) }));
+vi.mock('../../lib/activityLogger', () => ({ logActivity: logActivitySpy }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import LogInteractionModal from './LogInteractionModal';
@@ -84,6 +85,7 @@ function sentKey(callIndex: number): string {
 describe('LogInteractionModal retry-safe logging', () => {
   beforeEach(() => {
     rpcSpy.mockReset();
+    logActivitySpy.mockReset().mockResolvedValue(true);
     lookupSpy.mockReset().mockResolvedValue({ data: [], error: null });
     toastSpy.mockClear();
     baseProps.onClose.mockClear();
@@ -99,6 +101,25 @@ describe('LogInteractionModal retry-safe logging', () => {
     fireEvent.change(summary, { target: { value: 'Draft from the call' } });
     await act(async () => { finishLookups({ data: [], error: null }); });
     expect(summary.value).toBe('Draft from the call');
+  });
+
+  it.each([
+    { failedTable: 'profile_public_view', availableOption: 'Primary Person (Primary)' },
+    { failedTable: 'customer_contacts', availableOption: 'Available Assignee' },
+  ])('can still use the healthy options when $failedTable fails', async ({ failedTable, availableOption }) => {
+    lookupSpy.mockImplementation(async (table: string) => {
+      if (table === failedTable) return { data: null, error: new Error('Lookup failed') };
+      return {
+        data: table === 'customer_contacts'
+          ? [{ id: 'primary', name: 'Primary Person', is_primary: true }]
+          : [{ id: 'rep-1', full_name: 'Available Assignee' }],
+        error: null,
+      };
+    });
+    render(<LogInteractionModal open {...baseProps} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Create follow-up' }));
+    expect(await screen.findByRole('option', { name: availableOption })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry options' })).toBeEnabled();
   });
 
   it('sends the RPC the full interaction shape with an idempotency key', async () => {
@@ -117,6 +138,28 @@ describe('LogInteractionModal retry-safe logging', () => {
     expect(params.p_idempotency_key).toBeTruthy();
     await waitFor(() => expect(baseProps.onLogged).toHaveBeenCalled());
     expect(toastSpy).toHaveBeenCalledWith('success', 'Interaction logged');
+  });
+
+  it('settles a confirmed interaction while the activity feed write is still pending', async () => {
+    rpcSpy.mockResolvedValue(SUCCESS);
+    logActivitySpy.mockImplementation(() => new Promise(() => {}));
+    render(<LogInteractionModal open {...baseProps} />);
+    await modalReady();
+    await fillSummaryAndSave();
+    await waitFor(() => expect(baseProps.onClose).toHaveBeenCalled());
+    expect(baseProps.onLogged).toHaveBeenCalled();
+    expect(logActivitySpy).toHaveBeenCalled();
+  });
+
+  it('keeps Tab inside the modal while the save is pending and all controls are disabled', async () => {
+    rpcSpy.mockImplementation(() => new Promise(() => {}));
+    render(<LogInteractionModal open {...baseProps} />);
+    await modalReady();
+    await fillSummaryAndSave();
+    expect(rpcSpy).toHaveBeenCalled();
+    const panel = document.querySelector('[data-modal-panel]');
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(panel).toHaveFocus();
   });
 
   it('a same-session retry after a failed save reuses the SAME idempotency key', async () => {

@@ -26,29 +26,35 @@ function useInteractionChoices(customerId: string) {
   const [contacts, setContacts] = useState<CustomerContact[]>([]);
   const [profiles, setProfiles] = useState<AssigneeOption[]>([]);
   const [loadingChoices, setLoadingChoices] = useState(true);
-  const [choicesError, setChoicesError] = useState(false);
+  const [choicesError, setChoicesError] = useState('');
   const [lookupAttempt, setLookupAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
     async function loadChoices() {
-      try {
-        const [contactsResult, profilesResult] = await Promise.all([
-          contactsTable().select('*').eq('customer_id', customerId).eq('is_active', true).order('is_primary', { ascending: false }).order('name'),
-          supabase.from('profile_public_view').select('id, full_name, role, is_active').eq('is_active', true).neq('role', 'entity_recipient').order('full_name'),
-        ]);
-        if (!active) return;
-        if (contactsResult.error || profilesResult.error) throw contactsResult.error ?? profilesResult.error;
-        setContacts((contactsResult.data || []) as CustomerContact[]);
-        setProfiles((profilesResult.data || []).flatMap((row) => row.id ? [{ id: row.id, full_name: row.full_name }] : []));
-        setChoicesError(false);
-      } catch (error: unknown) {
-        if (!active) return;
-        Sentry.captureException(toSentryError(error), { extra: { context: 'LogInteractionModal.loadChoices' } });
-        setChoicesError(true);
-      } finally {
-        if (active) setLoadingChoices(false);
+      const [contactsResult, profilesResult] = await Promise.allSettled([
+        contactsTable().select('*').eq('customer_id', customerId).eq('is_active', true).order('is_primary', { ascending: false }).order('name'),
+        supabase.from('profile_public_view').select('id, full_name, role, is_active').eq('is_active', true).neq('role', 'entity_recipient').order('full_name'),
+      ]);
+      if (!active) return;
+
+      const failed: string[] = [];
+      if (contactsResult.status === 'fulfilled' && !contactsResult.value.error) {
+        setContacts((contactsResult.value.data ?? []) as CustomerContact[]);
+      } else {
+        failed.push('Contact');
+        Sentry.captureException(toSentryError(contactsResult.status === 'rejected' ? contactsResult.reason : contactsResult.value.error),
+          { extra: { context: 'LogInteractionModal.contacts' } });
       }
+      if (profilesResult.status === 'fulfilled' && !profilesResult.value.error) {
+        setProfiles((profilesResult.value.data ?? []).flatMap((row) => row.id ? [{ id: row.id, full_name: row.full_name }] : []));
+      } else {
+        failed.push(failed.length ? 'assignee' : 'Assignee');
+        Sentry.captureException(toSentryError(profilesResult.status === 'rejected' ? profilesResult.reason : profilesResult.value.error),
+          { extra: { context: 'LogInteractionModal.assignees' } });
+      }
+      setChoicesError(failed.join(' and '));
+      setLoadingChoices(false);
     }
     void loadChoices();
     return () => { active = false; };
@@ -56,7 +62,7 @@ function useInteractionChoices(customerId: string) {
 
   function retryChoices() {
     setLoadingChoices(true);
-    setChoicesError(false);
+    setChoicesError('');
     setLookupAttempt((attempt) => attempt + 1);
   }
 
@@ -132,7 +138,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
       if (error) throw error;
       const result = assertRpcResult<LogInteractionResult>(data, 'log_customer_interaction');
       resetKey(); // the action committed — the next log is a new intent
-      await logActivity({ event: 'call_logged', description: `${type === 'call' ? 'Logged call' : `Logged ${type}`} — ${outcome ? outcome.replace(/_/g, ' ') : 'no outcome'}`, performedBy: userId, entityType: 'customer_interaction', entityId: result.interaction_id, customerId });
+      void logActivity({ event: 'call_logged', description: `${type === 'call' ? 'Logged call' : `Logged ${type}`} — ${outcome ? outcome.replace(/_/g, ' ') : 'no outcome'}`, performedBy: userId, entityType: 'customer_interaction', entityId: result.interaction_id, customerId });
       if (followUp && !result.follow_up_note_id) {
         Sentry.captureException(new Error(result.follow_up_error || 'interaction follow-up insert failed'), { extra: { context: 'LogInteractionModal.followUp' } });
         setSavedDraftNotice('follow_up_failed');
@@ -213,7 +219,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
         )}
         {choicesError && (
           <div className="flex flex-wrap items-center gap-2" role="status">
-            <p className="text-sm text-secondary">Contact and assignee options could not load. You can still save without them.</p>
+            <p className="text-sm text-secondary">{choicesError} options could not load. Retry to see the missing options.</p>
             <Button variant="secondary" showChevron={false} onClick={retryChoices}>Retry options</Button>
           </div>
         )}

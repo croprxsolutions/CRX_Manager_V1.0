@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { PhoneCall } from 'lucide-react';
 import { sanitizeError, assertRpcResult, hasRpcCode, RpcErrorCodes, supabase } from '../../lib/db';
 import { logActivity } from '../../lib/activityLogger';
 import { Sentry } from '../../lib/sentry';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
-import type { CustomerContact, InteractionDirection, InteractionOutcome, InteractionType } from '../../types';
+import { useLoad } from '../../hooks/useLoad';
+import type { InteractionDirection, InteractionOutcome, InteractionType } from '../../types';
 
-// Only these two fields are read from profile_public_view (assignee picker).
-type AssigneeOption = { id: string; full_name: string | null };
 import { useToast } from '../ui/Toast';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
@@ -18,55 +17,45 @@ interface LogInteractionModalProps { open: boolean; onClose: () => void; custome
 const types: InteractionType[] = ['call', 'visit', 'meeting', 'text', 'email', 'voicemail'];
 const directions: InteractionDirection[] = ['outbound', 'inbound'];
 const outcomes: InteractionOutcome[] = ['connected', 'left_voicemail', 'no_answer', 'busy', 'follow_up_needed', 'order_placed', 'resolved', 'other'];
-const contactsTable = () => supabase.from('customer_contacts');
 const toLocalInput = () => { const date = new Date(); date.setMinutes(date.getMinutes() - date.getTimezoneOffset()); return date.toISOString().slice(0, 16); };
 interface LogInteractionResult { success: boolean; interaction_id: string; follow_up_requested: boolean; follow_up_note_id: string | null; follow_up_error: string | null; }
 
-function useInteractionChoices(customerId: string) {
-  const [contacts, setContacts] = useState<CustomerContact[]>([]);
-  const [profiles, setProfiles] = useState<AssigneeOption[]>([]);
-  const [loadingChoices, setLoadingChoices] = useState(true);
-  const [choicesError, setChoicesError] = useState('');
-  const [lookupAttempt, setLookupAttempt] = useState(0);
+function useInteractionChoices(customerId: string, followUp: boolean) {
+  const contactRead = useLoad(customerId, async () => {
+    const { data, error } = await supabase.from('customer_contacts')
+      .select('id, name, is_primary, phone_display, email')
+      .eq('customer_id', customerId).eq('is_active', true)
+      .order('is_primary', { ascending: false }).order('name');
+    if (error) throw error;
+    return data ?? [];
+  }, { report: { extra: { context: 'LogInteractionModal.contacts' } } });
 
-  useEffect(() => {
-    let active = true;
-    async function loadChoices() {
-      const [contactsResult, profilesResult] = await Promise.allSettled([
-        contactsTable().select('*').eq('customer_id', customerId).eq('is_active', true).order('is_primary', { ascending: false }).order('name'),
-        supabase.from('profile_public_view').select('id, full_name, role, is_active').eq('is_active', true).neq('role', 'entity_recipient').order('full_name'),
-      ]);
-      if (!active) return;
+  const assigneeRead = useLoad('assignees', async () => {
+    const { data, error } = await supabase.from('profile_public_view').select('id, full_name')
+      .eq('is_active', true).neq('role', 'entity_recipient').order('full_name');
+    if (error) throw error;
+    return (data ?? []).flatMap((row) => row.id ? [{ id: row.id, full_name: row.full_name }] : []);
+  }, { report: { extra: { context: 'LogInteractionModal.assignees' } } });
 
-      const failed: string[] = [];
-      if (contactsResult.status === 'fulfilled' && !contactsResult.value.error) {
-        setContacts((contactsResult.value.data ?? []) as CustomerContact[]);
-      } else {
-        failed.push('Contact');
-        Sentry.captureException(toSentryError(contactsResult.status === 'rejected' ? contactsResult.reason : contactsResult.value.error),
-          { extra: { context: 'LogInteractionModal.contacts' } });
-      }
-      if (profilesResult.status === 'fulfilled' && !profilesResult.value.error) {
-        setProfiles((profilesResult.value.data ?? []).flatMap((row) => row.id ? [{ id: row.id, full_name: row.full_name }] : []));
-      } else {
-        failed.push(failed.length ? 'assignee' : 'Assignee');
-        Sentry.captureException(toSentryError(profilesResult.status === 'rejected' ? profilesResult.reason : profilesResult.value.error),
-          { extra: { context: 'LogInteractionModal.assignees' } });
-      }
-      setChoicesError(failed.join(' and '));
-      setLoadingChoices(false);
-    }
-    void loadChoices();
-    return () => { active = false; };
-  }, [customerId, lookupAttempt]);
+  const contactsFailed = contactRead.status === 'failed';
+  const assigneesFailed = assigneeRead.status === 'failed';
+  return {
+    contacts: contactRead.status === 'loaded' ? contactRead.data : [],
+    profiles: assigneeRead.status === 'loaded' ? assigneeRead.data : [],
+    loadingContacts: contactRead.status === 'loading',
+    loadingAssignees: assigneeRead.status === 'loading',
+    loadingRequiredChoices: contactRead.status === 'loading' || (followUp && assigneeRead.status === 'loading'),
+    choicesError: optionErrorLabel(contactsFailed, assigneesFailed),
+    retryChoices: () => {
+      if (contactsFailed) void contactRead.reload();
+      if (assigneesFailed) void assigneeRead.reload();
+    },
+  };
+}
 
-  function retryChoices() {
-    setLoadingChoices(true);
-    setChoicesError('');
-    setLookupAttempt((attempt) => attempt + 1);
-  }
-
-  return { contacts, profiles, loadingChoices, choicesError, retryChoices };
+function optionErrorLabel(contactsFailed: boolean, assigneesFailed: boolean) {
+  if (contactsFailed) return assigneesFailed ? 'Contact and assignee' : 'Contact';
+  return assigneesFailed ? 'Assignee' : '';
 }
 
 export default function LogInteractionModal({ open, ...props }: LogInteractionModalProps) {
@@ -83,7 +72,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
   const { getKey, resetKey } = useIdempotencyKey('log_customer_interaction', userId);
   const [contactChoice, setContactId] = useState<string | null>(null); const [type, setType] = useState<InteractionType>('call'); const [direction, setDirection] = useState<InteractionDirection>('outbound'); const [outcome, setOutcome] = useState<InteractionOutcome | null>(null); const [occurredAt, setOccurredAt] = useState(toLocalInput); const [minutes, setMinutes] = useState(''); const [summary, setSummary] = useState(''); const [followUp, setFollowUp] = useState(false); const [followTitle, setFollowTitle] = useState(''); const [assignedTo, setAssignedTo] = useState(''); const [dueDate, setDueDate] = useState(''); const [saving, setSaving] = useState(false);
   const [savedDraftNotice, setSavedDraftNotice] = useState<'earlier_attempt' | 'follow_up_failed' | null>(null);
-  const { contacts, profiles, loadingChoices, choicesError, retryChoices } = useInteractionChoices(customerId);
+  const { contacts, profiles, loadingContacts, loadingAssignees, loadingRequiredChoices, choicesError, retryChoices } = useInteractionChoices(customerId, followUp);
   const contactId = contactChoice ?? contacts.find((contact) => contact.is_primary)?.id ?? '';
   const selectedContact = contacts.find((contact) => contact.id === contactId);
 
@@ -199,7 +188,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
           <Button variant="secondary" disabled={saving} onClick={close}>{savedDraftNotice ? 'Close' : 'Cancel'}</Button>
           <Button
             loading={saving}
-            disabled={loadingChoices || savedDraftNotice !== null}
+            disabled={loadingRequiredChoices || savedDraftNotice !== null}
             icon={<PhoneCall className="h-4 w-4" />}
             showChevron={false}
             onClick={() => void save()}
@@ -227,11 +216,11 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
           Contact <span className="font-normal">(optional)</span>
           <select
             value={contactId}
-            disabled={loadingChoices}
+            disabled={loadingContacts}
             onChange={(event) => setContactId(event.target.value)}
             className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3 text-sm"
           >
-            <option value="">{loadingChoices ? 'Loading contacts…' : 'No contact selected'}</option>
+            <option value="">{loadingContacts ? 'Loading contacts…' : 'No contact selected'}</option>
             {contacts.map((contact) => (
               <option key={contact.id} value={contact.id}>
                 {contact.name || contact.phone_display || contact.email || 'Unnamed contact'}{contact.is_primary ? ' (Primary)' : ''}
@@ -261,9 +250,9 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
               <Input label="Title" value={followTitle} onChange={(event) => setFollowTitle(event.target.value)} />
               <label className="block text-sm font-medium text-secondary">
                 Assignee
-                <select value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)} disabled={loadingChoices}
+                <select value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)} disabled={loadingAssignees}
                   className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3 text-sm">
-                  <option value="">Unassigned</option>
+                  <option value="">{loadingAssignees ? 'Loading assignees…' : 'Unassigned'}</option>
                   {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.full_name}</option>)}
                 </select>
               </label>

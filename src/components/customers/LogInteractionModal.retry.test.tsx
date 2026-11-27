@@ -122,6 +122,45 @@ describe('LogInteractionModal retry-safe logging', () => {
     expect(screen.getByRole('button', { name: 'Retry options' })).toBeEnabled();
   });
 
+  it('can log an ordinary call while only the optional assignee directory is pending', async () => {
+    lookupSpy.mockImplementation((table: string) => table === 'profile_public_view'
+      ? new Promise(() => {})
+      : Promise.resolve({
+        data: [{ id: 'primary', name: 'Primary Person', is_primary: true }],
+        error: null,
+      }));
+    rpcSpy.mockResolvedValue(SUCCESS);
+    render(<LogInteractionModal open {...baseProps} />);
+    expect(await screen.findByRole('option', { name: 'Primary Person (Primary)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Log Call' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Create follow-up' }));
+    expect(screen.getByRole('button', { name: 'Log Call' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Create follow-up' }));
+    await fillSummaryAndSave();
+    expect(rpcSpy.mock.calls[0][1]).toMatchObject({ p_contact_id: 'primary' });
+  });
+
+  it('retries only the failed lookup and preserves a healthy assignee selection', async () => {
+    let contactsReads = 0;
+    lookupSpy.mockImplementation(async (table: string) => {
+      if (table === 'profile_public_view') {
+        return { data: [{ id: 'rep-1', full_name: 'Available Assignee' }], error: null };
+      }
+      contactsReads += 1;
+      if (contactsReads === 1) return { data: null, error: new Error('Contact lookup failed') };
+      return { data: [{ id: 'primary', name: 'Primary Person', is_primary: true }], error: null };
+    });
+    render(<LogInteractionModal open {...baseProps} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Create follow-up' }));
+    await screen.findByRole('option', { name: 'Available Assignee' });
+    const assignee = screen.getByRole('combobox', { name: 'Assignee' });
+    fireEvent.change(assignee, { target: { value: 'rep-1' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry options' }));
+    expect(await screen.findByRole('option', { name: 'Primary Person (Primary)' })).toBeInTheDocument();
+    expect(lookupSpy.mock.calls.filter(([table]) => table === 'profile_public_view')).toHaveLength(1);
+    expect(assignee).toHaveValue('rep-1');
+  });
+
   it('sends the RPC the full interaction shape with an idempotency key', async () => {
     rpcSpy.mockResolvedValue(SUCCESS);
     render(<LogInteractionModal open {...baseProps} />);

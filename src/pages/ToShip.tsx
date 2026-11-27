@@ -529,7 +529,10 @@ export default function ToShip() {
                       const age = daysAgo(l.order_date);
                       return (
                         <tr key={l.id} className="border-b border-gray-50 last:border-0">
-                          <td className="py-1.5">{l.product_name}{l.unit_size && <span className="text-secondary"> · {l.unit_size}</span>}</td>
+                          <td className="py-1.5">
+                            {l.product_name}{l.unit_size && <span className="text-secondary"> · {l.unit_size}</span>}
+                            {!supply.has(l.product_id) && <span className="ml-2 align-middle">{statusBadge('unknown', 0)}</span>}
+                          </td>
                           <td>
                             <button onClick={() => navigate(`/orders/${l.order_id}`)} className="text-crx-green hover:underline">{l.order_number}</button>
                           </td>

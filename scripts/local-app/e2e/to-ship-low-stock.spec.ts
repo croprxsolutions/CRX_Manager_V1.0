@@ -152,6 +152,12 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
     await expect(knownCard.getByText('Short 5', { exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('load-out-after-shipment.png') });
 
+    await page.getByRole('button', { name: 'By customer', exact: true }).click();
+    for (const productName of [missingName, inboundOnlyName]) {
+      const line = page.getByRole('row').filter({ hasText: productName });
+      await expect(line.getByText('Stock unknown', { exact: true })).toBeVisible();
+    }
+
     await page.getByRole('button', { name: 'Low stock', exact: true }).click();
     const missingRow = page.getByRole('row').filter({ hasText: missingName });
     await expect(missingRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();

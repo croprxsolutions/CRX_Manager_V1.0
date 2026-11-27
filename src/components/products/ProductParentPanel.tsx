@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import Card, { CardHeader } from '../ui/Card';
 import Button from '../ui/Button';
@@ -18,6 +18,7 @@ import ParentRatesModal from './ParentRatesModal';
 import ParentRateCutoverModal from './ParentRateCutoverModal';
 import ParentIdentityModal from './ParentIdentityModal';
 import MoveProductSizeModal from './MoveProductSizeModal';
+import StagingStockSplit from './StagingStockSplit';
 
 export function ReasonField({ id, label, value, onChange, maxLength = 1000 }: {
   id: string; label: string; value: string; onChange: (value: string) => void; maxLength?: number;
@@ -165,8 +166,9 @@ function parentRows(parent: ProductParent, seedOrEach: boolean, timingOptions: U
   ];
 }
 
-function SizeRow({ size, isThisSize, isAdmin, busy, blocked, onMove }: {
+function SizeRow({ size, isThisSize, isAdmin, busy, blocked, onMove, splitAction }: {
   size: ProductParent['sizes'][number]; isThisSize: boolean; isAdmin: boolean; busy: boolean; blocked: string | undefined; onMove: () => void;
+  splitAction?: ReactNode;
 }) {
   return (
     <li className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
@@ -181,6 +183,7 @@ function SizeRow({ size, isThisSize, isAdmin, busy, blocked, onMove }: {
           Move this size
         </Button>
       )}
+      {splitAction}
     </li>
   );
 }
@@ -277,7 +280,11 @@ export default function ProductParentPanel({
           <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200">
             {parent.sizes.map((size) => (
               <SizeRow key={size.product_id} size={size} isThisSize={size.product_id === productId} isAdmin={isAdmin} busy={busy}
-                blocked={blocked} onMove={() => setOpen({ move: size.product_id })} />
+                blocked={blocked} onMove={() => setOpen({ move: size.product_id })}
+                splitAction={isAdmin && size.product_id === productId ? (
+                  <StagingStockSplit key={productId} disabled={busy} productId={productId}
+                    productName={size.product_name} profileId={profileId} />
+                ) : undefined} />
             ))}
           </ul>
         </div>

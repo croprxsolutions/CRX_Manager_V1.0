@@ -114,7 +114,7 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
 });
 
 for (const failingRead of ['orders', 'order lines'] as const) {
-  test(`To-Ship clears previously loaded demand when refreshing ${failingRead} fails`, async ({ page }) => {
+  test(`Load-Out keeps other results usable when ${failingRead} fails and recovers current demand`, async ({ page }) => {
     await signIn(page);
     const orderId = randomUUID();
     const orderNumber = 'INVENTED-LOAD-OUT';
@@ -131,6 +131,7 @@ for (const failingRead of ['orders', 'order lines'] as const) {
     let demandReads = 0;
     let stockReads = 0;
     const releaseDemand = Promise.withResolvers<void>();
+    const releaseInbound = Promise.withResolvers<void>();
     const unavailable = { status: 500, json: { message: 'Injected local demand read failure' } };
     await page.route('**/rest/v1/orders?*', async route => {
       const select = new URL(route.request().url()).searchParams.get('select');
@@ -168,6 +169,11 @@ for (const failingRead of ['orders', 'order lines'] as const) {
       const select = new URL(route.request().url()).searchParams.get('select');
       if (!select?.includes('order:orders(order_number)')) return route.continue();
       return route.fulfill({ status: 200, json: [delivery], headers: { 'content-range': '0-0/1' } });
+    });
+    await page.route('**/rest/v1/purchase_orders?*', async route => {
+      const select = new URL(route.request().url()).searchParams.get('select');
+      if (refresh && select?.includes('items:purchase_order_items(')) await releaseInbound.promise;
+      return route.continue();
     });
     const releaseStock = Promise.withResolvers<void>();
     await page.route('**/rest/v1/rpc/get_inventory_position', async route => {
@@ -216,8 +222,16 @@ for (const failingRead of ['orders', 'order lines'] as const) {
     await expect(demandFailure).toBeVisible();
     await expect(demandFailure).toContainText('Showing inventory reorder points only.');
     await expect(reorderRow).toBeVisible();
-    await page.getByRole('button', { name: 'Deliveries', exact: true }).click();
-    await expect(page.getByRole('button', { name: deliveryNumber, exact: true })).toBeVisible();
+    const inboundLoading = page.getByRole('status', { name: 'Loading inbound purchase orders' });
+    try {
+      await page.getByRole('button', { name: 'Deliveries', exact: true }).click();
+      await expect(page.getByRole('button', { name: deliveryNumber, exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Inbound', exact: true }).click();
+      await expect(inboundLoading).toBeVisible();
+    } finally {
+      releaseInbound.resolve();
+    }
+    await expect(inboundLoading).toHaveCount(0);
     const toShipTab = page.getByRole('button', { name: 'To-Ship', exact: true });
     await toShipTab.click();
     await expect(demandFailure).toBeVisible();

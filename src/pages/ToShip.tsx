@@ -18,7 +18,6 @@ import Button from '../components/ui/Button';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
-import { useToast } from '../components/ui/Toast';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, fetchAllRowsForIds } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
@@ -96,11 +95,11 @@ const daysAgo = (d: string) => daysSinceBusinessDate(d);
 
 export default function ToShip() {
   const navigate = useNavigate();
-  const { toast } = useToast();
   const [lines, setLines] = useState<OpenLine[]>([]);
   const [supply, setSupply] = useState<Map<string, Supply>>(new Map());
   const [loading, setLoading] = useState(true);
-  const [sideLoading, setSideLoading] = useState(true);
+  const [deliveriesLoading, setDeliveriesLoading] = useState(true);
+  const [posLoading, setPosLoading] = useState(true);
   const [view, setView] = useState<'product' | 'customer'>(() => (localStorage.getItem('toship.view') === 'customer' ? 'customer' : 'product'));
   const [search, setSearch] = useState('');
   const [shortOnly, setShortOnly] = useState(() => localStorage.getItem('toship.shortOnly') === '1');
@@ -167,49 +166,41 @@ export default function ToShip() {
     setStockLoading(false);
   }, []);
 
-  const fetchSideLists = useCallback(async () => {
+  const fetchSideLists = useCallback(() => {
     const seq = ++sideSeq.current;
-    const pathname = window.location.pathname;
-    // 0. Open deliveries (scheduled / in progress) — independent of order demand
-    const { data: delivRaw, error: dErr } = await fetchAllRows((from, to) => supabase
+    setDeliveriesLoading(true);
+    setPosLoading(true);
+    void fetchAllRows((from, to) => supabase
       .from('deliveries')
       .select('id, delivery_number, scheduled_date, status, assigned_driver, customer:customers(farm_name), order:orders(order_number)', { count: 'exact' })
       .in('status', ['scheduled', 'in_progress'])
       .order('scheduled_date', { ascending: true })
       .order('id')
-      .range(from, to));
-    if (seq !== sideSeq.current || window.location.pathname !== pathname) return;
-    // A failed read must not look like "no deliveries scheduled".
-    if (dErr) {
-      Sentry.captureException(dErr, { tags: { source: 'fetch', action: 'to_ship_open_deliveries' } });
-      toast('error', 'Failed to load open deliveries. The Deliveries list is incomplete.');
-    }
-    setDeliveriesFailed(Boolean(dErr));
-    setDeliveries((delivRaw || []) as unknown as DeliveryRow[]);
+      .range(from, to)).then(({ data, error }) => {
+      if (seq !== sideSeq.current) return;
+      if (error) Sentry.captureException(error, { tags: { source: 'fetch', action: 'to_ship_open_deliveries' } });
+      setDeliveriesFailed(Boolean(error));
+      setDeliveries((data || []) as unknown as DeliveryRow[]);
+      setDeliveriesLoading(false);
+    });
 
-    // 0b. Open purchase orders (inbound stock on the way)
-    const { data: poRaw, error: pErr } = await fetchAllRows((from, to) => supabase
+    void fetchAllRows((from, to) => supabase
       .from('purchase_orders')
       .select('id, po_number, vendor, status, expected_delivery_date, items:purchase_order_items(id, product_name, product_id, quantity_ordered, quantity_received, unit_size)', { count: 'exact' })
       .in('status', ['submitted', 'partially_received'])
       .order('expected_delivery_date', { ascending: true, nullsFirst: false })
       .order('id')
-      .range(from, to));
-    if (seq !== sideSeq.current || window.location.pathname !== pathname) return;
-    if (pErr) {
-      Sentry.captureException(pErr, { tags: { source: 'fetch', action: 'to_ship_inbound_pos' } });
-      toast('error', 'Failed to load inbound purchase orders. The Inbound list is incomplete.');
-    }
-    setPosFailed(Boolean(pErr));
-    setPos((poRaw || []) as unknown as PORow[]);
-
-    setSideLoading(false);
-  }, [toast]);
+      .range(from, to)).then(({ data, error }) => {
+      if (seq !== sideSeq.current) return;
+      if (error) Sentry.captureException(error, { tags: { source: 'fetch', action: 'to_ship_inbound_pos' } });
+      setPosFailed(Boolean(error));
+      setPos((data || []) as unknown as PORow[]);
+      setPosLoading(false);
+    });
+  }, []);
 
   const fetchDemand = useCallback(async () => {
     const seq = ++fetchSeq.current;
-    // The URL can change before React unmounts this screen during a route transition.
-    const pathname = window.location.pathname;
     setLoading(true);
     setLines([]);
     // 1. Open orders (the booking still owes product)
@@ -219,10 +210,9 @@ export default function ToShip() {
       .in('status', OPEN_STATUSES)
       .order('id')
       .range(from, to));
-    if (seq !== fetchSeq.current || window.location.pathname !== pathname) return;
+    if (seq !== fetchSeq.current) return;
     if (oErr) {
       Sentry.captureException(oErr, { tags: { source: 'fetch', action: 'load_to_ship_orders' } });
-      toast('error', 'Failed to load open orders');
       setOrdersError('Open orders could not be loaded');
       setLoading(false);
       return;
@@ -239,10 +229,9 @@ export default function ToShip() {
       .gt('quantity_remaining', 0)
       .order('id')
       .range(from, to));
-    if (seq !== fetchSeq.current || window.location.pathname !== pathname) return;
+    if (seq !== fetchSeq.current) return;
     if (iErr) {
       Sentry.captureException(iErr, { tags: { source: 'fetch', action: 'load_to_ship_items' } });
-      toast('error', 'Failed to load open order lines');
       setOrdersError('Open order lines could not be loaded');
       setLoading(false);
       return;
@@ -271,12 +260,12 @@ export default function ToShip() {
 
     setLines(built);
     setLoading(false);
-  }, [toast]);
+  }, []);
 
   useLayoutEffect(() => {
     void fetchDemand();
     void fetchSupply();
-    void fetchSideLists();
+    fetchSideLists();
     return () => {
       fetchSeq.current += 1;
       supplySeq.current += 1;
@@ -723,8 +712,8 @@ export default function ToShip() {
       )}
 
       {section === 'deliveries' && (
-        sideLoading ? (
-          <div className="flex items-center justify-center py-20">
+        deliveriesLoading ? (
+          <div role="status" aria-label="Loading deliveries" className="flex items-center justify-center py-20">
             <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
         ) : (
@@ -784,8 +773,8 @@ export default function ToShip() {
       )}
 
       {section === 'inbound' && (
-        sideLoading ? (
-          <div className="flex items-center justify-center py-20">
+        posLoading ? (
+          <div role="status" aria-label="Loading inbound purchase orders" className="flex items-center justify-center py-20">
             <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
         ) : (

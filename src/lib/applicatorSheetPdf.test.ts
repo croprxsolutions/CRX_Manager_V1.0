@@ -301,14 +301,18 @@ describe('generateApplicatorSheetPdf directions links', () => {
     mockDoc.splitTextToSize.mockImplementation((text: string) => [text]);
   });
 
-  it('prints links and coordinates only for located stops and explains a missing location', async () => {
+  it.each([
+    { mapsOnly: false, hasHazards: true },
+    { mapsOnly: true, hasHazards: true },
+    { mapsOnly: true, hasHazards: false },
+  ])('prints saved directions even without images ($mapsOnly, $hasHazards)', async ({ mapsOnly, hasHazards }) => {
     await generateApplicatorSheetPdf(makeSheetData({
       fields: [
         { stop: 1, field_name: 'North 40', county: null, state: null, acres: 40, crop: null, pest: null, location: { lat: 39.15, lng: -89.05 } },
         { stop: 2, field_name: 'No Pin', county: null, state: null, acres: 10, crop: null, pest: null, location: null },
         { stop: 3, field_name: 'South 80', county: null, state: null, acres: 80, crop: null, pest: null, location: { lat: 39.2, lng: -89.1 } },
-      ],
-    }), 'original', null);
+      ].map((field) => hasHazards ? { ...field, hazards: { complete: true, markers: [] } } : field),
+    }), 'original', null, { mapsOnly });
     expect(mockDoc.textWithLink.mock.calls.map((call) => (call[3] as { url: string }).url)).toEqual([
       'https://www.google.com/maps/dir/?api=1&destination=39.150000,-89.050000',
       'https://www.google.com/maps/dir/?api=1&destination=39.200000,-89.100000',
@@ -320,6 +324,7 @@ describe('generateApplicatorSheetPdf directions links', () => {
       'Stop 2 · No Pin  Directions unavailable',
       'Stop 3 · South 80 · 39.200000, -89.100000  ',
     ]);
+    expect(mockDoc.save).toHaveBeenCalledOnce();
   });
 
   it('shortens a long field name so the link stays on the page', async () => {

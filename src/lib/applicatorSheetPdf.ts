@@ -663,15 +663,18 @@ export async function generateApplicatorSheetPdf(
 
   if (resolvedOptions.mapsOnly) {
     const hasHazardTable = data.fields.some((field) => field.hazards);
+    const hasStopSummary = hasHazardTable || data.fields.some((field) => field.location);
+    let directionsStartY = 40;
     if (hasHazardTable) {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(11);
       doc.setTextColor(...CHARCOAL);
       doc.text(`Job ${data.job_number} · Field hazards`, 40, 40);
-      drawFieldHazards(doc, autoTable, data, 67);
+      directionsStartY = drawFieldHazards(doc, autoTable, data, 67);
     }
+    if (hasStopSummary) drawDirections(doc, data, directionsStartY);
     appendMapPages(doc, data);
-    if (!hasHazardTable) {
+    if (!hasStopSummary) {
       if (doc.getNumberOfPages() === 1) throw new Error(NO_MAP_PAGES_MESSAGE);
       doc.deletePage(1);
     }

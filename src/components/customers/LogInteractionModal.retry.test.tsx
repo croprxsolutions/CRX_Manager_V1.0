@@ -12,7 +12,11 @@ import { render, cleanup, screen, waitFor, fireEvent, act } from '@testing-libra
 //  4. Partial success (interaction committed, follow-up failed) warns and
 //     still completes the log — the interaction-first UX.
 
-const { toastSpy, rpcSpy } = vi.hoisted(() => ({ toastSpy: vi.fn(), rpcSpy: vi.fn() }));
+const { toastSpy, rpcSpy, lookupSpy } = vi.hoisted(() => ({
+  toastSpy: vi.fn(),
+  rpcSpy: vi.fn(),
+  lookupSpy: vi.fn(),
+}));
 vi.mock('../ui/Toast', () => ({
   useToast: () => ({ toast: toastSpy }),
   ToastProvider: ({ children }: { children: React.ReactNode }) => children,
@@ -25,7 +29,7 @@ vi.mock('../../lib/db', async (importOriginal) => {
     for (const method of ['select', 'eq', 'neq', 'is', 'order', 'limit']) {
       self[method] = () => self;
     }
-    self.then = (resolve: (v: unknown) => unknown) => resolve({ data: [], error: null });
+    self.then = (resolve: (v: unknown) => unknown) => lookupSpy().then(resolve);
     return self;
   };
   return {
@@ -51,12 +55,11 @@ const baseProps = {
   onLogged: vi.fn(),
 };
 
-// The open-effect resets all form state asynchronously (loads resolve, then
-// state setters run, then a setTimeout(0) focus) — interacting before that
-// completes gets clobbered. Flush timers + microtasks inside act.
+// A lookup may load while the draft is being typed. Save waits for that
+// lookup so it can include the selected or default contact.
 async function modalReady() {
   await waitFor(() => expect(document.querySelector('textarea')).not.toBeNull());
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Log Call' })).toBeEnabled());
 }
 
 async function fillSummaryAndSave(text = 'Talked pricing') {
@@ -81,11 +84,22 @@ function sentKey(callIndex: number): string {
 describe('LogInteractionModal retry-safe logging', () => {
   beforeEach(() => {
     rpcSpy.mockReset();
+    lookupSpy.mockReset().mockResolvedValue({ data: [], error: null });
     toastSpy.mockClear();
     baseProps.onClose.mockClear();
     baseProps.onLogged.mockClear();
   });
   afterEach(cleanup);
+
+  it('keeps a draft typed while contact and assignee details are loading', async () => {
+    let finishLookups!: (value: { data: unknown[]; error: null }) => void;
+    lookupSpy.mockReturnValue(new Promise((resolve) => { finishLookups = resolve; }));
+    render(<LogInteractionModal open {...baseProps} />);
+    const summary = document.querySelector('textarea')!;
+    fireEvent.change(summary, { target: { value: 'Draft from the call' } });
+    await act(async () => { finishLookups({ data: [], error: null }); });
+    expect(summary.value).toBe('Draft from the call');
+  });
 
   it('sends the RPC the full interaction shape with an idempotency key', async () => {
     rpcSpy.mockResolvedValue(SUCCESS);
@@ -146,7 +160,7 @@ describe('LogInteractionModal retry-safe logging', () => {
     expect(sentKey(1)).not.toBe(sentKey(0));
   });
 
-  it('a replay whose payload was edited surfaces the mismatch instead of silently closing', async () => {
+  it('keeps an edited draft available after verifying an earlier attempt saved', async () => {
     // Server raises INTERACTION_REPLAY_PAYLOAD_MISMATCH when the same key
     // arrives with different values (the first attempt committed; the rep
     // edited the form before retrying).
@@ -156,7 +170,9 @@ describe('LogInteractionModal retry-safe logging', () => {
     await fillSummaryAndSave();
     await waitFor(() => expect(toastSpy).toHaveBeenCalledWith('warning', expect.stringContaining('already saved')));
     expect(baseProps.onLogged).toHaveBeenCalled(); // timeline refresh shows what actually saved
-    expect(baseProps.onClose).toHaveBeenCalled();
+    expect(baseProps.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: 'Summary' })).toHaveValue('Talked pricing');
+    expect(screen.getByRole('button', { name: 'Log Call' })).toBeDisabled();
     expect(toastSpy).not.toHaveBeenCalledWith('error', expect.any(String));
   });
 
@@ -177,5 +193,8 @@ describe('LogInteractionModal retry-safe logging', () => {
     await waitFor(() => expect(toastSpy).toHaveBeenCalledWith('warning', expect.stringContaining('follow-up')));
     expect(baseProps.onLogged).toHaveBeenCalled();
     expect(toastSpy).not.toHaveBeenCalledWith('success', 'Interaction logged');
+    expect(baseProps.onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Title')).toHaveValue('Call back Tuesday');
+    expect(screen.getByRole('button', { name: 'Log Call' })).toBeDisabled();
   });
 });

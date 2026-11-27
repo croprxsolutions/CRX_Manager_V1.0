@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PhoneCall } from 'lucide-react';
 import { sanitizeError, assertRpcResult, hasRpcCode, RpcErrorCodes, supabase } from '../../lib/db';
 import { logActivity } from '../../lib/activityLogger';
@@ -22,31 +22,93 @@ const contactsTable = () => supabase.from('customer_contacts');
 const toLocalInput = () => { const date = new Date(); date.setMinutes(date.getMinutes() - date.getTimezoneOffset()); return date.toISOString().slice(0, 16); };
 interface LogInteractionResult { success: boolean; interaction_id: string; follow_up_requested: boolean; follow_up_note_id: string | null; follow_up_error: string | null; }
 
-export default function LogInteractionModal({ open, onClose, customerId, userId, customerName, onLogged }: LogInteractionModalProps) {
-  const { toast } = useToast(); const summaryRef = useRef<HTMLTextAreaElement>(null);
+function useInteractionChoices(customerId: string) {
+  const [contacts, setContacts] = useState<CustomerContact[]>([]);
+  const [profiles, setProfiles] = useState<AssigneeOption[]>([]);
+  const [loadingChoices, setLoadingChoices] = useState(true);
+  const [choicesError, setChoicesError] = useState(false);
+  const [lookupAttempt, setLookupAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    async function loadChoices() {
+      try {
+        const [contactsResult, profilesResult] = await Promise.all([
+          contactsTable().select('*').eq('customer_id', customerId).eq('is_active', true).order('is_primary', { ascending: false }).order('name'),
+          supabase.from('profile_public_view').select('id, full_name, role, is_active').eq('is_active', true).neq('role', 'entity_recipient').order('full_name'),
+        ]);
+        if (!active) return;
+        if (contactsResult.error || profilesResult.error) throw contactsResult.error ?? profilesResult.error;
+        setContacts((contactsResult.data || []) as CustomerContact[]);
+        setProfiles((profilesResult.data || []).flatMap((row) => row.id ? [{ id: row.id, full_name: row.full_name }] : []));
+        setChoicesError(false);
+      } catch (error: unknown) {
+        if (!active) return;
+        Sentry.captureException(toSentryError(error), { extra: { context: 'LogInteractionModal.loadChoices' } });
+        setChoicesError(true);
+      } finally {
+        if (active) setLoadingChoices(false);
+      }
+    }
+    void loadChoices();
+    return () => { active = false; };
+  }, [customerId, lookupAttempt]);
+
+  function retryChoices() {
+    setLoadingChoices(true);
+    setChoicesError(false);
+    setLookupAttempt((attempt) => attempt + 1);
+  }
+
+  return { contacts, profiles, loadingChoices, choicesError, retryChoices };
+}
+
+export default function LogInteractionModal({ open, ...props }: LogInteractionModalProps) {
+  return open ? <InteractionForm key={JSON.stringify([props.customerId, props.userId])} {...props} /> : null;
+}
+
+function InteractionForm({ onClose, customerId, userId, customerName, onLogged }: Omit<LogInteractionModalProps, 'open'>) {
+  const { toast } = useToast();
+  const savingRef = useRef(false);
   // Retry-safe logging: the key survives a failed attempt so the server can
   // deduplicate a retry after a network timeout (the response may have been
   // lost AFTER the interaction committed).
   const { getKey, resetKey } = useIdempotencyKey('log_customer_interaction', userId);
-  const [contacts, setContacts] = useState<CustomerContact[]>([]); const [profiles, setProfiles] = useState<AssigneeOption[]>([]);
-  const [contactId, setContactId] = useState(''); const [type, setType] = useState<InteractionType>('call'); const [direction, setDirection] = useState<InteractionDirection>('outbound'); const [outcome, setOutcome] = useState<InteractionOutcome | null>(null); const [occurredAt, setOccurredAt] = useState(toLocalInput()); const [minutes, setMinutes] = useState(''); const [summary, setSummary] = useState(''); const [followUp, setFollowUp] = useState(false); const [followTitle, setFollowTitle] = useState(''); const [assignedTo, setAssignedTo] = useState(''); const [dueDate, setDueDate] = useState(''); const [saving, setSaving] = useState(false);
-  const selectedContact = useMemo(() => contacts.find((contact) => contact.id === contactId), [contacts, contactId]);
-  // Each modal open is a new logging intent: reset the idempotency key so a
-  // stale key from an abandoned earlier attempt (possibly another customer)
-  // can't silently replay that old result. Within one open session the key
-  // persists across retries, which is the dedup this RPC exists for.
-  useEffect(() => { if (open) resetKey(); }, [open, resetKey]);
-  useEffect(() => { if (!open) return; void (async () => { const [{ data: contactData }, { data: profileData }] = await Promise.all([contactsTable().select('*').eq('customer_id', customerId).eq('is_active', true).order('is_primary', { ascending: false }).order('name'), supabase.from('profile_public_view').select('id, full_name, role, is_active').eq('is_active', true).neq('role', 'entity_recipient').order('full_name')]); const loadedContacts = (contactData || []) as CustomerContact[]; setContacts(loadedContacts); setProfiles((profileData || []).flatMap((row) => (row.id !== null ? [{ id: row.id, full_name: row.full_name }] : []))); setContactId(loadedContacts.find((contact) => contact.is_primary)?.id || ''); setType('call'); setDirection('outbound'); setOutcome(null); setOccurredAt(toLocalInput()); setMinutes(''); setSummary(''); setFollowUp(false); setFollowTitle(''); setAssignedTo(''); setDueDate(''); setTimeout(() => summaryRef.current?.focus(), 0); })(); }, [open, customerId]);
-  const save = async () => {
+  const [contactChoice, setContactId] = useState<string | null>(null); const [type, setType] = useState<InteractionType>('call'); const [direction, setDirection] = useState<InteractionDirection>('outbound'); const [outcome, setOutcome] = useState<InteractionOutcome | null>(null); const [occurredAt, setOccurredAt] = useState(toLocalInput); const [minutes, setMinutes] = useState(''); const [summary, setSummary] = useState(''); const [followUp, setFollowUp] = useState(false); const [followTitle, setFollowTitle] = useState(''); const [assignedTo, setAssignedTo] = useState(''); const [dueDate, setDueDate] = useState(''); const [saving, setSaving] = useState(false);
+  const [savedDraftNotice, setSavedDraftNotice] = useState<'earlier_attempt' | 'follow_up_failed' | null>(null);
+  const { contacts, profiles, loadingChoices, choicesError, retryChoices } = useInteractionChoices(customerId);
+  const contactId = contactChoice ?? contacts.find((contact) => contact.is_primary)?.id ?? '';
+  const selectedContact = contacts.find((contact) => contact.id === contactId);
+
+  function close() {
+    if (!savingRef.current) onClose();
+  }
+
+  const followUpFields = followUp ? {
+    p_follow_up_title: followTitle.trim(),
+    p_follow_up_content: `Follow-up from ${type} with ${selectedContact?.name || customerName}: ${summary.trim()}`,
+    p_follow_up_assigned_to: assignedTo || undefined,
+    p_follow_up_due_date: dueDate || undefined,
+  } : {};
+
+  function validateDraft() {
     if (!summary.trim()) { toast('error', 'Add a short call summary'); return; }
     if (followUp && !followTitle.trim()) { toast('error', 'Add a follow-up title'); return; }
     // Build + validate the occurred_at ISO string BEFORE any write: an empty or
     // unparseable datetime-local value must abort with zero rows written.
     const occurredDate = new Date(occurredAt);
     if (!occurredAt || Number.isNaN(occurredDate.getTime())) { toast('error', 'Enter a valid date and time for this interaction'); return; }
-    const occurredAtIso = occurredDate.toISOString();
     const duration = minutes.trim() ? Math.round(Number(minutes) * 60) : null;
     if (duration !== null && (!Number.isFinite(duration) || duration < 0)) { toast('error', 'Duration must be a positive number of minutes'); return; }
+    return { occurredAtIso: occurredDate.toISOString(), duration };
+  }
+
+  const save = async () => {
+    if (savingRef.current) return;
+    const validated = validateDraft();
+    if (!validated) return;
+    const { occurredAtIso, duration } = validated;
+    savingRef.current = true;
     setSaving(true);
     try {
       // One idempotent RPC writes the interaction and the optional follow-up:
@@ -63,10 +125,7 @@ export default function LogInteractionModal({ open, onClose, customerId, userId,
         p_contact_id: contactId || undefined,
         p_duration_seconds: duration ?? undefined,
         p_outcome: outcome ?? undefined,
-        p_follow_up_title: followUp ? followTitle.trim() : undefined,
-        p_follow_up_content: followUp ? `Follow-up from ${type} with ${selectedContact?.name || customerName}: ${summary.trim()}` : undefined,
-        p_follow_up_assigned_to: followUp && assignedTo ? assignedTo : undefined,
-        p_follow_up_due_date: followUp && dueDate ? dueDate : undefined,
+        ...followUpFields,
         p_idempotency_key: getKey(),
       });
       if (error) throw error;
@@ -75,12 +134,12 @@ export default function LogInteractionModal({ open, onClose, customerId, userId,
       await logActivity({ event: 'call_logged', description: `${type === 'call' ? 'Logged call' : `Logged ${type}`} — ${outcome ? outcome.replace(/_/g, ' ') : 'no outcome'}`, performedBy: userId, entityType: 'customer_interaction', entityId: result.interaction_id, customerId });
       if (followUp && !result.follow_up_note_id) {
         Sentry.captureException(new Error(result.follow_up_error || 'interaction follow-up insert failed'), { extra: { context: 'LogInteractionModal.followUp' } });
-        toast('warning', 'Call logged, but the follow-up could not be created — add it manually');
+        setSavedDraftNotice('follow_up_failed');
+        toast('warning', 'Interaction logged. The follow-up could not be created.');
         onLogged?.();
-        onClose();
         return;
       }
-      toast('success', 'Interaction logged');
+      toast('success', result.follow_up_note_id ? 'Interaction logged. Follow-up saved on Team Board.' : 'Interaction logged');
       onLogged?.();
       onClose();
     } catch (error: unknown) {
@@ -88,16 +147,124 @@ export default function LogInteractionModal({ open, onClose, customerId, userId,
       // edited before retrying — the server refuses to silently acknowledge
       // the old values. Refresh the timeline so the rep sees what saved.
       if (hasRpcCode(error, RpcErrorCodes.INTERACTION_REPLAY_PAYLOAD_MISMATCH)) {
-        resetKey();
-        toast('warning', 'Your earlier attempt already saved this call. Check the timeline — log any changes as a new interaction.');
+        setSavedDraftNotice('earlier_attempt');
+        toast('warning', 'Your earlier attempt already saved this interaction.');
         onLogged?.();
-        onClose();
         return;
       }
       Sentry.captureException(toSentryError(error), { extra: { context: 'LogInteractionModal.save' } });
       toast('error', sanitizeError(error));
-    } finally { setSaving(false); }
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
-  const chips = <T extends string>(options: T[], value: T | null, onChange: (item: T) => void) => <div className="flex flex-wrap gap-2">{options.map((item) => <button type="button" key={item} onClick={() => onChange(item)} className={`min-h-11 rounded-lg px-3 text-sm capitalize ${value === item ? 'bg-crx-green text-white' : 'border border-gray-200 text-secondary'}`}>{item.replace(/_/g, ' ')}</button>)}</div>;
-  return <Modal open={open} onClose={onClose} title="Log" accent="Interaction" size="large" footer={<div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={saving} icon={<PhoneCall className="w-4 h-4" />} showChevron={false} onClick={() => void save()}>Log Call</Button></div>}><div className="space-y-5"><div><label className="mb-1 block text-sm font-medium text-secondary">Contact <span className="font-normal">(optional)</span></label><select value={contactId} onChange={(event) => setContactId(event.target.value)} className="w-full min-h-11 rounded-lg border border-gray-200 px-3 text-sm"><option value="">No contact selected</option>{contacts.map((contact) => <option key={contact.id} value={contact.id}>{contact.name || contact.phone_display || contact.email || 'Unnamed contact'}{contact.is_primary ? ' (Primary)' : ''}</option>)}</select></div><div><p className="mb-2 text-sm font-medium text-secondary">Type</p>{chips(types, type, setType)}</div><div><p className="mb-2 text-sm font-medium text-secondary">Direction</p>{chips(directions, direction, setDirection)}</div><div><p className="mb-2 text-sm font-medium text-secondary">Outcome</p>{chips(outcomes, outcome, setOutcome)}</div><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Input label="When" type="datetime-local" value={occurredAt} onChange={(event) => setOccurredAt(event.target.value)} /><Input label="Duration (minutes)" type="number" min="0" step="1" value={minutes} onChange={(event) => setMinutes(event.target.value)} /></div><div><label className="mb-1 block text-sm font-medium text-secondary">Summary</label><textarea ref={summaryRef} value={summary} onChange={(event) => setSummary(event.target.value)} rows={4} className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20" /></div><div className="rounded-lg border border-gray-200 p-3"><label className="flex min-h-11 items-center gap-2 text-sm font-medium text-nav-dark"><input type="checkbox" checked={followUp} onChange={() => setFollowUp(!followUp)} className="h-4 w-4 accent-crx-green" />Create follow-up</label>{followUp && <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2"><Input label="Title" value={followTitle} onChange={(event) => setFollowTitle(event.target.value)} /><div><label className="mb-1 block text-sm font-medium text-secondary">Assignee</label><select value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)} className="w-full min-h-11 rounded-lg border border-gray-200 px-3 text-sm"><option value="">Unassigned</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.full_name}</option>)}</select></div><Input label="Due date" type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></div>}</div></div></Modal>;
+  const chips = <T extends string>(label: string, options: T[], value: T | null, onChange: (item: T) => void) => (
+    <fieldset>
+      <legend className="mb-2 text-sm font-medium text-secondary">{label}</legend>
+      <div className="flex flex-wrap gap-2">
+        {options.map((item) => (
+          <button
+            type="button"
+            key={item}
+            aria-pressed={value === item}
+            onClick={() => onChange(item)}
+            className={`min-h-11 rounded-lg px-3 text-sm capitalize ${value === item ? 'bg-crx-green text-white' : 'border border-gray-200 text-secondary'}`}
+          >
+            {item.replace(/_/g, ' ')}
+          </button>
+        ))}
+      </div>
+    </fieldset>
+  );
+
+  return (
+    <Modal
+      open
+      onClose={close}
+      closeDisabled={saving}
+      title="Log"
+      accent="Interaction"
+      subtitle={customerName}
+      size="large"
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" disabled={saving} onClick={close}>{savedDraftNotice ? 'Close' : 'Cancel'}</Button>
+          <Button
+            loading={saving}
+            disabled={loadingChoices || savedDraftNotice !== null}
+            icon={<PhoneCall className="h-4 w-4" />}
+            showChevron={false}
+            onClick={() => void save()}
+          >
+            {type === 'call' ? 'Log Call' : 'Log Interaction'}
+          </Button>
+        </div>
+      }
+    >
+      <fieldset disabled={saving} className="phone-touch space-y-5">
+        {savedDraftNotice && (
+          <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+            {savedDraftNotice === 'follow_up_failed'
+              ? 'The interaction is in the customer timeline. Copy the follow-up details to add the task in Team Board.'
+              : 'The earlier version is in the customer timeline. Your edits are still here to copy before you close.'}
+          </p>
+        )}
+        {choicesError && (
+          <div className="flex flex-wrap items-center gap-2" role="status">
+            <p className="text-sm text-secondary">Contact and assignee options could not load. You can still save without them.</p>
+            <Button variant="secondary" showChevron={false} onClick={retryChoices}>Retry options</Button>
+          </div>
+        )}
+        <label className="block text-sm font-medium text-secondary">
+          Contact <span className="font-normal">(optional)</span>
+          <select
+            value={contactId}
+            disabled={loadingChoices}
+            onChange={(event) => setContactId(event.target.value)}
+            className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3 text-sm"
+          >
+            <option value="">{loadingChoices ? 'Loading contacts…' : 'No contact selected'}</option>
+            {contacts.map((contact) => (
+              <option key={contact.id} value={contact.id}>
+                {contact.name || contact.phone_display || contact.email || 'Unnamed contact'}{contact.is_primary ? ' (Primary)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        {chips('Type', types, type, setType)}
+        {chips('Direction', directions, direction, setDirection)}
+        {chips('Outcome', outcomes, outcome, setOutcome)}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Input label="When" type="datetime-local" value={occurredAt} onChange={(event) => setOccurredAt(event.target.value)} />
+          <Input label="Duration (minutes)" type="number" min="0" step="1" value={minutes} onChange={(event) => setMinutes(event.target.value)} />
+        </div>
+        <label className="block text-sm font-medium text-secondary">
+          Summary
+          <textarea value={summary} onChange={(event) => setSummary(event.target.value)} rows={4}
+            className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20" />
+        </label>
+        <div className="rounded-lg border border-gray-200 p-3">
+          <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-nav-dark">
+            <input type="checkbox" checked={followUp} onChange={(event) => setFollowUp(event.target.checked)} className="h-4 w-4 accent-crx-green" />
+            Create follow-up
+          </label>
+          {followUp && (
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Input label="Title" value={followTitle} onChange={(event) => setFollowTitle(event.target.value)} />
+              <label className="block text-sm font-medium text-secondary">
+                Assignee
+                <select value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)} disabled={loadingChoices}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3 text-sm">
+                  <option value="">Unassigned</option>
+                  {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.full_name}</option>)}
+                </select>
+              </label>
+              <Input label="Due date" type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
+            </div>
+          )}
+        </div>
+      </fieldset>
+    </Modal>
+  );
 }

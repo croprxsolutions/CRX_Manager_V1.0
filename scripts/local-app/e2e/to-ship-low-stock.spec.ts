@@ -216,7 +216,10 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
       SET LOCAL session_replication_role = replica;
       UPDATE public.inventory SET quantity_available = -2 WHERE product_id = '${zero}';
       COMMIT;`);
+    const negativeRead = page.waitForResponse(response => response.url().includes('/rpc/get_load_out_snapshot') && response.ok());
     await page.reload();
+    const negativePosition = (await (await negativeRead).json()).positions.find((row: { product_id: string }) => row.product_id === zero);
+    expect(negativePosition).toMatchObject({ owed: 0, short_by: 0, low_stock: 'low', net: -2 });
     await expect(zeroRow.getByRole('cell', { name: 'Low', exact: true })).toBeVisible();
     await expect(zeroRow.getByRole('cell', { name: '-2', exact: true })).toBeVisible();
     await expect(zeroRow.getByRole('button', { name: 'Reorder' })).toHaveCount(0);
@@ -276,8 +279,8 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
       await invalidResponseReady;
       return route.fulfill({ json: {
         positions: [{ ...position, owed: 12, free_now: null, net: null, short_by: null, status: 'unknown', low_stock: null }],
-        lines: [{ id: 'line', order_id: 'order', order_number: 'SYNTHETIC', order_date: '2026-11-27',
-          customer_id: 'customer', customer_name: 'Invented customer', tier: 1, product_id: position.product_id,
+        lines: [{ id: randomUUID(), order_id: randomUUID(), order_number: 'SYNTHETIC', order_date: '2026-11-27',
+          customer_id: randomUUID(), customer_name: 'Invented customer', tier: 1, product_id: position.product_id,
           product_name: position.product_name, unit_size: null, quantity_remaining: 12, value_cents: '1200' }],
       } });
     }

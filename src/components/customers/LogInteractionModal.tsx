@@ -20,7 +20,13 @@ const outcomes: InteractionOutcome[] = ['connected', 'left_voicemail', 'no_answe
 const toLocalInput = () => { const date = new Date(); date.setMinutes(date.getMinutes() - date.getTimezoneOffset()); return date.toISOString().slice(0, 16); };
 interface LogInteractionResult { success: boolean; interaction_id: string; follow_up_requested: boolean; follow_up_note_id: string | null; follow_up_error: string | null; }
 
-function useInteractionChoices(customerId: string, followUp: boolean) {
+const PENDING_OPTION = 'pending';
+
+function useInteractionChoices(customerId: string, choices: {
+  contactId: string | null;
+  assigneeId: string | null;
+  followUp: boolean;
+}) {
   const contactRead = useLoad(customerId, async () => {
     const { data, error } = await supabase.from('customer_contacts')
       .select('id, name, is_primary, phone_display, email')
@@ -39,12 +45,19 @@ function useInteractionChoices(customerId: string, followUp: boolean) {
 
   const contactsFailed = contactRead.status === 'failed';
   const assigneesFailed = assigneeRead.status === 'failed';
+  const contacts = contactRead.status === 'loaded' ? contactRead.data : [];
+  const contactId = choices.contactId ?? contacts.find((contact) => contact.is_primary)?.id ?? '';
+  // An explicit empty choice is valid even when the directory has not returned.
+  const pendingContact = contactRead.status === 'loading' && choices.contactId === null;
+  const pendingAssignee = assigneeRead.status === 'loading' && choices.assigneeId === null;
   return {
-    contacts: contactRead.status === 'loaded' ? contactRead.data : [],
+    contacts,
     profiles: assigneeRead.status === 'loaded' ? assigneeRead.data : [],
-    loadingContacts: contactRead.status === 'loading',
-    loadingAssignees: assigneeRead.status === 'loading',
-    loadingRequiredChoices: contactRead.status === 'loading' || (followUp && assigneeRead.status === 'loading'),
+    contactId,
+    selectedContact: contacts.find((contact) => contact.id === contactId),
+    contactSelectValue: pendingContact ? PENDING_OPTION : contactId,
+    assigneeSelectValue: pendingAssignee ? PENDING_OPTION : (choices.assigneeId ?? ''),
+    loadingRequiredChoices: pendingContact || (choices.followUp && pendingAssignee),
     choicesError: optionErrorLabel(contactsFailed, assigneesFailed),
     retryChoices: () => {
       if (contactsFailed) void contactRead.reload();
@@ -70,11 +83,10 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
   // deduplicate a retry after a network timeout (the response may have been
   // lost AFTER the interaction committed).
   const { getKey, resetKey } = useIdempotencyKey('log_customer_interaction', userId);
-  const [contactChoice, setContactId] = useState<string | null>(null); const [type, setType] = useState<InteractionType>('call'); const [direction, setDirection] = useState<InteractionDirection>('outbound'); const [outcome, setOutcome] = useState<InteractionOutcome | null>(null); const [occurredAt, setOccurredAt] = useState(toLocalInput); const [minutes, setMinutes] = useState(''); const [summary, setSummary] = useState(''); const [followUp, setFollowUp] = useState(false); const [followTitle, setFollowTitle] = useState(''); const [assignedTo, setAssignedTo] = useState(''); const [dueDate, setDueDate] = useState(''); const [saving, setSaving] = useState(false);
+  const [contactChoice, setContactId] = useState<string | null>(null); const [type, setType] = useState<InteractionType>('call'); const [direction, setDirection] = useState<InteractionDirection>('outbound'); const [outcome, setOutcome] = useState<InteractionOutcome | null>(null); const [occurredAt, setOccurredAt] = useState(toLocalInput); const [minutes, setMinutes] = useState(''); const [summary, setSummary] = useState(''); const [followUp, setFollowUp] = useState(false); const [followTitle, setFollowTitle] = useState(''); const [assignedTo, setAssignedTo] = useState<string | null>(null); const [dueDate, setDueDate] = useState(''); const [saving, setSaving] = useState(false);
   const [savedDraftNotice, setSavedDraftNotice] = useState<'earlier_attempt' | 'follow_up_failed' | null>(null);
-  const { contacts, profiles, loadingContacts, loadingAssignees, loadingRequiredChoices, choicesError, retryChoices } = useInteractionChoices(customerId, followUp);
-  const contactId = contactChoice ?? contacts.find((contact) => contact.is_primary)?.id ?? '';
-  const selectedContact = contacts.find((contact) => contact.id === contactId);
+  const { contacts, profiles, contactId, selectedContact, contactSelectValue, assigneeSelectValue, loadingRequiredChoices, choicesError, retryChoices } =
+    useInteractionChoices(customerId, { contactId: contactChoice, assigneeId: assignedTo, followUp });
 
   function close() {
     if (!savingRef.current) onClose();
@@ -215,12 +227,12 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
         <label className="block text-sm font-medium text-secondary">
           Contact <span className="font-normal">(optional)</span>
           <select
-            value={contactId}
-            disabled={loadingContacts}
+            value={contactSelectValue}
             onChange={(event) => setContactId(event.target.value)}
             className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3 text-sm"
           >
-            <option value="">{loadingContacts ? 'Loading contacts…' : 'No contact selected'}</option>
+            <option value={PENDING_OPTION} disabled hidden>Loading contacts…</option>
+            <option value="">No contact selected</option>
             {contacts.map((contact) => (
               <option key={contact.id} value={contact.id}>
                 {contact.name || contact.phone_display || contact.email || 'Unnamed contact'}{contact.is_primary ? ' (Primary)' : ''}
@@ -250,9 +262,10 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
               <Input label="Title" value={followTitle} onChange={(event) => setFollowTitle(event.target.value)} />
               <label className="block text-sm font-medium text-secondary">
                 Assignee
-                <select value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)} disabled={loadingAssignees}
+                <select value={assigneeSelectValue} onChange={(event) => setAssignedTo(event.target.value)}
                   className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3 text-sm">
-                  <option value="">{loadingAssignees ? 'Loading assignees…' : 'Unassigned'}</option>
+                  <option value={PENDING_OPTION} disabled hidden>Loading assignees…</option>
+                  <option value="">Unassigned</option>
                   {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.full_name}</option>)}
                 </select>
               </label>

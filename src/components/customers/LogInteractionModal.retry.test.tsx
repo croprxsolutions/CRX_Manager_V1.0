@@ -140,6 +140,36 @@ describe('LogInteractionModal retry-safe logging', () => {
     expect(rpcSpy.mock.calls[0][1]).toMatchObject({ p_contact_id: 'primary' });
   });
 
+  it('can save without a contact when the rep explicitly skips a pending contact lookup', async () => {
+    lookupSpy.mockImplementation((table: string) => table === 'customer_contacts'
+      ? new Promise(() => {})
+      : Promise.resolve({ data: [], error: null }));
+    rpcSpy.mockResolvedValue(SUCCESS);
+    render(<LogInteractionModal open {...baseProps} />);
+    expect(screen.getByRole('button', { name: 'Log Call' })).toBeDisabled();
+    fireEvent.change(screen.getByRole('combobox', { name: /Contact/ }), { target: { value: '' } });
+    await fillSummaryAndSave();
+    expect(rpcSpy.mock.calls[0][1].p_contact_id).toBeUndefined();
+  });
+
+  it('can save a deliberately unassigned follow-up while the assignee lookup is pending', async () => {
+    lookupSpy.mockImplementation((table: string) => table === 'profile_public_view'
+      ? new Promise(() => {})
+      : Promise.resolve({ data: [], error: null }));
+    rpcSpy.mockResolvedValue({
+      ...SUCCESS,
+      data: { ...SUCCESS.data, follow_up_requested: true, follow_up_note_id: 'task-1' },
+    });
+    render(<LogInteractionModal open {...baseProps} />);
+    await modalReady();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Create follow-up' }));
+    expect(screen.getByRole('button', { name: 'Log Call' })).toBeDisabled();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Assignee' }), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Call back' } });
+    await fillSummaryAndSave();
+    expect(rpcSpy.mock.calls[0][1]).toMatchObject({ p_follow_up_title: 'Call back', p_follow_up_assigned_to: undefined });
+  });
+
   it('retries only the failed lookup and preserves a healthy assignee selection', async () => {
     let contactsReads = 0;
     lookupSpy.mockImplementation(async (table: string) => {

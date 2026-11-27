@@ -44,12 +44,13 @@ test('real Load-Out read holds 2,000 orders and 6,000 lines', async ({ page }, i
     await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
     await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
     await page.getByRole('button', { name: /sign in/i }).click();
-    await expect(page).not.toHaveURL(/login/);
+    await expect(page.getByText('Test Admin (invented)', { exact: true })).toBeVisible({ timeout: 30_000 });
 
-    const read = page.waitForResponse(r => r.url().includes('/rpc/get_load_out_snapshot') && r.ok());
+    const read = page.waitForResponse(r => r.url().includes('/rpc/get_load_out_snapshot') && r.request().method() === 'POST');
     const start = performance.now();
-    await page.goto('/to-ship');
+    await page.getByRole('link', { name: 'Load-Out Board', exact: true }).click();
     const reply = await read;
+    expect(reply.status()).toBe(200);
     const body = await reply.body();
     const finished = performance.now();
     const payload = JSON.parse(body.toString()) as { lines: { id: string; order_id: string; product_id: string; quantity_remaining: number }[] };

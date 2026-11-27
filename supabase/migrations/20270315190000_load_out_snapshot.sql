@@ -67,10 +67,12 @@ BEGIN
   FROM (
     SELECT p.*,
            CASE WHEN p.free_now IS NULL THEN 'unknown'
-                WHEN p.free_now >= p.owed THEN 'ready'
+                WHEN p.owed = 0 OR p.free_now >= p.owed THEN 'ready'
                 WHEN p.net >= p.owed THEN 'po'
                 ELSE 'short' END AS status,
-           CASE WHEN p.net IS NOT NULL THEN GREATEST(p.owed - p.net, 0) END AS short_by,
+           CASE WHEN p.net IS NULL THEN NULL
+                WHEN p.owed = 0 THEN 0
+                ELSE GREATEST(p.owed - p.net, 0) END AS short_by,
            CASE WHEN p.net IS NULL THEN CASE WHEN p.owed > 0 THEN 'unknown' END
                 WHEN p.owed > 0 AND p.net < p.owed THEN 'reorder'
                 WHEN p.net < 0 OR (p.reorder_point > 0 AND p.net <= p.reorder_point) THEN 'low' END AS low_stock

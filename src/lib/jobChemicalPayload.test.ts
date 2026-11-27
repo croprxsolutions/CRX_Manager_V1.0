@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildJobChemicalsPayload, calculateJobChemicalTotals, type JobChemicalPayloadSource } from './jobChemicalPayload';
 import {
-  jobStockPathFromFieldBatchSetting,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
 } from './jobSourcedFrom';
@@ -229,7 +228,7 @@ describe('buildJobChemicalsPayload', () => {
       const unavailable = { available: false, path: null } as const;
       const newJobPath = jobStockPathForSourcing(null, unavailable, {
         available: true,
-        path: jobStockPathFromFieldBatchSetting('true'),
+        path: 'batch',
       });
       const vendorLine = row({
         quantity: '1',
@@ -256,11 +255,11 @@ describe('buildJobChemicalsPayload', () => {
       });
     });
 
-    it.each(['false', null])('keeps at-completion payload and totals when the setting is %s', (settingValue) => {
+    it('keeps at-completion payload and totals unchanged', () => {
       const unavailable = { available: false, path: null } as const;
       const newJobPath = jobStockPathForSourcing(null, unavailable, {
         available: true,
-        path: jobStockPathFromFieldBatchSetting(settingValue),
+        path: 'at_completion',
       });
       const vendorLine = row({
         quantity: '1',

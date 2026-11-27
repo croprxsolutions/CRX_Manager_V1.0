@@ -30,8 +30,13 @@ const {
   mockNavigate,
   mockLoadVehicleCarrierDefault,
   mockLoadActiveJobSourceVendors,
+  mockLoadFieldVendorNames,
+  mockLoadJobVendorDisplayData,
   mockLoadJobChemicalSources,
   mockLoadJobStockPath,
+  mockLoadNewJobStockPath,
+  mockLoadApplicationServiceBilling,
+  jobBillingReadiness,
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
@@ -39,8 +44,13 @@ const {
   mockNavigate: vi.fn(),
   mockLoadVehicleCarrierDefault: vi.fn(),
   mockLoadActiveJobSourceVendors: vi.fn(),
+  mockLoadFieldVendorNames: vi.fn(),
+  mockLoadJobVendorDisplayData: vi.fn(),
   mockLoadJobChemicalSources: vi.fn(),
   mockLoadJobStockPath: vi.fn(),
+  mockLoadNewJobStockPath: vi.fn(),
+  mockLoadApplicationServiceBilling: vi.fn(),
+  jobBillingReadiness: { ready: false },
 }));
 
 const CHAIN_METHODS = ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'neq',
@@ -92,8 +102,16 @@ vi.mock('../lib/jobSourcedFrom', async (orig) => ({
   ...(await (orig() as Promise<Record<string, unknown>>)),
   FIELD_SOURCED_FROM_DB_READY: true,
   loadActiveJobSourceVendors: mockLoadActiveJobSourceVendors,
+  loadFieldVendorNames: mockLoadFieldVendorNames,
+  loadJobVendorDisplayData: mockLoadJobVendorDisplayData,
   loadJobChemicalSources: mockLoadJobChemicalSources,
   loadJobStockPath: mockLoadJobStockPath,
+  loadNewJobStockPath: mockLoadNewJobStockPath,
+}));
+vi.mock('../lib/jobServiceBillingSummary', async (orig) => ({
+  ...(await (orig() as Promise<Record<string, unknown>>)),
+  get APPLICATION_SERVICE_BILLING_DB_READY() { return jobBillingReadiness.ready; },
+  loadApplicationServiceBilling: mockLoadApplicationServiceBilling,
 }));
 vi.mock('../lib/db', async (orig) => {
   const actual = await (orig() as Promise<Record<string, unknown>>);
@@ -205,8 +223,19 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockRpc.mockResolvedValue({ data: null, error: null });
   mockLoadActiveJobSourceVendors.mockResolvedValue({ available: true, vendors: [] });
+  mockLoadFieldVendorNames.mockResolvedValue({ available: true, vendors: [] });
+  mockLoadJobVendorDisplayData.mockResolvedValue({
+    available: true,
+    sourceVendorIds: [],
+    sourceVendors: [],
+    outsideVendorId: null,
+    outsideCompanyName: null,
+  });
   mockLoadJobChemicalSources.mockResolvedValue({ available: true, sourcesByChemicalId: {} });
   mockLoadJobStockPath.mockResolvedValue({ available: true, path: 'at_completion' });
+  mockLoadNewJobStockPath.mockResolvedValue({ available: true, path: 'at_completion' });
+  mockLoadApplicationServiceBilling.mockResolvedValue({ available: false, billing: null });
+  jobBillingReadiness.ready = false;
 });
 
 describe('JobDetail cross-record binding', () => {
@@ -243,6 +272,211 @@ describe('JobDetail cross-record binding', () => {
     });
     expect((screen.getByLabelText(/Job Date/) as HTMLInputElement).value).not.toBe('2026-03-01');
     expect(screen.queryByDisplayValue('A notes')).toBeNull();
+  });
+
+  it('reads a new job stock path once and ignores its reply after leaving the route', async () => {
+    let resolveStockPath: (read: { available: boolean; path: 'batch' | 'at_completion' | null }) => void = () => {};
+    const stockPathReply = new Promise<{ available: boolean; path: 'batch' | 'at_completion' | null }>((resolve) => {
+      resolveStockPath = resolve;
+    });
+    mockLoadNewJobStockPath.mockReturnValue(stockPathReply);
+    mockFrom.mockImplementation((table: string) => (table === 'jobs'
+      ? buildChain({ data: JOB_A, error: null })
+      : buildChain({ data: [], error: null })));
+
+    const router = mountAt('/jobs/new');
+    await waitFor(() => expect(mockLoadNewJobStockPath).toHaveBeenCalledTimes(1));
+    await act(async () => { await router.navigate('/jobs/job-a'); });
+    await screen.findByRole('heading', { name: 'J-AAAA-1001' });
+
+    await act(async () => {
+      resolveStockPath({ available: true, path: 'batch' });
+      await stockPathReply;
+    });
+
+    expect(mockLoadNewJobStockPath).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('Sourced from')).toBeNull();
+  });
+
+  it('uses saved job billing terms and one archived-vendor lookup when the service has since changed', async () => {
+    jobBillingReadiness.ready = true;
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
+      ? { data: {}, error: null }
+      : { data: null, error: null }));
+    mockLoadApplicationServiceBilling.mockResolvedValue({
+      available: true,
+      billing: { billsCustomer: false, outsideVendorId: null, outsideCompanyName: null },
+    });
+    mockLoadJobChemicalSources.mockResolvedValue({
+      available: true,
+      sourcesByChemicalId: { 'chemical-1': 'vendor-1' },
+    });
+    mockLoadJobStockPath.mockResolvedValue({ available: true, path: 'batch' });
+    mockLoadActiveJobSourceVendors.mockResolvedValue({ available: true, vendors: [] });
+    mockLoadFieldVendorNames.mockResolvedValue({
+      available: true,
+      vendors: [{ id: 'vendor-1', name: 'Old Supplier', archived: true }],
+    });
+    mockLoadJobVendorDisplayData.mockResolvedValue({
+      available: true,
+      sourceVendorIds: ['vendor-1'],
+      sourceVendors: [{ id: 'vendor-1', name: 'Old Supplier', archived: true }],
+      outsideVendorId: 'vendor-1',
+      outsideCompanyName: 'Old Supplier (archived)',
+    });
+    const savedTermsJob = makeJob({
+      ...JOB_A,
+      application_service_id: 'service-1',
+      application_service_bills_customer: true,
+      application_service_vendor_id: 'vendor-1',
+      job_chemicals: [{
+        id: 'chemical-1',
+        product_id: 'product-1',
+        product: { product_name: 'Job Chemical' },
+        quantity: 10,
+        unit: 'gal',
+        rate_per_acre: 1,
+        rate_unit: 'gal/ac',
+        cost_per_unit_cents: 0,
+        price_per_unit_cents: 100,
+        customer_supplied: false,
+        sort_order: 0,
+      }],
+    });
+    mockFrom.mockImplementation((table: string) => (table === 'jobs'
+      ? buildChain({ data: savedTermsJob, error: null })
+      : buildChain({ data: [], error: null })));
+
+    mountAt('/jobs/job-a');
+
+    expect(await screen.findByText('Billed by CRX: Yes')).toBeTruthy();
+    expect(screen.getByText('Outside company: Old Supplier (archived)')).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Old Supplier (archived)' })).toBeTruthy();
+    expect(mockLoadApplicationServiceBilling).not.toHaveBeenCalled();
+    expect(mockLoadJobVendorDisplayData).toHaveBeenCalledTimes(1);
+    expect(mockLoadJobVendorDisplayData).toHaveBeenCalledWith({
+      sourceVendorIds: ['vendor-1'],
+      includeSourceVendors: true,
+      outsideVendorId: 'vendor-1',
+      includeOutsideVendor: true,
+    });
+  });
+
+  it('clears the legacy supplied checkbox when a batch line switches from vendor to CRX stock', async () => {
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
+      ? { data: {}, error: null }
+      : fn === 'save_job'
+        ? { data: { job_id: 'job-a' }, error: null }
+        : { data: null, error: null }));
+    mockLoadJobChemicalSources.mockResolvedValue({
+      available: true,
+      sourcesByChemicalId: { 'chemical-1': 'vendor-1' },
+    });
+    mockLoadJobStockPath.mockResolvedValue({ available: true, path: 'batch' });
+    mockLoadActiveJobSourceVendors.mockResolvedValue({
+      available: true,
+      vendors: [{ id: 'vendor-1', name: 'Spray Partner', archived: false }],
+    });
+    mockLoadFieldVendorNames.mockResolvedValue({
+      available: true,
+      vendors: [{ id: 'vendor-1', name: 'Spray Partner', archived: false }],
+    });
+    const jobWithVendorLine = makeJob({
+      ...JOB_A,
+      job_chemicals: [{
+        id: 'chemical-1',
+        product_id: 'product-1',
+        product: { product_name: 'Job Chemical' },
+        quantity: 10,
+        unit: 'gal',
+        rate_per_acre: 1,
+        rate_unit: 'gal/ac',
+        cost_per_unit_cents: 100,
+        price_per_unit_cents: 100,
+        customer_supplied: true,
+        sort_order: 0,
+      }],
+    });
+    mockFrom.mockImplementation((table: string) => (table === 'jobs'
+      ? buildChain({ data: jobWithVendorLine, error: null })
+      : table === 'products'
+        ? buildChain({ data: [{
+          id: 'product-1', product_name: 'Job Chemical', product_form: 'liquid', unit_size: 'gal',
+          inventory_unit: 'gal', rate_unit: 'gal/ac', tier1_price: 1, tier2_price: 1, tier3_price: 1,
+        }], error: null })
+        : buildChain({ data: [], error: null })));
+
+    mountAt('/jobs/job-a');
+    await screen.findByRole('heading', { name: 'J-AAAA-1001' });
+    const sourcePicker = await screen.findByLabelText('Sourced from');
+    const customerSupplied = screen.getByLabelText(/Customer supplied/) as HTMLInputElement;
+    await waitFor(() => expect(customerSupplied.checked).toBe(true));
+
+    fireEvent.change(sourcePicker, { target: { value: '' } });
+    expect(customerSupplied.checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_job', expect.anything()));
+    expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringContaining('choose a vendor'));
+  });
+
+  it('keeps the dry fluid-ounce rate warning and save block on a vendor-sourced batch line', async () => {
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
+      ? { data: {}, error: null }
+      : { data: null, error: null }));
+    mockLoadJobChemicalSources.mockResolvedValue({
+      available: true,
+      sourcesByChemicalId: { 'chemical-1': 'vendor-1' },
+    });
+    mockLoadJobStockPath.mockResolvedValue({ available: true, path: 'batch' });
+    mockLoadActiveJobSourceVendors.mockResolvedValue({
+      available: true,
+      vendors: [{ id: 'vendor-1', name: 'Spray Partner', archived: false }],
+    });
+    mockLoadFieldVendorNames.mockResolvedValue({
+      available: true,
+      vendors: [{ id: 'vendor-1', name: 'Spray Partner', archived: false }],
+    });
+    const dryJob = makeJob({
+      ...JOB_A,
+      job_chemicals: [{
+        id: 'chemical-1',
+        product_id: 'product-1',
+        product: { product_name: 'Dry Chemical' },
+        quantity: 10,
+        unit: 'oz',
+        rate_per_acre: 1,
+        rate_unit: 'fl oz/ac',
+        cost_per_unit_cents: 150,
+        price_per_unit_cents: 150,
+        customer_supplied: true,
+        sort_order: 0,
+      }],
+    });
+    mockFrom.mockImplementation((table: string) => (table === 'jobs'
+      ? buildChain({ data: dryJob, error: null })
+      : table === 'products'
+        ? buildChain({ data: [{
+          id: 'product-1', product_name: 'Dry Chemical', product_form: 'dry', unit_size: 'oz',
+          inventory_unit: 'oz', rate_unit: 'fl oz/ac', tier1_price: 1.5, tier2_price: 1.5, tier3_price: 1.5,
+        }], error: null })
+        : buildChain({ data: [], error: null })));
+
+    mountAt('/jobs/job-a');
+    const warning = await screen.findByText(/This line cannot be saved/i);
+    await waitFor(() => expect(screen.getByLabelText('Sourced from')).toHaveValue('vendor-1'));
+    expect(warning.closest('div')?.textContent).toMatch(/fl oz/);
+    expect(warning.closest('div')?.textContent).toMatch(/oz/);
+
+    const saveToastStart = mockToast.mock.calls.length;
+    const hasUnitBlock = () => mockToast.mock.calls.slice(saveToastStart)
+      .some(([, message]) => /quantity counted in/i.test(String(message)));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockToast.mock.calls.slice(saveToastStart)
+      .some(([, message]) => /quantity counted in|Checking the label-rate policy/i.test(String(message)))).toBe(true));
+    if (!hasUnitBlock()) fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/quantity counted in/i)));
+    expect(mockRpc.mock.calls.map(([name]) => name)).not.toContain('save_job');
   });
 
   it('does not offer the license override on a job the operator has moved on from', async () => {
@@ -483,12 +717,46 @@ describe('JobDetail cross-record binding', () => {
     expect(carrierRate.value).toBe('');
   });
 
+  it('waits to save a new job with a blank carrier rate until the selected rig default resolves', async () => {
+    let resolveCarrierDefault: (read: { available: boolean; defaultGpa: number | null }) => void = () => {};
+    const carrierDefaultReply = new Promise<{ available: boolean; defaultGpa: number | null }>((resolve) => {
+      resolveCarrierDefault = resolve;
+    });
+    mockLoadVehicleCarrierDefault.mockReturnValue(carrierDefaultReply);
+    mockFrom.mockImplementation((table: string) => (table === 'vehicles'
+      ? buildChain({ data: [{ id: 'rig-1', vehicle_name: 'Rig One', vehicle_type: 'sprayer', status: 'active' }], error: null })
+      : buildChain({ data: [], error: null })));
+
+    mountAt('/jobs/new');
+    await screen.findByRole('option', { name: /Rig One/ });
+    const vehiclePicker = screen.getByText('Vehicle').parentElement?.querySelector('select') as HTMLSelectElement;
+    fireEvent.change(vehiclePicker, { target: { value: 'rig-1' } });
+
+    await waitFor(() => expect(mockLoadVehicleCarrierDefault).toHaveBeenCalledWith('rig-1'));
+    const saveButton = screen.getByRole('button', { name: /Save Job/ });
+    const carrierRate = screen.getByPlaceholderText('e.g. 15') as HTMLInputElement;
+    expect(carrierRate.value).toBe('');
+    expect(saveButton).toBeDisabled();
+
+    await act(async () => {
+      resolveCarrierDefault({ available: true, defaultGpa: 15 });
+      await carrierDefaultReply;
+    });
+
+    await waitFor(() => expect(carrierRate.value).toBe('15'));
+    expect(saveButton).toBeEnabled();
+  });
+
   it('uses the sourcing read save blocker when a batch job vendor list fails', async () => {
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
       ? { data: {}, error: null }
       : { data: null, error: null }));
     mockLoadActiveJobSourceVendors.mockResolvedValue({ available: false, vendors: [] });
     mockLoadJobStockPath.mockResolvedValue({ available: true, path: 'batch' });
+    mockLoadJobChemicalSources.mockResolvedValue({
+      available: true,
+      sourcesByChemicalId: { 'chemical-1': 'vendor-1' },
+    });
     const jobWithChemical = makeJob({
       ...JOB_A,
       job_chemicals: [{
@@ -500,6 +768,7 @@ describe('JobDetail cross-record binding', () => {
         rate_unit: 'gal/ac',
         cost_per_unit_cents: 0,
         price_per_unit_cents: 0,
+        customer_supplied: false,
         sort_order: 0,
       }],
     });

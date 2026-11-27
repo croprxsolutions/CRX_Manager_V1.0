@@ -60,11 +60,7 @@ export function applyRigCarrierDefault(
 export function carrierRateSourceLabel(
   value: string,
   origin: CarrierRateOrigin,
-  defaultGpa: number | null,
 ): '(rig default)' | '(changed for this job)' | null {
   if (!value.trim()) return null;
-  if (origin === 'rig_default' || (
-    origin === 'loaded' && defaultGpa != null && Number(value) === defaultGpa
-  )) return '(rig default)';
-  return '(changed for this job)';
+  return origin === 'rig_default' ? '(rig default)' : '(changed for this job)';
 }

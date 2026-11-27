@@ -1,21 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
-vi.mock('./db', () => ({ supabaseUntyped: { from: mockFrom } }));
+const { mockFrom, mockRpc } = vi.hoisted(() => ({ mockFrom: vi.fn(), mockRpc: vi.fn() }));
+vi.mock('./db', () => ({
+  supabaseUntyped: { from: mockFrom, rpc: mockRpc },
+  assertRpcResult: <T>(data: unknown): T => {
+    if (data === null || data === undefined) throw new Error('RPC returned no data');
+    return data as T;
+  },
+}));
 
 import {
   FIELD_SOURCED_FROM_DB_READY,
   TODO_CONFIRM_BATCH_CHEMICAL_SOURCE_INVALID_PREFIX,
   TODO_CONFIRM_BATCH_JOB_MUST_BE_BORN_OPEN_PREFIX,
-  TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY,
   batchCustomerSuppliedLineNeedsVendor,
   batchCustomerSuppliedLineVendorError,
   isBatchVendorSourcedLine,
   isJobChemicalNonBillable,
-  jobStockPathFromFieldBatchSetting,
+  jobSourceVendorLabel,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
-  loadSavedJobSourceVendors,
+  loadFieldVendorNames,
+  loadNewJobStockPath,
   loadJobChemicalSources,
   loadJobStockPath,
   sourceReadBlocksJobSave,
@@ -36,14 +42,10 @@ describe('job sourced-from readiness', () => {
     expect(FIELD_SOURCED_FROM_DB_READY).toBe(false);
   });
 
-  it('maps the exact batch setting value and keeps unknown or saved paths distinct', () => {
+  it('keeps batch, at-completion, and unknown paths distinct', () => {
     const unavailable = { available: false, path: null } as const;
-    const batchPath = { available: true, path: jobStockPathFromFieldBatchSetting('true') } as const;
-    const atCompletionPath = { available: true, path: jobStockPathFromFieldBatchSetting('false') } as const;
-    expect(TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY).toBe('field_batch_stock_enabled');
-    expect(jobStockPathFromFieldBatchSetting(null)).toBe('at_completion');
-    expect(jobStockPathFromFieldBatchSetting(undefined)).toBe('at_completion');
-    expect(jobStockPathFromFieldBatchSetting('TRUE')).toBe('at_completion');
+    const batchPath = { available: true, path: 'batch' } as const;
+    const atCompletionPath = { available: true, path: 'at_completion' } as const;
     expect(jobStockPathForSourcing(null, unavailable, batchPath)).toBe(batchPath);
     expect(jobStockPathForSourcing(null, unavailable, atCompletionPath)).toBe(atCompletionPath);
     expect(jobStockPathForSourcing(null, unavailable, unavailable)).toBe(unavailable);
@@ -134,6 +136,22 @@ describe('job sourced-from readiness', () => {
     await expect(loadJobStockPath('job-1')).resolves.toEqual({ available: false, path: null });
   });
 
+  it('loads a new job stock path through the no-argument reader and rejects unknown results', async () => {
+    mockRpc.mockResolvedValueOnce({ data: 'batch', error: null });
+    await expect(loadNewJobStockPath()).resolves.toEqual({ available: true, path: 'batch' });
+    expect(mockRpc).toHaveBeenLastCalledWith('get_new_job_stock_path');
+
+    mockRpc.mockResolvedValueOnce({ data: 'at_completion', error: null });
+    await expect(loadNewJobStockPath()).resolves.toEqual({ available: true, path: 'at_completion' });
+
+    mockRpc.mockResolvedValueOnce({ data: 'unknown', error: null });
+    await expect(loadNewJobStockPath()).resolves.toEqual({ available: false, path: null });
+    mockRpc.mockResolvedValueOnce({ data: null, error: null });
+    await expect(loadNewJobStockPath()).resolves.toEqual({ available: false, path: null });
+    mockRpc.mockResolvedValueOnce({ data: null, error: { message: 'read failed' } });
+    await expect(loadNewJobStockPath()).resolves.toEqual({ available: false, path: null });
+  });
+
   it('reports chemical source data unavailable when the new column is missing', async () => {
     mockFrom.mockReturnValue(resultChain({ data: null, error: { message: 'column source_vendor_id does not exist' } }));
     await expect(loadJobChemicalSources('job-1')).resolves.toEqual({ available: false, sourcesByChemicalId: {} });
@@ -153,13 +171,27 @@ describe('job sourced-from readiness', () => {
     });
   });
 
-  it('marks a saved vendor inactive without discarding its ID', async () => {
-    mockFrom.mockReturnValue(resultChain({
-      data: [{ id: 'vendor-1', name: 'Old Supplier', deleted_at: '2026-11-01T00:00:00Z' }],
-      error: null,
-    }));
-    await expect(loadSavedJobSourceVendors(['vendor-1'])).resolves.toEqual([
-      { id: 'vendor-1', name: 'Old Supplier', inactive: true },
-    ]);
+  it('resolves saved and archived vendor names in one deduped RPC read', async () => {
+    mockRpc.mockResolvedValue({ data: [
+      { id: 'vendor-1', name: 'Old Supplier', archived: true },
+      { id: 'vendor-2', name: 'Current Supplier', archived: false },
+    ], error: null });
+    const read = await loadFieldVendorNames(['vendor-1', 'vendor-2', 'vendor-1', null]);
+    expect(read).toEqual({ available: true, vendors: [
+      { id: 'vendor-1', name: 'Old Supplier', archived: true },
+      { id: 'vendor-2', name: 'Current Supplier', archived: false },
+    ] });
+    expect(mockRpc).toHaveBeenLastCalledWith('get_field_vendor_names', { p_vendor_ids: ['vendor-1', 'vendor-2'] });
+    expect(jobSourceVendorLabel(read.vendors[0])).toBe('Old Supplier (archived)');
+  });
+
+  it('treats a failed vendor-name lookup as unavailable for the label', async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { message: 'RPC denied' } });
+    await expect(loadFieldVendorNames(['vendor-1'])).resolves.toEqual({ available: false, vendors: [] });
+  });
+
+  it('treats a successful RPC that omits a linked vendor as unavailable', async () => {
+    mockRpc.mockResolvedValue({ data: [], error: null });
+    await expect(loadFieldVendorNames(['vendor-1'])).resolves.toEqual({ available: false, vendors: [] });
   });
 });

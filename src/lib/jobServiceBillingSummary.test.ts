@@ -28,14 +28,15 @@ describe('application service billing details', () => {
     await expect(loadApplicationServiceBilling('service-1')).resolves.toEqual({ available: false, billing: null });
   });
 
-  it('reads the selected service billing and outside company details', async () => {
+  it('reads the selected service terms and leaves the vendor name to the batched name lookup', async () => {
     mockFrom.mockReturnValue(resultChain({
-      data: { bills_customer: true, outside_vendor_id: 'vendor-1', outside_vendor: { name: 'Spray Partner' } },
+      data: { bills_customer: true, outside_vendor_id: 'vendor-1' },
       error: null,
     }));
     await expect(loadApplicationServiceBilling('service-1')).resolves.toEqual({
       available: true,
-      billing: { billsCustomer: true, outsideCompanyName: 'Spray Partner' },
+      billing: { billsCustomer: true, outsideVendorId: 'vendor-1', outsideCompanyName: null },
     });
+    expect(mockFrom).toHaveBeenCalledWith('application_services');
   });
 });

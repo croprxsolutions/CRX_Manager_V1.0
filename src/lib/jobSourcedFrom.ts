@@ -4,7 +4,12 @@ export const FIELD_SOURCED_FROM_DB_READY = false;
 const TODO_CONFIRM_JOB_STOCK_PATH_COLUMN = 'stock_path' as const;
 const TODO_CONFIRM_JOB_CHEMICAL_SOURCE_VENDOR_COLUMN = 'source_vendor_id' as const;
 const TODO_CONFIRM_JOB_CHEMICAL_SOURCE_SELECT = 'id, source_vendor_id';
-export const TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY = 'field_batch_stock_enabled' as const;
+const TODO_CONFIRM_GET_NEW_JOB_STOCK_PATH_RPC = 'get_new_job_stock_path' as const;
+const TODO_CONFIRM_GET_FIELD_VENDOR_NAMES_RPC = 'get_field_vendor_names' as const;
+const TODO_CONFIRM_FIELD_VENDOR_NAMES_ARGUMENT = 'p_vendor_ids' as const;
+const TODO_CONFIRM_FIELD_VENDOR_NAMES_ID = 'id' as const;
+const TODO_CONFIRM_FIELD_VENDOR_NAMES_NAME = 'name' as const;
+const TODO_CONFIRM_FIELD_VENDOR_NAMES_ARCHIVED = 'archived' as const;
 // The DB-ready round must surface these server error prefixes plainly.
 export const TODO_CONFIRM_BATCH_CHEMICAL_SOURCE_INVALID_PREFIX = 'BATCH_CHEMICAL_SOURCE_INVALID' as const;
 export const TODO_CONFIRM_BATCH_JOB_MUST_BE_BORN_OPEN_PREFIX = 'BATCH_JOB_MUST_BE_BORN_OPEN' as const;
@@ -14,10 +19,6 @@ export type JobStockPath = 'at_completion' | 'batch';
 export interface JobStockPathRead {
   available: boolean;
   path: JobStockPath | null;
-}
-
-export function jobStockPathFromFieldBatchSetting(settingValue: string | null | undefined): JobStockPath {
-  return settingValue === 'true' ? 'batch' : 'at_completion';
 }
 
 export function jobStockPathForSourcing(
@@ -32,7 +33,12 @@ export function jobStockPathForSourcing(
 export interface JobSourceVendor {
   id: string;
   name: string;
-  inactive?: boolean;
+  archived?: boolean;
+}
+
+export function jobSourceVendorLabel(vendor: JobSourceVendor | null | undefined): string | null {
+  if (!vendor) return null;
+  return vendor.archived ? `${vendor.name} (archived)` : vendor.name;
 }
 
 export interface JobChemicalSourcesRead {
@@ -126,6 +132,22 @@ export async function loadJobStockPath(jobId: string): Promise<JobStockPathRead>
   return unavailableStockPath;
 }
 
+/** Reads the field job's stock path for a new, unsaved office job. */
+export async function loadNewJobStockPath(): Promise<JobStockPathRead> {
+  try {
+    const { assertRpcResult, supabaseUntyped } = await import('./db');
+    // Keep the name explicit for the source inventory guard; the TODO constant
+    // also names the provisional contract used when checking the reply.
+    const { data, error } = await supabaseUntyped.rpc('get_new_job_stock_path');
+    if (error) return unavailableStockPath;
+    const path = assertRpcResult<unknown>(data, TODO_CONFIRM_GET_NEW_JOB_STOCK_PATH_RPC);
+    if (path === 'at_completion' || path === 'batch') return { available: true, path };
+  } catch {
+    return unavailableStockPath;
+  }
+  return unavailableStockPath;
+}
+
 /** Reads the new column separately so a missing database migration never breaks the job load. */
 export async function loadJobChemicalSources(jobId: string | null): Promise<JobChemicalSourcesRead> {
   try {
@@ -142,7 +164,7 @@ export async function loadJobChemicalSources(jobId: string | null): Promise<JobC
       const row = record(value);
       if (!row || typeof row.id !== 'string') return unavailableChemicalSources;
       const vendorId = row[TODO_CONFIRM_JOB_CHEMICAL_SOURCE_VENDOR_COLUMN];
-      if (vendorId !== null && typeof vendorId !== 'string') return unavailableChemicalSources;
+      if (vendorId !== null && (typeof vendorId !== 'string' || vendorId.length === 0)) return unavailableChemicalSources;
       sourcesByChemicalId[row.id] = vendorId;
     }
     return { available: true, sourcesByChemicalId };
@@ -154,7 +176,7 @@ export async function loadJobChemicalSources(jobId: string | null): Promise<JobC
 export async function loadActiveJobSourceVendors(): Promise<{ available: boolean; vendors: JobSourceVendor[] }> {
   try {
     const { supabaseUntyped } = await import('./db');
-    const { data, error } = await fetchAllRows<JobSourceVendor>((from, to) => pageWithList(
+    const { data, error } = await fetchAllRows<Pick<JobSourceVendor, 'id' | 'name'>>((from, to) => pageWithList(
       supabaseUntyped
         .from('vendors')
         .select('id, name', { count: 'exact' })
@@ -164,28 +186,77 @@ export async function loadActiveJobSourceVendors(): Promise<{ available: boolean
         .range(from, to),
     ));
     if (error || !data) return { available: false, vendors: [] };
-    const vendors = data.filter((vendor) => typeof vendor.id === 'string' && typeof vendor.name === 'string');
+    const vendors = data.flatMap((vendor) => typeof vendor.id === 'string' && typeof vendor.name === 'string'
+      ? [{ id: vendor.id, name: vendor.name, archived: false }]
+      : []);
     return { available: true, vendors };
   } catch {
     return { available: false, vendors: [] };
   }
 }
 
-export async function loadSavedJobSourceVendors(vendorIds: string[]): Promise<JobSourceVendor[]> {
-  if (vendorIds.length === 0) return [];
+export async function loadFieldVendorNames(
+  vendorIds: readonly (string | null | undefined)[],
+): Promise<{ available: boolean; vendors: JobSourceVendor[] }> {
+  const uniqueVendorIds = [...new Set(vendorIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+  if (uniqueVendorIds.length === 0) return { available: true, vendors: [] };
   try {
-    const { supabaseUntyped } = await import('./db');
-    const { data, error } = await supabaseUntyped
-      .from('vendors')
-      .select('id, name, deleted_at')
-      .in('id', vendorIds);
-    if (error || !Array.isArray(data)) return [];
-    return data.flatMap((value) => {
-      const row = record(value);
-      if (!row || typeof row.id !== 'string' || typeof row.name !== 'string') return [];
-      return [{ id: row.id, name: row.name, inactive: row.deleted_at != null }];
+    const { assertRpcResult, supabaseUntyped } = await import('./db');
+    const { data, error } = await supabaseUntyped.rpc('get_field_vendor_names', {
+      [TODO_CONFIRM_FIELD_VENDOR_NAMES_ARGUMENT]: uniqueVendorIds,
     });
+    if (error) return { available: false, vendors: [] };
+    const rows = assertRpcResult<unknown>(data, TODO_CONFIRM_GET_FIELD_VENDOR_NAMES_RPC);
+    if (!Array.isArray(rows)) return { available: false, vendors: [] };
+    const vendors = rows.flatMap((value) => {
+      const row = record(value);
+      const id = row?.[TODO_CONFIRM_FIELD_VENDOR_NAMES_ID];
+      const name = row?.[TODO_CONFIRM_FIELD_VENDOR_NAMES_NAME];
+      const archived = row?.[TODO_CONFIRM_FIELD_VENDOR_NAMES_ARCHIVED];
+      if (typeof id !== 'string' || typeof name !== 'string' || typeof archived !== 'boolean') return [];
+      return [{ id, name, archived }];
+    });
+    const returnedIds = new Set(vendors.map((vendor) => vendor.id));
+    if (vendors.length !== rows.length
+        || returnedIds.size !== uniqueVendorIds.length
+        || uniqueVendorIds.some((id) => !returnedIds.has(id))) {
+      return { available: false, vendors: [] };
+    }
+    return { available: true, vendors };
   } catch {
-    return [];
+    return { available: false, vendors: [] };
   }
+}
+
+export async function loadJobVendorDisplayData(args: {
+  sourceVendorIds: readonly (string | null | undefined)[];
+  includeSourceVendors: boolean;
+  outsideVendorId: unknown;
+  includeOutsideVendor: boolean;
+}): Promise<{
+  available: boolean;
+  sourceVendorIds: string[];
+  sourceVendors: JobSourceVendor[];
+  outsideVendorId: string | null;
+  outsideCompanyName: string | null;
+}> {
+  const sourceVendorIds = args.includeSourceVendors
+    ? [...new Set(args.sourceVendorIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+    : [];
+  const outsideVendorId = args.includeOutsideVendor
+    && typeof args.outsideVendorId === 'string'
+    && args.outsideVendorId.length > 0
+    ? args.outsideVendorId
+    : null;
+  const vendorIds = [...new Set([...sourceVendorIds, ...(outsideVendorId ? [outsideVendorId] : [])])];
+  const read = await loadFieldVendorNames(vendorIds);
+  return {
+    available: read.available,
+    sourceVendorIds,
+    sourceVendors: read.available ? read.vendors.filter((vendor) => sourceVendorIds.includes(vendor.id)) : [],
+    outsideVendorId,
+    outsideCompanyName: read.available
+      ? jobSourceVendorLabel(read.vendors.find((vendor) => vendor.id === outsideVendorId))
+      : null,
+  };
 }

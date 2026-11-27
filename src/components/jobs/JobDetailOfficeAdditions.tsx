@@ -17,9 +17,19 @@ interface SourcedFromControlProps {
   canEdit: boolean;
   sourceVendorId: string | null;
   vendors: JobSourceVendor[];
+  savedSourceVendorIds?: string[];
+  resolvedSavedSourceVendorIds?: string[];
   batchVendorRequired?: boolean;
   vendorListLoadFailed?: boolean;
   onChange: (vendorId: string | null) => void;
+}
+
+function isSavedVendorNameUnavailable(
+  vendorId: string | null,
+  savedVendorIds: readonly string[],
+  resolvedVendorIds: readonly string[],
+): boolean {
+  return vendorId !== null && savedVendorIds.includes(vendorId) && !resolvedVendorIds.includes(vendorId);
 }
 
 export function SourcedFromControl({
@@ -29,12 +39,19 @@ export function SourcedFromControl({
   canEdit,
   sourceVendorId,
   vendors,
+  savedSourceVendorIds = [],
+  resolvedSavedSourceVendorIds = [],
   batchVendorRequired = false,
   vendorListLoadFailed = false,
   onChange,
 }: SourcedFromControlProps) {
   if (!jobSupportsVendorSourcing(FIELD_SOURCED_FROM_DB_READY, isOffice, stockPath)) return null;
   const canChooseSource = FIELD_SOURCED_FROM_DB_READY && available;
+  const savedVendorNameUnavailable = isSavedVendorNameUnavailable(
+    sourceVendorId,
+    savedSourceVendorIds,
+    resolvedSavedSourceVendorIds,
+  );
   return (
     <div className="pt-1">
       <label className="block text-xs font-medium text-secondary mb-1">
@@ -47,12 +64,14 @@ export function SourcedFromControl({
           className="mt-1 block w-full max-w-xs px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50"
         >
           {canChooseSource ? <option value="">CRX stock</option> : <option value="">Not available yet</option>}
-          {sourceVendorId && !vendors.some((vendor) => vendor.id === sourceVendorId) && (
-            <option value={sourceVendorId} disabled>Previously selected vendor (inactive)</option>
+          {sourceVendorId && (savedVendorNameUnavailable || !vendors.some((vendor) => vendor.id === sourceVendorId)) && (
+            <option value={sourceVendorId} disabled>
+              {savedVendorNameUnavailable ? 'Vendor name could not be loaded' : 'Previously selected vendor (archived)'}
+            </option>
           )}
-          {vendors.map((vendor) => (
-            <option key={vendor.id} value={vendor.id} disabled={vendor.inactive}>
-              {vendor.name}{vendor.inactive ? ' (inactive)' : ''}
+          {vendors.filter((vendor) => !(savedVendorNameUnavailable && vendor.id === sourceVendorId)).map((vendor) => (
+            <option key={vendor.id} value={vendor.id} disabled={vendor.archived === true}>
+              {vendor.name}{vendor.archived ? ' (archived)' : ''}
             </option>
           ))}
         </select>
@@ -86,7 +105,7 @@ export function ApplicationServiceBillingSummary({
   return (
     <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-secondary" aria-label="Application service billing">
       <span>Billed by CRX: {billing.billsCustomer ? 'Yes' : 'No'}</span>
-      <span>Outside company: {billing.outsideCompanyName ?? 'None'}</span>
+      <span>Outside company: {billing.outsideVendorId !== null ? billing.outsideCompanyName ?? 'Could not load vendor name' : 'None'}</span>
     </div>
   );
 }

@@ -72,21 +72,27 @@ import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
 import type { JobFieldPickerSelection } from '../components/jobs/jobFieldPicker';
 import ApplicationServicePicker from '../components/field-app/ApplicationServicePicker';
 import { ApplicationServiceBillingSummary, RigCarrierSourceHint, SourcedFromControl } from '../components/jobs/JobDetailOfficeAdditions';
-import { APPLICATION_SERVICE_BILLING_DB_READY, loadApplicationServiceBilling } from '../lib/jobServiceBillingSummary';
+import {
+  APPLICATION_SERVICE_BILLING_DB_READY,
+  TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLS_CUSTOMER_COLUMN,
+  TODO_CONFIRM_JOB_APPLICATION_SERVICE_VENDOR_ID_COLUMN,
+  loadApplicationServiceBilling,
+  type ApplicationServiceBilling,
+} from '../lib/jobServiceBillingSummary';
 import {
   FIELD_SOURCED_FROM_DB_READY,
-  TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY,
   batchCustomerSuppliedLineNeedsVendor,
   batchCustomerSuppliedLineVendorError,
-  isBatchVendorSourcedLine,
   isJobChemicalNonBillable,
-  jobStockPathFromFieldBatchSetting,
+  jobSourceVendorLabel,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
   loadActiveJobSourceVendors,
+  loadFieldVendorNames,
   loadJobChemicalSources,
+  loadJobVendorDisplayData,
   loadJobStockPath,
-  loadSavedJobSourceVendors,
+  loadNewJobStockPath,
   sourceReadBlocksJobSave,
   type JobChemicalSourcesRead,
   type JobSourceVendor,
@@ -131,6 +137,7 @@ import { buildJobChemicalsPayload, calculateJobChemicalTotals } from '../lib/job
 import {
   FIELD_BILLING_DEFAULT_CREW_COLUMNS, JOB_CHEMICAL_COLUMNS, JOB_CHEMICAL_CREW_COLUMNS,
   JOB_COLUMNS, JOB_CREW_COLUMNS, JOB_FIELD_SHARE_CREW_COLUMNS, PRODUCT_COLUMNS, withAdminCosts,
+  TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLING_COLUMNS,
 } from '../lib/costFields';
 import { JOB_CHANGED_SINCE_LOADED_MESSAGE, readJobEditVersion, withOwnDispatches, type JobEditVersion } from '../lib/jobStaleEdit';
 import { sendEmail } from '../lib/emailService';
@@ -164,6 +171,8 @@ interface JobDbRow {
   recipe_id?: string | null;
   /** U3 (#52): drives the per-acre service fee on transfer_job_to_invoice. */
   application_service_id?: string | null;
+  [TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLS_CUSTOMER_COLUMN]?: boolean | null;
+  [TODO_CONFIRM_JOB_APPLICATION_SERVICE_VENDOR_ID_COLUMN]?: string | null;
   application_service?: { name: string } | null;
   notes?: string | null;
   batch_id?: string | null;
@@ -336,20 +345,36 @@ interface ShareRow {
   payerLabel?: string;
 }
 
+const JOB_DETAIL_COLUMNS = `
+  ${JOB_COLUMNS},
+  customer:customers(farm_name),
+  vehicle:vehicles(vehicle_name, capacity_gallons, capacity_unit),
+  quote:quotes!jobs_quote_id_fkey(quote_number),
+  quote_section:quote_sections!jobs_quote_section_id_fkey(section_name),
+  job_fields(*, field:fields(field_name)),
+  job_chemicals(${JOB_CHEMICAL_COLUMNS}, product:products(product_name)),
+  job_field_shares(*),
+  job_location_dispatches(job_field_id, applicator_id, crew_id, dispatch_status),
+  applied_info:job_applied_info(*)
+`;
+const TODO_CONFIRM_JOB_DETAIL_COLUMNS_WITH_APPLICATION_SERVICE_BILLING = `
+  ${JOB_COLUMNS}, ${TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLING_COLUMNS},
+  customer:customers(farm_name),
+  vehicle:vehicles(vehicle_name, capacity_gallons, capacity_unit),
+  quote:quotes!jobs_quote_id_fkey(quote_number),
+  quote_section:quote_sections!jobs_quote_section_id_fkey(section_name),
+  job_fields(*, field:fields(field_name)),
+  job_chemicals(${JOB_CHEMICAL_COLUMNS}, product:products(product_name)),
+  job_field_shares(*),
+  job_location_dispatches(job_field_id, applicator_id, crew_id, dispatch_status),
+  applied_info:job_applied_info(*)
+`;
+
 function fetchJobDetailRecord(jobId: string, office: boolean) {
   const query = office
-    ? supabase.from('jobs').select(`
-        ${JOB_COLUMNS},
-        customer:customers(farm_name),
-        vehicle:vehicles(vehicle_name, capacity_gallons, capacity_unit),
-        quote:quotes!jobs_quote_id_fkey(quote_number),
-        quote_section:quote_sections!jobs_quote_section_id_fkey(section_name),
-        job_fields(*, field:fields(field_name)),
-        job_chemicals(${JOB_CHEMICAL_COLUMNS}, product:products(product_name)),
-        job_field_shares(*),
-        job_location_dispatches(job_field_id, applicator_id, crew_id, dispatch_status),
-        applied_info:job_applied_info(*)
-      `)
+    ? APPLICATION_SERVICE_BILLING_DB_READY
+      ? supabase.from('jobs').select(TODO_CONFIRM_JOB_DETAIL_COLUMNS_WITH_APPLICATION_SERVICE_BILLING)
+      : supabase.from('jobs').select(JOB_DETAIL_COLUMNS)
     : supabase.from('jobs_crew').select(`
         ${JOB_CREW_COLUMNS},
         customer:customers(farm_name),
@@ -656,7 +681,7 @@ export default function JobDetail() {
   // persisted via the direct .update() after save_job (frozen RPC contract).
   const [carrierRateGpa, setCarrierRateGpa] = useState('');
   const [carrierRateOrigin, setCarrierRateOrigin] = useState<CarrierRateOrigin>(null);
-  const [vehicleDefaultCarrierGpa, setVehicleDefaultCarrierGpa] = useState<number | null>(null);
+  const [carrierDefaultPending, setCarrierDefaultPending] = useState<{ vehicleId: string; shouldFillBlank: boolean } | null>(null);
   const carrierRateAutoFilledRef = useRef(false);
   const carrierDefaultToApplyRef = useRef<string | null>(null);
   // Bumped on every hand edit, so a rig-default reply that arrives after the user typed (or cleared) never overwrites it.
@@ -1537,7 +1562,7 @@ export default function JobDetail() {
   // U3 (#52): optional per-acre machine fee (e.g. Hagie Y-Drop). NULL = no service fee.
   const [applicationServiceId, setApplicationServiceId] = useState<string | null>(null);
   const [crewApplicationServiceName, setCrewApplicationServiceName] = useState<string | null>(null);
-  const [applicationServiceBilling, setApplicationServiceBilling] = useState<{ billsCustomer: boolean; outsideCompanyName: string | null } | null>(null);
+  const [applicationServiceBilling, setApplicationServiceBilling] = useState<ApplicationServiceBilling | null>(null);
   // U3 follow-up (Codex P2): true only while the current applicationServiceId came
   // from a customer's default, not the user's hand. An auto-filled value must be
   // RE-evaluated when the customer changes (a manual pick is never clobbered).
@@ -1548,7 +1573,7 @@ export default function JobDetail() {
 
   useEffect(() => {
     if (!VEHICLE_CARRIER_DEFAULT_DB_READY || isCrew || !vehicleId) {
-      setVehicleDefaultCarrierGpa(null);
+      setCarrierDefaultPending(null);
       return;
     }
     let cancelled = false;
@@ -1556,42 +1581,55 @@ export default function JobDetail() {
     const applyToCurrentJob = carrierDefaultToApplyRef.current === vehicleId;
     if (applyToCurrentJob) carrierDefaultToApplyRef.current = null;
     const editCountAtRequest = carrierRateEditCountRef.current;
+    const shouldWaitForBlankCarrierRate = applyToCurrentJob && !carrierRateValueRef.current.trim();
+    setCarrierDefaultPending({ vehicleId, shouldFillBlank: shouldWaitForBlankCarrierRate });
     void loadVehicleCarrierDefault(vehicleId).then((read) => {
       if (cancelled || !stillOnThisJob()) return;
       const defaultGpa = read.available ? read.defaultGpa : null;
-      setVehicleDefaultCarrierGpa(defaultGpa);
+      setCarrierDefaultPending((pending) => pending?.vehicleId === vehicleId ? null : pending);
       if (!applyToCurrentJob || carrierRateEditCountRef.current !== editCountAtRequest) return;
 
       const currentValue = carrierRateValueRef.current;
       const result = applyRigCarrierDefault(currentValue, carrierRateAutoFilledRef.current, defaultGpa);
       if (result.value !== currentValue) setCarrierRateGpa(result.value);
       carrierRateAutoFilledRef.current = result.autoFilled;
-      const loadedValueMatchesRigDefault = carrierRateOriginRef.current === 'loaded'
-        && defaultGpa != null && Number(currentValue) === defaultGpa;
-      setCarrierRateOrigin(loadedValueMatchesRigDefault ? 'loaded' : result.origin);
+      setCarrierRateOrigin(result.origin);
     });
     return () => { cancelled = true; };
-  }, [id, vehicleId, isCrew, carrierRateValueRef, carrierRateOriginRef, captureRouteEpoch]);
+  }, [id, vehicleId, isCrew, carrierRateValueRef, captureRouteEpoch]);
 
   const handleCarrierRateEdit = (nextValue: string) => {
     carrierRateEditCountRef.current += 1;
+    setCarrierDefaultPending(null);
     carrierRateAutoFilledRef.current = false;
     setCarrierRateOrigin(nextValue.trim() ? 'manual' : null);
     setCarrierRateGpa(nextValue);
   };
 
   useEffect(() => {
-    if (!APPLICATION_SERVICE_BILLING_DB_READY || isCrew || !applicationServiceId) {
+    if (!APPLICATION_SERVICE_BILLING_DB_READY || isCrew) {
+      setApplicationServiceBilling(null);
+      return;
+    }
+    if (!isNew) return;
+    if (!applicationServiceId) {
       setApplicationServiceBilling(null);
       return;
     }
     let cancelled = false;
     setApplicationServiceBilling(null);
-    void loadApplicationServiceBilling(applicationServiceId).then((read) => {
-      if (!cancelled) setApplicationServiceBilling(read.available ? read.billing : null);
+    void loadApplicationServiceBilling(applicationServiceId).then(async (read) => {
+      if (cancelled || !read.available || !read.billing) return;
+      const namesRead = await loadFieldVendorNames([read.billing.outsideVendorId]);
+      if (cancelled) return;
+      const outsideVendor = namesRead.vendors.find((vendor) => vendor.id === read.billing?.outsideVendorId);
+      setApplicationServiceBilling({
+        ...read.billing,
+        outsideCompanyName: namesRead.available ? jobSourceVendorLabel(outsideVendor) : null,
+      });
     });
     return () => { cancelled = true; };
-  }, [applicationServiceId, isCrew]);
+  }, [applicationServiceId, isCrew, isNew]);
 
   // Sub-collections
   const [fieldRows, setFieldRows] = useState<FieldRow[]>([]);
@@ -1602,6 +1640,7 @@ export default function JobDetail() {
   const [chemRows, setChemRows] = useState<ChemRow[]>([]);
   const [activeSourceVendors, setActiveSourceVendors] = useState<JobSourceVendor[]>([]);
   const [savedSourceVendors, setSavedSourceVendors] = useState<JobSourceVendor[]>([]);
+  const [savedSourceVendorIds, setSavedSourceVendorIds] = useState<string[]>([]);
   const [sourceVendorsAvailable, setSourceVendorsAvailable] = useState(false);
   const [sourceVendorsLoadFailed, setSourceVendorsLoadFailed] = useState(false);
   const [chemicalSourceRead, setChemicalSourceRead] = useState<{ jobKey: string; available: boolean }>({ jobKey: '', available: false });
@@ -1630,6 +1669,7 @@ export default function JobDetail() {
     if (!FIELD_SOURCED_FROM_DB_READY || isCrew || !isNew) return;
     let cancelled = false;
     setSavedSourceVendors([]);
+    setSavedSourceVendorIds([]);
     setChemicalSourceRead({ jobKey: 'new', available: false });
     void loadJobChemicalSources(null).then((read) => {
       if (!cancelled) setChemicalSourceRead({ jobKey: 'new', available: read.available });
@@ -1656,29 +1696,9 @@ export default function JobDetail() {
     let cancelled = false;
     const stillOnThisJob = captureRouteEpoch();
     setJobStockPathRead({ jobKey: 'new', read: { available: false, path: null } });
-    void (async () => {
-      try {
-        const { data, error } = await supabase
-          .from('app_settings')
-          .select('setting_value')
-          .eq('setting_key', TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY)
-          .maybeSingle();
-        if (cancelled || !stillOnThisJob()) return;
-        if (error) {
-          setJobStockPathRead({ jobKey: 'new', read: { available: false, path: null } });
-          return;
-        }
-        const row = data as { setting_value?: string | null } | null;
-        setJobStockPathRead({
-          jobKey: 'new',
-          read: { available: true, path: jobStockPathFromFieldBatchSetting(row?.setting_value ?? null) },
-        });
-      } catch {
-        if (!cancelled && stillOnThisJob()) {
-          setJobStockPathRead({ jobKey: 'new', read: { available: false, path: null } });
-        }
-      }
-    })();
+    void loadNewJobStockPath().then((read) => {
+      if (!cancelled && stillOnThisJob()) setJobStockPathRead({ jobKey: 'new', read });
+    });
     return () => { cancelled = true; };
   }, [id, isNew, isCrew, captureRouteEpoch]);
 
@@ -1696,8 +1716,8 @@ export default function JobDetail() {
   const chemicalSourceDataAvailable = chemicalSourceRead.jobKey === currentJobSourceKey
     && chemicalSourceRead.available;
   const sourceVendorOptions = useMemo(() => {
-    const byId = new Map(activeSourceVendors.map((vendor) => [vendor.id, vendor]));
-    savedSourceVendors.forEach((vendor) => {
+    const byId = new Map(savedSourceVendors.map((vendor) => [vendor.id, vendor]));
+    activeSourceVendors.forEach((vendor) => {
       if (!byId.has(vendor.id)) byId.set(vendor.id, vendor);
     });
     return [...byId.values()];
@@ -1909,6 +1929,12 @@ export default function JobDetail() {
     return { overRateCount: overRateProducts.length, overRateProducts, phiHarvestWarnCount };
   }, [chemRows, allProducts, labelMaxFor, jobEarliestHarvestDate, jobDate]);
 
+  const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
+    && !carrierRateGpa.trim()
+    && carrierDefaultPending !== null
+    && carrierDefaultPending.vehicleId === vehicleId
+    && carrierDefaultPending.shouldFillBlank;
+
   // BILLING-HAZARD GUARD. A row whose quantity is counted in the RATE's unit but priced per a
   // DIFFERENT `unit` invoices wrong by exactly their ratio, because transfer_job_to_invoice
   // multiplies quantity × price_per_unit_cents with NO conversion. The live trigger is a
@@ -1920,12 +1946,11 @@ export default function JobDetail() {
     const acres = sumAcresExact(fieldRows) ?? '0';
     chemRows.forEach((c, i) => {
       if (!c.product_id) return;
-      if (isBatchVendorSourcedLine(FIELD_SOURCED_FROM_DB_READY, jobStockPath, c.source_vendor_id)) return;
       const h = chemLineBillingHazard(c, acres, productFormFor(c.product_id), !isCrew);
       if (h.hazard) byIndex.set(i, h);
     });
     return byIndex;
-  }, [isCrew, chemRows, fieldRows, productFormFor, jobStockPath]);
+  }, [isCrew, chemRows, fieldRows, productFormFor]);
 
   // Rows whose numbers are not fit to save at all, for reasons the billing-hazard guard
   // does not cover. Both fail closed rather than being silently coerced:
@@ -2388,9 +2413,20 @@ export default function JobDetail() {
       sourceRead.available
       && (j.job_chemicals || []).every((chemical) => Object.prototype.hasOwnProperty.call(sourceRead.sourcesByChemicalId, chemical.id))
     );
-    const savedSourceVendorLabels = sourceReadCoversRows && FIELD_SOURCED_FROM_DB_READY && !isCrew
-      ? await loadSavedJobSourceVendors(Object.values(sourceRead.sourcesByChemicalId).filter((vendorId): vendorId is string => typeof vendorId === 'string'))
-      : [];
+    const vendorDisplay = await loadJobVendorDisplayData({
+      sourceVendorIds: sourceReadCoversRows ? Object.values(sourceRead.sourcesByChemicalId) : [],
+      includeSourceVendors: sourceReadCoversRows && FIELD_SOURCED_FROM_DB_READY && !isCrew,
+      outsideVendorId: j[TODO_CONFIRM_JOB_APPLICATION_SERVICE_VENDOR_ID_COLUMN],
+      includeOutsideVendor: APPLICATION_SERVICE_BILLING_DB_READY && !isCrew,
+    });
+    const savedApplicationServiceBilling = APPLICATION_SERVICE_BILLING_DB_READY && !isCrew
+      && typeof j[TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLS_CUSTOMER_COLUMN] === 'boolean'
+      ? {
+        billsCustomer: j[TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLS_CUSTOMER_COLUMN] as boolean,
+        outsideVendorId: vendorDisplay.outsideVendorId,
+        outsideCompanyName: vendorDisplay.outsideCompanyName,
+      }
+      : null;
     if (!isCurrentLoad()) return false;
     if (defaultsError) Sentry.captureException(defaultsError, { tags: { source: 'fetch', page: 'job-detail', context: 'field_billing_defaults' } });
     if (crewPayerLabels === null || defaultsError) toast('error', 'Could not load payer names');
@@ -2403,7 +2439,9 @@ export default function JobDetail() {
     // new round trip in phase 1, above the last isCurrentLoad() check.
     setJobNumber(j.job_number);
     setChemicalSourceRead({ jobKey: id!, available: sourceReadCoversRows });
-    setSavedSourceVendors(savedSourceVendorLabels);
+    setSavedSourceVendors(vendorDisplay.sourceVendors);
+    setSavedSourceVendorIds(vendorDisplay.sourceVendorIds);
+    setApplicationServiceBilling(savedApplicationServiceBilling);
     setStatus(j.status);
     setDeletedAt(j.deleted_at ?? null);
     setCustomerId(j.customer_id);
@@ -3195,6 +3233,10 @@ export default function JobDetail() {
   };
 
   const performSave = async (licenseOverride: boolean, overrideReasonForAudit?: string) => {
+    if (carrierDefaultBlocksSave) {
+      toast('error', 'Wait for the rig default to finish loading before saving.');
+      return;
+    }
     if (sourceReadBlocksJobSave(FIELD_SOURCED_FROM_DB_READY, !isCrew, {
       chemicalSourcesAvailable: chemicalSourceDataAvailable,
       stockPath: jobStockPath,
@@ -4232,7 +4274,12 @@ export default function JobDetail() {
   const updateChemSourceVendor = (i: number, vendorId: string | null) => {
     const updated = [...chemRows];
     if (!updated[i]) return;
-    updated[i] = { ...updated[i], source_vendor_id: vendorId };
+    const isBatchJob = jobStockPath.available && jobStockPath.path === 'batch';
+    updated[i] = {
+      ...updated[i],
+      source_vendor_id: vendorId,
+      ...(isBatchJob ? { customer_supplied: vendorId !== null } : {}),
+    };
     setChemRows(updated);
   };
   const removeChemRow = (i: number) => setChemRows(chemRows.filter((_, idx) => idx !== i));
@@ -4535,7 +4582,7 @@ export default function JobDetail() {
             </Button>
           )}
           {(canEdit || (isNew && saving)) && (
-            <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={saving}>
+            <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={saving} disabled={carrierDefaultBlocksSave}>
               {isNew ? `Save Job ${jobNumber || ''}`.trim() : 'Save Changes'}
             </Button>
           )}
@@ -5184,6 +5231,8 @@ export default function JobDetail() {
                         canEdit={canEdit}
                         sourceVendorId={c.source_vendor_id ?? null}
                         vendors={sourceVendorOptions}
+                        savedSourceVendorIds={savedSourceVendorIds}
+                        resolvedSavedSourceVendorIds={savedSourceVendors.map((vendor) => vendor.id)}
                         batchVendorRequired={FIELD_SOURCED_FROM_DB_READY
                           && batchCustomerSuppliedLineNeedsVendor(jobStockPath, c.customer_supplied, c.source_vendor_id)}
                         vendorListLoadFailed={sourceVendorsLoadFailed}
@@ -5265,7 +5314,7 @@ export default function JobDetail() {
                 Carrier Rate (gal/acre)
                 <RigCarrierSourceHint
                   isOffice={!isCrew}
-                  label={!isCrew ? carrierRateSourceLabel(carrierRateGpa, carrierRateOrigin, vehicleDefaultCarrierGpa) : null}
+                  label={!isCrew ? carrierRateSourceLabel(carrierRateGpa, carrierRateOrigin) : null}
                 />
               </label>
               <input

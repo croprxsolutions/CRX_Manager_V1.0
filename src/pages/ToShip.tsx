@@ -50,7 +50,7 @@ interface Position {
   reorder_point: number;
   owed: number;
   status: 'unknown' | 'ready' | 'po' | 'short';
-  short_by: number;
+  short_by: number | null;
   low_stock: 'unknown' | 'low' | 'reorder' | null;
 }
 
@@ -73,11 +73,14 @@ function validSnapshotLine(line: SnapshotLine): boolean {
 }
 
 function validPosition(position: Position): boolean {
-  return Boolean(position && isId(position.product_id) && typeof position.product_name === 'string' &&
-    [position.inbound, position.reorder_point, position.owed, position.short_by].every(Number.isFinite) &&
-    [position.free_now, position.net].every(value => value === null || Number.isFinite(value)) &&
-    ['unknown', 'ready', 'po', 'short'].includes(position.status) &&
-    [null, 'unknown', 'low', 'reorder'].includes(position.low_stock));
+  if (!position || !isId(position.product_id) || typeof position.product_name !== 'string' ||
+      ![position.inbound, position.reorder_point, position.owed].every(Number.isFinite)) return false;
+  if (position.status === 'unknown') {
+    return position.free_now === null && position.net === null && position.short_by === null &&
+      position.low_stock === (position.owed > 0 ? 'unknown' : null);
+  }
+  return [position.free_now, position.net, position.short_by].every(Number.isFinite) &&
+    ['ready', 'po', 'short'].includes(position.status) && [null, 'low', 'reorder'].includes(position.low_stock);
 }
 type DeliveryRow = {
   id: string;
@@ -187,7 +190,7 @@ export default function ToShip() {
         throw new Error('Load-Out snapshot returned an invalid list');
       }
       const positions = new Map(result.positions.map(position => [position.product_id, position]));
-      if (positions.size !== result.positions.length || result.lines.some(line => !positions.has(line.product_id))) {
+      if (positions.size !== result.positions.length || result.lines.some(line => (positions.get(line.product_id)?.owed ?? 0) <= 0)) {
         throw new Error('Load-Out snapshot returned inconsistent product positions');
       }
       const lines = result.lines.map(({ value_cents, ...line }) => ({ ...line, valueCents: BigInt(value_cents) }));
@@ -244,7 +247,9 @@ export default function ToShip() {
       g.lines.push(l);
     }
     return [...map.values()]
-      .map(({ position, ...g }) => ({ ...g, ...position, lines: g.lines.sort((a, b) => b.quantity_remaining - a.quantity_remaining) }))
+      .map(({ position, ...g }) => ({ ...g, ...position,
+        orderName: g.lines[0].product_name || position.product_name,
+        lines: g.lines.sort((a, b) => b.quantity_remaining - a.quantity_remaining) }))
       .sort((a, b) => descendingCents(a.valueCents, b.valueCents));
   }, [lines, positions]);
 
@@ -277,16 +282,12 @@ export default function ToShip() {
 
   const q = search.trim().toLowerCase();
   const visibleProducts = products.filter(
-    (p) => (!q || p.product_name.toLowerCase().includes(q)) && (!shortOnly || p.status === 'short' || p.status === 'unknown')
+    (p) => (!q || p.product_name.toLowerCase().includes(q) || p.lines.some(line => line.product_name.toLowerCase().includes(q))) &&
+      (!shortOnly || p.status === 'short' || p.status === 'unknown')
   );
   const visibleCustomers = customers.filter((c) => !q || c.customer_name.toLowerCase().includes(q));
 
-  const lowStock = useMemo(() => [...positions.values()]
-    .filter(p => p.low_stock !== null)
-    .sort((a, b) => {
-      if (a.net === null || b.net === null) return Number(b.net === null) - Number(a.net === null);
-      return (a.net - Math.max(a.reorder_point, a.owed)) - (b.net - Math.max(b.reorder_point, b.owed));
-    }), [positions]);
+  const lowStock = useMemo(() => [...positions.values()].filter(p => p.low_stock !== null), [positions]);
   const visibleLowStock = lowStock.filter((p) => !q || p.product_name.toLowerCase().includes(q));
 
   const visibleDeliveries = deliveries
@@ -313,10 +314,10 @@ export default function ToShip() {
     .filter((po) => po.openItems.length > 0)
     .filter((po) => !q || po.vendor.toLowerCase().includes(q) || po.po_number.toLowerCase().includes(q) || po.openItems.some((it) => (it.product_name || '').toLowerCase().includes(q)));
 
-  const statusBadge = (status: string, shortBy: number) => {
+  const statusBadge = (status: Position['status'], shortBy: number | null) => {
     if (status === 'ready') return <Badge variant="success">Ready to ship</Badge>;
     if (status === 'po') return <Badge variant="warning">Short now · PO inbound</Badge>;
-    if (status === 'short') return <Badge variant="error">Short {fmtUnits(shortBy)}</Badge>;
+    if (status === 'short' && shortBy !== null) return <Badge variant="error">Short {fmtUnits(shortBy)}</Badge>;
     return <Badge variant="default">Stock unknown</Badge>;
   };
 
@@ -445,10 +446,10 @@ export default function ToShip() {
       ) : view === 'product' ? (
         <div className="space-y-3">
           {visibleProducts.map((p) => (
-            <Card key={p.product_id} role="group" aria-label={p.product_name}>
+            <Card key={p.product_id} role="group" aria-label={p.orderName}>
               <div className="flex items-start justify-between gap-3 flex-wrap">
                 <div className="font-medium text-nav-dark">
-                  {p.product_name}
+                  {p.orderName}
                   {p.unit_size && <span className="text-secondary font-normal"> · {p.unit_size}</span>}
                   <span className="ml-2 align-middle">{statusBadge(p.status, p.short_by)}</span>
                 </div>
@@ -524,7 +525,7 @@ export default function ToShip() {
                         <tr key={l.id} className="border-b border-gray-50 last:border-0">
                           <td className="py-1.5">
                             {l.product_name}{l.unit_size && <span className="text-secondary"> · {l.unit_size}</span>}
-                            {positions.get(l.product_id)?.status === 'unknown' && <span className="ml-2 align-middle">{statusBadge('unknown', 0)}</span>}
+                            {positions.get(l.product_id)?.status === 'unknown' && <span className="ml-2 align-middle">{statusBadge('unknown', null)}</span>}
                           </td>
                           <td>
                             <button onClick={() => navigate(`/orders/${l.order_id}`)} className="text-crx-green hover:underline">{l.order_number ?? '—'}</button>
@@ -603,7 +604,7 @@ export default function ToShip() {
                           ? <Badge variant="default">Unknown</Badge>
                           : p.low_stock === 'reorder' ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>
                         <td className="text-right">
-                          {p.net !== null && (
+                          {(p.low_stock === 'reorder' || (p.net !== null && p.reorder_point > 0)) && (
                           <button
                             onClick={() => navigate(`/purchase-orders/new?product=${p.product_id}`)}
                             title="Start a purchase order for this product (pre-fills the product)"

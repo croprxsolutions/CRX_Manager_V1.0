@@ -224,6 +224,7 @@ function useParentRateSource(parent: ProductParent) {
 
 export default function ProductParentPanel({
   parent, productId, isAdmin, profileId, ratesLocked, categoryOptions, timingOptions, cropOptions = [], rateUnitOptions, busy, onChanged,
+  onStockChanged,
 }: {
   parent: ProductParent;
   productId: string;
@@ -238,6 +239,7 @@ export default function ProductParentPanel({
   /** Other unsaved edits on the page: parent actions wait for them. */
   busy: boolean;
   onChanged: () => void;
+  onStockChanged: () => void;
 }) {
   const [open, setOpen] = useState<null | 'edit' | 'rates' | 'cutover' | 'identity' | { move: string }>(null);
   const cutover = useParentRateSource(parent);
@@ -283,7 +285,7 @@ export default function ProductParentPanel({
                 blocked={blocked} onMove={() => setOpen({ move: size.product_id })}
                 splitAction={isAdmin && size.product_id === productId ? (
                   <StagingStockSplit key={productId} disabled={busy} productId={productId}
-                    productName={size.product_name} profileId={profileId} />
+                    productName={size.product_name} profileId={profileId} disabledReason={blocked} onStockChanged={onStockChanged} />
                 ) : undefined} />
             ))}
           </ul>

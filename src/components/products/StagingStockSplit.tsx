@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { isStagingDatabase } from '../../lib/appEnv';
+import { Sentry } from '../../lib/sentry';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
 
@@ -33,6 +34,17 @@ interface StagingStockSplitProps {
   productName: string;
   profileId: string;
   disabled: boolean;
+  disabledReason?: string;
+  onStockChanged: () => void;
+}
+
+function checkedSplit(data: unknown, rpc: string): SplitView {
+  const view = assertRpcResult<SplitView>(data, rpc);
+  if (view.state === 'unavailable') return view;
+  if (view.state === 'completed' && view.po_id && view.po_number && view.lot && Number.isFinite(view.quantity)) return view;
+  if (view.state === 'ready' && view.receipt_id && view.target_id && view.target_name && view.lot
+    && [view.quantity, view.shared_before, view.shared_after, view.total].every(Number.isFinite)) return view;
+  throw new Error('Unexpected stock split result');
 }
 
 function EligibleSplitDetails({ preview }: { preview: ReadySplit }) {
@@ -55,31 +67,45 @@ function EligibleSplitDetails({ preview }: { preview: ReadySplit }) {
   );
 }
 
-export default function StagingStockSplit({ productId, productName, profileId, disabled }: StagingStockSplitProps) {
+export default function StagingStockSplit({
+  productId, productName, profileId, disabled, disabledReason, onStockChanged,
+}: StagingStockSplitProps) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<SplitView | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const previewRequest = useRef(0);
   const intent = view?.state === 'ready'
     ? JSON.stringify([productId, view.receipt_id, view.target_id, view.shared_before])
     : '';
   const { getKey, resetKey } = useIdempotencyKey('split_staging_fixture_stock', profileId, intent);
 
   async function openPreview() {
+    const request = ++previewRequest.current;
     setOpen(true);
     setError('');
     setView(null);
     setLoading(true);
     try {
       const reply = await supabaseUntyped.rpc('preview_staging_fixture_stock_split', { p_source_product_id: productId });
+      if (request !== previewRequest.current) return;
       if (reply.error) throw reply.error;
-      setView(assertRpcResult<SplitView>(reply.data, 'preview_staging_fixture_stock_split'));
-    } catch {
+      const preview = checkedSplit(reply.data, 'preview_staging_fixture_stock_split');
+      if (preview.state === 'completed') onStockChanged();
+      setView(preview);
+    } catch (err) {
+      if (request !== previewRequest.current) return;
+      Sentry.captureException(err, { extra: { context: 'staging_stock_split_preview' } });
       setError('Could not load the split preview. Close the dialog and try again.');
     } finally {
-      setLoading(false);
+      if (request === previewRequest.current) setLoading(false);
     }
+  }
+
+  function closePreview() {
+    previewRequest.current++;
+    setOpen(false);
   }
 
   async function confirmSplit() {
@@ -95,16 +121,18 @@ export default function StagingStockSplit({ productId, productName, profileId, d
         p_idempotency_key: getKey(),
       });
       if (reply.error) throw reply.error;
-      const completed = assertRpcResult<CompletedSplit>(reply.data, 'split_staging_fixture_stock');
+      const completed = checkedSplit(reply.data, 'split_staging_fixture_stock');
       if (completed.state !== 'completed') throw new Error('Unexpected split result');
       resetKey();
       setView(completed);
+      onStockChanged();
     } catch (err) {
       const message = err && typeof err === 'object' && 'message' in err ? err.message : '';
       if (message === 'STAGING_SPLIT_PREVIEW_STALE' || message === 'STAGING_SPLIT_CONFLICTING_RETRY') {
         setView(null);
         setError('The stock split changed. Close and reopen the preview for the current result.');
       } else {
+        Sentry.captureException(err, { extra: { context: 'staging_stock_split_confirm' } });
         setError('Could not confirm the split. Try again to check the same split, or close and reopen the preview.');
       }
     } finally {
@@ -117,13 +145,13 @@ export default function StagingStockSplit({ productId, productName, profileId, d
 
   return (
     <>
-      <Button type="button" size="sm" variant="secondary" showChevron={false} disabled={disabled}
+      <Button type="button" size="sm" variant="secondary" showChevron={false} disabled={disabled || open} title={disabledReason}
         onClick={() => void openPreview()}>
         Split stock…
       </Button>
-      <Modal open={open} onClose={() => setOpen(false)} closeDisabled={loading || saving} title="Split stock"
+      <Modal open={open} onClose={closePreview} closeDisabled={saving} title="Split stock"
         footer={<>
-          <Button type="button" variant="secondary" disabled={loading || saving} onClick={() => setOpen(false)}>
+          <Button type="button" variant="secondary" disabled={saving} onClick={closePreview}>
             {view?.state === 'completed' ? 'Done' : 'Close'}
           </Button>
           {view?.state === 'ready' && (

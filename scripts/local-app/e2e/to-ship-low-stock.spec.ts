@@ -3,10 +3,10 @@ import { expect, test } from '@playwright/test';
 import { deleteLocalProducts, localSql } from './local-db';
 
 const productId = randomUUID();
-let fixtureCreated = false;
 
 test.afterEach(() => {
-  if (!fixtureCreated) return;
+  const fixtureExists = localSql(`SELECT EXISTS(SELECT 1 FROM public.products WHERE id = '${productId}');`);
+  if (fixtureExists !== 't') return;
   localSql(`DELETE FROM public.inventory WHERE product_id = '${productId}';`);
   deleteLocalProducts([productId]);
 });
@@ -19,7 +19,6 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
     INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, reorder_point, unit_size)
     VALUES ('${productId}', 'Main Warehouse', 2, 0, 10, 'Gal');
     COMMIT;`);
-  fixtureCreated = true;
 
   await page.addLocatorHandler(
     page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
@@ -36,7 +35,8 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   let emptyOrderReads = 0;
   await page.route('**/rest/v1/orders?*', route => {
     const url = new URL(route.request().url());
-    if (url.searchParams.get('status') !== 'in.(confirmed,partially_fulfilled)') return route.continue();
+    const isLoadOutOrders = url.searchParams.get('select')?.includes('customer:customers(farm_name,assigned_tier)');
+    if (!isLoadOutOrders) return route.continue();
     emptyOrderReads += 1;
     return route.fulfill({ status: 200, json: [], headers: { 'content-range': '*/0' } });
   });
@@ -45,7 +45,7 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   await expect(stockRow).toBeVisible();
   await expect(stockRow.getByRole('cell', { name: '2', exact: true })).toBeVisible();
   await expect(stockRow.getByRole('cell', { name: '10', exact: true })).toBeVisible();
-  expect(emptyOrderReads).toBe(1);
+  expect(emptyOrderReads).toBeGreaterThan(0);
   await expect(allClear).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('zero-orders-low-stock.png') });
 

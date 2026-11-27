@@ -9,7 +9,7 @@
  * Read-only. Frontend queries against existing data — zero DB changes.
  * Act-in-place buttons (schedule delivery / reorder) are a separate review-gated build.
  */
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Package, Search, AlertTriangle, CheckCircle2, Truck, Users, DollarSign, Inbox } from 'lucide-react';
 import Card from '../components/ui/Card';
@@ -100,6 +100,7 @@ export default function ToShip() {
   const [lines, setLines] = useState<OpenLine[]>([]);
   const [supply, setSupply] = useState<Map<string, Supply>>(new Map());
   const [loading, setLoading] = useState(true);
+  const [sideLoading, setSideLoading] = useState(true);
   const [view, setView] = useState<'product' | 'customer'>(() => (localStorage.getItem('toship.view') === 'customer' ? 'customer' : 'product'));
   const [search, setSearch] = useState('');
   const [shortOnly, setShortOnly] = useState(() => localStorage.getItem('toship.shortOnly') === '1');
@@ -121,7 +122,13 @@ export default function ToShip() {
   // A load is several multi-page reads; an older, slower load must not overwrite
   // a newer one, so only the latest may set state (checked after every await).
   const fetchSeq = useRef(0);
-  const fetchSupply = useCallback(async (seq: number) => {
+  const supplySeq = useRef(0);
+  const sideSeq = useRef(0);
+  const fetchSupply = useCallback(async () => {
+    const seq = ++supplySeq.current;
+    setStockLoading(true);
+    setInventoryFailed(false);
+    setSupply(new Map());
     // Inventory can need reordering even when there are no open orders.
     const supplyMap = new Map<string, Supply>();
     let inventoryReadFailed = false;
@@ -149,25 +156,20 @@ export default function ToShip() {
         }
       }
     } catch (err) {
-      if (seq !== fetchSeq.current) return;
+      if (seq !== supplySeq.current) return;
       inventoryReadFailed = true;
       Sentry.captureException(toSentryError(err), { extra: { context: 'to_ship_inventory_position' } });
     }
-    if (seq !== fetchSeq.current) return;
+    if (seq !== supplySeq.current) return;
 
     setSupply(inventoryReadFailed ? new Map() : supplyMap);
     setInventoryFailed(inventoryReadFailed);
     setStockLoading(false);
   }, []);
 
-  const fetchData = useCallback(async () => {
-    const seq = ++fetchSeq.current;
-    setLoading(true);
-    setStockLoading(true);
-    setInventoryFailed(false);
-    setLines([]);
-    setSupply(new Map());
-    void fetchSupply(seq);
+  const fetchSideLists = useCallback(async () => {
+    const seq = ++sideSeq.current;
+    const pathname = window.location.pathname;
     // 0. Open deliveries (scheduled / in progress) — independent of order demand
     const { data: delivRaw, error: dErr } = await fetchAllRows((from, to) => supabase
       .from('deliveries')
@@ -176,7 +178,7 @@ export default function ToShip() {
       .order('scheduled_date', { ascending: true })
       .order('id')
       .range(from, to));
-    if (seq !== fetchSeq.current) return;
+    if (seq !== sideSeq.current || window.location.pathname !== pathname) return;
     // A failed read must not look like "no deliveries scheduled".
     if (dErr) {
       Sentry.captureException(dErr, { tags: { source: 'fetch', action: 'to_ship_open_deliveries' } });
@@ -193,7 +195,7 @@ export default function ToShip() {
       .order('expected_delivery_date', { ascending: true, nullsFirst: false })
       .order('id')
       .range(from, to));
-    if (seq !== fetchSeq.current) return;
+    if (seq !== sideSeq.current || window.location.pathname !== pathname) return;
     if (pErr) {
       Sentry.captureException(pErr, { tags: { source: 'fetch', action: 'to_ship_inbound_pos' } });
       toast('error', 'Failed to load inbound purchase orders. The Inbound list is incomplete.');
@@ -201,6 +203,15 @@ export default function ToShip() {
     setPosFailed(Boolean(pErr));
     setPos((poRaw || []) as unknown as PORow[]);
 
+    setSideLoading(false);
+  }, [toast]);
+
+  const fetchDemand = useCallback(async () => {
+    const seq = ++fetchSeq.current;
+    // The URL can change before React unmounts this screen during a route transition.
+    const pathname = window.location.pathname;
+    setLoading(true);
+    setLines([]);
     // 1. Open orders (the booking still owes product)
     const { data: ordersRaw, error: oErr } = await fetchAllRows((from, to) => supabase
       .from('orders')
@@ -208,7 +219,7 @@ export default function ToShip() {
       .in('status', OPEN_STATUSES)
       .order('id')
       .range(from, to));
-    if (seq !== fetchSeq.current) return;
+    if (seq !== fetchSeq.current || window.location.pathname !== pathname) return;
     if (oErr) {
       Sentry.captureException(oErr, { tags: { source: 'fetch', action: 'load_to_ship_orders' } });
       toast('error', 'Failed to load open orders');
@@ -228,7 +239,7 @@ export default function ToShip() {
       .gt('quantity_remaining', 0)
       .order('id')
       .range(from, to));
-    if (seq !== fetchSeq.current) return;
+    if (seq !== fetchSeq.current || window.location.pathname !== pathname) return;
     if (iErr) {
       Sentry.captureException(iErr, { tags: { source: 'fetch', action: 'load_to_ship_items' } });
       toast('error', 'Failed to load open order lines');
@@ -260,16 +271,26 @@ export default function ToShip() {
 
     setLines(built);
     setLoading(false);
-  }, [fetchSupply, toast]);
+  }, [toast]);
 
-  useEffect(() => {
-    void fetchData();
-    return () => { fetchSeq.current += 1; };
-  }, [fetchData]);
+  useLayoutEffect(() => {
+    void fetchDemand();
+    void fetchSupply();
+    void fetchSideLists();
+    return () => {
+      fetchSeq.current += 1;
+      supplySeq.current += 1;
+      sideSeq.current += 1;
+    };
+  }, [fetchDemand, fetchSideLists, fetchSupply]);
 
-  const retryLoad = () => {
+  const retryDemand = () => {
     retryFocus.current?.focus();
-    void fetchData();
+    void fetchDemand();
+  };
+  const retryInventory = () => {
+    retryFocus.current?.focus();
+    void fetchSupply();
   };
   const stockReady = !stockLoading && !inventoryFailed;
 
@@ -435,14 +456,14 @@ export default function ToShip() {
           <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
         </div>
       ) : ordersError ? (
-        <LoadFailedState title={ordersError} onRetry={retryLoad} />
+        <LoadFailedState title={ordersError} onRetry={retryDemand} />
       ) : (
         <>
       {stockLoading && lines.length > 0 && <p role="status" className="text-sm text-secondary">Checking stock availability…</p>}
       {inventoryFailed && lines.length > 0 && (
         <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-secondary">
           <p>Inventory could not be checked. Stock availability is unknown.</p>
-          <Button variant="secondary" onClick={retryLoad}>Try again</Button>
+          <Button variant="secondary" onClick={retryInventory}>Try again</Button>
         </div>
       )}
       {/* Stat strip */}
@@ -623,18 +644,20 @@ export default function ToShip() {
       ))}
 
       {section === 'low-stock' && (
-        loading || stockLoading ? (
+        stockLoading ? (
           <div role="status" aria-label="Checking low stock" className="flex items-center justify-center py-20">
             <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
         ) : inventoryFailed ? (
-          <LoadFailedState title="Inventory could not be checked for low stock" onRetry={retryLoad} />
+          <LoadFailedState title="Inventory could not be checked for low stock" onRetry={retryInventory} />
         ) : (
           <>
-            {ordersError && (
+            {loading ? (
+              <p role="status" className="text-sm text-secondary">Checking order demand. Showing inventory reorder points only.</p>
+            ) : ordersError && (
               <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-secondary">
                 <p>{ordersError}. Showing inventory reorder points only.</p>
-                <Button variant="secondary" onClick={retryLoad}>Try again</Button>
+                <Button variant="secondary" onClick={retryDemand}>Try again</Button>
               </div>
             )}
             <div className="relative max-w-md">
@@ -688,7 +711,7 @@ export default function ToShip() {
                   <p className="text-center text-secondary py-8 text-sm">
                     {lowStock.length > 0
                       ? 'No low-stock products match your search.'
-                      : ordersError
+                      : loading || ordersError
                         ? 'No products are at or below their reorder point.'
                         : 'No low-stock products. Inventory is keeping up with demand.'}
                   </p>
@@ -700,7 +723,7 @@ export default function ToShip() {
       )}
 
       {section === 'deliveries' && (
-        loading ? (
+        sideLoading ? (
           <div className="flex items-center justify-center py-20">
             <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
@@ -761,7 +784,7 @@ export default function ToShip() {
       )}
 
       {section === 'inbound' && (
-        loading ? (
+        sideLoading ? (
           <div className="flex items-center justify-center py-20">
             <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>

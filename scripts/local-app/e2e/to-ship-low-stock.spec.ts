@@ -128,21 +128,31 @@ for (const failingRead of ['orders', 'order lines'] as const) {
     };
     let refresh = false;
     let recover = false;
+    let demandReads = 0;
+    let stockReads = 0;
+    const releaseDemand = Promise.withResolvers<void>();
     const unavailable = { status: 500, json: { message: 'Injected local demand read failure' } };
-    await page.route('**/rest/v1/orders?*', route => {
+    await page.route('**/rest/v1/orders?*', async route => {
       const select = new URL(route.request().url()).searchParams.get('select');
       if (!select?.includes('customer:customers(farm_name,assigned_tier)')) return route.continue();
-      if (refresh && !recover && failingRead === 'orders') return route.fulfill(unavailable);
+      demandReads += 1;
+      if (refresh && !recover && failingRead === 'orders') {
+        await releaseDemand.promise;
+        return route.fulfill(unavailable);
+      }
       return route.fulfill({
         status: 200,
         json: [order],
         headers: { 'content-range': '0-0/1' },
       });
     });
-    await page.route('**/rest/v1/order_items?*', route => {
+    await page.route('**/rest/v1/order_items?*', async route => {
       const url = new URL(route.request().url());
       if (!url.searchParams.get('order_id')?.includes(orderId)) return route.continue();
-      if (refresh && !recover && failingRead === 'order lines') return route.fulfill(unavailable);
+      if (refresh && !recover && failingRead === 'order lines') {
+        await releaseDemand.promise;
+        return route.fulfill(unavailable);
+      }
       return route.fulfill({
         status: 200,
         json: [{ ...orderItem, quantity_remaining: recover ? 3 : 5 }],
@@ -161,6 +171,7 @@ for (const failingRead of ['orders', 'order lines'] as const) {
     });
     const releaseStock = Promise.withResolvers<void>();
     await page.route('**/rest/v1/rpc/get_inventory_position', async route => {
+      stockReads += 1;
       if (!refresh) {
         await releaseStock.promise;
         return route.fulfill(unavailable);
@@ -188,12 +199,23 @@ for (const failingRead of ['orders', 'order lines'] as const) {
     await page.getByRole('button', { name: 'Low stock', exact: true }).click();
     const stockFailure = page.getByRole('alert').filter({ hasText: 'Inventory could not be checked for low stock' });
     await expect(stockFailure).toBeVisible();
+    const demandReadsBeforeInventoryRetry = demandReads;
     refresh = true;
     await stockFailure.getByRole('button', { name: 'Try again' }).click();
+    const reorderRow = page.getByRole('row').filter({ hasText: orderItem.product_name });
+    await expect(reorderRow).toBeVisible();
+    expect(demandReads).toBe(demandReadsBeforeInventoryRetry);
+    try {
+      await page.reload();
+      await expect(page.getByRole('status').filter({ hasText: 'Checking order demand' })).toBeVisible();
+      await expect(reorderRow).toBeVisible();
+    } finally {
+      releaseDemand.resolve();
+    }
     const demandFailure = page.getByRole('alert').filter({ hasText: `Open ${failingRead} could not be loaded` });
     await expect(demandFailure).toBeVisible();
     await expect(demandFailure).toContainText('Showing inventory reorder points only.');
-    await expect(page.getByRole('row').filter({ hasText: orderItem.product_name })).toBeVisible();
+    await expect(reorderRow).toBeVisible();
     await page.getByRole('button', { name: 'Deliveries', exact: true }).click();
     await expect(page.getByRole('button', { name: deliveryNumber, exact: true })).toBeVisible();
     const toShipTab = page.getByRole('button', { name: 'To-Ship', exact: true });
@@ -204,12 +226,14 @@ for (const failingRead of ['orders', 'order lines'] as const) {
     await expect(page.getByText('Nothing left to ship', { exact: true })).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath('stale-demand-hidden.png') });
 
+    const stockReadsBeforeDemandRetry = stockReads;
     recover = true;
     await demandFailure.getByRole('button', { name: 'Try again' }).press('Enter');
     const recoveredOrder = page.getByRole('row').filter({ has: oldOrder });
     await expect(recoveredOrder.getByRole('cell', { name: '3', exact: true })).toBeVisible();
     await expect(recoveredOrder.getByRole('cell', { name: '5', exact: true })).toHaveCount(0);
     await expect(toShipTab).toBeFocused();
+    expect(stockReads).toBe(stockReadsBeforeDemandRetry);
   });
 }
 
@@ -230,11 +254,26 @@ test('a failed orders read cannot show a Load-Out toast after leaving the page',
     await orderRequested.promise;
     await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Today', exact: true }).click();
     await expect(page).toHaveURL(/\/office-cockpit$/);
+    await page.evaluate(() => {
+      const oldOrderErrors: string[] = [];
+      const observer = new MutationObserver(() => {
+        if (document.body.textContent?.includes('Failed to load open orders')) oldOrderErrors.push('stale toast');
+      });
+      observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+      Reflect.set(window, 'loadOutToastProbe', () => {
+        observer.disconnect();
+        return oldOrderErrors;
+      });
+    });
     const orderResponse = page.waitForResponse(response => Boolean(isLoadOutOrders(response.url())) && response.status() === 500);
     releaseOrders.resolve();
     await (await orderResponse).finished();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await expect(page.getByText('Failed to load open orders', { exact: true })).toHaveCount(0);
+    // Observe briefly after the failed response so a deferred toast cannot escape the check.
+    const oldOrderErrors = await page.evaluate(async () => {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return Reflect.get(window, 'loadOutToastProbe')();
+    });
+    expect(oldOrderErrors).toEqual([]);
   } finally {
     releaseOrders.resolve();
   }

@@ -44,7 +44,7 @@ test('real Load-Out read holds 2,000 orders and 6,000 lines', async ({ page }, i
     await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
     await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
     await page.getByRole('button', { name: /sign in/i }).click();
-    await expect(page.getByText('Test Admin (invented)', { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('heading', { name: 'Office Cockpit', exact: true })).toBeVisible({ timeout: 30_000 });
 
     const read = page.waitForResponse(r => r.url().includes('/rpc/get_load_out_snapshot') && r.request().method() === 'POST');
     const start = performance.now();

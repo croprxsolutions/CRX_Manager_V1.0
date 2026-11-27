@@ -69,7 +69,7 @@ export interface DeliveryProductLine {
 }
 
 /** Ignores binary-float noise from summing decimal quantities (0.1 + 0.2 > 0.3). */
-const QUANTITY_TOLERANCE = 1e-9;
+export const QUANTITY_TOLERANCE = 1e-9;
 
 /**
  * Which deliveries the delivery list should flag as short on stock.

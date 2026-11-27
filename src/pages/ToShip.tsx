@@ -6,8 +6,7 @@
  * (order_items.quantity_remaining > 0 on confirmed/partially_fulfilled orders);
  * supply and demand come from the same get_load_out_snapshot() transaction.
  *
- * Read-only. Frontend queries against existing data — zero DB changes.
- * Act-in-place buttons (schedule delivery / reorder) are a separate review-gated build.
+ * The snapshot migration must be present before the screen can load these tabs.
  */
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -19,6 +18,7 @@ import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows } from '../lib/pagedRead';
+import { QUANTITY_TOLERANCE } from '../lib/inventoryShortage';
 import { Sentry } from '../lib/sentry';
 import { daysSinceBusinessDate, parseLocalDate } from '../lib/dateUtils';
 import type { InventoryPositionRow } from '../types';
@@ -29,7 +29,7 @@ import { toSentryError } from '../lib/sentryError';
 interface OpenLine {
   id: string;
   order_id: string;
-  order_number: string;
+  order_number: string | null;
   order_date: string;
   customer_id: string;
   customer_name: string;
@@ -156,11 +156,16 @@ export default function ToShip() {
       if (error) throw error;
       const result = assertRpcResult<LoadOutPayload>(data, 'get_load_out_snapshot');
       if (!Array.isArray(result.lines) || !Array.isArray(result.stock) ||
-          result.lines.some(line => !line || typeof line.id !== 'string' || typeof line.product_id !== 'string')) {
+          result.lines.some(line => !line || typeof line.id !== 'string' || typeof line.product_id !== 'string' ||
+            !Number.isFinite(line.quantity_remaining) || line.quantity_remaining <= 0 || !Number.isFinite(line.price_per_unit))) {
         throw new Error('Load-Out snapshot returned an invalid list');
       }
       const supply = new Map<string, Supply>();
       for (const row of result.stock) {
+        if (!row || typeof row.product_id !== 'string' || typeof row.product_name !== 'string' ||
+            ![row.quantity_available, row.quantity_prebooked, row.quantity_on_order, row.net_position, row.reorder_point].every(Number.isFinite)) {
+          throw new Error('Load-Out snapshot returned invalid stock');
+        }
         const existing = supply.get(row.product_id);
         if (existing) {
           existing.available += row.quantity_available;
@@ -224,8 +229,8 @@ export default function ToShip() {
       if (!s) return { status: 'unknown' as const, freeNow: null, inbound: null, shortBy: 0 };
       const freeNow = s.available - s.prebooked;
       const inbound = s.on_order;
-      if (freeNow >= owed) return { status: 'ready' as const, freeNow, inbound, shortBy: 0 };
-      if (freeNow + inbound >= owed) return { status: 'po' as const, freeNow, inbound, shortBy: 0 };
+      if (owed - freeNow <= QUANTITY_TOLERANCE) return { status: 'ready' as const, freeNow, inbound, shortBy: 0 };
+      if (owed - freeNow - inbound <= QUANTITY_TOLERANCE) return { status: 'po' as const, freeNow, inbound, shortBy: 0 };
       return { status: 'short' as const, freeNow, inbound, shortBy: owed - freeNow - inbound };
     },
     [supply]
@@ -288,7 +293,8 @@ export default function ToShip() {
     const owedByProduct = new Map(products.map(p => [p.product_id, p.owed]));
     const known = [...supply.entries()]
       .map(([product_id, stock]) => ({ product_id, product_name: stock.product_name, stock, owed: owedByProduct.get(product_id) ?? 0 }))
-      .filter(({ stock, owed }) => stock.net <= stock.reorder || (owed > 0 && stock.net < owed))
+      .filter(({ stock, owed }) => stock.net - stock.reorder <= QUANTITY_TOLERANCE ||
+        (owed > 0 && owed - stock.net > QUANTITY_TOLERANCE))
       .sort((a, b) => (a.stock.net - Math.max(a.stock.reorder, a.owed)) - (b.stock.net - Math.max(b.stock.reorder, b.owed)));
     const unknown = products.filter(p => p.status === 'unknown')
       .map(({ product_id, product_name, owed }) => ({ product_id, product_name, owed, stock: null }));
@@ -436,7 +442,7 @@ export default function ToShip() {
             aria-pressed={shortOnly}
             className={`px-3 py-2 text-sm font-medium rounded-lg border flex items-center gap-1.5 ${shortOnly ? 'bg-red-50 border-red-200 text-red-700' : 'bg-white border-gray-200 text-secondary hover:bg-gray-50'}`}
           >
-            <AlertTriangle className="w-4 h-4" /> Short only
+            <AlertTriangle className="w-4 h-4" /> Short or unknown
           </button>
         )}
       </div>
@@ -486,7 +492,7 @@ export default function ToShip() {
                             {tierChip(l.tier)}
                           </td>
                           <td>
-                            <button onClick={() => navigate(`/orders/${l.order_id}`)} className="text-crx-green hover:underline">{l.order_number}</button>
+                            <button onClick={() => navigate(`/orders/${l.order_id}`)} className="text-crx-green hover:underline">{l.order_number ?? '—'}</button>
                           </td>
                           <td className={age >= 14 ? 'text-red-600' : ''}>{age}d</td>
                           <td className="text-right font-medium">{fmtUnits(l.quantity_remaining)}</td>
@@ -534,7 +540,7 @@ export default function ToShip() {
                             {!supply.has(l.product_id) && <span className="ml-2 align-middle">{statusBadge('unknown', 0)}</span>}
                           </td>
                           <td>
-                            <button onClick={() => navigate(`/orders/${l.order_id}`)} className="text-crx-green hover:underline">{l.order_number}</button>
+                            <button onClick={() => navigate(`/orders/${l.order_id}`)} className="text-crx-green hover:underline">{l.order_number ?? '—'}</button>
                           </td>
                           <td className={age >= 14 ? 'text-red-600' : ''}>{age}d</td>
                           <td className="text-right font-medium">{fmtUnits(l.quantity_remaining)}</td>

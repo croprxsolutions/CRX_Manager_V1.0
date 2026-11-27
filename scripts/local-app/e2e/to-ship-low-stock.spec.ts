@@ -185,6 +185,21 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
     await expect(zeroRow).toHaveCount(0);
     await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath('load-out-unknown-stock.png') });
+
+    localSql(`BEGIN;
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.order_items SET quantity_remaining = 0, quantity_delivered = total_units_needed
+        WHERE order_id = '${order}';
+      UPDATE public.order_items SET quantity_remaining = 0.1, quantity_delivered = total_units_needed - 0.1 WHERE id = '${line}';
+      UPDATE public.order_items SET quantity_remaining = 0.2, quantity_delivered = total_units_needed - 0.2 WHERE id = '${secondLine}';
+      UPDATE public.inventory SET quantity_available = CASE WHEN location = 'Main Warehouse' THEN 0.3 ELSE 0 END
+        WHERE product_id = '${product}';
+      COMMIT;`);
+    await page.reload();
+    await expect(page.getByRole('textbox', { name: 'Search low stock' })).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: name })).toHaveCount(0);
+    await page.getByRole('button', { name: 'To-Ship', exact: true }).click();
+    await expect(knownCard.getByText('Ready to ship', { exact: true })).toBeVisible();
   } finally {
     localSql(`BEGIN;
       SET LOCAL session_replication_role = replica;
@@ -201,10 +216,17 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
 
 test('a failed snapshot retries as one read and keeps Inbound usable', async ({ page }) => {
   await signIn(page);
-  let fail = true;
-  await page.route(rpcPath, route => fail
-    ? route.fulfill({ status: 500, json: { message: 'Injected local snapshot read failure' } })
-    : route.continue());
+  let reads = 0;
+  const stock = {
+    product_id: randomUUID(), product_name: 'Invented reorder with no open orders',
+    quantity_available: 2, quantity_prebooked: 0, quantity_on_order: 0, net_position: 2, reorder_point: 3,
+  };
+  await page.route(rpcPath, route => {
+    reads += 1;
+    if (reads === 1) return route.fulfill({ status: 500, json: { message: 'Injected local snapshot read failure' } });
+    if (reads === 2) return route.fulfill({ json: { stock: [{ ...stock, quantity_available: null }], lines: [] } });
+    return route.fulfill({ json: { stock: reads === 3 ? [stock] : [], lines: [] } });
+  });
   await page.goto('/to-ship');
   const failure = page.getByRole('alert').filter({ hasText: 'Open orders and stock could not be checked' });
   await expect(failure).toBeVisible();
@@ -215,9 +237,16 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
   await lowStock.click();
   await expect(failure).toBeVisible();
   await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
-  fail = false;
+  await failure.getByRole('button', { name: 'Try again' }).press('Enter');
+  await expect(failure).toBeVisible();
+  await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
   await failure.getByRole('button', { name: 'Try again' }).press('Enter');
   await expect(page.getByRole('textbox', { name: 'Search low stock' })).toBeVisible();
   await expect(lowStock).toBeFocused();
   await expect(failure).toHaveCount(0);
+  await expect(page.getByRole('row').filter({ hasText: stock.product_name })).toBeVisible();
+  expect(reads).toBe(3);
+  await page.reload();
+  await expect(page.getByText(allClearText, { exact: true })).toBeVisible();
+  expect(reads).toBe(4);
 });

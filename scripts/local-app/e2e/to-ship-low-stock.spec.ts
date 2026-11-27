@@ -216,10 +216,11 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
       SET LOCAL session_replication_role = replica;
       UPDATE public.inventory SET quantity_available = -2 WHERE product_id = '${zero}';
       COMMIT;`);
-    const negativeRead = page.waitForResponse(response => response.url().includes('/rpc/get_load_out_snapshot') && response.ok());
+    const negativePosition = asLocalCaller('admin', true, `SELECT concat_ws('|', p->>'owed', p->>'short_by',
+      p->>'status', p->>'low_stock', p->>'net')
+      FROM jsonb_array_elements(public.get_load_out_snapshot()->'positions') p WHERE p->>'product_id' = '${zero}'`);
+    expect(negativePosition).toBe('0|0|ready|low|-2');
     await page.reload();
-    const negativePosition = (await (await negativeRead).json()).positions.find((row: { product_id: string }) => row.product_id === zero);
-    expect(negativePosition).toMatchObject({ owed: 0, short_by: 0, low_stock: 'low', net: -2 });
     await expect(zeroRow.getByRole('cell', { name: 'Low', exact: true })).toBeVisible();
     await expect(zeroRow.getByRole('cell', { name: '-2', exact: true })).toBeVisible();
     await expect(zeroRow.getByRole('button', { name: 'Reorder' })).toHaveCount(0);

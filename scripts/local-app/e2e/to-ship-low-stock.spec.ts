@@ -15,7 +15,7 @@ async function signIn(page: Page) {
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
   await page.getByRole('button', { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/login/);
+  await expect(page.getByRole('heading', { name: 'Office Cockpit', exact: true })).toBeVisible({ timeout: 30_000 });
 }
 
 function localActor() {
@@ -39,16 +39,18 @@ function asLocalCaller(role: 'admin' | 'sales_rep' | 'driver', active: boolean, 
 
 test('a shipment cannot mix stock and demand and missing coverage stays Unknown', async ({ page }) => {
   test.setTimeout(120_000);
-  const [product, missing, inboundOnly, zero, reorder, customer, order, line, secondLine, purchaseOrder] =
-    Array.from({ length: 10 }, randomUUID);
+  const [product, missing, inboundOnly, zero, reorder, fraction, multi, customer, order, line, secondLine, purchaseOrder] =
+    Array.from({ length: 12 }, randomUUID);
   const tag = product.slice(0, 8);
   const name = 'Invented snapshot stock ' + tag;
   const missingName = 'Invented missing stock ' + tag;
   const inboundOnlyName = 'Invented inbound only ' + tag;
   const zeroName = 'Invented zero stock ' + tag;
   const reorderName = 'Invented reorder only ' + tag;
+  const fractionName = 'Invented fractional coverage ' + tag;
+  const multiName = 'Invented multi-location stock ' + tag;
   const writerLabel = 'loadout-proof-' + tag;
-  const products = [product, missing, inboundOnly, zero, reorder];
+  const products = [product, missing, inboundOnly, zero, reorder, fraction, multi];
   const actor = localActor();
   localSql(`BEGIN;
     SET LOCAL session_replication_role = replica;
@@ -57,37 +59,47 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
       ('${missing}', '${missingName}', 'liquid', 'Gal', 'Gal'),
       ('${inboundOnly}', '${inboundOnlyName}', 'liquid', 'Gal', 'Gal'),
       ('${zero}', '${zeroName}', 'liquid', 'Gal', 'Gal'),
-      ('${reorder}', '${reorderName}', 'liquid', 'Gal', 'Gal');
+      ('${reorder}', '${reorderName}', 'liquid', 'Gal', 'Gal'),
+      ('${fraction}', '${fractionName}', 'liquid', 'Gal', 'Gal'),
+      ('${multi}', '${multiName}', 'liquid', 'Gal', 'Gal');
     INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, reorder_point, unit_size) VALUES
       ('${product}', 'Main Warehouse', 6, 0, 0, 'Gal'),
       ('${product}', 'North Barn', 4, 0, 0, 'Gal'),
       ('${zero}', 'Main Warehouse', 0, 0, 0, 'Gal'),
-      ('${reorder}', 'Main Warehouse', 2, 0, 10, 'Gal');
+      ('${reorder}', 'Main Warehouse', 2, 0, 10, 'Gal'),
+      ('${fraction}', 'Main Warehouse', 16777216.06, 16777216, 0, 'Gal'),
+      ('${multi}', 'Main Warehouse', 5, 0, 0, 'Gal'),
+      ('${multi}', 'North Barn', 5, 0, 0, 'Gal');
     INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${customer}', 'Invented Snapshot Farm', true);
     INSERT INTO public.orders (id, order_number, customer_id, status)
       VALUES ('${order}', 'SNAP-${tag}', '${customer}', 'confirmed');
     INSERT INTO public.purchase_orders (id, po_number, vendor, status, created_by)
       VALUES ('${purchaseOrder}', 'SNAP-PO-${tag}', 'Invented Snapshot Supplier', 'submitted', '${actor}');
     INSERT INTO public.purchase_order_items (purchase_order_id, product_id, quantity_ordered, quantity_received, unit_cost, unit_size)
-      VALUES ('${purchaseOrder}', '${inboundOnly}', 20, 0, 8, 'Gal');
+      VALUES ('${purchaseOrder}', '${inboundOnly}', 20, 0, 8, 'Gal'),
+             ('${purchaseOrder}', '${multi}', 25, 0, 0.1, 'Gal');
     INSERT INTO public.order_items (id, order_id, product_id, product_name, unit_size,
       total_units_needed, quantity_delivered, quantity_remaining, price_per_unit, cost_per_unit) VALUES
       ('${line}', '${order}', '${product}', '${name}', 'Gal', 10, 0, 10, 12, 8),
       ('${secondLine}', '${order}', '${product}', '${name}', 'Gal', 5, 0, 5, 12, 8),
       (gen_random_uuid(), '${order}', '${missing}', '${missingName}', 'Gal', 12, 0, 12, 12, 8),
       (gen_random_uuid(), '${order}', '${inboundOnly}', '${inboundOnlyName}', 'Gal', 6, 0, 6, 12, 8),
-      (gen_random_uuid(), '${order}', '${zero}', '${zeroName}', 'Gal', 3, 0, 3, 12, 8);
+      (gen_random_uuid(), '${order}', '${zero}', '${zeroName}', 'Gal', 3, 0, 3, 12, 8),
+      (gen_random_uuid(), '${order}', '${fraction}', '${fractionName}', 'Gal', 0.06, 0, 0.06, 12, 8),
+      (gen_random_uuid(), '${order}', '${multi}', '${multiName}', 'Gal', 50, 0, 50, 0.29, 0.1);
     COMMIT;`);
   try {
     const snapshotScope = `WITH board AS MATERIALIZED (SELECT public.get_load_out_snapshot() AS payload)
       SELECT concat_ws('|',
         (SELECT count(*) FROM jsonb_array_elements(board.payload->'lines') line WHERE line->>'order_id' = '${order}'),
         (SELECT count(*) FROM public.order_items WHERE order_id = '${order}'),
-        NOT jsonb_path_exists(board.payload, '$.stock[*].current_cost'),
-        NOT EXISTS (SELECT 1 FROM jsonb_array_elements(board.payload->'stock') stock WHERE stock->>'product_id' = '${inboundOnly}')
+        NOT jsonb_path_exists(board.payload, '$.positions[*].current_cost'),
+        NOT jsonb_path_exists(board.payload, '$.lines[*].cost_per_unit'),
+        EXISTS (SELECT 1 FROM jsonb_array_elements(board.payload->'positions') p
+          WHERE p->>'product_id' = '${inboundOnly}' AND p->>'status' = 'unknown' AND p->>'inbound' = '20' AND p->>'free_now' IS NULL)
       ) FROM board`;
-    expect(asLocalCaller('admin', true, snapshotScope)).toBe('5|5|t|t');
-    expect(asLocalCaller('sales_rep', true, snapshotScope)).toBe('5|5|t|t');
+    expect(asLocalCaller('admin', true, snapshotScope)).toBe('7|7|t|t|t');
+    expect(asLocalCaller('sales_rep', true, snapshotScope)).toBe('7|7|t|t|t');
     expect(asLocalCaller('admin', true, `SELECT EXISTS (
       SELECT 1 FROM jsonb_array_elements(public.get_inventory_position()) stock
       WHERE stock->>'product_id' = '${inboundOnly}' AND stock->>'inventory_id' IS NULL
@@ -102,6 +114,7 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
     const writerClosed = once(writer, 'close');
     let writerError = '';
     writer.stderr.on('data', chunk => { writerError += String(chunk); });
+    writer.stdin.on('error', error => { writerError += error.message; });
     try {
       writer.stdin.write(`SET application_name = '${writerLabel}'; BEGIN;
         LOCK TABLE public.order_items IN ACCESS EXCLUSIVE MODE;\n`);
@@ -112,7 +125,7 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
       );`), { timeout: 15_000 }).toBe('t');
 
       const snapshot = page.waitForResponse(response => response.url().includes('/rpc/get_load_out_snapshot') && response.ok());
-      await page.goto('/to-ship');
+      await page.getByRole('link', { name: 'Load-Out Board', exact: true }).click();
       await expect.poll(() => localSql(`SELECT EXISTS (
         SELECT 1 FROM pg_stat_activity a
         JOIN pg_locks l ON l.pid = a.pid AND l.relation = 'public.order_items'::regclass AND NOT l.granted
@@ -126,28 +139,30 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
         COMMIT;\n`);
       expect((await writerClosed)[0], writerError).toBe(0);
       const first = await (await snapshot).json();
-      const firstStock = first.stock.filter((row: { product_id: string }) => row.product_id === product);
+      const firstStock = first.positions.find((row: { product_id: string }) => row.product_id === product);
       const firstLines = first.lines.filter((row: { product_id: string }) => row.product_id === product);
-      expect(firstStock.map((row: { quantity_available: number }) => row.quantity_available).sort()).toEqual([4, 6]);
+      expect(firstStock).toMatchObject({ free_now: 10, owed: 15, short_by: 5 });
       expect(firstLines.map((row: { quantity_remaining: number }) => row.quantity_remaining).sort((a: number, b: number) => a - b))
         .toEqual([5, 10]);
-      expect(first.stock.some((row: { product_id: string }) => row.product_id === missing)).toBe(false);
-      expect(firstStock.every((row: object) => !('current_cost' in row))).toBe(true);
+      expect(first.positions.find((row: { product_id: string }) => row.product_id === missing))
+        .toMatchObject({ free_now: null, owed: 12, status: 'unknown' });
     } finally {
       if (!writer.stdin.destroyed && !writer.stdin.writableEnded) writer.stdin.end('ROLLBACK;\n');
       await writerClosed;
     }
 
-    const knownCard = page.getByText(name).locator('../..');
+    const knownCard = page.getByRole('group', { name, exact: true });
     await expect(knownCard.getByText('Short 5', { exact: true })).toBeVisible();
-    await expect(page.getByText('2 with unknown stock', { exact: true })).toBeVisible();
-    await expect(page.getByText('Stock unknown', { exact: true })).toHaveCount(2);
+    await expect(page.getByRole('group', { name: fractionName }).getByText('Ready to ship', { exact: true })).toBeVisible();
+    const multiCard = page.getByRole('group', { name: multiName });
+    await expect(multiCard.getByText('Short 15', { exact: true })).toBeVisible();
+    await expect(multiCard.getByText('$15 to ship', { exact: true })).toBeVisible();
     const fresh = page.waitForResponse(response => response.url().includes('/rpc/get_load_out_snapshot') && response.ok());
     await page.reload();
     const second = await (await fresh).json();
-    const secondStock = second.stock.filter((row: { product_id: string }) => row.product_id === product);
+    const secondStock = second.positions.find((row: { product_id: string }) => row.product_id === product);
     const secondLines = second.lines.filter((row: { product_id: string }) => row.product_id === product);
-    expect(secondStock.map((row: { quantity_available: number }) => row.quantity_available).sort()).toEqual([0, 2]);
+    expect(secondStock).toMatchObject({ free_now: 2, owed: 7, short_by: 5 });
     expect(secondLines.map((row: { quantity_remaining: number }) => row.quantity_remaining).sort()).toEqual([2, 5]);
     await expect(knownCard.getByText('Short 5', { exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('load-out-after-shipment.png') });
@@ -166,6 +181,7 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
     const inboundOnlyRow = page.getByRole('row').filter({ hasText: inboundOnlyName });
     await expect(inboundOnlyRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
     await expect(inboundOnlyRow.getByRole('cell', { name: '6', exact: true })).toBeVisible();
+    await expect(inboundOnlyRow.getByRole('cell', { name: '20', exact: true })).toBeVisible();
     const zeroRow = page.getByRole('row').filter({ hasText: zeroName });
     await expect(zeroRow.getByRole('cell', { name: '0', exact: true })).toBeVisible();
     await expect(zeroRow.getByRole('button', { name: 'Reorder' })).toBeVisible();
@@ -175,7 +191,7 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
     localSql(`BEGIN;
       SET LOCAL session_replication_role = replica;
       UPDATE public.order_items SET quantity_delivered = total_units_needed, quantity_remaining = 0
-        WHERE order_id = '${order}' AND product_id IN ('${product}', '${zero}');
+        WHERE order_id = '${order}' AND product_id IN ('${product}', '${zero}', '${multi}');
       UPDATE public.inventory SET quantity_available = 50, reorder_point = 0
         WHERE product_id IN ('${product}', '${zero}', '${reorder}');
       COMMIT;`);
@@ -221,20 +237,20 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
   let response: 'error' | 'invalid' | 'reorder' | 'empty' = 'error';
   let releaseInvalidResponse!: () => void;
   const invalidResponseReady = new Promise<void>(resolve => { releaseInvalidResponse = resolve; });
-  const stock = {
+  const position = {
     product_id: randomUUID(), product_name: 'Invented reorder with no open orders',
-    quantity_available: 2, quantity_prebooked: 0, quantity_on_order: 0, net_position: 2, reorder_point: 3,
+    free_now: 2, inbound: 0, net: 2, reorder_point: 3, owed: 0, short_by: 0, status: 'ready', low_stock: 'low',
   };
   await page.route(rpcPath, async route => {
     reads += 1;
     if (response === 'error') return route.fulfill({ status: 500, json: { message: 'Injected local snapshot read failure' } });
     if (response === 'invalid') {
       await invalidResponseReady;
-      return route.fulfill({ json: { stock: [{ ...stock, quantity_available: null }], lines: [] } });
+      return route.fulfill({ json: { positions: [{ ...position, net: {} }], lines: [] } });
     }
-    return route.fulfill({ json: { stock: response === 'reorder' ? [stock] : [], lines: [] } });
+    return route.fulfill({ json: { positions: response === 'reorder' ? [position] : [], lines: [] } });
   });
-  await page.goto('/to-ship');
+  await page.getByRole('link', { name: 'Load-Out Board', exact: true }).click();
   const failure = page.getByRole('alert').filter({ hasText: 'Open orders and stock could not be checked' });
   await expect(failure).toBeVisible();
   const initialReads = reads;
@@ -262,7 +278,7 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
   await expect(page.getByRole('textbox', { name: 'Search low stock' })).toBeVisible();
   await expect(lowStock).toBeFocused();
   await expect(failure).toHaveCount(0);
-  await expect(page.getByRole('row').filter({ hasText: stock.product_name })).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: position.product_name })).toBeVisible();
   expect(reads).toBe(initialReads + 2);
   response = 'empty';
   await page.reload();

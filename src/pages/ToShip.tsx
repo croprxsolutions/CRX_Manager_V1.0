@@ -18,16 +18,13 @@ import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows } from '../lib/pagedRead';
-import { QUANTITY_TOLERANCE } from '../lib/inventoryShortage';
-import { exactDecimalSum, exactDecimalText } from '../lib/chemCalculator';
 import { Sentry } from '../lib/sentry';
 import { daysSinceBusinessDate, parseLocalDate } from '../lib/dateUtils';
-import type { InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
 
 
 
-interface OpenLine {
+interface SnapshotLine {
   id: string;
   order_id: string;
   order_number: string | null;
@@ -38,26 +35,50 @@ interface OpenLine {
   product_id: string;
   product_name: string;
   unit_size: string | null;
-  price_per_unit: number;
   quantity_remaining: number;
+  value_cents: string;
 }
 
-interface Supply {
+type OpenLine = Omit<SnapshotLine, 'value_cents'> & { valueCents: bigint };
+
+interface Position {
+  product_id: string;
   product_name: string;
-  available: number;
-  prebooked: number;
-  on_order: number;
-  net: number;
-  reorder: number;
+  free_now: number | null;
+  inbound: number;
+  net: number | null;
+  reorder_point: number;
+  owed: number;
+  status: 'unknown' | 'ready' | 'po' | 'short';
+  short_by: number;
+  low_stock: 'unknown' | 'low' | 'reorder' | null;
 }
 
 type LoadOutPayload = {
-  lines: OpenLine[];
-  stock: Pick<InventoryPositionRow, 'product_id' | 'product_name' | 'quantity_available' |
-    'quantity_prebooked' | 'quantity_on_order' | 'net_position' | 'reorder_point'>[];
+  lines: SnapshotLine[];
+  positions: Position[];
 };
 
-const emptySnapshot = { lines: [] as OpenLine[], supply: new Map<string, Supply>() };
+const emptySnapshot = { lines: [] as OpenLine[], positions: new Map<string, Position>() };
+
+const isId = (value: unknown): boolean => typeof value === 'string' && value.length > 0;
+const optionalText = (value: unknown): boolean => value === null || typeof value === 'string';
+
+function validSnapshotLine(line: SnapshotLine): boolean {
+  return Boolean(line && [line.id, line.order_id, line.customer_id, line.product_id].every(isId) &&
+    [line.order_date, line.product_name, line.customer_name].every(value => typeof value === 'string') &&
+    optionalText(line.order_number) && optionalText(line.unit_size) && Number.isFinite(line.tier) &&
+    Number.isFinite(line.quantity_remaining) && line.quantity_remaining > 0 &&
+    typeof line.value_cents === 'string' && /^-?\d+$/.test(line.value_cents));
+}
+
+function validPosition(position: Position): boolean {
+  return Boolean(position && isId(position.product_id) && typeof position.product_name === 'string' &&
+    [position.inbound, position.reorder_point, position.owed, position.short_by].every(Number.isFinite) &&
+    [position.free_now, position.net].every(value => value === null || Number.isFinite(value)) &&
+    ['unknown', 'ready', 'po', 'short'].includes(position.status) &&
+    [null, 'unknown', 'low', 'reorder'].includes(position.low_stock));
+}
 type DeliveryRow = {
   id: string;
   delivery_number: string | null;
@@ -78,16 +99,19 @@ type PORow = {
   items: POItem[] | null;
 };
 
-const fmtUnits = (n: number) => n.toLocaleString(undefined, Math.abs(n) < 0.1
-  ? { maximumSignificantDigits: 15 }
-  : { maximumFractionDigits: 1 });
-const fmtMoney = (n: number) => '$' + Math.round(n).toLocaleString();
+const fmtUnits = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 15 });
+const descendingCents = (a: bigint, b: bigint) => a > b ? -1 : Number(a < b);
+
+function formatEstimate(cents: bigint): string {
+  const absolute = cents < 0n ? -cents : cents;
+  return `${cents < 0n ? '−' : ''}$${((absolute + 50n) / 100n).toLocaleString()}`;
+}
 const daysAgo = (d: string) => daysSinceBusinessDate(d);
 const readFailure = (error: unknown) => ({ data: null, error: toSentryError(error) });
 
 export default function ToShip() {
   const navigate = useNavigate();
-  const [{ lines, supply }, setSnapshot] = useState(emptySnapshot);
+  const [{ lines, positions }, setSnapshot] = useState(emptySnapshot);
   const [loading, setLoading] = useState(true);
   const [deliveriesLoading, setDeliveriesLoading] = useState(true);
   const [posLoading, setPosLoading] = useState(true);
@@ -158,38 +182,16 @@ export default function ToShip() {
       if (seq !== fetchSeq.current) return;
       if (error) throw error;
       const result = assertRpcResult<LoadOutPayload>(data, 'get_load_out_snapshot');
-      if (!Array.isArray(result.lines) || !Array.isArray(result.stock) ||
-          result.lines.some(line => !line || !line.id || !line.order_id || !line.customer_id || !line.product_id ||
-            ![line.id, line.order_id, line.customer_id, line.product_id].every(id => typeof id === 'string') ||
-            typeof line.product_name !== 'string' || typeof line.customer_name !== 'string' ||
-            !Number.isFinite(line.quantity_remaining) || line.quantity_remaining <= 0 || !Number.isFinite(line.price_per_unit))) {
+      if (!Array.isArray(result.lines) || !Array.isArray(result.positions) ||
+          !result.lines.every(validSnapshotLine) || !result.positions.every(validPosition)) {
         throw new Error('Load-Out snapshot returned an invalid list');
       }
-      const supply = new Map<string, Supply>();
-      for (const row of result.stock) {
-        if (!row || typeof row.product_id !== 'string' || typeof row.product_name !== 'string' ||
-            ![row.quantity_available, row.quantity_prebooked, row.quantity_on_order, row.net_position, row.reorder_point].every(Number.isFinite)) {
-          throw new Error('Load-Out snapshot returned invalid stock');
-        }
-        const existing = supply.get(row.product_id);
-        if (existing) {
-          existing.available += row.quantity_available;
-          existing.prebooked += row.quantity_prebooked;
-          existing.on_order += row.quantity_on_order;
-          existing.net += row.net_position;
-          existing.reorder += row.reorder_point;
-        } else {
-          supply.set(row.product_id, {
-            product_name: row.product_name,
-            available: row.quantity_available,
-            prebooked: row.quantity_prebooked,
-            on_order: row.quantity_on_order,
-            net: row.net_position,
-            reorder: row.reorder_point,
-          });
-        }
+      const positions = new Map(result.positions.map(position => [position.product_id, position]));
+      if (positions.size !== result.positions.length || result.lines.some(line => !positions.has(line.product_id))) {
+        throw new Error('Load-Out snapshot returned inconsistent product positions');
       }
-      setSnapshot({ lines: result.lines, supply });
+      const lines = result.lines.map(({ value_cents, ...line }) => ({ ...line, valueCents: BigInt(value_cents) }));
+      setSnapshot({ lines, positions });
       setSnapshotFailed(false);
     } catch (error) {
       if (seq !== fetchSeq.current) return;
@@ -227,68 +229,50 @@ export default function ToShip() {
   useEffect(() => { localStorage.setItem('toship.shortOnly', shortOnly ? '1' : '0'); }, [shortOnly]);
   useEffect(() => { localStorage.setItem('toship.section', section); }, [section]);
 
-  // Shortfall classification for a product's owed quantity vs supply.
-  const classify = useCallback(
-    (productId: string, owed: number) => {
-      const s = supply.get(productId);
-      if (!s) return { status: 'unknown' as const, freeNow: null, inbound: null, shortBy: 0 };
-      const freeNow = s.available - s.prebooked;
-      const inbound = s.on_order;
-      if (owed - freeNow <= QUANTITY_TOLERANCE) return { status: 'ready' as const, freeNow, inbound, shortBy: 0 };
-      const shortBy = owed - (freeNow + inbound);
-      if (shortBy <= QUANTITY_TOLERANCE) return { status: 'po' as const, freeNow, inbound, shortBy: 0 };
-      return { status: 'short' as const, freeNow, inbound, shortBy };
-    },
-    [supply]
-  );
-
   // Grouped by product
   const products = useMemo(() => {
-    const map = new Map<string, { product_id: string; product_name: string; unit_size: string | null; value: number; lines: OpenLine[] }>();
+    const map = new Map<string, { position: Position; unit_size: string | null; valueCents: bigint; lines: OpenLine[] }>();
     for (const l of lines) {
       let g = map.get(l.product_id);
       if (!g) {
-        g = { product_id: l.product_id, product_name: l.product_name, unit_size: l.unit_size, value: 0, lines: [] };
+        const position = positions.get(l.product_id);
+        if (!position) continue;
+        g = { position, unit_size: l.unit_size, valueCents: 0n, lines: [] };
         map.set(l.product_id, g);
       }
-      g.value += l.quantity_remaining * l.price_per_unit;
+      g.valueCents += l.valueCents;
       g.lines.push(l);
     }
     return [...map.values()]
-      .map((g) => {
-        const total = exactDecimalSum(g.lines.map(line => line.quantity_remaining));
-        // The snapshot validates each quantity before it reaches this aggregation.
-        const owed = total ? Number(exactDecimalText(total)) : NaN;
-        return { ...g, owed, ...classify(g.product_id, owed), lines: [...g.lines].sort((a, b) => b.quantity_remaining - a.quantity_remaining) };
-      })
-      .sort((a, b) => b.value - a.value);
-  }, [lines, classify]);
+      .map(({ position, ...g }) => ({ ...g, ...position, lines: g.lines.sort((a, b) => b.quantity_remaining - a.quantity_remaining) }))
+      .sort((a, b) => descendingCents(a.valueCents, b.valueCents));
+  }, [lines, positions]);
 
   // Grouped by customer
   const customers = useMemo(() => {
-    const map = new Map<string, { customer_id: string; customer_name: string; tier: number; value: number; lines: OpenLine[] }>();
+    const map = new Map<string, { customer_id: string; customer_name: string; tier: number; valueCents: bigint; lines: OpenLine[] }>();
     for (const l of lines) {
       let g = map.get(l.customer_id);
       if (!g) {
-        g = { customer_id: l.customer_id, customer_name: l.customer_name, tier: l.tier, value: 0, lines: [] };
+        g = { customer_id: l.customer_id, customer_name: l.customer_name, tier: l.tier, valueCents: 0n, lines: [] };
         map.set(l.customer_id, g);
       }
-      g.value += l.quantity_remaining * l.price_per_unit;
+      g.valueCents += l.valueCents;
       g.lines.push(l);
     }
     return [...map.values()]
-      .map((g) => ({ ...g, lines: [...g.lines].sort((a, b) => b.quantity_remaining * b.price_per_unit - a.quantity_remaining * a.price_per_unit) }))
-      .sort((a, b) => b.value - a.value);
+      .map((g) => ({ ...g, lines: g.lines.sort((a, b) => descendingCents(a.valueCents, b.valueCents)) }))
+      .sort((a, b) => descendingCents(a.valueCents, b.valueCents));
   }, [lines]);
 
   // Stat strip
   const stats = useMemo(() => {
-    const totalValue = lines.reduce((s, l) => s + l.quantity_remaining * l.price_per_unit, 0);
+    const totalValueCents = lines.reduce((s, l) => s + l.valueCents, 0n);
     const openOrders = new Set(lines.map((l) => l.order_id)).size;
     const productsOwed = new Set(lines.map((l) => l.product_id)).size;
     const shortProducts = products.filter((p) => p.status === 'short').length;
     const unknownProducts = products.filter((p) => p.status === 'unknown').length;
-    return { totalValue, openOrders, productsOwed, shortProducts, unknownProducts };
+    return { totalValueCents, openOrders, productsOwed, shortProducts, unknownProducts };
   }, [lines, products]);
 
   const q = search.trim().toLowerCase();
@@ -297,19 +281,12 @@ export default function ToShip() {
   );
   const visibleCustomers = customers.filter((c) => !q || c.customer_name.toLowerCase().includes(q));
 
-  // Low-stock / inventory pressure: products at/below reorder point OR where open
-  // demand exceeds free stock. Reuses the inventory position already fetched.
-  const lowStock = useMemo(() => {
-    const owedByProduct = new Map(products.map(p => [p.product_id, p.owed]));
-    const known = [...supply.entries()]
-      .map(([product_id, stock]) => ({ product_id, product_name: stock.product_name, stock, owed: owedByProduct.get(product_id) ?? 0 }))
-      .filter(({ stock, owed }) => stock.net - stock.reorder <= QUANTITY_TOLERANCE ||
-        (owed > 0 && owed - stock.net > QUANTITY_TOLERANCE))
-      .sort((a, b) => (a.stock.net - Math.max(a.stock.reorder, a.owed)) - (b.stock.net - Math.max(b.stock.reorder, b.owed)));
-    const unknown = products.filter(p => p.status === 'unknown')
-      .map(({ product_id, product_name, owed }) => ({ product_id, product_name, owed, stock: null }));
-    return [...unknown, ...known];
-  }, [supply, products]);
+  const lowStock = useMemo(() => [...positions.values()]
+    .filter(p => p.low_stock !== null)
+    .sort((a, b) => {
+      if (a.net === null || b.net === null) return Number(b.net === null) - Number(a.net === null);
+      return (a.net - Math.max(a.reorder_point, a.owed)) - (b.net - Math.max(b.reorder_point, b.owed));
+    }), [positions]);
   const visibleLowStock = lowStock.filter((p) => !q || p.product_name.toLowerCase().includes(q));
 
   const visibleDeliveries = deliveries
@@ -403,7 +380,7 @@ export default function ToShip() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Card>
           <div className="flex items-center gap-2 mb-1 text-secondary text-sm"><DollarSign className="w-4 h-4" /> Dollars to ship</div>
-          <p className="text-2xl font-semibold font-heading text-nav-dark">{fmtMoney(stats.totalValue)}</p>
+          <p className="text-2xl font-semibold font-heading text-nav-dark">{formatEstimate(stats.totalValueCents)}</p>
         </Card>
         <Card>
           <div className="flex items-center gap-2 mb-1 text-secondary text-sm"><Truck className="w-4 h-4" /> Open orders</div>
@@ -468,19 +445,19 @@ export default function ToShip() {
       ) : view === 'product' ? (
         <div className="space-y-3">
           {visibleProducts.map((p) => (
-            <Card key={p.product_id}>
+            <Card key={p.product_id} role="group" aria-label={p.product_name}>
               <div className="flex items-start justify-between gap-3 flex-wrap">
                 <div className="font-medium text-nav-dark">
                   {p.product_name}
                   {p.unit_size && <span className="text-secondary font-normal"> · {p.unit_size}</span>}
-                  <span className="ml-2 align-middle">{statusBadge(p.status, p.shortBy)}</span>
+                  <span className="ml-2 align-middle">{statusBadge(p.status, p.short_by)}</span>
                 </div>
-                <div className="text-sm text-secondary">{fmtMoney(p.value)} to ship</div>
+                <div className="text-sm text-secondary">{formatEstimate(p.valueCents)} to ship</div>
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-secondary mt-2">
                 <span><strong className="text-nav-dark font-medium">{fmtUnits(p.owed)}</strong> owed</span>
-                {p.freeNow !== null && <span><strong className="text-nav-dark font-medium">{fmtUnits(p.freeNow)}</strong> free</span>}
-                {p.inbound !== null && p.inbound > 0 && <span><strong className="text-amber-600 font-medium">{fmtUnits(p.inbound)}</strong> inbound</span>}
+                {p.free_now !== null && <span><strong className="text-nav-dark font-medium">{fmtUnits(p.free_now)}</strong> free</span>}
+                {p.inbound > 0 && <span><strong className="text-amber-600 font-medium">{fmtUnits(p.inbound)}</strong> inbound</span>}
               </div>
               <div className="mt-3 overflow-x-auto">
                 <table className="w-full text-sm">
@@ -527,7 +504,7 @@ export default function ToShip() {
                   <button onClick={() => navigate(`/customers/${c.customer_id}`)} className="text-crx-green hover:underline">{c.customer_name}</button>
                   {tierChip(c.tier)}
                 </div>
-                <div className="text-sm text-secondary">{fmtMoney(c.value)} · {new Set(c.lines.map((l) => l.product_id)).size} products</div>
+                <div className="text-sm text-secondary">{formatEstimate(c.valueCents)} · {new Set(c.lines.map((l) => l.product_id)).size} products</div>
               </div>
               <div className="mt-3 overflow-x-auto">
                 <table className="w-full text-sm">
@@ -547,7 +524,7 @@ export default function ToShip() {
                         <tr key={l.id} className="border-b border-gray-50 last:border-0">
                           <td className="py-1.5">
                             {l.product_name}{l.unit_size && <span className="text-secondary"> · {l.unit_size}</span>}
-                            {!supply.has(l.product_id) && <span className="ml-2 align-middle">{statusBadge('unknown', 0)}</span>}
+                            {positions.get(l.product_id)?.status === 'unknown' && <span className="ml-2 align-middle">{statusBadge('unknown', 0)}</span>}
                           </td>
                           <td>
                             <button onClick={() => navigate(`/orders/${l.order_id}`)} className="text-crx-green hover:underline">{l.order_number ?? '—'}</button>
@@ -618,15 +595,15 @@ export default function ToShip() {
                     {visibleLowStock.map((p) => (
                       <tr key={p.product_id} className="border-b border-gray-50 last:border-0">
                         <td className="py-2">{p.product_name}</td>
-                        <td className={`text-right font-medium ${p.stock && p.stock.net < 0 ? 'text-red-600' : ''}`}>{p.stock ? fmtUnits(p.stock.net) : '—'}</td>
-                        <td className="text-right">{p.stock && p.stock.on_order > 0 ? fmtUnits(p.stock.on_order) : '—'}</td>
-                        <td className="text-right text-secondary">{p.stock && p.stock.reorder > 0 ? fmtUnits(p.stock.reorder) : '—'}</td>
+                        <td className={`text-right font-medium ${p.net !== null && p.net < 0 ? 'text-red-600' : ''}`}>{p.net !== null ? fmtUnits(p.net) : '—'}</td>
+                        <td className="text-right">{p.inbound > 0 ? fmtUnits(p.inbound) : '—'}</td>
+                        <td className="text-right text-secondary">{p.reorder_point > 0 ? fmtUnits(p.reorder_point) : '—'}</td>
                         <td className="text-right">{p.owed > 0 ? fmtUnits(p.owed) : '—'}</td>
-                        <td className="text-right">{!p.stock
+                        <td className="text-right">{p.low_stock === 'unknown'
                           ? <Badge variant="default">Unknown</Badge>
-                          : p.owed - p.stock.net > QUANTITY_TOLERANCE ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>
+                          : p.low_stock === 'reorder' ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>
                         <td className="text-right">
-                          {p.stock && (
+                          {p.net !== null && (
                           <button
                             onClick={() => navigate(`/purchase-orders/new?product=${p.product_id}`)}
                             title="Start a purchase order for this product (pre-fills the product)"

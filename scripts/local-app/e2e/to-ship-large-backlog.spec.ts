@@ -61,7 +61,7 @@ test('real Load-Out read holds 2,000 orders and 6,000 lines', async ({ page }, i
     expect(lines.filter(line => line.product_id === exact)).toHaveLength(1000);
     expect(lines.filter(line => line.product_id === short)).toHaveLength(4999);
     expect(lines.filter(line => line.product_id === missing)).toHaveLength(1);
-    const card = (name: string) => page.getByText(name).locator('../..');
+    const card = (name: string) => page.getByRole('group', { name, exact: true });
     await expect(card(exactName).getByText('Ready to ship', { exact: true })).toBeVisible();
     await expect(card(shortName).getByText('Short 2', { exact: true })).toBeVisible();
     await expect(card(missingName).getByText('Stock unknown', { exact: true })).toBeVisible();

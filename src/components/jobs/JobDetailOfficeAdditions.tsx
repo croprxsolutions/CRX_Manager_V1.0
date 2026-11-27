@@ -97,11 +97,21 @@ export function RigCarrierSourceHint({ label, isOffice }: { label: string | null
 export function ApplicationServiceBillingSummary({
   isOffice,
   billing,
+  loadFailed = false,
 }: {
   isOffice: boolean;
   billing: ApplicationServiceBilling | null;
+  loadFailed?: boolean;
 }) {
-  if (!isOffice || !APPLICATION_SERVICE_BILLING_DB_READY || !billing) return null;
+  if (!isOffice || !APPLICATION_SERVICE_BILLING_DB_READY) return null;
+  if (loadFailed) {
+    return (
+      <div className="mt-1 text-xs text-red-700" aria-label="Application service billing">
+        Could not load application service billing details.
+      </div>
+    );
+  }
+  if (!billing) return null;
   return (
     <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-secondary" aria-label="Application service billing">
       <span>Billed by CRX: {billing.billsCustomer ? 'Yes' : 'No'}</span>

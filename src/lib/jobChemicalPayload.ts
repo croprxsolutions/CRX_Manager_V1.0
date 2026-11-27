@@ -47,12 +47,17 @@ export function calculateJobChemicalTotals(
   }, { totalCostCents: 0, totalPriceCents: 0 });
 }
 
+function customerSuppliedForPayload(row: JobChemicalPayloadSource, includeSourceVendor: boolean): boolean {
+  return row.customer_supplied || (includeSourceVendor && Boolean(row.source_vendor_id));
+}
+
 export function buildJobChemicalsPayload(
   rows: JobChemicalPayloadSource[],
   includeSourceVendor = FIELD_SOURCED_FROM_DB_READY,
 ) {
   return rows.map((row, index) => {
     const parsedRatePerAcre = Number.parseFloat(row.rate_per_acre);
+    const customerSupplied = customerSuppliedForPayload(row, includeSourceVendor);
     return {
     product_id: row.product_id,
     quantity: parseFloat(row.quantity) || 0,
@@ -66,7 +71,7 @@ export function buildJobChemicalsPayload(
     phi_days: row.phi_days === '' ? null : row.phi_days ?? null,
     warehouse: row.warehouse || null,
     vendor: row.vendor || null,
-    customer_supplied: row.customer_supplied || false,
+    customer_supplied: customerSupplied || false,
     sort_order: index,
     // F06 (2026-09-03): persisted to job_chemicals.driver so a RELOADED line knows which
     // side to hold when the acreage changes. Only the two values the calculator produces
@@ -74,7 +79,7 @@ export function buildJobChemicalsPayload(
     // client leaves exactly as saved. save_job refuses any other string
     // (CHEM_DRIVER_INVALID), so this narrowing is what keeps a stale tab from being refused.
     driver: row.driver === 'rate' || row.driver === 'qty' ? row.driver : null,
-    ...(includeSourceVendor ? { source_vendor_id: row.source_vendor_id || null } : {}),
+    ...(includeSourceVendor ? { source_vendor_id: customerSupplied ? row.source_vendor_id || null : null } : {}),
     };
   });
 }

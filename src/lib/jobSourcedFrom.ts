@@ -93,16 +93,19 @@ export function sourceReadBlocksJobSave(
   featureReady: boolean,
   isOffice: boolean,
   reads: {
+    isNew: boolean;
     chemicalSourcesAvailable: boolean;
     stockPath: JobStockPathRead;
     vendorListAvailable: boolean;
   },
 ): boolean {
-  return featureReady && isOffice && (
-    !reads.chemicalSourcesAvailable
-    || !reads.stockPath.available
-    || (reads.stockPath.available && reads.stockPath.path === 'batch' && !reads.vendorListAvailable)
-  );
+  if (!featureReady || !isOffice) return false;
+  // Only a job known to be at_completion never carries vendor sources.
+  if (reads.stockPath.available && reads.stockPath.path !== 'batch') return false;
+  // A new job needs its path; any other job must not save without its saved sources,
+  // because the payload would send source_vendor_id: null and wipe them.
+  if (!reads.stockPath.available && reads.isNew) return true;
+  return !reads.chemicalSourcesAvailable || (reads.stockPath.available && !reads.vendorListAvailable);
 }
 
 const unavailableStockPath: JobStockPathRead = { available: false, path: null };

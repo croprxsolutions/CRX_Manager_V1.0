@@ -88,43 +88,58 @@ describe('job sourced-from readiness', () => {
     expect(isJobChemicalNonBillable(true, atCompletion, true, null)).toBe(true);
   });
 
-  it('blocks save when office source data could not be read, but leaves disabled/crew paths alone', () => {
+  it('blocks batch jobs, new jobs with an unknown path, and any non-at_completion job whose saved sources are unread', () => {
     expect(sourceReadBlocksJobSave(true, true, {
+      isNew: false,
       chemicalSourcesAvailable: false,
       stockPath: { available: true, path: 'batch' },
       vendorListAvailable: false,
     })).toBe(true);
     expect(sourceReadBlocksJobSave(true, true, {
+      isNew: false,
       chemicalSourcesAvailable: true,
       stockPath: { available: true, path: 'batch' },
       vendorListAvailable: true,
     })).toBe(false);
     expect(sourceReadBlocksJobSave(true, true, {
+      isNew: false,
       chemicalSourcesAvailable: true,
       stockPath: { available: true, path: 'batch' },
       vendorListAvailable: false,
     })).toBe(true);
     expect(sourceReadBlocksJobSave(true, true, {
-      chemicalSourcesAvailable: true,
-      stockPath: { available: false, path: null },
-      vendorListAvailable: true,
-    })).toBe(true);
-    expect(sourceReadBlocksJobSave(true, true, {
-      chemicalSourcesAvailable: true,
-      stockPath: { available: false, path: null },
-      vendorListAvailable: false,
-    })).toBe(true);
-    expect(sourceReadBlocksJobSave(true, true, {
-      chemicalSourcesAvailable: true,
+      isNew: false,
+      chemicalSourcesAvailable: false,
       stockPath: { available: true, path: 'at_completion' },
       vendorListAvailable: false,
     })).toBe(false);
+    // Existing job, path unknown, saved sources unread: saving would send null vendors.
+    expect(sourceReadBlocksJobSave(true, true, {
+      isNew: false,
+      chemicalSourcesAvailable: false,
+      stockPath: { available: false, path: null },
+      vendorListAvailable: false,
+    })).toBe(true);
+    expect(sourceReadBlocksJobSave(true, true, {
+      isNew: false,
+      chemicalSourcesAvailable: true,
+      stockPath: { available: false, path: null },
+      vendorListAvailable: false,
+    })).toBe(false);
+    expect(sourceReadBlocksJobSave(true, true, {
+      isNew: true,
+      chemicalSourcesAvailable: false,
+      stockPath: { available: false, path: null },
+      vendorListAvailable: false,
+    })).toBe(true);
     expect(sourceReadBlocksJobSave(false, true, {
+      isNew: true,
       chemicalSourcesAvailable: false,
       stockPath: { available: false, path: null },
       vendorListAvailable: false,
     })).toBe(false);
     expect(sourceReadBlocksJobSave(true, false, {
+      isNew: true,
       chemicalSourcesAvailable: false,
       stockPath: { available: false, path: null },
       vendorListAvailable: false,

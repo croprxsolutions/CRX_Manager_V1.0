@@ -74,6 +74,15 @@ describe('buildJobChemicalsPayload', () => {
     expect(JSON.stringify(actual)).toBe(JSON.stringify(legacyPayload));
   });
 
+  it('never sends a source vendor with customer_supplied false when sourcing is enabled', () => {
+    const payload = buildJobChemicalsPayload([row({
+      customer_supplied: false,
+      source_vendor_id: 'vendor-1',
+    })], true)[0];
+
+    expect(payload).toMatchObject({ customer_supplied: true, source_vendor_id: 'vendor-1' });
+  });
+
   describe('F06: driver is persisted so a reloaded line knows which field was typed', () => {
     it.each(['rate', 'qty'] as const)('sends %j through unchanged', (driver) => {
       expect(buildJobChemicalsPayload([row({ driver })])[0].driver).toBe(driver);

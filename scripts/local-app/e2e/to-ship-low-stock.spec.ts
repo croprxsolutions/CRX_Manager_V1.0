@@ -199,6 +199,7 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
     await expect(page.getByRole('textbox', { name: 'Search low stock' })).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: name })).toHaveCount(0);
     await page.getByRole('button', { name: 'To-Ship', exact: true }).click();
+    await page.getByRole('button', { name: 'By product', exact: true }).click();
     await expect(knownCard.getByText('Ready to ship', { exact: true })).toBeVisible();
   } finally {
     localSql(`BEGIN;
@@ -217,19 +218,21 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
 test('a failed snapshot retries as one read and keeps Inbound usable', async ({ page }) => {
   await signIn(page);
   let reads = 0;
+  let response: 'error' | 'invalid' | 'reorder' | 'empty' = 'error';
   const stock = {
     product_id: randomUUID(), product_name: 'Invented reorder with no open orders',
     quantity_available: 2, quantity_prebooked: 0, quantity_on_order: 0, net_position: 2, reorder_point: 3,
   };
   await page.route(rpcPath, route => {
     reads += 1;
-    if (reads === 1) return route.fulfill({ status: 500, json: { message: 'Injected local snapshot read failure' } });
-    if (reads === 2) return route.fulfill({ json: { stock: [{ ...stock, quantity_available: null }], lines: [] } });
-    return route.fulfill({ json: { stock: reads === 3 ? [stock] : [], lines: [] } });
+    if (response === 'error') return route.fulfill({ status: 500, json: { message: 'Injected local snapshot read failure' } });
+    if (response === 'invalid') return route.fulfill({ json: { stock: [{ ...stock, quantity_available: null }], lines: [] } });
+    return route.fulfill({ json: { stock: response === 'reorder' ? [stock] : [], lines: [] } });
   });
   await page.goto('/to-ship');
   const failure = page.getByRole('alert').filter({ hasText: 'Open orders and stock could not be checked' });
   await expect(failure).toBeVisible();
+  const initialReads = reads;
   await expect(page.getByText('Nothing left to ship', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Inbound', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Search inbound' })).toBeVisible();
@@ -237,16 +240,20 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
   await lowStock.click();
   await expect(failure).toBeVisible();
   await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
+  expect(reads).toBe(initialReads);
+  response = 'invalid';
   await failure.getByRole('button', { name: 'Try again' }).press('Enter');
+  await expect.poll(() => reads).toBe(initialReads + 1);
   await expect(failure).toBeVisible();
   await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
+  response = 'reorder';
   await failure.getByRole('button', { name: 'Try again' }).press('Enter');
   await expect(page.getByRole('textbox', { name: 'Search low stock' })).toBeVisible();
   await expect(lowStock).toBeFocused();
   await expect(failure).toHaveCount(0);
   await expect(page.getByRole('row').filter({ hasText: stock.product_name })).toBeVisible();
-  expect(reads).toBe(3);
+  expect(reads).toBe(initialReads + 2);
+  response = 'empty';
   await page.reload();
   await expect(page.getByText(allClearText, { exact: true })).toBeVisible();
-  expect(reads).toBe(4);
 });

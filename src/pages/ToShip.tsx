@@ -112,7 +112,10 @@ export default function ToShip() {
   // newer load reads that section successfully.
   const [deliveriesFailed, setDeliveriesFailed] = useState(false);
   const [posFailed, setPosFailed] = useState(false);
-  const [lowStockError, setLowStockError] = useState<string | null>(null);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [inventoryFailed, setInventoryFailed] = useState(false);
+  const [stockLoading, setStockLoading] = useState(false);
+  const retryFocus = useRef<HTMLButtonElement>(null);
 
   // A load is several multi-page reads; an older, slower load must not overwrite
   // a newer one, so only the latest may set state (checked after every await).
@@ -120,6 +123,9 @@ export default function ToShip() {
   const fetchData = useCallback(async () => {
     const seq = ++fetchSeq.current;
     setLoading(true);
+    setStockLoading(false);
+    setLines([]);
+    setSupply(new Map());
     // 0. Open deliveries (scheduled / in progress) — independent of order demand
     const { data: delivRaw, error: dErr } = await fetchAllRows((from, to) => supabase
       .from('deliveries')
@@ -164,7 +170,7 @@ export default function ToShip() {
     if (oErr) {
       Sentry.captureException(oErr, { tags: { source: 'fetch', action: 'load_to_ship_orders' } });
       toast('error', 'Failed to load open orders');
-      setLowStockError('Open orders could not be checked for low stock');
+      setOrdersError('Open orders could not be loaded');
       setLoading(false);
       return;
     }
@@ -184,15 +190,20 @@ export default function ToShip() {
     if (iErr) {
       Sentry.captureException(iErr, { tags: { source: 'fetch', action: 'load_to_ship_items' } });
       toast('error', 'Failed to load open order lines');
-      setLowStockError('Open order lines could not be checked for low stock');
+      setOrdersError('Open order lines could not be loaded');
       setLoading(false);
       return;
     }
     const items = (itemsRaw || []) as unknown as ItemRow[];
+    setOrdersError(null);
+    if (items.length === 0) {
+      setStockLoading(true);
+      setLoading(false);
+    }
 
     // Inventory can need reordering even when there are no open orders.
     const supplyMap = new Map<string, Supply>();
-    let inventoryFailed = false;
+    let inventoryReadFailed = false;
     try {
       const { data: posRaw, error } = await supabase.rpc('get_inventory_position');
       if (error) throw error;
@@ -217,7 +228,7 @@ export default function ToShip() {
         }
       }
     } catch (err) {
-      inventoryFailed = true;
+      inventoryReadFailed = true;
       Sentry.captureException(toSentryError(err), { extra: { context: 'to_ship_inventory_position' } });
     }
     if (seq !== fetchSeq.current) return;
@@ -242,14 +253,21 @@ export default function ToShip() {
     });
 
     setLines(built);
-    setSupply(inventoryFailed ? new Map() : supplyMap);
-    setLowStockError(inventoryFailed ? 'Inventory could not be checked for low stock' : null);
+    setSupply(inventoryReadFailed ? new Map() : supplyMap);
+    setInventoryFailed(inventoryReadFailed);
+    setStockLoading(false);
     setLoading(false);
   }, [toast]);
 
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  const retryLoad = () => {
+    retryFocus.current?.focus();
+    void fetchData();
+  };
+  const lowStockError = ordersError ?? (inventoryFailed ? 'Inventory could not be checked for low stock' : null);
 
   // Remember the user's last view + short-only filter across visits.
   useEffect(() => { localStorage.setItem('toship.view', view); }, [view]);
@@ -377,12 +395,14 @@ export default function ToShip() {
       {/* Section switcher */}
       <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden">
         <button
+          ref={section === 'to-ship' ? retryFocus : undefined}
           onClick={() => setSection('to-ship')}
           className={`px-3 py-1.5 text-sm font-medium flex items-center gap-1.5 ${section === 'to-ship' ? 'bg-crx-green text-white' : 'bg-white text-secondary hover:bg-gray-50'}`}
         >
           <Truck className="w-4 h-4" /> To-Ship
         </button>
         <button
+          ref={section === 'low-stock' ? retryFocus : undefined}
           onClick={() => setSection('low-stock')}
           className={`px-3 py-1.5 text-sm font-medium flex items-center gap-1.5 ${section === 'low-stock' ? 'bg-crx-green text-white' : 'bg-white text-secondary hover:bg-gray-50'}`}
         >
@@ -402,7 +422,13 @@ export default function ToShip() {
         </button>
       </div>
 
-      {section === 'to-ship' && (
+      {section === 'to-ship' && (loading ? (
+        <div role="status" aria-label="Loading open orders" className="flex items-center justify-center py-20">
+          <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
+        </div>
+      ) : ordersError ? (
+        <LoadFailedState title={ordersError} onRetry={retryLoad} />
+      ) : (
         <>
       {/* Stat strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -460,11 +486,7 @@ export default function ToShip() {
         )}
       </div>
 
-      {loading ? (
-        <div className="flex items-center justify-center py-20">
-          <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
-        </div>
-      ) : lines.length === 0 ? (
+      {lines.length === 0 ? (
         <Card>
           <div className="text-center py-12">
             <CheckCircle2 className="w-10 h-10 text-crx-green mx-auto mb-3" />
@@ -581,15 +603,15 @@ export default function ToShip() {
         </div>
       )}
         </>
-      )}
+      ))}
 
       {section === 'low-stock' && (
-        loading ? (
-          <div className="flex items-center justify-center py-20">
+        loading || stockLoading ? (
+          <div role="status" aria-label="Checking low stock" className="flex items-center justify-center py-20">
             <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
         ) : lowStockError ? (
-          <LoadFailedState title={lowStockError} onRetry={fetchData} />
+          <LoadFailedState title={lowStockError} onRetry={retryLoad} />
         ) : (
           <>
             <div className="relative max-w-md">

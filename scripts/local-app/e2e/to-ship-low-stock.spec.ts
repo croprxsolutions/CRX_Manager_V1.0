@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { deleteLocalProducts, localSql } from './local-db';
 
 const productId = randomUUID();
@@ -11,15 +11,7 @@ test.afterEach(() => {
   deleteLocalProducts([productId]);
 });
 
-test('Low Stock checks inventory with no open orders and recovers after a failed read', async ({ page }) => {
-  const productName = 'Invented Low Stock ' + productId.slice(0, 8);
-  localSql(`BEGIN;
-    INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size)
-    VALUES ('${productId}', '${productName}', 'liquid', 'Gal', 'Gal');
-    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, reorder_point, unit_size)
-    VALUES ('${productId}', 'Main Warehouse', 2, 0, 10, 'Gal');
-    COMMIT;`);
-
+async function signIn(page: Page) {
   await page.addLocatorHandler(
     page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
     async dialog => { await dialog.getByRole('button', { name: 'Close' }).click(); },
@@ -29,6 +21,18 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
   await page.getByRole('button', { name: /sign in/i }).click();
   await expect(page).not.toHaveURL(/login/);
+}
+
+test('Low Stock checks inventory with no open orders and recovers after a failed read', async ({ page }) => {
+  const productName = 'Invented Low Stock ' + productId.slice(0, 8);
+  localSql(`BEGIN;
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size)
+    VALUES ('${productId}', '${productName}', 'liquid', 'Gal', 'Gal');
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, reorder_point, unit_size)
+    VALUES ('${productId}', 'Main Warehouse', 2, 0, 10, 'Gal');
+    COMMIT;`);
+
+  await signIn(page);
 
   const allClear = page.getByText('No low-stock products. Inventory is keeping up with demand.', { exact: true });
   const stockRow = page.getByRole('row').filter({ hasText: productName });
@@ -40,8 +44,26 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
     emptyOrderReads += 1;
     return route.fulfill({ status: 200, json: [], headers: { 'content-range': '*/0' } });
   });
-  await page.goto('/to-ship');
-  await page.getByRole('button', { name: 'Low stock', exact: true }).click();
+  const inventoryRpc = '**/rest/v1/rpc/get_inventory_position';
+  const inventoryReply = Promise.withResolvers<void>();
+  const inventoryRequested = Promise.withResolvers<void>();
+  await page.route(inventoryRpc, async route => {
+    inventoryRequested.resolve();
+    await inventoryReply.promise;
+    await route.continue();
+  }, { times: 1 });
+  const lowStockTab = page.getByRole('button', { name: 'Low stock', exact: true });
+  try {
+    await page.goto('/to-ship');
+    await inventoryRequested.promise;
+    await expect(page.getByText('Nothing left to ship', { exact: true })).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('empty-orders-while-stock-pending.png') });
+    await lowStockTab.click();
+    await expect(page.getByRole('status', { name: 'Checking low stock' })).toBeVisible();
+    await expect(allClear).toHaveCount(0);
+  } finally {
+    inventoryReply.resolve();
+  }
   await expect(stockRow).toBeVisible();
   await expect(stockRow.getByRole('cell', { name: '2', exact: true })).toBeVisible();
   await expect(stockRow.getByRole('cell', { name: '10', exact: true })).toBeVisible();
@@ -49,7 +71,6 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   await expect(allClear).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('zero-orders-low-stock.png') });
 
-  const inventoryRpc = '**/rest/v1/rpc/get_inventory_position';
   await page.route(inventoryRpc, route => route.fulfill({
     status: 503,
     json: { message: 'Injected local inventory service failure' },
@@ -65,9 +86,13 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   const retry = failure.getByRole('button', { name: 'Try again' });
   await retry.focus();
   await retry.press('Enter');
+  await expect(lowStockTab).toBeFocused();
   await expect(stockRow).toBeVisible();
   await expect(failure).toHaveCount(0);
   await expect(allClear).toHaveCount(0);
+  await expect(lowStockTab).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Deliveries', exact: true })).toBeFocused();
   await page.screenshot({ path: test.info().outputPath('inventory-recovered-phone.png') });
 
   const search = page.getByRole('textbox', { name: 'Search low stock' });
@@ -81,3 +106,69 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   await expect(failure).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('successful-empty-stock.png') });
 });
+
+for (const failingRead of ['orders', 'order lines'] as const) {
+  test(`To-Ship clears previously loaded demand when refreshing ${failingRead} fails`, async ({ page }) => {
+    await signIn(page);
+    const orderId = randomUUID();
+    const orderNumber = 'INVENTED-LOAD-OUT';
+    const order = {
+      id: orderId, order_number: orderNumber, order_date: '2026-11-20', customer_id: randomUUID(),
+      customer: { farm_name: 'Invented Load-Out Farm', assigned_tier: 1 },
+    };
+    const orderItem = {
+      id: randomUUID(), order_id: orderId, product_id: randomUUID(), product_name: 'Invented Demand',
+      unit_size: 'Gal', price_per_unit: 8, quantity_remaining: 5,
+    };
+    let refresh = false;
+    let recover = false;
+    const unavailable = { status: 500, json: { message: 'Injected local demand read failure' } };
+    const empty = { status: 200, json: [], headers: { 'content-range': '*/0' } };
+    await page.route('**/rest/v1/orders?*', route => {
+      const select = new URL(route.request().url()).searchParams.get('select');
+      if (!select?.includes('customer:customers(farm_name,assigned_tier)')) return route.continue();
+      if (recover) return route.fulfill(empty);
+      if (refresh && failingRead === 'orders') return route.fulfill(unavailable);
+      return route.fulfill({
+        status: 200,
+        json: [order],
+        headers: { 'content-range': '0-0/1' },
+      });
+    });
+    await page.route('**/rest/v1/order_items?*', route => {
+      const url = new URL(route.request().url());
+      if (!url.searchParams.get('order_id')?.includes(orderId)) return route.continue();
+      if (refresh && failingRead === 'order lines') return route.fulfill(unavailable);
+      return route.fulfill({
+        status: 200,
+        json: [orderItem],
+        headers: { 'content-range': '0-0/1' },
+      });
+    });
+    await page.route('**/rest/v1/rpc/get_inventory_position', route => route.fulfill(unavailable), { times: 1 });
+
+    await page.goto('/to-ship');
+    const oldOrder = page.getByRole('button', { name: orderNumber, exact: true });
+    await expect(oldOrder).toBeVisible();
+    await page.getByRole('button', { name: 'Low stock', exact: true }).click();
+    const stockFailure = page.getByRole('alert').filter({ hasText: 'Inventory could not be checked for low stock' });
+    await expect(stockFailure).toBeVisible();
+    refresh = true;
+    await stockFailure.getByRole('button', { name: 'Try again' }).click();
+    const demandFailure = page.getByRole('alert').filter({ hasText: `Open ${failingRead} could not be loaded` });
+    await expect(demandFailure).toBeVisible();
+    const toShipTab = page.getByRole('button', { name: 'To-Ship', exact: true });
+    await toShipTab.click();
+    await expect(demandFailure).toBeVisible();
+    await expect(oldOrder).toHaveCount(0);
+    await expect(page.getByText('Dollars to ship', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Nothing left to ship', { exact: true })).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('stale-demand-hidden.png') });
+
+    recover = true;
+    await demandFailure.getByRole('button', { name: 'Try again' }).press('Enter');
+    await expect(page.getByText('Nothing left to ship', { exact: true })).toBeVisible();
+    await expect(oldOrder).toHaveCount(0);
+    await expect(toShipTab).toBeFocused();
+  });
+}

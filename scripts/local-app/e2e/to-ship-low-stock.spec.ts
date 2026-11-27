@@ -47,11 +47,18 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   const inventoryRpc = '**/rest/v1/rpc/get_inventory_position';
   const inventoryReply = Promise.withResolvers<void>();
   const inventoryRequested = Promise.withResolvers<void>();
+  let failInventory = false;
+  let inventoryIsEmpty = false;
   await page.route(inventoryRpc, async route => {
     inventoryRequested.resolve();
     await inventoryReply.promise;
-    await route.continue();
-  }, { times: 1 });
+    if (failInventory) return route.fulfill({
+      status: 503,
+      json: { message: 'Injected local inventory service failure' },
+    });
+    if (inventoryIsEmpty) return route.fulfill({ status: 200, json: [] });
+    return route.continue();
+  });
   const lowStockTab = page.getByRole('button', { name: 'Low stock', exact: true });
   try {
     await page.goto('/to-ship');
@@ -71,10 +78,7 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   await expect(allClear).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('zero-orders-low-stock.png') });
 
-  await page.route(inventoryRpc, route => route.fulfill({
-    status: 503,
-    json: { message: 'Injected local inventory service failure' },
-  }), { times: 1 });
+  failInventory = true;
   await page.setViewportSize({ width: 375, height: 812 });
   await page.reload();
   const failure = page.getByRole('alert').filter({ hasText: 'Inventory could not be checked for low stock' });
@@ -84,9 +88,11 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   await page.screenshot({ path: test.info().outputPath('inventory-error-phone.png') });
 
   const retry = failure.getByRole('button', { name: 'Try again' });
+  failInventory = false;
   await retry.focus();
   await retry.press('Enter');
   await expect(lowStockTab).toBeFocused();
+  await expect(lowStockTab).toHaveAttribute('aria-pressed', 'true');
   await expect(stockRow).toBeVisible();
   await expect(failure).toHaveCount(0);
   await expect(allClear).toHaveCount(0);
@@ -100,7 +106,7 @@ test('Low Stock checks inventory with no open orders and recovers after a failed
   await expect(page.getByText('No low-stock products match your search.', { exact: true })).toBeVisible();
   await expect(allClear).toHaveCount(0);
 
-  await page.route(inventoryRpc, route => route.fulfill({ status: 200, json: [] }), { times: 1 });
+  inventoryIsEmpty = true;
   await page.reload();
   await expect(allClear).toBeVisible();
   await expect(failure).toHaveCount(0);
@@ -123,12 +129,10 @@ for (const failingRead of ['orders', 'order lines'] as const) {
     let refresh = false;
     let recover = false;
     const unavailable = { status: 500, json: { message: 'Injected local demand read failure' } };
-    const empty = { status: 200, json: [], headers: { 'content-range': '*/0' } };
     await page.route('**/rest/v1/orders?*', route => {
       const select = new URL(route.request().url()).searchParams.get('select');
       if (!select?.includes('customer:customers(farm_name,assigned_tier)')) return route.continue();
-      if (recover) return route.fulfill(empty);
-      if (refresh && failingRead === 'orders') return route.fulfill(unavailable);
+      if (refresh && !recover && failingRead === 'orders') return route.fulfill(unavailable);
       return route.fulfill({
         status: 200,
         json: [order],
@@ -138,17 +142,48 @@ for (const failingRead of ['orders', 'order lines'] as const) {
     await page.route('**/rest/v1/order_items?*', route => {
       const url = new URL(route.request().url());
       if (!url.searchParams.get('order_id')?.includes(orderId)) return route.continue();
-      if (refresh && failingRead === 'order lines') return route.fulfill(unavailable);
+      if (refresh && !recover && failingRead === 'order lines') return route.fulfill(unavailable);
       return route.fulfill({
         status: 200,
-        json: [orderItem],
+        json: [{ ...orderItem, quantity_remaining: recover ? 3 : 5 }],
         headers: { 'content-range': '0-0/1' },
       });
     });
-    await page.route('**/rest/v1/rpc/get_inventory_position', route => route.fulfill(unavailable), { times: 1 });
+    const deliveryNumber = 'INVENTED-DELIVERY';
+    const delivery = {
+      id: randomUUID(), delivery_number: deliveryNumber, scheduled_date: '2026-11-27',
+      status: 'scheduled', assigned_driver: null, customer: order.customer, order: { order_number: orderNumber },
+    };
+    await page.route('**/rest/v1/deliveries?*', route => {
+      const select = new URL(route.request().url()).searchParams.get('select');
+      if (!select?.includes('order:orders(order_number)')) return route.continue();
+      return route.fulfill({ status: 200, json: [delivery], headers: { 'content-range': '0-0/1' } });
+    });
+    const releaseStock = Promise.withResolvers<void>();
+    await page.route('**/rest/v1/rpc/get_inventory_position', async route => {
+      if (!refresh) {
+        await releaseStock.promise;
+        return route.fulfill(unavailable);
+      }
+      return route.fulfill({
+        status: 200,
+        json: [{
+          product_id: orderItem.product_id, product_name: orderItem.product_name, quantity_available: 2,
+          quantity_prebooked: 0, quantity_on_order: 0, net_position: 2, reorder_point: 10,
+        }],
+      });
+    });
 
-    await page.goto('/to-ship');
     const oldOrder = page.getByRole('button', { name: orderNumber, exact: true });
+    try {
+      await page.goto('/to-ship');
+      await expect(oldOrder).toBeVisible();
+      await expect(page.getByRole('status').filter({ hasText: 'Checking stock availability' })).toBeVisible();
+    } finally {
+      releaseStock.resolve();
+    }
+    await expect(page.getByRole('alert').filter({ hasText: 'Stock availability is unknown' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Short only' })).toBeDisabled();
     await expect(oldOrder).toBeVisible();
     await page.getByRole('button', { name: 'Low stock', exact: true }).click();
     const stockFailure = page.getByRole('alert').filter({ hasText: 'Inventory could not be checked for low stock' });
@@ -157,6 +192,10 @@ for (const failingRead of ['orders', 'order lines'] as const) {
     await stockFailure.getByRole('button', { name: 'Try again' }).click();
     const demandFailure = page.getByRole('alert').filter({ hasText: `Open ${failingRead} could not be loaded` });
     await expect(demandFailure).toBeVisible();
+    await expect(demandFailure).toContainText('Showing inventory reorder points only.');
+    await expect(page.getByRole('row').filter({ hasText: orderItem.product_name })).toBeVisible();
+    await page.getByRole('button', { name: 'Deliveries', exact: true }).click();
+    await expect(page.getByRole('button', { name: deliveryNumber, exact: true })).toBeVisible();
     const toShipTab = page.getByRole('button', { name: 'To-Ship', exact: true });
     await toShipTab.click();
     await expect(demandFailure).toBeVisible();
@@ -167,8 +206,36 @@ for (const failingRead of ['orders', 'order lines'] as const) {
 
     recover = true;
     await demandFailure.getByRole('button', { name: 'Try again' }).press('Enter');
-    await expect(page.getByText('Nothing left to ship', { exact: true })).toBeVisible();
-    await expect(oldOrder).toHaveCount(0);
+    const recoveredOrder = page.getByRole('row').filter({ has: oldOrder });
+    await expect(recoveredOrder.getByRole('cell', { name: '3', exact: true })).toBeVisible();
+    await expect(recoveredOrder.getByRole('cell', { name: '5', exact: true })).toHaveCount(0);
     await expect(toShipTab).toBeFocused();
   });
 }
+
+test('a failed orders read cannot show a Load-Out toast after leaving the page', async ({ page }) => {
+  await signIn(page);
+  const orderRequested = Promise.withResolvers<void>();
+  const releaseOrders = Promise.withResolvers<void>();
+  const isLoadOutOrders = (url: string) =>
+    new URL(url).searchParams.get('select')?.includes('customer:customers(farm_name,assigned_tier)');
+  await page.route('**/rest/v1/orders?*', async route => {
+    if (!isLoadOutOrders(route.request().url())) return route.continue();
+    orderRequested.resolve();
+    await releaseOrders.promise;
+    await route.fulfill({ status: 500, json: { message: 'Injected late local orders failure' } });
+  });
+  try {
+    await page.goto('/to-ship');
+    await orderRequested.promise;
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Today', exact: true }).click();
+    await expect(page).toHaveURL(/\/office-cockpit$/);
+    const orderResponse = page.waitForResponse(response => Boolean(isLoadOutOrders(response.url())) && response.status() === 500);
+    releaseOrders.resolve();
+    await (await orderResponse).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(page.getByText('Failed to load open orders', { exact: true })).toHaveCount(0);
+  } finally {
+    releaseOrders.resolve();
+  }
+});

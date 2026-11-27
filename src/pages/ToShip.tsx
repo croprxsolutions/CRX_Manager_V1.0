@@ -14,6 +14,7 @@ import { useNavigate } from 'react-router-dom';
 import { Package, Search, AlertTriangle, CheckCircle2, Truck, Users, DollarSign, Inbox } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
+import Button from '../components/ui/Button';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
@@ -114,18 +115,59 @@ export default function ToShip() {
   const [posFailed, setPosFailed] = useState(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [inventoryFailed, setInventoryFailed] = useState(false);
-  const [stockLoading, setStockLoading] = useState(false);
+  const [stockLoading, setStockLoading] = useState(true);
   const retryFocus = useRef<HTMLButtonElement>(null);
 
   // A load is several multi-page reads; an older, slower load must not overwrite
   // a newer one, so only the latest may set state (checked after every await).
   const fetchSeq = useRef(0);
+  const fetchSupply = useCallback(async (seq: number) => {
+    // Inventory can need reordering even when there are no open orders.
+    const supplyMap = new Map<string, Supply>();
+    let inventoryReadFailed = false;
+    try {
+      const { data: posRaw, error } = await supabase.rpc('get_inventory_position');
+      if (error) throw error;
+      const pos = assertRpcResult<InventoryPositionRow[]>(posRaw, 'get_inventory_position');
+      for (const r of pos) {
+        const prev = supplyMap.get(r.product_id);
+        if (prev) {
+          prev.available += r.quantity_available;
+          prev.prebooked += r.quantity_prebooked;
+          prev.on_order += r.quantity_on_order;
+          prev.net += r.net_position;
+          prev.reorder += r.reorder_point;
+        } else {
+          supplyMap.set(r.product_id, {
+            product_name: r.product_name,
+            available: r.quantity_available,
+            prebooked: r.quantity_prebooked,
+            on_order: r.quantity_on_order,
+            net: r.net_position,
+            reorder: r.reorder_point,
+          });
+        }
+      }
+    } catch (err) {
+      if (seq !== fetchSeq.current) return;
+      inventoryReadFailed = true;
+      Sentry.captureException(toSentryError(err), { extra: { context: 'to_ship_inventory_position' } });
+    }
+    if (seq !== fetchSeq.current) return;
+
+    setSupply(inventoryReadFailed ? new Map() : supplyMap);
+    setInventoryFailed(inventoryReadFailed);
+    setStockLoading(false);
+  }, []);
+
   const fetchData = useCallback(async () => {
     const seq = ++fetchSeq.current;
     setLoading(true);
-    setStockLoading(false);
+    setStockLoading(true);
+    setInventoryFailed(false);
     setLines([]);
     setSupply(new Map());
+    void fetchSupply(seq);
     // 0. Open deliveries (scheduled / in progress) — independent of order demand
     const { data: delivRaw, error: dErr } = await fetchAllRows((from, to) => supabase
       .from('deliveries')
@@ -196,42 +238,6 @@ export default function ToShip() {
     }
     const items = (itemsRaw || []) as unknown as ItemRow[];
     setOrdersError(null);
-    if (items.length === 0) {
-      setStockLoading(true);
-      setLoading(false);
-    }
-
-    // Inventory can need reordering even when there are no open orders.
-    const supplyMap = new Map<string, Supply>();
-    let inventoryReadFailed = false;
-    try {
-      const { data: posRaw, error } = await supabase.rpc('get_inventory_position');
-      if (error) throw error;
-      const pos = assertRpcResult<InventoryPositionRow[]>(posRaw, 'get_inventory_position');
-      for (const r of pos) {
-        const prev = supplyMap.get(r.product_id);
-        if (prev) {
-          prev.available += r.quantity_available;
-          prev.prebooked += r.quantity_prebooked;
-          prev.on_order += r.quantity_on_order;
-          prev.net += r.net_position;
-          prev.reorder += r.reorder_point;
-        } else {
-          supplyMap.set(r.product_id, {
-            product_name: r.product_name,
-            available: r.quantity_available,
-            prebooked: r.quantity_prebooked,
-            on_order: r.quantity_on_order,
-            net: r.net_position,
-            reorder: r.reorder_point,
-          });
-        }
-      }
-    } catch (err) {
-      inventoryReadFailed = true;
-      Sentry.captureException(toSentryError(err), { extra: { context: 'to_ship_inventory_position' } });
-    }
-    if (seq !== fetchSeq.current) return;
 
     const built: OpenLine[] = items.map((it) => {
       const o = orderMap.get(it.order_id);
@@ -253,21 +259,19 @@ export default function ToShip() {
     });
 
     setLines(built);
-    setSupply(inventoryReadFailed ? new Map() : supplyMap);
-    setInventoryFailed(inventoryReadFailed);
-    setStockLoading(false);
     setLoading(false);
-  }, [toast]);
+  }, [fetchSupply, toast]);
 
   useEffect(() => {
-    fetchData();
+    void fetchData();
+    return () => { fetchSeq.current += 1; };
   }, [fetchData]);
 
   const retryLoad = () => {
     retryFocus.current?.focus();
     void fetchData();
   };
-  const lowStockError = ordersError ?? (inventoryFailed ? 'Inventory could not be checked for low stock' : null);
+  const stockReady = !stockLoading && !inventoryFailed;
 
   // Remember the user's last view + short-only filter across visits.
   useEffect(() => { localStorage.setItem('toship.view', view); }, [view]);
@@ -334,7 +338,7 @@ export default function ToShip() {
 
   const q = search.trim().toLowerCase();
   const visibleProducts = products.filter(
-    (p) => (!q || p.product_name.toLowerCase().includes(q)) && (!shortOnly || p.status === 'short')
+    (p) => (!q || p.product_name.toLowerCase().includes(q)) && (!shortOnly || !stockReady || p.status === 'short')
   );
   const visibleCustomers = customers.filter((c) => !q || c.customer_name.toLowerCase().includes(q));
 
@@ -396,6 +400,7 @@ export default function ToShip() {
       <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden">
         <button
           ref={section === 'to-ship' ? retryFocus : undefined}
+          aria-pressed={section === 'to-ship'}
           onClick={() => setSection('to-ship')}
           className={`px-3 py-1.5 text-sm font-medium flex items-center gap-1.5 ${section === 'to-ship' ? 'bg-crx-green text-white' : 'bg-white text-secondary hover:bg-gray-50'}`}
         >
@@ -403,18 +408,21 @@ export default function ToShip() {
         </button>
         <button
           ref={section === 'low-stock' ? retryFocus : undefined}
+          aria-pressed={section === 'low-stock'}
           onClick={() => setSection('low-stock')}
           className={`px-3 py-1.5 text-sm font-medium flex items-center gap-1.5 ${section === 'low-stock' ? 'bg-crx-green text-white' : 'bg-white text-secondary hover:bg-gray-50'}`}
         >
           <AlertTriangle className="w-4 h-4" /> Low stock
         </button>
         <button
+          aria-pressed={section === 'deliveries'}
           onClick={() => setSection('deliveries')}
           className={`px-3 py-1.5 text-sm font-medium flex items-center gap-1.5 ${section === 'deliveries' ? 'bg-crx-green text-white' : 'bg-white text-secondary hover:bg-gray-50'}`}
         >
           <Truck className="w-4 h-4" /> Deliveries
         </button>
         <button
+          aria-pressed={section === 'inbound'}
           onClick={() => setSection('inbound')}
           className={`px-3 py-1.5 text-sm font-medium flex items-center gap-1.5 ${section === 'inbound' ? 'bg-crx-green text-white' : 'bg-white text-secondary hover:bg-gray-50'}`}
         >
@@ -430,6 +438,13 @@ export default function ToShip() {
         <LoadFailedState title={ordersError} onRetry={retryLoad} />
       ) : (
         <>
+      {stockLoading && lines.length > 0 && <p role="status" className="text-sm text-secondary">Checking stock availability…</p>}
+      {inventoryFailed && lines.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-secondary">
+          <p>Inventory could not be checked. Stock availability is unknown.</p>
+          <Button variant="secondary" onClick={retryLoad}>Try again</Button>
+        </div>
+      )}
       {/* Stat strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Card>
@@ -446,7 +461,7 @@ export default function ToShip() {
         </Card>
         <Card>
           <div className="flex items-center gap-2 mb-1 text-secondary text-sm"><AlertTriangle className="w-4 h-4" /> Short on stock</div>
-          <p className="text-2xl font-semibold font-heading text-red-600">{stats.shortProducts}</p>
+          <p className="text-2xl font-semibold font-heading text-red-600">{stockReady ? stats.shortProducts : '—'}</p>
         </Card>
       </div>
 
@@ -479,7 +494,9 @@ export default function ToShip() {
         {view === 'product' && (
           <button
             onClick={() => setShortOnly((v) => !v)}
-            className={`px-3 py-2 text-sm font-medium rounded-lg border flex items-center gap-1.5 ${shortOnly ? 'bg-red-50 border-red-200 text-red-700' : 'bg-white border-gray-200 text-secondary hover:bg-gray-50'}`}
+            disabled={!stockReady}
+            aria-pressed={shortOnly && stockReady}
+            className={`px-3 py-2 text-sm font-medium rounded-lg border flex items-center gap-1.5 disabled:opacity-50 ${shortOnly && stockReady ? 'bg-red-50 border-red-200 text-red-700' : 'bg-white border-gray-200 text-secondary hover:bg-gray-50'}`}
           >
             <AlertTriangle className="w-4 h-4" /> Short only
           </button>
@@ -610,10 +627,16 @@ export default function ToShip() {
           <div role="status" aria-label="Checking low stock" className="flex items-center justify-center py-20">
             <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
-        ) : lowStockError ? (
-          <LoadFailedState title={lowStockError} onRetry={retryLoad} />
+        ) : inventoryFailed ? (
+          <LoadFailedState title="Inventory could not be checked for low stock" onRetry={retryLoad} />
         ) : (
           <>
+            {ordersError && (
+              <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-secondary">
+                <p>{ordersError}. Showing inventory reorder points only.</p>
+                <Button variant="secondary" onClick={retryLoad}>Try again</Button>
+              </div>
+            )}
             <div className="relative max-w-md">
               <Search className="w-4 h-4 text-secondary absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -665,7 +688,9 @@ export default function ToShip() {
                   <p className="text-center text-secondary py-8 text-sm">
                     {lowStock.length > 0
                       ? 'No low-stock products match your search.'
-                      : 'No low-stock products. Inventory is keeping up with demand.'}
+                      : ordersError
+                        ? 'No products are at or below their reorder point.'
+                        : 'No low-stock products. Inventory is keeping up with demand.'}
                   </p>
                 )}
               </div>

@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest';
+import { previewReturnCredit, type ReturnLineSource } from './returnCreditPreview';
+
+const lot = (id: string, lotQty: number, lotCents: number, usedQty = 0, usedCents = 0): ReturnLineSource => ({
+  order_item_id: 'oi-1', invoice_item_id: id, invoice_number: `INV-${id}`, posted_at: null,
+  lot_qty: lotQty, lot_cents: lotCents, used_qty: usedQty, used_cents: usedCents,
+});
+
+describe('previewReturnCredit (A2: the same per-line rule as create_return)', () => {
+  it('credits what the invoice billed, not the order price ($46.80, not $48.80)', () => {
+    const p = previewReturnCredit([lot('a', 10, 46800)], 2);
+    expect(p.totalCents).toBe(9360);
+    expect(p.parts).toEqual([{ invoiceItemId: 'a', invoiceNumber: 'INV-a', qty: 2, cents: 9360, rateCents: 4680 }]);
+    expect(p.unbilledQty).toBe(0);
+  });
+
+  it('fills oldest first across two invoices, each at its own rate', () => {
+    const p = previewReturnCredit([lot('a', 3, 14640), lot('b', 3, 14040)], 4);
+    expect(p.parts.map((x) => [x.invoiceItemId, x.qty, x.cents])).toEqual([['a', 3, 14640], ['b', 1, 4680]]);
+    expect(p.totalCents).toBe(19320);
+  });
+
+  it('skips a lot already returned and prices from the next one ($110, never a pooled $130)', () => {
+    const p = previewReturnCredit([lot('a', 5, 50000, 5, 50000), lot('b', 5, 58440)], 1);
+    expect(p.parts).toEqual([{ invoiceItemId: 'b', invoiceNumber: 'INV-b', qty: 1, cents: 11688, rateCents: 11688 }]);
+  });
+
+  it('a lot returned in parts adds up to exactly what it billed (odd cent)', () => {
+    const first = previewReturnCredit([lot('a', 0.5, 501)], 0.25);
+    expect(first.totalCents).toBe(251);
+    const second = previewReturnCredit([lot('a', 0.5, 501, 0.25, 251)], 0.25);
+    expect(second.totalCents).toBe(250);
+  });
+
+  it('never more than what is left of a line after an older over-credit', () => {
+    expect(previewReturnCredit([lot('a', 10, 46800, 8, 39040)], 2).totalCents).toBe(7760);
+  });
+
+  it('units beyond the posted lines show as not billed, with no credit', () => {
+    const p = previewReturnCredit([lot('a', 5, 23400)], 8);
+    expect(p.parts.map((x) => x.qty)).toEqual([5]);
+    expect(p.unbilledQty).toBe(3);
+    expect(p.totalCents).toBe(23400);
+    expect(previewReturnCredit([], 2)).toEqual({ parts: [], unbilledQty: 2, totalCents: 0 });
+  });
+});

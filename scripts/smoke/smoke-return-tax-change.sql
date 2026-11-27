@@ -47,6 +47,7 @@
 --   U  KNOWN LIMIT until A2 (pinned so A2 flips it): a return CREATED after a second, taxed lot at a higher price has
 --      posted takes the pooled share at create (create_return's share pricing, as on staging): after 5 units were
 --      credited at the first price, one returned unit of the second lot is credited more than that unit was billed.
+--      With A2 applied (20270315170000) the case flips: that unit credits exactly what it was billed.
 --   T  The posted-unit check runs even when the price does not change: a gal line with one posted lot in gal and one
 --      in ea, the tax box ticked, a return at an unchanged price is refused at receive (RETURN_CREDIT_UNIT_MISMATCH)
 --      before anything is restocked, not left for the credit to refuse.
@@ -828,7 +829,14 @@ BEGIN
       v_ret := pg_temp.rtx_return(v_admin, v_customer, v_order, 1, 'ub-' || v_suffix);
       PERFORM pg_temp.rtx_step(format('SELECT receive_return(%L, %L, %L)', v_ret, v_admin, 'smk-rtx-rc-ub-' || v_suffix));
       PERFORM pg_temp.rtx_step(format('SELECT issue_return_credit(%L, %L, %L)', v_ret, v_admin, 'smk-rtx-ic-ub-' || v_suffix));
-      IF (SELECT priced_from FROM return_items WHERE return_id = v_ret) IS DISTINCT FROM 'billed_share'
+      IF to_regclass('public.return_item_sources') IS NOT NULL THEN
+        -- A2 (20270315170000) flips it: the unit is credited exactly what it was billed, from its own invoice line
+        IF (SELECT priced_from FROM return_items WHERE return_id = v_ret) IS DISTINCT FROM 'invoice_lines'
+           OR pg_temp.rtx_credit(v_ret) IS DISTINCT FROM v_unit2 THEN
+          v_fails := v_fails || format(' (U) with A2, one unit billed %s cents credits %s, want exactly what it was billed;',
+            v_unit2, pg_temp.rtx_credit(v_ret));
+        END IF;
+      ELSIF (SELECT priced_from FROM return_items WHERE return_id = v_ret) IS DISTINCT FROM 'billed_share'
          OR pg_temp.rtx_credit(v_ret) <= v_unit2 THEN
         v_fails := v_fails || format(' (U) the known limit changed: one unit billed %s cents now credits %s (A2 should flip this case);',
           v_unit2, pg_temp.rtx_credit(v_ret));

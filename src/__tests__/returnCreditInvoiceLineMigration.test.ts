@@ -1,0 +1,67 @@
+/**
+ * Contract for 20270315170000_return_credit_invoice_line (A2). The behaviour is proven on the real schema by
+ * scripts/smoke/prove-return-credit-invoice-line-real-schema.mjs; this pins the shape the proof relies on.
+ */
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+const MIGRATION = readFileSync('supabase/migrations/20270315170000_return_credit_invoice_line.sql', 'utf8');
+
+function body(name: string): string {
+  const start = MIGRATION.indexOf(`FUNCTION public.${name}(`);
+  expect(start).toBeGreaterThan(0);
+  const open = MIGRATION.indexOf('AS $function$', start);
+  return MIGRATION.slice(open, MIGRATION.indexOf('$function$;', open + 13));
+}
+
+describe('20270315170000 a return credits the exact posted invoice line', () => {
+  it('runs as one transaction, needs #2066 first, and pins the four bodies it re-emits', () => {
+    expect(MIGRATION).toContain('RETURN_CREDIT_INVOICE_LINE_NOT_IN_TRANSACTION');
+    expect(MIGRATION).toContain('must be applied first');
+    for (const md5 of ['01b4a477ced99e9b8257b46714074160', '1e0bb863015fdab9c87f1fe778c54651',
+      '9194e89d1892da9b1d7242bcbe5ba7a4', 'a1e3183c3b962501b810e64333313a7c']) {
+      expect(MIGRATION).toContain(`'${md5}'`);
+    }
+    expect(MIGRATION.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(4);
+    // the tax ledger freeze (#2591) is not re-emitted
+    expect(MIGRATION).not.toMatch(/FUNCTION public\._freeze_credit_sales_tax_20270109/);
+  });
+
+  it('keeps where a return is credited from out of the Data API (RLS on, read only)', () => {
+    expect(MIGRATION).toContain('ALTER TABLE public.return_item_sources ENABLE ROW LEVEL SECURITY');
+    expect(MIGRATION).toContain('REVOKE ALL ON public.return_item_sources FROM PUBLIC, anon, authenticated, service_role');
+    expect(MIGRATION).toContain('GRANT SELECT ON public.return_item_sources TO authenticated, service_role');
+  });
+
+  it('create_return prices every line from its posted invoice lines, never the order price', () => {
+    const b = body('_create_return_intent_impl_20260812');
+    expect(b).toContain('_return_store_lot_allocation_20270315');
+    expect(b).toContain("'invoice_lines'");
+    expect(b).not.toContain('price_per_unit * 100');
+    expect(b).toContain("nullif(v_item->>'source_invoice_item_id', '')::uuid");
+  });
+
+  for (const fn of ['_receive_return_intent_impl_20260812', '_issue_return_credit_intent_impl_20260812']) {
+    it(`${fn}: prices and re-checks invoice-line lines under the line locks, before anything else`, () => {
+      const b = body(fn);
+      const lock = b.indexOf('pg_advisory_xact_lock(hashtextextended(v_lock_order_item_id::text, 361))');
+      const price = b.indexOf('_return_price_from_invoice_lines_20270315(p_return_id');
+      expect(lock).toBeGreaterThan(0);
+      expect(price).toBeGreaterThan(lock);
+      expect(b).toContain("ri.priced_from <> 'invoice_lines'");
+    });
+  }
+
+  it('the credit memo writes one line per recorded invoice line with exactly its cents', () => {
+    const b = body('_issue_return_credit_impl');
+    expect(b).toContain('JOIN public.return_item_sources s ON s.return_item_id = rs.id');
+    expect(b).toContain('COALESCE(-s.exact_cents');
+    expect(b).toContain("WHERE rs.priced_from IS DISTINCT FROM 'invoice_lines'");
+  });
+
+  it('one formula prices a part of a lot, and receive/credit re-check against it', () => {
+    expect(body('_return_line_lot_allocation_20270315')).toContain('_return_lot_part_cents_20270315');
+    expect(body('_return_price_from_invoice_lines_20270315')).toContain('_return_lot_part_cents_20270315');
+    expect(body('_return_price_from_invoice_lines_20270315')).toContain('RETURN_SOURCE_LINE_CHANGED');
+  });
+});

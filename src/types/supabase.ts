@@ -13127,6 +13127,45 @@ export type Database = {
           },
         ]
       }
+      return_item_sources: {
+        Row: {
+          created_at: string
+          extended_cents: number
+          quantity: number
+          return_item_id: string
+          source_invoice_item_id: string
+        }
+        Insert: {
+          created_at?: string
+          extended_cents: number
+          quantity: number
+          return_item_id: string
+          source_invoice_item_id: string
+        }
+        Update: {
+          created_at?: string
+          extended_cents?: number
+          quantity?: number
+          return_item_id?: string
+          source_invoice_item_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "return_item_sources_return_item_id_fkey"
+            columns: ["return_item_id"]
+            isOneToOne: false
+            referencedRelation: "return_items"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "return_item_sources_source_invoice_item_id_fkey"
+            columns: ["source_invoice_item_id"]
+            isOneToOne: false
+            referencedRelation: "invoice_items"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       return_items: {
         Row: {
           condition: string
@@ -20883,6 +20922,19 @@ export type Database = {
           share_left_cents: number
           share_left_qty: number
           share_mode: boolean
+        }[]
+      }
+      get_return_line_sources: {
+        Args: { p_customer_id: string; p_order_id: string }
+        Returns: {
+          invoice_item_id: string
+          invoice_number: string
+          lot_cents: number
+          lot_qty: number
+          order_item_id: string
+          posted_at: string
+          used_cents: number
+          used_qty: number
         }[]
       }
       get_rup_sales_register: {

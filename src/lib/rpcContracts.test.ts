@@ -2958,6 +2958,10 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _return_store_lot_allocation_20270315:
+    'private helper (20270315170000, A2): API-role EXECUTE is revoked; writes a return line\'s invoice-line parts only inside the keyed create_return, receive_return and issue_return_credit',
+  _return_price_from_invoice_lines_20270315:
+    'private helper (20270315170000, A2): API-role EXECUTE is revoked; re-prices an older order-price line only inside the keyed receive_return and issue_return_credit, under their line locks',
   carry_last_size_document_reports:
     'membership update trigger (20270306170000): transfers reports inside the keyed move only, with API-role EXECUTE revoked',
   _process_brand_document_links:

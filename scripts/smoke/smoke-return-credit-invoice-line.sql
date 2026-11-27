@@ -32,6 +32,8 @@
 --      8 is refused with RETURN_UNITS_ON_DRAFT.
 --  10  Guard (decision 17, passes today): a damaged line sent without the restock tick is received without
 --      restocking (stock unchanged, restocked false); a damaged line staff ticked again does restock.
+--  11  A return #2066 priced at the order price (on a line billed at $100 and then $110 with tax) is priced from its posted
+--      line when it is received: one unit of the $110 lot, with an audit row (lifts #2066's RETURN_REPRICE_MIXED_RATES).
 --
 -- Tax is written at commit (deferred triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
 -- HOW TO RUN: execute this whole file as ONE statement in a container (the prover does). It ALWAYS ends with an
@@ -399,6 +401,40 @@ BEGIN
     v_fails := v_fails || format(' (10) the decision 17 guard failed: %s;', SQLERRM);
   END;
 
+  -- 11: a return priced at the order price before A2 (#2066), on a line billed at two prices with tax, is priced from its
+  --     posted line when it is received (lifts #2066's RETURN_REPRICE_MIXED_RATES), with an audit row.
+  BEGIN
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 100, 10, '11-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 5, '11a-' || v_suffix);
+    PERFORM pg_temp.a2_post(v_inv, '11a-' || v_suffix);
+    v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 5, '11a-' || v_suffix);
+    v_credit := pg_temp.a2_settle(v_admin, v_ret, '11a-' || v_suffix);
+    PERFORM pg_temp.a2_price(v_order, 110);
+    v_inv_b := pg_temp.a2_deliver(v_admin, v_order, v_customer, 5, '11b-' || v_suffix);
+    PERFORM set_order_sales_tax(v_order, true, 'smk-a2-tax-11' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.a2_post(v_inv_b, '11b-' || v_suffix);
+    v_want := round((SELECT total_amount_cents FROM invoices WHERE id = v_inv_b) / 5.0)::bigint;
+    v_ret2 := pg_temp.a2_return(v_admin, v_customer, v_order, 1, '11b-' || v_suffix);
+    -- fixture only: make it the line #2066's create_return wrote, at the order price, naming no invoice line
+    UPDATE return_items SET priced_from = 'order_price', unit_price_cents = 11000, extended_cents = 11000 WHERE return_id = v_ret2;
+    IF to_regclass('public.return_item_sources') IS NOT NULL THEN
+      EXECUTE 'DELETE FROM return_item_sources s USING return_items ri WHERE ri.id = s.return_item_id AND ri.return_id = $1' USING v_ret2;
+    END IF;
+    BEGIN
+      v_credit2 := pg_temp.a2_settle(v_admin, v_ret2, '11b-' || v_suffix);
+      IF v_credit2 IS DISTINCT FROM v_want
+         OR NOT EXISTS (SELECT 1 FROM financial_audit_log WHERE entity_id = v_ret2 AND operation_type = 'return_received'
+                         AND description LIKE '%posted invoice lines%') THEN
+        v_fails := v_fails || format(' (11) an order-price return on a line billed at $100 and $110 credited %s cents, want %s, with an audit row;', v_credit2, v_want);
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      v_fails := v_fails || format(' (11) the order-price return on a line billed at two prices failed: %s;', SQLERRM);
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (11) setup failed: %s;', SQLERRM);
+  END;
+
   -- 8: never more than paid, over every credit this chain issued.
   SELECT string_agg(format('%s: %s cents for %s units, line allows %s', x.source, x.credited, x.qty, x.allowed), '; ')
     INTO v_txt
@@ -424,6 +460,6 @@ BEGIN
   END IF;
 
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: A2 return credit line, 10 cases';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: A2 return credit line, 11 cases';
 END
 $smoke$;

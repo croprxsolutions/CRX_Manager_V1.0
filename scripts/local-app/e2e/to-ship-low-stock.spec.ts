@@ -219,14 +219,19 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
   await signIn(page);
   let reads = 0;
   let response: 'error' | 'invalid' | 'reorder' | 'empty' = 'error';
+  let releaseInvalidResponse!: () => void;
+  const invalidResponseReady = new Promise<void>(resolve => { releaseInvalidResponse = resolve; });
   const stock = {
     product_id: randomUUID(), product_name: 'Invented reorder with no open orders',
     quantity_available: 2, quantity_prebooked: 0, quantity_on_order: 0, net_position: 2, reorder_point: 3,
   };
-  await page.route(rpcPath, route => {
+  await page.route(rpcPath, async route => {
     reads += 1;
     if (response === 'error') return route.fulfill({ status: 500, json: { message: 'Injected local snapshot read failure' } });
-    if (response === 'invalid') return route.fulfill({ json: { stock: [{ ...stock, quantity_available: null }], lines: [] } });
+    if (response === 'invalid') {
+      await invalidResponseReady;
+      return route.fulfill({ json: { stock: [{ ...stock, quantity_available: null }], lines: [] } });
+    }
     return route.fulfill({ json: { stock: response === 'reorder' ? [stock] : [], lines: [] } });
   });
   await page.goto('/to-ship');
@@ -242,8 +247,14 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
   await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
   expect(reads).toBe(initialReads);
   response = 'invalid';
-  await failure.getByRole('button', { name: 'Try again' }).press('Enter');
-  await expect.poll(() => reads).toBe(initialReads + 1);
+  try {
+    await failure.getByRole('button', { name: 'Try again' }).press('Enter');
+    await expect.poll(() => reads).toBe(initialReads + 1);
+    await expect(page.getByRole('status', { name: 'Checking low stock' })).toBeVisible();
+    await expect(failure).toHaveCount(0);
+  } finally {
+    releaseInvalidResponse();
+  }
   await expect(failure).toBeVisible();
   await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
   response = 'reorder';

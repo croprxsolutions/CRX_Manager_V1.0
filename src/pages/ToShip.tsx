@@ -156,7 +156,8 @@ export default function ToShip() {
       if (error) throw error;
       const result = assertRpcResult<LoadOutPayload>(data, 'get_load_out_snapshot');
       if (!Array.isArray(result.lines) || !Array.isArray(result.stock) ||
-          result.lines.some(line => !line || typeof line.id !== 'string' || typeof line.product_id !== 'string' ||
+          result.lines.some(line => !line || !line.id || !line.order_id || !line.customer_id || !line.product_id ||
+            ![line.id, line.order_id, line.customer_id, line.product_id].every(id => typeof id === 'string') ||
             !Number.isFinite(line.quantity_remaining) || line.quantity_remaining <= 0 || !Number.isFinite(line.price_per_unit))) {
         throw new Error('Load-Out snapshot returned an invalid list');
       }
@@ -230,8 +231,9 @@ export default function ToShip() {
       const freeNow = s.available - s.prebooked;
       const inbound = s.on_order;
       if (owed - freeNow <= QUANTITY_TOLERANCE) return { status: 'ready' as const, freeNow, inbound, shortBy: 0 };
-      if (owed - freeNow - inbound <= QUANTITY_TOLERANCE) return { status: 'po' as const, freeNow, inbound, shortBy: 0 };
-      return { status: 'short' as const, freeNow, inbound, shortBy: owed - freeNow - inbound };
+      const shortBy = owed - (freeNow + inbound);
+      if (shortBy <= QUANTITY_TOLERANCE) return { status: 'po' as const, freeNow, inbound, shortBy: 0 };
+      return { status: 'short' as const, freeNow, inbound, shortBy };
     },
     [supply]
   );

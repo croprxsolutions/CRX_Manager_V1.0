@@ -70,6 +70,7 @@ export default function LogInteractionModal({ open, ...props }: LogInteractionMo
 function InteractionForm({ onClose, customerId, userId, customerName, onLogged }: Omit<LogInteractionModalProps, 'open'>) {
   const { toast } = useToast();
   const savingRef = useRef(false);
+  const [focusSummary] = useState(() => window.matchMedia?.('(min-width: 768px) and (pointer: fine)')?.matches ?? false);
   // Retry-safe logging: the key survives a failed attempt so the server can
   // deduplicate a retry after a network timeout (the response may have been
   // lost AFTER the interaction committed).
@@ -241,7 +242,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
         </div>
         <label className="block text-sm font-medium text-secondary">
           Summary
-          <textarea value={summary} onChange={(event) => setSummary(event.target.value)} rows={4}
+          <textarea data-autofocus={focusSummary || undefined} value={summary} onChange={(event) => setSummary(event.target.value)} rows={4}
             className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20" />
         </label>
         <div className="rounded-lg border border-gray-200 p-3">

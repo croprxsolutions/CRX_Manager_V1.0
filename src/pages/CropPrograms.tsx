@@ -500,7 +500,21 @@ export default function CropPrograms() {
       </Modal>
 
       {/* Create/Edit Modal */}
-      <Modal open={isAdmin && modalOpen} onClose={() => { if (!writeBusy) setModalOpen(false); }} title={editingProgram ? 'Edit Program' : 'New Crop Program'} maxWidth="lg">
+      <Modal
+        open={isAdmin && modalOpen}
+        onClose={() => setModalOpen(false)}
+        closeDisabled={writeBusy}
+        title={editingProgram ? 'Edit Program' : 'New Crop Program'}
+        maxWidth="lg"
+        footer={
+          <div className="phone-touch flex justify-end gap-3">
+            <Button variant="ghost" onClick={() => setModalOpen(false)} disabled={writeBusy}>Cancel</Button>
+            <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={writeBusy}>
+              {editingProgram ? 'Save Changes' : 'Create Program'}
+            </Button>
+          </div>
+        }
+      >
         <fieldset disabled={writeBusy} className="phone-touch space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input label="Program Name" value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="e.g. 2026 Corn Program" />
@@ -611,12 +625,6 @@ export default function CropPrograms() {
           </div>
         </fieldset>
 
-        <div className="phone-touch flex justify-end gap-3 mt-6 pt-4 border-t border-gray-100">
-          <Button variant="ghost" onClick={() => setModalOpen(false)} disabled={writeBusy}>Cancel</Button>
-          <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={writeBusy}>
-            {editingProgram ? 'Save Changes' : 'Create Program'}
-          </Button>
-        </div>
       </Modal>
     </div>
   );

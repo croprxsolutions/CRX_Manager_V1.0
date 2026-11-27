@@ -84,11 +84,9 @@ import {
   batchCustomerSuppliedLineNeedsVendor,
   batchCustomerSuppliedLineVendorError,
   isJobChemicalNonBillable,
-  jobSourceVendorLabel,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
   loadActiveJobSourceVendors,
-  loadFieldVendorNames,
   loadJobChemicalSources,
   loadJobVendorDisplayData,
   loadJobStockPath,
@@ -378,6 +376,20 @@ type JobApplicationServiceBillingColumnsRead =
   | { available: true; billsCustomer: boolean; outsideVendorId: string | null }
   | { available: false; error: unknown };
 
+type JobApplicationServiceBillingSnapshot = {
+  jobId: string;
+  serviceId: string | null;
+  billing: ApplicationServiceBilling | null;
+  loadFailed: boolean;
+};
+
+type ApplicationServiceBillingPreview = {
+  jobKey: string;
+  serviceId: string;
+  billing: ApplicationServiceBilling | null;
+  loadFailed: boolean;
+};
+
 async function fetchJobApplicationServiceBillingColumns(jobId: string): Promise<JobApplicationServiceBillingColumnsRead> {
   try {
     const { data, error } = await supabase
@@ -481,7 +493,7 @@ async function fetchJobDetailSupplementalReads(
   isEditable: boolean,
   isCrew: boolean,
 ) {
-  const billingColumnsPromise = APPLICATION_SERVICE_BILLING_DB_READY && !isCrew
+  const billingColumnsPromise = APPLICATION_SERVICE_BILLING_DB_READY && !isCrew && job.application_service_id
     ? fetchJobApplicationServiceBillingColumns(jobId)
     : Promise.resolve(null);
   const [sharesRead, sourceRead, billingColumnsRead] = await Promise.all([
@@ -512,7 +524,7 @@ async function fetchJobDetailSupplementalReads(
     sourceReadCoversRows,
     vendorDisplay,
     savedApplicationServiceBilling,
-    applicationServiceBillingLoadFailed: APPLICATION_SERVICE_BILLING_DB_READY && !isCrew
+    applicationServiceBillingLoadFailed: APPLICATION_SERVICE_BILLING_DB_READY && !isCrew && !!job.application_service_id
       && (!billingColumnsRead || !billingColumnsRead.available),
     billingColumnsError: billingColumnsRead && !billingColumnsRead.available ? billingColumnsRead.error : null,
   };
@@ -1627,8 +1639,10 @@ export default function JobDetail() {
   // U3 (#52): optional per-acre machine fee (e.g. Hagie Y-Drop). NULL = no service fee.
   const [applicationServiceId, setApplicationServiceId] = useState<string | null>(null);
   const [crewApplicationServiceName, setCrewApplicationServiceName] = useState<string | null>(null);
-  const [applicationServiceBilling, setApplicationServiceBilling] = useState<ApplicationServiceBilling | null>(null);
-  const [applicationServiceBillingLoadFailed, setApplicationServiceBillingLoadFailed] = useState(false);
+  const [savedApplicationServiceBillingSnapshot, setSavedApplicationServiceBillingSnapshot] =
+    useState<JobApplicationServiceBillingSnapshot | null>(null);
+  const [applicationServiceBillingPreview, setApplicationServiceBillingPreview] =
+    useState<ApplicationServiceBillingPreview | null>(null);
   // U3 follow-up (Codex P2): true only while the current applicationServiceId came
   // from a customer's default, not the user's hand. An auto-filled value must be
   // RE-evaluated when the customer changes (a manual pick is never clobbered).
@@ -1685,32 +1699,68 @@ export default function JobDetail() {
   };
 
   useEffect(() => {
-    if (!APPLICATION_SERVICE_BILLING_DB_READY || isCrew) {
-      setApplicationServiceBilling(null);
-      setApplicationServiceBillingLoadFailed(false);
-      return;
-    }
-    if (!isNew) return;
-    if (!applicationServiceId) {
-      setApplicationServiceBilling(null);
-      setApplicationServiceBillingLoadFailed(false);
-      return;
-    }
+    if (!APPLICATION_SERVICE_BILLING_DB_READY || isCrew || !applicationServiceId) return;
+    const jobKey = isNew ? 'new' : id;
+    if (!jobKey) return;
+    const savedSnapshotMatches = !isNew
+      && savedApplicationServiceBillingSnapshot?.jobId === jobKey
+      && savedApplicationServiceBillingSnapshot.serviceId === applicationServiceId;
+    if (savedSnapshotMatches) return;
+
     let cancelled = false;
-    setApplicationServiceBilling(null);
-    setApplicationServiceBillingLoadFailed(false);
-    void loadApplicationServiceBilling(applicationServiceId).then(async (read) => {
-      if (cancelled || !read.available || !read.billing) return;
-      const namesRead = await loadFieldVendorNames([read.billing.outsideVendorId]);
+    const serviceId = applicationServiceId;
+    setApplicationServiceBillingPreview({ jobKey, serviceId, billing: null, loadFailed: false });
+    void (async () => {
+      const read = await loadApplicationServiceBilling(serviceId);
       if (cancelled) return;
-      const outsideVendor = namesRead.vendors.find((vendor) => vendor.id === read.billing?.outsideVendorId);
-      setApplicationServiceBilling({
-        ...read.billing,
-        outsideCompanyName: namesRead.available ? jobSourceVendorLabel(outsideVendor) : null,
+      if (!read.available || !read.billing) {
+        setApplicationServiceBillingPreview({ jobKey, serviceId, billing: null, loadFailed: true });
+        return;
+      }
+      const vendorDisplay = await loadJobVendorDisplayData({
+        sourceVendorIds: [],
+        includeSourceVendors: false,
+        outsideVendorId: read.billing.outsideVendorId,
+        includeOutsideVendor: true,
+      });
+      if (cancelled) return;
+      setApplicationServiceBillingPreview({
+        jobKey,
+        serviceId,
+        billing: { ...read.billing, outsideCompanyName: vendorDisplay.outsideCompanyName },
+        loadFailed: false,
+      });
+    })().catch((error: unknown) => {
+      if (cancelled) return;
+      setApplicationServiceBillingPreview({ jobKey, serviceId, billing: null, loadFailed: true });
+      Sentry.captureException(toSentryError(error), {
+        tags: { source: 'fetch', page: 'job-detail', context: 'application_service_billing_preview' },
       });
     });
     return () => { cancelled = true; };
-  }, [applicationServiceId, isCrew, isNew]);
+  }, [applicationServiceId, id, isCrew, isNew, savedApplicationServiceBillingSnapshot]);
+
+  const billingJobKey = isNew ? 'new' : id;
+  const savedBillingMatchesSelection = !!applicationServiceId && !isNew
+    && savedApplicationServiceBillingSnapshot?.jobId === billingJobKey
+    && savedApplicationServiceBillingSnapshot?.serviceId === applicationServiceId;
+  const previewMatchesSelection = !!applicationServiceId && !!billingJobKey
+    && applicationServiceBillingPreview?.jobKey === billingJobKey
+    && applicationServiceBillingPreview?.serviceId === applicationServiceId;
+  const applicationServiceBilling = !applicationServiceId
+    ? null
+    : savedBillingMatchesSelection
+      ? savedApplicationServiceBillingSnapshot?.billing ?? null
+      : previewMatchesSelection
+        ? applicationServiceBillingPreview?.billing ?? null
+        : null;
+  const applicationServiceBillingLoadFailed = !applicationServiceId
+    ? false
+    : savedBillingMatchesSelection
+      ? savedApplicationServiceBillingSnapshot?.loadFailed ?? false
+      : previewMatchesSelection
+        ? applicationServiceBillingPreview?.loadFailed ?? false
+        : false;
 
   // Sub-collections
   const [fieldRows, setFieldRows] = useState<FieldRow[]>([]);
@@ -2509,8 +2559,12 @@ export default function JobDetail() {
     setChemicalSourceRead({ jobKey: id!, available: sourceReadCoversRows });
     setSavedSourceVendors(vendorDisplay.sourceVendors);
     setSavedSourceVendorIds(vendorDisplay.sourceVendorIds);
-    setApplicationServiceBilling(savedApplicationServiceBilling);
-    setApplicationServiceBillingLoadFailed(billingColumnsLoadFailed);
+    setSavedApplicationServiceBillingSnapshot({
+      jobId: id!,
+      serviceId: j.application_service_id || null,
+      billing: savedApplicationServiceBilling,
+      loadFailed: billingColumnsLoadFailed,
+    });
     setStatus(j.status);
     setDeletedAt(j.deleted_at ?? null);
     setCustomerId(j.customer_id);
@@ -4731,6 +4785,7 @@ export default function JobDetail() {
                 if (isNew && (!applicationServiceId || svcAutoFilledRef.current)) {
                   const selected = customers.find((c) => c.id === newCustomerId);
                   const def = selected?.default_application_service_id ?? null;
+                  setApplicationServiceBillingPreview(null);
                   setApplicationServiceId(def);
                   svcAutoFilledRef.current = def !== null;
                 }
@@ -4842,6 +4897,7 @@ export default function JobDetail() {
                 // Any change through the picker is the user's hand — from here
                 // on, customer switches must not overwrite it (Codex P2).
                 svcAutoFilledRef.current = false;
+                setApplicationServiceBillingPreview(null);
                 setApplicationServiceId(v);
               }}
               disabled={!canEdit}
@@ -5558,6 +5614,7 @@ export default function JobDetail() {
               legacyContent={
                 <LegacyLoaderWorksheet
                   carrierRateGpa={carrierRateGpa}
+                  carrierRateLabel={!isCrew ? carrierRateSourceLabel(carrierRateGpa, carrierRateOrigin) : null}
                   onCarrierRateChange={handleCarrierRateEdit}
                   loaderVesselId={loaderVesselId}
                   loaderVesselOptions={loaderVesselOptions}

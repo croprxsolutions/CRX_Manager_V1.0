@@ -139,8 +139,8 @@ describe('Job Detail office additions', () => {
   it('labels a rig default or a job-specific carrier value', () => {
     const { rerender } = render(<RigCarrierSourceHint isOffice label="(rig default)" />);
     expect(screen.getByText('(rig default)')).toBeInTheDocument();
-    rerender(<RigCarrierSourceHint isOffice label="(changed for this job)" />);
-    expect(screen.getByText('(changed for this job)')).toBeInTheDocument();
+    rerender(<RigCarrierSourceHint isOffice label="(this job's rate)" />);
+    expect(screen.getByText("(this job's rate)")).toBeInTheDocument();
   });
 
   it('shows the selected service billing status and outside company read-only', () => {

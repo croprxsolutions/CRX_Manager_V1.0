@@ -277,12 +277,13 @@ describe('JobDetail cross-record stale-load guard', () => {
   it('opens the job when the separate billing-column read fails', async () => {
     mockBillingReady.current = true;
     const selectedColumns: unknown[] = [];
+    const jobWithService = makeJob({ ...JOB_A, application_service_id: 'service-1' });
     let jobsReads = 0;
     mockFrom.mockImplementation((table: string) => {
       if (table === 'jobs') {
         jobsReads += 1;
         const result = jobsReads === 1
-          ? { data: JOB_A, error: null }
+          ? { data: jobWithService, error: null }
           : { data: null, error: { message: 'column application_service_bills_customer does not exist' } };
         const chain = buildChain(result);
         chain.select = (columns: unknown) => { selectedColumns.push(columns); return chain; };

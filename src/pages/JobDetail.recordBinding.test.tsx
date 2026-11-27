@@ -154,6 +154,13 @@ vi.mock('../lib/dateUtils', async (orig) => {
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import JobDetail from './JobDetail';
 
+function applicationServicePicker(): HTMLSelectElement {
+  const label = screen.getByText('Application Service');
+  const picker = label.parentElement?.querySelector('select');
+  if (!picker) throw new Error('Application Service picker did not render');
+  return picker;
+}
+
 function makeJob(overrides: Record<string, unknown>) {
   return {
     id: 'job-x',
@@ -360,6 +367,247 @@ describe('JobDetail cross-record binding', () => {
       outsideVendorId: 'vendor-1',
       includeOutsideVendor: true,
     });
+  });
+
+  it('previews a changed service, restores the saved terms when changed back, and hides the summary when cleared', async () => {
+    jobBillingReadiness.ready = true;
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
+      ? { data: {}, error: null }
+      : { data: null, error: null }));
+    mockLoadApplicationServiceBilling.mockImplementation(async (serviceId: string) => ({
+      available: true,
+      billing: {
+        billsCustomer: serviceId === 'service-1',
+        outsideVendorId: serviceId === 'service-1' ? 'vendor-1' : 'vendor-2',
+        outsideCompanyName: null,
+      },
+    }));
+    mockLoadJobVendorDisplayData.mockImplementation(async (args: { outsideVendorId: string | null }) => ({
+      available: true,
+      sourceVendorIds: [],
+      sourceVendors: [],
+      outsideVendorId: args.outsideVendorId,
+      outsideCompanyName: args.outsideVendorId === 'vendor-1' ? 'Saved Supplier (archived)' : 'Current Supplier',
+    }));
+    const savedTermsJob = makeJob({
+      ...JOB_A,
+      application_service_id: 'service-1',
+      application_service_bills_customer: true,
+      application_service_vendor_id: 'vendor-1',
+    });
+    mockFrom.mockImplementation((table: string) => (table === 'jobs'
+      ? buildChain({ data: savedTermsJob, error: null })
+      : table === 'application_services'
+        ? buildChain({ data: [
+          { id: 'service-1', name: 'Saved Service', default_rate_per_acre_cents: 100, is_active: true },
+          { id: 'service-2', name: 'Current Service', default_rate_per_acre_cents: 200, is_active: true },
+        ], error: null })
+        : buildChain({ data: [], error: null })));
+
+    mountAt('/jobs/job-a');
+    expect(await screen.findByText('Billed by CRX: Yes')).toBeTruthy();
+    expect(screen.getByText('Outside company: Saved Supplier (archived)')).toBeTruthy();
+
+    const servicePicker = applicationServicePicker();
+    await screen.findByRole('option', { name: /Current Service/ });
+    fireEvent.change(servicePicker, { target: { value: 'service-2' } });
+    expect(await screen.findByText('Billed by CRX: No')).toBeTruthy();
+    expect(screen.getByText('Outside company: Current Supplier')).toBeTruthy();
+    expect(mockLoadApplicationServiceBilling).toHaveBeenCalledWith('service-2');
+
+    fireEvent.change(servicePicker, { target: { value: 'service-1' } });
+    expect(await screen.findByText('Billed by CRX: Yes')).toBeTruthy();
+    expect(screen.getByText('Outside company: Saved Supplier (archived)')).toBeTruthy();
+
+    fireEvent.change(servicePicker, { target: { value: '' } });
+    expect(screen.queryByText('Billed by CRX: Yes')).toBeNull();
+    expect(screen.queryByText('Billed by CRX: No')).toBeNull();
+    expect(screen.queryByText('Outside company: Saved Supplier (archived)')).toBeNull();
+  });
+
+  it('shows and clears a current-service read failure on a new job', async () => {
+    jobBillingReadiness.ready = true;
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
+      ? { data: {}, error: null }
+      : { data: null, error: null }));
+    mockLoadApplicationServiceBilling.mockResolvedValue({ available: false, billing: null });
+    mockFrom.mockImplementation((table: string) => (table === 'application_services'
+      ? buildChain({ data: [{ id: 'service-1', name: 'Service One', default_rate_per_acre_cents: 100, is_active: true }], error: null })
+      : buildChain({ data: [], error: null })));
+
+    mountAt('/jobs/new');
+    await screen.findByText('Application Service');
+    const servicePicker = applicationServicePicker();
+    await screen.findByRole('option', { name: /Service One/ });
+    fireEvent.change(servicePicker, { target: { value: 'service-1' } });
+    expect(await screen.findByText('Could not load application service billing details.')).toBeTruthy();
+
+    fireEvent.change(servicePicker, { target: { value: '' } });
+    expect(screen.queryByText('Could not load application service billing details.')).toBeNull();
+  });
+
+  it('does not show a billing error or read saved terms for a job without an application service', async () => {
+    jobBillingReadiness.ready = true;
+    const selectedColumns: string[] = [];
+    const jobWithoutService = makeJob({ ...JOB_A, application_service_id: null });
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'jobs') return buildChain({ data: [], error: null });
+      const query = buildChain({ data: jobWithoutService, error: null });
+      query.select = (columns: unknown) => { selectedColumns.push(String(columns)); return query; };
+      return query;
+    });
+
+    mountAt('/jobs/job-a');
+    await screen.findByRole('heading', { name: 'J-AAAA-1001' });
+    expect(screen.queryByText('Could not load application service billing details.')).toBeNull();
+    expect(selectedColumns.some((columns) => columns.includes('application_service_bills_customer'))).toBe(false);
+  });
+
+  it('does not let a previous job service read replace the next job saved snapshot', async () => {
+    jobBillingReadiness.ready = true;
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
+      ? { data: {}, error: null }
+      : { data: null, error: null }));
+    let resolveServiceTwo: (read: { available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null; outsideCompanyName: null } | null }) => void = () => {};
+    const serviceTwoRead = new Promise<{ available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null; outsideCompanyName: null } | null }>((resolve) => {
+      resolveServiceTwo = resolve;
+    });
+    mockLoadApplicationServiceBilling.mockImplementation((serviceId: string) => (
+      serviceId === 'service-2'
+        ? serviceTwoRead
+        : Promise.resolve({ available: false, billing: null })
+    ));
+    mockLoadJobVendorDisplayData.mockImplementation(async (args: { outsideVendorId: string | null }) => ({
+      available: true,
+      sourceVendorIds: [],
+      sourceVendors: [],
+      outsideVendorId: args.outsideVendorId,
+      outsideCompanyName: args.outsideVendorId === 'saved-b' ? 'Saved B Supplier' : 'Other Supplier',
+    }));
+    const jobA = makeJob({
+      ...JOB_A,
+      application_service_id: 'service-1',
+      application_service_bills_customer: true,
+      application_service_vendor_id: 'saved-a',
+    });
+    const jobB = makeJob({
+      ...JOB_B,
+      application_service_id: 'service-2',
+      application_service_bills_customer: true,
+      application_service_vendor_id: 'saved-b',
+    });
+    let jobsReadCount = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'jobs') {
+        jobsReadCount += 1;
+        return buildChain({ data: jobsReadCount <= 2 ? jobA : jobB, error: null });
+      }
+      if (table === 'application_services') {
+        return buildChain({ data: [
+          { id: 'service-1', name: 'Saved Service', default_rate_per_acre_cents: 100, is_active: true },
+          { id: 'service-2', name: 'Current Service', default_rate_per_acre_cents: 200, is_active: true },
+        ], error: null });
+      }
+      return buildChain({ data: [], error: null });
+    });
+
+    const router = mountAt('/jobs/job-a');
+    await screen.findByRole('heading', { name: 'J-AAAA-1001' });
+    const servicePicker = applicationServicePicker();
+    await screen.findByRole('option', { name: /Current Service/ });
+    fireEvent.change(servicePicker, { target: { value: 'service-2' } });
+    await waitFor(() => expect(mockLoadApplicationServiceBilling).toHaveBeenCalledWith('service-2'));
+
+    await act(async () => { await router.navigate('/jobs/job-b'); });
+    await screen.findByRole('heading', { name: 'J-BBBB-2002' });
+    expect(await screen.findByText('Outside company: Saved B Supplier')).toBeTruthy();
+    expect(screen.getByText('Billed by CRX: Yes')).toBeTruthy();
+
+    await act(async () => {
+      resolveServiceTwo({
+        available: true,
+        billing: { billsCustomer: false, outsideVendorId: 'late-current', outsideCompanyName: null },
+      });
+      await serviceTwoRead;
+    });
+    expect(screen.getByText('Outside company: Saved B Supplier')).toBeTruthy();
+    expect(screen.getByText('Billed by CRX: Yes')).toBeTruthy();
+  });
+
+  it('keeps the saved snapshot after a post-save reload if the current-service read finishes late', async () => {
+    jobBillingReadiness.ready = true;
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
+      ? { data: {}, error: null }
+      : fn === 'save_job'
+        ? { data: { job_id: 'job-a' }, error: null }
+        : { data: null, error: null }));
+    let resolveServiceTwo: (read: { available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null; outsideCompanyName: null } | null }) => void = () => {};
+    const serviceTwoRead = new Promise<{ available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null; outsideCompanyName: null } | null }>((resolve) => {
+      resolveServiceTwo = resolve;
+    });
+    mockLoadApplicationServiceBilling.mockImplementation((serviceId: string) => (
+      serviceId === 'service-2'
+        ? serviceTwoRead
+        : Promise.resolve({ available: false, billing: null })
+    ));
+    mockLoadJobVendorDisplayData.mockImplementation(async (args: { outsideVendorId: string | null }) => ({
+      available: true,
+      sourceVendorIds: [],
+      sourceVendors: [],
+      outsideVendorId: args.outsideVendorId,
+      outsideCompanyName: args.outsideVendorId === 'saved-service-2' ? 'Saved Service Two' : 'Saved Service One',
+    }));
+    const originalJob = makeJob({
+      ...JOB_A,
+      application_service_id: 'service-1',
+      application_service_bills_customer: true,
+      application_service_vendor_id: 'saved-service-1',
+    });
+    const savedJob = makeJob({
+      ...JOB_A,
+      application_service_id: 'service-2',
+      application_service_bills_customer: true,
+      application_service_vendor_id: 'saved-service-2',
+    });
+    let jobsReadCount = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'jobs') {
+        jobsReadCount += 1;
+        return buildChain({ data: jobsReadCount <= 2 ? originalJob : savedJob, error: null });
+      }
+      if (table === 'application_services') {
+        return buildChain({ data: [
+          { id: 'service-1', name: 'Saved Service', default_rate_per_acre_cents: 100, is_active: true },
+          { id: 'service-2', name: 'Current Service', default_rate_per_acre_cents: 200, is_active: true },
+        ], error: null });
+      }
+      return buildChain({ data: [], error: null });
+    });
+
+    mountAt('/jobs/job-a');
+    expect(await screen.findByText('Outside company: Saved Service One')).toBeTruthy();
+    const servicePicker = applicationServicePicker();
+    await screen.findByRole('option', { name: /Current Service/ });
+    fireEvent.change(servicePicker, { target: { value: 'service-2' } });
+    await waitFor(() => expect(mockLoadApplicationServiceBilling).toHaveBeenCalledWith('service-2'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_job', expect.objectContaining({
+      p_job_payload: expect.objectContaining({ application_service_id: 'service-2' }),
+    })));
+    const saveCall = mockRpc.mock.calls.find(([fn]) => fn === 'save_job')?.[1] as { p_job_payload: Record<string, unknown> };
+    expect(saveCall.p_job_payload).not.toHaveProperty('application_service_bills_customer');
+    expect(await screen.findByText('Outside company: Saved Service Two')).toBeTruthy();
+
+    await act(async () => {
+      resolveServiceTwo({
+        available: true,
+        billing: { billsCustomer: false, outsideVendorId: 'late-current', outsideCompanyName: null },
+      });
+      await serviceTwoRead;
+    });
+    expect(screen.getByText('Billed by CRX: Yes')).toBeTruthy();
+    expect(screen.getByText('Outside company: Saved Service Two')).toBeTruthy();
   });
 
   it('clears the legacy supplied checkbox when a batch line switches from vendor to CRX stock', async () => {
@@ -681,6 +929,31 @@ describe('JobDetail cross-record binding', () => {
     });
 
     expect(carrierRate.value).toBe('');
+  });
+
+  it('keeps a reopened job carrier rate when the selected rig has a different default', async () => {
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: 8 });
+    mockFrom.mockImplementation((table: string) => (table === 'jobs'
+      ? buildChain({ data: makeJob({ ...JOB_A, vehicle_id: 'rig-a', carrier_rate_gpa: 15 }), error: null })
+      : table === 'vehicles'
+        ? buildChain({ data: [
+          { id: 'rig-a', vehicle_name: 'Rig A', vehicle_type: 'sprayer', status: 'active' },
+          { id: 'rig-b', vehicle_name: 'Rig B', vehicle_type: 'sprayer', status: 'active' },
+        ], error: null })
+        : buildChain({ data: [], error: null })));
+
+    mountAt('/jobs/job-a');
+    await screen.findByRole('heading', { name: 'J-AAAA-1001' });
+    const carrierRate = await screen.findByPlaceholderText('e.g. 15') as HTMLInputElement;
+    expect(carrierRate.value).toBe('15');
+    expect(screen.getByText("(this job's rate)")).toBeTruthy();
+
+    const vehiclePicker = screen.getByText('Vehicle').parentElement?.querySelector('select') as HTMLSelectElement;
+    await screen.findByRole('option', { name: /Rig B/ });
+    fireEvent.change(vehiclePicker, { target: { value: 'rig-b' } });
+    await waitFor(() => expect(mockLoadVehicleCarrierDefault).toHaveBeenCalledWith('rig-b'));
+    await waitFor(() => expect(carrierRate.value).toBe('15'));
+    expect(screen.getByText("(this job's rate)")).toBeTruthy();
   });
 
   it('keeps a carrier rate the user cleared while the rig default was still loading', async () => {

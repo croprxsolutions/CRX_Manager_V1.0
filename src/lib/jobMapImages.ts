@@ -577,12 +577,17 @@ async function customerNamesById(customerIds: string[], signal: AbortSignal): Pr
   return names;
 }
 
-interface FieldHazardPin { identities: string[]; label: string; feature: BoundaryFeature }
+interface FieldHazardLocation {
+  identities: string[];
+  feature: BoundaryFeature & { geometry: PointGeometry };
+}
 
 const HAZARD_PIN_LABELS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+// Reserve room for the whole medium pin, including the letter, in the fitted image.
+const HAZARD_PIN_SPACING_PX = 56;
 
-function fieldObstacleFeatures(markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[]): FieldHazardPin[] {
-  const pins = new Map<string, FieldHazardPin>();
+function groupFieldHazardLocations(markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[]): FieldHazardLocation[] {
+  const pins = new Map<string, FieldHazardLocation>();
   for (const { id, point_geojson } of markers) {
     if (!isFieldObstaclePoint(point_geojson)) continue;
     const [longitude, latitude] = point_geojson.coordinates;
@@ -593,19 +598,48 @@ function fieldObstacleFeatures(markers: readonly Pick<FieldObstacle, 'id' | 'poi
       existing.identities.push(identity);
       continue;
     }
-    const label = HAZARD_PIN_LABELS[pins.size];
-    if (!label) continue;
     pins.set(location, {
       identities: [identity],
-      label,
       feature: {
         type: 'Feature',
-        properties: { 'marker-color': '#dc2626', 'marker-size': 'medium', 'marker-symbol': label.toLowerCase() },
+        properties: { 'marker-color': '#dc2626', 'marker-size': 'medium' },
         geometry: { type: 'Point', coordinates: [longitude, latitude] },
       },
     });
   }
   return [...pins.values()];
+}
+
+function fieldObstacleFeatures(
+  markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[],
+  field: ParsedJobField,
+  options: BuildStaticUrlOptions,
+) {
+  const locations = groupFieldHazardLocations(markers);
+  if (locations.length === 0) return [];
+  // Fitting all candidates gives a conservative scale. Dropping a point can only shrink the bounds.
+  const bounds = geometryBounds([boundaryFeature(field, false), ...locations.map(({ feature }) => feature)]);
+  if (!bounds) return [];
+  const scale = Math.min(
+    (options.width - options.padding * 2) / (bounds.maxLongitude - bounds.minLongitude),
+    (options.height - options.padding * 2) / (bounds.maxMercatorLatitude - bounds.minMercatorLatitude),
+  );
+  if (scale <= 0) return [];
+
+  const selected: Array<FieldHazardLocation & { label: string; x: number; y: number }> = [];
+  for (const location of locations) {
+    const label = HAZARD_PIN_LABELS[selected.length];
+    if (!label) break;
+    const [lon, lat] = location.feature.geometry.coordinates;
+    const x = (lon - bounds.minLongitude) * scale;
+    const y = (mapMercatorY(lat) - bounds.minMercatorLatitude) * scale;
+    const overlaps = selected.some((pin) => Math.abs(x - pin.x) < HAZARD_PIN_SPACING_PX
+      && Math.abs(y - pin.y) < HAZARD_PIN_SPACING_PX);
+    if (overlaps) continue;
+    location.feature.properties['marker-symbol'] = label.toLowerCase();
+    selected.push({ ...location, label, x, y });
+  }
+  return selected;
 }
 
 /**
@@ -783,7 +817,7 @@ async function collectJobMapImages(
       const hazards = await opts.hazards;
       while (!signal.aborted && nextField < fields.length) {
         const field = fields[nextField++];
-        const fieldObstacles = fieldObstacleFeatures(hazards.get(field.id)?.markers ?? []);
+        const fieldObstacles = fieldObstacleFeatures(hazards.get(field.id)?.markers ?? [], field, perFieldOptions);
         const image = buildStaticImageUrl([field], fieldObstacles.map((pin) => pin.feature), perFieldOptions);
         if (!image) {
           (result.tooDetailedFields ??= []).push(field.id);

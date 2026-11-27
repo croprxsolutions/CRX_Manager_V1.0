@@ -124,7 +124,7 @@ describe('fetchJobMapImages', () => {
     expect(result?.perField[0].acres).toBe(10);
   });
 
-  it('labels distinct locations in a close-up and shares a pin for co-located hazards', async () => {
+  it('keeps spaced labels, shares exact locations, and leaves an overlapping distinct hazard unplotted', async () => {
     setupRpc();
     const hazards = Promise.resolve(new Map([['field-1', { markers: [{
         id: 'obstacle-1',
@@ -136,7 +136,9 @@ describe('fetchJobMapImages', () => {
         created_at: '2026-07-11T12:00:00Z',
         updated_at: '2026-07-11T12:00:00Z',
     }, { id: 'same-location', point_geojson: hazardPoint }, {
-      id: 'east-location', point_geojson: { type: 'Point' as const, coordinates: [-89.03, 39.17] as [number, number] },
+      id: 'near-location', point_geojson: { type: 'Point' as const, coordinates: [-89.03998, 39.16] as [number, number] },
+    }, {
+      id: 'east-location', point_geojson: { type: 'Point' as const, coordinates: [-89.02, 39.18] as [number, number] },
     }] }]]));
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
@@ -150,7 +152,7 @@ describe('fetchJobMapImages', () => {
     expect(result?.perField[0].hazardPins).toEqual([
       { identity: JSON.stringify(['obstacle-1', -89.04, 39.16]), label: 'A' },
       { identity: JSON.stringify(['same-location', -89.04, 39.16]), label: 'A' },
-      { identity: JSON.stringify(['east-location', -89.03, 39.17]), label: 'B' },
+      { identity: JSON.stringify(['east-location', -89.02, 39.18]), label: 'B' },
     ]);
     expect(mockFrom).not.toHaveBeenCalledWith('field_obstacles');
     const url = String(mockFetch.mock.calls[0][0]);
@@ -210,7 +212,10 @@ describe('fetchJobMapImages', () => {
     setupRpc(JSON.stringify({ type: 'Polygon', coordinates: [ring] }));
     const markers = Array.from({ length: 26 }, (_, i) => ({
       id: `obstacle-${i}`,
-      point_geojson: { type: 'Point' as const, coordinates: [-89.05 + i / 10_000, 39.15] as [number, number] },
+      point_geojson: {
+        type: 'Point' as const,
+        coordinates: [-89.05 + (i % 6 - 2.5) * 0.012, 39.15 + (Math.floor(i / 6) - 2) * 0.012] as [number, number],
+      },
     }));
     const hazards = Promise.resolve(new Map([['field-1', { markers }]]));
     const mockFetch = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['png'], { type: 'image/png' }) });

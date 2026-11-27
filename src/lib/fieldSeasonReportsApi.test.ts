@@ -166,6 +166,29 @@ describe('field season reports API', () => {
     expect(result.rows[1]).toMatchObject({ applicationServiceId: null, serviceName: null });
   });
 
+  it('keeps only the first row for duplicate work entries and counts later copies as skipped', async () => {
+    mockPagedRows([
+      { ...validAcresRow, acres: '110' },
+      { ...validAcresRow, acres: '110' },
+    ]);
+
+    const result = await loadSeasonAcresReport(2027);
+
+    expect(result.status).toBe('available');
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({ acres: '110', acresHundredths: 11000n });
+    expect(result.skippedCount).toBe(1);
+  });
+
+  it('skips acres rows with impossible spray dates', async () => {
+    mockPagedRows([{ ...validAcresRow, spray_date: '2027-02-30' }]);
+
+    const result = await loadSeasonAcresReport(2027);
+
+    expect(result.rows).toHaveLength(0);
+    expect(result.skippedCount).toBe(1);
+  });
+
   it('preserves decimal acre strings and rounds them half-up to integer hundredths', async () => {
     mockPagedRows([{ ...validAcresRow, acres: '1.005' }]);
 

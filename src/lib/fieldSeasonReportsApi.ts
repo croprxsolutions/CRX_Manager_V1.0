@@ -185,14 +185,24 @@ export function isMissingRpc(error: unknown, rpcName: string, dbReady = FIELD_SE
 function readRows<T>(
   value: unknown,
   parseRow: (row: Record<string, unknown>) => T | null,
+  uniqueKey?: (row: Record<string, unknown>) => string | null,
 ): { rows: T[]; skippedCount: number } {
   if (!Array.isArray(value)) return { rows: [], skippedCount: 0 };
   let skippedCount = 0;
   const rows: T[] = [];
+  const seenKeys = new Set<string>();
   for (const item of value) {
     if (!isRecord(item)) {
       skippedCount += 1;
       continue;
+    }
+    const key = uniqueKey?.(item);
+    if (key !== undefined && key !== null) {
+      if (seenKeys.has(key)) {
+        skippedCount += 1;
+        continue;
+      }
+      seenKeys.add(key);
     }
     const parsed = parseRow(item);
     if (!parsed) {
@@ -257,6 +267,7 @@ function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow
   const requiredText = { workEntryId, sprayDate, jobId, customerId, customerName };
   if (
     !hasRequiredText(requiredText) ||
+    !sprayDate || !isValidReportDate(sprayDate) ||
     !isNullOrNonEmptyString(row.field_id) || !isNullOrNonEmptyString(row.field_name) ||
     (fieldId !== null && rawFieldName === null) || !note.valid ||
     !parsedAcres || !hasValidServiceFields(row, applicationServiceId, serviceName) ||
@@ -347,6 +358,7 @@ function finishReport<T>(
   rpcName: string,
   parseRow: (row: Record<string, unknown>) => T | null,
   assertResult: (data: unknown) => unknown,
+  uniqueKey?: (row: Record<string, unknown>) => string | null,
 ): ReportReadResult<T> {
   const { data, error } = result;
   if (error) {
@@ -354,7 +366,7 @@ function finishReport<T>(
     throw error;
   }
   const rows = assertResult(data);
-  return { status: 'available', ...readRows(rows, parseRow) };
+  return { status: 'available', ...readRows(rows, parseRow, uniqueKey) };
 }
 
 export async function loadSeasonAcresReport(
@@ -383,6 +395,7 @@ export async function loadSeasonAcresReport(
     'field_season_acres_report',
     parseSeasonAcresRow,
     (result) => assertRpcResult<unknown>(result, 'field_season_acres_report'),
+    (row) => nonEmptyString(row.work_entry_id),
   );
 }
 

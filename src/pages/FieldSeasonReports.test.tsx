@@ -137,6 +137,19 @@ describe('FieldSeasonReports', () => {
     expect(screen.getAllByText('0.30 ac')).toHaveLength(2);
   });
 
+  it('shows first-copy acres and blocks export when a duplicate work entry was skipped', async () => {
+    mocks.loadSeasonAcresReport.mockResolvedValue({
+      status: 'available',
+      rows: [{ ...acresRows[0], acres: 110, acresHundredths: 11000n }],
+      skippedCount: 1,
+    });
+    render(<FieldSeasonReports />);
+
+    expect(await screen.findByText('1 work entry · 110.00 ac total')).toBeInTheDocument();
+    expect(screen.getByText('1 rows could not be read and are not in these totals — tell the office admin')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download CSV' })).toBeDisabled();
+  });
+
   it('sums exact acres before rounding once and includes work without an assigned field', async () => {
     const rows = [
       { ...acresRows[0], acres: '49.004', acresHundredths: 4900n, fieldId: null, fieldName: 'Field not assigned yet', note: 'Low spot by the gate' },
@@ -159,6 +172,7 @@ describe('FieldSeasonReports', () => {
     const unassignedRow = await screen.findByRole('row', { name: /Grower 1 · Field not assigned yet · 49\.00 ac/ });
     expect(within(unassignedRow).getByText('Field not assigned yet')).toBeInTheDocument();
     expect(unassignedRow.querySelector('[data-label="Field"]')).toHaveTextContent('Field not assigned yet · Low spot by the gate');
+    expect(within(unassignedRow).getByText(/Low spot by the gate/)).toHaveClass('print:hidden');
     expect(screen.getByText('2 work entries · 59.01 ac total')).toBeInTheDocument();
     expect(screen.getAllByText('59.01 ac')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
@@ -187,10 +201,10 @@ describe('FieldSeasonReports', () => {
     expect(growerSection).not.toBeNull();
     expect(serviceSection).not.toBeNull();
     const growerRows = within(growerSection!).getAllByRole('row');
-    expect(within(growerRows[1]).getByText('Green Acres')).toBeInTheDocument();
-    expect(within(growerRows[1]).getByText('Green Acres').closest('td')).toHaveAttribute('data-label', 'Grower');
+    expect(within(growerRows[1]).getByText('Green Acres [J-1001]')).toBeInTheDocument();
+    expect(within(growerRows[1]).getByText('Green Acres [J-1001]').closest('td')).toHaveAttribute('data-label', 'Grower');
     expect(within(growerRows[1]).getByText('10.00 ac')).toBeInTheDocument();
-    expect(within(growerRows[2]).getByText('Green Acres')).toBeInTheDocument();
+    expect(within(growerRows[2]).getByText('Green Acres [J-1002]')).toBeInTheDocument();
     expect(within(growerRows[2]).getByText('20.00 ac')).toBeInTheDocument();
 
     const serviceRows = within(serviceSection!).getAllByRole('row');
@@ -446,6 +460,7 @@ describe('FieldSeasonReports', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
 
     const sharedRow = await screen.findByRole('row', { name: /J-1001, J-1002 · Grower 1, Grower 2/ });
+    expect(sharedRow.closest('table')?.parentElement).toHaveClass('overflow-x-auto');
     expect(within(sharedRow).getByText('10 gal')).toBeInTheDocument();
     expect(within(sharedRow).getByText('Vendor V')).toBeInTheDocument();
     expect(within(sharedRow).getByText('2')).toBeInTheDocument();
@@ -493,7 +508,7 @@ describe('FieldSeasonReports', () => {
     expect(unlinkedRow).toHaveClass('bg-amber-50');
   });
 
-  it('shows blend confirmation timestamps as Chicago calendar dates', async () => {
+  it('shows blend confirmation timestamps as Chicago calendar dates and times', async () => {
     mocks.loadBlendReport.mockResolvedValue({
       status: 'available',
       rows: [{ ...blendRows[0], confirmedAt: '2027-04-12T02:00:00Z' }],
@@ -502,9 +517,40 @@ describe('FieldSeasonReports', () => {
     render(<FieldSeasonReports />);
     fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
 
-    const row = await screen.findByRole('row', { name: /2027-04-11 · Rig 1/ });
-    expect(within(row).getByText('2027-04-11')).toBeInTheDocument();
-    expect(within(row).getByText('2027-04-11').closest('td')).toHaveAttribute('data-label', 'Date');
+    const row = await screen.findByRole('row', { name: /2027-04-11 21:00 · Rig 1/ });
+    expect(within(row).getByText('2027-04-11 21:00')).toBeInTheDocument();
+    expect(within(row).getByText('2027-04-11 21:00').closest('td')).toHaveAttribute('data-label', 'Date');
+  });
+
+  it('distinguishes same-day loads by local confirmation time on screen, in print, and in CSV', async () => {
+    const rows = [
+      { ...blendRows[0], loadId: 'load-first', loadInputId: 'input-first', confirmedAt: '2027-04-12T10:00:00Z' },
+      { ...blendRows[0], loadId: 'load-second', loadInputId: 'input-second', confirmedAt: '2027-04-12T11:00:00Z' },
+    ];
+    const blobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      keepCsvBlob(blobs, blob);
+      return `blob:confirmed-${blobs.length}`;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+    mocks.loadBlendReport.mockResolvedValue({ status: 'available', rows, skippedCount: 0 });
+    render(<FieldSeasonReports />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
+
+    const firstRow = await screen.findByRole('row', { name: /2027-04-12 05:00 · Rig 1/ });
+    const secondRow = await screen.findByRole('row', { name: /2027-04-12 06:00 · Rig 1/ });
+    expect(within(firstRow).getByText('2027-04-12 05:00')).toBeInTheDocument();
+    expect(within(secondRow).getByText('2027-04-12 06:00')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Print' }));
+    expect(print).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    await waitFor(() => expect(blobs).toHaveLength(1));
+    const csv = await readBlob(blobs[0]);
+    expect(csv).toContain('"2027-04-12","2027-04-12 05:00","Rig 1"');
+    expect(csv).toContain('"2027-04-12","2027-04-12 06:00","Rig 1"');
   });
 
   it('prints and downloads the season and blend CSV contents', async () => {
@@ -532,8 +578,8 @@ describe('FieldSeasonReports', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     await waitFor(() => expect(blobs).toHaveLength(2));
     const blendCsv = await readBlob(blobs[1]);
-    expect(blendCsv).toContain('"Date","Rig","Job(s)","Grower(s)","Product","Amount","Unit","Sourced from","Linked work count","Linked entries"');
-    expect(blendCsv).toContain('"2027-04-12","Rig 1","J-1001, J-1002","Grower 1, Grower 2","Z",10,"gal","Vendor V",2,"Field A (2027-04-11); Field not assigned yet (2027-04-12)"');
+    expect(blendCsv).toContain('"Date","Confirmed","Rig","Job(s)","Grower(s)","Product","Amount","Unit","Sourced from","Linked work count","Linked entries"');
+    expect(blendCsv).toContain('"2027-04-12","2027-04-12 05:00","Rig 1","J-1001, J-1002","Grower 1, Grower 2","Z",10,"gal","Vendor V",2,"Field A (2027-04-11); Field not assigned yet (2027-04-12)"');
   });
 
   it('prints and names exports with the active report scope', async () => {

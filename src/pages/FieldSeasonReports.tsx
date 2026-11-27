@@ -7,9 +7,9 @@ import SectionCard from '../components/ui/SectionCard';
 import { useToast } from '../components/ui/Toast';
 import { Sentry } from '../lib/sentry';
 import { exportToCSV } from '../lib/csvExport';
-import { todayInBusinessTz } from '../lib/dateUtils';
 import { loadBlendReport, loadSeasonAcresReport, reportDateRangeError, sumExactAcresToHundredths } from '../lib/fieldSeasonReportsApi';
 import type { BlendReportJob, BlendReportRow, ReportReadResult, SeasonAcresReportRow } from '../lib/fieldSeasonReportsApi';
+import { businessDateOnly, businessDateTime, businessTimeOnly, growerDisplayNames } from '../lib/fieldSeasonReportFormatting';
 import { computeSeason } from '../utils/season';
 import FieldSeasonReportControls, { type ServiceOption } from '../components/reports/FieldSeasonReportControls';
 
@@ -26,6 +26,7 @@ type SeasonCsvRow = Record<string, unknown> & {
 };
 type BlendCsvRow = Record<string, unknown> & {
   date: string;
+  confirmed: string;
   rig: string;
   jobs: string;
   growers: string;
@@ -63,10 +64,6 @@ function formatProductList(row: SeasonAcresReportRow): string {
 
 function dateOnly(value: string): string {
   return value.slice(0, 10);
-}
-
-function businessDateOnly(timestamp: string): string {
-  return todayInBusinessTz(new Date(timestamp));
 }
 
 function blendSource(row: BlendReportRow): string {
@@ -232,7 +229,8 @@ function SeasonAcresPanel({ rows }: { rows: SeasonAcresReportRow[] }) {
       ? formatServiceName(row)
       : serviceLabels.get(servicePairKey(row.applicationServiceId, row.outsideVendorId)) ?? formatServiceName(row),
   );
-  const growerTotals = summarizeAcres(rows, (row) => row.customerId, (row) => row.customerName);
+  const growerNames = growerDisplayNames(rows);
+  const growerTotals = summarizeAcres(rows, (row) => row.customerId, (row) => growerNames.get(row.customerId) ?? row.customerName);
   const totalAcresHundredths = sumExactAcresToHundredths(rows.map((row) => row.acres));
   return (
     <div className="space-y-5">
@@ -256,7 +254,7 @@ function SeasonAcresPanel({ rows }: { rows: SeasonAcresReportRow[] }) {
 
 function BlendTable({ rows }: { rows: BlendReportRow[] }) {
   return (
-    <div className="px-4 pb-4 sm:px-5">
+    <div className="overflow-x-auto px-4 pb-4 sm:px-5">
       <table className="phone-stack w-full text-sm">
         <thead>
           <tr>
@@ -277,9 +275,10 @@ function BlendTable({ rows }: { rows: BlendReportRow[] }) {
             const growers = blendGrowers(row);
             const hasNoLinkedWork = row.linkedWork.length === 0;
             const date = businessDateOnly(row.confirmedAt);
+            const time = businessTimeOnly(row.confirmedAt);
             const source = blendSource(row);
             const linkedWork = blendLinkedWork(row);
-            const spokenRow = `${date} · ${row.vehicleName || 'Rig not listed'} · ${jobNames} · ${growers} · ${row.productName} · ${formatAmount(row.amount)} ${row.unit} · sourced from ${source} · ${row.linkedWorkCount} linked work · ${linkedWork}`;
+            const spokenRow = `${date} ${time} · ${row.vehicleName || 'Rig not listed'} · ${jobNames} · ${growers} · ${row.productName} · ${formatAmount(row.amount)} ${row.unit} · sourced from ${source} · ${row.linkedWorkCount} linked work · ${linkedWork}`;
             return (
               <tr
                 key={row.loadInputId}
@@ -287,7 +286,7 @@ function BlendTable({ rows }: { rows: BlendReportRow[] }) {
                 data-no-work={hasNoLinkedWork ? 'true' : 'false'}
                 className={hasNoLinkedWork ? 'border-l-4 border-amber-500 bg-amber-50' : undefined}
               >
-                <td data-label="Date">{date}</td>
+                <td data-label="Date">{date} {time}</td>
                 <td data-label="Rig">{row.vehicleName || 'Rig not listed'}</td>
                 <td data-label="Job(s)">{jobNames}</td>
                 <td data-label="Grower(s)">{growers}</td>
@@ -387,6 +386,7 @@ function toSeasonCsvRows(rows: SeasonAcresReportRow[]): SeasonCsvRow[] {
 function toBlendCsvRows(rows: BlendReportRow[]): BlendCsvRow[] {
   return rows.map((row) => ({
     date: businessDateOnly(row.confirmedAt),
+    confirmed: businessDateTime(row.confirmedAt),
     rig: row.vehicleName || 'Rig not listed',
     jobs: blendJobs(row),
     growers: blendGrowers(row),
@@ -421,6 +421,7 @@ function exportBlendCsv(rows: BlendReportRow[], season: number, fromDate: string
     : '';
   exportToCSV(toBlendCsvRows(rows), [
     { key: 'date', header: 'Date' },
+    { key: 'confirmed', header: 'Confirmed' },
     { key: 'rig', header: 'Rig' },
     { key: 'jobs', header: 'Job(s)' },
     { key: 'growers', header: 'Grower(s)' },

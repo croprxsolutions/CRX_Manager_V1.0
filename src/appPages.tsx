@@ -367,7 +367,7 @@ export const APP_PAGES = [
     routes: [{ path: 'commission-payments', element: <CommissionPayments /> }],
   },
   {
-    key: 'rebates', label: 'Rebates', category: 'Money', roles: ['admin'],
+    key: 'rebates', label: 'Rebates', category: 'Money', roles: ['admin', 'sales_rep'],
     routes: [{ path: 'rebates', element: <Rebates /> }],
   },
   {

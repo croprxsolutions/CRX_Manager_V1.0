@@ -126,6 +126,15 @@ export default function Rebates() {
   const [deleteClaimConfirmOpen, setDeleteClaimConfirmOpen] = useState(false);
   const [deleteClaimTarget, setDeleteClaimTarget] = useState<{ id: string; number: string } | null>(null);
 
+  useEffect(() => {
+    if (isAdmin) return;
+    setPModalOpen(false);
+    setDeleteProgramConfirmOpen(false);
+    setDeleteProgramTarget(null);
+    setDeleteClaimConfirmOpen(false);
+    setDeleteClaimTarget(null);
+  }, [isAdmin]);
+
   const fetchLookups = async () => {
     const [prodRes, custRes, ordRes] = await Promise.all([
       fetchAllRows((from, to) => supabase.from('products').select('id, product_name, sku, vendor, manufacturer, unit_size, packaging_variant, container_size, container_unit, inventory_unit, return_policy, is_full_tote_only, product_family:product_families(name)', { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to)),
@@ -228,6 +237,7 @@ export default function Rebates() {
   };
 
   const openEditProgram = (p: ProgramRow) => {
+    if (!isAdmin) return;
     setPEditId(p.id);
     setPForm({
       program_name: p.program_name,
@@ -247,6 +257,7 @@ export default function Rebates() {
   };
 
   const handleSaveProgram = async () => {
+    if (!isAdmin) return;
     if (!pForm.program_name || !pForm.manufacturer || !pForm.start_date || !pForm.end_date) {
       toast('error', 'Fill in required fields');
       return;
@@ -292,7 +303,7 @@ export default function Rebates() {
   const openAddClaim = () => {
     // Codex P2 fix (PR #59, 2026-05-16): reset the createClaimKey on every
     // modal open. Without this, if claim A succeeds but the response is
-    // lost, then the admin reopens/edits the form and submits claim B,
+    // lost, then the user reopens or edits the form and submits claim B,
     // both calls share the same page-scoped key and the server replays
     // A's cached result without inserting claim B.
     createClaimKey.resetKey();
@@ -364,6 +375,7 @@ export default function Rebates() {
   };
 
   const updateClaimStatus = async (claimId: string, newStatus: RebateClaimStatus) => {
+    if (!isAdmin) return;
     const scope = `${claimId}:${newStatus}`;
     let idempotencyKey = transitionKeysRef.current.get(scope);
     if (!idempotencyKey) {
@@ -413,7 +425,7 @@ export default function Rebates() {
   };
 
   const doDeleteProgram = async () => {
-    if (!deleteProgramTarget) return;
+    if (!isAdmin || !deleteProgramTarget) return;
     const { id: programId, name: programName } = deleteProgramTarget;
     setDeleteProgramConfirmOpen(false);
     setDeleteProgramTarget(null);
@@ -440,7 +452,7 @@ export default function Rebates() {
   };
 
   const doDeleteClaim = async () => {
-    if (!deleteClaimTarget) return;
+    if (!isAdmin || !deleteClaimTarget) return;
     const { id: claimId, number: claimNumber } = deleteClaimTarget;
     setDeleteClaimConfirmOpen(false);
     setDeleteClaimTarget(null);
@@ -472,9 +484,11 @@ export default function Rebates() {
       header: 'Program',
       sortable: true,
       render: (r) => (
-        <button onClick={() => openEditProgram(r)} className="font-medium text-crx-green hover:underline text-left">
-          {r.program_name}
-        </button>
+        isAdmin ? (
+          <button onClick={() => openEditProgram(r)} className="font-medium text-crx-green hover:underline text-left">
+            {r.program_name}
+          </button>
+        ) : <span className="font-medium">{r.program_name}</span>
       ),
     },
     { key: 'manufacturer', header: 'Manufacturer', sortable: true },
@@ -566,8 +580,7 @@ export default function Rebates() {
     {
       key: 'id',
       header: 'Actions',
-      render: (r) => {
-        if (!isAdmin) return null;
+      render: (r: ClaimRow) => {
         return (
           <div className="flex items-center gap-1">
             {r.status === 'pending' && (
@@ -720,12 +733,12 @@ export default function Rebates() {
               searchPlaceholder="Search programs..."
               searchKeys={['program_name', 'manufacturer']}
               emptyTitle="No rebate programs"
-              emptyDescription="Create a rebate program to start tracking manufacturer rebates."
+              emptyDescription="Programs appear here once an administrator adds them."
             />
           )}
           {tab === 'claims' && (
             <DataTable<ClaimRow>
-              columns={claimColumns}
+              columns={claimColumns.filter((column) => isAdmin || column.key !== 'id')}
               data={filteredClaims}
               loading={loading}
               searchable
@@ -739,7 +752,7 @@ export default function Rebates() {
       </Card>
 
       {/* ========== PROGRAM MODAL ========== */}
-      <Modal open={pModalOpen} onClose={() => setPModalOpen(false)} title={pEditId ? 'Edit Rebate Program' : 'New Rebate Program'} size="large">
+      <Modal open={isAdmin && pModalOpen} onClose={() => setPModalOpen(false)} title={pEditId ? 'Edit Rebate Program' : 'New Rebate Program'} size="large">
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <Input
@@ -855,7 +868,7 @@ export default function Rebates() {
 
       {/* Confirm Modals */}
       <ConfirmModal
-        open={deleteProgramConfirmOpen}
+        open={isAdmin && deleteProgramConfirmOpen}
         onClose={() => { setDeleteProgramConfirmOpen(false); setDeleteProgramTarget(null); }}
         onConfirm={doDeleteProgram}
         title="Delete Rebate Program"
@@ -864,7 +877,7 @@ export default function Rebates() {
         variant="danger"
       />
       <ConfirmModal
-        open={deleteClaimConfirmOpen}
+        open={isAdmin && deleteClaimConfirmOpen}
         onClose={() => { setDeleteClaimConfirmOpen(false); setDeleteClaimTarget(null); }}
         onConfirm={doDeleteClaim}
         title="Delete Rebate Claim"

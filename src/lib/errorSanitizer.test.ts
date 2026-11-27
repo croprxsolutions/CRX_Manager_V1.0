@@ -12,6 +12,13 @@ describe('sanitizeError', () => {
       .toBe('The purchase order line details could not be verified. Reload the purchase order and try again');
   });
 
+  it('explains how to correct mismatched rebate claim links', () => {
+    expect(sanitizeError({ message: 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' }))
+      .toBe('Choose a customer billed on the selected order');
+    expect(sanitizeError({ message: 'REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH' }))
+      .toBe('The selected product does not match this rebate program. Choose the product named in the program');
+  });
+
   it('keeps document-link errors actionable and strips control characters', () => {
     expect(sanitizeError({ message: 'BRAND_DOCUMENT_URL_BLOCKED: Use a manufacturer link.\tChoose another URL.' }))
       .toBe('Use a manufacturer link. Choose another URL.');

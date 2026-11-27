@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   insertedProgram: null as Record<string, unknown> | null,
   ranges: [] as Array<[number, number]>,
+  role: 'admin',
 }));
 
 const siblings = [
@@ -75,7 +76,7 @@ vi.mock('../lib/db', () => ({
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'admin-1' }, role: 'admin' }),
+  useAuth: () => ({ profile: { id: 'fixture-user' }, role: mocks.role }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -103,6 +104,7 @@ describe('Rebates Product identity writers', () => {
     vi.clearAllMocks();
     mocks.insertedProgram = null;
     mocks.ranges = [];
+    mocks.role = 'admin';
     mocks.rpc.mockResolvedValue({
       data: { claim_id: 'claim-1', claim_number: 'RC-1' },
       error: null,
@@ -111,6 +113,9 @@ describe('Rebates Product identity writers', () => {
       if (table === 'products') return query(siblings);
       if (table === 'customers') return query([]);
       if (table === 'orders') return query([]);
+      if (table === 'rebate_claims' && mocks.role === 'sales_rep') {
+        return query([{ id: 'fixture-claim', claim_number: 'RC-ROLE', quantity: 1, status: 'pending', claim_amount_cents: 7200 }]);
+      }
       if (table === 'rebate_programs') {
         return query([{
           id: 'program-1',
@@ -126,6 +131,20 @@ describe('Rebates Product identity writers', () => {
       }
       return query([]);
     });
+  });
+
+  it('shows a sales rep programs and claim amounts without offering admin management', async () => {
+    mocks.role = 'sales_rep';
+    render(<Rebates />);
+    expect(await screen.findByText('Program One', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /add program|program one|edit|delete/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /^claims$/i }));
+    expect(await screen.findByText('RC-ROLE', { exact: true })).toBeInTheDocument();
+    expect(screen.getAllByText('$72.00', { exact: true }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: /new claim/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(submit|approve|mark paid|delete claim)$/i })).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull();
   });
 
   it('distinguishes same-name siblings and inserts exact Product UUID B for a program', async () => {
@@ -149,7 +168,8 @@ describe('Rebates Product identity writers', () => {
     })));
   });
 
-  it('distinguishes same-name siblings and sends exact Product UUID B to create_rebate_claim', async () => {
+  it('lets a sales rep create a claim with the exact Product UUID and retry key', async () => {
+    mocks.role = 'sales_rep';
     render(<Rebates />);
     fireEvent.click(await screen.findByRole('button', { name: /^claims$/i }));
     fireEvent.click(await screen.findByRole('button', { name: /new claim/i }));
@@ -168,7 +188,7 @@ describe('Rebates Product identity writers', () => {
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
       'create_rebate_claim',
-      expect.objectContaining({ p_product_id: 'product-b' }),
+      expect.objectContaining({ p_product_id: 'product-b', p_claim_amount_cents: 2500, p_idempotency_key: 'idem-1' }),
     ));
   });
 

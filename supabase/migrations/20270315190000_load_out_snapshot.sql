@@ -57,22 +57,23 @@ BEGIN
     GROUP BY d.product_id
   ), positions AS (
     SELECT product_id, COALESCE(s.product_name, d.product_name) AS product_name,
-           s.free_now, COALESCE(s.inbound, 0) AS inbound, s.free_now + s.inbound AS net,
+           s.free_now, COALESCE(s.inbound, 0) AS inbound, s.free_now + COALESCE(s.inbound, 0) AS net,
            COALESCE(s.reorder_point, 0) AS reorder_point, COALESCE(d.owed, 0) AS owed
     FROM jsonb_to_recordset(v_stock) AS s(product_id uuid, product_name text, free_now numeric, inbound numeric, reorder_point numeric)
     FULL JOIN demand d USING (product_id)
   )
-  SELECT COALESCE(jsonb_agg(result ORDER BY result.product_id), '[]'::jsonb) INTO v_positions
+  SELECT COALESCE(jsonb_agg(result ORDER BY result.net IS NOT NULL,
+    result.net - GREATEST(result.reorder_point, result.owed), result.product_id), '[]'::jsonb) INTO v_positions
   FROM (
     SELECT p.*,
            CASE WHEN p.free_now IS NULL THEN 'unknown'
                 WHEN p.free_now >= p.owed THEN 'ready'
                 WHEN p.net >= p.owed THEN 'po'
                 ELSE 'short' END AS status,
-           GREATEST(p.owed - p.net, 0) AS short_by,
+           CASE WHEN p.net IS NOT NULL THEN GREATEST(p.owed - p.net, 0) END AS short_by,
            CASE WHEN p.net IS NULL THEN CASE WHEN p.owed > 0 THEN 'unknown' END
-                WHEN p.net < p.owed THEN 'reorder'
-                WHEN p.reorder_point > 0 AND p.net <= p.reorder_point THEN 'low' END AS low_stock
+                WHEN p.owed > 0 AND p.net < p.owed THEN 'reorder'
+                WHEN p.net < 0 OR (p.reorder_point > 0 AND p.net <= p.reorder_point) THEN 'low' END AS low_stock
     FROM positions p
   ) result;
 

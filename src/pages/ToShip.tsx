@@ -14,6 +14,7 @@ import { useNavigate } from 'react-router-dom';
 import { Package, Search, AlertTriangle, CheckCircle2, Truck, Users, DollarSign, Inbox } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
+import { LoadFailedState } from '../components/ui/EmptyState';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
@@ -111,6 +112,7 @@ export default function ToShip() {
   // newer load reads that section successfully.
   const [deliveriesFailed, setDeliveriesFailed] = useState(false);
   const [posFailed, setPosFailed] = useState(false);
+  const [lowStockError, setLowStockError] = useState<string | null>(null);
 
   // A load is several multi-page reads; an older, slower load must not overwrite
   // a newer one, so only the latest may set state (checked after every await).
@@ -162,18 +164,13 @@ export default function ToShip() {
     if (oErr) {
       Sentry.captureException(oErr, { tags: { source: 'fetch', action: 'load_to_ship_orders' } });
       toast('error', 'Failed to load open orders');
+      setLowStockError('Open orders could not be checked for low stock');
       setLoading(false);
       return;
     }
     const orders = (ordersRaw || []) as unknown as OrderRow[];
     const orderMap = new Map(orders.map((o) => [o.id, o]));
     const orderIds = orders.map((o) => o.id);
-    if (orderIds.length === 0) {
-      setLines([]);
-      setSupply(new Map());
-      setLoading(false);
-      return;
-    }
 
     // 2. Open lines on those orders
     const { data: itemsRaw, error: iErr } = await fetchAllRowsForIds(orderIds, (idChunk, from, to) => supabase
@@ -187,16 +184,19 @@ export default function ToShip() {
     if (iErr) {
       Sentry.captureException(iErr, { tags: { source: 'fetch', action: 'load_to_ship_items' } });
       toast('error', 'Failed to load open order lines');
+      setLowStockError('Open order lines could not be checked for low stock');
       setLoading(false);
       return;
     }
     const items = (itemsRaw || []) as unknown as ItemRow[];
 
-    // 3. Supply position per product (optional — page still works without it)
+    // Inventory can need reordering even when there are no open orders.
     const supplyMap = new Map<string, Supply>();
+    let inventoryFailed = false;
     try {
-      const { data: posRaw } = await supabase.rpc('get_inventory_position');
-      const pos = (assertRpcResult<InventoryPositionRow[]>(posRaw, 'get_inventory_position') as InventoryPositionRow[]) || [];
+      const { data: posRaw, error } = await supabase.rpc('get_inventory_position');
+      if (error) throw error;
+      const pos = assertRpcResult<InventoryPositionRow[]>(posRaw, 'get_inventory_position');
       for (const r of pos) {
         const prev = supplyMap.get(r.product_id);
         if (prev) {
@@ -217,6 +217,7 @@ export default function ToShip() {
         }
       }
     } catch (err) {
+      inventoryFailed = true;
       Sentry.captureException(toSentryError(err), { extra: { context: 'to_ship_inventory_position' } });
     }
     if (seq !== fetchSeq.current) return;
@@ -241,7 +242,8 @@ export default function ToShip() {
     });
 
     setLines(built);
-    setSupply(supplyMap);
+    setSupply(inventoryFailed ? new Map() : supplyMap);
+    setLowStockError(inventoryFailed ? 'Inventory could not be checked for low stock' : null);
     setLoading(false);
   }, [toast]);
 
@@ -586,6 +588,8 @@ export default function ToShip() {
           <div className="flex items-center justify-center py-20">
             <div className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
+        ) : lowStockError ? (
+          <LoadFailedState title={lowStockError} onRetry={fetchData} />
         ) : (
           <>
             <div className="relative max-w-md">
@@ -636,7 +640,11 @@ export default function ToShip() {
                   </tbody>
                 </table>
                 {visibleLowStock.length === 0 && (
-                  <p className="text-center text-secondary py-8 text-sm">No low-stock products. Inventory is keeping up with demand.</p>
+                  <p className="text-center text-secondary py-8 text-sm">
+                    {lowStock.length > 0
+                      ? 'No low-stock products match your search.'
+                      : 'No low-stock products. Inventory is keeping up with demand.'}
+                  </p>
                 )}
               </div>
             </Card>

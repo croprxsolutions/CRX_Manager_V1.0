@@ -18,7 +18,7 @@ export interface SeasonAcresReportRow {
   jobNumber: string | null;
   customerId: string;
   customerName: string;
-  fieldId: string;
+  fieldId: string | null;
   fieldName: string;
   acres: number | string;
   acresHundredths: bigint;
@@ -26,6 +26,7 @@ export interface SeasonAcresReportRow {
   applicationServiceId: string | null;
   serviceName: string | null;
   billsCustomer: boolean;
+  outsideVendorId: string | null;
   outsideVendorName: string | null;
 }
 
@@ -89,25 +90,68 @@ function finiteNonNegativeDecimal(value: unknown): number | string | null {
   return parsed !== null && parsed >= 0 && (typeof value === 'number' || typeof value === 'string') ? value : null;
 }
 
-function acresToHundredths(value: number | string): bigint | null {
+type ExactAcres = { coefficient: bigint; scale: number };
+
+function parseExactAcres(value: number | string): ExactAcres | null {
   const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(String(value));
   if (!match) return null;
 
   const whole = match[2] ?? '0';
   const fraction = match[3] ?? match[4] ?? '';
-  const digits = BigInt(`${whole}${fraction}`);
-  if (digits === 0n) return 0n;
-  const hundredthsScale = Number(match[5] ?? 0) - fraction.length + 2;
-  const sign = match[1] === '-' ? -1n : 1n;
-  if (!Number.isSafeInteger(hundredthsScale)) return hundredthsScale < 0 ? 0n : null;
-  if (hundredthsScale >= 0) return sign * digits * 10n ** BigInt(hundredthsScale);
+  let coefficient = BigInt(`${whole}${fraction}`);
+  if (match[1] === '-') coefficient *= -1n;
+  let scale = fraction.length - Number(match[5] ?? 0);
+  if (!Number.isSafeInteger(scale)) return null;
+  if (scale < 0) {
+    coefficient *= 10n ** BigInt(-scale);
+    scale = 0;
+  }
+  while (scale > 0 && coefficient % 10n === 0n) {
+    coefficient /= 10n;
+    scale -= 1;
+  }
+  return { coefficient, scale };
+}
 
-  const divisorPower = -hundredthsScale;
-  if (divisorPower > digits.toString().length) return 0n;
+function exactAcresToHundredths({ coefficient, scale }: ExactAcres): bigint {
+  if (scale <= 2) return coefficient * 10n ** BigInt(2 - scale);
+  const divisorPower = scale - 2;
+  if (divisorPower > coefficient.toString().length) return 0n;
   const divisor = 10n ** BigInt(divisorPower);
-  const quotient = digits / divisor;
-  const remainder = digits % divisor;
-  return sign * (quotient + (remainder * 2n >= divisor ? 1n : 0n));
+  const quotient = coefficient / divisor;
+  const remainder = coefficient % divisor;
+  return quotient + (remainder * 2n >= divisor ? 1n : 0n);
+}
+
+function acresToHundredths(value: number | string): bigint | null {
+  const exact = parseExactAcres(value);
+  return exact ? exactAcresToHundredths(exact) : null;
+}
+
+export function sumExactAcresToHundredths(values: readonly (number | string)[]): bigint {
+  const exactValues = values.map(parseExactAcres);
+  if (exactValues.some((value) => value === null)) return 0n;
+  const exact = exactValues.filter((value): value is ExactAcres => value !== null);
+  if (exact.length === 0) return 0n;
+  const scale = exact.reduce((maximum, value) => Math.max(maximum, value.scale), 0);
+  const coefficient = exact.reduce(
+    (total, value) => total + value.coefficient * 10n ** BigInt(scale - value.scale),
+    0n,
+  );
+  return exactAcresToHundredths({ coefficient, scale });
+}
+
+function isValidReportDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+export function reportDateRangeError(from: string, to: string): string | null {
+  const hasInvalidDate = (from !== '' && !isValidReportDate(from)) || (to !== '' && !isValidReportDate(to));
+  return hasInvalidDate || (from !== '' && to !== '' && from > to)
+    ? 'From must be on or before To.'
+    : null;
 }
 
 function parseAcres(value: unknown): { acres: number | string; acresHundredths: bigint } | null {
@@ -130,15 +174,19 @@ function readRows<T>(
 ): { rows: T[]; skippedCount: number } {
   if (!Array.isArray(value)) return { rows: [], skippedCount: 0 };
   let skippedCount = 0;
-  const rows = value.flatMap((item) => {
+  const rows: T[] = [];
+  for (const item of value) {
     if (!isRecord(item)) {
       skippedCount += 1;
-      return [];
+      continue;
     }
     const parsed = parseRow(item);
-    if (!parsed) skippedCount += 1;
-    return parsed ? [parsed] : [];
-  });
+    if (!parsed) {
+      skippedCount += 1;
+      continue;
+    }
+    rows.push(parsed);
+  }
   return { rows, skippedCount };
 }
 
@@ -152,23 +200,45 @@ function parseSeasonProduct(value: unknown): SeasonAcresProduct | null {
   return { productId, name, amount, unit };
 }
 
+function hasRequiredText<T extends Record<string, string | null>>(
+  values: T,
+): values is T & { [K in keyof T]: string } {
+  return Object.values(values).every((value) => value !== null);
+}
+
+function isNullOrNonEmptyString(value: unknown): boolean {
+  return value === null || nonEmptyString(value) !== null;
+}
+
+function hasValidServiceFields(
+  row: Record<string, unknown>,
+  applicationServiceId: string | null,
+  serviceName: string | null,
+): boolean {
+  const hasValidId = row.application_service_id === null || applicationServiceId !== null;
+  const hasValidName = row.service_name === null || row.service_name === undefined || serviceName !== null;
+  const requiresName = applicationServiceId === null || serviceName !== null;
+  return row.application_service_id !== undefined && hasValidId && hasValidName && requiresName;
+}
+
 function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow | null {
   const workEntryId = nonEmptyString(row.work_entry_id);
   const sprayDate = nonEmptyString(row.spray_date);
   const jobId = nonEmptyString(row.job_id);
   const customerId = nonEmptyString(row.customer_id);
   const customerName = nonEmptyString(row.customer_name);
-  const fieldId = nonEmptyString(row.field_id);
-  const fieldName = nonEmptyString(row.field_name);
+  const fieldId = row.field_id === null ? null : nonEmptyString(row.field_id);
+  const rawFieldName = row.field_name === null ? null : nonEmptyString(row.field_name);
   const parsedAcres = parseAcres(row.acres);
   const applicationServiceId = nullableString(row.application_service_id);
   const serviceName = nullableString(row.service_name);
+  const outsideVendorId = row.outside_vendor_id === null ? null : nonEmptyString(row.outside_vendor_id);
+  const requiredText = { workEntryId, sprayDate, jobId, customerId, customerName };
   if (
-    !workEntryId || !sprayDate || !jobId || !customerId || !customerName || !fieldId || !fieldName ||
-    !parsedAcres || row.application_service_id === undefined ||
-    (row.application_service_id !== null && !applicationServiceId) ||
-    (row.service_name !== null && row.service_name !== undefined && !serviceName) ||
-    (applicationServiceId !== null && !serviceName) ||
+    !hasRequiredText(requiredText) ||
+    !isNullOrNonEmptyString(row.field_id) || !isNullOrNonEmptyString(row.field_name) ||
+    !parsedAcres || !hasValidServiceFields(row, applicationServiceId, serviceName) ||
+    !isNullOrNonEmptyString(row.outside_vendor_id) ||
     typeof row.bills_customer !== 'boolean' ||
     !Array.isArray(row.products)
   ) return null;
@@ -176,20 +246,17 @@ function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow
   const products = row.products.map(parseSeasonProduct);
   if (products.some((product) => product === null)) return null;
   return {
-    workEntryId,
-    sprayDate,
-    jobId,
+    ...requiredText,
     jobNumber: nullableString(row.job_number),
-    customerId,
-    customerName,
     fieldId,
-    fieldName,
+    fieldName: fieldId && rawFieldName ? rawFieldName : 'Field not assigned yet',
     acres: parsedAcres.acres,
     acresHundredths: parsedAcres.acresHundredths,
     products: products.filter((product): product is SeasonAcresProduct => product !== null),
     applicationServiceId,
     serviceName,
     billsCustomer: row.bills_customer,
+    outsideVendorId,
     outsideVendorName: nullableString(row.outside_vendor_name),
   };
 }
@@ -256,7 +323,7 @@ export async function loadSeasonAcresReport(
 ): Promise<ReportReadResult<SeasonAcresReportRow>> {
   // Unique sort keys agreed with the field database lane, so pages never skip or repeat a row.
   const { data, error } = await fetchAllRows<ReportRpcRow>((from, to) =>
-    pageWithList(
+    pageWithList<ReportRpcRow>(
       supabaseUntyped.rpc('field_season_acres_report', {
         p_season: season,
         p_application_service_id: applicationServiceId,
@@ -286,7 +353,7 @@ export async function loadBlendReport(
 ): Promise<ReportReadResult<BlendReportRow>> {
   // Unique sort keys agreed with the field database lane, so pages never skip or repeat a row.
   const { data, error } = await fetchAllRows<ReportRpcRow>((fromRow, toRow) =>
-    pageWithList(
+    pageWithList<ReportRpcRow>(
       supabaseUntyped.rpc('field_blend_report', {
         p_season: season,
         p_from: from,

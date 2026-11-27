@@ -4,6 +4,8 @@ import {
   isMissingRpc,
   loadBlendReport,
   loadSeasonAcresReport,
+  reportDateRangeError,
+  sumExactAcresToHundredths,
 } from './fieldSeasonReportsApi';
 
 const dbMocks = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -27,6 +29,7 @@ const validAcresRow = {
   application_service_id: 'service-1',
   service_name: 'Custom applicator',
   bills_customer: false,
+  outside_vendor_id: 'vendor-1',
   outside_vendor_name: 'V',
 };
 
@@ -154,6 +157,28 @@ describe('field season reports API', () => {
 
     expect(result.status).toBe('available');
     expect(result.rows[0]).toMatchObject({ acres: '1.005', acresHundredths: 101n });
+  });
+
+  it('sums exact decimal acres before rounding the total once to hundredths', () => {
+    expect(sumExactAcresToHundredths(['49.004', '10.004'])).toBe(5901n);
+  });
+
+  it('rejects invalid and inverted report date ranges', () => {
+    expect(reportDateRangeError('2027-02-30', '')).toBe('From must be on or before To.');
+    expect(reportDateRangeError('', '2027-02-30')).toBe('From must be on or before To.');
+    expect(reportDateRangeError('2027-04-30', '2027-04-01')).toBe('From must be on or before To.');
+    expect(reportDateRangeError('2027-04-01', '2027-04-30')).toBeNull();
+  });
+
+  it('keeps acre rows without an assigned field and gives them a clear field label', async () => {
+    mockPagedRows([{ ...validAcresRow, field_id: null, field_name: null, acres: '12.25' }]);
+
+    const result = await loadSeasonAcresReport(2027);
+
+    expect(result.status).toBe('available');
+    expect(result.skippedCount).toBe(0);
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({ fieldId: null, fieldName: 'Field not assigned yet', acres: '12.25' });
   });
 
   it('passes the season and date range to the blend RPC and skips invalid load rows', async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Beaker, Download, Printer, Sprout } from 'lucide-react';
 import Button from '../components/ui/Button';
 import EmptyState, { LoadFailedState } from '../components/ui/EmptyState';
@@ -8,13 +8,13 @@ import { useToast } from '../components/ui/Toast';
 import { Sentry } from '../lib/sentry';
 import { exportToCSV } from '../lib/csvExport';
 import { todayInBusinessTz } from '../lib/dateUtils';
-import { loadBlendReport, loadSeasonAcresReport } from '../lib/fieldSeasonReportsApi';
+import { loadBlendReport, loadSeasonAcresReport, reportDateRangeError, sumExactAcresToHundredths } from '../lib/fieldSeasonReportsApi';
 import type { BlendReportRow, ReportReadResult, SeasonAcresReportRow } from '../lib/fieldSeasonReportsApi';
 import { computeSeason } from '../utils/season';
+import FieldSeasonReportControls, { type ServiceOption } from '../components/reports/FieldSeasonReportControls';
 
 type ReportTab = 'acres' | 'blend';
 type LoadState = 'loading' | 'ready' | 'unavailable' | 'failed';
-type ServiceOption = { id: string; label: string };
 type SeasonCsvRow = Record<string, unknown> & {
   date: string;
   grower: string;
@@ -41,10 +41,9 @@ const REPORTS_UNAVAILABLE_MESSAGE = 'These reports are not available yet — wai
 
 function formatServiceName(row: SeasonAcresReportRow): string {
   if (row.applicationServiceId === null) return 'No service';
-  if (!row.serviceName) return 'Service name unavailable';
-  const vendor = row.outsideVendorName;
-  if (!vendor || row.serviceName.includes(vendor)) return row.serviceName;
-  return `${row.serviceName} ${vendor}`;
+  const name = row.serviceName || 'Service name unavailable';
+  const vendor = row.outsideVendorId === null ? 'CRX' : row.outsideVendorName || 'Vendor name unavailable';
+  return `${name} · ${vendor}`;
 }
 
 function formatAmount(amount: number): string {
@@ -87,35 +86,65 @@ function summarizeAcres(
   groupKey: (row: SeasonAcresReportRow) => string | null,
   label: (row: SeasonAcresReportRow) => string,
 ): AcresTotal[] {
-  const totals = new Map<string | null, { label: string; acresHundredths: bigint }>();
+  const totals = new Map<string | null, { label: string; acres: Array<number | string> }>();
   rows.forEach((row) => {
     const key = groupKey(row);
     const current = totals.get(key);
-    totals.set(key, {
-      label: current?.label ?? label(row),
-      acresHundredths: (current?.acresHundredths ?? 0n) + row.acresHundredths,
-    });
+    if (current) current.acres.push(row.acres);
+    else totals.set(key, { label: label(row), acres: [row.acres] });
   });
   return [...totals.entries()]
-    .map(([key, total]) => ({ key, ...total }))
+    .map(([key, total]) => ({ key, label: total.label, acresHundredths: sumExactAcresToHundredths(total.acres) }))
     .sort((a, b) => a.label.localeCompare(b.label) || (a.key ?? '').localeCompare(b.key ?? ''));
 }
 
+function servicePairKey(applicationServiceId: string, outsideVendorId: string | null): string {
+  return JSON.stringify([applicationServiceId, outsideVendorId]);
+}
+
+function shortId(value: string): string {
+  return value.replace(/-/g, '').slice(-6) || value.slice(-6);
+}
+
 function serviceOptions(rows: SeasonAcresReportRow[]): ServiceOption[] {
-  const services = new Map<string, string>();
+  const services = new Map<string, Omit<ServiceOption, 'label'> & { baseLabel: string }>();
   rows.forEach((row) => {
-    // First row's label wins, matching the service totals.
-    if (row.applicationServiceId !== null && !services.has(row.applicationServiceId)) services.set(row.applicationServiceId, formatServiceName(row));
+    if (row.applicationServiceId === null) return;
+    const key = servicePairKey(row.applicationServiceId, row.outsideVendorId);
+    if (services.has(key)) return;
+    const vendor = row.outsideVendorId === null ? 'CRX' : row.outsideVendorName || 'Vendor name unavailable';
+    const name = row.serviceName || 'Service name unavailable';
+    services.set(key, {
+      key,
+      id: row.applicationServiceId,
+      outsideVendorId: row.outsideVendorId,
+      baseLabel: `${name} · ${vendor}`,
+    });
   });
-  return [...services.entries()]
-    .map(([id, label]) => ({ id, label }))
+  const options = [...services.values()];
+  const baseLabelCounts = new Map<string, number>();
+  options.forEach((option) => baseLabelCounts.set(option.baseLabel, (baseLabelCounts.get(option.baseLabel) ?? 0) + 1));
+  const labeled = options.map((option): ServiceOption => ({
+    key: option.key,
+    id: option.id,
+    outsideVendorId: option.outsideVendorId,
+    label: (baseLabelCounts.get(option.baseLabel) ?? 0) > 1
+      ? `${option.baseLabel} · ${option.outsideVendorId ? shortId(option.outsideVendorId) : 'CRX'}-${shortId(option.id)}`
+      : option.baseLabel,
+  }));
+  const labelCounts = new Map<string, number>();
+  labeled.forEach((option) => labelCounts.set(option.label, (labelCounts.get(option.label) ?? 0) + 1));
+  return labeled
+    .map((option) => (labelCounts.get(option.label) ?? 0) > 1
+      ? { ...option, label: `${option.label} · ${option.outsideVendorId ?? 'crx'}-${option.id}` }
+      : option)
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
-function serviceScopeName(choices: ServiceOption[], serviceId: string): string {
-  const selected = choices.find((service) => service.id === serviceId);
+function serviceScopeName(choices: ServiceOption[], serviceKey: string): string {
+  const selected = choices.find((service) => service.key === serviceKey);
   if (selected) return selected.label;
-  return serviceId ? 'Selected service' : 'All services';
+  return serviceKey ? 'Selected service' : 'All services';
 }
 
 function SeasonAcresTable({ rows }: { rows: SeasonAcresReportRow[] }) {
@@ -176,9 +205,16 @@ function AcresTotalsTable({ groupLabel, rows }: { groupLabel: string; rows: Acre
 }
 
 function SeasonAcresPanel({ rows }: { rows: SeasonAcresReportRow[] }) {
-  const serviceTotals = summarizeAcres(rows, (row) => row.applicationServiceId, formatServiceName);
+  const serviceLabels = new Map(serviceOptions(rows).map((service) => [service.key, service.label]));
+  const serviceTotals = summarizeAcres(
+    rows,
+    (row) => row.applicationServiceId === null ? null : servicePairKey(row.applicationServiceId, row.outsideVendorId),
+    (row) => row.applicationServiceId === null
+      ? formatServiceName(row)
+      : serviceLabels.get(servicePairKey(row.applicationServiceId, row.outsideVendorId)) ?? formatServiceName(row),
+  );
   const growerTotals = summarizeAcres(rows, (row) => row.customerId, (row) => row.customerName);
-  const totalAcresHundredths = rows.reduce((total, row) => total + row.acresHundredths, 0n);
+  const totalAcresHundredths = sumExactAcresToHundredths(rows.map((row) => row.acres));
   return (
     <div className="space-y-5">
       <SectionCard id="season-acres-rows" icon={<Sprout className="h-5 w-5" />} title="Season acres">
@@ -369,7 +405,7 @@ export default function FieldSeasonReports() {
   const [tab, setTab] = useState<ReportTab>('acres');
   const [season, setSeason] = useState(computeSeason);
   const [seasonInput, setSeasonInput] = useState(() => String(season));
-  const [serviceId, setServiceId] = useState('');
+  const [serviceKey, setServiceKey] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [retryVersion, setRetryVersion] = useState(0);
@@ -382,19 +418,25 @@ export default function FieldSeasonReports() {
   const [blendSkippedCount, setBlendSkippedCount] = useState(0);
   const [seasonLoadedKey, setSeasonLoadedKey] = useState<string | null>(null);
   const [blendLoadedKey, setBlendLoadedKey] = useState<string | null>(null);
-  const seasonFilterKey = JSON.stringify([season, serviceId, retryVersion]);
+  const seasonFilterKey = JSON.stringify([season, serviceKey, retryVersion]);
   const blendFilterKey = JSON.stringify([season, fromDate, toDate, retryVersion]);
+  const blendDateRangeError = reportDateRangeError(fromDate, toDate);
+  const serviceChoices = useMemo(() => serviceOptions(allSeasonRows), [allSeasonRows]);
+  const selectedService = serviceChoices.find((service) => service.key === serviceKey) ?? null;
 
   useEffect(() => {
     if (tab !== 'acres') return undefined;
     let current = true;
     setSeasonState('loading');
-    loadSeasonAcresReport(season, serviceId || null)
+    loadSeasonAcresReport(season, selectedService?.id ?? null)
       .then((result: ReportReadResult<SeasonAcresReportRow>) => {
         if (!current) return;
-        setSeasonRows(result.rows);
+        const rows = selectedService
+          ? result.rows.filter((row) => row.applicationServiceId === selectedService.id && row.outsideVendorId === selectedService.outsideVendorId)
+          : result.rows;
+        setSeasonRows(rows);
         setSeasonSkippedCount(result.skippedCount);
-        if (!serviceId) setAllSeasonRows(result.rows);
+        if (!selectedService) setAllSeasonRows(result.rows);
         setSeasonState(result.status === 'available' ? 'ready' : 'unavailable');
         setSeasonLoadedKey(seasonFilterKey);
       })
@@ -406,10 +448,10 @@ export default function FieldSeasonReports() {
         setSeasonLoadedKey(seasonFilterKey);
       });
     return () => { current = false; };
-  }, [tab, season, serviceId, retryVersion, seasonFilterKey]);
+  }, [tab, season, serviceKey, retryVersion, seasonFilterKey, selectedService]);
 
   useEffect(() => {
-    if (tab !== 'blend') return undefined;
+    if (tab !== 'blend' || blendDateRangeError) return undefined;
     let current = true;
     setBlendState('loading');
     loadBlendReport(season, fromDate || null, toDate || null)
@@ -428,16 +470,19 @@ export default function FieldSeasonReports() {
         setBlendLoadedKey(blendFilterKey);
       });
     return () => { current = false; };
-  }, [tab, season, fromDate, toDate, retryVersion, blendFilterKey]);
+  }, [tab, season, fromDate, toDate, retryVersion, blendFilterKey, blendDateRangeError]);
 
-  const serviceChoices = useMemo(() => serviceOptions(allSeasonRows), [allSeasonRows]);
-  const selectedServiceName = serviceScopeName(serviceChoices, serviceId);
+  const selectedServiceName = serviceScopeName(serviceChoices, serviceKey);
   const currentState: LoadState = tab === 'acres'
     ? (seasonLoadedKey === seasonFilterKey ? seasonState : 'loading')
     : (blendLoadedKey === blendFilterKey ? blendState : 'loading');
   const currentCount = reportRowCount(tab, seasonRows, blendRows);
   const seasonInputMatches = seasonInput === String(season);
-  const exportReady = currentState === 'ready' && currentCount > 0 && seasonInput === String(season);
+  const currentSkippedCount = tab === 'acres' ? seasonSkippedCount : blendSkippedCount;
+  const exportReady = currentState === 'ready' && currentCount > 0 && seasonInputMatches && currentSkippedCount === 0;
+  const skippedExportReason = currentSkippedCount > 0
+    ? `${currentSkippedCount} rows could not be read — the export would be incomplete. Reload or report it.`
+    : null;
 
   function downloadCsv(): void {
     if (tab === 'acres') exportSeasonCsv(seasonRows, season, selectedServiceName);
@@ -458,17 +503,8 @@ export default function FieldSeasonReports() {
     const nextSeason = Number(value);
     if (!Number.isInteger(nextSeason) || nextSeason < 1900 || nextSeason > 2200) return;
     setSeason(nextSeason);
-    setServiceId('');
-    setAllSeasonRows([]);
-  }
-
-  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number): void {
-    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-    event.preventDefault();
-    const nextIndex = (index + 1) % 2;
-    const target = event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="tab"]')[nextIndex];
-    target?.focus();
-    selectTab(nextIndex === 0 ? 'acres' : 'blend');
+    setServiceKey('');
+    if (nextSeason !== season) setAllSeasonRows([]);
   }
 
   const retry = () => setRetryVersion((version) => version + 1);
@@ -500,54 +536,32 @@ export default function FieldSeasonReports() {
           large
           subtitle="Review sprayed acres and blend loads by season. Cancelled jobs and closed unsprayed acres are excluded by the field database."
           actions={(
-            <div className="field-report-screen-controls flex gap-2">
+            <div className="field-report-screen-controls flex flex-wrap items-center gap-2">
               <Button type="button" variant="secondary" icon={<Printer className="h-4 w-4" />} onClick={() => window.print()} disabled={!exportReady}>
                 Print
               </Button>
-              <Button type="button" variant="secondary" icon={<Download className="h-4 w-4" />} onClick={downloadCsv} disabled={!exportReady}>
+              <Button type="button" variant="secondary" icon={<Download className="h-4 w-4" />} onClick={downloadCsv} disabled={!exportReady} aria-describedby={skippedExportReason ? 'field-season-export-blocked-reason' : undefined}>
                 Download CSV
               </Button>
+              {skippedExportReason && <p id="field-season-export-blocked-reason" role="status" className="max-w-xs text-sm text-secondary">{skippedExportReason}</p>}
             </div>
           )}
         />
 
-        <div className="field-report-screen-controls space-y-4">
-          <div role="tablist" aria-label="Field reports" className="flex gap-2 border-b border-gray-200">
-            <button type="button" id="field-season-report-tab-acres" role="tab" aria-controls="field-season-report-panel" aria-selected={tab === 'acres'} tabIndex={tab === 'acres' ? 0 : -1} onClick={() => selectTab('acres')} onKeyDown={(event) => handleTabKeyDown(event, 0)} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'acres' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
-              Season acres
-            </button>
-            <button type="button" id="field-season-report-tab-blend" role="tab" aria-controls="field-season-report-panel" aria-selected={tab === 'blend'} tabIndex={tab === 'blend' ? 0 : -1} onClick={() => selectTab('blend')} onKeyDown={(event) => handleTabKeyDown(event, 1)} className={`min-h-11 border-b-2 px-4 font-semibold ${tab === 'blend' ? 'border-crx-green text-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
-              Blend
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-end gap-4 rounded-lg border border-gray-200 bg-white p-4">
-            <label className="flex flex-col gap-1 text-sm font-medium text-nav-dark">
-              Season
-              <input type="text" inputMode="numeric" value={seasonInput} onChange={(event) => updateSeason(event.target.value)} className="h-10 w-32 rounded-lg border border-gray-300 px-3" />
-            </label>
-            {tab === 'acres' ? (
-              <label className="flex flex-col gap-1 text-sm font-medium text-nav-dark">
-                Application service
-                <select value={serviceId} onChange={(event) => setServiceId(event.target.value)} className="h-10 min-w-52 rounded-lg border border-gray-300 bg-white px-3">
-                  <option value="">All services</option>
-                  {serviceChoices.map((service) => <option key={service.id} value={service.id}>{service.label}</option>)}
-                </select>
-              </label>
-            ) : (
-              <>
-                <label className="flex flex-col gap-1 text-sm font-medium text-nav-dark">
-                  From
-                  <input type="date" value={fromDate} max={toDate || undefined} onChange={(event) => setFromDate(event.target.value)} className="h-10 rounded-lg border border-gray-300 px-3" />
-                </label>
-                <label className="flex flex-col gap-1 text-sm font-medium text-nav-dark">
-                  To
-                  <input type="date" value={toDate} min={fromDate || undefined} onChange={(event) => setToDate(event.target.value)} className="h-10 rounded-lg border border-gray-300 px-3" />
-                </label>
-              </>
-            )}
-          </div>
-        </div>
+        <FieldSeasonReportControls
+          tab={tab}
+          seasonInput={seasonInput}
+          serviceKey={serviceKey}
+          serviceChoices={serviceChoices}
+          fromDate={fromDate}
+          toDate={toDate}
+          dateError={blendDateRangeError}
+          onSeasonChange={updateSeason}
+          onServiceChange={setServiceKey}
+          onFromDateChange={setFromDate}
+          onToDateChange={setToDate}
+          onSelectTab={selectTab}
+        />
 
         <div id="field-season-report-panel" role="tabpanel" aria-labelledby={`field-season-report-tab-${tab}`}>
           <CurrentReportPanel

@@ -43,13 +43,17 @@ const blendRows = [
       { jobId: 'job-1', jobNumber: 'J-1001', customerName: 'Grower 1' },
       { jobId: 'job-2', jobNumber: 'J-1002', customerName: 'Grower 2' },
     ],
+    linkedWork: [
+      { workEntryId: 'work-1', fieldName: 'Field A', sprayDate: '2027-04-11' },
+      { workEntryId: 'work-2', fieldName: null, sprayDate: '2027-04-12' },
+    ],
     productId: 'product-1', productName: 'Z', amount: 10, unit: 'gal',
     sourceVendorId: 'vendor-1', sourceVendorName: 'Vendor V', linkedWorkCount: 2,
   },
   {
     loadId: 'load-unlinked', loadInputId: 'input-unlinked', confirmedAt: '2027-04-13T10:00:00Z', vehicleName: 'Rig 2', jobs: [],
     productId: 'product-2', productName: 'X', amount: 5, unit: 'gal',
-    sourceVendorId: null, sourceVendorName: null, linkedWorkCount: 0,
+    linkedWork: [], sourceVendorId: null, sourceVendorName: null, linkedWorkCount: 0,
   },
 ];
 
@@ -135,7 +139,7 @@ describe('FieldSeasonReports', () => {
 
   it('sums exact acres before rounding once and includes work without an assigned field', async () => {
     const rows = [
-      { ...acresRows[0], acres: '49.004', acresHundredths: 4900n, fieldId: null, fieldName: 'Field not assigned yet' },
+      { ...acresRows[0], acres: '49.004', acresHundredths: 4900n, fieldId: null, fieldName: 'Field not assigned yet', note: 'Low spot by the gate' },
       {
         ...acresRows[1], workEntryId: 'work-unassigned-2', customerId: acresRows[0].customerId, customerName: acresRows[0].customerName,
         acres: '10.004', acresHundredths: 1000n, applicationServiceId: 'service-custom', serviceName: 'Custom applicator',
@@ -154,12 +158,14 @@ describe('FieldSeasonReports', () => {
 
     const unassignedRow = await screen.findByRole('row', { name: /Grower 1 · Field not assigned yet · 49\.00 ac/ });
     expect(within(unassignedRow).getByText('Field not assigned yet')).toBeInTheDocument();
+    expect(unassignedRow.querySelector('[data-label="Field"]')).toHaveTextContent('Field not assigned yet · Low spot by the gate');
     expect(screen.getByText('2 work entries · 59.01 ac total')).toBeInTheDocument();
     expect(screen.getAllByText('59.01 ac')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     await waitFor(() => expect(blobs).toHaveLength(1));
     const csv = await readBlob(blobs[0]);
-    expect(csv).toContain('"2027-04-12","Grower 1","Field not assigned yet","49.00"');
+    expect(csv).toContain('"Date","Grower","Field","Note","Acres"');
+    expect(csv).toContain('"2027-04-12","Grower 1","Field not assigned yet","Low spot by the gate","49.00"');
   });
 
   it('keeps separate grower and service totals when display names match', async () => {
@@ -438,12 +444,14 @@ describe('FieldSeasonReports', () => {
     expect(within(sharedRow).getByText('10 gal')).toBeInTheDocument();
     expect(within(sharedRow).getByText('Vendor V')).toBeInTheDocument();
     expect(within(sharedRow).getByText('2')).toBeInTheDocument();
+    expect(within(sharedRow).getByText('Field A (2027-04-11); Field not assigned yet (2027-04-12)')).toBeInTheDocument();
     expect(sharedRow).toHaveAttribute('data-no-work', 'false');
 
     const unlinkedRow = screen.getByRole('row', { name: /No work linked/ });
     expect(unlinkedRow).toHaveAttribute('data-no-work', 'true');
     expect(unlinkedRow).toHaveClass('bg-amber-50');
     expect(within(unlinkedRow).getByText(/0 · No work linked/)).toBeInTheDocument();
+    expect(within(unlinkedRow).getByText('No linked entries')).toBeInTheDocument();
   });
 
   it('shows blend confirmation timestamps as Chicago calendar dates', async () => {
@@ -477,16 +485,16 @@ describe('FieldSeasonReports', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     await waitFor(() => expect(blobs).toHaveLength(1));
     const seasonCsv = await readBlob(blobs[0]);
-    expect(seasonCsv).toContain('"Date","Grower","Field","Acres","Products in tank","Service","Billed by CRX"');
-    expect(seasonCsv).toContain('"2027-04-12","Grower 1","Field A","49.00","X 12.4649 gal","Custom applicator · V","No"');
+    expect(seasonCsv).toContain('"Date","Grower","Field","Note","Acres","Products in tank","Service","Billed by CRX"');
+    expect(seasonCsv).toContain('"2027-04-12","Grower 1","Field A","","49.00","X 12.4649 gal","Custom applicator · V","No"');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Blend' }));
     await screen.findByRole('row', { name: /J-1001, J-1002/ });
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     await waitFor(() => expect(blobs).toHaveLength(2));
     const blendCsv = await readBlob(blobs[1]);
-    expect(blendCsv).toContain('"Date","Rig","Job(s)","Grower(s)","Product","Amount","Unit","Sourced from","Linked work count"');
-    expect(blendCsv).toContain('"2027-04-12","Rig 1","J-1001, J-1002","Grower 1, Grower 2","Z",10,"gal","Vendor V",2');
+    expect(blendCsv).toContain('"Date","Rig","Job(s)","Grower(s)","Product","Amount","Unit","Sourced from","Linked work count","Linked entries"');
+    expect(blendCsv).toContain('"2027-04-12","Rig 1","J-1001, J-1002","Grower 1, Grower 2","Z",10,"gal","Vendor V",2,"Field A (2027-04-11); Field not assigned yet (2027-04-12)"');
   });
 
   it('prints and names exports with the active report scope', async () => {

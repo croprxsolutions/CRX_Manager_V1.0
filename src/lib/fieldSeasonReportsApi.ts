@@ -20,6 +20,7 @@ export interface SeasonAcresReportRow {
   customerName: string;
   fieldId: string | null;
   fieldName: string;
+  note: string | null;
   acres: number | string;
   acresHundredths: bigint;
   products: SeasonAcresProduct[];
@@ -36,12 +37,19 @@ export interface BlendReportJob {
   customerName: string;
 }
 
+export interface BlendReportLinkedWork {
+  workEntryId: string;
+  fieldName: string | null;
+  sprayDate: string;
+}
+
 export interface BlendReportRow {
   loadId: string;
   loadInputId: string;
   confirmedAt: string;
   vehicleName: string | null;
   jobs: BlendReportJob[];
+  linkedWork: BlendReportLinkedWork[];
   productId: string;
   productName: string;
   amount: number;
@@ -59,6 +67,11 @@ type ReportRpcRow = Record<string, unknown>;
 
 // TODO_CONFIRM
 const TODO_CONFIRM_BLEND_LOAD_INPUT_ID_KEY = 'load_input_id';
+const TODO_CONFIRM_BLEND_LINKED_WORK_KEY = 'linked_work';
+const TODO_CONFIRM_LINKED_WORK_ENTRY_ID_KEY = 'work_entry_id';
+const TODO_CONFIRM_LINKED_WORK_FIELD_NAME_KEY = 'field_name';
+const TODO_CONFIRM_LINKED_WORK_SPRAY_DATE_KEY = 'spray_date';
+const TODO_CONFIRM_SEASON_ACRES_NOTE_KEY = 'note';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -210,6 +223,12 @@ function isNullOrNonEmptyString(value: unknown): boolean {
   return value === null || nonEmptyString(value) !== null;
 }
 
+function optionalNote(value: unknown): { valid: boolean; note: string | null } {
+  if (value === null || value === undefined) return { valid: true, note: null };
+  if (typeof value !== 'string') return { valid: false, note: null };
+  return { valid: true, note: nonEmptyString(value) };
+}
+
 function hasValidServiceFields(
   row: Record<string, unknown>,
   applicationServiceId: string | null,
@@ -229,6 +248,7 @@ function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow
   const customerName = nonEmptyString(row.customer_name);
   const fieldId = row.field_id === null ? null : nonEmptyString(row.field_id);
   const rawFieldName = row.field_name === null ? null : nonEmptyString(row.field_name);
+  const note = optionalNote(row[TODO_CONFIRM_SEASON_ACRES_NOTE_KEY]);
   const parsedAcres = parseAcres(row.acres);
   const applicationServiceId = nullableString(row.application_service_id);
   const serviceName = nullableString(row.service_name);
@@ -237,6 +257,7 @@ function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow
   if (
     !hasRequiredText(requiredText) ||
     !isNullOrNonEmptyString(row.field_id) || !isNullOrNonEmptyString(row.field_name) ||
+    (fieldId !== null && rawFieldName === null) || !note.valid ||
     !parsedAcres || !hasValidServiceFields(row, applicationServiceId, serviceName) ||
     !isNullOrNonEmptyString(row.outside_vendor_id) ||
     typeof row.bills_customer !== 'boolean' ||
@@ -249,7 +270,8 @@ function parseSeasonAcresRow(row: Record<string, unknown>): SeasonAcresReportRow
     ...requiredText,
     jobNumber: nullableString(row.job_number),
     fieldId,
-    fieldName: fieldId && rawFieldName ? rawFieldName : 'Field not assigned yet',
+    fieldName: fieldId === null ? 'Field not assigned yet' : rawFieldName!,
+    note: note.note,
     acres: parsedAcres.acres,
     acresHundredths: parsedAcres.acresHundredths,
     products: products.filter((product): product is SeasonAcresProduct => product !== null),
@@ -269,6 +291,16 @@ function parseBlendJob(value: unknown): BlendReportJob | null {
   return { jobId, jobNumber: nullableString(value.job_number), customerName };
 }
 
+function parseBlendLinkedWork(value: unknown): BlendReportLinkedWork | null {
+  if (!isRecord(value)) return null;
+  const workEntryId = nonEmptyString(value[TODO_CONFIRM_LINKED_WORK_ENTRY_ID_KEY]);
+  const sprayDate = nonEmptyString(value[TODO_CONFIRM_LINKED_WORK_SPRAY_DATE_KEY]);
+  const rawFieldName = value[TODO_CONFIRM_LINKED_WORK_FIELD_NAME_KEY];
+  const fieldName = rawFieldName === null ? null : nonEmptyString(rawFieldName);
+  if (!workEntryId || !sprayDate || !isValidReportDate(sprayDate) || (rawFieldName !== null && fieldName === null)) return null;
+  return { workEntryId, fieldName, sprayDate };
+}
+
 function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | null {
   const loadId = nonEmptyString(row.load_id);
   const loadInputId = nonEmptyString(row[TODO_CONFIRM_BLEND_LOAD_INPUT_ID_KEY]);
@@ -280,18 +312,20 @@ function parseBlendReportRow(row: Record<string, unknown>): BlendReportRow | nul
   const linkedWorkCount = finiteNumber(row.linked_work_count);
   if (
     !loadId || !loadInputId || !confirmedAt || Number.isNaN(Date.parse(confirmedAt)) || !productId || !productName || amount === null || !unit ||
-    !Array.isArray(row.jobs) || linkedWorkCount === null || !Number.isInteger(linkedWorkCount) || linkedWorkCount < 0 ||
+    !Array.isArray(row.jobs) || !Array.isArray(row[TODO_CONFIRM_BLEND_LINKED_WORK_KEY]) || linkedWorkCount === null || !Number.isInteger(linkedWorkCount) || linkedWorkCount < 0 ||
     (row.source_vendor_id !== null && !nonEmptyString(row.source_vendor_id))
   ) return null;
 
   const jobs = row.jobs.map(parseBlendJob);
-  if (jobs.some((job) => job === null)) return null;
+  const linkedWork = (row[TODO_CONFIRM_BLEND_LINKED_WORK_KEY] as unknown[]).map(parseBlendLinkedWork);
+  if (jobs.some((job) => job === null) || linkedWork.some((entry) => entry === null)) return null;
   return {
     loadId,
     loadInputId,
     confirmedAt,
     vehicleName: nullableString(row.vehicle_name),
     jobs: jobs.filter((job): job is BlendReportJob => job !== null),
+    linkedWork: linkedWork.filter((entry): entry is BlendReportLinkedWork => entry !== null),
     productId,
     productName,
     amount,

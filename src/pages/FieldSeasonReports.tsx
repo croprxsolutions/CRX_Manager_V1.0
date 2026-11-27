@@ -19,6 +19,7 @@ type SeasonCsvRow = Record<string, unknown> & {
   date: string;
   grower: string;
   field: string;
+  note: string;
   acres: string;
   products: string;
   service: string;
@@ -34,6 +35,7 @@ type BlendCsvRow = Record<string, unknown> & {
   unit: string;
   source: string;
   linkedWorkCount: number;
+  linkedWork: string;
 };
 type AcresTotal = { key: string | null; label: string; acresHundredths: bigint };
 
@@ -79,6 +81,12 @@ function blendJobs(row: BlendReportRow): string {
 
 function blendGrowers(row: BlendReportRow): string {
   return [...new Set(row.jobs.map((job) => job.customerName))].join(', ') || 'No work linked';
+}
+
+function blendLinkedWork(row: BlendReportRow): string {
+  return row.linkedWork
+    .map((entry) => `${entry.fieldName ?? 'Field not assigned yet'} (${entry.sprayDate})`)
+    .join('; ') || 'No linked entries';
 }
 
 function summarizeAcres(
@@ -172,7 +180,10 @@ function SeasonAcresTable({ rows }: { rows: SeasonAcresReportRow[] }) {
               <tr key={row.workEntryId} aria-label={spokenRow}>
                 <td data-label="Date">{dateOnly(row.sprayDate)}</td>
                 <td data-label="Grower"><span className="font-medium">{row.customerName}</span></td>
-                <td data-label="Field">{row.fieldName}</td>
+                <td data-label="Field">
+                  {row.fieldName}
+                  {row.fieldId === null && row.note ? <span className="text-secondary"> · {row.note}</span> : null}
+                </td>
                 <td data-label="Acres" className="text-right tabular-nums">{formatAcres(row.acresHundredths)} ac</td>
                 <td data-label="Products in tank">{products || 'No product details'}</td>
                 <td data-label="Service">{service}</td>
@@ -249,6 +260,7 @@ function BlendTable({ rows }: { rows: BlendReportRow[] }) {
             <th scope="col" className="text-right">Amount</th>
             <th scope="col">Sourced from</th>
             <th scope="col">Linked work</th>
+            <th scope="col">Linked entries</th>
           </tr>
         </thead>
         <tbody>
@@ -257,7 +269,8 @@ function BlendTable({ rows }: { rows: BlendReportRow[] }) {
             const growers = blendGrowers(row);
             const date = businessDateOnly(row.confirmedAt);
             const source = blendSource(row);
-            const spokenRow = `${date} · ${row.vehicleName || 'Rig not listed'} · ${jobNames} · ${growers} · ${row.productName} · ${formatAmount(row.amount)} ${row.unit} · sourced from ${source} · ${row.linkedWorkCount} linked work`;
+            const linkedWork = blendLinkedWork(row);
+            const spokenRow = `${date} · ${row.vehicleName || 'Rig not listed'} · ${jobNames} · ${growers} · ${row.productName} · ${formatAmount(row.amount)} ${row.unit} · sourced from ${source} · ${row.linkedWorkCount} linked work · ${linkedWork}`;
             return (
               <tr
                 key={row.loadInputId}
@@ -275,6 +288,7 @@ function BlendTable({ rows }: { rows: BlendReportRow[] }) {
                 <td data-label="Linked work">
                   {row.linkedWorkCount === 0 ? <span className="font-semibold text-amber-800">0 · No work linked</span> : row.linkedWorkCount}
                 </td>
+                <td data-label="Linked entries">{linkedWork}</td>
               </tr>
             );
           })}
@@ -342,6 +356,7 @@ function toSeasonCsvRows(rows: SeasonAcresReportRow[]): SeasonCsvRow[] {
     date: dateOnly(row.sprayDate),
     grower: row.customerName,
     field: row.fieldName,
+    note: row.fieldId === null ? row.note ?? '' : '',
     acres: formatAcres(row.acresHundredths),
     products: formatProductList(row),
     service: formatServiceName(row),
@@ -360,6 +375,7 @@ function toBlendCsvRows(rows: BlendReportRow[]): BlendCsvRow[] {
     unit: row.unit,
     source: blendSource(row),
     linkedWorkCount: row.linkedWorkCount,
+    linkedWork: blendLinkedWork(row),
   }));
 }
 
@@ -372,6 +388,7 @@ function exportSeasonCsv(rows: SeasonAcresReportRow[], season: number, serviceNa
     { key: 'date', header: 'Date' },
     { key: 'grower', header: 'Grower' },
     { key: 'field', header: 'Field' },
+    { key: 'note', header: 'Note' },
     { key: 'acres', header: 'Acres' },
     { key: 'products', header: 'Products in tank' },
     { key: 'service', header: 'Service' },
@@ -393,6 +410,7 @@ function exportBlendCsv(rows: BlendReportRow[], season: number, fromDate: string
     { key: 'unit', header: 'Unit' },
     { key: 'source', header: 'Sourced from' },
     { key: 'linkedWorkCount', header: 'Linked work count' },
+    { key: 'linkedWork', header: 'Linked entries' },
   ], `blend-report-${season}${dateRange}`);
 }
 

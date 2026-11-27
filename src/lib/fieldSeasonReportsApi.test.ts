@@ -33,6 +33,22 @@ const validAcresRow = {
   outside_vendor_name: 'V',
 };
 
+const validBlendRow = {
+  load_id: 'load-1',
+  load_input_id: 'input-1',
+  confirmed_at: '2027-04-12T10:00:00Z',
+  vehicle_name: 'Rig 1',
+  jobs: [],
+  linked_work: [],
+  product_id: 'product-1',
+  product_name: 'Z',
+  amount: 10,
+  unit: 'gal',
+  source_vendor_id: null,
+  source_vendor_name: null,
+  linked_work_count: 0,
+};
+
 function mockPagedRows(rows: unknown[], count: number | null = rows.length) {
   const ranges: Array<[number, number]> = [];
   const orders: string[][] = [];
@@ -171,14 +187,57 @@ describe('field season reports API', () => {
   });
 
   it('keeps acre rows without an assigned field and gives them a clear field label', async () => {
-    mockPagedRows([{ ...validAcresRow, field_id: null, field_name: null, acres: '12.25' }]);
+    mockPagedRows([{ ...validAcresRow, field_id: null, field_name: null, note: 'Spray access was blocked', acres: '12.25' }]);
 
     const result = await loadSeasonAcresReport(2027);
 
     expect(result.status).toBe('available');
     expect(result.skippedCount).toBe(0);
     expect(result.rows).toHaveLength(1);
-    expect(result.rows[0]).toMatchObject({ fieldId: null, fieldName: 'Field not assigned yet', acres: '12.25' });
+    expect(result.rows[0]).toMatchObject({ fieldId: null, fieldName: 'Field not assigned yet', note: 'Spray access was blocked', acres: '12.25' });
+  });
+
+  it('skips assigned acre rows without a usable field name', async () => {
+    mockPagedRows([
+      { ...validAcresRow, work_entry_id: 'work-null-name', field_name: null },
+      { ...validAcresRow, work_entry_id: 'work-blank-name', field_name: '   ' },
+    ]);
+
+    const result = await loadSeasonAcresReport(2027);
+
+    expect(result.rows).toHaveLength(0);
+    expect(result.skippedCount).toBe(2);
+  });
+
+  it('parses linked work, accepts an empty array, and skips malformed linked work', async () => {
+    const missingArrayRow = { ...validBlendRow, load_input_id: 'input-missing-array' };
+    Reflect.deleteProperty(missingArrayRow, 'linked_work');
+    mockPagedRows([
+      {
+        ...validBlendRow,
+        load_input_id: 'input-linked',
+        linked_work: [
+          { work_entry_id: 'work-1', field_name: 'Field A', spray_date: '2027-04-11' },
+          { work_entry_id: 'work-2', field_name: null, spray_date: '2027-04-12' },
+        ],
+        linked_work_count: 2,
+      },
+      { ...validBlendRow, load_input_id: 'input-empty' },
+      missingArrayRow,
+      { ...validBlendRow, load_input_id: 'input-non-array', linked_work: null },
+      { ...validBlendRow, load_input_id: 'input-missing-date', linked_work: [{ work_entry_id: 'work-missing-date', field_name: 'Field A' }] },
+      { ...validBlendRow, load_input_id: 'input-missing-id', linked_work: [{ field_name: null, spray_date: '2027-04-12' }] },
+    ]);
+
+    const result = await loadBlendReport(2027);
+
+    expect(result.rows).toHaveLength(2);
+    expect(result.skippedCount).toBe(4);
+    expect(result.rows[0].linkedWork).toEqual([
+      { workEntryId: 'work-1', fieldName: 'Field A', sprayDate: '2027-04-11' },
+      { workEntryId: 'work-2', fieldName: null, sprayDate: '2027-04-12' },
+    ]);
+    expect(result.rows[1].linkedWork).toEqual([]);
   });
 
   it('passes the season and date range to the blend RPC and skips invalid load rows', async () => {
@@ -191,6 +250,10 @@ describe('field season reports API', () => {
           jobs: [
             { job_id: 'job-1', job_number: 'J-1001', customer_name: 'Grower 1' },
             { job_id: 'job-2', job_number: 'J-1002', customer_name: 'Grower 2' },
+          ],
+          linked_work: [
+            { work_entry_id: 'work-1', field_name: 'Field A', spray_date: '2027-04-11' },
+            { work_entry_id: 'work-2', field_name: null, spray_date: '2027-04-12' },
           ],
           product_id: 'product-1',
           product_name: 'Z',
@@ -205,6 +268,7 @@ describe('field season reports API', () => {
         {
           load_id: 'bad-time', confirmed_at: 'not a time', jobs: [], product_id: 'p', product_name: 'Z',
           amount: 1, unit: 'gal', source_vendor_id: null, source_vendor_name: null, linked_work_count: 0,
+          linked_work: [],
         },
       ]);
 
@@ -225,6 +289,10 @@ describe('field season reports API', () => {
       jobs: [{ jobNumber: 'J-1001' }, { jobNumber: 'J-1002' }],
       sourceVendorName: 'Vendor V',
       linkedWorkCount: 2,
+      linkedWork: [
+        { workEntryId: 'work-1', fieldName: 'Field A', sprayDate: '2027-04-11' },
+        { workEntryId: 'work-2', fieldName: null, sprayDate: '2027-04-12' },
+      ],
       amount: 10.25,
     });
   });
@@ -232,6 +300,7 @@ describe('field season reports API', () => {
   it('skips blend rows unless source_vendor_id is explicitly null or a non-empty string', async () => {
     const crxStockRow = {
       load_id: 'load-crx', load_input_id: 'input-crx', confirmed_at: '2027-04-12T10:00:00Z', vehicle_name: null, jobs: [],
+      linked_work: [],
       product_id: 'product-1', product_name: 'Z', amount: 10, unit: 'gal',
       source_vendor_id: null, source_vendor_name: null, linked_work_count: 0,
     };

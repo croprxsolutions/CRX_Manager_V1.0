@@ -4,7 +4,7 @@
  * Answers "how much more product do I owe customers, and to whom" on ONE screen
  * instead of opening every order. Demand comes from open order lines
  * (order_items.quantity_remaining > 0 on confirmed/partially_fulfilled orders);
- * supply (free stock + inbound-on-PO) comes from the get_inventory_position() RPC.
+ * supply and demand come from the same get_load_out_snapshot() transaction.
  *
  * Read-only. Frontend queries against existing data — zero DB changes.
  * Act-in-place buttons (schedule delivery / reorder) are a separate review-gated build.
@@ -14,18 +14,17 @@ import { useNavigate } from 'react-router-dom';
 import { Package, Search, AlertTriangle, CheckCircle2, Truck, Users, DollarSign, Inbox } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
-import Button from '../components/ui/Button';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { supabase, assertRpcResult } from '../lib/db';
-import { fetchAllRows, fetchAllRowsForIds } from '../lib/pagedRead';
+import { fetchAllRows } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
 import { daysSinceBusinessDate, parseLocalDate } from '../lib/dateUtils';
 import type { InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
 
-const OPEN_STATUSES = ['confirmed', 'partially_fulfilled'];
+
 
 interface OpenLine {
   id: string;
@@ -51,24 +50,13 @@ interface Supply {
   reorder: number;
 }
 
-type OrderRow = {
-  id: string;
-  order_number: string | null;
-  order_date: string | null;
-  customer_id: string | null;
-  customer: { farm_name: string | null; assigned_tier: number | null } | { farm_name: string | null; assigned_tier: number | null }[] | null;
+type LoadOutPayload = {
+  lines: OpenLine[];
+  stock: Pick<InventoryPositionRow, 'product_id' | 'product_name' | 'quantity_available' |
+    'quantity_prebooked' | 'quantity_on_order' | 'net_position' | 'reorder_point'>[];
 };
 
-type ItemRow = {
-  id: string;
-  order_id: string;
-  product_id: string;
-  product_name: string;
-  price_per_unit: number;
-  quantity_remaining: number;
-  unit_size: string | null;
-};
-
+const emptySnapshot = { lines: [] as OpenLine[], supply: new Map<string, Supply>() };
 type DeliveryRow = {
   id: string;
   delivery_number: string | null;
@@ -96,8 +84,7 @@ const readFailure = (error: unknown) => ({ data: null, error: toSentryError(erro
 
 export default function ToShip() {
   const navigate = useNavigate();
-  const [lines, setLines] = useState<OpenLine[]>([]);
-  const [supply, setSupply] = useState<Map<string, Supply>>(new Map());
+  const [{ lines, supply }, setSnapshot] = useState(emptySnapshot);
   const [loading, setLoading] = useState(true);
   const [deliveriesLoading, setDeliveriesLoading] = useState(true);
   const [posLoading, setPosLoading] = useState(true);
@@ -114,61 +101,15 @@ export default function ToShip() {
   // newer load reads that section successfully.
   const [deliveriesFailed, setDeliveriesFailed] = useState(false);
   const [posFailed, setPosFailed] = useState(false);
-  const [ordersError, setOrdersError] = useState<string | null>(null);
-  const [inventoryFailed, setInventoryFailed] = useState(false);
-  const [stockLoading, setStockLoading] = useState(true);
+  const [snapshotFailed, setSnapshotFailed] = useState(false);
   const retryFocus = useRef<HTMLButtonElement>(null);
   const activeLoad = useRef<AbortController | null>(null);
 
   // A load is several multi-page reads; an older, slower load must not overwrite
   // a newer one, so only the latest may set state (checked after every await).
   const fetchSeq = useRef(0);
-  const supplySeq = useRef(0);
   const deliverySeq = useRef(0);
   const inboundSeq = useRef(0);
-  const fetchSupply = useCallback(async (signal: AbortSignal, keepPrevious = false) => {
-    const seq = ++supplySeq.current;
-    setStockLoading(true);
-    setInventoryFailed(false);
-    if (!keepPrevious) setSupply(new Map());
-    // Inventory can need reordering even when there are no open orders.
-    const supplyMap = new Map<string, Supply>();
-    let inventoryReadFailed = false;
-    try {
-      const { data: posRaw, error } = await supabase.rpc('get_inventory_position').abortSignal(signal);
-      if (error) throw error;
-      const pos = assertRpcResult<InventoryPositionRow[]>(posRaw, 'get_inventory_position');
-      for (const r of pos) {
-        const prev = supplyMap.get(r.product_id);
-        if (prev) {
-          prev.available += r.quantity_available;
-          prev.prebooked += r.quantity_prebooked;
-          prev.on_order += r.quantity_on_order;
-          prev.net += r.net_position;
-          prev.reorder += r.reorder_point;
-        } else {
-          supplyMap.set(r.product_id, {
-            product_name: r.product_name,
-            available: r.quantity_available,
-            prebooked: r.quantity_prebooked,
-            on_order: r.quantity_on_order,
-            net: r.net_position,
-            reorder: r.reorder_point,
-          });
-        }
-      }
-    } catch (err) {
-      if (seq !== supplySeq.current) return;
-      inventoryReadFailed = true;
-      Sentry.captureException(toSentryError(err), { extra: { context: 'to_ship_inventory_position' } });
-    }
-    if (seq !== supplySeq.current) return;
-
-    if (!inventoryReadFailed) setSupply(supplyMap);
-    setInventoryFailed(inventoryReadFailed);
-    setStockLoading(false);
-  }, []);
-
   const fetchDeliveries = useCallback(async (signal: AbortSignal) => {
     const seq = ++deliverySeq.current;
     setDeliveriesLoading(true);
@@ -205,88 +146,63 @@ export default function ToShip() {
     setPosLoading(false);
   }, []);
 
-  const fetchDemand = useCallback(async (signal: AbortSignal) => {
+  const fetchSnapshot = useCallback(async (signal: AbortSignal) => {
     const seq = ++fetchSeq.current;
     setLoading(true);
-    setLines([]);
-    // 1. Open orders (the booking still owes product)
-    const { data: ordersRaw, error: oErr } = await fetchAllRows((from, to) => supabase
-      .from('orders')
-      .select('id, order_number, order_date, customer_id, customer:customers(farm_name, assigned_tier)', { count: 'exact' })
-      .in('status', OPEN_STATUSES)
-      .order('id')
-      .range(from, to)
-      .abortSignal(signal)).catch(readFailure);
-    if (seq !== fetchSeq.current) return;
-    if (oErr) {
-      Sentry.captureException(oErr, { tags: { source: 'fetch', action: 'load_to_ship_orders' } });
-      setOrdersError('Open orders could not be loaded');
-      setLoading(false);
-      return;
+    setSnapshot(emptySnapshot);
+    try {
+      const { data, error } = await supabase.rpc('get_load_out_snapshot').abortSignal(signal);
+      if (seq !== fetchSeq.current) return;
+      if (error) throw error;
+      const result = assertRpcResult<LoadOutPayload>(data, 'get_load_out_snapshot');
+      if (!Array.isArray(result.lines) || !Array.isArray(result.stock) ||
+          result.lines.some(line => !line || typeof line.id !== 'string' || typeof line.product_id !== 'string')) {
+        throw new Error('Load-Out snapshot returned an invalid list');
+      }
+      const supply = new Map<string, Supply>();
+      for (const row of result.stock) {
+        const existing = supply.get(row.product_id);
+        if (existing) {
+          existing.available += row.quantity_available;
+          existing.prebooked += row.quantity_prebooked;
+          existing.on_order += row.quantity_on_order;
+          existing.net += row.net_position;
+          existing.reorder += row.reorder_point;
+        } else {
+          supply.set(row.product_id, {
+            product_name: row.product_name,
+            available: row.quantity_available,
+            prebooked: row.quantity_prebooked,
+            on_order: row.quantity_on_order,
+            net: row.net_position,
+            reorder: row.reorder_point,
+          });
+        }
+      }
+      setSnapshot({ lines: result.lines, supply });
+      setSnapshotFailed(false);
+    } catch (error) {
+      if (seq !== fetchSeq.current) return;
+      Sentry.captureException(toSentryError(error), { tags: { source: 'fetch', action: 'load_to_ship_snapshot' } });
+      setSnapshotFailed(true);
     }
-    const orders = (ordersRaw || []) as unknown as OrderRow[];
-    const orderMap = new Map(orders.map((o) => [o.id, o]));
-    const orderIds = orders.map((o) => o.id);
-
-    // 2. Open lines on those orders
-    const { data: itemsRaw, error: iErr } = await fetchAllRowsForIds(orderIds, (idChunk, from, to) => supabase
-      .from('order_items')
-      .select('id, order_id, product_id, product_name, price_per_unit, quantity_remaining, unit_size', { count: 'exact' })
-      .in('order_id', idChunk)
-      .gt('quantity_remaining', 0)
-      .order('id')
-      .range(from, to)
-      .abortSignal(signal)).catch(readFailure);
-    if (seq !== fetchSeq.current) return;
-    if (iErr) {
-      Sentry.captureException(iErr, { tags: { source: 'fetch', action: 'load_to_ship_items' } });
-      setOrdersError('Open order lines could not be loaded');
-      setLoading(false);
-      return;
-    }
-    const items = (itemsRaw || []) as unknown as ItemRow[];
-    setOrdersError(null);
-
-    const built: OpenLine[] = items.map((it) => {
-      const o = orderMap.get(it.order_id);
-      const cust = Array.isArray(o?.customer) ? o?.customer[0] : o?.customer;
-      return {
-        id: it.id,
-        order_id: it.order_id,
-        order_number: o?.order_number ?? '—',
-        order_date: o?.order_date ?? '',
-        customer_id: o?.customer_id ?? '',
-        customer_name: cust?.farm_name ?? 'Unknown',
-        tier: cust?.assigned_tier ?? 1,
-        product_id: it.product_id,
-        product_name: it.product_name,
-        unit_size: it.unit_size,
-        price_per_unit: it.price_per_unit,
-        quantity_remaining: it.quantity_remaining,
-      };
-    });
-
-    setLines(built);
     setLoading(false);
   }, []);
-
   useLayoutEffect(() => {
     const controller = new AbortController();
     activeLoad.current = controller;
     const { signal } = controller;
-    void fetchDemand(signal);
-    void fetchSupply(signal);
+    void fetchSnapshot(signal);
     void fetchDeliveries(signal);
     void fetchInbound(signal);
     return () => {
       fetchSeq.current += 1;
-      supplySeq.current += 1;
       deliverySeq.current += 1;
       inboundSeq.current += 1;
       controller.abort();
       activeLoad.current = null;
     };
-  }, [fetchDemand, fetchDeliveries, fetchInbound, fetchSupply]);
+  }, [fetchSnapshot, fetchDeliveries, fetchInbound]);
 
   const retry = (read: (signal: AbortSignal) => void) => {
     const signal = activeLoad.current?.signal;
@@ -294,16 +210,7 @@ export default function ToShip() {
     retryFocus.current?.focus();
     read(signal);
   };
-  // Refresh the other healthy input before combining it with the retried results.
-  const retryDemand = () => retry(signal => {
-    void fetchDemand(signal);
-    if (!inventoryFailed) void fetchSupply(signal, true);
-  });
-  const retryInventory = () => retry(signal => {
-    if (!ordersError || loading) void fetchDemand(signal);
-    void fetchSupply(signal);
-  });
-  const stockReady = !stockLoading && !inventoryFailed;
+  const retrySnapshot = () => retry(fetchSnapshot);
 
   // Remember the user's last view + short-only filter across visits.
   useEffect(() => { localStorage.setItem('toship.view', view); }, [view]);
@@ -313,7 +220,7 @@ export default function ToShip() {
   // Shortfall classification for a product's owed quantity vs supply.
   const classify = useCallback(
     (productId: string, owed: number) => {
-      const s = stockReady ? supply.get(productId) : undefined;
+      const s = supply.get(productId);
       if (!s) return { status: 'unknown' as const, freeNow: null, inbound: null, shortBy: 0 };
       const freeNow = s.available - s.prebooked;
       const inbound = s.on_order;
@@ -321,7 +228,7 @@ export default function ToShip() {
       if (freeNow + inbound >= owed) return { status: 'po' as const, freeNow, inbound, shortBy: 0 };
       return { status: 'short' as const, freeNow, inbound, shortBy: owed - freeNow - inbound };
     },
-    [supply, stockReady]
+    [supply]
   );
 
   // Grouped by product
@@ -365,27 +272,28 @@ export default function ToShip() {
     const openOrders = new Set(lines.map((l) => l.order_id)).size;
     const productsOwed = new Set(lines.map((l) => l.product_id)).size;
     const shortProducts = products.filter((p) => p.status === 'short').length;
-    return { totalValue, openOrders, productsOwed, shortProducts };
+    const unknownProducts = products.filter((p) => p.status === 'unknown').length;
+    return { totalValue, openOrders, productsOwed, shortProducts, unknownProducts };
   }, [lines, products]);
 
   const q = search.trim().toLowerCase();
   const visibleProducts = products.filter(
-    (p) => (!q || p.product_name.toLowerCase().includes(q)) && (!shortOnly || !stockReady || p.status === 'short')
+    (p) => (!q || p.product_name.toLowerCase().includes(q)) && (!shortOnly || p.status === 'short' || p.status === 'unknown')
   );
   const visibleCustomers = customers.filter((c) => !q || c.customer_name.toLowerCase().includes(q));
 
   // Low-stock / inventory pressure: products at/below reorder point OR where open
   // demand exceeds free stock. Reuses the inventory position already fetched.
   const lowStock = useMemo(() => {
-    const owedByProduct = new Map<string, number>();
-    if (stockReady) {
-      for (const l of lines) owedByProduct.set(l.product_id, (owedByProduct.get(l.product_id) || 0) + l.quantity_remaining);
-    }
-    return [...supply.entries()]
-      .map(([pid, s]) => ({ product_id: pid, ...s, owed: owedByProduct.get(pid) || 0 }))
-      .filter((p) => p.net <= p.reorder || (p.owed > 0 && p.net < p.owed))
-      .sort((a, b) => (a.net - Math.max(a.reorder, a.owed)) - (b.net - Math.max(b.reorder, b.owed)));
-  }, [supply, lines, stockReady]);
+    const owedByProduct = new Map(products.map(p => [p.product_id, p.owed]));
+    const known = [...supply.entries()]
+      .map(([product_id, stock]) => ({ product_id, product_name: stock.product_name, stock, owed: owedByProduct.get(product_id) ?? 0 }))
+      .filter(({ stock, owed }) => stock.net <= stock.reorder || (owed > 0 && stock.net < owed))
+      .sort((a, b) => (a.stock.net - Math.max(a.stock.reorder, a.owed)) - (b.stock.net - Math.max(b.stock.reorder, b.owed)));
+    const unknown = products.filter(p => p.status === 'unknown')
+      .map(({ product_id, product_name, owed }) => ({ product_id, product_name, owed, stock: null }));
+    return [...unknown, ...known];
+  }, [supply, products]);
   const visibleLowStock = lowStock.filter((p) => !q || p.product_name.toLowerCase().includes(q));
 
   const visibleDeliveries = deliveries
@@ -471,17 +379,10 @@ export default function ToShip() {
           <span className="sr-only">Loading open orders…</span>
           <div aria-hidden="true" className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
         </div>
-      ) : ordersError ? (
-        <LoadFailedState title={ordersError} onRetry={retryDemand} />
+      ) : snapshotFailed ? (
+        <LoadFailedState title="Open orders and stock could not be checked" onRetry={retrySnapshot} />
       ) : (
         <>
-      {stockLoading && lines.length > 0 && <p role="status" className="text-sm text-secondary">Checking stock availability…</p>}
-      {inventoryFailed && lines.length > 0 && (
-        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-secondary">
-          <p>Inventory could not be checked. Stock availability is unknown.</p>
-          <Button variant="secondary" onClick={retryInventory}>Try again</Button>
-        </div>
-      )}
       {/* Stat strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Card>
@@ -497,8 +398,9 @@ export default function ToShip() {
           <p className="text-2xl font-semibold font-heading text-nav-dark">{stats.productsOwed}</p>
         </Card>
         <Card>
-          <div className="flex items-center gap-2 mb-1 text-secondary text-sm"><AlertTriangle className="w-4 h-4" /> Short on stock</div>
-          <p className="text-2xl font-semibold font-heading text-red-600">{stockReady ? stats.shortProducts : '—'}</p>
+          <div className="flex items-center gap-2 mb-1 text-secondary text-sm"><AlertTriangle className="w-4 h-4" /> Confirmed shortages</div>
+          <p className="text-2xl font-semibold font-heading text-red-600">{stats.shortProducts}</p>
+          {stats.unknownProducts > 0 && <p className="text-sm text-secondary">{stats.unknownProducts} with unknown stock</p>}
         </Card>
       </div>
 
@@ -531,9 +433,8 @@ export default function ToShip() {
         {view === 'product' && (
           <button
             onClick={() => setShortOnly((v) => !v)}
-            disabled={!stockReady}
-            aria-pressed={shortOnly && stockReady}
-            className={`px-3 py-2 text-sm font-medium rounded-lg border flex items-center gap-1.5 disabled:opacity-50 ${shortOnly && stockReady ? 'bg-red-50 border-red-200 text-red-700' : 'bg-white border-gray-200 text-secondary hover:bg-gray-50'}`}
+            aria-pressed={shortOnly}
+            className={`px-3 py-2 text-sm font-medium rounded-lg border flex items-center gap-1.5 ${shortOnly ? 'bg-red-50 border-red-200 text-red-700' : 'bg-white border-gray-200 text-secondary hover:bg-gray-50'}`}
           >
             <AlertTriangle className="w-4 h-4" /> Short only
           </button>
@@ -660,32 +561,15 @@ export default function ToShip() {
       ))}
 
       {section === 'low-stock' && (
-        stockLoading && supply.size === 0 ? (
+        loading ? (
           <div role="status" aria-label="Checking low stock" className="flex items-center justify-center py-20">
             <span className="sr-only">Checking low stock…</span>
             <div aria-hidden="true" className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
-        ) : inventoryFailed && supply.size === 0 ? (
-          <LoadFailedState title="Inventory could not be checked for low stock" onRetry={retryInventory} />
+        ) : snapshotFailed ? (
+          <LoadFailedState title="Open orders and stock could not be checked" onRetry={retrySnapshot} />
         ) : (
           <>
-            {stockLoading && (
-              <p role="status" className="text-sm text-secondary">Rechecking inventory. Showing reorder points from the last check.</p>
-            )}
-            {inventoryFailed && (
-              <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-secondary">
-                <p>Inventory could not be checked. Showing reorder points from the last successful check.</p>
-                <Button variant="secondary" onClick={retryInventory}>Try again</Button>
-              </div>
-            )}
-            {loading ? (
-              <p role="status" className="text-sm text-secondary">Checking order demand. Showing inventory reorder points only.</p>
-            ) : ordersError && (
-              <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-secondary">
-                <p>{ordersError}. Showing inventory reorder points only.</p>
-                <Button variant="secondary" onClick={retryDemand}>Try again</Button>
-              </div>
-            )}
             <div className="relative max-w-md">
               <Search className="w-4 h-4 text-secondary absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -715,12 +599,15 @@ export default function ToShip() {
                     {visibleLowStock.map((p) => (
                       <tr key={p.product_id} className="border-b border-gray-50 last:border-0">
                         <td className="py-2">{p.product_name}</td>
-                        <td className={`text-right font-medium ${p.net < 0 ? 'text-red-600' : ''}`}>{fmtUnits(p.net)}</td>
-                        <td className="text-right">{p.on_order > 0 ? fmtUnits(p.on_order) : '—'}</td>
-                        <td className="text-right text-secondary">{p.reorder > 0 ? fmtUnits(p.reorder) : '—'}</td>
+                        <td className={`text-right font-medium ${p.stock && p.stock.net < 0 ? 'text-red-600' : ''}`}>{p.stock ? fmtUnits(p.stock.net) : '—'}</td>
+                        <td className="text-right">{p.stock && p.stock.on_order > 0 ? fmtUnits(p.stock.on_order) : '—'}</td>
+                        <td className="text-right text-secondary">{p.stock && p.stock.reorder > 0 ? fmtUnits(p.stock.reorder) : '—'}</td>
                         <td className="text-right">{p.owed > 0 ? fmtUnits(p.owed) : '—'}</td>
-                        <td className="text-right">{p.owed > p.net ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>
+                        <td className="text-right">{!p.stock
+                          ? <Badge variant="default">Unknown</Badge>
+                          : p.owed > p.stock.net ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>
                         <td className="text-right">
+                          {p.stock && (
                           <button
                             onClick={() => navigate(`/purchase-orders/new?product=${p.product_id}`)}
                             title="Start a purchase order for this product (pre-fills the product)"
@@ -728,6 +615,7 @@ export default function ToShip() {
                           >
                             Reorder
                           </button>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -737,11 +625,7 @@ export default function ToShip() {
                   <p className="text-center text-secondary py-8 text-sm">
                     {q
                       ? 'No low-stock products match your search.'
-                      : !stockReady
-                        ? 'No products were at or below their reorder point at the last inventory check.'
-                      : loading || ordersError
-                        ? 'No products are at or below their reorder point.'
-                        : 'No low-stock products. Inventory is keeping up with demand.'}
+                      : 'No low-stock products. Inventory is keeping up with demand.'}
                   </p>
                 )}
               </div>

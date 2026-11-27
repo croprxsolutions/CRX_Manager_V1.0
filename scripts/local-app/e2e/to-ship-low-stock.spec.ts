@@ -1,15 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { expect, test, type Page } from '@playwright/test';
-import { deleteLocalProducts, localSql } from './local-db';
+import { deleteLocalProducts, localSql, startLocalSql } from './local-db';
 
-const productId = randomUUID();
-
-test.afterEach(() => {
-  const fixtureExists = localSql(`SELECT EXISTS(SELECT 1 FROM public.products WHERE id = '${productId}');`);
-  if (fixtureExists !== 't') return;
-  localSql(`DELETE FROM public.inventory WHERE product_id = '${productId}';`);
-  deleteLocalProducts([productId]);
-});
+const rpcPath = '**/rest/v1/rpc/get_load_out_snapshot';
+const allClearText = 'No low-stock products. Inventory is keeping up with demand.';
 
 async function signIn(page: Page) {
   await page.addLocatorHandler(
@@ -23,303 +18,200 @@ async function signIn(page: Page) {
   await expect(page).not.toHaveURL(/login/);
 }
 
-test('Low Stock checks inventory with no open orders and recovers after a failed read', async ({ page }) => {
-  const productName = 'Invented Low Stock ' + productId.slice(0, 8);
-  localSql(`BEGIN;
-    INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size)
-    VALUES ('${productId}', '${productName}', 'liquid', 'Gal', 'Gal');
-    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, reorder_point, unit_size)
-    VALUES ('${productId}', 'Main Warehouse', 2, 0, 10, 'Gal');
-    COMMIT;`);
-
-  await signIn(page);
-
-  const allClear = page.getByText('No low-stock products. Inventory is keeping up with demand.', { exact: true });
-  const stockRow = page.getByRole('row').filter({ hasText: productName });
-  let emptyOrderReads = 0;
-  await page.route('**/rest/v1/orders?*', route => {
-    const url = new URL(route.request().url());
-    const isLoadOutOrders = url.searchParams.get('select')?.includes('customer:customers(farm_name,assigned_tier)');
-    if (!isLoadOutOrders) return route.continue();
-    emptyOrderReads += 1;
-    return route.fulfill({ status: 200, json: [], headers: { 'content-range': '*/0' } });
-  });
-  const inventoryRpc = '**/rest/v1/rpc/get_inventory_position';
-  const inventoryReply = Promise.withResolvers<void>();
-  const inventoryRequested = Promise.withResolvers<void>();
-  let failInventory = false;
-  let inventoryIsEmpty = false;
-  await page.route(inventoryRpc, async route => {
-    inventoryRequested.resolve();
-    await inventoryReply.promise;
-    if (failInventory) return route.fulfill({
-      status: 503,
-      json: { message: 'Injected local inventory service failure' },
-    });
-    if (inventoryIsEmpty) return route.fulfill({ status: 200, json: [] });
-    return route.continue();
-  });
-  const lowStockTab = page.getByRole('button', { name: 'Low stock', exact: true });
-  try {
-    await page.goto('/to-ship');
-    await inventoryRequested.promise;
-    await expect(page.getByText('Nothing left to ship', { exact: true })).toBeVisible();
-    await page.screenshot({ path: test.info().outputPath('empty-orders-while-stock-pending.png') });
-    await lowStockTab.click();
-    await expect(page.getByRole('status', { name: 'Checking low stock' })).toBeVisible();
-    await expect(allClear).toHaveCount(0);
-  } finally {
-    inventoryReply.resolve();
-  }
-  await expect(stockRow).toBeVisible();
-  await expect(stockRow.getByRole('cell', { name: '2', exact: true })).toBeVisible();
-  await expect(stockRow.getByRole('cell', { name: '10', exact: true })).toBeVisible();
-  expect(emptyOrderReads).toBeGreaterThan(0);
-  await expect(allClear).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath('zero-orders-low-stock.png') });
-
-  failInventory = true;
-  await page.setViewportSize({ width: 375, height: 812 });
-  await page.reload();
-  const failure = page.getByRole('alert').filter({ hasText: 'Inventory could not be checked for low stock' });
-  await expect(failure).toBeVisible();
-  await expect(allClear).toHaveCount(0);
-  await expect(stockRow).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath('inventory-error-phone.png') });
-
-  const retry = failure.getByRole('button', { name: 'Try again' });
-  failInventory = false;
-  await retry.focus();
-  await retry.press('Enter');
-  await expect(lowStockTab).toBeFocused();
-  await expect(lowStockTab).toHaveAttribute('aria-pressed', 'true');
-  await expect(stockRow).toBeVisible();
-  await expect(failure).toHaveCount(0);
-  await expect(allClear).toHaveCount(0);
-  await expect(lowStockTab).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'Deliveries', exact: true })).toBeFocused();
-  await page.screenshot({ path: test.info().outputPath('inventory-recovered-phone.png') });
-
-  const search = page.getByRole('textbox', { name: 'Search low stock' });
-  await search.fill('Does not match any item');
-  await expect(page.getByText('No low-stock products match your search.', { exact: true })).toBeVisible();
-  await expect(allClear).toHaveCount(0);
-
-  inventoryIsEmpty = true;
-  await page.reload();
-  await expect(allClear).toBeVisible();
-  await expect(failure).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath('successful-empty-stock.png') });
-  await search.fill('Fertilizer');
-  await expect(page.getByText('No low-stock products match your search.', { exact: true })).toBeVisible();
-  await expect(allClear).toHaveCount(0);
-});
-
-for (const failingRead of ['orders', 'order lines'] as const) {
-  test(`Load-Out keeps other results usable when ${failingRead} fails and recovers current demand`, async ({ page }) => {
-    await signIn(page);
-    const orderId = randomUUID();
-    const orderNumber = 'INVENTED-LOAD-OUT';
-    const order = {
-      id: orderId, order_number: orderNumber, order_date: '2026-11-20', customer_id: randomUUID(),
-      customer: { farm_name: 'Invented Load-Out Farm', assigned_tier: 1 },
-    };
-    const orderItem = {
-      id: randomUUID(), order_id: orderId, product_id: randomUUID(), product_name: 'Invented Demand',
-      unit_size: 'Gal', price_per_unit: 8, quantity_remaining: 5,
-    };
-    let refresh = false;
-    let recover = false;
-    let shipped = false;
-    let inboundRetried = false;
-    let demandReads = 0;
-    let stockReads = 0;
-    const releaseDemand = Promise.withResolvers<void>();
-    const releaseInbound = Promise.withResolvers<void>();
-    const unavailable = { status: 500, json: { message: 'Injected local demand read failure' } };
-    await page.route('**/rest/v1/orders?*', async route => {
-      const select = new URL(route.request().url()).searchParams.get('select');
-      if (!select?.includes('customer:customers(farm_name,assigned_tier)')) return route.continue();
-      demandReads += 1;
-      if (shipped) return route.fulfill({ status: 200, json: [], headers: { 'content-range': '*/0' } });
-      if (refresh && !recover && failingRead === 'orders') {
-        await releaseDemand.promise;
-        return route.fulfill(unavailable);
-      }
-      return route.fulfill({
-        status: 200,
-        json: [order],
-        headers: { 'content-range': '0-0/1' },
-      });
-    });
-    await page.route('**/rest/v1/order_items?*', async route => {
-      const url = new URL(route.request().url());
-      if (!url.searchParams.get('order_id')?.includes(orderId)) return route.continue();
-      if (refresh && !recover && failingRead === 'order lines') {
-        await releaseDemand.promise;
-        return route.fulfill({ status: 200, json: { invalid: 'Expected a list of order lines' } });
-      }
-      return route.fulfill({
-        status: 200,
-        json: [{ ...orderItem, quantity_remaining: recover ? 3 : 5 }],
-        headers: { 'content-range': '0-0/1' },
-      });
-    });
-    const deliveryNumber = 'INVENTED-DELIVERY';
-    const delivery = {
-      id: randomUUID(), delivery_number: deliveryNumber, scheduled_date: '2026-11-27',
-      status: 'scheduled', assigned_driver: null, customer: order.customer, order: { order_number: orderNumber },
-    };
-    await page.route('**/rest/v1/deliveries?*', route => {
-      const select = new URL(route.request().url()).searchParams.get('select');
-      if (!select?.includes('order:orders(order_number)')) return route.continue();
-      return route.fulfill({ status: 200, json: [delivery], headers: { 'content-range': '0-0/1' } });
-    });
-    const inboundProduct = 'Invented inbound product';
-    const inbound = {
-      id: randomUUID(), po_number: 'INVENTED-PO', vendor: 'Invented supplier', expected_delivery_date: '2026-11-27',
-      items: [{ id: randomUUID(), product_name: inboundProduct, quantity_ordered: 10, quantity_received: 3, unit_size: 'Gal' }],
-    };
-    await page.route('**/rest/v1/purchase_orders?*', async route => {
-      const select = new URL(route.request().url()).searchParams.get('select');
-      if (!select?.includes('items:purchase_order_items(')) return route.continue();
-      if (refresh) {
-        await releaseInbound.promise;
-        if (!inboundRetried) return route.fulfill(unavailable);
-      }
-      return route.fulfill({ status: 200, json: [inbound], headers: { 'content-range': '0-0/1' } });
-    });
-    const releaseStock = Promise.withResolvers<void>();
-    await page.route('**/rest/v1/rpc/get_inventory_position', async route => {
-      stockReads += 1;
-      if (!refresh) {
-        await releaseStock.promise;
-        return route.fulfill(unavailable);
-      }
-      return route.fulfill({
-        status: 200,
-        json: [{
-          product_id: orderItem.product_id, product_name: orderItem.product_name, quantity_available: 2,
-          quantity_prebooked: 0, quantity_on_order: 0, net_position: 2, reorder_point: 10,
-        }],
-      });
-    });
-
-    const oldOrder = page.getByRole('button', { name: orderNumber, exact: true });
-    try {
-      await page.goto('/to-ship');
-      await expect(oldOrder).toBeVisible();
-      await expect(page.getByRole('status').filter({ hasText: 'Checking stock availability' })).toBeVisible();
-    } finally {
-      releaseStock.resolve();
-    }
-    await expect(page.getByRole('alert').filter({ hasText: 'Stock availability is unknown' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Short only' })).toBeDisabled();
-    await expect(oldOrder).toBeVisible();
-    await page.getByRole('button', { name: 'Low stock', exact: true }).click();
-    const stockFailure = page.getByRole('alert').filter({ hasText: 'Inventory could not be checked for low stock' });
-    await expect(stockFailure).toBeVisible();
-    const demandReadsBeforeInventoryRetry = demandReads;
-    refresh = true;
-    shipped = true;
-    await stockFailure.getByRole('button', { name: 'Try again' }).click();
-    const reorderRow = page.getByRole('row').filter({ hasText: orderItem.product_name });
-    await expect(reorderRow).toBeVisible();
-    const toShipTab = page.getByRole('button', { name: 'To-Ship', exact: true });
-    await toShipTab.click();
-    await expect(page.getByText('Nothing left to ship', { exact: true })).toBeVisible();
-    await expect(oldOrder).toHaveCount(0);
-    expect(demandReads).toBeGreaterThan(demandReadsBeforeInventoryRetry);
-    await page.getByRole('button', { name: 'Low stock', exact: true }).click();
-    shipped = false;
-    try {
-      await page.reload();
-      await expect(page.getByRole('status').filter({ hasText: 'Checking order demand' })).toBeVisible();
-      await expect(reorderRow).toBeVisible();
-    } finally {
-      releaseDemand.resolve();
-    }
-    const demandFailure = page.getByRole('alert').filter({ hasText: `Open ${failingRead} could not be loaded` });
-    await expect(demandFailure).toBeVisible();
-    await expect(demandFailure).toContainText('Showing inventory reorder points only.');
-    await expect(reorderRow).toBeVisible();
-    const inboundLoading = page.getByRole('status', { name: 'Loading inbound purchase orders' });
-    try {
-      await page.getByRole('button', { name: 'Deliveries', exact: true }).click();
-      await expect(page.getByRole('button', { name: deliveryNumber, exact: true })).toBeVisible();
-      await page.getByRole('button', { name: 'Inbound', exact: true }).click();
-      await expect(inboundLoading).toBeVisible();
-    } finally {
-      releaseInbound.resolve();
-    }
-    const inboundFailure = page.getByRole('alert').filter({ hasText: 'Inbound purchase orders could not be loaded' });
-    await expect(inboundFailure).toBeVisible();
-    const stockReadsBeforeInboundRetry = stockReads;
-    const demandReadsBeforeInboundRetry = demandReads;
-    inboundRetried = true;
-    await inboundFailure.getByRole('button', { name: 'Try again' }).press('Enter');
-    await expect(page.getByRole('row').filter({ hasText: inboundProduct })).toBeVisible();
-    expect(stockReads).toBe(stockReadsBeforeInboundRetry);
-    expect(demandReads).toBe(demandReadsBeforeInboundRetry);
-    await toShipTab.click();
-    await expect(demandFailure).toBeVisible();
-    await expect(oldOrder).toHaveCount(0);
-    await expect(page.getByText('Dollars to ship', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('Nothing left to ship', { exact: true })).toHaveCount(0);
-    await page.screenshot({ path: test.info().outputPath('stale-demand-hidden.png') });
-
-    const stockReadsBeforeDemandRetry = stockReads;
-    recover = true;
-    await demandFailure.getByRole('button', { name: 'Try again' }).press('Enter');
-    const recoveredOrder = page.getByRole('row').filter({ has: oldOrder });
-    await expect(recoveredOrder.getByRole('cell', { name: '3', exact: true })).toBeVisible();
-    await expect(recoveredOrder.getByRole('cell', { name: '5', exact: true })).toHaveCount(0);
-    await expect(toShipTab).toBeFocused();
-    expect(stockReads).toBeGreaterThan(stockReadsBeforeDemandRetry);
-  });
+function localActor() {
+  const email = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
+  const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${email}';`);
+  expect(actor).toMatch(/^[0-9a-f-]{36}$/);
+  return actor;
 }
 
-test('a failed orders read cannot show a Load-Out toast after leaving the page', async ({ page }) => {
-  await signIn(page);
-  const orderRequested = Promise.withResolvers<void>();
-  const releaseOrders = Promise.withResolvers<void>();
-  const isLoadOutOrders = (url: string) =>
-    new URL(url).searchParams.get('select')?.includes('customer:customers(farm_name,assigned_tier)');
-  await page.route('**/rest/v1/orders?*', async route => {
-    if (!isLoadOutOrders(route.request().url())) return route.continue();
-    orderRequested.resolve();
-    await releaseOrders.promise;
-    await route.fulfill({ status: 500, json: { message: 'Injected late local orders failure' } });
-  });
+function asLocalCaller(role: 'admin' | 'sales_rep' | 'driver', active: boolean, sql: string, repeatable = true) {
+  const actor = localActor();
+  return localSql(`BEGIN ISOLATION LEVEL ${repeatable ? 'REPEATABLE READ' : 'READ COMMITTED'};
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.profiles SET role = '${role}', is_active = ${active} WHERE id = '${actor}';
+    SET LOCAL session_replication_role = origin;
+    SET LOCAL ROLE authenticated;
+    SELECT set_config('request.jwt.claim.sub', '${actor}', true);
+    ${sql};
+    ROLLBACK;`).split('\n').at(-1);
+}
+
+test('a shipment cannot mix stock and demand and missing coverage stays Unknown', async ({ page }) => {
+  test.setTimeout(120_000);
+  const [product, missing, inboundOnly, zero, reorder, customer, order, line, secondLine, purchaseOrder] =
+    Array.from({ length: 10 }, randomUUID);
+  const tag = product.slice(0, 8);
+  const name = 'Invented snapshot stock ' + tag;
+  const missingName = 'Invented missing stock ' + tag;
+  const inboundOnlyName = 'Invented inbound only ' + tag;
+  const zeroName = 'Invented zero stock ' + tag;
+  const reorderName = 'Invented reorder only ' + tag;
+  const writerLabel = 'loadout-proof-' + tag;
+  const products = [product, missing, inboundOnly, zero, reorder];
+  const actor = localActor();
+  localSql(`BEGIN;
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size) VALUES
+      ('${product}', '${name}', 'liquid', 'Gal', 'Gal'),
+      ('${missing}', '${missingName}', 'liquid', 'Gal', 'Gal'),
+      ('${inboundOnly}', '${inboundOnlyName}', 'liquid', 'Gal', 'Gal'),
+      ('${zero}', '${zeroName}', 'liquid', 'Gal', 'Gal'),
+      ('${reorder}', '${reorderName}', 'liquid', 'Gal', 'Gal');
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, reorder_point, unit_size) VALUES
+      ('${product}', 'Main Warehouse', 6, 0, 0, 'Gal'),
+      ('${product}', 'North Barn', 4, 0, 0, 'Gal'),
+      ('${zero}', 'Main Warehouse', 0, 0, 0, 'Gal'),
+      ('${reorder}', 'Main Warehouse', 2, 0, 10, 'Gal');
+    INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${customer}', 'Invented Snapshot Farm', true);
+    INSERT INTO public.orders (id, order_number, customer_id, status)
+      VALUES ('${order}', 'SNAP-${tag}', '${customer}', 'confirmed');
+    INSERT INTO public.purchase_orders (id, po_number, vendor, status, created_by)
+      VALUES ('${purchaseOrder}', 'SNAP-PO-${tag}', 'Invented Snapshot Supplier', 'submitted', '${actor}');
+    INSERT INTO public.purchase_order_items (purchase_order_id, product_id, quantity_ordered, quantity_received, unit_cost, unit_size)
+      VALUES ('${purchaseOrder}', '${inboundOnly}', 20, 0, 8, 'Gal');
+    INSERT INTO public.order_items (id, order_id, product_id, product_name, unit_size,
+      total_units_needed, quantity_delivered, quantity_remaining, price_per_unit, cost_per_unit) VALUES
+      ('${line}', '${order}', '${product}', '${name}', 'Gal', 10, 0, 10, 12, 8),
+      ('${secondLine}', '${order}', '${product}', '${name}', 'Gal', 5, 0, 5, 12, 8),
+      (gen_random_uuid(), '${order}', '${missing}', '${missingName}', 'Gal', 12, 0, 12, 12, 8),
+      (gen_random_uuid(), '${order}', '${inboundOnly}', '${inboundOnlyName}', 'Gal', 6, 0, 6, 12, 8),
+      (gen_random_uuid(), '${order}', '${zero}', '${zeroName}', 'Gal', 3, 0, 3, 12, 8);
+    COMMIT;`);
   try {
-    await page.goto('/to-ship');
-    await orderRequested.promise;
-    const ordersCancelled = page.waitForEvent('requestfailed', request => Boolean(isLoadOutOrders(request.url())));
-    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Today', exact: true }).click();
-    await expect(page).toHaveURL(/\/office-cockpit$/);
-    await page.evaluate(() => {
-      const oldOrderErrors: string[] = [];
-      const observer = new MutationObserver(() => {
-        if (/Failed to load open orders|Open orders could not be loaded/.test(document.body.textContent ?? '')) {
-          oldOrderErrors.push('stale toast');
-        }
-      });
-      observer.observe(document.body, { subtree: true, childList: true, characterData: true });
-      Reflect.set(window, 'loadOutToastProbe', () => {
-        observer.disconnect();
-        return oldOrderErrors;
-      });
-    });
-    await ordersCancelled;
-    releaseOrders.resolve();
-    // Observe briefly after cancellation so a deferred toast cannot escape the check.
-    const oldOrderErrors = await page.evaluate(async () => {
-      await new Promise(resolve => setTimeout(resolve, 250));
-      return Reflect.get(window, 'loadOutToastProbe')();
-    });
-    expect(oldOrderErrors).toEqual([]);
+    const snapshotScope = `WITH board AS MATERIALIZED (SELECT public.get_load_out_snapshot() AS payload)
+      SELECT concat_ws('|',
+        (SELECT count(*) FROM jsonb_array_elements(board.payload->'lines') line WHERE line->>'order_id' = '${order}'),
+        (SELECT count(*) FROM public.order_items WHERE order_id = '${order}'),
+        NOT jsonb_path_exists(board.payload, '$.stock[*].current_cost'),
+        NOT EXISTS (SELECT 1 FROM jsonb_array_elements(board.payload->'stock') stock WHERE stock->>'product_id' = '${inboundOnly}')
+      ) FROM board`;
+    expect(asLocalCaller('admin', true, snapshotScope)).toBe('5|5|t|t');
+    expect(asLocalCaller('sales_rep', true, snapshotScope)).toBe('5|5|t|t');
+    expect(asLocalCaller('admin', true, `SELECT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(public.get_inventory_position()) stock
+      WHERE stock->>'product_id' = '${inboundOnly}' AND stock->>'inventory_id' IS NULL
+    )`)).toBe('t');
+    expect(asLocalCaller('driver', true, 'SELECT 1')).toBe('1');
+    expect(() => asLocalCaller('driver', true, 'SELECT public.get_load_out_snapshot()')).toThrow('Load-Out requires an active');
+    expect(() => asLocalCaller('sales_rep', false, 'SELECT public.get_load_out_snapshot()')).toThrow('Load-Out requires an active');
+    expect(() => asLocalCaller('admin', true, 'SELECT public.get_load_out_snapshot()', false)).toThrow('Load-Out requires a repeatable-read transaction');
+    expect(localSql("SELECT has_function_privilege('anon', 'public.get_load_out_snapshot()', 'EXECUTE');")).toBe('f');
+    await signIn(page);
+    const writer = startLocalSql();
+    const writerClosed = once(writer, 'close');
+    let writerError = '';
+    writer.stderr.on('data', chunk => { writerError += String(chunk); });
+    try {
+      writer.stdin.write(`SET application_name = '${writerLabel}'; BEGIN;
+        LOCK TABLE public.order_items IN ACCESS EXCLUSIVE MODE;\n`);
+      await expect.poll(() => localSql(`SELECT EXISTS (
+        SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+        WHERE a.application_name = '${writerLabel}' AND l.relation = 'public.order_items'::regclass
+          AND l.mode = 'AccessExclusiveLock' AND l.granted
+      );`), { timeout: 15_000 }).toBe('t');
+
+      const snapshot = page.waitForResponse(response => response.url().includes('/rpc/get_load_out_snapshot') && response.ok());
+      await page.goto('/to-ship');
+      await expect.poll(() => localSql(`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity a
+        JOIN pg_locks l ON l.pid = a.pid AND l.relation = 'public.order_items'::regclass AND NOT l.granted
+        JOIN pg_stat_activity writer ON writer.pid = ANY(pg_blocking_pids(a.pid))
+        WHERE a.query LIKE '%get_load_out_snapshot%' AND writer.application_name = '${writerLabel}'
+      );`), { timeout: 15_000 }).toBe('t');
+
+      writer.stdin.end(`SET LOCAL session_replication_role = replica;
+        UPDATE public.inventory SET quantity_available = CASE WHEN location = 'North Barn' THEN 2 ELSE 0 END WHERE product_id = '${product}';
+        UPDATE public.order_items SET quantity_delivered = 8, quantity_remaining = 2 WHERE id = '${line}';
+        COMMIT;\n`);
+      expect((await writerClosed)[0], writerError).toBe(0);
+      const first = await (await snapshot).json();
+      const firstStock = first.stock.filter((row: { product_id: string }) => row.product_id === product);
+      const firstLines = first.lines.filter((row: { product_id: string }) => row.product_id === product);
+      expect(firstStock.map((row: { quantity_available: number }) => row.quantity_available).sort()).toEqual([4, 6]);
+      expect(firstLines.map((row: { quantity_remaining: number }) => row.quantity_remaining).sort((a: number, b: number) => a - b))
+        .toEqual([5, 10]);
+      expect(first.stock.some((row: { product_id: string }) => row.product_id === missing)).toBe(false);
+      expect(firstStock.every((row: object) => !('current_cost' in row))).toBe(true);
+    } finally {
+      if (!writer.stdin.destroyed && !writer.stdin.writableEnded) writer.stdin.end('ROLLBACK;\n');
+      await writerClosed;
+    }
+
+    const knownCard = page.getByText(name).locator('../..');
+    await expect(knownCard.getByText('Short 5', { exact: true })).toBeVisible();
+    await expect(page.getByText('2 with unknown stock', { exact: true })).toBeVisible();
+    await expect(page.getByText('Stock unknown', { exact: true })).toHaveCount(2);
+    const fresh = page.waitForResponse(response => response.url().includes('/rpc/get_load_out_snapshot') && response.ok());
+    await page.reload();
+    const second = await (await fresh).json();
+    const secondStock = second.stock.filter((row: { product_id: string }) => row.product_id === product);
+    const secondLines = second.lines.filter((row: { product_id: string }) => row.product_id === product);
+    expect(secondStock.map((row: { quantity_available: number }) => row.quantity_available).sort()).toEqual([0, 2]);
+    expect(secondLines.map((row: { quantity_remaining: number }) => row.quantity_remaining).sort()).toEqual([2, 5]);
+    await expect(knownCard.getByText('Short 5', { exact: true })).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('load-out-after-shipment.png') });
+
+    await page.getByRole('button', { name: 'Low stock', exact: true }).click();
+    const missingRow = page.getByRole('row').filter({ hasText: missingName });
+    await expect(missingRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+    await expect(missingRow.getByRole('cell', { name: '12', exact: true })).toBeVisible();
+    await expect(missingRow.getByRole('button', { name: 'Reorder' })).toHaveCount(0);
+    const inboundOnlyRow = page.getByRole('row').filter({ hasText: inboundOnlyName });
+    await expect(inboundOnlyRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+    await expect(inboundOnlyRow.getByRole('cell', { name: '6', exact: true })).toBeVisible();
+    const zeroRow = page.getByRole('row').filter({ hasText: zeroName });
+    await expect(zeroRow.getByRole('cell', { name: '0', exact: true })).toBeVisible();
+    await expect(zeroRow.getByRole('button', { name: 'Reorder' })).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: reorderName })).toBeVisible();
+    await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
+
+    localSql(`BEGIN;
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.order_items SET quantity_delivered = total_units_needed, quantity_remaining = 0
+        WHERE order_id = '${order}' AND product_id IN ('${product}', '${zero}');
+      UPDATE public.inventory SET quantity_available = 50, reorder_point = 0
+        WHERE product_id IN ('${product}', '${zero}', '${reorder}');
+      COMMIT;`);
+    await page.reload();
+    await expect(missingRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+    await expect(inboundOnlyRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+    await expect(zeroRow).toHaveCount(0);
+    await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('load-out-unknown-stock.png') });
   } finally {
-    releaseOrders.resolve();
+    localSql(`BEGIN;
+      SET LOCAL session_replication_role = replica;
+      DELETE FROM public.order_items WHERE order_id = '${order}';
+      DELETE FROM public.orders WHERE id = '${order}';
+      DELETE FROM public.customers WHERE id = '${customer}';
+      DELETE FROM public.purchase_order_items WHERE purchase_order_id = '${purchaseOrder}';
+      DELETE FROM public.purchase_orders WHERE id = '${purchaseOrder}';
+      DELETE FROM public.inventory WHERE product_id IN (${products.map(id => `'${id}'`).join(', ')});
+      COMMIT;`);
+    deleteLocalProducts(products);
   }
+});
+
+test('a failed snapshot retries as one read and keeps Inbound usable', async ({ page }) => {
+  await signIn(page);
+  let fail = true;
+  await page.route(rpcPath, route => fail
+    ? route.fulfill({ status: 500, json: { message: 'Injected local snapshot read failure' } })
+    : route.continue());
+  await page.goto('/to-ship');
+  const failure = page.getByRole('alert').filter({ hasText: 'Open orders and stock could not be checked' });
+  await expect(failure).toBeVisible();
+  await expect(page.getByText('Nothing left to ship', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Inbound', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Search inbound' })).toBeVisible();
+  const lowStock = page.getByRole('button', { name: 'Low stock', exact: true });
+  await lowStock.click();
+  await expect(failure).toBeVisible();
+  await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
+  fail = false;
+  await failure.getByRole('button', { name: 'Try again' }).press('Enter');
+  await expect(page.getByRole('textbox', { name: 'Search low stock' })).toBeVisible();
+  await expect(lowStock).toBeFocused();
+  await expect(failure).toHaveCount(0);
 });

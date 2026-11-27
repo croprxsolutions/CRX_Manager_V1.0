@@ -5,8 +5,8 @@ import { deleteLocalProducts, localSql } from './local-db';
 
 test('real Load-Out read holds 2,000 orders and 6,000 lines', async ({ page }, info) => {
   test.setTimeout(180_000);
-  expect(localSql(`SELECT attnotnull FROM pg_attribute
-    WHERE attrelid = 'public.orders'::regclass AND attname = 'customer_id' AND NOT attisdropped;`)).toBe('t');
+  expect(localSql(`SELECT count(*) FROM pg_attribute
+    WHERE attrelid = 'public.orders'::regclass AND attname IN ('customer_id', 'order_date') AND attnotnull AND NOT attisdropped;`)).toBe('2');
   const [customer, exact, short, missing] = Array.from({ length: 4 }, randomUUID);
   const prefix = `LOADPROOF-${customer.slice(0, 8)}`;
   const exactName = `${prefix} exact coverage`;
@@ -63,7 +63,7 @@ test('real Load-Out read holds 2,000 orders and 6,000 lines', async ({ page }, i
     await expect(card(shortName).getByText('Short 2', { exact: true })).toBeVisible();
     await expect(card(missingName).getByText('Stock unknown', { exact: true })).toBeVisible();
     const rendered = performance.now();
-    const exactCardText = await card(exactName).locator('.align-middle').first().innerText();
+    const exactCardText = await card(exactName).locator('.align-middle').first().textContent();
 
     await page.getByRole('button', { name: 'Low stock', exact: true }).click();
     await expect(page.getByRole('row').filter({ hasText: shortName })).toBeVisible();

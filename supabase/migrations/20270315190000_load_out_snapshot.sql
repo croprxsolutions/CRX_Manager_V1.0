@@ -10,6 +10,7 @@ AS $function$
 DECLARE
   v_stock jsonb;
   v_lines jsonb;
+  v_positions jsonb;
 BEGIN
   IF NOT (COALESCE(public.is_admin(), false) OR COALESCE(public.is_sales_rep(), false)) THEN
     RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'Load-Out requires an active administrator or sales rep';
@@ -21,16 +22,19 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE = '25000', MESSAGE = 'Load-Out requires a repeatable-read transaction';
   END IF;
 
-  SELECT COALESCE(jsonb_agg(stock ORDER BY stock.product_id, stock.inventory_id), '[]'::jsonb)
+  SELECT COALESCE(jsonb_agg(stock ORDER BY stock.product_id), '[]'::jsonb)
     INTO v_stock
   FROM (
-    SELECT s.inventory_id, s.product_id, s.product_name, s.quantity_available,
-           s.quantity_prebooked, s.quantity_on_order, s.net_position, s.reorder_point
+    SELECT s.product_id, min(s.product_name) AS product_name,
+           sum(s.quantity_available - s.quantity_prebooked) FILTER (WHERE s.inventory_id IS NOT NULL) AS free_now,
+           -- The position RPC repeats the product-wide inbound total at each location.
+           max(s.quantity_on_order) AS inbound,
+           sum(s.reorder_point) AS reorder_point
     FROM jsonb_to_recordset(public.get_inventory_position()) AS s(
       inventory_id uuid, product_id uuid, product_name text, quantity_available numeric,
-      quantity_prebooked numeric, quantity_on_order numeric, net_position numeric, reorder_point numeric
+      quantity_prebooked numeric, quantity_on_order numeric, reorder_point numeric
     )
-    WHERE s.inventory_id IS NOT NULL
+    GROUP BY s.product_id
   ) stock;
 
   SELECT COALESCE(jsonb_agg(line ORDER BY line.id), '[]'::jsonb)
@@ -38,7 +42,8 @@ BEGIN
   FROM (
     SELECT i.id, o.id AS order_id, o.order_number, o.order_date, o.customer_id,
            COALESCE(c.farm_name, 'Unknown') AS customer_name, COALESCE(c.assigned_tier, 1) AS tier,
-           i.product_id, i.product_name, i.unit_size, i.price_per_unit, i.quantity_remaining
+           i.product_id, i.product_name, i.unit_size, i.quantity_remaining,
+           round(i.quantity_remaining * i.price_per_unit * 100)::text AS value_cents
     FROM public.orders o
     JOIN public.order_items i ON i.order_id = o.id
     LEFT JOIN public.customers c ON c.id = o.customer_id
@@ -46,7 +51,32 @@ BEGIN
       AND i.quantity_remaining > 0
   ) line;
 
-  RETURN jsonb_build_object('stock', v_stock, 'lines', v_lines);
+  WITH demand AS (
+    SELECT d.product_id, min(d.product_name) AS product_name, sum(d.quantity_remaining) AS owed
+    FROM jsonb_to_recordset(v_lines) AS d(product_id uuid, product_name text, quantity_remaining numeric)
+    GROUP BY d.product_id
+  ), positions AS (
+    SELECT product_id, COALESCE(s.product_name, d.product_name) AS product_name,
+           s.free_now, COALESCE(s.inbound, 0) AS inbound, s.free_now + s.inbound AS net,
+           COALESCE(s.reorder_point, 0) AS reorder_point, COALESCE(d.owed, 0) AS owed
+    FROM jsonb_to_recordset(v_stock) AS s(product_id uuid, product_name text, free_now numeric, inbound numeric, reorder_point numeric)
+    FULL JOIN demand d USING (product_id)
+  )
+  SELECT COALESCE(jsonb_agg(result ORDER BY result.product_id), '[]'::jsonb) INTO v_positions
+  FROM (
+    SELECT p.*,
+           CASE WHEN p.free_now IS NULL THEN 'unknown'
+                WHEN p.free_now >= p.owed THEN 'ready'
+                WHEN p.net >= p.owed THEN 'po'
+                ELSE 'short' END AS status,
+           GREATEST(p.owed - p.net, 0) AS short_by,
+           CASE WHEN p.net IS NULL THEN CASE WHEN p.owed > 0 THEN 'unknown' END
+                WHEN p.net < p.owed THEN 'reorder'
+                WHEN p.reorder_point > 0 AND p.net <= p.reorder_point THEN 'low' END AS low_stock
+    FROM positions p
+  ) result;
+
+  RETURN jsonb_build_object('positions', v_positions, 'lines', v_lines);
 END;
 $function$;
 

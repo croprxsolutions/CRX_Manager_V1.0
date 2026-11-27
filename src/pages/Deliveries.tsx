@@ -54,7 +54,7 @@ import { isValidDeliveredOn, isValidNoProofReason, MAX_PAPER_TICKET_PHOTOS, NO_P
 import { buildLinesSeen, countTicketPhotosForLoad, staleProofPhotoMessage, COMPLETED_BY_EARLIER_ATTEMPT_MESSAGE, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, type LineSeen, loadProofProblem, sameLinesSeen, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, mergePhotosById, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, storedNoProofReason, uploadEvidencePhoto, uploadSignatureImage } from '../lib/deliveryEvidence';
 import SignatureCanvas from '../components/ui/SignatureCanvas';
 import { useLoadBoundSignature } from '../hooks/useLoadBoundSignature';
-import { notifyDeliveryCompleted } from '../lib/notificationTriggers';
+import { notifySavedDeliveryCompletion } from '../lib/notificationTriggers';
 import BatchCancelModal from '../components/deliveries/BatchCancelModal';
 import QuickDeliveryModal from '../components/deliveries/QuickDeliveryModal';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
@@ -249,6 +249,7 @@ export default function Deliveries() {
   // F3 act-from-list: complete a scheduled or in_progress delivery in place (signed-by popup).
   // One server call starts a scheduled delivery and completes it in a single transaction.
   const completeIdem = useIdempotencyKey('start_and_complete_delivery', profile?.id || '');
+  const completionNoticeIdem = useIdempotencyKey('notify_saved_delivery_completion', profile?.id || '');
   const [completeTarget, setCompleteTarget] = useState<DeliveryRow | null>(null);
   const completeTargetRef = useLatestRef(completeTarget);
   // Bumped on every open and close of the complete dialog, so a request started in an
@@ -269,11 +270,6 @@ export default function Deliveries() {
     resetCompleteEvidence();
     setNoProofConfirmOpen(false);
   };
-  // Send the in-app completion notification at most once per delivery. start_and_complete_delivery
-  // is idempotent but returns no replay marker, so a same-key retry after a lost
-  // response replays its cached success; the stable delivery id avoids duplicate
-  // driver/admin notifications on that replay (Codex P2).
-  const notifiedCompletionFor = useRef<Set<string>>(new Set());
   const [signedBy, setSignedBy] = useState('');
   const [deliveredOnDate, setDeliveredOnDate] = useState(businessToday());
   // Goal 5 (migration 20261022075000): the server completes only with saved proof, either the
@@ -834,6 +830,7 @@ export default function Deliveries() {
             ...completeParams,
             ...(signaturePath ? { p_evidence_ref: signaturePath } : {}),
             p_idempotency_key: idemKey,
+            p_record_completion_notice: true,
           });
           try {
             if (rpcError) throw rpcError;
@@ -925,10 +922,7 @@ export default function Deliveries() {
         // a lost response can't duplicate it. The customer EMAIL receipt is sent
         // from the delivery's page (rich HTML w/ items+photos the list doesn't
         // load) — see the modal note. Fire-and-forget; never blocks the success path.
-        if (!notifiedCompletionFor.current.has(target.id)) {
-          notifiedCompletionFor.current.add(target.id);
-          notifyDeliveryCompleted(target.id, target.delivery_number, target.customer_name, target.assigned_driver, target.order_id, false).catch(() => { /* non-critical */ });
-        }
+        void notifySavedDeliveryCompletion(target.id, idemKey, completionNoticeIdem.getKeyFor(idemKey));
         // Close only the dialog session this request came from.
         if (completeDialogGenRef.current === dialogGen) closeCompleteDialog();
         fetchDeliveries();

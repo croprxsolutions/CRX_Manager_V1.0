@@ -36,7 +36,7 @@ import { sendEmail, EmailUnconfirmedError } from '../lib/emailService';
 import { buildDeliveryReceiptHtml } from '../lib/deliveryReceiptEmail';
 import { RECEIPT_COMPLETED_BY_EARLIER_ATTEMPT_MESSAGE, RECEIPT_NO_EMAIL_ON_FILE_MESSAGE } from '../lib/deliveryCompletionEmail';
 import { buildLinesSeen, countTicketPhotosForLoad, fetchReceiptRecipient, LINES_CHANGED_ON_SERVER_MESSAGE, linesChangedOnServer, staleProofPhotoMessage, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, keptQuantity, LINES_LOADING_MESSAGE, type LineSeen, loadProofProblem, NOTHING_DELIVERED_MESSAGE, sameLinesSeen, SIGNATURE_LOAD_CHANGED_MESSAGE, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, storedNoProofReason, uploadSignatureImage } from '../lib/deliveryEvidence';
-import { notifyDeliveryRemainder, notifyDeliveryCompleted } from '../lib/notificationTriggers';
+import { notifySavedDeliveryCompletion } from '../lib/notificationTriggers';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import StartDeliveryModal from '../components/deliveries/StartDeliveryModal';
 import FixDeliveryModal from '../components/deliveries/FixDeliveryModal';
@@ -128,6 +128,7 @@ export default function DeliveryDetail() {
   const followupIdem = useIdempotencyKey('create_followup_delivery', profile?.id || '', id ?? '');
   const confirmIdem = useIdempotencyKey('confirm_delivery', profile?.id || '');
   const completeIdem = useIdempotencyKey('complete_delivery', profile?.id || '');
+  const completionNoticeIdem = useIdempotencyKey('notify_saved_delivery_completion', profile?.id || '');
   // Retry key -> the p_completed_at its first send carried (see completedAtForKey).
   const sentCompletedAt = useRef(new Map<string, string | undefined>());
   const voidIdem = useIdempotencyKey('void_delivery', profile?.id || '');
@@ -1455,6 +1456,7 @@ export default function DeliveryDetail() {
       // passed during them, a date of "today" is now a past date and must carry its own timestamp.
       const { data, error: rpcError } = await supabase.rpc('complete_delivery', {
         ...rpcParams,
+        p_record_completion_notice: true,
         p_brand_base_seq: brandBaseSeq,
         // A retry of this key resends the first send's value (completedAtForKey).
         p_completed_at: completedAtForKey(sentCompletedAt.current, idemKey, () => (
@@ -1514,36 +1516,7 @@ export default function DeliveryDetail() {
         : usePaperTicket ? ' (signed paper ticket photo)' : ' (on-screen signature)';
       logActivity({ event: 'delivery_completed', description: `Delivery ${delivery.delivery_number} completed${isPartialDelivery ? ' (partial)' : ''}${proofText}${invoiceNum ? ` — draft invoice ${invoiceNum} auto-created` : ''}`, performedBy: profile.id, entityType: 'delivery', entityId: delivery.id, customerId: delivery.customer_id });
 
-      // F15: Notify about delivery remainders
-      if (isPartialDelivery) {
-        const remainderItems = items
-          .map((item) => ({
-            product: item.product?.product_name || 'Unknown',
-            ordered: item.quantity,
-            delivered: deliveryQtys[item.id] ?? item.quantity,
-          }))
-          .filter((r) => r.delivered < r.ordered);
-
-        if (remainderItems.length > 0) {
-          await notifyDeliveryRemainder(
-            delivery.id,
-            delivery.delivery_number,
-            delivery.order_id || '',
-            remainderItems,
-            delivery.created_by
-          );
-        }
-      }
-
-      // === Notify driver, admins, and sales rep ===
-      await notifyDeliveryCompleted(
-        delivery.id,
-        delivery.delivery_number,
-        customer?.farm_name || receiptRecipient?.farmName || 'Unknown',
-        delivery.assigned_driver,
-        delivery.order_id,
-        isPartialDelivery
-      );
+      await notifySavedDeliveryCompletion(deliveryId, idemKey, completionNoticeIdem.getKeyFor(idemKey));
 
       // === Customer receipt (KI-25): recorded with the completion; the server emails it ===
       if (submittedEvidence === 'no_proof') {

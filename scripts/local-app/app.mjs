@@ -13,7 +13,8 @@ import {
   assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, portIsOpen, sameComposePath,
 } from './target.mjs';
 import { schemaFingerprint as computeSchemaFingerprint } from './schema-fingerprint.mjs';
-import { acquireLaneLock } from './lane-lock.mjs';
+import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
+import { checkoutRevision } from './checkout-revision.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -25,6 +26,7 @@ const BUILD_FILE = path.join(STATE_DIR, 'build.json');
 const TEST_RECORD_FILE = path.join(STATE_DIR, 'last-test.json');
 // One lock per checkout, in its canonical state folder, whatever CRX_LOCAL_APP_STATE_DIR says: the Docker project is fixed per checkout.
 const FIRST_START_LOCK = path.join(HERE, STATE_FOLDER, 'first-start.lock');
+const MANUAL_WALKTHROUGH = path.join(HERE, STATE_FOLDER, 'manual-walkthrough');
 const RECOVERY_COMMAND = `node scripts/local-app/${IS_SCREEN_WALK ? 'walkthrough' : IS_SALES_GAUNTLET ? 'sales' : IS_DOC_BYTES ? 'doc-bytes' : 'app'}.mjs rebuild`;
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const SERVICES = ['auth', 'rest', 'storage', 'gateway'];
@@ -476,11 +478,8 @@ function describeBuild(build) {
   return `${source}: ${build.migrations.length} migrations, ${build.ledgerRows} ledger rows`;
 }
 
-function checkoutRevision() {
-  return {
-    commit: text(run('git', ['rev-parse', 'HEAD'])),
-    uncommittedChanges: text(run('git', ['status', '--porcelain'])) !== '',
-  };
+function testedRevision() {
+  return checkoutRevision(ROOT, (args) => run('git', args).stdout);
 }
 
 function schemaFingerprint(migrations) {
@@ -577,7 +576,7 @@ async function test() {
   const startedAt = new Date().toISOString();
   const runId = `${startedAt.replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}`;
   const record = IS_SCREEN_WALK ? {
-    ...checkoutRevision(), spec, databaseCommit: build.commit, databaseBuiltAt: build.builtAt,
+    ...testedRevision(), spec, databaseCommit: build.commit, databaseBuiltAt: build.builtAt,
     databaseFingerprint: build.schemaFingerprint, startedAt, artifacts: `scripts/local-app/${STATE_FOLDER}/test-results/${runId}`,
   } : null;
   if (record) writeFileSync(TEST_RECORD_FILE, JSON.stringify({ ...record, result: 'running' }, null, 2));
@@ -594,8 +593,8 @@ async function test() {
     if (record) {
       const report = JSON.parse(readFileSync(path.join(ROOT, record.artifacts, 'playwright.json'), 'utf8'));
       if (!hasPassingBrowserTest(report.suites)) throw new Refused('No browser test passed. A skipped or expected-failure run is not walkthrough proof.');
-      const after = checkoutRevision();
-      if (after.commit !== record.commit || after.uncommittedChanges !== record.uncommittedChanges) {
+      const after = testedRevision();
+      if (after.commit !== record.commit || after.workingTreeFingerprint !== record.workingTreeFingerprint) {
         throw new Refused('This checkout changed during the browser test. Run it again to record proof for this version.');
       }
     }
@@ -659,7 +658,7 @@ const validArguments = extra.length === 0
     assertStateDirAllowed();
     mkdirSync(path.dirname(FIRST_START_LOCK), { recursive: true });
     const release = acquireLaneLock(FIRST_START_LOCK);
-    try { await command(); } finally { release(); }
+    try { await runWalkthroughCommand(MANUAL_WALKTHROUGH, process.argv[2], command); } finally { release(); }
   } else await command();
 })().catch((error) => {
   console.error(error.message);

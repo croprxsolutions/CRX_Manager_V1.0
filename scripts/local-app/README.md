@@ -17,7 +17,7 @@ launcher checks for port conflicts before changing anything and refuses any API/
 that checkout's gateway. If its saved credentials are missing but Docker data remains, it preserves that data
 and recommends a different uniquely named checkout path to request a fresh lane. If the new path still collides,
 choose another name. Do not run `docker compose down -v` to recover another checkout. Keep one owner per
-walkthrough checkout until the owner runs `stop`, including during a manual browser check. `rebuild` refuses
+walkthrough checkout until the owner runs `stop`. A successful `start` reserves the lane for the manual browser check. Stop it before running `test`, `seed` or `rebuild` in that checkout. `rebuild` also refuses
 while the walkthrough frontend is running. With the frontend stopped, it checks the Supabase CLI pair before
 resetting the verified test database and regenerates the gateway settings from the current checkout. Stop the lane
 before retiring its checkout. If a checkout was moved, use a fresh, uniquely named worktree. Its old settings
@@ -26,13 +26,14 @@ still belong to the lane at the original path, where Docker keeps the saved data
 Run the focused localhost-only feature proof with, for example,
 `node scripts/local-app/walkthrough.mjs test product-unit.spec.ts`. The command accepts one existing
 `*.spec.ts` file from `scripts/local-app/e2e/` and checks the checkout's recorded migrations match its test DB.
-It refuses the sales-only scenario. The product unit proof signs in, creates a liquid product with a gallon
+After a stop, it restarts the saved database, services and frontend. It refuses the sales-only scenario. The product unit proof signs in, creates a liquid product with a gallon
 inventory unit, and verifies those choices after reloading it. Close the app with
 `node scripts/local-app/walkthrough.mjs stop`. `status` shows the database build and the last browser test separately.
 The shared `app.mjs` copy, sales gauntlet and document-proof stack retain their existing names, ports, volumes and state.
 Each walkthrough's generated login, local keys and browser evidence stay under its ignored
 `scripts/local-app/.state/screen-walk/` folder. `last-test.json` records the spec, tested commit, whether there
-were uncommitted changes, database build, result and the checkout-relative path to the run's evidence folder.
+were uncommitted changes, a fingerprint of the staged, unstaged and untracked changes, the database build, result and the checkout-relative path to the run's evidence folder. The test refuses proof if the commit or fingerprint changes during the run.
+Keep the checkout unchanged for the entire run. The two snapshots detect changes that are still present at the end.
 At least one browser test must actually pass for the run to count. Use a passed record from a clean checkout
 at the candidate commit for PR proof. Keep credentials out of the handoff.
 

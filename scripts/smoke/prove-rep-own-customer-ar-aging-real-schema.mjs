@@ -106,7 +106,8 @@ const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 
 try {
   if (!reuse) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
-  if (scalar(`SELECT count(*) FROM pg_proc WHERE proname = 'get_customer_ar_aging';`) !== '0') rollback();
+  // Only a reused database can hold an earlier run's candidate (exact signature, public schema).
+  if (reuse && scalar("SELECT to_regprocedure('public.get_customer_ar_aging(uuid)') IS NOT NULL;") === 't') rollback();
   if (scalar(`SELECT count(*) FROM public.customers WHERE id = '${C.X}';`) === '0') seed();
 
   // 0. FIDELITY.
@@ -121,6 +122,7 @@ try {
     past: rows(USERS.admin, `public.get_ar_aging(${TODAY} - 40)`),
   };
   assert.ok(before.today.startsWith('ok|['), `admin get_ar_aging failed before: ${before.today}`);
+  assert.ok(before.past.startsWith('ok|['), `admin get_ar_aging (40 days ago) failed before: ${before.past}`);
   const seededToday = JSON.parse(before.today.slice(3)).filter((r) => Object.values(C).includes(r.customer_id));
   assert.equal(seededToday.length, 5, `all five seeded customers must owe today: ${before.today}`);
   const rowX = seededToday.find((r) => r.customer_id === C.X);
@@ -172,6 +174,10 @@ try {
   denied(IN_REP, `public.get_customer_ar_aging('${C.X}')`, 'INSUFFICIENT_ROLE', "inactive rep in X's split");
   denied(USERS.driver, `public.get_customer_ar_aging('${C.X}')`, 'INSUFFICIENT_ROLE', 'driver');
   denied(USERS.applicator, `public.get_customer_ar_aging('${C.X}')`, 'INSUFFICIENT_ROLE', 'applicator');
+  // The scope rests on the split, so a rep must not be able to put themselves on another rep's split.
+  const selfAdd = attempt(REP_A, `${refuse(`UPDATE public.customers SET default_commission_split = ${split([REP_A, '[UNDO] Rep', 100])} WHERE id = '${C.Y}';`)} v := t;`);
+  assert.notEqual(selfAdd, 'ok|NOT REFUSED', "a rep could rewrite another rep's commission split");
+  console.log(`[x8] REP SCOPE: rep A rewriting Y's split is refused: ${selfAdd}`);
   denied(REP_A, `public.get_ar_aging(${TODAY})`, 'Permission denied: requires admin role', 'rep A on the admin report');
   denied(REP_A, `public._get_ar_aging_impl_20270316(${TODAY}, '${C.Y}')`, 'permission denied for function _get_ar_aging_impl_20270316', 'rep A on the impl');
   assert.equal(scalar("SELECT has_function_privilege('anon', 'public.get_customer_ar_aging(uuid)', 'EXECUTE');"), 'f');

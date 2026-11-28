@@ -47,11 +47,11 @@ BEGIN
      OR coalesce((SELECT array_agg(g::text ORDER BY g::text COLLATE "C") FROM unnest(v_fn.proacl) g)::text, 'NULL')
         IS DISTINCT FROM '{authenticated=X/postgres,postgres=X/postgres,service_role=X/postgres}'
      OR pg_get_userbyid(v_fn.proowner) <> 'postgres'
-     OR pg_get_function_arguments(v_fn.oid) !~ 'now\(\) AT TIME ZONE ''America/Chicago''::text' THEN
+     OR pg_get_function_arguments(v_fn.oid) IS DISTINCT FROM 'p_as_of_date date DEFAULT ((now() AT TIME ZONE ''America/Chicago''::text))::date' THEN
     RAISE EXCEPTION 'PREFLIGHT_REP_AR_AGING_DRIFT: get_ar_aging(date) body, default, settings, owner or grants drifted; re-review the current definition';
   END IF;
-  IF to_regprocedure('public._get_ar_aging_impl_20270316(date, uuid)') IS NOT NULL
-     OR to_regprocedure('public.get_customer_ar_aging(uuid)') IS NOT NULL THEN
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+             AND proname IN ('_get_ar_aging_impl_20270316', 'get_customer_ar_aging')) THEN
     RAISE EXCEPTION 'PREFLIGHT_REP_AR_AGING_DRIFT: already applied';
   END IF;
 END;
@@ -133,7 +133,8 @@ BEGIN
       AND i.invoice_date <= p_as_of_date
       -- CASE fixes the order (a plain AND has none): the helper reads only invoices the loop
       -- already read, never one dated after the cutoff or a flagged customer's.
-      AND CASE WHEN i.invoice_date > p_as_of_date OR i.customer_id = ANY (v_unavailable_ids) THEN false
+      AND CASE WHEN i.invoice_date > p_as_of_date OR i.customer_id = ANY (v_unavailable_ids)
+                 OR (p_customer_id IS NOT NULL AND i.customer_id IS DISTINCT FROM p_customer_id) THEN false
                ELSE public.statement_invoice_was_posted_as_of(i.id, i.posted_at, p_as_of_date) END
       AND (i.voided_at IS NULL OR (i.voided_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
       AND (i.deleted_at IS NULL OR (i.deleted_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
@@ -161,7 +162,8 @@ BEGIN
     FROM public.invoices ci
     WHERE ci.invoice_type = 'credit_memo'
       AND ci.invoice_date <= p_as_of_date
-      AND CASE WHEN ci.invoice_date > p_as_of_date OR ci.customer_id = ANY (v_unavailable_ids) THEN false
+      AND CASE WHEN ci.invoice_date > p_as_of_date OR ci.customer_id = ANY (v_unavailable_ids)
+                 OR (p_customer_id IS NOT NULL AND ci.customer_id IS DISTINCT FROM p_customer_id) THEN false
                ELSE public.statement_invoice_was_posted_as_of(ci.id, ci.posted_at, p_as_of_date) END
       AND (ci.voided_at IS NULL OR (ci.voided_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
       AND (ci.deleted_at IS NULL OR (ci.deleted_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
@@ -249,7 +251,7 @@ BEGIN
                   THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS s(elem)
      WHERE c.id = p_customer_id
        AND jsonb_typeof(s.elem) = 'object'
-       AND s.elem ->> 'recipient_user_id' = v_actor::text
+       AND lower(btrim(s.elem ->> 'recipient_user_id')) = v_actor::text
   ) THEN
     RAISE EXCEPTION 'CUSTOMER_SCOPE_DENIED';
   END IF;
@@ -274,13 +276,20 @@ BEGIN
      OR NOT has_function_privilege('service_role', 'public.get_customer_ar_aging(uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'REP_AR_AGING_POSTFLIGHT: grants';
   END IF;
+  IF (SELECT coalesce((SELECT array_agg(g::text ORDER BY g::text COLLATE "C") FROM unnest(proacl) g)::text, 'NULL')
+        FROM pg_proc WHERE oid = 'public._get_ar_aging_impl_20270316(date, uuid)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}'
+     OR (SELECT coalesce((SELECT array_agg(g::text ORDER BY g::text COLLATE "C") FROM unnest(proacl) g)::text, 'NULL')
+        FROM pg_proc WHERE oid = 'public.get_customer_ar_aging(uuid)'::regprocedure)
+        IS DISTINCT FROM '{authenticated=X/postgres,postgres=X/postgres,service_role=X/postgres}' THEN
+    RAISE EXCEPTION 'REP_AR_AGING_POSTFLIGHT: ACL not exact';
+  END IF;
   SELECT * INTO v_fn FROM pg_proc WHERE oid = 'public.get_ar_aging(date)'::regprocedure;
   IF position('PERFORM public.require_admin();' IN v_fn.prosrc) = 0
      OR v_fn.prosecdef IS DISTINCT FROM true
      OR v_fn.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR coalesce((SELECT array_agg(g::text ORDER BY g::text COLLATE "C") FROM unnest(v_fn.proacl) g)::text, 'NULL')
         IS DISTINCT FROM '{authenticated=X/postgres,postgres=X/postgres,service_role=X/postgres}'
-     OR pg_get_function_arguments(v_fn.oid) !~ 'now\(\) AT TIME ZONE ''America/Chicago''::text' THEN
+     OR pg_get_function_arguments(v_fn.oid) IS DISTINCT FROM 'p_as_of_date date DEFAULT ((now() AT TIME ZONE ''America/Chicago''::text))::date' THEN
     RAISE EXCEPTION 'REP_AR_AGING_POSTFLIGHT: get_ar_aging gate, settings, grants or default changed';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE oid IN ('public.get_ar_aging(date)'::regprocedure,

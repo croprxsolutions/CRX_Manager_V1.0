@@ -543,6 +543,9 @@ describe('MonthEndClose', () => {
     await switchToMonth(5);
     await screen.findByText('Figures ready to close');
     expect(screen.getByRole('button', { name: 'Roll the Month' })).toBeDisabled();
+    // Sol r2 #18: the foot never says the month is ready while the close is off.
+    expect(screen.queryByText(/is ready to close\./)).toBeNull();
+    expect(screen.getAllByText('Reload this page before closing: it needs the latest update.').length).toBeGreaterThan(0);
   });
 
   it('reloads the figures and says they changed when the close is refused as stale (#2175)', async () => {
@@ -804,6 +807,43 @@ describe('MonthEndClose', () => {
       expect(screen.getAllByRole('link', { name: /^Delivery D-/ })).toHaveLength(5);
       expect(screen.getAllByRole('link', { name: /^Order ORD-/ })).toHaveLength(5);
       expect(screen.getByRole('link', { name: 'Show all 23 deliveries in the Unbilled list' })).toHaveAttribute('href', '/office-cockpit#cockpit-exceptions');
+    });
+
+    it('rush orders only: the overflow link names the rush orders and opens Orders (Sol r2 #17)', async () => {
+      mockCleanCloseableSummary();
+      mockUnbilled.mockImplementation(lists([], Array.from({ length: 7 }, (_, i) => rush(i + 1))));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText('7 rush orders waiting for a price')).toBeInTheDocument();
+      expect(screen.getAllByRole('link', { name: /^Order ORD-/ })).toHaveLength(5);
+      expect(screen.getByRole('link', { name: 'Show all 7 rush orders' })).toHaveAttribute('href', '/orders');
+      expect(screen.queryByText(/Show all 0 deliveries/)).toBeNull();
+    });
+
+    it('mixed units show no quantities; a tiny remainder still shows; an unknown amount is never counted as $0 (Sol r2 #12, #13, #20)', async () => {
+      mockCleanCloseableSummary();
+      mockUnbilled.mockImplementation(lists([
+        delivery(1, { nothing_billed: false, unit: null, unbilled_qty: 5, delivered_qty: 60, unbilled_cents: 16000 }),
+        delivery(2, { nothing_billed: false, unit: 'Gal', unbilled_qty: 0.004, delivered_qty: 10, unbilled_cents: 2 }),
+        delivery(3, { unbilled_cents: null }),
+      ]));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByRole('link', { name: /Delivery D-10481, .*partly billed, \$160\.00/ })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /Delivery D-10482, .*0\.004 of 10 gal not billed, \$0\.02/ })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /Delivery D-10483, .*nothing billed, amount not known/ })).toBeInTheDocument();
+      expect(screen.getByText('$160.02 + amount not known')).toBeInTheDocument();
+      fireEvent.click(tick());
+      expect(await screen.findByText('3 deliveries ($160.02 + amount not known) stay unbilled.')).toBeInTheDocument();
+    });
+
+    it('a malformed list is handled as could-not-load, not a crash (Sol r2 #19)', async () => {
+      mockCleanCloseableSummary();
+      mockUnbilled.mockImplementation(() => Promise.resolve({ data: { deliveries: [null], rush_orders: [] }, error: null }));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText(/Could not check for unbilled deliveries/)).toBeInTheDocument();
+      expect(roll()).toBeDisabled();
     });
 
     it('could not load: never read as empty; the row stays open until an admin checks and ticks it', async () => {

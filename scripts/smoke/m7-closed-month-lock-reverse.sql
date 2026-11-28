@@ -22,7 +22,7 @@ DROP TRIGGER zzzz_m7_closed_month_allocation_sets ON public.allocation_sets;
 DROP TRIGGER zzzz_m7_closed_month_prepay_credits ON public.prepay_credits;
 DROP TRIGGER zzzz_m7_closed_month_payments ON public.payments;
 DROP TRIGGER zzzz_m7_closed_month_money_reversals ON public.money_reversals;
-DROP TRIGGER m7_period_close_guard ON public.accounting_periods;
+DROP TRIGGER zzzz_m7_period_close_guard ON public.accounting_periods;
 DROP FUNCTION public._m7_refuse_closed_month_write();
 DROP FUNCTION public._m7_period_close_guard();
 DROP FUNCTION public.get_month_end_unbilled(date, date);

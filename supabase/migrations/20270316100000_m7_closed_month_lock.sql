@@ -32,10 +32,11 @@
 --                          a closed-month row may change).
 --        money_reversals   entry_date (M9 refunds and returned checks, which Month-End nets in their entry month;
 --                          already append-only, so this refuses an entry dated in a closed month).
---   2. _m7_period_close_guard(): a BEFORE INSERT OR UPDATE trigger on accounting_periods. When a row becomes closed,
---      or a closed row's dates change, it takes the exclusive month lock itself (as close_accounting_period does; a
---      re-take there is a no-op), so a write already holding the month finishes first even on a direct UPDATE, and
---      refuses a draft or unposted invoice dated in the period (the close's own rule, repeated for a direct write).
+--   2. _m7_period_close_guard(): a BEFORE INSERT, UPDATE or DELETE trigger on accounting_periods. A closed period's
+--      dates cannot change and its row cannot be deleted (reopen it first; Sol round 2 HIGH 1 and 2). When a row becomes
+--      closed it takes the exclusive month lock itself (as close_accounting_period does; a re-take there is a no-op),
+--      so a write already holding the month finishes first even on a direct UPDATE, and refuses a draft or unposted
+--      invoice dated in the period (the close's own rule, repeated for a direct write).
 --   3. get_month_end_unbilled(p_period_start, p_period_end) (admin, read-only): what Month-End lists for review before
 --      a close (Q4 warning, not a block): chemical deliveries (with an order) completed in the period that are unbilled
 --      by the Unbilled list's own rule (get_dashboard_action_items section 9, A4: no active non-credit invoice covers
@@ -51,7 +52,9 @@
 --       a close does not see it, as with check_period_open today. The KI-19 lock-order deadlock can cancel one writer
 --       (40P01) with nothing written.
 --   H4: payment-driven invoice fields and a prepay credit's balance stay writable by anyone with table UPDATE rights,
---       as in an open month; the guard protects dates and amounts, not the ledger behind each change.
+--       as in an open month; the guard protects dates and amounts, not the ledger behind each change. Likewise a direct
+--       write to accounting_periods (postgres or service_role only; signed-in users can only read it) can set a closed
+--       period back to open without the reopen reason (Sol round 2 HIGH 2, accepted).
 -- NOT COVERED: write_offs, credit_memo_applications and prepay_applications get no trigger: every writer of those
 --   already checks the period.
 -- caller-analysis: no function is re-created or dropped. The two trigger functions are not callable (EXECUTE revoked
@@ -69,8 +72,9 @@ DECLARE
   v_fn record;
   v_stuck integer;
 BEGIN
-  -- Hold off invoice writers from the stranded-draft scan until the trigger is in place (released at commit).
-  LOCK TABLE public.invoices IN SHARE ROW EXCLUSIVE MODE;
+  -- Hold off invoice and period writers from the stranded-draft scan until the triggers are in place (released at
+  -- commit): a month closed directly in between would otherwise strand a draft (Sol round 2 HIGH 4).
+  LOCK TABLE public.invoices, public.accounting_periods IN SHARE ROW EXCLUSIVE MODE;
   -- Under autocommit the ON COMMIT DROP marker is already gone here.
   IF to_regclass('pg_temp.m7_closed_month_lock_tx') IS NULL THEN
     RAISE EXCEPTION 'M7_LOCK_PREFLIGHT: apply this file as one transaction';
@@ -159,9 +163,18 @@ AS $function$
 DECLARE
   v_count integer;
 BEGIN
-  IF NEW.status IS DISTINCT FROM 'closed'
-     OR (TG_OP = 'UPDATE' AND OLD.status = 'closed'
-         AND OLD.period_start = NEW.period_start AND OLD.period_end = NEW.period_end) THEN
+  -- A closed period keeps its dates and its row; reopen it first (reopen_accounting_period, reason required).
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.status = 'closed' THEN
+      RAISE EXCEPTION 'PERIOD_CLOSED_LOCKED: % is closed and cannot be deleted; reopen it first', to_char(OLD.period_start, 'FMMonth YYYY');
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF TG_OP = 'UPDATE' AND OLD.status = 'closed'
+     AND (OLD.period_start IS DISTINCT FROM NEW.period_start OR OLD.period_end IS DISTINCT FROM NEW.period_end) THEN
+    RAISE EXCEPTION 'PERIOD_CLOSED_LOCKED: % is closed and its dates cannot change; reopen it first', to_char(OLD.period_start, 'FMMonth YYYY');
+  END IF;
+  IF NEW.status IS DISTINCT FROM 'closed' OR (TG_OP = 'UPDATE' AND OLD.status = 'closed') THEN
     RETURN NEW;
   END IF;
   -- The close's exclusive month lock, taken here too so a direct write waits for writers holding the month.
@@ -213,9 +226,12 @@ BEGIN
         LEFT JOIN LATERAL (
           SELECT sum(b.delivered_qty) AS delivered,
                  sum(b.unbilled_qty) FILTER (WHERE b.unbilled_qty > 0) AS unbilled,
-                 sum(b.unbilled_cents) FILTER (WHERE b.unbilled_qty > 0) AS cents,
-                 -- one unit when every line shares it (the screen says "4 of 10 Gal"), else null
-                 CASE WHEN count(DISTINCT oi.unit_size) = 1 THEN max(oi.unit_size) END AS unit
+                 -- null when any unbilled line has no price, so a partial sum is never shown as the whole amount
+                 CASE WHEN bool_and(b.unbilled_cents IS NOT NULL) FILTER (WHERE b.unbilled_qty > 0)
+                      THEN sum(b.unbilled_cents) FILTER (WHERE b.unbilled_qty > 0) END AS cents,
+                 -- one unit when every line has the same known unit (the screen says "4 of 10 gal"); else null and
+                 -- the screen shows no quantities (adding gallons to pounds means nothing)
+                 CASE WHEN count(DISTINCT oi.unit_size) = 1 AND count(oi.unit_size) = count(*) THEN max(oi.unit_size) END AS unit
             FROM delivery_billing_remainders b
             JOIN order_items oi ON oi.id = b.order_item_id
            WHERE b.delivery_id = d.id) r ON true
@@ -264,8 +280,8 @@ CREATE TRIGGER zzzz_m7_closed_month_payments
 CREATE TRIGGER zzzz_m7_closed_month_money_reversals
   BEFORE INSERT ON public.money_reversals
   FOR EACH ROW EXECUTE FUNCTION public._m7_refuse_closed_month_write('entry_date', 'date', '{}');
-CREATE TRIGGER m7_period_close_guard
-  BEFORE INSERT OR UPDATE ON public.accounting_periods
+CREATE TRIGGER zzzz_m7_period_close_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON public.accounting_periods
   FOR EACH ROW EXECUTE FUNCTION public._m7_period_close_guard();
 
 DO $postflight$
@@ -295,7 +311,7 @@ BEGIN
                                    ('public.prepay_credits'::regclass, 'zzzz_m7_closed_month_prepay_credits'),
                                    ('public.payments'::regclass, 'zzzz_m7_closed_month_payments'),
                                    ('public.money_reversals'::regclass, 'zzzz_m7_closed_month_money_reversals'),
-                                   ('public.accounting_periods'::regclass, 'm7_period_close_guard'));
+                                   ('public.accounting_periods'::regclass, 'zzzz_m7_period_close_guard'));
   IF v_count <> 6 THEN
     RAISE EXCEPTION 'M7_LOCK_POSTFLIGHT: expected 6 enabled M7 triggers, found %', v_count;
   END IF;

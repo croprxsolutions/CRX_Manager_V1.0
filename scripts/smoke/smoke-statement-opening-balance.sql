@@ -31,7 +31,8 @@ BEGIN
   END IF;
   -- M7 (20270316100000): this chain back-dates rows (earliest v_start - 10). If a month it touches is closed, open it
   -- inside this rolled-back transaction, so the chain proves the same thing as before. Nothing here is committed.
-  UPDATE public.accounting_periods SET status = 'open' WHERE status = 'closed' AND period_end >= v_start - 10;
+  UPDATE public.accounting_periods SET status = 'open'
+   WHERE status = 'closed' AND period_end >= v_start - 10 AND period_start <= (now() AT TIME ZONE 'America/Chicago')::date;
 
 
   PERFORM set_config(

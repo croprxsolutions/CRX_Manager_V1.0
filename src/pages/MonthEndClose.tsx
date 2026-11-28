@@ -266,7 +266,7 @@ export default function MonthEndClose() {
     } catch {
       lists = null;  // no answer (for example a refused read): handled as could-not-load below
     }
-    if (lists && Array.isArray(lists.deliveries) && Array.isArray(lists.rush_orders)) {
+    if (isMonthUnbilled(lists)) {
       setUnbilled(lists);
       setUnbilledFailed(false);
     } else {
@@ -404,6 +404,7 @@ export default function MonthEndClose() {
   const closeHint = isClosed ? null
     : !periodHasEnded ? `This month has not ended yet. It can be closed on ${closeableOn}.`
       : !summary ? 'The figures for this month could not load. Reload the page before closing.'
+        : !summary.review_token ? 'Reload this page before closing: it needs the latest update.'
         : openReviews > 0 ? `${openReviews} checklist item${openReviews === 1 ? '' : 's'} need${openReviews === 1 ? 's' : ''} your review before ${monthName} can close.`
           : null;
   const reviewChecked = (key: string) => (key === 'payments' ? reviewedPayments : key === 'commissions' ? reviewedCommissions : reviewedUnbilled);
@@ -1048,14 +1049,26 @@ function SummaryDetail({ label, value, valueClass = 'font-medium' }: { label: st
 }
 
 const shortDay = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-const qty = (n: number | null) => Number(n ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-const unbilledCents = (rows: UnbilledDelivery[]) => rows.reduce((sum, r) => sum + (r.unbilled_cents ?? 0), 0);
+const qty = (n: number | null) => Number(n ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 });
+/** The deliveries' unbilled amount; a delivery with no known amount is named, never counted as $0. */
+function unbilledAmount(rows: UnbilledDelivery[]): string {
+  const known = rows.filter((r) => r.unbilled_cents != null);
+  if (known.length === 0) return 'amount not known';
+  const total = fmt(known.reduce((sum, r) => sum + (r.unbilled_cents as number), 0));
+  return known.length < rows.length ? `${total} + amount not known` : total;
+}
+/** A list from get_month_end_unbilled with every row usable; anything else is handled as could-not-load. */
+function isMonthUnbilled(v: MonthUnbilled | null): v is MonthUnbilled {
+  return !!v && Array.isArray(v.deliveries) && Array.isArray(v.rush_orders)
+    && v.deliveries.every((d) => !!d && typeof d.delivery_id === 'string' && typeof d.completed_on === 'string' && typeof d.nothing_billed === 'boolean')
+    && v.rush_orders.every((o) => !!o && typeof o.order_id === 'string' && typeof o.order_date === 'string');
+}
 
 /** The reviewed row's one-line summary: what stays unbilled when the month closes. */
 function unbilledStaySummary(lists: MonthUnbilled): string {
   const parts = [
-    lists.deliveries.length ? `${plural(lists.deliveries.length, 'delivery', 'deliveries')} (${fmt(unbilledCents(lists.deliveries))})` : '',
+    lists.deliveries.length ? `${plural(lists.deliveries.length, 'delivery', 'deliveries')} (${unbilledAmount(lists.deliveries)})` : '',
     lists.rush_orders.length ? plural(lists.rush_orders.length, 'rush order', 'rush orders') : '',
   ].filter(Boolean);
   return `${parts.join(' and ')} stay${parts.length === 1 && (lists.deliveries.length + lists.rush_orders.length) === 1 ? 's' : ''} unbilled.`;
@@ -1066,19 +1079,21 @@ function UnbilledLists({ lists, monthName }: { lists: MonthUnbilled; monthName: 
   const deliveries = lists.deliveries.slice(0, UNBILLED_SHOWN);
   const rush = lists.rush_orders.slice(0, UNBILLED_SHOWN);
   const both = lists.deliveries.length > 0 && lists.rush_orders.length > 0;
-  const more = lists.deliveries.length > UNBILLED_SHOWN || lists.rush_orders.length > UNBILLED_SHOWN;
+  const moreDeliveries = lists.deliveries.length > UNBILLED_SHOWN;
+  const moreRush = lists.rush_orders.length > UNBILLED_SHOWN;
   return (
     <>
       <div className={`mt-2.5 grid grid-cols-1 gap-2.5 ${both ? '@min-[52rem]:grid-cols-[3fr_2fr] @min-[52rem]:items-start' : ''}`}>
         {lists.deliveries.length > 0 && (
           <UnbilledGroup
             title={`${plural(lists.deliveries.length, `${monthName} delivery`, `${monthName} deliveries`)} not fully billed`}
-            total={fmt(unbilledCents(lists.deliveries))}>
+            total={unbilledAmount(lists.deliveries)}>
             {deliveries.map((d) => {
               const amount = d.unbilled_cents == null ? 'amount not known' : fmt(d.unbilled_cents);
+              // Quantities only in one known unit: adding gallons to pounds means nothing.
               const state = d.nothing_billed
                 ? 'nothing billed'
-                : `${qty(d.unbilled_qty)} of ${qty(d.delivered_qty)}${d.unit ? ` ${d.unit.toLowerCase()}` : ''} not billed`;
+                : d.unit ? `${qty(d.unbilled_qty)} of ${qty(d.delivered_qty)} ${d.unit.toLowerCase()} not billed` : 'partly billed';
               return (
                 <UnbilledRecord key={d.delivery_id} to={`/deliveries/${d.delivery_id}`}
                   label={`Delivery ${d.delivery_number ?? ''}, ${d.farm_name ?? ''}, ${shortDay(d.completed_on)}, ${state}, ${amount}`}
@@ -1097,9 +1112,16 @@ function UnbilledLists({ lists, monthName }: { lists: MonthUnbilled; monthName: 
           </UnbilledGroup>
         )}
       </div>
-      <Link to={UNBILLED_LIST_LINK} className="inline-flex min-h-11 items-center text-xs font-medium text-crx-green hover:underline">
-        {more ? `Show all ${plural(lists.deliveries.length, 'delivery', 'deliveries')} in the Unbilled list` : 'Open the Unbilled list'}
-      </Link>
+      <div className="flex flex-wrap gap-x-4">
+        <Link to={UNBILLED_LIST_LINK} className="inline-flex min-h-11 items-center text-xs font-medium text-crx-green hover:underline">
+          {moreDeliveries ? `Show all ${plural(lists.deliveries.length, 'delivery', 'deliveries')} in the Unbilled list` : 'Open the Unbilled list'}
+        </Link>
+        {moreRush && (
+          <Link to="/orders" className="inline-flex min-h-11 items-center text-xs font-medium text-crx-green hover:underline">
+            {`Show all ${plural(lists.rush_orders.length, 'rush order', 'rush orders')}`}
+          </Link>
+        )}
+      </div>
     </>
   );
 }

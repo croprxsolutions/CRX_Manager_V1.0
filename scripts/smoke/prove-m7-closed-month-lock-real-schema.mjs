@@ -256,12 +256,16 @@ const CASES = {
       delivery('2026-09-13', 10, 10), delivery('2026-10-14', 10, 0),
       raw(`INSERT INTO public.orders (id, order_number, customer_id, status, booking_draw, pricing_status, order_date)
         VALUES ('${uid('b7f99')}', '[M7] rush', '${CS}', 'confirmed', false, 'needs_pricing', DATE '2026-09-20');`)].join('\n')),
-  // Sol r1 H2 / H8: a direct INSERT of a closed September row, and moving the closed October row onto September, with a
-  // September draft: refused (the close's draft rule, now also on a direct write).
+  // Sol r1 H2: a direct INSERT of a closed September row with a September draft: refused (the close's draft rule, now
+  // also on a direct write). Sol r2 HIGH 1: moving the closed October row onto September: refused whatever September
+  // holds (a closed period keeps its dates).
   p6_direct_close: () => probe(`${direct(`INSERT INTO public.accounting_periods (period_start, period_end, status, closed_at)
     VALUES (DATE '2026-09-01', DATE '2026-09-30', 'closed', now())`)} v := t;`, septDraft()),
   p6_widen: () => probe(`${direct(`UPDATE public.accounting_periods SET period_start = DATE '2026-09-01', period_end = DATE '2026-09-30' WHERE id = ${OCT_PERIOD}`)} v := t;`,
     septDraft()),
+  // Sol r2 HIGH 2: a closed period's row cannot be deleted; a direct flip back to open stays possible (accepted, H4 class).
+  p6_delete: () => raw1(`DELETE FROM public.accounting_periods WHERE id = ${OCT_PERIOD}`),
+  p6_open_flip: () => raw1(`UPDATE public.accounting_periods SET status = 'open' WHERE id = ${OCT_PERIOD}`),
   // P7 reopen, edit, close again
   p7_reopen: () => probe(`${call(ADMIN, `PERFORM public.reopen_accounting_period(${OCT_PERIOD}, 'm7: fix the manual credit', '${ADMIN}', 'm7-p7-reopen')`)} v := 'reopen ' || t;
     ${call(ADMIN, `PERFORM public.edit_prepay_credit(${MANUAL_OCT}, 9000, NULL, NULL, NULL, '${ADMIN}', 'm7-p7-edit')`)} v := v || ' | edit ' || t;
@@ -352,7 +356,7 @@ try {
   // Staging today: the gaps M7 closes (each saved), and what is already refused.
   for (const k of ['p1_new_draft', 'p1_redate', 'p2_total', 'p2_redate', 'p2_void', 'p2_soft_delete', 'p2_insert', 'p2_legacy_payment', 'p2_reversal_entry',
     'p3_amount', 'p3_date', 'p3_deactivate', 'p4_manual_amount', 'p4_direct_amount', 'p4_direct_delete', 'p4_delete',
-    'p6_direct_close', 'p6_widen', 'p8_field', 'p8_field_save_october']) {
+    'p6_direct_close', 'p6_widen', 'p6_delete', 'p8_field', 'p8_field_save_october']) {
     assert.match(before[k], /^saved/, `${k} must reproduce on staging's schema`);
   }
   assert.match(raceBefore, /A saved \| B waited no \| B closed \| 1 race draft\(s\) in October, October closed/, 'the race must land a draft in closed October on staging');
@@ -390,7 +394,10 @@ try {
   assert.match(before.p6_review, /^list refused: .*get_month_end_unbilled.* \| close saved$/, 'staging has no list');
   assert.match(after.p6_review, /^list saved \[M7\] d1:none:10Gal:40000,\[M7\] d2:short:4Gal:16000 rush=\[M7\] rush \| rep refused: .* \| close saved$/);
   assert.match(after.p6_direct_close, /^refused: Cannot close period: 1 unposted invoice\(s\) exist between 2026-09-01/);
-  assert.match(after.p6_widen, /^refused: Cannot close period: 1 unposted invoice\(s\) exist between 2026-09-01/);
+  assert.match(after.p6_widen, /^refused: PERIOD_CLOSED_LOCKED: October 2026 is closed and its dates cannot change; reopen it first/);
+  assert.match(after.p6_delete, /^refused: PERIOD_CLOSED_LOCKED: October 2026 is closed and cannot be deleted; reopen it first/);
+  assert.equal(after.p6_open_flip, 'saved', 'known limit (Taha, 28 Nov): a direct table writer can still reopen without a reason');
+  assert.equal(before.p6_open_flip, 'saved');
   assert.match(before.p2_line, /^refused: INVOICE_POSTED_LOCKED/, 'posted lines are already frozen on staging');
   assert.equal(after.p2_line, before.p2_line);
   assert.match(after.p7_reopen, /^reopen saved \| edit saved \| close saved \| edit again refused: CLOSED OCTOBER/);

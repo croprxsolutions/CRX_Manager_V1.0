@@ -26,6 +26,7 @@ const profile = { id: 'rep', role: 'sales_rep' } as const;
 const names = [{ id: 'rep', full_name: 'Oak Rep' }];
 const callback = (id: string, title: string, dueDate: string, entityType = 'customer') => ({
   id, title, due_date: dueDate, assigned_to: 'rep',
+  updated_at: '2026-11-25T00:00:00Z',
   linked_entity_type: entityType, linked_entity_id: entityType === 'quote' ? 'quote-1' : 'farm',
 });
 const stale = (id: string, quoteNumber: string) => ({
@@ -42,11 +43,12 @@ function read(data: unknown, error: unknown = null, pending?: Promise<unknown>) 
     in: vi.fn(),
     not: vi.fn(),
     neq: vi.fn(),
+    or: vi.fn(),
     order: vi.fn(),
     range: vi.fn(),
     then: result.then.bind(result),
   };
-  for (const method of ['select', 'eq', 'is', 'in', 'not', 'neq', 'order', 'range'] as const) {
+  for (const method of ['select', 'eq', 'is', 'in', 'not', 'neq', 'or', 'order', 'range'] as const) {
     query[method].mockReturnValue(query);
   }
   return query;
@@ -81,13 +83,15 @@ describe('Sales follow-ups', () => {
     expect(tasks.is).toHaveBeenCalledWith('deleted_at', null);
     expect(tasks.in).toHaveBeenCalledWith('linked_entity_type', ['customer']);
     expect(db.rpc).not.toHaveBeenCalled();
+    expect(within(list).queryByRole('button', { name: /assign/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Stale quotes' })).not.toBeInTheDocument();
   });
 
   it('shows other reps’ and unassigned callbacks in the admin team queue', async () => {
     const tasks = read([
-      { ...callback('pine-task', 'Pine Rep call', '2026-11-27'), assigned_to: 'pine-rep' },
+      { ...callback('pine-task', 'Pine Rep call', '2026-11-26'), assigned_to: 'pine-rep' },
       { ...callback('unassigned-task', 'Unassigned call', '2026-11-28'), assigned_to: null },
+      { ...callback('orphan-task', 'Orphan call', '2026-11-28'), assigned_to: null, linked_entity_id: 'missing' },
     ]);
     db.from.mockImplementation((table) => {
       if (table === 'team_notes') return tasks;
@@ -99,8 +103,15 @@ describe('Sales follow-ups', () => {
     expect(await within(list).findByRole('link', { name: 'Pine Rep call' })).toHaveAttribute('href', '/team-board?note=pine-task');
     expect(within(list).getByRole('link', { name: 'Unassigned call' })).toHaveAttribute('href', '/team-board?note=unassigned-task');
     expect(within(list).getByText(/· Pine Rep/)).toBeVisible();
-    expect(within(list).getByText(/· Unassigned/)).toBeVisible();
+    expect(within(list).getByRole('button', { name: 'Assign Unassigned call' })).toBeVisible();
+    expect(within(list).getByRole('button', { name: 'Reassign Pine Rep call' })).toBeVisible();
+    expect(within(list).getByRole('link', { name: 'Orphan call' })).toBeVisible();
+    expect(within(list).queryByRole('button', { name: 'Assign Orphan call' })).not.toBeInTheDocument();
+    expect(tasks.or).toHaveBeenCalledExactlyOnceWith('assigned_to.is.null,due_date.lt.2026-11-27');
     expect(tasks.eq).not.toHaveBeenCalledWith('assigned_to', expect.anything());
+    fireEvent.click(within(list).getByRole('button', { name: 'All open' }));
+    expect(await within(list).findByRole('link', { name: 'Pine Rep call' })).toBeVisible();
+    expect(tasks.or).toHaveBeenCalledOnce();
   });
 
   it('opens the existing exact callback and offers scheduling for a different quote', async () => {

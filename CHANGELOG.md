@@ -243,7 +243,6 @@ Releases of CRX Manager, newest first.
 * Mason's answers to Taha's 2026-11-25 review + decision 6 correction (#2559)
 * hide the scanned-ticket Upload button (#2543)
 * record Supplier Pricing leftovers from the unit-floor fix (#2538)
-* back-merge main after 81139192e (#2494)
 * correct Codex delivery tracker; isolate reminder test env (#2549)
 * freshness stamp 2026-11-25 (orders_list_keyset_page came due) (#2519)
 * record Mason's Sol round-11 skip on #2267 (#2513)

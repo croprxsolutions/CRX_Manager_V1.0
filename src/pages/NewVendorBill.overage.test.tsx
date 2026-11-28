@@ -52,7 +52,9 @@ vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   return {
     ...actual,
-    supabase: { from: mockFrom, rpc: mockRpc },
+    supabase: { from: mockFrom, rpc: mockRpc, auth: {
+      getSession: () => Promise.resolve({ data: { session: { user: { id: 'actor-overage' } } } }),
+    } },
   };
 });
 vi.mock('../contexts/AuthContext', () => ({

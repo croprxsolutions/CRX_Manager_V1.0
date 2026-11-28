@@ -9,7 +9,7 @@
  * The snapshot migration must be present before the screen can load these tabs.
  */
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Package, Search, AlertTriangle, CheckCircle2, Truck, Users, DollarSign, Inbox } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
@@ -58,6 +58,9 @@ type LoadOutPayload = {
   lines: SnapshotLine[];
   positions: Position[];
 };
+
+type BoardSection = 'to-ship' | 'low-stock' | 'deliveries' | 'inbound';
+const statusLink = 'inline-flex min-h-11 items-center rounded underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-crx-green sm:min-h-6';
 
 const emptySnapshot = { lines: [] as OpenLine[], positions: new Map<string, Position>() };
 
@@ -114,6 +117,8 @@ const readFailure = (error: unknown) => ({ data: null, error: toSentryError(erro
 
 export default function ToShip() {
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const inboundProductId = params.get('inboundProduct') || '';
   const [{ lines, positions }, setSnapshot] = useState(emptySnapshot);
   const [loading, setLoading] = useState(true);
   const [deliveriesLoading, setDeliveriesLoading] = useState(true);
@@ -121,10 +126,19 @@ export default function ToShip() {
   const [view, setView] = useState<'product' | 'customer'>(() => (localStorage.getItem('toship.view') === 'customer' ? 'customer' : 'product'));
   const [search, setSearch] = useState('');
   const [shortOnly, setShortOnly] = useState(() => localStorage.getItem('toship.shortOnly') === '1');
-  const [section, setSection] = useState<'to-ship' | 'low-stock' | 'deliveries' | 'inbound'>(() => {
+  const [selectedSection, setSelectedSection] = useState<BoardSection>(() => {
     const s = localStorage.getItem('toship.section');
     return s === 'low-stock' || s === 'deliveries' || s === 'inbound' ? s : 'to-ship';
   });
+  const section = inboundProductId ? 'inbound' : selectedSection;
+  const setSection = (next: BoardSection) => {
+    setSelectedSection(next);
+    if (inboundProductId) setParams(previous => {
+      const updated = new URLSearchParams(previous);
+      updated.delete('inboundProduct');
+      return updated;
+    });
+  };
   const [deliveries, setDeliveries] = useState<DeliveryRow[]>([]);
   const [pos, setPos] = useState<PORow[]>([]);
   // A failed read must not look like an empty section; these stay set until a
@@ -230,7 +244,7 @@ export default function ToShip() {
   // Remember the user's last view + short-only filter across visits.
   useEffect(() => { localStorage.setItem('toship.view', view); }, [view]);
   useEffect(() => { localStorage.setItem('toship.shortOnly', shortOnly ? '1' : '0'); }, [shortOnly]);
-  useEffect(() => { localStorage.setItem('toship.section', section); }, [section]);
+  useEffect(() => { localStorage.setItem('toship.section', selectedSection); }, [selectedSection]);
 
   // Grouped by product
   const products = useMemo(() => {
@@ -308,17 +322,29 @@ export default function ToShip() {
 
   const visiblePOs = pos
     .map((po) => {
-      const openItems = (po.items || []).filter((it) => it.quantity_ordered > it.quantity_received);
+      const openItems = (po.items || []).filter((it) => it.quantity_ordered > it.quantity_received &&
+        (!inboundProductId || it.product_id === inboundProductId));
       return { id: po.id, po_number: po.po_number ?? '—', vendor: po.vendor ?? 'Unknown', expected_delivery_date: po.expected_delivery_date ?? '', openItems };
     })
     .filter((po) => po.openItems.length > 0)
-    .filter((po) => !q || po.vendor.toLowerCase().includes(q) || po.po_number.toLowerCase().includes(q) || po.openItems.some((it) => (it.product_name || '').toLowerCase().includes(q)));
+    .filter((po) => inboundProductId || !q || po.vendor.toLowerCase().includes(q) || po.po_number.toLowerCase().includes(q) || po.openItems.some((it) => (it.product_name || '').toLowerCase().includes(q)));
+  const inboundProductName = positions.get(inboundProductId)?.product_name || visiblePOs[0]?.openItems[0]?.product_name;
 
-  const statusBadge = (status: Position['status'], shortBy: number | null) => {
+  const stockLink = (productId: string, name: string, label: string) => (
+    <Link to={`/inventory?product=${encodeURIComponent(productId)}`} aria-label={`${label}: check inventory for ${name}`} className={statusLink}>
+      <Badge variant="default">{label}</Badge>
+    </Link>
+  );
+
+  const statusBadge = (status: Position['status'], shortBy: number | null, productId: string, name: string) => {
     if (status === 'ready') return <Badge variant="success">Ready to ship</Badge>;
-    if (status === 'po') return <Badge variant="warning">Short now · PO inbound</Badge>;
+    if (status === 'po') return (
+      <Link to={`/to-ship?inboundProduct=${encodeURIComponent(productId)}`} aria-label={`Short now · PO inbound: view purchase orders for ${name}`} className={statusLink}>
+        <Badge variant="warning">Short now · PO inbound</Badge>
+      </Link>
+    );
     if (status === 'short' && shortBy !== null) return <Badge variant="error">Short {fmtUnits(shortBy)}</Badge>;
-    return <Badge variant="default">Stock unknown</Badge>;
+    return stockLink(productId, name, 'Stock unknown');
   };
 
   const tierChip = (tier: number) => (
@@ -451,7 +477,7 @@ export default function ToShip() {
                 <div className="font-medium text-nav-dark">
                   {p.orderName}
                   {p.unit_size && <span className="text-secondary font-normal"> · {p.unit_size}</span>}
-                  <span className="ml-2 align-middle">{statusBadge(p.status, p.short_by)}</span>
+                  <span className="ml-2 align-middle">{statusBadge(p.status, p.short_by, p.product_id, p.orderName)}</span>
                 </div>
                 <div className="text-sm text-secondary">{formatEstimate(p.valueCents)} to ship</div>
               </div>
@@ -525,7 +551,7 @@ export default function ToShip() {
                         <tr key={l.id} className="border-b border-gray-50 last:border-0">
                           <td className="py-1.5">
                             {l.product_name}{l.unit_size && <span className="text-secondary"> · {l.unit_size}</span>}
-                            {positions.get(l.product_id)?.status === 'unknown' && <span className="ml-2 align-middle">{statusBadge('unknown', null)}</span>}
+                            {positions.get(l.product_id)?.status === 'unknown' && <span className="ml-2 align-middle">{stockLink(l.product_id, l.product_name, 'Stock unknown')}</span>}
                           </td>
                           <td>
                             <button onClick={() => navigate(`/orders/${l.order_id}`)} className="text-crx-green hover:underline">{l.order_number ?? '—'}</button>
@@ -577,7 +603,7 @@ export default function ToShip() {
                 className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
               />
             </div>
-            <p className="text-sm text-secondary">Products at or below reorder point, or where open orders exceed free stock.</p>
+            <p className="text-sm text-secondary">Shortages after counting stock on open purchase orders, plus reorder alerts and unknown stock.</p>
             <Card padding={false}>
               <div className="overflow-x-auto p-4">
                 <table className="w-full text-sm">
@@ -601,7 +627,7 @@ export default function ToShip() {
                         <td className="text-right text-secondary">{p.reorder_point > 0 ? fmtUnits(p.reorder_point) : '—'}</td>
                         <td className="text-right">{p.owed > 0 ? fmtUnits(p.owed) : '—'}</td>
                         <td className="text-right">{p.low_stock === 'unknown'
-                          ? <Badge variant="default">Unknown</Badge>
+                          ? stockLink(p.product_id, p.product_name, 'Unknown')
                           : p.low_stock === 'reorder' ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>
                         <td className="text-right">
                           {(p.low_stock === 'reorder' || (p.net !== null && p.reorder_point > 0)) && (
@@ -622,7 +648,7 @@ export default function ToShip() {
                   <p className="text-center text-secondary py-8 text-sm">
                     {q
                       ? 'No low-stock products match your search.'
-                      : 'No low-stock products. Inventory is keeping up with demand.'}
+                      : 'No projected shortages or reorder alerts. This includes stock on open purchase orders.'}
                   </p>
                 )}
               </div>
@@ -701,7 +727,15 @@ export default function ToShip() {
           <LoadFailedState title="Inbound purchase orders could not be loaded" onRetry={() => retry(fetchInbound)} />
         ) : (
           <>
-            <div className="relative max-w-md">
+            {inboundProductId ? (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span className="text-sm font-medium text-nav-dark">Inbound for {inboundProductName || 'selected product'}</span>
+                <button type="button" className={`${statusLink} text-sm font-medium text-crx-green`} onClick={() => {
+                  setSearch('');
+                  setSection('inbound');
+                }}>Show all inbound</button>
+              </div>
+            ) : <div className="relative max-w-md">
               <Search className="w-4 h-4 text-secondary absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 value={search}
@@ -710,7 +744,7 @@ export default function ToShip() {
                 aria-label="Search inbound"
                 className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
               />
-            </div>
+            </div>}
             <p className="text-sm text-secondary">Open purchase orders — stock on the way, soonest arrival first. Overdue arrivals flagged.</p>
             <div className="space-y-3">
               {visiblePOs.map((po) => {
@@ -719,7 +753,7 @@ export default function ToShip() {
                   <Card key={po.id}>
                     <div className="flex items-start justify-between gap-3 flex-wrap">
                       <div className="font-medium text-nav-dark">
-                        {po.vendor} <span className="text-secondary font-normal">· PO {po.po_number}</span>
+                        {po.vendor} <Link to={`/purchase-orders/${po.id}`} className={`${statusLink} ml-2 text-sm font-medium text-crx-green`}>{po.po_number === '—' ? 'View purchase order' : po.po_number}</Link>
                       </div>
                       <div className="text-sm text-secondary">
                         {po.expected_delivery_date ? `arrives ${parseLocalDate(po.expected_delivery_date).toLocaleDateString()}` : 'no arrival date'}
@@ -752,7 +786,7 @@ export default function ToShip() {
                 );
               })}
               {visiblePOs.length === 0 && (
-                <Card><p className="text-center text-secondary py-8 text-sm">No inbound purchase orders.</p></Card>
+                <Card><p className="text-center text-secondary py-8 text-sm">{inboundProductId ? 'No open inbound lines for this product.' : 'No inbound purchase orders.'}</p></Card>
               )}
             </div>
           </>

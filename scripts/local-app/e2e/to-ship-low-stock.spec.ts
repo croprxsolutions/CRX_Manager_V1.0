@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { deleteLocalProducts, localSql, startLocalSql } from './local-db';
 
 const rpcPath = '**/rest/v1/rpc/get_load_out_snapshot';
-const allClearText = 'No low-stock products. Inventory is keeping up with demand.';
+const allClearText = 'No projected shortages or reorder alerts. This includes stock on open purchase orders.';
 
 async function signIn(page: Page) {
   await page.addLocatorHandler(
@@ -185,11 +185,11 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
 
     await page.getByRole('button', { name: 'Low stock', exact: true }).click();
     const missingRow = page.getByRole('row').filter({ hasText: missingName });
-    await expect(missingRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+    await expect(missingRow.getByRole('link', { name: `Unknown: check inventory for ${missingName}` })).toBeVisible();
     await expect(missingRow.getByRole('cell', { name: '12', exact: true })).toBeVisible();
     await expect(missingRow.getByRole('button', { name: 'Reorder' })).toHaveCount(0);
     const inboundOnlyRow = page.getByRole('row').filter({ hasText: inboundOnlyName });
-    await expect(inboundOnlyRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+    await expect(inboundOnlyRow.getByRole('link', { name: `Unknown: check inventory for ${inboundOnlyName}` })).toBeVisible();
     await expect(inboundOnlyRow.getByRole('cell', { name: '6', exact: true })).toBeVisible();
     await expect(inboundOnlyRow.getByRole('cell', { name: '20', exact: true })).toBeVisible();
     const zeroRow = page.getByRole('row').filter({ hasText: zeroName });
@@ -206,8 +206,8 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
         WHERE product_id IN ('${product}', '${zero}', '${reorder}');
       COMMIT;`);
     await page.reload();
-    await expect(missingRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
-    await expect(inboundOnlyRow.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+    await expect(missingRow.getByRole('link', { name: `Unknown: check inventory for ${missingName}` })).toBeVisible();
+    await expect(inboundOnlyRow.getByRole('link', { name: `Unknown: check inventory for ${inboundOnlyName}` })).toBeVisible();
     await expect(zeroRow).toHaveCount(0);
     await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath('load-out-unknown-stock.png') });

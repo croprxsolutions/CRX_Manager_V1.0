@@ -44,13 +44,16 @@
 -- NOT CHANGED: every function body (check_period_open, close_accounting_period, save_invoice, the payment and prepay
 --   writers), grants on tables, rows. Rows already dated in a closed month are not re-validated; the preflight stops
 --   if a draft or unposted invoice already sits in a closed month (it could never be fixed or deleted afterwards).
--- KNOWN LIMITS: the month lock serializes only READ COMMITTED transactions (every app path; a REPEATABLE READ
---   snapshot taken before a close does not see it, as with check_period_open today). A delivery that becomes unbilled
---   after its month closed (its invoice voided, its outside-billing mark removed) shows on the Unbilled list and is
---   billed in the open month. A writer locking a row and then the month, while a close of that month is queued behind a writer
---   holding the month, can deadlock; PostgreSQL cancels one (40P01) and nothing is written (KI-19 class). Payment-driven
---   invoice fields stay writable by anyone with table UPDATE rights, as in an open month. write_offs,
---   credit_memo_applications and prepay_applications get no trigger: every writer of those already checks the period.
+-- ACCEPTED KNOWN LIMITS (Taha, 28 Nov; Sol round 1):
+--   H1: a delivery that becomes unbilled after its month closed (invoice voided, outside-billing mark removed) is not
+--       caught by the close; it shows on the Unbilled list and is billed in the open month.
+--   H3: the month lock serializes READ COMMITTED transactions (every app path); a REPEATABLE READ snapshot taken before
+--       a close does not see it, as with check_period_open today. The KI-19 lock-order deadlock can cancel one writer
+--       (40P01) with nothing written.
+--   H4: payment-driven invoice fields and a prepay credit's balance stay writable by anyone with table UPDATE rights,
+--       as in an open month; the guard protects dates and amounts, not the ledger behind each change.
+-- NOT COVERED: write_offs, credit_memo_applications and prepay_applications get no trigger: every writer of those
+--   already checks the period.
 -- caller-analysis: no function is re-created or dropped. The two trigger functions are not callable (EXECUTE revoked
 --   from PUBLIC, anon, authenticated and service_role). get_month_end_unbilled is new and read-only (require_admin);
 --   its one caller is the Month-End screen (next commit, after the design OK).

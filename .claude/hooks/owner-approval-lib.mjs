@@ -16,23 +16,22 @@
 //      checkout's other proofs.
 //   2. The agent shows Mason the plain-English summary, which ends with the code
 //      as a reference number.
-//   3. He replies `I approve` from anywhere, in THAT conversation, as his next
-//      message (Mason, 2026-10-13: "I just want to say I approve and that's good
-//      enough"). `approve <code>` still works and names the request outright.
-//      owner-approval-prompt.mjs, which Claude Code runs as a UserPromptSubmit hook
-//      on each message sent into a session, turns the request into an APPROVAL good
-//      for 30 minutes only when the reply arrives in the session that built it. A
-//      plain `I approve` counts only when the agent's message just before it showed
-//      that request's reference number, so an "I approve" about something else
-//      never approves a request still waiting from earlier.
+//   3. He replies `I approve` from anywhere, as his next message (Mason, 2026-10-13:
+//      "I just want to say I approve and that's good enough"). `approve <code>`
+//      still works and names the request outright. owner-approval-prompt.mjs, which
+//      Claude Code runs as a UserPromptSubmit hook on each message sent into a
+//      session, turns the request into an APPROVAL good for 24 hours. Since
+//      2026-11-23 (Mason: "make it count" so it carries to the merge captain) the
+//      reply may come in ANY conversation: a plain `I approve` counts only when that
+//      conversation's message just before it showed the request's summary word for
+//      word, so an "I approve" about something else never approves a request.
 //   4. scripts/apply-migration-file.mjs checks it LAST, after the reviewer proofs,
-//      the Sol proof and the landing gate, refuses it in any other session, and
-//      uses it up once.
+//      the Sol proof and the landing gate, in whichever session applies, re-reads
+//      that the plain reply followed the summary, and uses it up once.
 //
 // THE TRADE-OFF MASON ACCEPTED. The reply must be the WHOLE message, so a peer
 // session's message (always wrapped in an envelope or preamble), a subagent's
-// report or a quoted line never matches, and a reply in another conversation
-// never counts. That stops a parked migration being applied by mistake, on a
+// report or a quoted line never matches. That stops a parked migration being applied by mistake, on a
 // misread handoff, or on a relayed "Mason said yes". It does not stop an agent
 // that deliberately fakes the approval — by writing the approval file, or by
 // running the reply hook by hand with a made-up message and session id: agents
@@ -53,7 +52,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { destructiveMigrationCheck } from "./live-testdata-lib.mjs";
 import { accessChangeCheck, dataRewriteCheck } from "./migration-access-lib.mjs";
-import { OWNER_SOL_ACCEPT_PURPOSE, OWNER_SOL_ACCEPT_VIA, reasonProblem, solAcceptFileName } from "./sol-accept-lib.mjs";
+import {
+  OWNER_SOL_ACCEPT_PURPOSE, OWNER_SOL_ACCEPT_VIA, OWNER_SOL_SKIP_PURPOSE, OWNER_SOL_SKIP_VIA, reasonProblem, skipSelection, alreadySkippedIn, solAcceptFileName,
+  solSkipFileName, solSkipSummary,
+} from "./sol-accept-lib.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -61,8 +63,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const OWNER_APPROVAL_PURPOSE = "crx-owner-migration-approval-v2";
 export const OWNER_SELFTEST_PURPOSE = "crx-owner-approval-selftest-v2";
 export const OWNER_APPROVAL_VIA = "chat-reply";
-// Once Mason replies, the agent has 30 minutes to apply.
-export const OWNER_APPROVAL_MAX_AGE_MS = 30 * 60 * 1000;
+// Once Mason replies, the approval lasts 24 hours (Mason, 2026-11-20: approve ahead, not "at the perfect time";
+// was 30 minutes), so an overnight release can apply what he approved in the evening.
+export const OWNER_APPROVAL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // He may reply up to a day after the request. Anything that changed meanwhile
 // (the file, the pull request head, what the safety check finds) still refuses it.
 export const OWNER_REQUEST_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -138,8 +141,8 @@ export function ownerApprovalSummary(p) {
     "The safety check stopped it for you because it:",
     ...(p.categories || []).map((c) => `- ${PARKED_LABELS[c.category] || c.category}: ${c.reason}`),
     "",
-    `To approve, reply: I approve (before ${centralTime(p.expiresAt)}).`,
-    "It then works once, for 30 minutes, only for this exact file and version.",
+    `To approve, reply: yes (before ${centralTime(p.expiresAt)}).`,
+    "It then works once, for 24 hours, only for this exact file. Fixes elsewhere in the pull request don't cancel it.",
     "Every other safety check still has to pass before it runs.",
     `(Reference ${p.code}. You don't need to type it.)`,
   ];
@@ -201,9 +204,9 @@ export function approvalCodeFromReply(prompt) {
 
 // The plain reply (Mason, 2026-10-13): "I approve", "approve", "approved",
 // "yes I approve", "I approve it", again only as the WHOLE message, and only those
-// forms (CodeRabbit, PR #900). A bare "yes" or "go" is not one: he says those
-// about everything.
-const PLAIN_REPLY_RE = /^\s*(?:i\s+approve(?:\s+it)?|approve|approved|yes\s*[,.!]?\s+i\s+approve)\s*[.!]*\s*$/i;
+// forms (CodeRabbit, PR #900). A bare "yes" counts too since 2026-11-20 (Mason: "a plain yes, no code"): it
+// still only approves a request the agent's message just before it showed (resolvePlainReply).
+const PLAIN_REPLY_RE = /^\s*(?:i\s+approve(?:\s+it)?|approve|approved|yes|yes\s*[,.!]?\s+i\s+approve)\s*[.!]*\s*$/i;
 
 /** True when the whole message is a plain approval with no code. */
 export const isPlainApprovalReply = (prompt) => PLAIN_REPLY_RE.test(String(prompt ?? ""));
@@ -261,7 +264,7 @@ const assertWordsAlone = (content) => {
 // shown to Mason as something to answer. Any OTHER entry between the agent's
 // message and his reply (a message of his, image-only included; text Claude Code
 // injects such as a Stop hook's feedback; a notification; a compaction; an error
-// or synthetic message; a record type not listed here) ends the scan, so "I
+// or synthetic message; a record type not listed here that carries any text) ends the scan, so "I
 // approve" is never carried past it (Luna rounds 1 and 3). A queue record that
 // carries a message (one waiting to be delivered, or withdrawn) is not
 // bookkeeping either, unless it is Mason's current message itself (Luna round 4).
@@ -269,8 +272,50 @@ const BOOKKEEPING_TYPES = new Set([
   "attachment", "last-prompt", "custom-title", "agent-name", "atis-latch", "pr-link",
   "bridge-session", "file-history-snapshot", "file-history-delta",
 ]);
-const isBookkeeping = (e, currentPrompt) => BOOKKEEPING_TYPES.has(e?.type) ||
+// Claude Code 2.1.33x (2026-11-25): the permission-mode marker and the data-flow ledger (tool
+// names and ids only; shapes surveyed on ~60,000 real records). Only those exact shapes are
+// skipped: any other key, value type, or string that is not a bare identifier (a sentence has
+// spaces) ends the scan (Taha LOW 1, PR #2555; Terra HIGH x2).
+const isPlainObject = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+const keysWithin = (o, allowed) => isPlainObject(o) && Object.keys(o).every((k) => allowed.has(k));
+const isId = (v) => typeof v === "string" && /^[A-Za-z0-9_.:@/+-]{1,200}$/.test(v);
+const MODE_KEYS = new Set(["type", "mode", "sessionId"]);
+// Claude Code's permission-mode names; only "normal" seen in real records (Terra HIGH, round 2).
+const PERMISSION_MODES = new Set(["normal", "default", "plan", "acceptEdits", "auto", "bypassPermissions", "dontAsk"]);
+const FLOW_KEYS = new Set(["type", "v", "sessionId", "snapshot", "records"]);
+const FLOW_ID_KEYS = new Set(["tool_name", "event_id", "tool_use_id", "mcp_tool_name", "response_id", "mark_sent_by", "plugin_id"]);
+const FLOW_REF_KEYS = new Set(["type", "id", "directory_id", "transport", "kind", "action"]);
+const isFlowValue = (k, v) => FLOW_ID_KEYS.has(k) ? isId(v)
+  : k === "no_message" ? typeof v === "boolean"
+  : k === "listed" ? Array.isArray(v) && v.every(isId)
+  : ["server", "touched", "source"].includes(k) ? keysWithin(v, FLOW_REF_KEYS) && Object.values(v).every((x) => x === null || isId(x))
+  : false;
+const isContentFreeMarker = (e) =>
+  (e?.type === "mode" && keysWithin(e, MODE_KEYS) && PERMISSION_MODES.has(e.mode) &&
+    (e.sessionId === undefined || isId(e.sessionId))) ||
+  (e?.type === "data-flow-records" && keysWithin(e, FLOW_KEYS) && Array.isArray(e.records) &&
+    (e.v === undefined || Number.isInteger(e.v)) && (e.snapshot === undefined || typeof e.snapshot === "boolean") &&
+    (e.sessionId === undefined || isId(e.sessionId)) &&
+    e.records.every((r) => isPlainObject(r) && Object.entries(r).every(([k, v]) => isFlowValue(k, v))));
+// Any other record type that holds only identifiers, numbers, booleans and nulls (no string
+// with a space, so no sentence) cannot show Mason a question. Claude Code keeps adding such
+// types (`mode`, `data-flow-records`, then `api-request`, `tools-used`, `cost-state`,
+// `session-owner`, `permission-mode`, `derived-from`: ~7,000 real records, 2026-11-25), and
+// each new one used to refuse his reply until listed. Conversation types never qualify, and
+// a record with any free text (`api-request-blob`, `ai-title`) still ends the scan. `mode`
+// and `data-flow-records` keep their stricter surveyed shapes above.
+const CONVERSATION_TYPES = new Set(["user", "assistant", "system", "queue-operation", "summary", "mode", "data-flow-records"]);
+const TEXT_KEYS = new Set(["message", "content", "text", "summary", "prompt"]);
+const idsOnly = (v, depth = 0) => depth <= 8 && (v === null || typeof v === "number" || typeof v === "boolean" || isId(v) ||
+  (Array.isArray(v) && v.length <= 1000 && v.every((x) => idsOnly(x, depth + 1))) ||
+  (isPlainObject(v) && Object.keys(v).length <= 200 &&
+    Object.entries(v).every(([k, x]) => isId(k) && !TEXT_KEYS.has(k) && idsOnly(x, depth + 1))));
+const isTextlessRecord = (e) => isPlainObject(e) && isId(e.type) && !CONVERSATION_TYPES.has(e.type) && idsOnly(e);
+const isBookkeeping = (e, currentPrompt) => BOOKKEEPING_TYPES.has(e?.type) || isTextlessRecord(e) ||
   (e?.type === "system" && e.subtype === "stop_hook_summary") ||
+  // The turn timer (no content in 267 real records, 2026-11-22); one carrying text still ends the scan.
+  (e?.type === "system" && e.subtype === "turn_duration" && (e.content == null || String(e.content).trim() === "")) ||
+  isContentFreeMarker(e) ||
   (e?.type === "queue-operation" &&
     (e.content == null || String(e.content).trim() === String(currentPrompt ?? "").trim()));
 const isToolResult = (e) => e?.type === "user" && Array.isArray(e.message?.content) && e.message.content.length > 0 &&
@@ -283,12 +328,12 @@ const isMasonMessage = (e) => e?.type === "user" && !e.isMeta && !e.isSidechain 
 const DAMAGED = Symbol("damaged transcript line");
 
 /** The transcript's size and the whole lines in its last `maxBytes` (a damaged line is DAMAGED). */
-function readTranscriptTail(transcriptPath, maxBytes) {
+function readTranscriptTail(transcriptPath, maxBytes, end = Infinity) {
   const fd = openSync(transcriptPath, "r");
   let raw;
   let size;
   try {
-    size = fstatSync(fd).size;
+    size = Math.min(fstatSync(fd).size, end); // `end`: read the transcript as it was at that byte
     // Read from one byte before the window, so a window that starts exactly at a
     // line keeps that line: everything through the first newline is dropped, and
     // that newline is the byte before the line (Luna LOW, round 4).
@@ -327,9 +372,9 @@ function readTranscriptTail(transcriptPath, maxBytes) {
  * read, when a damaged line lies in what is scanned, or when the start of that
  * message cannot be found in the part read (Luna rounds 1-2).
  */
-export function lastAgentMessageText(transcriptPath, currentPrompt, { maxBytes = 32 * 1024 * 1024 } = {}) {
+export function lastAgentMessageText(transcriptPath, currentPrompt, { maxBytes = 32 * 1024 * 1024, end = Infinity } = {}) {
   if (typeof transcriptPath !== "string" || !transcriptPath) throw new Error("the message carried no transcript");
-  const { entries } = readTranscriptTail(transcriptPath, maxBytes);
+  const { entries } = readTranscriptTail(transcriptPath, maxBytes, end);
   const said = [];
   let messageId;
   let sawAgent = false;
@@ -476,8 +521,18 @@ export function assertReplyAlone(mark, { maxBytes = 8 * 1024 * 1024 } = {}) {
 export function requestShownIn(text, p) {
   if (!/^\d{6}$/.test(String(p?.code ?? ""))) return false;
   const words = (lines) => lines.filter((l) => !/^\s*```[\w-]*\s*$/.test(l)).join(" ").replace(/\s+/g, " ").trim();
-  const summary = words(ownerApprovalSummary(p));
+  const summary = words(p.purpose === OWNER_SOL_SKIP_PURPOSE ? solSkipSummary(p) : ownerApprovalSummary(p));
   return summary !== "" && words(String(text ?? "").split(/\r?\n/)) === summary;
+}
+
+/**
+ * At the proof: the agent's last message before Mason's skip reply (the transcript as it
+ * was when he replied, `mark.from`) was this request's summary, so a `skip` he sent for
+ * another request never counts for this one (Sol HIGH, gate round 2, 2026-11-21). Throws.
+ */
+export function assertSkipShown(mark, p) {
+  const shown = lastAgentMessageText(mark?.transcript, mark?.words, { end: mark?.from });
+  if (!requestShownIn(shown, p)) throw new Error("the agent's last message before his reply was not this request's summary");
 }
 
 /**
@@ -492,15 +547,24 @@ export function requestShownIn(text, p) {
  * @returns {{silent: true}|{ok: false, reason: string}|{ok: true, code: string}}
  *   silent: nothing is waiting in this conversation, so the message is ordinary chat.
  */
-export function resolvePlainReply({ dirs, sessionId, readShown, now = Date.now() }) {
+// `purposes`: the requests this reply may answer; a Sol skip reply (`skip`) passes [OWNER_SOL_SKIP_PURPOSE].
+// `ownDirs`: this conversation's own folders. Since 2026-11-23 `dirs` also holds every other
+// checkout; an unreadable entry there is skipped, so one bad file in a sibling worktree never
+// makes every "yes" in every chat loud (security review, MED). Default: every dir is own (strict).
+export function resolvePlainReply({
+  dirs, ownDirs = dirs, sessionId, readShown, now = Date.now(), purposes = [OWNER_APPROVAL_PURPOSE, OWNER_SELFTEST_PURPOSE],
+}) {
   if (!usableSessionId(sessionId)) return { silent: true };
+  const own = new Set(ownDirs || []);
   const live = new Map();
+  const duplicated = new Set();
   // Silence must mean "nothing is waiting", never "could not tell" (Luna LOW, round 2).
   for (const dir of new Set(dirs || [])) {
+    const strict = own.has(dir);
     let names;
     try { names = readdirSync(dir); }
     catch (e) {
-      if (e?.code === "ENOENT") continue;
+      if (e?.code === "ENOENT" || !strict) continue;
       return { ok: false, reason: `the approval folder ${dir} could not be read (${errText(e)})` };
     }
     for (const name of names) {
@@ -508,31 +572,53 @@ export function resolvePlainReply({ dirs, sessionId, readShown, now = Date.now()
       if (!m || existsSync(path.join(dir, usedCodeMarkerName(m[1])))) continue;
       let p;
       try { p = JSON.parse(JSON.parse(readFileSync(path.join(dir, name), "utf8")).payload); }
-      catch (e) { return { ok: false, reason: `the request file ${name} could not be read (${errText(e)})` }; }
-      // A Sol-finding request is answered only by `accept <code> <reason>` (sol-accept-lib.mjs).
-      if (p?.purpose !== OWNER_APPROVAL_PURPOSE && p?.purpose !== OWNER_SELFTEST_PURPOSE) continue;
+      catch (e) {
+        if (!strict) continue;
+        return { ok: false, reason: `the request file ${name} could not be read (${errText(e)})` };
+      }
+      // Each reply answers only its own kind of request: `I approve` a migration, `skip` a Sol skip
+      // request, `accept <code> <reason>` an old per-finding Sol request (sol-accept-lib.mjs).
+      if (!purposes.includes(p?.purpose)) continue;
       const deadline = Date.parse(p?.expiresAt);
-      if (p?.sessionId === sessionId && String(p?.code) === m[1] && Number.isFinite(deadline) && now <= deadline) live.set(m[1], p);
+      // Any session's request (Mason, 2026-11-23: his reply must carry to the merge captain);
+      // what binds it is that THIS conversation's last message showed it word for word.
+      if (String(p?.code) === m[1] && Number.isFinite(deadline) && now <= deadline) {
+        // Codes are unique per checkout only: two waiting with one code are never told apart (Luna HIGH).
+        if (live.has(m[1])) duplicated.add(m[1]);
+        live.set(m[1], p);
+      }
     }
   }
   if (!live.size) return { silent: true };
+  // Nothing waiting that this conversation built: unless it showed him one, his words are ordinary chat.
+  const ownWaiting = [...live.values()].some((p) => p?.sessionId === sessionId);
   let shownText;
   try { shownText = String(readShown() ?? ""); }
-  catch (e) { return { ok: false, reason: `what the agent last showed him could not be read (${errText(e)})` }; }
+  catch (e) {
+    if (!ownWaiting) return { silent: true };
+    return { ok: false, reason: `what the agent last showed him could not be read (${errText(e)})` };
+  }
   const shown = [...live].filter(([, p]) => requestShownIn(shownText, p)).map(([c]) => c);
+  if (!shown.length && !ownWaiting) {
+    // A request's reference in the message, but not its summary alone: he meant it, so say it did
+    // not count instead of losing it without a word (security review MED; 2026-10-20 incident).
+    const cited = [...live.keys()].filter((c) => new RegExp(`Reference\\s+${c}(?![\\p{L}\\p{N}_/:-]|\\.[\\p{L}\\p{N}])`, "u").test(shownText));
+    if (!cited.length) return { silent: true };
+    return { ok: false, reason: `the agent's message just before it mentioned request ${cited.join(", ")} but did not show its summary alone (word for word, nothing else)` };
+  }
   if (!shown.length) {
     return { ok: false, reason: "the agent's message just before it did not show the approval request's summary alone (word for word, nothing else), so it may have been about something else" };
   }
   if (shown.length > 1) return { ok: false, reason: `the agent's last message showed ${shown.length} requests (${shown.join(", ")}), so it is ambiguous` };
+  if (duplicated.has(shown[0])) return { ok: false, reason: `two waiting requests share the code ${shown[0]}, so it is ambiguous; build a fresh request` };
   return { ok: true, code: shown[0] };
 }
 
 /**
- * The session-state directories a request may be in: ONLY the folders of the
- * session Mason is replying in. A request another session built in another
- * worktree is never found, so his reply in one conversation cannot approve an
- * apply that a different conversation runs (Codex P1, PR #894: AGENTS.md wants
- * his approval in the applying conversation).
+ * The session-state directories of the given folders, each once. The reply hook passes the
+ * replying session's own folders AND, since 2026-11-23, every checkout of the repository
+ * (repositoryCheckouts), so his reply carries to a request a merge captain built elsewhere; the
+ * hook-seen marker still uses the session's own folders only.
  */
 export function ownerRequestDirs(sessionFolders) {
   // The payload cwd, CLAUDE_PROJECT_DIR and the hook's cwd may name one checkout
@@ -590,20 +676,36 @@ export function promptHookSeen({ dirs, sessionId }) {
   });
 }
 
-/** What the request script prints instead of a request when the marker is missing. */
+/**
+ * What the request script prints (to stderr, then it carries on) when this session's messages
+ * have not reached the reply hook. Since 2026-11-23 his reply counts in ANY conversation that
+ * shows him the summary word for word, so the request is still built; never send him to a terminal.
+ */
 export function hooklessSessionRefusal({ checkout, sessionId }) {
   return [
-    "owner-approve-migration: REFUSED — do NOT ask Mason to reply \"I approve\" in this conversation.",
-    `No message in this session (${sessionId}) has reached the approval hook: there is no ${promptHookSeenName(sessionId)}`,
-    `in ${path.join(checkout, ".claude", "session-state")}. Usually Claude Code is not running message hooks here (or the hook could not save`,
-    "its marker in that folder); either way his reply could be lost without a word.",
-    "Tell Mason in plain English, then the fix: open a Terminal tab in this same folder,",
-    `  ${checkout}`,
-    "start a fresh `claude` there, and run this script from that session; he replies in that terminal conversation.",
-    "(If this conversation started before this check existed, any new message into it records the marker; then run this again.",
-    "A desktop session in a worktree may run the hooks from the repository's MAIN checkout: if that checkout is behind main,",
-    "its older hook writes no marker, so fast-forward it to main, then any new message records the marker.)",
+    `NOTE: no message in this session (${sessionId}) has reached the approval hook yet (no ${promptHookSeenName(sessionId)}`,
+    `in ${path.join(checkout, ".claude", "session-state")}), so his reply HERE may not be heard.`,
+    "Show him the summary below from a conversation his messages do reach (the one he is talking to, e.g. the one that started you:",
+    "send it there with SendMessage and ask that agent to make it, word for word, the whole last message of its turn). His reply there counts.",
+    "Never send Mason to a terminal for this.",
   ].join("\n");
+}
+
+/**
+ * Every checkout of this repository (`git worktree list`), so a reply in one conversation finds
+ * a request another session built in its own worktree (Mason, 2026-11-23). On any failure only
+ * `cwd` itself: fewer folders can only find fewer requests, never approve the wrong one.
+ */
+// `onFail` lets the hook say so out loud when a reply then finds nothing (Luna MED, round 2).
+export function repositoryCheckouts(cwd, run = (args) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }), onFail = () => {}) {
+  const out = [cwd].filter(Boolean);
+  try {
+    for (const line of String(run(["worktree", "list", "--porcelain"])).split(/\r?\n/)) {
+      const m = /^worktree\s+(.+)$/.exec(line.trim());
+      if (m) out.push(m[1]);
+    }
+  } catch { onFail(); /* cwd alone */ }
+  return out;
 }
 
 /**
@@ -613,10 +715,11 @@ export function hooklessSessionRefusal({ checkout, sessionId }) {
  *
  * @returns {{ok: true, kind: "migration"|"selftest", payload: object, file: string, requestLeft: boolean}|{ok: false, reason: string}}
  */
-// `form` is "accept" for Mason's `accept <code> <reason>` reply to a Sol-finding request
+// `form` is "accept" for Mason's `accept <code> <reason>` reply to a Sol-finding request, and
+// "skip" for his plain skip reply to a Sol skip request, `skip` being skipFromReply's result
 // (sol-accept-lib.mjs); each form answers only its own kind of request.
 export function recordReplyApproval({
-  code, dirs, reply, sessionId, readMark, form = "approve", reason = "", now = Date.now(), removeRequest = (f) => rmSync(f, { force: true }),
+  code, dirs, reply, sessionId, readMark, readShown = null, form = "approve", reason = "", skip = null, now = Date.now(), removeRequest = (f) => rmSync(f, { force: true }),
 }) {
   const no = (reason) => ({ ok: false, reason });
   if (!usableSessionId(sessionId)) return no("the message carried no usable session id");
@@ -640,9 +743,21 @@ export function recordReplyApproval({
   if (String(p?.code) !== code) return no(`the request file does not carry the code ${code}`);
   const selftest = p.purpose === OWNER_SELFTEST_PURPOSE;
   const solAccept = p.purpose === OWNER_SOL_ACCEPT_PURPOSE;
+  const solSkip = p.purpose === OWNER_SOL_SKIP_PURPOSE;
+  if (form === "skip" && !solSkip) return no(`the request for code ${code} is not a Sol skip request`);
+  if (form !== "skip" && solSkip) return no(`the request for code ${code} lists Sol findings to skip; answer it with: skip (or skip and the finding numbers)`);
   if (form === "accept" && !solAccept) return no(`the request for code ${code} is not a Sol finding; approve it with: approve ${code}`);
   if (form !== "accept" && solAccept) return no(`the request for code ${code} is a Sol finding; accept it with: accept ${code} followed by your reason`);
-  if (!selftest && !solAccept && p.purpose !== OWNER_APPROVAL_PURPOSE) return no(`the request for code ${code} is not a migration approval request`);
+  if (!selftest && !solAccept && !solSkip && p.purpose !== OWNER_APPROVAL_PURPOSE) return no(`the request for code ${code} is not a migration approval request`);
+  let selected = null;
+  let ignored = null;
+  if (solSkip) {
+    if (!/^[0-9a-f]{40}$/i.test(String(p.prHead)) || !Array.isArray(p.findings)) return no(`the request for code ${code} names no usable head or findings`);
+    const sel = skipSelection(skip, p.findings, alreadySkippedIn(dir, p));
+    if (sel.problem) return no(sel.problem);
+    selected = sel.numbers;
+    ignored = sel.ignored ?? null;
+  }
   const why = String(reason ?? "").trim();
   if (solAccept && reasonProblem(why)) {
     return no(`his reason cannot be logged (${reasonProblem(why)}); ask him to reply again: accept ${code} followed by his reason, on one line`);
@@ -650,12 +765,24 @@ export function recordReplyApproval({
   if (solAccept && (!/^[0-9a-f]{40}$/i.test(String(p.prHead)) || !Number.isInteger(p.finding?.n) || p.finding.n < 1 || p.finding.n > 99)) {
     return no(`the request for code ${code} names no usable head or finding`);
   }
-  // Sessions that share a checkout share its session-state: the request names the
-  // session that built it, and only a reply in that session counts (Luna HIGH,
-  // round 2, PR #894).
-  if (p.sessionId !== sessionId) return no(`the request for code ${code} was built in a different conversation; Mason must reply in the one that asked him`);
+  // Since 2026-11-23 (Mason: "make it count", so a merge captain can carry it) a reply in ANY
+  // conversation counts: a plain reply only right after that conversation showed this request
+  // word for word (resolvePlainReply now, the proof checks re-read it), a code reply because it
+  // names the request outright. The receipt records where he replied.
   const deadline = Date.parse(p.expiresAt);
   if (!Number.isFinite(deadline) || now > deadline) return no(`the request for code ${code} expired at ${p.expiresAt}`);
+  // Another session's request: whatever the form, this conversation's last message must have shown
+  // it word for word, so "approve <code>" typed in a chat that never showed it counts for nothing
+  // (security review HIGH). The old per-finding `accept` form stays in its own session.
+  if (p.sessionId !== sessionId) {
+    if (form === "accept") return no(`the request for code ${code} was built in another conversation; accept it there`);
+    let shownText;
+    try { shownText = String(readShown?.() ?? ""); }
+    catch (e) { return no(`what the agent last showed him could not be read (${errText(e)})`); }
+    if (!requestShownIn(shownText, p)) {
+      return no(`the request for code ${code} was built in another conversation, and the agent's message just before his reply did not show its summary alone (word for word)`);
+    }
+  }
   // Where his reply is (replyMark), so the apply can check it was his words alone.
   let mark;
   try { mark = readMark?.(); }
@@ -664,13 +791,18 @@ export function recordReplyApproval({
   const approval = {
     payload: payloadText,
     approvedAt: new Date(now).toISOString(),
-    via: solAccept ? OWNER_SOL_ACCEPT_VIA : OWNER_APPROVAL_VIA,
-    reply: clip(String(reply ?? "").trim(), solAccept ? 340 : 40),
+    via: solAccept ? OWNER_SOL_ACCEPT_VIA : solSkip ? OWNER_SOL_SKIP_VIA : OWNER_APPROVAL_VIA,
+    reply: solSkip ? String(reply ?? "").trim() : clip(String(reply ?? "").trim(), solAccept ? 340 : 40),
     ...(solAccept ? { reason: why } : {}),
+    // One receipt for every finding he skipped in this reply, so a crash never records half of them.
+    ...(solSkip ? { selected } : {}),
+    ...(ignored ? { ignored } : {}),
+    repliedIn: sessionId,
     replyMark: mark,
   };
   const out = path.join(dir, selftest ? selfTestResultName(code)
-    : solAccept ? solAcceptFileName(String(p.prHead), Number(p.finding?.n)) : approvalFileName(safeMigrationName(p.migration)));
+    : solAccept ? solAcceptFileName(String(p.prHead), Number(p.finding?.n))
+      : solSkip ? solSkipFileName(String(p.prHead), code) : approvalFileName(safeMigrationName(p.migration)));
   // Retire the code FIRST, exclusively: if it cannot be retired, nothing is
   // approved, so a code is never live without its retirement on disk. If the
   // approval write below then fails, the code stays retired and Mason is asked
@@ -699,7 +831,7 @@ export function recordReplyApproval({
   // P2, PR #894). A leftover request can only be re-approved by another reply.
   let requestLeft = false;
   try { removeRequest(file); } catch { requestLeft = true; }
-  return { ok: true, kind: selftest ? "selftest" : solAccept ? "sol-accept" : "migration", payload: p, file: out, requestLeft };
+  return { ok: true, kind: selftest ? "selftest" : solAccept ? "sol-accept" : solSkip ? "sol-skip" : "migration", payload: p, selected, file: out, requestLeft };
 }
 
 // One marker FILE per used approval, created exclusively ("wx"): two applies
@@ -771,6 +903,8 @@ export const OWNER_TRUST_FILES = Object.freeze([
   ".claude/hooks/migration-landing-gate-lib.mjs",
   ".claude/hooks/codex-push-lib.mjs",
   "scripts/apply-migration-file.mjs",
+  // Decides whether the #2193 live prerequisite passes (Sol HIGH).
+  ".claude/hooks/migration-prerequisite-lib.mjs",
   "scripts/owner-approve-migration.mjs",
   ".claude/hooks/sol-accept-lib.mjs",
   "scripts/owner-accept-sol-finding.mjs",
@@ -813,7 +947,7 @@ export function assertOwnerTrustFilesReviewed({
   }
 }
 
-/** The approval must still be inside its 30 minutes at the moment of transmission. */
+/** The approval must still be inside its 24 hours at the moment of transmission. */
 export function assertApprovalStillValid(expiresAt, now = Date.now()) {
   const expires = Date.parse(expiresAt);
   if (!Number.isFinite(expires) || now > expires) throw new Error(`Mason's approval expired at ${expiresAt}`);
@@ -836,13 +970,15 @@ export function findOwnerApprovals(dirs, safeName) {
  * @param {{payload: string, approvedAt: string, via: string}} args.approval
  * @param {object} args.expect  project, migration, queryHash, pullRequest, prHead,
  *   categories ([{category, reason}] exactly as parkedCategories returns them now),
- *   sessionId (the Claude Code session running the apply)
+ *   (sessionId is no longer checked: any session may apply, 2026-11-23)
  * @param {string[]|null} [args.appliedNames]  the live ledger snapshot; null skips that check
  * @param {Set<string>} [args.usedNonces]
  * @param {(mark: object) => void} [args.checkReply]  throws unless his reply was his words alone (assertReplyAlone)
  * @returns {{ok: true, payload: object, expiresAt: string}|{ok: false, reason: string}}
  */
-export function verifyOwnerApproval({ approval, expect, appliedNames = null, usedNonces = new Set(), now = Date.now(), checkReply = assertReplyAlone }) {
+export function verifyOwnerApproval({
+  approval, expect, appliedNames = null, usedNonces = new Set(), now = Date.now(), checkReply = assertReplyAlone, checkShown = assertSkipShown,
+}) {
   const no = (reason) => ({ ok: false, reason });
   const payloadText = approval?.payload;
   if (typeof payloadText !== "string" || approval?.via !== OWNER_APPROVAL_VIA) return no("the approval file is malformed");
@@ -853,17 +989,14 @@ export function verifyOwnerApproval({ approval, expect, appliedNames = null, use
   if (p.project !== expect.project) return no(`it approves project ${p.project}, not ${expect.project}`);
   if (p.migration !== expect.migration) return no(`it approves ${p.migration}, not ${expect.migration}`);
   if (p.queryHash !== expect.queryHash) return no("the migration file changed after Mason approved it (different fingerprint)");
-  // His reply counts only in the conversation that asked him, and that is the one
-  // that must apply it (AGENTS.md: approval in the current conversation).
-  if (!usableSessionId(expect.sessionId)) return no("the applying session is unknown (fail closed)");
-  if (p.sessionId !== expect.sessionId) return no("it was approved in a different conversation than the one applying it; ask Mason here");
+  // Any session may apply it (Mason, 2026-11-23: his yes carries to the merge captain). What
+  // binds it is everything below: exact file, pull request, findings shown, his words, 24 hours, once.
   if (!/^[0-9a-f]{40}$/i.test(String(expect.prHead || "")) || !Number.isInteger(Number(expect.pullRequest)) || !(Number(expect.pullRequest) > 0)) {
     return no("the pull request or its head is unknown (fail closed)");
   }
   if (Number(p.pullRequest) !== Number(expect.pullRequest)) return no(`it approves pull request #${p.pullRequest}, not #${expect.pullRequest}`);
-  if (String(p.prHead).toLowerCase() !== String(expect.prHead).toLowerCase()) {
-    return no(`it approves version ${String(p.prHead).slice(0, 12)}, not the pull request's current head ${String(expect.prHead).slice(0, 12)}`);
-  }
+  // The head may move after his yes (Mason, 2026-11-20: the agent's fixes shouldn't hold things up); the exact SQL
+  // (queryHash above) and what the safety check finds (below) must not.
   // What Mason was told the check found must be EXACTLY what it finds now — the
   // categories and their reasons, in order. Comparing names alone would let a
   // hand-built request keep the category and soften the reason he reads.
@@ -887,7 +1020,7 @@ export function verifyOwnerApproval({ approval, expect, appliedNames = null, use
   if (approved > deadline) return no(`Mason replied after the request expired at ${p.expiresAt}`);
   if (now < approved) return no("the approval is dated in the future");
   const expires = approved + OWNER_APPROVAL_MAX_AGE_MS;
-  if (now > expires) return no(`the approval expired at ${new Date(expires).toISOString()}, 30 minutes after Mason replied; ask him again`);
+  if (now > expires) return no(`the approval expired at ${new Date(expires).toISOString()}, 24 hours after Mason replied; ask him again`);
   if (!/^[0-9A-Za-z_-]{1,128}$/.test(String(p.nonce || ""))) return no("the approval has no usable one-time code");
   if (usedNonces.has(String(p.nonce))) return no("this approval was already used; each one works once");
   if (Array.isArray(appliedNames) && appliedNames.includes(expect.migration)) {
@@ -896,5 +1029,19 @@ export function verifyOwnerApproval({ approval, expect, appliedNames = null, use
   // His reply, read back now that it is written, was his words alone (Codex P1, PR #900).
   try { checkReply(approval.replyMark); }
   catch (e) { return no(`his reply could not be confirmed as the approval words alone (${errText(e)})`); }
+  // The receipt names the conversation he replied in; the mark must point into that conversation.
+  // No `repliedIn` (an older receipt): the session that built it, as verifySolSkip does (Taha LOW, #2389).
+  const repliedIn = String(approval.repliedIn ?? p.sessionId);
+  if (path.basename(String(approval.replyMark?.transcript ?? ""), ".jsonl") !== repliedIn) {
+    return no("his reply is not in the conversation the receipt names");
+  }
+  // A plain `I approve` names no request, and a reply in another conversation than the one that
+  // built it may be about anything: either way the conversation he replied in must have shown this
+  // one just before it, re-read here (2026-11-23). His words come from the mark, not the receipt.
+  const words = String(approval.replyMark?.words ?? approval.reply ?? "");
+  if (approvalCodeFromReply(words) !== String(p.code) || repliedIn !== String(p.sessionId)) {
+    try { checkShown(approval.replyMark, p); }
+    catch (e) { return no(`his reply could not be tied to this request (${errText(e)})`); }
+  }
   return { ok: true, payload: p, expiresAt: new Date(expires).toISOString() };
 }

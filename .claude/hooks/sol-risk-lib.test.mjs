@@ -15,7 +15,7 @@ for (const name of [
   "src/components/Label.tsx", "src/lib/units.ts", "public/sw.js", ".gitignore",
   ".claude/commands/ship.md", ".claude/hooks/loop-guard.mjs", ".claude/hooks/pr-merge-guard.test.mjs", "scripts/agent-health-check.mjs",
   ".claude/hooks/pr-merge-guard.mjs", ".claude/hooks/sol-risk-lib.mjs", ".claude/hooks/env-guard.mjs", ".codex/hooks/production-action-guard.mjs", ".claude/settings.json",
-  "scripts/write-codex-push-proof.mjs", "scripts/check-agent-guidance.mjs", ".claude/agents/rls-security-reviewer.md",
+  "scripts/write-codex-push-proof.mjs", ".claude/agents/rls-security-reviewer.md",
   "package.json", "package-lock.json", "tools/x/package.json", ".npmrc", "deno.lock",
   ".github/workflows/ci.yml", ".husky/pre-push", "vercel.json", "vite.config.ts", "index.html", "scripts/classify-ci-scope.mjs",
   "src/pages/Jobs.tsx", "src/pages/Fields.tsx",
@@ -30,6 +30,8 @@ for (const name of [
   "src/App.tsx", "src/appPages.tsx", "src/pages/MonthEndClose.tsx", "src/pages/Rebates.tsx", "src/pages/Receiving.tsx", "src/pages/LotTrace.tsx", "src/pages/JobDetail.tsx", "src/pages/OfficeCockpit.tsx", "src/pages/Reports.tsx", "src/pages/SettingsPage.tsx", "src/lib/offlineSync.ts", "src/components/receiving/ReceiveForm.tsx",
   // Listed paths still need Sol for their tests; a non-test file with "test" in its name is still money code.
   "src/components/auth/LoginPage.test.tsx", "src/components/receiving/__tests__/ReceiveForm.test.tsx", "src/lib/invoiceTestHelpers.ts", "src/lib/testInvoice.ts",
+  // The locked agent-safety lines and their check (Mason, 2026-11-25); AGENTS.md itself stays off the list.
+  "scripts/agent-guidance-locks.json", "scripts/check-agent-guidance.mjs",
 ]) {
   check(`${name} needs Sol`, () => assert.ok(solRiskPathProblem(name)));
 }
@@ -131,26 +133,22 @@ check("agents never approve a pull request (#1838 HIGH 2)", () => {
   for (const t of ["gh pr review 5 --comment -b 'approve later'", "gh pr view 5 --json reviewDecision", "gh pr review 5 -r", "rg APPROVED src/"]) assert.equal(prApprovalProblem(t), null, t);
 });
 
-check("staging merges wait while the release is being applied (#1838 MED 2)", () => {
+check("staging is frozen for agents while a release PR is open (#1838 MED 2, widened 2026-11-20)", () => {
   const gh = (answers) => (args) => { const a = answers.find(([re]) => re.test(args.join(" "))); if (!a) throw new Error(`unexpected ${args.join(" ")}`); if (a[1] instanceof Error) throw a[1]; return a[1]; };
   const list = /pulls\?base=main&state=open/;
-  const comments = /issues\/77\/comments/;
-  const HEAD = "abcdef123456".padEnd(40, "0");
-  const open = `77 ${HEAD}`;
-  const c = (login, body) => JSON.stringify({ login, at: "2026-11-19T09:00:00Z", body });
   const run = (answers) => releaseFreezeProblem({ repo: "o/r", gh: gh(answers) });
   assert.equal(run([[list, ""]]), null, "no release PR open");
-  assert.equal(run([[list, open], [comments, c("someone", "Staging proof: x")]]), null, "release open, nothing applied yet");
-  assert.match(run([[list, open], [comments, c("masonwells1", "note\nApplied live: 20270110100000_x")]]), /#77.*being applied live/);
-  assert.match(run([[list, open], [comments, c("TahaKhanAbdalli", "Ready to merge: abcdef123456")]]), /#77/, "Taha's go-ahead for the current head starts the freeze, with no expiry");
-  assert.equal(run([[list, open], [comments, c("TahaKhanAbdalli", "Ready to merge: 123456789abc")]]), null, "a go-ahead for an older head freezes nothing");
-  assert.equal(run([[list, open], [comments, c("stranger", "Ready to merge: abcdef123456") + "\n" + c("stranger", "Applied live: x")]]), null, "anyone else's text freezes nothing");
+  assert.match(run([[list, "77\n"]]), /release PR #77 .*is open.*frozen for agents/, "an open release PR freezes staging from the moment it opens, no comment needed");
+  assert.match(run([[list, "77\n78"]]), /#77, #78/, "every open release PR is named");
   assert.match(run([[list, new Error("HTTP 502")]]), /fail closed/);
-  assert.match(run([[list, open], [comments, new Error("HTTP 502")]]), /fail closed/);
-  assert.match(run([[list, "77"]]), /fail closed/);
+  assert.match(run([[list, "77 abc"]]), /fail closed/, "an unreadable answer refuses");
+  assert.match(run([[list, "0"]]), /fail closed/, "#0 is not a PR number");
+  let query = "";
+  releaseFreezeProblem({ repo: "o/r", gh: (args) => { query = args.join(" "); return ""; } });
+  assert.match(query, /\.head\.repo\.full_name == \.base\.repo\.full_name/, "a fork's release/next branch freezes nothing");
 });
 
-check("an agent doesn't merge a destructive migration into staging (#1838 MED 3)", () => {
+check("a destructive migration no longer stops a staging merge (Mason, 2026-11-20; live still needs his yes)", () => {
   const H = "a".repeat(40);
   const b64 = (t) => Buffer.from(t).toString("base64");
   const gh = (files, sql) => (args) => {
@@ -166,13 +164,11 @@ check("an agent doesn't merge a destructive migration into staging (#1838 MED 3)
   assert.equal(run("modified\tsrc/a.ts\t\n", ""), null, "no migration");
   assert.equal(run(MIG, "ALTER TABLE t ADD COLUMN c int;"), null, "an additive migration");
   assert.equal(run("removed\tsupabase/migrations/x.sql\t\n", ""), null, "a removed migration is not read");
-  assert.match(run(MIG, "DELETE FROM invoices WHERE true;"), /destructive migration.*x\.sql/);
-  assert.match(run(MIG, "DROP TABLE t;"), /DROP TABLE/);
+  assert.equal(run(MIG, "DELETE FROM invoices WHERE true;"), null, "a deletion merges into staging");
+  assert.equal(run(MIG, "DROP TABLE t;"), null, "a drop merges into staging");
   assert.match(run(new Error("HTTP 502"), ""), /fail closed/);
-  assert.match(run(MIG, new Error("HTTP 502")), /fail closed/);
   assert.match(stagingDestructiveProblem({ repo: "o/r", gh: gh("", ""), number: undefined, headSha: H, baseSha: "b".repeat(40) }), /fail closed/);
   assert.match(stagingDestructiveProblem({ repo: "o/r", gh: gh("", ""), number: 5, headSha: H, baseSha: undefined }), /fail closed/, "no base sha");
-  assert.match(run(MIG, "   "), /came back empty/);
   assert.match(run("src/a.ts\n", ""), /unreadable file list.*fail closed/, "a list without status and tabs fails closed");
 });
 

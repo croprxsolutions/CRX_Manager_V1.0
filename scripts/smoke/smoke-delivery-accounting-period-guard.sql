@@ -60,19 +60,19 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_SETUP: active non-delivery profile required';
   END IF;
 
-  -- Fixed, historical, disposable months prevent the proof from drifting as
+  -- Fixed, historical, disposable months (inside the 2000-2099 date window, #2237) prevent the proof from drifting as
   -- the calendar advances. Refuse to touch them if real historical data uses
   -- any one of the three months; the terminal exception rolls every fixture
   -- back, including the two smoke-only closed rows created below.
-  v_closed_date := DATE '1990-01-15';
-  v_open_date := DATE '1990-02-15';
-  v_second_open_date := DATE '1990-03-15';
+  v_closed_date := DATE '2000-01-15';
+  v_open_date := DATE '2000-02-15';
+  v_second_open_date := DATE '2000-03-15';
 
   IF EXISTS (
     SELECT 1
     FROM public.accounting_periods AS ap
-    WHERE ap.period_start <= DATE '1990-03-31'
-      AND ap.period_end >= DATE '1990-01-01'
+    WHERE ap.period_start <= DATE '2000-03-31'
+      AND ap.period_end >= DATE '2000-01-01'
   ) THEN
     RAISE EXCEPTION 'SMOKE_SETUP: fixed historical delivery-proof months are not isolated';
   END IF;
@@ -101,15 +101,15 @@ BEGIN
   RETURNING id INTO v_customer;
 
   INSERT INTO public.products (
-    product_name, unit_size, epa_registration, product_form
+    product_name, unit_size, epa_registration, product_form, inventory_unit
   ) VALUES (
     '[SMOKE] Delivery Period Product ' || v_suffix,
-    'GL', '999999-99999', 'liquid'
+    'Gal', '999999-99999', 'liquid', 'Gal'
   ) RETURNING id INTO v_product;
 
   INSERT INTO public.inventory (
     product_id, location, quantity_available, quantity_prebooked, unit_size
-  ) VALUES (v_product, 'Main Warehouse', 100, 2, 'GL');
+  ) VALUES (v_product, 'Main Warehouse', 100, 2, 'Gal');
 
   INSERT INTO public.orders (
     order_number, customer_id, status, booking_draw
@@ -137,7 +137,7 @@ BEGIN
   INSERT INTO public.delivery_items (
     delivery_id, order_item_id, product_id, quantity,
     quantity_delivered, unit_size
-  ) VALUES (v_delivery, v_order_item, v_product, 2, 0, 'GL')
+  ) VALUES (v_delivery, v_order_item, v_product, 2, 0, 'Gal')
   RETURNING id INTO v_delivery_item;
 
   UPDATE public.deliveries SET status = 'in_progress' WHERE id = v_delivery;

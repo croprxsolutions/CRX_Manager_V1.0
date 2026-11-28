@@ -21,7 +21,7 @@ async function addProducts(page: Page) {
   batch += 1;
   const rows = categories.map((category, i) => ({
     product_name: `Dropdown ${category} ${run} ${batch}`,
-    product_form: 'liquid',
+    product_form: 'liquid', inventory_unit: 'Gal',
     category,
     vendor: vendors[i],
     manufacturer: makers[i % 2],
@@ -98,7 +98,7 @@ test('product page dropdowns show the full list, mark the saved choice, and save
   await expect(vendor).toHaveValue(last.trim());
   await expect(page.getByRole('listbox')).toHaveCount(0);
 
-  await page.screenshot({ path: 'scripts/local-app/.state/pm1-product-page.png' });
+  await page.screenshot({ path: test.info().outputPath('pm1-product-page.png') });
 });
 
 test('the list scrolls by wheel and hovering does not move it', async ({ page }) => {

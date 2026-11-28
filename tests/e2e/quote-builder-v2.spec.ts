@@ -13,7 +13,7 @@
  *   9. Customer Detail planned filter + badge
  *  10. Inventory forecasting tab
  *  11. Seasonal rollover (RPC + UI button)
- *  12. Quick Quote from Customer page (New from Last, URL param)
+ *  12. Quick Quote from Customer page (Repeat last quote, URL param)
  *
  * Uses real existing data — creates only quotes/orders which are cleaned up at end.
  * Tests are resilient to V2 migrations not yet applied to the live DB.
@@ -408,19 +408,14 @@ test.describe.serial('Quote Builder V2 (12 Sprints)', () => {
   });
 
   // ================================================================
-  // SPRINT 12: "New from Last" button on Customer Detail
+  // SPRINT 12: "Repeat last quote" button on Customer Detail
   // ================================================================
-  test('Step 08: "New from Last" duplicates most recent quote', async ({ page }) => {
+  test('Step 08: "Repeat last quote" duplicates most recent quote', async ({ page }) => {
     await nav(page, `/customers/${S.customerId}`);
     await waitStable(page);
 
-    // Click Quotes tab
-    const quotesTab = page.locator('button:has-text("Quotes")').first();
-    await quotesTab.click();
-    await waitStable(page);
-
-    // Click "New from Last"
-    const newFromLastBtn = page.locator('button:has-text("New from Last")').first();
+    // Quotes open on load; "Repeat last quote" sits in the page header beside "New quote".
+    const newFromLastBtn = page.getByRole('button', { name: 'Repeat last quote' }).first();
     if (await newFromLastBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
       await newFromLastBtn.click();
       await waitStable(page, 1000);
@@ -609,14 +604,15 @@ test.describe.serial('Quote Builder V2 (12 Sprints)', () => {
     await nav(page, `/quotes/${S.quoteId}`);
     await waitStable(page);
 
-    // Click Convert to Order
-    const convertBtn = page.getByRole('button', { name: 'Convert to Order' });
+    // Draw from booking, Whole booking
+    const convertBtn = page.getByRole('button', { name: 'Draw from booking' });
     if (await convertBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
       await convertBtn.click();
+      await page.getByRole('menuitem', { name: 'Whole booking' }).click().catch(() => {});
       await waitStable(page, 1000);
 
-      // Confirm conversion
-      const confirmBtn = page.getByRole('button', { name: /Confirm|Yes|Convert/i }).first();
+      // Confirm the order
+      const confirmBtn = page.getByRole('dialog').getByRole('button', { name: /Create order/i }).first();
       if (await confirmBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
         await confirmBtn.click();
         await waitStable(page, 5000);
@@ -671,14 +667,14 @@ test.describe.serial('Quote Builder V2 (12 Sprints)', () => {
     const inventoryTab = page.locator('button:has-text("Inventory")').first();
     await expect(inventoryTab).toBeVisible({ timeout: 5000 });
 
-    // Click Forecast tab
-    const forecastTab = page.locator('button:has-text("Forecast")').first();
+    // Click the old Forecast tab, now "Reservations (old view)" (#1980)
+    const forecastTab = page.locator('button:has-text("Reservations (old view)")').first();
     await expect(forecastTab).toBeVisible({ timeout: 5000 });
     await forecastTab.click();
     await waitStable(page, 2000);
 
-    // Should show "Planned Demand Forecast" heading
-    await expect(page.locator('text=Planned Demand Forecast')).toBeVisible({ timeout: 5000 });
+    // Should show the "Reservations (old view)" heading
+    await expect(page.getByRole('heading', { name: 'Reservations (old view)' })).toBeVisible({ timeout: 5000 });
 
     // Refresh button should exist
     const refreshBtn = page.getByRole('button', { name: /Refresh/i }).first();

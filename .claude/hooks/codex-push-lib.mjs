@@ -90,7 +90,8 @@ const GIT_GLOBAL_OPTS =
 const CMD_START = `(?:^|[\\s;&|])`;
 // The push arguments are the NAMED group `args`: GIT_GLOBAL_OPTS now carries a
 // capture of its own, so a numbered `[1]` would silently read the wrong group.
-const GIT_PUSH_RE = new RegExp(`${CMD_START}${GIT_BIN}${GIT_GLOBAL_OPTS}\\s+push\\b(?<args>[^;&|]*)`, "i");
+// `&>` and `>&` are redirections, not separators: the command (and its args) runs on past them.
+const GIT_PUSH_RE = new RegExp(`${CMD_START}${GIT_BIN}${GIT_GLOBAL_OPTS}\\s+push\\b(?<args>(?:[^;&|]|&>|>&)*)`, "i");
 const GIT_PUSH_PREFIX_RE = new RegExp(`${CMD_START}${GIT_BIN}(${GIT_GLOBAL_OPTS})\\s+push\\b`, "i");
 export function isGitPush(cmd) {
   return GIT_PUSH_RE.test(String(cmd || ""));
@@ -257,8 +258,36 @@ function splitShellWordsRaw(value) {
 // The long-standing token view: words split correctly, wrapping quotes stripped,
 // everything else as typed. Callers that read VALUES (remote URLs, Windows
 // destination paths) use this, because the raw form is the correct one there.
+// Shell redirections (`>`, `2>`, `>>out`, `< in`) and their target file are not
+// git arguments: read as words they became fake refspecs/branches (2026-11-21).
+// Read on the RAW word, so a quoted `'>'` stays a real argument; a redirect glued
+// to a word (`feat/x>out.txt`) leaves the shell's argument `feat/x`.
+const SHELL_REDIRECT_OP_RE = /^(?:&>>|&>|>>|>\||>&|>|<<<|<<-|<<|<>|<&|<)/;
+function unquotedRedirectAt(word) {
+  let quote = "";
+  for (let i = 0; i < word.length; i += 1) {
+    const char = word[i];
+    if (quote) { if (char === quote) quote = ""; else if (char === "\\" && quote === '"') i += 1; continue; }
+    if (char === "\\") { i += 1; continue; }
+    if (char === "'" || char === '"') { quote = char; continue; }
+    if (char === ">" || char === "<") return i;
+    if (char === "&" && word[i + 1] === ">") return i;
+  }
+  return -1;
+}
 function splitShellArgs(value) {
-  return splitShellWordsRaw(value).map(unquoteShellArg);
+  const raw = splitShellWordsRaw(value);
+  const words = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const at = unquotedRedirectAt(raw[i]);
+    if (at === -1) { words.push(unquoteShellArg(raw[i])); continue; }
+    const prefix = raw[i].slice(0, at);
+    // `2>` names a file descriptor; any other prefix is a real argument.
+    if (prefix && !/^\d+$/.test(prefix)) words.push(unquoteShellArg(prefix));
+    const rest = raw[i].slice(at);
+    if (rest.match(SHELL_REDIRECT_OP_RE)[0] === rest) i += 1; // bare operator: its target is the next word
+  }
+  return words;
 }
 
 // Every argv a push's arguments can mean, because the guard reads text without
@@ -431,13 +460,32 @@ export function folderVariableValue(fullCmd, name) {
   return head[1] ?? head[2] ?? head[3];
 }
 
+// True when the push's first `-C` is a literal (or proven-literal variable)
+// absolute folder, so any earlier `cd` cannot change which repo it pushes from.
+export function pushNamesAbsoluteRepo(segment, fullCmd = "") {
+  const prefix = String(segment || "").match(GIT_PUSH_PREFIX_RE)?.[1] || "";
+  const first = prefix.match(new RegExp(`(?:^|\\s)-C\\s+(${GIT_ARG})`));
+  if (!first) return false;
+  const name = first[1].match(/^(?:"\$(\w+)"|"\$\{(\w+)\}"|\$(\w+)|\$\{(\w+)\})$/)?.slice(1).find(Boolean);
+  const folder = name ? folderVariableValue(fullCmd, name) : unquoteShellArg(first[1]);
+  if (!folder || /[$`%~!]/.test(folder)) return false;
+  return /^(?:[A-Za-z]:[\\/]|\/)/.test(nativeFolder(folder));
+}
+
 // Shell directory changes and git context environment variables apply outside
 // the git argv, so the ref parser cannot safely bind them to a worktree. Deny
 // these forms and require the explicit, inspectable `git -C <repo> push` form.
+// A directory change is harmless when every push names its own repo with an
+// absolute `git -C <path>` (Mason, 2026-11-23: 165 blocks/week, and GitHub's
+// rulesets refuse direct pushes to main and staging whatever the guard sees).
 export function pushContextIsAmbiguous(cmd) {
   const text = String(cmd || "");
   if (!isGitPush(text)) return false;
-  return DIRECTORY_CHANGE_RE.test(text) ||
+  const everyPushPinned = () => {
+    const pushes = shellSegments(text).map((s) => s.trim()).filter((s) => isGitPush(s));
+    return pushes.length > 0 && pushes.every((s) => pushNamesAbsoluteRepo(s, text));
+  };
+  return (DIRECTORY_CHANGE_RE.test(text) && !everyPushPinned()) ||
     // `[^\S\r\n]*`, not `\s*`: `\s*` re-read a whole run of newlines from every
     // newline in it (quadratic). A later newline in the run is itself a separator
     // start, so what matches is unchanged.
@@ -1279,6 +1327,8 @@ export function shellSegments(cmd) {
       start = i + 1;
       continue;
     }
+    // `&>` and `>&` (as in `2>&1`) are redirections, not command separators.
+    if (ch === "&" && (text[i + 1] === ">" || text[i - 1] === ">")) continue;
     if (ch === "&" || ch === "|") {
       segments.push(text.slice(start, i));
       let end = i;
@@ -1722,17 +1772,28 @@ function reviewProofValid(data, headSha, nowMs, ranKey, expectedBaseSha, maxAgeM
 // commit only updated the records after a live migration apply.
 // An "owner_accepted" carry (Mason, 2026-11-10) keeps the same base: the reviewed
 // run found BLOCKER/HIGH findings, Mason accepted every one by `accept <code>`, and
-// the one new commit only adds that DECISION_LOG.md entry (sol-accept-lib.mjs).
+// the one new commit only adds that decision-log entry (sol-accept-lib.mjs ownerAcceptLogTarget).
 const CARRY_SHA_RE = /^[0-9a-f]{40}$/i;
 export function carriedSolProof(data) {
   const carry = data?.carry;
   return data?.codex_ran === false
     && data.carried_forward === true
     && !!carry && typeof carry === "object"
-    && (carry.mode === "restamp" || carry.mode === "post_apply" || carry.mode === "owner_accepted"
+    // "owner_accepted_carried" (Mason, 2026-11-22): the same, with each skip carried from an earlier
+    // version of the PR by Sol's own SAME label; the merge and apply gates trace each one to Mason.
+    && (carry.mode === "restamp" || carry.mode === "post_apply" || carry.mode === "owner_accepted" || carry.mode === "owner_accepted_carried"
       ? carry.from_base === data.base_sha
-        && (carry.mode !== "owner_accepted" || (Array.isArray(data.owner_accepted) && data.owner_accepted.length > 0))
-      : (carry.mode === "disjoint" || carry.mode === "collision_check") && carry.from_base !== data.base_sha)
+        && (!carry.mode.startsWith("owner_accepted") || (Array.isArray(data.owner_accepted) && data.owner_accepted.length > 0))
+      // Owner-accepted findings never carry onto a newer base (Mason, 2026-11-22, #2226), whichever writer made the proof.
+      : (carry.mode === "disjoint" || carry.mode === "collision_check") && carry.from_base !== data.base_sha
+        && carry.root_review?.owner_accepted !== true && !("owner_accepted" in data)
+        // Only a main merge carries (Mason, 2026-11-22, #2226 Sol r7-r8): a staging carry, or an older
+        // carry that records no review kind, is not a proof.
+        && data.review_ref === "origin/main")
+    // An owner acceptance binds the base its review saw, through any carry chain: a restamp or
+    // post_apply keeps its source's base, so it must not launder an earlier move (Sol r8, #2226).
+    && ((carry.root_review?.owner_accepted !== true && !("owner_accepted" in data))
+      || carry.root_review?.base_sha === data.base_sha)
     && CARRY_SHA_RE.test(String(carry.from_head || ""))
     && CARRY_SHA_RE.test(String(carry.from_base || ""))
     && carry.from_head !== data.head_sha;
@@ -1774,8 +1835,16 @@ export function proofValid(data, headSha, nowMs, expectedBaseSha, maxAgeMs = SOL
 // current base (#1913), not just any ancestor of that base, so the reviewed diff is
 // exactly the PR's own changes. `mergeBase(a, b)` returns that one commit, or null
 // when it cannot tell or there is more than one; a missing or null answer refuses.
-export function proofValidForMerge({ data, headSha, nowMs, baseSha, isAncestor, mergeBase, prCommits = null }) {
+//
+// `baseRef` is the PR's base branch name. A proof that records its review kind
+// (`review_ref`, since 2026-11-22) counts only for a PR into that branch, and a
+// release review only for main; older proofs name no kind and are judged as before.
+export function proofValidForMerge({ data, headSha, nowMs, baseSha, isAncestor, mergeBase, prCommits = null, baseRef = null }) {
   const SHA = /^[0-9a-f]{40}$/i;
+  if (baseRef !== null && data && "review_ref" in data) {
+    const ref = `origin/${String(baseRef).trim().toLowerCase()}`;
+    if (data.review_ref !== ref || (data.release_rules === true && ref !== "origin/main")) return false;
+  }
   const proofBase = String(data?.base_sha || "");
   const proofHead = String(data?.head_sha || "").toLowerCase();
   if (!SHA.test(proofBase) || !SHA.test(proofHead) || !SHA.test(String(headSha || "")) || !SHA.test(String(baseSha || ""))) return false;
@@ -1878,6 +1947,9 @@ export function proofSearchDirs(root, listWorktrees) {
 // once, and the settled rule is proof from THIS session (DECISION_LOG 2026-07-13).
 //
 // So: search this session's OWN checkout and the primary one, and nothing else.
+// One exception (Mason, 2026-11-23): his OWN approval receipt is looked for in every checkout
+// (migration-apply-lib.mjs), so a merge captain can apply what he approved elsewhere; that receipt
+// binds the exact SQL, PR, his words and the summary he was shown, once. Proofs stay as here.
 // `hookCwd` is the working directory the harness reports for the tool call —
 // the same field codex-push-guard.mjs and pr-merge-guard.mjs already trust — and
 // it is honoured ONLY after `git worktree list` confirms it belongs to this

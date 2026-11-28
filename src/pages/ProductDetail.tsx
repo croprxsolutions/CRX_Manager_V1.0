@@ -17,6 +17,7 @@ import ProductSellPriceHistory from '../components/products/ProductSellPriceHist
 import ProductChangeHistory from '../components/products/ProductChangeHistory';
 import ProductBrandsSection from '../components/products/ProductBrandsSection';
 import CancelledRegistrationBanner from '../components/products/CancelledRegistrationBanner';
+import { fetchParentEpaNumbers } from '../lib/epaProposals';
 import {
   CHECK_TIMEOUT_MS, normalizeEpaRegistration, registrationCheck, useCancelledRegistrations, useStickyCancellations,
 } from '../lib/epaRegistrationStatus';
@@ -41,15 +42,18 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { logActivity } from '../lib/activityLogger';
 import { sanitizeError, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, supabase, supabaseUntyped } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
-import { localToday } from '../lib/dateUtils';
+import { BUSINESS_TIMEZONE, localToday } from '../lib/dateUtils';
 import { formatExactUSD } from '../lib/money';
+import { costBasisSourceLabel, sourceLabel } from '../lib/sellPriceHistory';
+import { getProductPriceHistory } from '../lib/supplierPricing';
 import { lookupEpaRegistration } from '../lib/epaLookupClient';
 import { Sentry } from '../lib/sentry';
 import { unitOptionsForForm, rateUnitOptionsForProduct, isKnownUnit, PRODUCT_FORM_OPTIONS } from '../lib/units';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useLatestRef } from '../hooks/useLatestRef';
+import { useLoad } from '../hooks/useLoad';
 import { usePhoneSections } from '../hooks/usePhoneSections';
-import type { CostHistory, EpaLookupResult, Product, ProductBrand, ProductRateLock, UnitConversion } from '../types';
+import type { EpaLookupResult, Product, ProductBrand, ProductRateLock, UnitConversion } from '../types';
 import {
   applyProductPricingChangeSet,
   approvePricingChangeSet,
@@ -77,7 +81,7 @@ import {
 } from '../lib/productCostBasis';
 import { PRODUCT_COLUMNS, withAdminCost } from '../lib/costFields';
 import {
-  duplicateProductDraft, duplicateProductSource, listProductCategories, missingProductSetup, nearMatchNames, normalizedProductSetup,
+  duplicateProductDraft, matchReadIntervals, duplicateProductSource, listProductCategories, missingProductSetup, nearMatchNames, normalizedProductSetup,
   productSetupValidationMessage, visibleProductCategories, type DuplicateProductSource,
 } from '../lib/productSetup';
 import { listProductCropOptions, listProductUseTimingOptions } from '../lib/productUseTimings';
@@ -92,12 +96,14 @@ const PRODUCT_NONPRICING_FIELDS = [
   'notes', 'epa_registration', 'product_form', 'inventory_unit',
   'container_unit', 'container_type', 'is_rup', 'signal_word', 'internal_notes',
   'quoting_notes',
-  'rei_hours', 'phi_days', 'max_label_rate', 'max_label_rate_unit', 'use_timings',
+  'rei_hours', 'phi_days', 'rei_not_applicable', 'phi_not_applicable', 'max_label_rate', 'max_label_rate_unit', 'use_timings',
 ] as const satisfies ReadonlyArray<keyof Product>;
 
 // Other screens write these (commit_label_draft writes the six label fields).
 const PRODUCT_FIELDS_WRITTEN_ELSEWHERE = [
   'vendor', 'signal_word', 'rei_hours', 'phi_days', 'epa_registration', 'max_label_rate', 'max_label_rate_unit',
+  // A real label number written elsewhere clears these in the database, so an open page must not re-send them.
+  'rei_not_applicable', 'phi_not_applicable',
 ] as const satisfies ReadonlyArray<(typeof PRODUCT_NONPRICING_FIELDS)[number]>;
 
 const PRODUCT_PRICING_FIELDS = [
@@ -113,6 +119,27 @@ type ProductPricingMarginDrafts = Partial<Record<ProductPricingMarginField, stri
 // PAR-1: a grouped size's parent owns these; the page never sends them for one.
 const PARENT_OWNED_FIELDS = ['category', 'use_timings', 'epa_registration', ...PRODUCT_RATE_KEYS] as const;
 
+/** The "label gives no interval" tick under REI or PHI. Ticking clears the number: never a fake 0. */
+function IntervalNotApplicable({ label, checked, disabled, epaPending, onChange }: {
+  label: string; checked: boolean; disabled: boolean; epaPending: boolean; onChange: (checked: boolean) => void;
+}) {
+  return (
+    <>
+    <label className="mt-2 flex items-center gap-2 cursor-pointer">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        disabled={disabled}
+        className="w-4 h-4 rounded border-gray-300 text-crx-green focus:ring-crx-green"
+      />
+      <span className="text-sm text-secondary">{label}</span>
+    </label>
+    {epaPending && <p className="mt-1 text-xs text-secondary">Save the new EPA number first, then tick for its label.</p>}
+    </>
+  );
+}
+
 function nonpricingProductPayload(product: Partial<Product>, persisted?: Product, parentOwned = false): Record<string, unknown> {
   const payload: Record<string, unknown> = Object.fromEntries([
     ...PRODUCT_NONPRICING_FIELDS.map((field) => [field, product[field]] as const),
@@ -126,6 +153,11 @@ function nonpricingProductPayload(product: Partial<Product>, persisted?: Product
   if (persisted) {
     for (const field of PRODUCT_FIELDS_WRITTEN_ELSEWHERE) {
       if (payload[field] === (persisted[field] ?? null)) delete payload[field];
+    }
+    // A new EPA number clears the ticks in the database (a new label needs a fresh review), so none ride along.
+    if ('epa_registration' in payload) {
+      delete payload.rei_not_applicable;
+      delete payload.phi_not_applicable;
     }
   }
   return payload;
@@ -147,6 +179,12 @@ function pricingChanged(
   if (!persisted) return false;
   if (Object.keys(moneyDrafts).length > 0) return true;
   return PRODUCT_PRICING_FIELDS.some((field) => product[field] !== persisted[field]);
+}
+
+/** Why vendor changes are off (they re-read the whole product, which would replace unsaved edits). */
+function vendorLockReason(loading: boolean, unsaved: boolean): string | null {
+  if (loading) return 'Vendor changes wait until this Product finishes saving or loading.';
+  return unsaved ? 'Save or discard your Product changes before changing vendors.' : null;
 }
 
 function productDetailsChanged(product: Partial<Product>, persisted: Product | null): boolean {
@@ -246,6 +284,28 @@ function ParentOwnedHint({ parentName, identity = false }: { parentName?: string
   );
 }
 
+const NO_ROWS: never[] = [];
+const WEIGHT_REVIEW_CHANGE_EVENT = 'crx:weight-review-change';
+type WeightReviewChange = { productId: string; parentId?: string };
+
+async function readUnitConversions(): Promise<UnitConversion[]> {
+  const { data, error } = await supabase.from('unit_conversions').select('*').order('unit');
+  if (error) throw error;
+  // Every product form needs units; an empty answer would unlock Product Form with nothing to pick.
+  if (!Array.isArray(data) || data.length === 0) throw new Error('The unit list came back empty.');
+  return data as UnitConversion[];
+}
+
+// Vendor and manufacturer stay free text; these are only suggestions and near-match warnings.
+async function readVendorManufacturerChoices(): Promise<{ vendors: string[]; manufacturers: string[] }> {
+  // Every product's choices, page by page (Goal 4): one read stops silently at 1000 rows.
+  const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase.from('products').select('id, vendor, manufacturer', { count: 'exact' }).order('id').range(from, to)));
+  if (error) throw error;
+  if (!data) throw new Error('The vendor and manufacturer list came back empty.');
+  const distinct = (values: Array<string | null>) => [...new Set(values.filter(Boolean) as string[])].sort();
+  return { vendors: distinct(data.map((p) => p.vendor)), manufacturers: distinct(data.map((p) => p.manufacturer)) };
+}
+
 export default function ProductDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -286,11 +346,24 @@ export default function ProductDetail() {
   const [parentLoadFailed, setParentLoadFailed] = useState(false);
   // DM-1: a weight save on this page re-reads cost per lb of active.
   const [weightSaves, setWeightSaves] = useState(0);
+  const [weightReviewReload, setWeightReviewReload] = useState(0);
   const [parentReload, setParentReload] = useState(0);
   // Category, use timings, EPA number and rates belong to the parent; until the page knows there is
   // none, they stay read-only.
   const parentOwned = isNew ? Boolean(addSizeTo) : parent !== null;
   const shownParent = isNew ? addSizeTo ?? null : parent ?? null;
+  const weightParentId = shownParent?.id;
+  // A late brand save should refresh the same group without interrupting another product's draft.
+  useEffect(() => {
+    const refreshWeight = (event: Event) => {
+      const change = (event as CustomEvent<WeightReviewChange>).detail;
+      if (change && (change.productId === id || (change.parentId != null && change.parentId === weightParentId))) {
+        setWeightReviewReload((revision) => revision + 1);
+      }
+    };
+    window.addEventListener(WEIGHT_REVIEW_CHANGE_EVENT, refreshWeight);
+    return () => window.removeEventListener(WEIGHT_REVIEW_CHANGE_EVENT, refreshWeight);
+  }, [id, weightParentId]);
   // BLK-1a: a fixed tote with a Bulk fill source can be filled from that Bulk; the database rechecks everything else.
   const fillableTote = !isNew && Boolean(parent?.sizes.some((size) =>
     size.product_id === id && size.size_role === 'fixed_tote' && size.fill_source_product_id));
@@ -346,21 +419,35 @@ export default function ProductDetail() {
       epa_registration: addSizeTo.generic_epa_registration ?? '',
     } : {}),
   }));
-  const [costHistory, setCostHistory] = useState<CostHistory[]>([]);
-  const [unitConversions, setUnitConversions] = useState<UnitConversion[]>([]);
-  const [categoryOptions, setCategoryOptions] = useState<ProductCategory[]>([]);
-  const [timingOptions, setTimingOptions] = useState<UseTimingOption[]>([]);
-  const [cropOptions, setCropOptions] = useState<CropOption[]>([]);
+  // The page's pick lists. An action that needs a list stays off until it has loaded; a failed one shows Try again.
+  const unitsRead = useLoad('unit-conversions', readUnitConversions, { report: { tags: { source: 'fetch', action: 'load_unit_conversions' } } });
+  const categoriesRead = useLoad<ProductCategory[]>('product-categories', listProductCategories, { report: {} });
+  const timingsRead = useLoad<UseTimingOption[]>('product-use-timings', listProductUseTimingOptions, { report: false });
+  // Crop names only label the picker's groups; without them each group shows its crop code.
+  const cropsRead = useLoad<CropOption[]>('product-crops', listProductCropOptions, { report: false });
+  const choicesRead = useLoad('product-vendor-manufacturer-choices', readVendorManufacturerChoices, { report: { tags: { source: 'fetch', action: 'load_product_options' } } });
+  const unitsReady = unitsRead.status === 'loaded';
+  const categoriesReady = categoriesRead.status === 'loaded';
+  const timingsReady = timingsRead.status === 'loaded';
+  const cropsReady = cropsRead.status === 'loaded';
+  const unitConversions = unitsReady ? unitsRead.data : NO_ROWS;
+  const categoryOptions = categoriesReady ? categoriesRead.data : NO_ROWS;
+  const timingOptions = timingsReady ? timingsRead.data : NO_ROWS;
+  const cropOptions = cropsReady ? cropsRead.data : NO_ROWS;
+  const vendorOptions = choicesRead.status === 'loaded' ? choicesRead.data.vendors : NO_ROWS;
+  const manufacturerOptions = choicesRead.status === 'loaded' ? choicesRead.data.manufacturers : NO_ROWS;
+  const failedLists = ([
+    [unitsRead, 'units'], [categoriesRead, 'categories'], [timingsRead, 'use timings'],
+    [cropsRead, 'crop names'], [choicesRead, 'vendor and manufacturer suggestions'],
+  ] as const).filter(([read]) => read.status === 'failed');
   const [timingChoicesOpen, setTimingChoicesOpen] = useState(false);
-  const [timingLoadFailed, setTimingLoadFailed] = useState(false);
   const [pendingCategory, setPendingCategory] = useState<string | null | undefined>(undefined);
-  const [categoryLoadFailed, setCategoryLoadFailed] = useState(false);
   const [nameRequired, setNameRequired] = useState(false);
+  const [unitRequired, setUnitRequired] = useState(false);
   const [reiDraft, setReiDraft] = useState('');
+  // What the REI/PHI box held when its "not applicable" tick went on, so unticking puts it back.
+  const intervalDraftBeforeTick = useRef<{ read?: Product | null; rei?: string; phi?: string }>({});
   const [phiDraft, setPhiDraft] = useState('');
-  const [vendorOptions, setVendorOptions] = useState<string[]>([]);
-  const [manufacturerOptions, setManufacturerOptions] = useState<string[]>([]);
-  const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
   const [costModal, setCostModal] = useState(false);
   const [newCost, setNewCost] = useState('');
@@ -378,21 +465,89 @@ export default function ProductDetail() {
   const [applyingPricing, setApplyingPricing] = useState(false);
   const [pricingReloadRequired, setPricingReloadRequired] = useState(false);
   const [pricingReloading, setPricingReloading] = useState(false);
-  const [costBasisWorkspace, setCostBasisWorkspace] = useState<ProductCostBasisWorkspace | null>(null);
-  const [costBasisLoading, setCostBasisLoading] = useState(false);
-  const [costBasisLoadFailed, setCostBasisLoadFailed] = useState(false);
   const [costBasisBusy, setCostBasisBusy] = useState(false);
   const [costBasisReason, setCostBasisReason] = useState('');
   const [manualBasisCost, setManualBasisCost] = useState('');
   const [costBasisPricingBehavior, setCostBasisPricingBehavior] = useState<CostBasisPricingBehavior>('keep_sell_prices');
   const [priceHistoryReloadToken, setPriceHistoryReloadToken] = useState(0);
-  const [costHistoryLoaded, setCostHistoryLoaded] = useState(false);
-  const [costHistoryLoadFailed, setCostHistoryLoadFailed] = useState(false);
   const pricingPreviewIntentRef = useRef<string | null>(null);
-  const costBasisWorkspaceRequestRef = useRef(0);
   const pricingPreviewRequestRef = useRef(0);
+  const pricingReloadRequestRef = useRef(0);
+  // Leaving this Product (or the page) ends any pending Reload Product's report (#2308, Luna r1 MED).
+  useEffect(() => () => { pricingReloadRequestRef.current += 1; }, [id]);
   // Committed product id, read after awaits to drop results for a product the user has left.
   const productIdRef = useLatestRef(id);
+  // The product itself. Cost is admin-only (Mason, 2026-10-15), so a role change is a different read.
+  // product null = no such product. A failed first read shows Try again, never an empty form.
+  // Wrapped so every successful read is a new object, even when the client hands back the same row.
+  const productRead = useLoad<{ product: Product | null }>(isNew || !id ? null : `product:${id}:${isAdmin}`, async () => {
+    const { data, error } = await supabase.from('products').select(PRODUCT_COLUMNS).eq('id', id!).maybeSingle();
+    if (error) throw error;
+    return { product: await withAdminCost('products', data as Product | null, isAdmin) };
+  }, { report: { tags: { read: 'product_detail_product' } } });
+  const reloadProduct = productRead.reload;
+  // KI-170: a vendor change re-reads the product (the database copies the preferred vendor onto it); Save and
+  // the copy actions wait for any product read in flight, so they never use an older vendor.
+  // A vendor change that is still saving counts too: its re-read will replace the form when it lands.
+  const [vendorSaving, setVendorSaving] = useState(false);
+  const productReading = vendorSaving || (productRead.status === 'loaded' && productRead.refreshing);
+  // A failed refresh keeps the form on screen but locks editing until a fresh read lands.
+  const productStale = productRead.status === 'loaded' && productRead.stale;
+  const reloadRequired = pricingReloadRequired || productStale;
+  // cost_history is admin-only under RLS (the panel only renders for admins).
+  const costHistoryRead = useLoad(isAdmin && !isNew && id ? `cost-history:${id}` : null, async () => {
+    // cost_history also logs price-only changes (cost unchanged) for Sell Price History. PostgREST cannot
+    // compare two columns, so read every row and keep the newest 20 whose cost really changed.
+    const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
+      .from('cost_history')
+      .select('id, old_cost, new_cost, change_note, changed_at, change_source, change_set_id, price_source, changer:profiles!cost_history_changed_by_fkey(full_name)', { count: 'exact' })
+      .eq('product_id', id!)
+      // The starting snapshot (20261026140000) records no change; the Sell Price History card shows it.
+      .neq('change_source', 'starting_snapshot')
+      .order('changed_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, to)));
+    if (error) throw error;
+    if (!Array.isArray(data)) throw new Error('cost history read returned no list');
+    const priceSources = new Map<string, string>();
+    for (const row of data) {
+      const source = row.price_source?.trim();
+      if (row.change_set_id && source && !priceSources.has(row.change_set_id)) priceSources.set(row.change_set_id, source);
+    }
+    return { changes: data.filter((row) => row.old_cost !== row.new_cost).slice(0, 20), priceSources };
+  }, { report: { tags: { read: 'product_detail_cost_history' } } });
+  const reloadCostHistory = costHistoryRead.reload;
+  const costHistory = costHistoryRead.status === 'loaded' ? costHistoryRead.data.changes : NO_ROWS;
+  const costHistoryPriceSources = costHistoryRead.status === 'loaded' ? costHistoryRead.data.priceSources : undefined;
+  const supplierHistoryRead = useLoad(isAdmin && !isNew && id ? `supplier-price-history:${id}` : null, async () => {
+    const result = await getProductPriceHistory(id!);
+    if (result.product_id !== id) throw new Error('Price history returned the wrong Product.');
+    return result;
+  }, { refreshToken: priceHistoryReloadToken, report: { extra: { context: 'product_price_history' } } });
+  const costBasisRead = useLoad<ProductCostBasisWorkspace>(isAdmin && !isNew && id ? `cost-basis:${id}` : null, async () => {
+    const workspace = await getProductCostBasisWorkspace(id!);
+    if (workspace.product.id !== id) throw new Error('Cost-basis workspace returned the wrong Product.');
+    return workspace;
+  }, { report: { tags: { read: 'product_detail_cost_basis' } } });
+  const reloadCostBasis = costBasisRead.reload;
+  const costBasisWorkspace = costBasisRead.status === 'loaded' ? costBasisRead.data : null;
+  const currentBasis = costBasisWorkspace?.current_basis;
+  const currentBasisPoint = currentBasis && supplierHistoryRead.status === 'loaded'
+    ? supplierHistoryRead.data.points.find((point) => point.stream === 'selected_cost_basis' && point.source_id === currentBasis.id)
+    : undefined;
+  const currentBasisLabel = currentBasis
+    ? costBasisSourceLabel(currentBasis.basis_type, currentBasisPoint?.provenance.pricing_change_set_id, costHistoryPriceSources)
+    : 'No baseline';
+  const costBasisLoading = costBasisRead.status === 'loading';
+  const costBasisLoadFailed = costBasisRead.status === 'failed';
+  // Refreshing or out of date: the options shown may be from before a pricing change, so no selection.
+  const costBasisUnsure = costBasisRead.status === 'loaded' && (costBasisRead.refreshing || costBasisRead.stale);
+  // Which side cards show a settled, current read now; a late Reload Product warning skips a card that a
+  // Try again already recovered (#2308 LOW, Luna r1).
+  const sideCardsRecoveredRef = useLatestRef({
+    'Cost History': costHistoryRead.status === 'loaded' && !costHistoryRead.refreshing && !costHistoryRead.stale,
+    'Cost Basis': costBasisRead.status === 'loaded' && !costBasisRead.refreshing && !costBasisRead.stale,
+  });
   const [persistedLabelFields, setPersistedLabelFields] = useState<{
     signalWord: Product['signal_word'];
     epaRegistration: string | null;
@@ -423,6 +578,25 @@ export default function ProductDetail() {
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
   const blocker = useUnsavedChanges(isDirty || marginFloorDirty, skipUnsavedPromptRef);
+
+  // Each fresh product read replaces the form (adjusted during render, so the old form never shows with it).
+  const [installedRead, setInstalledRead] = useState<{ product: Product | null } | null>(null);
+  const freshRead = productRead.status === 'loaded' ? productRead.data : null;
+  const freshProduct = freshRead?.product;
+  if (freshRead && freshProduct && freshRead !== installedRead) {
+    setInstalledRead(freshRead);
+    setProduct(freshProduct);
+    setNameRequired(false);
+    setReiDraft(freshProduct.rei_hours == null ? '' : String(freshProduct.rei_hours));
+    setPhiDraft(freshProduct.phi_days == null ? '' : String(freshProduct.phi_days));
+    setPersistedProduct(freshProduct);
+    setPricingMode(defaultPricingMode(freshProduct));
+    setPricingMoneyDrafts({});
+    setPricingMarginDrafts({});
+    setPricingReloadRequired(false);
+    setIsDirty(false);
+    setPersistedLabelFields({ signalWord: freshProduct.signal_word, epaRegistration: freshProduct.epa_registration });
+  }
   // On phones the page folds. Pricing opens first; someone with no pricing to edit starts on the details.
   const { sectionProps, reveal: revealPhoneSection } = usePhoneSections(
     isNew || !isAdmin ? ['information', 'pricing'] : ['pricing'],
@@ -441,6 +615,18 @@ export default function ProductDetail() {
   }, [productIdRef]);
   // Another product's brands never sit under this product's number.
   useEffect(() => { setBrandRegistrations([]); setBrandsRead('loading'); }, [id]);
+  // Generics keep their EPA numbers on the group's brands (the four places fetchParentEpaNumbers reads), for the setup badge.
+  const [groupHasEpa, setGroupHasEpa] = useState(false);
+  useEffect(() => { setGroupHasEpa(false); }, [shownParent]);
+  // Re-read after every brand list change too, so clearing a brand's last number brings the badge back without a reload.
+  useEffect(() => {
+    if (!shownParent) return undefined;
+    let cancelled = false;
+    fetchParentEpaNumbers(shownParent.id)
+      .then((numbers) => { if (!cancelled) setGroupHasEpa(numbers.length > 0); })
+      .catch((error: unknown) => Sentry.captureException(error, { extra: { context: 'product_detail_group_epa' } }));
+    return () => { cancelled = true; };
+  }, [shownParent, brandRegistrations]);
   const productLoaded = persistedProduct?.id === id;
   // The brand list's clock starts once the product (and so the Brands section) has loaded.
   const [brandsReadSlow, setBrandsReadSlow] = useState(false);
@@ -464,105 +650,14 @@ export default function ProductDetail() {
     registrationStatus.lookup,
   );
 
-  const fetchProduct = useCallback(async (reportError = true): Promise<boolean> => {
-    const { data, error } = await supabase.from('products').select(PRODUCT_COLUMNS).eq('id', id!).maybeSingle();
-    if (error) {
-      Sentry.captureException(error);
-      if (reportError) toast('error', 'Failed to load product');
-      setLoading(false);
-      return false;
-    }
-    // Cost is admin-only (Mason, 2026-10-15).
-    let withCost: Product | null;
-    try {
-      withCost = await withAdminCost('products', data as Product | null, isAdmin);
-    } catch (costError) {
-      Sentry.captureException(costError);
-      if (reportError) toast('error', 'Failed to load product');
-      setLoading(false);
-      return false;
-    }
-    // The admin cost read is a second await: an older load must not install its product.
-    if (productIdRef.current !== id) return false;
-    if (withCost) {
-      const loadedProduct = withCost;
-      setProduct(loadedProduct);
-      setNameRequired(false);
-      setReiDraft(loadedProduct.rei_hours == null ? '' : String(loadedProduct.rei_hours));
-      setPhiDraft(loadedProduct.phi_days == null ? '' : String(loadedProduct.phi_days));
-      setPersistedProduct(loadedProduct);
-      setPricingMode(defaultPricingMode(loadedProduct));
-      setPricingMoneyDrafts({});
-      setPricingMarginDrafts({});
-      setPricingReloadRequired(false);
-      setIsDirty(false);
-      setPersistedLabelFields({
-        signalWord: loadedProduct.signal_word,
-        epaRegistration: loadedProduct.epa_registration,
-      });
-    }
-    setLoading(false);
-    return data !== null;
-  }, [id, isAdmin, productIdRef, toast]);
-
-  const fetchCostHistory = useCallback(async (reportError = true): Promise<boolean> => {
-    // cost_history is admin-only under RLS; a non-admin fetch would just be a
-    // denied round-trip (the history panel below only renders for admins).
-    if (!isAdmin) return true;
-    setCostHistoryLoaded(false);
-    setCostHistoryLoadFailed(false);
-    const { data, error } = await supabase
-      .from('cost_history')
-      .select('*')
-      .eq('product_id', id!)
-      // The starting snapshot (20261026140000) records no change; the Sell Price History card shows it.
-      .neq('change_source', 'starting_snapshot')
-      .order('changed_at', { ascending: false })
-      .limit(20);
-    if (error) {
-      Sentry.captureException(error);
-      setCostHistoryLoadFailed(true);
-      if (reportError) toast('error', 'Failed to load pricing history');
-      return false;
-    }
-    setCostHistory((data || []) as CostHistory[]);
-    setCostHistoryLoaded(true);
-    return true;
-  }, [id, isAdmin, toast]);
-
-  const fetchCostBasisWorkspace = useCallback(async (reportError = true): Promise<boolean> => {
-    const requestId = ++costBasisWorkspaceRequestRef.current;
-    if (!isAdmin || !id || isNew) return true;
-    setCostBasisWorkspace(null);
-    setCostBasisLoadFailed(false);
-    setCostBasisLoading(true);
-    try {
-      const workspace = await getProductCostBasisWorkspace(id);
-      if (costBasisWorkspaceRequestRef.current !== requestId) return false;
-      if (workspace.product.id !== id) {
-        throw new Error('Cost-basis workspace returned the wrong Product.');
-      }
-      setCostBasisWorkspace(workspace);
-      return true;
-    } catch (error) {
-      if (costBasisWorkspaceRequestRef.current !== requestId) return false;
-      setCostBasisWorkspace(null);
-      setCostBasisLoadFailed(true);
-      Sentry.captureException(error);
-      if (reportError) toast('error', 'Failed to load governed cost-basis options');
-      return false;
-    } finally {
-      if (costBasisWorkspaceRequestRef.current === requestId) setCostBasisLoading(false);
-    }
-  }, [id, isAdmin, isNew, toast]);
-
-  useEffect(() => {
-    if (!isNew && id) {
-      void fetchProduct();
-      void fetchCostHistory();
-      void fetchCostBasisWorkspace();
-    }
-  }, [id, isNew, fetchProduct, fetchCostHistory, fetchCostBasisWorkspace]);
+  // A failed refresh keeps the shown product (stale); `fetch*` report whether a fresh read landed.
+  const fetchProduct = useCallback(async (): Promise<boolean> => {
+    const result = await reloadProduct();
+    return result.status === 'applied' && result.data.product !== null;
+  }, [reloadProduct]);
+  // Skipped (not an admin, or a newer read took over) is not a failure.
+  const fetchCostHistory = useCallback(async () => (await reloadCostHistory()).status !== 'failed', [reloadCostHistory]);
+  const fetchCostBasisWorkspace = useCallback(async () => (await reloadCostBasis()).status !== 'failed', [reloadCostBasis]);
 
   useEffect(() => {
     pricingPreviewRequestRef.current += 1;
@@ -574,35 +669,13 @@ export default function ProductDetail() {
     setManualBasisCost('');
     setCostBasisPricingBehavior('keep_sell_prices');
     pricingPreviewIntentRef.current = null;
+    intervalDraftBeforeTick.current = {};
   }, [id, resetApplyPricingKey, resetPreviewPricingKey]);
 
-  useEffect(() => {
-    supabase.from('unit_conversions').select('*').order('unit').then(({ data, error }) => {
-      if (error) { Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_unit_conversions' } }); return; }
-      setUnitConversions((data || []) as UnitConversion[]);
-    });
-    listProductCategories().then(setCategoryOptions).catch((error: unknown) => {
-      Sentry.captureException(error);
-      setCategoryLoadFailed(true);
-      toast('error', 'Could not load product categories. Refresh before saving a category.');
-    });
-    listProductUseTimingOptions().then(setTimingOptions).catch(() => {
-      setTimingLoadFailed(true);
-      toast('error', 'Could not load use timings. Refresh before changing them.');
-    });
-    // Crop names only label the picker's groups; without them each group shows its crop code.
-    listProductCropOptions().then(setCropOptions).catch(() => undefined);
-    // Vendor and manufacturer remain free-text choices.
-    // Every product's choices, page by page (Goal 4): one read stops silently at 1000 rows.
-    void fetchAllRows((from, to) => pageWithList(supabase.from('products').select('id, vendor, manufacturer', { count: 'exact' }).order('id').range(from, to))).then(({ data, error }) => {
-      if (error) { Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_product_options' } }); return; }
-      if (!data) return;
-      const vends = [...new Set(data.map((p) => p.vendor).filter(Boolean) as string[])].sort();
-      const mfrs = [...new Set(data.map((p) => p.manufacturer).filter(Boolean) as string[])].sort();
-      setVendorOptions(vends);
-      setManufacturerOptions(mfrs);
-    });
-  }, [toast]);
+  // Ticks belong to the saved EPA number; while a new one is unsaved they show off and stay locked (the save drops them).
+  const epaPending = Boolean(persistedProduct) && (product.epa_registration?.trim() || null) !== (persistedProduct?.epa_registration?.trim() || null);
+  const reiNotApplicable = Boolean(product.rei_not_applicable) && !epaPending;
+  const phiNotApplicable = Boolean(product.phi_not_applicable) && !epaPending;
 
   const saveExistingProductDetails = async () => {
     const validation = productSetupValidationMessage(product, reiDraft, phiDraft, persistedProduct);
@@ -615,12 +688,13 @@ export default function ProductDetail() {
     if (!persistedProduct || persistedProduct.id !== id || !Number.isInteger(persistedProduct.pricing_version)) {
       throw new Error('Reload this Product before saving details.');
     }
-    const result = await supabaseUntyped
+    const payload = nonpricingProductPayload(normalizedProductSetup(product, reiDraft, phiDraft, persistedProduct), persistedProduct, parentOwned);
+    const query = supabaseUntyped
       .from('products')
-      .update(nonpricingProductPayload(normalizedProductSetup(product, reiDraft, phiDraft, persistedProduct), persistedProduct, parentOwned))
+      .update(payload)
       .eq('id', id!)
-      .eq('pricing_version', persistedProduct.pricing_version)
-      .select('id');
+      .eq('pricing_version', persistedProduct.pricing_version);
+    const result = await matchReadIntervals(query, payload, persistedProduct).select('id');
     if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
       throw new Error('Product details changed after this page loaded. Reload before saving.');
     }
@@ -633,7 +707,7 @@ export default function ProductDetail() {
 
   // The preview row for this page's pricing change; throws the first thing that blocks a review.
   const buildPricingReviewRow = (note: PricingSourceReason, costOverride?: string) => {
-    if (pricingReloadRequired) {
+    if (reloadRequired) {
       throw new Error('Reload this Product before making another change.');
     }
     if (!profile || !persistedProduct) throw new Error('Reload this Product before changing pricing.');
@@ -727,7 +801,7 @@ export default function ProductDetail() {
     if (!costBasisWorkspace?.enabled) {
       throw new Error('Choosing a cost basis is turned off for now.');
     }
-    if (pricingReloadRequired) throw new Error('Reload this Product before making another change.');
+    if (reloadRequired) throw new Error('Reload this Product before making another change.');
     if (!id || costBasisWorkspace.product.id !== id || persistedProduct?.id !== id) {
       throw new Error('Reload this Product before selecting a cost basis.');
     }
@@ -794,8 +868,12 @@ export default function ProductDetail() {
   };
 
   const handleSave = async () => {
-    if (pricingReloadRequired) {
+    if (reloadRequired) {
       toast('error', 'Reload this Product before making another change.');
+      return;
+    }
+    if (productReading) {
+      toast('error', 'Wait for this Product to finish loading before saving.');
       return;
     }
     for (const [field, label] of [
@@ -838,8 +916,8 @@ export default function ProductDetail() {
       revealPhoneSection('information');
       return;
     }
-    if (categoryLoadFailed && Boolean(product.category) && product.category !== persistedProduct?.category) {
-      toast('error', 'Could not load product categories. Refresh before saving a category.');
+    if (!categoriesReady && Boolean(product.category) && product.category !== persistedProduct?.category) {
+      toast('error', 'Product categories have not loaded. Use Try again before saving a category.');
       revealPhoneSection('information');
       return;
     }
@@ -854,6 +932,13 @@ export default function ProductDetail() {
     // A new parent needs its form; a new size takes its parent's form.
     if (isNew && !addSizeTo && !product.product_form) {
       toast('error', 'Choose a product form (liquid, dry, seed or each) before saving.');
+      revealPhoneSection('information');
+      return;
+    }
+    // The database refuses a product with no sold unit (products.inventory_unit NOT NULL, #2050).
+    if (isNew && !/[\p{L}\p{N}]/u.test(product.inventory_unit ?? '')) {
+      setUnitRequired(true);
+      toast('error', 'Choose an Inventory Unit (the unit this product is sold and stocked in) before saving.');
       revealPhoneSection('information');
       return;
     }
@@ -939,14 +1024,6 @@ export default function ProductDetail() {
             epa_registration: fresh.generic_epa_registration ?? '' }));
         }).catch((reloadError: unknown) => Sentry.captureException(reloadError));
       }
-      if (hasRpcCode(err, RpcErrorCodes.PRODUCT_RATES_LOCKED)) {
-        // Rates were locked meanwhile: put the saved rates back so the rest of the edit can save.
-        // Forget the stale open lock first, so a failed refresh still leaves the rates read-only.
-        setRateLock(null);
-        loadRateLock();
-        setProduct((current) => ({ ...current, rate_per_acre: persistedProduct?.rate_per_acre ?? null,
-          rate_unit: persistedProduct?.rate_unit ?? null, suggested_rate: persistedProduct?.suggested_rate ?? null }));
-      }
       revealPhoneSection(pricingChanged(product, persistedProduct, pricingMoneyDrafts) ? 'pricing' : 'information');
     } finally {
       setSaving(false);
@@ -954,7 +1031,7 @@ export default function ProductDetail() {
   };
 
   const handleCostUpdate = () => {
-    if (pricingReloadRequired) {
+    if (reloadRequired) {
       toast('error', 'Reload this Product before making another change.');
       return;
     }
@@ -1029,12 +1106,13 @@ export default function ProductDetail() {
       setCostBasisReason('');
       setManualBasisCost('');
       setCostBasisPricingBehavior('keep_sell_prices');
-      const [productReloaded, historyReloaded, basisReloaded] = await Promise.all([
-        fetchProduct(false),
-        fetchCostHistory(false),
-        fetchCostBasisWorkspace(false),
-      ]);
+      // The history cards turn their Select actions off now, not after the slowest read (Sol r2 #29).
       setPriceHistoryReloadToken((current) => current + 1);
+      const [productReloaded, historyReloaded, basisReloaded] = await Promise.all([
+        fetchProduct(),
+        fetchCostHistory(),
+        fetchCostBasisWorkspace(),
+      ]);
       const basisAppliedCount = result.cost_basis_rows?.length ?? 0;
       const pricingAppliedCount = result.applied_count;
       const successMessage = basisAppliedCount > 0 && pricingAppliedCount > 0
@@ -1067,24 +1145,37 @@ export default function ProductDetail() {
   };
 
   const handlePricingReload = async () => {
+    const reloadRequest = ++pricingReloadRequestRef.current;
     setPricingReloading(true);
-    const [productReloaded, historyReloaded, basisReloaded] = await Promise.all([
-      fetchProduct(false),
-      fetchCostHistory(false),
-      fetchCostBasisWorkspace(false),
-    ]);
     setPriceHistoryReloadToken((current) => current + 1);
-    if (productReloaded) {
-      toast(
-        historyReloaded && basisReloaded ? 'success' : 'warning',
-        historyReloaded && basisReloaded
-          ? 'Product pricing reloaded.'
-          : 'Product pricing reloaded, but pricing history or governed cost-basis options are not available yet.',
-      );
-    } else {
-      toast('error', 'Product pricing could not be reloaded. Try again before making another change.');
+    const historyRead = fetchCostHistory();
+    const basisRead = fetchCostBasisWorkspace();
+    const productRead = await reloadProduct();
+    // Only the Product read holds the button (#2200): the side cards show their own loading and Try again.
+    // A newer Reload Product owns the button now, so only the newest one releases it.
+    if (reloadRequest === pricingReloadRequestRef.current) setPricingReloading(false);
+    // Skipped: the page closed or a newer read took over, which reports itself (#2308 LOW).
+    if (productRead.status === 'skipped') return;
+    if (productRead.status !== 'applied' || productRead.data.product === null) {
+      toast('error', 'This Product could not be reloaded. Try again before making another change.');
+      return;
     }
-    setPricingReloading(false);
+    // The Product is current, so callers go on; the side cards report later (#2308 MED: a hung
+    // Cost Basis read no longer holds the rate-correction window open). A newer Reload Product
+    // owns the side reads; only that one reports them.
+    const current = () => reloadRequest === pricingReloadRequestRef.current;
+    // Each failed card is reported as soon as it fails, so the warning never names a card that a
+    // later Try again already recovered (#2308 LOW).
+    const reportFailure = (read: Promise<boolean>, card: 'Cost History' | 'Cost Basis') => read.then((reloaded) => {
+      if (!reloaded && current() && !sideCardsRecoveredRef.current[card]) {
+        toast('warning', `Product reloaded, but ${card} did not load. Use Try again on that card.`);
+      }
+      return reloaded;
+    });
+    void Promise.all([reportFailure(historyRead, 'Cost History'), reportFailure(basisRead, 'Cost Basis')])
+      .then(([historyReloaded, basisReloaded]) => {
+        if (historyReloaded && basisReloaded && current()) toast('success', 'Product reloaded.');
+      });
   };
 
   const handleEpaLookup = async () => {
@@ -1214,7 +1305,7 @@ export default function ProductDetail() {
   };
 
   const update = (field: string, value: unknown) => {
-    if (pricingReloadRequired) return;
+    if (reloadRequired) return;
     if (field === 'product_name') setNameRequired(false);
     setProduct((p) => ({ ...p, [field]: value }));
     setIsDirty(true);
@@ -1226,6 +1317,12 @@ export default function ProductDetail() {
   };
 
   const changeCategory = (next: string | null) => {
+    // Without the timing list the page cannot tell which saved timings the new category keeps.
+    if (next !== product.category && (product.use_timings?.length ?? 0) > 0 && !timingsReady
+      && (next === 'Herbicide' || next === 'Foliar Fertilizer')) {
+      toast('error', 'Use timings have not loaded. Use Try again before changing the category.');
+      return;
+    }
     if (next !== product.category && (product.use_timings?.length ?? 0) > 0
       && (next !== 'Herbicide' && next !== 'Foliar Fertilizer'
         || (product.use_timings ?? []).some((code) => timingOptions.find((option) => option.code === code)?.category !== next))) {
@@ -1237,13 +1334,13 @@ export default function ProductDetail() {
 
 
   const updatePricingMargin = (field: ProductPricingMarginField, text: string) => {
-    if (pricingReloadRequired) return;
+    if (reloadRequired) return;
     setPricingMarginDrafts((drafts) => ({ ...drafts, [field]: text }));
     update(field, text ? parseFloat(text) / 100 : null);
   };
 
   const updatePricingMoney = (field: ProductPricingMoneyField, value: string) => {
-    if (pricingReloadRequired) return;
+    if (reloadRequired) return;
     const persistedValue = persistedProduct?.[field] ?? product[field];
     const original = persistedValue == null ? '' : String(persistedValue);
     setPricingMoneyDrafts((drafts) => {
@@ -1272,13 +1369,32 @@ export default function ProductDetail() {
     setPricingMode(mode);
   };
 
-  if (loading) {
-    return <div className="animate-pulse space-y-4"><div className="h-8 bg-gray-200 rounded w-1/3" /><div className="h-64 bg-gray-200 rounded" /></div>;
+  // A role change re-reads the product, so these screens can follow unsaved edits: leaving still asks first.
+  const unsavedModal = (
+    <UnsavedChangesModal open={blocker.state === 'blocked'} onStay={() => blocker.reset?.()} onLeave={() => blocker.proceed?.()} />
+  );
+
+  if (productRead.status === 'loading') {
+    return <>{unsavedModal}<div className="animate-pulse space-y-4"><div className="h-8 bg-gray-200 rounded w-1/3" /><div className="h-64 bg-gray-200 rounded" /></div></>;
   }
 
-  if (!isNew && !product.id) {
+  if (productRead.status === 'failed') {
+    return (
+      <div role="alert" className="flex flex-col items-center justify-center py-16 space-y-4">
+        {unsavedModal}
+        <p className="text-secondary text-lg">Could not load this product.</p>
+        <div className="flex gap-2">
+          <Button onClick={() => void reloadProduct()}>Try again</Button>
+          <Button variant="secondary" onClick={() => navigate('/products')}>Back to Products</Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (productRead.status === 'loaded' && productRead.data.product === null) {
     return (
       <div className="flex flex-col items-center justify-center py-16 space-y-4">
+        {unsavedModal}
         <p className="text-secondary text-lg">Product not found</p>
         <Button variant="secondary" onClick={() => navigate('/products')}>Back to Products</Button>
       </div>
@@ -1305,7 +1421,7 @@ export default function ProductDetail() {
     ? persistedLabelFields.epaRegistration.trim()
     : null;
 
-  const missingSetup = missingProductSetup(product);
+  const missingSetup = missingProductSetup(product, groupHasEpa || brandRegistrations.some((b) => b.epaRegistration?.trim()));
   // What a new quote line will show once this edit saves; existing quote lines keep their copied note.
   const quoteLine = !isNew && persistedProduct && persistedProduct.id === product.id ? quoteLineChange(persistedProduct, product) : null;
 
@@ -1326,7 +1442,7 @@ export default function ProductDetail() {
               size="sm"
               icon={<Plus className="w-4 h-4" />}
               showChevron={false}
-              disabled={pricingReloadRequired || !parent || !parent.is_active}
+              disabled={reloadRequired || productReading || !parent || !parent.is_active}
               title={parent === null ? 'This product has no parent yet, so it has no sizes to add to. Use New product.' : undefined}
               onClick={() => parent && navigate('/products/new', { state: { duplicateFrom: duplicateProductSource(persistedProduct!), addSizeTo: parent } })}
             >
@@ -1337,7 +1453,7 @@ export default function ProductDetail() {
               size="sm"
               icon={<Copy className="w-4 h-4" />}
               showChevron={false}
-              disabled={pricingReloadRequired}
+              disabled={reloadRequired || productReading}
               onClick={() => navigate('/products/new', { state: { duplicateFrom: duplicateProductSource(persistedProduct!) } })}
             >
               New product
@@ -1373,10 +1489,12 @@ export default function ProductDetail() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 space-y-4">
-          {pricingReloadRequired && (
+          {reloadRequired && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4" role="alert">
               <p className="text-sm text-amber-900">
-                Pricing was applied, but the saved Product could not be reloaded. Editing is locked until the latest values load.
+                {pricingReloadRequired
+                  ? 'Pricing was applied, but the saved Product could not be reloaded. Editing is locked until the latest values load.'
+                  : 'This Product could not be refreshed, so what is shown may be out of date. Editing is locked until the latest values load.'}
               </p>
               <Button
                 type="button"
@@ -1386,6 +1504,12 @@ export default function ProductDetail() {
               >
                 Reload Product
               </Button>
+            </div>
+          )}
+          {failedLists.length > 0 && (
+            <div role="alert" className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              <span>Could not load {failedLists.map(([, name]) => name).join(', ')}. Changes that need them stay off until they load.</span>
+              <Button size="sm" variant="secondary" onClick={() => failedLists.forEach(([read]) => void read.reload())}>Try again</Button>
             </div>
           )}
           {/* PAR-1: the parent this size belongs to, or the parent a new product creates. */}
@@ -1400,7 +1524,8 @@ export default function ProductDetail() {
               timingOptions={timingOptions}
               cropOptions={cropOptions}
               rateUnitOptions={rateUnitOptionsForProduct(unitConversions, parent.product_form, product.inventory_unit).map((uc) => uc.unit)}
-              busy={isDirty || pricingReloadRequired || saving}
+              // Its edit windows offer these pick lists, so they wait for them too.
+              busy={isDirty || reloadRequired || saving || !unitsReady || !categoriesReady || !timingsReady || !cropsReady}
               onChanged={() => {
                 setParentReload((current) => current + 1);
                 loadRateLock();
@@ -1409,16 +1534,16 @@ export default function ProductDetail() {
               }}
             />
           )}
-          {/* DM-2: weight per gallon (on the parent) or per pack; re-read when the product or its parent is saved. */}
+          {/* DM-2: re-read weight and its review context after changes to the product, parent, or brand documents. */}
           {!isNew && persistedProduct && persistedProduct.id === id && profile && (
             <ProductWeightCard
               productId={id!}
               isAdmin={isAdmin}
               profileId={profile.id}
-              busy={isDirty || pricingReloadRequired || saving}
+              busy={isDirty || reloadRequired || saving}
               reloadKey={JSON.stringify([persistedProduct.updated_at, persistedProduct.product_form, persistedProduct.inventory_unit,
                 persistedProduct.container_size, persistedProduct.container_unit, persistedProduct.container_type, persistedProduct.unit_size,
-                parent?.id ?? null, parent?.parent_version ?? null])}
+                parent?.id ?? null, parent?.parent_version ?? null, weightReviewReload])}
               onSaved={() => setWeightSaves((n) => n + 1)}
             />
           )}
@@ -1428,9 +1553,10 @@ export default function ProductDetail() {
               parentId={parent.id}
               parentVersion={parent.parent_version}
               refreshKey={JSON.stringify([persistedProduct?.updated_at ?? null, persistedProduct?.pricing_version ?? null, weightSaves])}
+              weightReviewRevision={weightReviewReload}
               isAdmin={isAdmin}
               profileId={profile.id}
-              busy={isDirty || pricingReloadRequired || saving}
+              busy={isDirty || reloadRequired || saving}
             />
           )}
           {!isNew && parent === null && (
@@ -1477,9 +1603,10 @@ export default function ProductDetail() {
               </fieldset>
             </Card>
           )}
-          <fieldset disabled={pricingReloadRequired || (isNew && saving)} className="contents">
+          {/* A product read in flight would replace whatever is typed meanwhile, so the form waits for it. */}
+          <fieldset disabled={reloadRequired || productReading || (isNew && saving)} className="contents">
           {/* The fieldset disables these toggles too, so a locked page keeps every section open. */}
-          <PhoneSection title="Product Information" {...sectionProps('information', pricingReloadRequired)}>
+          <PhoneSection title="Product Information" {...sectionProps('information', reloadRequired)}>
           <Card>
             <CardHeader title="Product" accent="Information" />
 
@@ -1491,7 +1618,7 @@ export default function ProductDetail() {
                 <label htmlFor="product-category" className="block text-sm font-medium text-secondary mb-1">Category</label>
                 <select id="product-category" value={product.category || ''}
                   onChange={(e) => changeCategory(e.target.value || null)}
-                  disabled={!isAdmin || categoryLoadFailed || parentOwned}
+                  disabled={!isAdmin || !categoriesReady || parentOwned}
                   className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-nav-dark focus-visible:ring-2 focus-visible:ring-crx-green disabled:opacity-50">
                   <option value="">-- Select --</option>
                   {visibleProductCategories(categoryOptions, product.category).map((item) => (
@@ -1501,14 +1628,14 @@ export default function ProductDetail() {
                 {parentOwned && <ParentOwnedHint parentName={shownParent?.name} />}
               </div>
               {(product.category === 'Herbicide' || product.category === 'Foliar Fertilizer'
-                || (timingLoadFailed && ((product.use_timings?.length ?? 0) > 0 || Boolean(product.use_timing)))) && (
+                || (timingsRead.status === 'failed' && ((product.use_timings?.length ?? 0) > 0 || Boolean(product.use_timing)))) && (
                 <fieldset>
                   <legend className="mb-1 text-sm font-medium text-secondary">Use Timing</legend>
                   <div className="rounded-lg border border-gray-200 bg-white p-2 space-y-1">
-                    {timingLoadFailed ? (
+                    {timingsRead.status === 'failed' ? (
                       <>
                         <p className="px-2 text-sm text-secondary">Use timings could not be loaded. Refresh before changing them.</p>
-                        <p className="px-2 text-sm text-nav-dark">{product.use_timing || 'No saved use timings'}</p>
+                        <p className="px-2 text-sm text-nav-dark">{product.use_timing || product.use_timings?.join(', ') || 'No saved use timings'}</p>
                       </>
                     ) : (
                       <UseTimingPicker
@@ -1521,9 +1648,9 @@ export default function ProductDetail() {
                         onChange={(next) => update('use_timings', next)}
                       />
                     )}
-                    {!timingLoadFailed && timingOptions.length === 0 && <p className="px-2 text-sm text-secondary">Loading use timings...</p>}
+                    {timingsRead.status === 'loading' && <p className="px-2 text-sm text-secondary">Loading use timings...</p>}
                   </div>
-                  {isAdmin && !timingLoadFailed && (
+                  {isAdmin && timingsReady && cropsReady && (
                     <button type="button" onClick={() => setTimingChoicesOpen(true)}
                       className="mt-1 min-h-8 text-sm font-medium text-crx-green hover:underline focus-visible:ring-2 focus-visible:ring-crx-green">
                       Manage crop and timing choices
@@ -1612,34 +1739,80 @@ export default function ProductDetail() {
                   <option value="Caution">Caution</option>
                 </select>
               </div>
-              <Input
-                label="REI (hours)"
-                type="number"
-                min={0}
-                step={1}
-                value={reiDraft}
-                onChange={(e) => {
-                  if (pricingReloadRequired) return;
-                  setReiDraft(e.target.value);
-                  update('rei_hours', /^\d+$/.test(e.target.value) ? Number(e.target.value) : null);
-                }}
-                disabled={!isAdmin}
-                placeholder="From label, e.g. 12"
-              />
-              <Input
-                label="PHI (days)"
-                type="number"
-                min={0}
-                step={1}
-                value={phiDraft}
-                onChange={(e) => {
-                  if (pricingReloadRequired) return;
-                  setPhiDraft(e.target.value);
-                  update('phi_days', /^\d+$/.test(e.target.value) ? Number(e.target.value) : null);
-                }}
-                disabled={!isAdmin}
-                placeholder="From label, e.g. 30"
-              />
+              <div>
+                <Input
+                  label="REI (hours)"
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={reiDraft}
+                  onChange={(e) => {
+                    if (reloadRequired) return;
+                    const value = e.target.value;
+                    setReiDraft(value);
+                    const hours = /^\d+$/.test(value) ? Number(value) : null;
+                    if (hours !== null) update('rei_not_applicable', false);
+                    update('rei_hours', hours);
+                  }}
+                  disabled={!isAdmin || saving || reloadRequired || reiNotApplicable}
+                  placeholder={reiNotApplicable ? 'Not applicable' : 'From label, e.g. 12'}
+                />
+                {!isNew && (
+                  <IntervalNotApplicable
+                    label="Label gives no REI"
+                    checked={reiNotApplicable}
+                    disabled={!isAdmin || saving || reloadRequired || epaPending}
+                    epaPending={epaPending}
+                    onChange={(checked) => {
+                      if (reloadRequired || epaPending) return;
+                      update('rei_not_applicable', checked);
+                      // Unticking puts back what the box held before this read's tick, so a mis-click never erases a number.
+                      if (intervalDraftBeforeTick.current.read !== persistedProduct) intervalDraftBeforeTick.current = { read: persistedProduct };
+                      if (checked) intervalDraftBeforeTick.current.rei = reiDraft;
+                      const draft = checked ? '' : intervalDraftBeforeTick.current.rei ?? String(persistedProduct?.rei_hours ?? '');
+                      setReiDraft(draft);
+                      update('rei_hours', /^\d+$/.test(draft) ? Number(draft) : null);
+                    }}
+                  />
+                )}
+              </div>
+              <div>
+                <Input
+                  label="PHI (days)"
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={phiDraft}
+                  onChange={(e) => {
+                    if (reloadRequired) return;
+                    const value = e.target.value;
+                    setPhiDraft(value);
+                    const days = /^\d+$/.test(value) ? Number(value) : null;
+                    if (days !== null) update('phi_not_applicable', false);
+                    update('phi_days', days);
+                  }}
+                  disabled={!isAdmin || saving || reloadRequired || phiNotApplicable}
+                  placeholder={phiNotApplicable ? 'Not applicable' : 'From label, e.g. 30'}
+                />
+                {!isNew && (
+                  <IntervalNotApplicable
+                    label="Label gives no PHI"
+                    checked={phiNotApplicable}
+                    disabled={!isAdmin || saving || reloadRequired || epaPending}
+                    epaPending={epaPending}
+                    onChange={(checked) => {
+                      if (reloadRequired || epaPending) return;
+                      update('phi_not_applicable', checked);
+                      // Unticking puts back what the box held before this read's tick, so a mis-click never erases a number.
+                      if (intervalDraftBeforeTick.current.read !== persistedProduct) intervalDraftBeforeTick.current = { read: persistedProduct };
+                      if (checked) intervalDraftBeforeTick.current.phi = phiDraft;
+                      const draft = checked ? '' : intervalDraftBeforeTick.current.phi ?? String(persistedProduct?.phi_days ?? '');
+                      setPhiDraft(draft);
+                      update('phi_days', /^\d+$/.test(draft) ? Number(draft) : null);
+                    }}
+                  />
+                )}
+              </div>
             </div>
 
             {epaLookupResult && (
@@ -1804,7 +1977,7 @@ export default function ProductDetail() {
                   value={product.product_form || ''}
                   onChange={(e) => {
                     const form = (e.target.value || null) as Product['product_form'];
-                    if (pricingReloadRequired) return;
+                    if (reloadRequired) return;
                     setProduct((current) => {
                       const inventoryUnit = current.inventory_unit === persistedProduct?.inventory_unit || isKnownUnit(unitConversions, form, current.inventory_unit)
                         ? current.inventory_unit : null;
@@ -1820,7 +1993,8 @@ export default function ProductDetail() {
                     });
                     setIsDirty(true);
                   }}
-                  disabled={!isAdmin || Boolean(persistedProduct?.product_form)}
+                  // A form change drops units the form does not offer, so it waits for the unit list.
+                  disabled={!isAdmin || Boolean(persistedProduct?.product_form) || !unitsReady}
                   className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50"
                 >
                   <option value="">-- Select --</option>
@@ -1893,7 +2067,7 @@ export default function ProductDetail() {
                   value={product.inventory_unit || ''}
                   onChange={(e) => {
                     const inventoryUnit = e.target.value || null;
-                    if (pricingReloadRequired) return;
+                    if (reloadRequired) return;
                     setProduct((current) => ({
                       ...current,
                       inventory_unit: inventoryUnit,
@@ -1903,9 +2077,12 @@ export default function ProductDetail() {
                         ? '' : current.rate_unit,
                     }));
                     setIsDirty(true);
+                    if (inventoryUnit) setUnitRequired(false);
                   }}
                   disabled={!isAdmin || Boolean(persistedProduct?.inventory_unit)}
-                  className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50"
+                  aria-invalid={unitRequired || undefined}
+                  aria-describedby={unitRequired ? 'product-inventory-unit-error' : undefined}
+                  className={`w-full px-3 py-2 text-sm border ${unitRequired ? 'border-red-500' : 'border-gray-200'} rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50`}
                 >
                   <option value="">-- Select --</option>
                   {/* WaveB: grandfather a legacy value the form filter would otherwise hide, so a save can't blank it */}
@@ -1916,6 +2093,7 @@ export default function ProductDetail() {
                     <option key={uc.id} value={uc.unit}>{uc.unit}</option>
                   ))}
                 </select>
+                {unitRequired && <p id="product-inventory-unit-error" className="mt-1 text-xs text-red-600">Choose the unit this product is sold and stocked in.</p>}
               </div>
             </div>
 
@@ -1933,7 +2111,7 @@ export default function ProductDetail() {
                 <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-secondary" data-testid="product-rates-locked">
                   <span>Rates are locked. {rateLockSummary(rateLock)}</span>
                   {isAdmin && !isNew && persistedProduct && parent === null && (
-                    <Button size="sm" variant="secondary" onClick={() => setCorrectingRates(true)} disabled={isDirty}
+                    <Button size="sm" variant="secondary" onClick={() => setCorrectingRates(true)} disabled={isDirty || !unitsReady}
                       title={isDirty ? 'Save or discard your other changes first' : undefined}>
                       Correct rates
                     </Button>
@@ -2046,28 +2224,28 @@ export default function ProductDetail() {
           </PhoneSection>
 
           {!isNew && id && persistedProduct?.id === id && (isAdmin || role === 'sales_rep') && (
-            <PhoneSection title="Vendors" {...sectionProps('vendors', pricingReloadRequired)}>
+            <PhoneSection title="Vendors" {...sectionProps('vendors', reloadRequired)}>
               <ProductVendorsSection
                 key={id}
                 productId={id}
                 productName={persistedProduct.product_name}
                 isAdmin={isAdmin}
                 userId={profile?.id ?? null}
-                // The database copied the name onto the product; mirror it so a later save does not resend the old one.
-                onPreferredChanged={(vendorName) => {
-                  setProduct((p) => ({ ...p, vendor: vendorName }));
-                  setPersistedProduct((p) => (p ? { ...p, vendor: vendorName } : p));
-                }}
+                onVendorChanged={() => void reloadProduct()}
+                onVendorSaving={setVendorSaving}
+                // The margin floor card keeps its own draft across a product re-read, so it does not count here.
+                lockedReason={vendorLockReason(saving || productReading, isDirty
+                  || productDetailsChanged(product, persistedProduct) || pricingChanged(product, persistedProduct, pricingMoneyDrafts))}
               />
             </PhoneSection>
           )}
 
           {!isNew && id && persistedProduct?.id === id && (
-            <PhoneSection title="Brands" {...sectionProps('brands', pricingReloadRequired)}>
+            <PhoneSection title="Brands" {...sectionProps('brands', reloadRequired)}>
               <ProductBrandsSection
                 // Shown only once this page's own product has loaded, and remounted for each product, so one
-                // product's name, brands, open form or copy picker never reach (or get saved onto) the next.
-                key={id}
+                // product's name, brands, open form or copy picker never reach the next product or group.
+                key={`${id}:${shownParent?.id ?? ''}`}
                 productId={id}
                 productName={persistedProduct.product_name}
                 isAdmin={isAdmin}
@@ -2078,12 +2256,15 @@ export default function ProductDetail() {
                 canEditAdjuvants={canEditAdjuvants}
                 onAdjuvantsSaved={refreshRegistrations}
                 onBrandsChange={handleBrandsChange}
+                onWeightReviewChange={(parentId) => window.dispatchEvent(new CustomEvent<WeightReviewChange>(WEIGHT_REVIEW_CHANGE_EVENT, {
+                  detail: { productId: id, parentId },
+                }))}
               />
             </PhoneSection>
           )}
 
           {isAdmin && (
-            <PhoneSection title="Pricing & Margins" {...sectionProps('pricing', pricingReloadRequired)}>
+            <PhoneSection title="Pricing & Margins" {...sectionProps('pricing', reloadRequired)}>
             <Card>
               <CardHeader title="Pricing" accent="& Margins" />
               {justCreated && persistedProduct?.tier1_price == null && persistedProduct?.tier2_price == null && persistedProduct?.tier3_price == null && (
@@ -2211,7 +2392,10 @@ export default function ProductDetail() {
               data-testid="product-save-bar"
               className="flex justify-end max-md:fixed max-md:inset-x-0 max-md:bottom-[calc(2.75rem+env(safe-area-inset-bottom))] max-md:z-20 max-md:border-t max-md:border-gray-200 max-md:bg-white max-md:px-4 max-md:py-2"
             >
-              <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={saving} className="max-md:w-full">
+              {productReading && !saving && (
+                <p role="status" className="mr-3 self-center text-sm text-secondary">Loading the latest Product values…</p>
+              )}
+              <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={saving} disabled={productReading} className="max-md:w-full">
                 {isNew ? 'Create Product' : 'Save Changes'}
               </Button>
             </div>
@@ -2224,7 +2408,7 @@ export default function ProductDetail() {
             // Keyed by product: moving to another product starts a fresh card, so nothing from the
             // last product's floor, history or in-flight save carries over. Prefixed so it never
             // shares a key with ProductBrandsSection, its sibling in this fieldset.
-            <PhoneSection title="Margin Floor" {...sectionProps('floor', pricingReloadRequired)}>
+            <PhoneSection title="Margin Floor" {...sectionProps('floor', reloadRequired)}>
               <ProductMarginFloorCard
                 key={`margin-floor-${id}`}
                 productId={id}
@@ -2257,14 +2441,29 @@ export default function ProductDetail() {
               <PhoneSection title="Cost Basis" {...sectionProps('basis')}>
               <Card>
                 <CardHeader title="Select" accent="Cost Basis" />
+                {costBasisUnsure && (
+                  <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-amber-800">
+                    <span>{costBasisRead.status === 'loaded' && costBasisRead.stale
+                      ? 'Could not refresh the cost-basis options. They may be out of date; selection is off until they load.'
+                      : 'Refreshing the cost-basis options…'}</span>
+                    {costBasisRead.status === 'loaded' && costBasisRead.stale && (
+                      <Button size="sm" variant="secondary" disabled={costBasisRead.refreshing} onClick={() => void reloadCostBasis()}>Try again</Button>
+                    )}
+                  </div>
+                )}
                 {costBasisLoading ? (
                   <p className="text-sm text-secondary">Loading governed cost-basis options…</p>
+                ) : costBasisLoadFailed ? (
+                  <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700">
+                    <span>Could not load the governed cost-basis options.</span>
+                    <Button size="sm" variant="secondary" onClick={() => void reloadCostBasis()}>Try again</Button>
+                  </div>
                 ) : costBasisWorkspace ? (
                   <div className="space-y-4">
                     <div className="grid gap-3 rounded-lg border border-gray-200 p-4 sm:grid-cols-3">
                       <div>
                         <p className="text-xs text-secondary">Current selected basis</p>
-                        <p className="font-semibold">{costBasisWorkspace.current_basis?.basis_type.replace(/_/g, ' ') ?? 'No baseline'}</p>
+                        <p className="font-semibold">{currentBasisLabel}</p>
                       </div>
                       <div>
                         <p className="text-xs text-secondary">Selected cost</p>
@@ -2293,7 +2492,7 @@ export default function ProductDetail() {
                           id="cost-basis-pricing-behavior"
                           value={costBasisPricingBehavior}
                           onChange={(event) => setCostBasisPricingBehavior(event.target.value as CostBasisPricingBehavior)}
-                          disabled={!costBasisWorkspace.enabled || costBasisBusy || pricingReloadRequired}
+                          disabled={!costBasisWorkspace.enabled || costBasisBusy || costBasisUnsure || reloadRequired}
                           className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                         >
                           <option value="keep_sell_prices">Keep current sell prices; recalculate margins</option>
@@ -2305,7 +2504,7 @@ export default function ProductDetail() {
                         value={costBasisReason}
                         onChange={(event) => setCostBasisReason(event.target.value)}
                         placeholder="Why this evidence is the right basis"
-                        disabled={!costBasisWorkspace.enabled || costBasisBusy || pricingReloadRequired}
+                        disabled={!costBasisWorkspace.enabled || costBasisBusy || costBasisUnsure || reloadRequired}
                       />
                     </div>
                     <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
@@ -2317,11 +2516,11 @@ export default function ProductDetail() {
                         value={manualBasisCost}
                         onChange={(event) => setManualBasisCost(event.target.value)}
                         placeholder="0.00"
-                        disabled={!costBasisWorkspace.enabled || costBasisBusy || pricingReloadRequired}
+                        disabled={!costBasisWorkspace.enabled || costBasisBusy || costBasisUnsure || reloadRequired}
                       />
                       <Button
                         type="button"
-                        disabled={!costBasisWorkspace.enabled || costBasisBusy || pricingReloadRequired}
+                        disabled={!costBasisWorkspace.enabled || costBasisBusy || costBasisUnsure || reloadRequired}
                         onClick={() => void handleManualBasisSelection()}
                       >
                         Preview manual basis
@@ -2341,9 +2540,10 @@ export default function ProductDetail() {
               <PhoneSection title="Price & Cost History" {...sectionProps('history')}>
               <ProductPriceHistory
                 productId={id}
+                read={supplierHistoryRead}
+                costHistoryPriceSources={costHistoryPriceSources}
                 costBasisWorkspace={costBasisWorkspace}
-                costBasisBusy={costBasisBusy}
-                reloadToken={priceHistoryReloadToken}
+                costBasisBusy={costBasisBusy || costBasisUnsure || reloadRequired}
                 onSelectSupplierBasis={(candidate) => void handleSupplierBasisSelection(candidate)}
                 onSelectPurchaseBasis={(candidate) => void handlePurchaseBasisSelection(candidate)}
               />
@@ -2351,20 +2551,33 @@ export default function ProductDetail() {
               <ProductSellPriceHistory productId={id} reloadToken={priceHistoryReloadToken} />
               <Card>
                 <CardHeader title="Cost" accent="History" />
-                {!costHistoryLoaded && !costHistoryLoadFailed ? (
+                {costHistoryRead.status === 'loaded' && costHistoryRead.stale && (
+                  <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-amber-800">
+                    <span>Could not refresh the cost history. It may be out of date.</span>
+                    <Button size="sm" variant="secondary" disabled={costHistoryRead.refreshing} onClick={() => void reloadCostHistory()}>Try again</Button>
+                  </div>
+                )}
+                {costHistoryRead.status === 'loading' ? (
                   <p className="text-sm text-secondary">Loading cost history…</p>
-                ) : costHistoryLoadFailed ? (
-                  <p className="text-sm text-secondary">Cost history could not be loaded. Reload to try again.</p>
+                ) : costHistoryRead.status === 'failed' ? (
+                  <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700">
+                    <span>Cost history could not be loaded.</span>
+                    <Button size="sm" variant="secondary" onClick={() => void reloadCostHistory()}>Try again</Button>
+                  </div>
                 ) : costHistory.length > 0 ? (
                   <div className="space-y-3">
                     {costHistory.map((ch) => (
                       <div key={ch.id} className="border-b border-gray-50 pb-3 last:border-0">
                         <div className="flex justify-between text-sm">
-                          <span className="text-red-500 line-through">${ch.old_cost?.toFixed(2)}</span>
-                          <span className="text-crx-green font-medium">${ch.new_cost?.toFixed(2)}</span>
+                          <span className="text-red-500 line-through">{ch.old_cost == null ? 'No cost' : formatExactUSD(ch.old_cost)}</span>
+                          <span className="text-crx-green font-medium">{ch.new_cost == null ? 'No cost' : formatExactUSD(ch.new_cost)}</span>
                         </div>
                         {ch.change_note && <p className="text-xs text-secondary mt-1">{ch.change_note}</p>}
-                        <p className="text-xs text-gray-500 mt-1">{new Date(ch.changed_at).toLocaleDateString()}</p>
+                        <p className="text-xs text-secondary mt-1">
+                          {ch.changer?.full_name?.trim() || 'Unknown user'} · {sourceLabel(ch.change_source)}
+                          {ch.price_source?.trim() && ` · ${ch.price_source.trim()}`}
+                        </p>
+                        <p className="text-xs text-gray-500 mt-1">{new Date(ch.changed_at).toLocaleDateString('en-US', { timeZone: BUSINESS_TIMEZONE })}</p>
                       </div>
                     ))}
                   </div>
@@ -2373,7 +2586,13 @@ export default function ProductDetail() {
                 ) : (
                   <div className="space-y-2 text-sm text-secondary">
                     <p>No legacy cost changes recorded.</p>
-                    {costBasisWorkspace?.current_basis ? (
+                    {/* Refreshing or out of date: the cached basis may no longer be current, and an empty cache
+                        does not prove there is none (#2308 MED). */}
+                    {costBasisUnsure && costBasisRead.status === 'loaded' && costBasisRead.stale ? (
+                      <p>Governed cost-basis details could not be refreshed, so the current basis is not shown. Try again in Cost Basis above.</p>
+                    ) : costBasisUnsure ? (
+                      <p>Governed cost-basis details are refreshing, so the current basis is not shown yet.</p>
+                    ) : costBasisWorkspace?.current_basis ? (
                       costBasisWorkspace.current_basis.selection_source === 'migration_baseline' ? (
                         <p>
                           Current governed cost baseline:{' '}
@@ -2392,13 +2611,13 @@ export default function ProductDetail() {
                           <strong className="text-nav-dark">
                             ${formatCostBasisDollars(costBasisWorkspace.current_basis.cost_cents)}
                           </strong>{' '}
-                          ({costBasisWorkspace.current_basis.basis_type.replace(/_/g, ' ')}) selected on{' '}
+                          ({currentBasisLabel}) selected on{' '}
                           {new Date(costBasisWorkspace.current_basis.selected_at).toLocaleDateString()}. This is
                           current cost provenance, not a backfilled historical price-change event.
                         </p>
                       )
                     ) : costBasisLoadFailed ? (
-                      <p>Current governed cost-basis details could not be loaded. Reload to try again.</p>
+                      <p>Current governed cost-basis details could not be loaded. Try again in Cost Basis above.</p>
                     ) : product.current_cost != null ? (
                       <p>
                         This Product has a current cost, but no current governed cost-basis record is available.
@@ -2409,7 +2628,7 @@ export default function ProductDetail() {
               </Card>
               </PhoneSection>
             )}
-            <ProductChangeHistory productId={id} reloadToken={priceHistoryReloadToken} />
+            <ProductChangeHistory productId={id} reloadToken={priceHistoryReloadToken} showPriceHistoryNote={isAdmin} />
           </div>
         )}
       </div>
@@ -2419,14 +2638,14 @@ export default function ProductDetail() {
           <p className="text-sm text-secondary">
             Current cost: <strong>{product.current_cost == null ? 'N/A' : formatExactUSD(product.current_cost)}</strong>
           </p>
-          <Input label="New Cost" type="number" value={newCost} onChange={(e) => setNewCost(e.target.value)} placeholder="0.00" disabled={pricingReloadRequired} />
+          <Input label="New Cost" type="number" value={newCost} onChange={(e) => setNewCost(e.target.value)} placeholder="0.00" disabled={reloadRequired} />
           <div>
             <label htmlFor="cost-update-pricing-mode" className="block text-sm font-medium text-secondary mb-1">Pricing mode</label>
             <select
               id="cost-update-pricing-mode"
               value={pricingMode}
               onChange={(event) => changePricingMode(event.target.value as PricingMode | '')}
-              disabled={pricingReloadRequired}
+              disabled={reloadRequired}
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             >
               <option value="">Choose a mode</option>
@@ -2436,7 +2655,7 @@ export default function ProductDetail() {
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" showChevron={false} onClick={() => setCostModal(false)}>Cancel</Button>
-            <Button onClick={handleCostUpdate} disabled={pricingReloadRequired}>Review Cost Change</Button>
+            <Button onClick={handleCostUpdate} disabled={reloadRequired}>Review Cost Change</Button>
           </div>
         </div>
       </Modal>
@@ -2470,7 +2689,7 @@ export default function ProductDetail() {
           unitOptions={rateUnitOptionsForProduct(unitConversions, persistedProduct.product_form, persistedProduct.inventory_unit).map((uc) => uc.unit)}
           onClose={() => setCorrectingRates(false)}
           // A correction bumps pricing_version, so reload the cost-basis workspace and histories too;
-          // the window stays over the form until then, so no edit is lost to the reload.
+          // the window stays over the form until the Product reloads, so no edit is lost to the reload.
           // Until the product reloads, edits stay blocked and Reload Product stays offered.
           onCorrected={() => {
             setPricingReloadRequired(true);
@@ -2479,11 +2698,7 @@ export default function ProductDetail() {
           }}
         />
       )}
-      <UnsavedChangesModal
-        open={blocker.state === 'blocked'}
-        onStay={() => blocker.reset?.()}
-        onLeave={() => blocker.proceed?.()}
-      />
+      {unsavedModal}
       <ConfirmModal
         open={pendingCategory !== undefined}
         title="Clear use timings?"
@@ -2504,9 +2719,11 @@ export default function ProductDetail() {
           defaultCategory={product.category}
           profileId={profile.id}
           onReload={async () => {
-            const fresh = await listProductUseTimingOptions();
-            setTimingOptions(fresh);
-            return fresh;
+            const result = await timingsRead.reload();
+            if (result.status === 'applied') return result.data;
+            if (result.status === 'failed') throw result.error;
+            // A newer read owns the page's list; the window still needs a fresh answer to check its add against.
+            return listProductUseTimingOptions();
           }}
           onClose={() => setTimingChoicesOpen(false)}
         />

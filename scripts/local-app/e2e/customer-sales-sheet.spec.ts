@@ -24,7 +24,7 @@ async function addProductAndCustomers(page: Page): Promise<string> {
     if (customerError) throw new Error(customerError.message);
     const { data, error } = await supabase
       .from('products')
-      .insert({ product_name: name, product_form: 'liquid', is_active: true })
+      .insert({ product_name: name, product_form: 'liquid', inventory_unit: 'Gal', is_active: true })
       .select('id')
       .single();
     if (error) throw new Error(error.message);
@@ -116,5 +116,5 @@ test('the sales sheet shows the assigned customer one price and no tier, on desk
   await pickCustomer(page, assignedFarm);
   await expect(page.getByRole('button', { name: 'Download PDF' })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Download PDF' })).toBeInViewport();
-  await page.screenshot({ path: 'scripts/local-app/.state/customer-sheet-phone.png' });
+  await page.screenshot({ path: test.info().outputPath('customer-sheet-phone.png') });
 });

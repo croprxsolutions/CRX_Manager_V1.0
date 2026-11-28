@@ -35,10 +35,11 @@ import {
   readUsedNonces,
   verifyOwnerApproval,
 } from "./owner-approval-lib.mjs";
-import { sessionProofDirs, sessionCheckoutRoots, resolveSessionWorktree } from "./codex-push-lib.mjs";
+import { proofSearchDirs, sessionProofDirs, sessionCheckoutRoots, resolveSessionWorktree } from "./codex-push-lib.mjs";
 import { checkMigrationOrdering } from "./migration-ordering-lib.mjs";
 import { checkPendingMigrations } from "./migration-pending-lib.mjs";
 import { evaluateLandingGate } from "./migration-landing-gate-lib.mjs";
+import { mcpPrerequisiteRefusal } from "./migration-prerequisite-lib.mjs";
 
 export const REQUIRED_CODEX_MODEL = "gpt-6.2-sol";
 export const REQUIRED_CODEX_EFFORT = "high";
@@ -374,6 +375,11 @@ export function evaluateMigrationApply({
   // age proves nothing, so an old or undated snapshot is not refused. The MCP hook
   // leaves it unset and keeps the 24h freshness rule: it has no live re-check.
   liveOrderingRecheck = false,
+  // Set only by scripts/apply-migration-file.mjs, which reads the live count with
+  // checkLivePrerequisite and refuses before it transmits (#2193). Any other caller,
+  // the MCP hook included, has no live read, so a migration with a live
+  // prerequisite is refused here, whatever approval it carries.
+  livePrerequisiteRecheck = false,
 } = {}) {
   const stateDir = path.join(projectDir, ".claude", "session-state");
   const targetProject = String(projectId || "").trim();
@@ -388,6 +394,10 @@ export function evaluateMigrationApply({
   if (!migQuery.trim()) {
     return block("MIGRATION APPLY GUARD: transmitted SQL is missing or empty. Refusing an unbound migration apply.");
   }
+  // A migration with a live prerequisite (#2193) goes through the script door,
+  // which reads the live count right before it transmits; this door cannot.
+  const prerequisite = livePrerequisiteRecheck ? null : mcpPrerequisiteRefusal(migName, migQuery);
+  if (prerequisite) return block(prerequisite);
   const currentHash = createHash("sha256").update(migQuery).digest("hex");
   const safeName = migName.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80) || "unknown";
 
@@ -517,7 +527,8 @@ export function evaluateMigrationApply({
         `If this migration is genuinely meant to ship, MOVE THE FILE into supabase/migrations/ as a ` +
         `tracked, reviewable change and take it through review — do not route around this by pasting the ` +
         `body under a canonical-looking name. If it is parked or rejected, it is not meant to ship: check ` +
-        `docs/manual/DECISION_LOG.md and docs/manual/KNOWN_ISSUES.md before doing anything else.`);
+        `docs/manual/DECISION_LOG.md, docs/manual/KNOWN_ISSUES.md and their decision-log.d/ and ` +
+        `known-issues.d/ folders before doing anything else.`);
     }
     migrationSourceFile = source.file;
   }
@@ -882,7 +893,7 @@ export function evaluateMigrationApply({
       `MIGRATION APPLY GUARD: an autopilot flag exists but is EXPIRED or malformed — the hands-free ` +
       `authorization for this run has LAPSED, and no one is confirmed present. ALL migration applies ` +
       `are parked (benign ones too). PARK the migration (scripts/.staging-migrations/ + a ` +
-      `docs/manual/KNOWN_ISSUES.md note) and wait for Mason: he can re-arm ` +
+      `docs/manual/known-issues.d/ note) and wait for Mason: he can re-arm ` +
       `(node .claude/hooks/autopilot-arm.mjs --hours N) or disarm in person (--off). ` +
       `Do NOT delete or rewrite the flag yourself to get past this.`);
   }
@@ -905,6 +916,7 @@ export function evaluateMigrationApply({
   // reviewer proofs, Sol proof and landing gate as every other migration, and the
   // approval itself is checked last, against the landing gate's PR and head.
   let ownerApprovalCandidates = null;
+  let ownerApprovalDirs = [];
   let parked = [];
   if (migQuery) {
     // The migration files that sort before this one: the history the rewrite and
@@ -920,9 +932,9 @@ export function evaluateMigrationApply({
       `this exact file is fresh, run \`node scripts/owner-approve-migration.mjs supabase/migrations/${migName || "<file>"}.sql\` ` +
       `from the PR's checkout, show Mason the plain-English summary it prints, word for word and alone, as the last ` +
       `message of your turn (explain the change BEFORE running the script: text in the same reply joins the summary and his ` +
-      `plain reply is refused), and ask him to reply \`I approve\` (he can do it from his ` +
-      `phone; \`approve <code>\` also works), then ` +
-      `apply within 30 minutes of his reply through ` +
+      `plain reply is refused), and ask him to reply \`yes\` (he can do it from his ` +
+      `phone, hours ahead; \`approve <code>\` also works), then ` +
+      `apply within 24 hours of his reply through ` +
       `\`node scripts/apply-migration-file.mjs\` (the MCP apply tool never accepts it). Do NOT write, copy or ` +
       `edit an approval or request file yourself, and never send the reply on his behalf; only his own message counts.`;
     const refusals = {
@@ -934,7 +946,7 @@ export function evaluateMigrationApply({
         `Mason's autonomous-landing rule (2026-09-26), which keeps the settled 2026-07-13 refusal — because ` +
         `deleted data has no point-in-time recovery on this Supabase plan, and no agent-run command can ` +
         `prove that Mason approved this exact migration (Sol HIGH, 2026-09-26). PARK it ` +
-        `(scripts/.staging-migrations/ + a docs/manual/KNOWN_ISSUES.md entry with the plain-English risk) ` +
+        `(scripts/.staging-migrations/ + a docs/manual/known-issues.d/ entry with the plain-English risk) ` +
         `and hand it to Mason. Do NOT disarm autopilot, rename, split or rewrite the SQL to route around ` +
         `this (an EXPIRED flag also refuses, deliberately).`,
       // Sol HIGH, round 11; Mason's in-chat choice 2026-09-27: "Data rewrites wait".
@@ -962,7 +974,10 @@ export function evaluateMigrationApply({
     if (needsOwner.length) {
       const refusal = refusals[needsOwner[0].category](needsOwner[0]) + OWNER_ROUTE;
       if (!ownerApprovalDoor) return block(refusal);
-      ownerApprovalCandidates = findOwnerApprovals(proofDirs, safeName);
+      // Mason's approval may sit in any checkout (2026-11-23: a merge captain carries his yes); it is
+      // bound to the exact file, PR and findings, so a sibling's copy can only authorize this apply.
+      ownerApprovalDirs = [...new Set([...proofDirs, ...proofSearchDirs(projectDir, listWorktrees)])];
+      ownerApprovalCandidates = findOwnerApprovals(ownerApprovalDirs, safeName);
       if (!ownerApprovalCandidates.length) {
         return block(`${refusal}\n\nNo approval from Mason was found for it (${approvalFileName(safeName)}).`);
       }
@@ -1187,7 +1202,7 @@ export function evaluateMigrationApply({
         sessionId: ownerSessionId,
       };
       let usedNonces;
-      try { usedNonces = readUsedNonces(proofDirs); }
+      try { usedNonces = readUsedNonces(ownerApprovalDirs); }
       catch (error) {
         return block(`OWNER APPROVAL GUARD: could not read which approvals were already used (${error?.message || error}). Refusing "${migName}" (fail closed).`);
       }

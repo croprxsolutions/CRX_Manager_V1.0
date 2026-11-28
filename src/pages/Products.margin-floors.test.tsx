@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   fetchMarginFloors: vi.fn(),
   setMarginFloors: vi.fn(),
+  setupWorkbookSaved: null as null | (() => void),
 }));
 
 const product = {
@@ -69,7 +70,9 @@ vi.mock('../lib/productPricing', async (importOriginal) => ({
   createPricingWorkbookExport: vi.fn(),
 }));
 vi.mock('../components/products/BulkProductImport', () => ({ default: () => null }));
-vi.mock('../components/products/ProductSetupWorkbookModal', () => ({ default: () => null }));
+vi.mock('../components/products/ProductSetupWorkbookModal', () => ({
+  default: ({ onSaved }: { onSaved: () => void }) => { mocks.setupWorkbookSaved = onSaved; return null; },
+}));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('../lib/costFields', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/costFields')>()),
@@ -88,6 +91,15 @@ vi.mock('../components/products/ProductsMobileList', async () => {
   );
   return { ...actual, default: () => null };
 });
+vi.mock('../lib/productParents', () => ({ getProductParents: async () => [], searchProductParents: async () => [] }));
+vi.mock('../lib/epaBatchFill', () => ({ fetchBrandEpaOwners: async () => ({ parentIds: new Set(), productIds: new Set() }) }));
+vi.mock('../lib/productSetup', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/productSetup')>()),
+  listProductCategories: async () => [
+    { name: 'Herbicide', is_active: true, sort_order: 10 },
+    { name: 'Seed', is_active: true, sort_order: 20 },
+  ],
+}));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 
 import Products from './Products';
@@ -185,6 +197,8 @@ describe('Products list margin floors', () => {
     mocks.fetchMarginFloors.mockResolvedValue(new Map([[product.id, 0.15], [otherProduct.id, 0.2]]));
     const input = await openFloorEditor();
     mocks.productsError = new Error('offline');
+    // The floors read after the save returns the saved floor.
+    mocks.fetchMarginFloors.mockResolvedValue(new Map([[product.id, 0.16], [otherProduct.id, 0.2]]));
     fireEvent.change(input, { target: { value: '16' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save (1)' }));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
@@ -192,18 +206,72 @@ describe('Products list margin floors', () => {
     expect(await screen.findByText('16%')).toBeInTheDocument();
     expect(screen.getByText('20%')).toBeInTheDocument();
     expect(screen.queryByTitle('Margin floors could not be loaded')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+    // The old rows stay on screen, but editing waits for a fresh list.
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load the latest product list.');
+    expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeInTheDocument();
+    mocks.productsError = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^edit$/i }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect((screen.getByLabelText('Margin floor percent for Floor Product') as HTMLInputElement).value).toBe('16');
     expect((screen.getByLabelText('Margin floor percent for Other Product') as HTMLInputElement).value).toBe('20');
+  });
+
+  it('refuses a floor draft typed before a floors re-read failed (#2160)', async () => {
+    const input = await openFloorEditor();
+    fireEvent.change(input, { target: { value: '16' } });
+    // A setup-workbook save re-reads the list and floors while the draft is open; the floors read fails.
+    mocks.fetchMarginFloors.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { mocks.setupWorkbookSaved?.(); });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load margin floors.');
+    fireEvent.click(screen.getByRole('button', { name: 'Save (1)' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'error', 'Margin floors have not loaded. Use Try again, then enter the floor changes again.'));
+    expect(mocks.setMarginFloors).not.toHaveBeenCalled();
+  });
+
+  it('refuses a floor draft typed before a floors failure even after Try again recovers (#2308)', async () => {
+    const input = await openFloorEditor();
+    fireEvent.change(input, { target: { value: '16' } });
+    mocks.fetchMarginFloors.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { mocks.setupWorkbookSaved?.(); });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load margin floors.');
+    // Try again reads the floors (another admin may have changed one meanwhile); the old draft must not save.
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Save (1)' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'error', 'Margin floors were read again after a failure. Cancel, then enter the floor changes again.'));
+    expect(mocks.setMarginFloors).not.toHaveBeenCalled();
+    // After Cancel, a new edit saves normally.
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard edits' }));
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+    const again = screen.getByLabelText('Margin floor percent for Floor Product') as HTMLInputElement;
+    fireEvent.change(again, { target: { value: '17' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save (1)' }));
+    await waitFor(() => expect(mocks.setMarginFloors).toHaveBeenCalled());
   });
 
   it('keeps the catalog when floors fail to load, with the floor column read-only', async () => {
     mocks.fetchMarginFloors.mockRejectedValue(new Error('offline'));
     render(<Products />);
     expect(await screen.findByText('Floor Product')).toBeInTheDocument();
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/could not be loaded/)));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load margin floors.');
     fireEvent.click(screen.getByRole('button', { name: /margins/i }));
+    expect(screen.getByTitle('Margin floors could not be loaded')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
     expect(screen.queryByLabelText('Margin floor percent for Floor Product')).not.toBeInTheDocument();
+  });
+
+  it('loads the floors on Try again after they failed, and the floor becomes editable', async () => {
+    mocks.fetchMarginFloors.mockRejectedValueOnce(new Error('offline'));
+    render(<Products />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /margins/i }));
+    expect(screen.getByText('15%')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+    expect((screen.getByLabelText('Margin floor percent for Floor Product') as HTMLInputElement).value).toBe('15');
   });
 });

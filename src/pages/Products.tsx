@@ -17,7 +17,8 @@ import PricingSourceReasonModal, { type PricingSourceReason } from '../component
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, supabaseUntyped, sanitizeError, checkMutationResult, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
-import { isSetupIncomplete, listProductCategories, type SetupFilter } from '../lib/productSetup';
+import { epaCoveredProductIds, isSetupIncomplete, listProductCategories, type SetupFilter } from '../lib/productSetup';
+import { fetchBrandEpaOwners } from '../lib/epaBatchFill';
 import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
 import { logActivity } from '../lib/activityLogger';
@@ -30,6 +31,7 @@ import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import ProductRateLockControl from '../components/products/ProductRateLockControl';
 import ProductSetupWorkbookModal from '../components/products/ProductSetupWorkbookModal';
+import BrandDocumentFixList from '../components/products/BrandDocumentFixList';
 import RateReviewWorkbookModal from '../components/products/RateReviewWorkbookModal';
 import { loadProductRateLock } from '../lib/productRateLock';
 import type { Product, ProductCategory, ProductRateLock, SalesSheetFormat } from '../types';
@@ -38,6 +40,7 @@ import {
   approvePricingChangeSet,
   createPricingWorkbookExport,
   defaultPricingMode,
+  getPricingWorkbookExportRefusalReason,
   formatPricingMarginPercent,
   pricingDollarInputToCents,
   pricingMarginTextIsValid,
@@ -51,8 +54,11 @@ import {
 } from '../lib/productPricing';
 import {
   groupedUseTimingRefusal,
+  isPriceSheetRefusal,
   MAX_PRICING_WORKBOOK_FILE_BYTES,
   MAX_PRICING_WORKBOOK_ROWS,
+  priceSheetReasonText,
+  priceSheetRefusalText,
 } from '../lib/productPricingWorkbook';
 import {
   generateProductPricingWorkbookWithSupplierEvidence,
@@ -83,7 +89,8 @@ import {
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { matchesProductSearch } from '../lib/productSearch';
-import { useProductParents } from '../lib/productParents';
+import { getProductParents, type ParentSearchIndex, type ProductParent } from '../lib/productParents';
+import { useLoad, type LoadState } from '../hooks/useLoad';
 
 const INLINE_PRICING_FIELDS = new Set([
   'pricing_mode',
@@ -144,6 +151,41 @@ function storedMarginPercent(value: number | null | undefined): string | null {
   return value == null ? null : formatPricingMarginPercent(value);
 }
 
+const NO_ROWS: never[] = [];
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/** A read that failed, or whose last refresh failed (its data may be out of date). */
+function readFailed(read: LoadState<unknown>): boolean {
+  return read.status === 'failed' || (read.status === 'loaded' && read.stale);
+}
+
+// Every product, page by page: PostgREST caps one response (default 1000), so one read would silently truncate.
+async function readProductList(isAdmin: boolean, isCurrent: () => boolean): Promise<Product[]> {
+  const PAGE_SIZE = 1000;
+  const all: Product[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from('products')
+      .select(PRODUCT_COLUMNS)
+      .order('product_name')
+      .order('id')
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    if (!Array.isArray(data)) throw new Error('The product list came back without rows.');
+    if (!isCurrent()) throw new Error('A newer product list read started.');
+    all.push(...(data as Product[]));
+    if (data.length < PAGE_SIZE) break;
+  }
+  // Cost is admin-only (Mason, 2026-10-15).
+  return withAdminCosts('products', all, isAdmin);
+}
+
+async function readProductParents(): Promise<ProductParent[]> {
+  const parents = await getProductParents(null);
+  if (!Array.isArray(parents)) throw new Error('The product groups came back without a list.');
+  return parents;
+}
+
 /** A tier's net margin under its price; red with "under floor" when below the product's floor. */
 function NetMarginNote({ margin, floor }: { margin: number; floor: number | undefined }) {
   const under = isUnderMarginFloor(margin, floor);
@@ -154,30 +196,112 @@ function NetMarginNote({ margin, floor }: { margin: number; floor: number | unde
   );
 }
 
+/**
+ * A price sheet upload's error message. For the server's combined refusal the database names the one reason;
+ * NONE, an unknown code or a failed lookup keeps the general message.
+ */
+async function priceSheetUploadErrorText(
+  error: unknown,
+  exportId: string | null,
+  expiresAt: string | null,
+): Promise<string> {
+  const message = (expiresAt && priceSheetRefusalText(error, expiresAt)) || sanitizeError(error);
+  if (!exportId || !isPriceSheetRefusal(error)) return message;
+  const reason = await getPricingWorkbookExportRefusalReason(exportId).catch((lookupError: unknown) => {
+    // Sentry keeps only a breadcrumb's category (src/lib/sentry.ts), so the category tells a timeout from a failure.
+    const timedOut = lookupError instanceof Error && lookupError.name === 'TimeoutError';
+    Sentry.addBreadcrumb({ category: timedOut ? 'pricing.refusal_reason_timeout' : 'pricing.refusal_reason_failed', level: 'warning' });
+    return null;
+  });
+  return (reason && priceSheetReasonText(reason)) || message;
+}
+
 export default function Products() {
   const { role, profile } = useAuth();
   const navigate = useNavigate();
   const { toast } = useToast();
-  const [products, setProducts] = useState<ProductListRow[]>([]);
+  const canBulkAction = role === 'admin' || role === 'sales_rep';
+  const isAdmin = role === 'admin';
+
+  // The page's reads. A failed one says so with Try again; an action that needs it stays off until it loads.
+  // The key names the role, so a role change never keeps rows read without (or with) cost.
+  const productsRead = useLoad(`products:${isAdmin ? 'admin' : 'staff'}`,
+    (isCurrent) => readProductList(isAdmin, isCurrent), { report: {} });
+  // Floors (admin-only) only add warnings: without them the floor column shows "?" and stays read-only.
+  const floorsRead = useLoad(isAdmin ? 'product-margin-floors' : null, fetchMarginFloors,
+    { report: { extra: { context: 'load_product_margin_floors' } } });
+  const categoriesRead = useLoad<ProductCategory[]>('product-categories', listProductCategories, { report: {} });
   // Grouped sizes take category from their parent (PAR-1); a parent's name or nickname finds its sizes.
   const [parentsReload, setParentsReload] = useState(0);
-  const { byProduct: parentByProduct, index: parentIndex } = useProductParents(parentsReload);
+  const parentsRead = useLoad('product-parents', readProductParents,
+    { refreshToken: parentsReload, report: { extra: { context: 'get_product_parents' } } });
+  // Generics keep their EPA numbers on their brands; until this loads, the badge checks the product's own number only.
+  const brandEpaRead = useLoad('product-brand-epa-owners', fetchBrandEpaOwners, { report: { extra: { context: 'brand_epa_owners' } } });
+
+  const loadError = productsRead.status === 'failed';
+  // A failed refresh keeps the old rows on screen; actions on them wait for a fresh list.
+  const listStale = productsRead.status === 'loaded' && productsRead.stale;
+  const listBlocked = loadError || listStale;
+  const categoriesReady = !readFailed(categoriesRead) && categoriesRead.status === 'loaded';
+  // Without the groups the page cannot tell which sizes take their category from a parent.
+  const parentsReady = !readFailed(parentsRead) && parentsRead.status === 'loaded';
+  const floorsFailed = isAdmin && readFailed(floorsRead);
+  const loadedProducts = productsRead.status === 'loaded' ? productsRead.data : NO_ROWS;
+  const loadedFloors = floorsRead.status === 'loaded' && !floorsRead.stale ? floorsRead.data : null;
+  const categoryChoices = categoriesRead.status === 'loaded' ? categoriesRead.data : NO_ROWS;
+  const parents = parentsRead.status === 'loaded' ? parentsRead.data : NO_ROWS;
+  const brandEpaData = brandEpaRead.status === 'loaded' ? brandEpaRead.data : null;
+
+  const epaCovered = useMemo(() => epaCoveredProductIds(parents, loadedProducts,
+    brandEpaData?.parentIds ?? NO_IDS,
+    brandEpaData?.productIds ?? NO_IDS), [parents, loadedProducts, brandEpaData]);
+  const setupIncomplete = useCallback((row: Product) => isSetupIncomplete(row, epaCovered), [epaCovered]);
+
+  const { parentByProduct, parentIndex } = useMemo(() => {
+    const byProduct = new Map<string, ProductParent>();
+    const index = new Map<string, { name: string; nickname: string | null }>();
+    for (const parent of parents) {
+      for (const size of parent.sizes) {
+        byProduct.set(size.product_id, parent);
+        index.set(size.product_id, { name: parent.name, nickname: parent.nickname });
+      }
+    }
+    return { parentByProduct: byProduct as ReadonlyMap<string, ProductParent>, parentIndex: index as ParentSearchIndex };
+  }, [parents]);
   // Product id → parent name, for the pricing workbook's grouped rows.
   const groupedParentNames = useMemo(
     () => new Map([...parentByProduct].map(([productId, parent]) => [productId, parent.name])),
     [parentByProduct],
   );
   const searchProducts = useCallback((row: ProductListRow, search: string) => matchesProductSearch(row, search, parentIndex), [parentIndex]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+
+  // Floors this page just saved, kept until the floors are read again, so they stay known if that read fails.
+  const [savedFloors, setSavedFloors] = useState<ReadonlyMap<string, number | null>>(new Map());
+  const marginFloors = useMemo(() => {
+    const floors = new Map(loadedFloors ?? []);
+    for (const [productId, floor] of savedFloors) {
+      if (floor === null) floors.delete(productId);
+      else floors.set(productId, floor);
+    }
+    return floors;
+  }, [loadedFloors, savedFloors]);
+  const marginFloorsLoadFailed = isAdmin && loadedFloors === null;
+  // The floor rides on each row as typed text, so the inline editor can tell a real edit from
+  // the stored value (clearing a floor included).
+  const products = useMemo<ProductListRow[]>(
+    () => loadedProducts.map((p) => ({ ...p, [MARGIN_FLOOR_FIELD]: formatMarginFloorPercent(marginFloors.get(p.id)) })),
+    [loadedProducts, marginFloors],
+  );
+  const categories = useMemo(() => [...new Set(loadedProducts.map((p) => p.category).filter(Boolean))].sort() as string[], [loadedProducts]);
+  const vendors = useMemo(() => [...new Set(loadedProducts.map((p) => p.vendor).filter(Boolean))].sort() as string[], [loadedProducts]);
+
   const [rateLock, setRateLock] = useState<ProductRateLock | null>(null);
   const [categoryFilter, setCategoryFilter] = useState('');
   const [vendorFilter, setVendorFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
   const [setupFilter, setSetupFilter] = useState<SetupFilter>('');
-  const [categories, setCategories] = useState<string[]>([]);
-  const [categoryChoices, setCategoryChoices] = useState<ProductCategory[]>([]);
-  const [vendors, setVendors] = useState<string[]>([]);
+  // The table owns its search box; it reports the text so the price sheet can match what the table shows.
+  const [tableSearch, setTableSearch] = useState('');
   const [bulkProductImportOpen, setBulkProductImportOpen] = useState(false);
   const [setupWorkbookOpen, setSetupWorkbookOpen] = useState(false);
   const [rateReviewOpen, setRateReviewOpen] = useState(false);
@@ -197,12 +321,25 @@ export default function Products() {
   // Inline price edits waiting for their source and reason before the preview.
   const [pendingInlineRows, setPendingInlineRows] = useState<PricingPreviewInputRow[] | null>(null);
   const [previewingInline, setPreviewingInline] = useState(false);
-  const [quickPriceProductId, setQuickPriceProductId] = useState<string | null>(null);
+  // The pricing version the phone's Change price form opened on: a newer one refuses the form's old amounts.
+  const [quickPrice, setQuickPrice] = useState<{ id: string; version: number | null } | null>(null);
   const [applyingPricing, setApplyingPricing] = useState(false);
   const [workbookBusy, setWorkbookBusy] = useState(false);
   const [tableRevision, setTableRevision] = useState(0);
   const [isEditingProducts, setIsEditingProducts] = useState(false);
+  // A floor read failed while the table was in edit mode: its floor drafts were typed against floors that may since
+  // have changed, so they stay unsaveable until the edit is cancelled or saved, even after Try again (#2308).
+  const [floorDraftsVoid, setFloorDraftsVoid] = useState(false);
+  if (floorsFailed && isEditingProducts && !floorDraftsVoid) setFloorDraftsVoid(true);
+  const changeEditMode = (editing: boolean) => {
+    setIsEditingProducts(editing);
+    if (!editing) setFloorDraftsVoid(false);
+  };
   const pricingWorkbookInputRef = useRef<HTMLInputElement>(null);
+  // Each price sheet upload's number: only the latest chosen file may show a review or a message.
+  const pricingUploadSeq = useRef(0);
+  // Leaving the page retires any upload still waiting, so its late message never shows on a later visit.
+  useEffect(() => () => { pricingUploadSeq.current += 1; }, []);
 
   const previewPricingIdem = useIdempotencyKey('preview_product_pricing_changes', profile?.id || '');
   const approvePricingIdem = useIdempotencyKey('approve_pricing_change_set', profile?.id || '');
@@ -210,102 +347,6 @@ export default function Products() {
   const exportPricingIdem = useIdempotencyKey('create_pricing_workbook_export', profile?.id || '');
   const marginFloorIdem = useIdempotencyKey('set_product_margin_floors', profile?.id || '');
   const productActiveIdem = useIdempotencyKey('set_product_active', profile?.id || '');
-  const [marginFloors, setMarginFloorsByProduct] = useState<Map<string, number>>(new Map());
-  const [marginFloorsLoadFailed, setMarginFloorsLoadFailed] = useState(false);
-  // Products whose floor this page just saved, so it is known even while the floors failed to load.
-  const [marginFloorsKnownFromSave, setMarginFloorsKnownFromSave] = useState<Set<string>>(new Set());
-
-  const canBulkAction = role === 'admin' || role === 'sales_rep';
-  const isAdmin = role === 'admin';
-
-  // Only the newest load may install rows: a role change re-runs the loader while an older
-  // (possibly cost-less) load is still in flight (Luna round 2).
-  const loadSeqRef = useRef(0);
-  const fetchProducts = useCallback(async (reportError = true): Promise<boolean> => {
-    const seq = ++loadSeqRef.current;
-    // A failed load hides the rows, so an open Deactivate dialog for a hidden selection closes too.
-    const failLoad = () => {
-      setLoadError(true);
-      activeReviewSeq.current += 1;
-      setActiveReview(null);
-    };
-    // Paginate so the master catalog never silently truncates as the catalog grows.
-    // PostgREST caps a single response (default 1000), so we page through with .range().
-    const PAGE_SIZE = 1000;
-    const all: Product[] = [];
-    for (let from = 0; ; from += PAGE_SIZE) {
-      const { data, error } = await supabase
-        .from('products')
-        .select(PRODUCT_COLUMNS)
-        .order('product_name')
-        .order('id')
-        .range(from, from + PAGE_SIZE - 1);
-      if (seq !== loadSeqRef.current) return false;
-      if (error) {
-        Sentry.captureException(error);
-        // A silent reload's caller keeps the rows on screen and explains the failure itself.
-        if (reportError) toast('error', 'Failed to load products. Please try again.');
-        if (reportError) failLoad();
-        setLoading(false);
-        return false;
-      }
-      const batch = (data || []) as Product[];
-      all.push(...batch);
-      if (batch.length < PAGE_SIZE) break;
-    }
-    // Cost is admin-only (Mason, 2026-10-15).
-    let prods: Product[];
-    try {
-      prods = await withAdminCosts('products', all, isAdmin);
-    } catch (costError) {
-      Sentry.captureException(costError);
-      if (seq !== loadSeqRef.current) return false;
-      if (reportError) toast('error', 'Failed to load products. Please try again.');
-      if (reportError) failLoad();
-      setLoading(false);
-      return false;
-    }
-    // Margin floors (admin-only) only add warnings: a failed read keeps the catalog and says so.
-    let floors = new Map<string, number>();
-    let floorsFailed = false;
-    if (isAdmin) {
-      try {
-        floors = await fetchMarginFloors();
-      } catch (floorError) {
-        Sentry.captureException(floorError, { extra: { context: 'load_product_margin_floors' } });
-        floorsFailed = true;
-      }
-    }
-    if (seq !== loadSeqRef.current) return false;
-    // The floor rides on each row as typed text, so the inline editor can tell a real edit from
-    // the stored value (clearing a floor included).
-    setProducts(prods.map((p) => ({ ...p, [MARGIN_FLOOR_FIELD]: formatMarginFloorPercent(floors.get(p.id)) })));
-    setMarginFloorsByProduct(floors);
-    setMarginFloorsKnownFromSave(new Set());
-    setMarginFloorsLoadFailed(floorsFailed);
-    if (floorsFailed && reportError) toast('warning', 'Margin floors could not be loaded. Floor warnings are hidden until you refresh.');
-    setLoadError(false);
-
-    const cats = [...new Set(prods.map((p) => p.category).filter(Boolean))] as string[];
-    const vends = [...new Set(prods.map((p) => p.vendor).filter(Boolean))] as string[];
-    setCategories(cats.sort());
-    setVendors(vends.sort());
-    setLoading(false);
-    // The rows are installed either way, but a silent reload's caller must still say the floors
-    // are missing (its own warning), so a failed floor read is not reported as a clean reload.
-    return !floorsFailed;
-  }, [isAdmin, toast]);
-
-  useEffect(() => {
-    void fetchProducts();
-  }, [fetchProducts]);
-
-  useEffect(() => {
-    listProductCategories().then(setCategoryChoices).catch((error: unknown) => {
-      Sentry.captureException(error);
-      toast('error', 'Could not load product categories. Refresh before editing a category.');
-    });
-  }, [toast]);
 
   const [rateLockFailed, setRateLockFailed] = useState(false);
   const loadRateLock = useCallback(() => {
@@ -319,11 +360,6 @@ export default function Products() {
   }, []);
   useEffect(loadRateLock, [loadRateLock]);
 
-  const retryProducts = () => {
-    setLoading(true);
-    void fetchProducts();
-  };
-
   const listFiltered = products.filter((p) => {
     if (categoryFilter && p.category !== categoryFilter) return false;
     if (vendorFilter && p.vendor !== vendorFilter) return false;
@@ -331,8 +367,8 @@ export default function Products() {
     if (statusFilter === 'inactive' && p.is_active) return false;
     return true;
   });
-  const incompleteCount = listFiltered.filter(isSetupIncomplete).length;
-  const filtered = setupFilter === 'incomplete' ? listFiltered.filter(isSetupIncomplete) : listFiltered;
+  const incompleteCount = listFiltered.filter(setupIncomplete).length;
+  const filtered = setupFilter === 'incomplete' ? listFiltered.filter(setupIncomplete) : listFiltered;
 
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
     useRowSelection({
@@ -515,7 +551,7 @@ export default function Products() {
   };
 
   const startActiveReview = async (ids: string[], active: boolean) => {
-    if (!isAdmin || loadError || isEditingProducts || ids.length === 0) return;
+    if (!isAdmin || listBlocked || isEditingProducts || ids.length === 0) return;
     if (ids.length > MAX_ACTIVE_CHANGE_PRODUCTS) {
       toast('error', `Turn on or off at most ${MAX_ACTIVE_CHANGE_PRODUCTS} Products at a time. Narrow the filters or select a smaller batch.`);
       return;
@@ -545,8 +581,47 @@ export default function Products() {
     setActiveReview(null);
   };
 
+  // Only the newest read applies, so a floor read that applied replaces whatever this page saved before it started.
+  const reloadFloors = async () => {
+    const floors = await floorsRead.reload();
+    if (floors.status === 'applied') setSavedFloors(new Map());
+    return floors;
+  };
+  const reloadProducts = async () => {
+    const list = await productsRead.reload();
+    // The rows a Deactivate review, the Download menu or a sales sheet was opened for are no longer known
+    // to be current; they close rather than reopen by themselves after Try again.
+    if (list.status === 'failed') {
+      closeActiveReview();
+      setExportMenuOpen(false);
+      setSalesSheetFormat(null);
+    }
+    return list;
+  };
+  /** Read the list (and an admin's floors) again; false when either read failed. A superseded read is not a
+   * failure: the newer read that replaced it shows its own result. */
+  const reloadList = async (): Promise<boolean> => {
+    const [list, floors] = await Promise.all([reloadProducts(), isAdmin ? reloadFloors() : Promise.resolve(null)]);
+    return list.status !== 'failed' && floors?.status !== 'failed';
+  };
+  const retryProducts = () => { void reloadList(); };
+  const failedReadNames = [
+    listStale && 'the latest product list',
+    floorsFailed && 'margin floors',
+    readFailed(categoriesRead) && 'product categories',
+    readFailed(parentsRead) && 'product groups',
+    readFailed(brandEpaRead) && 'brand EPA numbers',
+  ].filter(Boolean);
+  const retryFailedReads = () => {
+    if (listStale) void reloadProducts();
+    if (floorsFailed) void reloadFloors();
+    if (readFailed(categoriesRead)) void categoriesRead.reload();
+    if (readFailed(parentsRead)) void parentsRead.reload();
+    if (readFailed(brandEpaRead)) void brandEpaRead.reload();
+  };
+
   const applyActiveReview = async () => {
-    if (!activeReview || activeReview.result.blockers.length > 0 || loadError || deactivating) return;
+    if (!activeReview || activeReview.result.blockers.length > 0 || listBlocked || deactivating) return;
     const { ids, active, scope, result } = activeReview;
     await runCriticalAction({
       action: async () => {
@@ -592,7 +667,7 @@ export default function Products() {
       onSuccess: () => {
         productActiveIdem.resetKeyFor(scope);
         clearSelection();
-        fetchProducts();
+        void reloadList();
         closeActiveReview();
       },
     });
@@ -691,29 +766,13 @@ export default function Products() {
       throw new Error(marginFloorErrorMessage(err));
     }
     marginFloorIdem.resetKeyFor(scope);
-    const reloaded = await fetchProducts(false);
+    // Show what was saved rather than the old floors until the floors are read again, so nobody
+    // re-enters them if that read fails (the other products' floors then show "?" and stay read-only).
+    setSavedFloors((current) => new Map([...current, ...floorChanges.map((change) =>
+      // A decimal shift, not "/ 100", so 0.07 becomes exactly 0.0007 as the database stores it.
+      [change.productId, change.marginFloorPercent == null ? null : Number(`${change.marginFloorPercent}e-2`)] as const)]));
+    const reloaded = await reloadList();
     if (!reloaded) {
-      // Show what was saved rather than the old floors, so nobody re-enters them. Only the saved
-      // products change: the rest keep whatever the failed reload left (the earlier floors if the
-      // products failed, none if the floors failed, where they show "?" and stay read-only).
-      const changedIds = new Set(floorChanges.map((change) => change.productId));
-      const savedPercent = new Map(floorChanges.map((change) => [change.productId, change.marginFloorPercent]));
-      const savedFloor = (productId: string) => {
-        const percent = savedPercent.get(productId);
-        return percent == null ? undefined : percent / 100;
-      };
-      setMarginFloorsByProduct((current) => {
-        const next = new Map([...current].filter(([productId]) => !changedIds.has(productId)));
-        for (const productId of changedIds) {
-          const floor = savedFloor(productId);
-          if (floor !== undefined) next.set(productId, floor);
-        }
-        return next;
-      });
-      setMarginFloorsKnownFromSave(changedIds);
-      setProducts((rows) => rows.map((p) => (changedIds.has(p.id)
-        ? { ...p, [MARGIN_FLOOR_FIELD]: formatMarginFloorPercent(savedFloor(p.id)) }
-        : p)));
       toast('warning', 'Margin floors were saved, but the list could not be reloaded. Refresh this page.');
     } else if (result.changed_count === 0) {
       toast('info', 'The margin floors are unchanged.');
@@ -725,6 +784,7 @@ export default function Products() {
 
   const handleBulkSave = async (changes: Map<string, Record<string, unknown>>): Promise<void | boolean> => {
     try {
+      if (listStale) throw new Error('The product list could not be refreshed. Use Try again before saving.');
       let hasPricing = false;
       let hasNonpricing = false;
       let hasFloor = false;
@@ -735,6 +795,9 @@ export default function Products() {
       }
       for (const [productId, fields] of changes) {
         const original = products.find((item) => item.id === productId);
+        if ('category' in fields && original && (fields.category || null) !== original.category && (!categoriesReady || !parentsReady)) {
+          throw new Error('Product categories or groups have not loaded. Use Try again before changing a category.');
+        }
         const parent = parentByProduct.get(productId);
         if ('category' in fields && original && parent && (fields.category || null) !== original.category) {
           throw new Error(`${original.product_name}'s category is set on parent "${parent.name}". Change it on the product page's Parent panel.`);
@@ -749,6 +812,9 @@ export default function Products() {
         throw new Error('Save margin floors on their own. Cancel, change only the floors, then save again.');
       }
       if (hasFloor) {
+        // A draft typed before the floors read failed must not save over floors this page cannot show (#2160).
+        if (marginFloorsLoadFailed) throw new Error('Margin floors have not loaded. Use Try again, then enter the floor changes again.');
+        if (floorDraftsVoid) throw new Error('Margin floors were read again after a failure. Cancel, then enter the floor changes again.');
         return await saveMarginFloors(changes);
       }
 
@@ -834,7 +900,7 @@ export default function Products() {
       if (profile) {
         logActivity({ event: 'products_bulk_updated', description: `${changes.size} product(s) updated via inline edit`, performedBy: profile.id, entityType: 'product' });
       }
-      fetchProducts();
+      void reloadList();
       setParentsReload((n) => n + 1);
       return true;
     } catch (err: unknown) {
@@ -846,8 +912,13 @@ export default function Products() {
   // A phone's one-product change is an Edit table save of one row, so it gets the same row checks and review.
   // handleBulkSave shows its own refusal, and the modal stays open to fix it.
   const submitQuickPrice = (productId: string, fields: QuickPriceFields) => {
+    const current = products.find((product) => product.id === productId);
+    if (!current || current.pricing_version !== quickPrice?.version) {
+      toast('error', "This product's prices changed while the form was open. Close it and open Change price again.");
+      return;
+    }
     handleBulkSave(new Map([[productId, { ...fields, pricing_mode: 'price_driven' }]]))
-      .then(() => setQuickPriceProductId(null), () => undefined);
+      .then(() => setQuickPrice(null), () => undefined);
   };
 
   const previewInlinePricing = async ({ source, reason }: PricingSourceReason) => {
@@ -877,8 +948,10 @@ export default function Products() {
 
   // fullSheet: every active product, whatever the filters or selection (To-Do 0.1).
   const handleExportPricingWorkbook = async (fullSheet: boolean) => {
-    if (!profile) return;
-    const productIds = (fullSheet ? products : selectedRows.length > 0 ? selectedRows : filtered)
+    // The workbook marks grouped sizes, so it waits for the groups as well as a current list.
+    if (!profile || listBlocked || !parentsReady) return;
+    const shown = tableSearch ? filtered.filter((product) => searchProducts(product, tableSearch)) : filtered;
+    const productIds = (fullSheet ? products : selectedRows.length > 0 ? selectedRows : shown)
       .filter((product) => product.is_active)
       .map((product) => product.id);
     if (productIds.length === 0) {
@@ -911,7 +984,7 @@ export default function Products() {
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `crx-product-pricing-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      anchor.download = `crx-product-pricing-${todayInBusinessTz()}.xlsx`;
       anchor.click();
       URL.revokeObjectURL(url);
       exportPricingIdem.resetKeyFor(exportIntent);
@@ -924,21 +997,39 @@ export default function Products() {
   };
 
   const handlePricingWorkbookUpload = async (file: File) => {
-    if (!profile) return;
+    // Every chosen file is a new upload, even one refused below, so an earlier file's late answer is dropped.
+    const upload = ++pricingUploadSeq.current;
+    // An earlier file's review closes, so it cannot be applied after another file was chosen.
+    setPricingPreview(null);
+    setPricingSourceFile(null);
+    // The review refuses a grouped size's use timing, so it waits for the groups.
+    if (!profile || !parentsReady) {
+      // Clear the pick so the same file can be chosen again once the groups load (#2160).
+      setWorkbookBusy(false);
+      if (pricingWorkbookInputRef.current) pricingWorkbookInputRef.current.value = '';
+      if (profile) toast('error', 'Product groups have not loaded. Use Try again, then choose the file again.');
+      return;
+    }
     if (file.size > MAX_PRICING_WORKBOOK_FILE_BYTES) {
       toast(
         'error',
         `Pricing workbooks must be ${MAX_PRICING_WORKBOOK_FILE_BYTES / 1024 / 1024} MB or smaller.`,
       );
+      setWorkbookBusy(false);
       if (pricingWorkbookInputRef.current) pricingWorkbookInputRef.current.value = '';
       return;
     }
     setWorkbookBusy(true);
+    let expiresAt: string | null = null;
+    let exportId: string | null = null;
     try {
       const parsed = await parseProductPricingWorkbookWithSupplierEvidence(await file.arrayBuffer());
+      expiresAt = parsed.expiresAt;
+      exportId = parsed.exportId;
       const sourceFile: PricingSourceFile = { name: file.name, sha256: await sha256Hex(file) };
       // One key per exact request (the file's bytes decide the rows), as for the inline preview.
       const intent = JSON.stringify(['workbook', sourceFile.sha256]);
+      if (upload !== pricingUploadSeq.current) return;
       const preview = await previewProductPricingChanges({
         source: 'pricing_worksheet',
         exportId: parsed.exportId,
@@ -947,6 +1038,7 @@ export default function Products() {
         idempotencyKey: previewPricingIdem.getKeyFor(intent),
       });
       previewPricingIdem.resetKeyFor(intent);
+      if (upload !== pricingUploadSeq.current) return;
       // A grouped size's use timing is set on its parent; the database refuses it too.
       const groupedRefusal = groupedUseTimingRefusal(preview, groupedParentNames);
       if (groupedRefusal) {
@@ -956,10 +1048,15 @@ export default function Products() {
       setPricingSourceFile(sourceFile);
       setPricingPreview(preview);
     } catch (error) {
-      toast('error', sanitizeError(error));
+      if (upload !== pricingUploadSeq.current) return;
+      const message = await priceSheetUploadErrorText(error, exportId, expiresAt);
+      if (upload === pricingUploadSeq.current) toast('error', message);
     } finally {
-      setWorkbookBusy(false);
-      if (pricingWorkbookInputRef.current) pricingWorkbookInputRef.current.value = '';
+      // A later upload owns the busy state and the file input.
+      if (upload === pricingUploadSeq.current) {
+        setWorkbookBusy(false);
+        if (pricingWorkbookInputRef.current) pricingWorkbookInputRef.current.value = '';
+      }
     }
   };
 
@@ -992,7 +1089,7 @@ export default function Products() {
       setPricingPreview(null);
       setPricingSourceFile(null);
       setTableRevision((revision) => revision + 1);
-      const reloaded = await fetchProducts(false);
+      const reloaded = await reloadList();
       if (reloaded) {
         toast('success', `Applied pricing to ${result.applied_count} Product(s).`);
       } else {
@@ -1016,7 +1113,7 @@ export default function Products() {
         <div className="max-w-xs">
           <p className="font-medium text-nav-dark truncate">{row.product_name}</p>
           {row.sku && <p className="text-xs text-gray-400">{row.sku}</p>}
-          {isSetupIncomplete(row) && <Badge variant="warning" className="mt-1">Incomplete setup</Badge>}
+          {setupIncomplete(row) && <Badge variant="warning" className="mt-1">Incomplete setup</Badge>}
         </div>
       ),
     },
@@ -1033,7 +1130,9 @@ export default function Products() {
       ) : (
         <select aria-label="Category" value={String(getCellValue('category') ?? '')}
           onChange={(event) => setCellValue('category', event.target.value || null)}
-          disabled={categoryChoices.length === 0}
+          // A grouped size's category is its parent's, so without the groups no row's category is offered.
+          disabled={!categoriesReady || !parentsReady || categoryChoices.length === 0}
+          title={!categoriesReady || !parentsReady ? 'Product categories or groups have not loaded. Use Try again.' : undefined}
           className="w-full rounded border border-gray-200 bg-white px-2 py-1 text-sm text-nav-dark focus-visible:ring-2 focus-visible:ring-crx-green disabled:opacity-50">
           <option value="">—</option>
           {categoryChoices.filter((choice) => choice.is_active || choice.name === row.category).map((choice) => (
@@ -1110,8 +1209,9 @@ export default function Products() {
               );
             },
             render: (row: Product) => {
-              if (marginFloorsLoadFailed && !marginFloorsKnownFromSave.has(row.id)) {
-                return <span className="text-xs text-amber-700" title="Margin floors could not be loaded">?</span>;
+              if (marginFloorsLoadFailed && !savedFloors.has(row.id)) {
+                const why = floorsFailed ? 'Margin floors could not be loaded' : 'Loading margin floors';
+                return <span className="text-xs text-amber-700" title={why}>?</span>;
               }
               const floor = marginFloors.get(row.id);
               return (
@@ -1223,7 +1323,7 @@ export default function Products() {
       render: (row) => (
         <div className="flex items-center gap-2">
           <Badge variant={row.is_active ? 'success' : 'default'}>{row.is_active ? 'Active' : 'Inactive'}</Badge>
-          {isAdmin && <button type="button" disabled={isEditingProducts}
+          {isAdmin && <button type="button" disabled={isEditingProducts || listBlocked}
             className="min-h-8 rounded px-2 text-xs font-medium text-crx-green focus-visible:outline focus-visible:outline-2 focus-visible:outline-crx-green"
             onClick={(event) => { event.stopPropagation(); void startActiveReview([row.id], !row.is_active); }}
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>
@@ -1238,7 +1338,7 @@ export default function Products() {
     ? [checkboxCol as unknown as EditableColumn<Product>, ...dataColumns]
     : dataColumns;
 
-  if (loading) {
+  if (productsRead.status === 'loading' || productsRead.status === 'idle') {
     return (
       <div className="p-6">
         <SkeletonTable rows={8} />
@@ -1246,7 +1346,7 @@ export default function Products() {
     );
   }
 
-  const quickPriceProduct = products.find((product) => product.id === quickPriceProductId);
+  const quickPriceProduct = products.find((product) => product.id === quickPrice?.id);
 
   return (
     <div className="phone-touch space-y-4">
@@ -1256,7 +1356,7 @@ export default function Products() {
         actions={(
           <>
           {/* Bulk actions act on the selection, so they wait while the rows are hidden by a failed load. */}
-          {canBulkAction && !loadError && (
+          {canBulkAction && !listBlocked && (
             <div className="hidden md:block">
               <BulkActionBar
                 selectedCount={selectedCount}
@@ -1274,11 +1374,12 @@ export default function Products() {
               variant="secondary"
               icon={<Download className="w-4 h-4" />}
               onClick={() => setExportMenuOpen((v) => !v)}
-              disabled={exporting || loadError || filtered.length === 0}
+              disabled={exporting || listBlocked || filtered.length === 0}
             >
               {exporting ? 'Exporting...' : 'Download'} <ChevronDown className="w-3 h-3 ml-1 inline" />
             </Button>
-            {exportMenuOpen && (
+            {/* Exports wait for a current list, so a failed refresh closes the menu too. */}
+            {exportMenuOpen && !listBlocked && (
               <>
                 <div className="fixed inset-0 z-40" role="presentation" onClick={() => setExportMenuOpen(false)} onKeyDown={() => setExportMenuOpen(false)} />
                 <div className="absolute right-0 mt-1 w-56 bg-white border border-gray-200 rounded-lg shadow-lg z-50 py-1">
@@ -1312,7 +1413,7 @@ export default function Products() {
                 icon={<FileSpreadsheet className="w-4 h-4" />}
                 onClick={() => void handleExportPricingWorkbook(true)}
                 loading={workbookBusy}
-                disabled={loadError || products.length === 0}
+                disabled={listBlocked || !parentsReady || products.length === 0}
                 title="Every active product, ignoring filters and selection"
               >
                 Full price sheet
@@ -1322,8 +1423,8 @@ export default function Products() {
                 icon={<FileSpreadsheet className="w-4 h-4" />}
                 onClick={() => void handleExportPricingWorkbook(false)}
                 loading={workbookBusy}
-                disabled={loadError || filtered.length === 0}
-                title="The selected products, or every active product the filters show"
+                disabled={listBlocked || !parentsReady || filtered.length === 0}
+                title="The selected products, or every active product the filters and search show"
               >
                 Pricing .xlsx
               </Button>
@@ -1331,7 +1432,7 @@ export default function Products() {
                 variant="secondary"
                 icon={<Upload className="w-4 h-4" />}
                 onClick={() => pricingWorkbookInputRef.current?.click()}
-                disabled={workbookBusy}
+                disabled={workbookBusy || !parentsReady}
               >
                 Review Pricing File
               </Button>
@@ -1360,6 +1461,7 @@ export default function Products() {
               >
                 Setup Workbook
               </Button>
+              <BrandDocumentFixList />
               <Button
                 variant="secondary"
                 icon={<FileSpreadsheet className="w-4 h-4" />}
@@ -1380,6 +1482,13 @@ export default function Products() {
         )}
       />
 
+      {failedReadNames.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+          <span>Could not load {failedReadNames.join(', ')}. Changes that need them stay off until they load.</span>
+          <Button size="sm" variant="secondary" onClick={retryFailedReads}>Try again</Button>
+        </div>
+      )}
+
       <Card padding={false}>
         <div
           data-testid="products-mobile-layout"
@@ -1398,10 +1507,11 @@ export default function Products() {
             setupFilter={setupFilter}
             onSetupFilterChange={setSetupFilter}
             onOpenProduct={(product) => navigate(`/products/${product.id}`)}
-            onChangePrice={isAdmin ? (product) => setQuickPriceProductId(product.id) : undefined}
+            onChangePrice={isAdmin && !listStale ? (product) => setQuickPrice({ id: product.id, version: products.find((row) => row.id === product.id)?.pricing_version ?? null }) : undefined}
             loadError={loadError}
             onRetry={retryProducts}
             parentIndex={parentIndex}
+            epaCovered={epaCovered}
           />
         </div>
         <div
@@ -1416,6 +1526,7 @@ export default function Products() {
             searchable
             searchPlaceholder="Search products..."
             searchMatcher={searchProducts}
+            onSearchChange={setTableSearch}
             onRowClick={(row) => navigate(`/products/${row.id}`)}
             emptyTitle={products.length > 0 ? 'No matching products' : 'No products yet'}
             emptyDescription={products.length > 0 ? 'Try a different search or filter' : 'Add your first product to get started'}
@@ -1426,11 +1537,10 @@ export default function Products() {
                 </Button>
               ) : undefined
             }
-            loading={loading}
             loadError={loadError}
             onRetry={retryProducts}
-            canEdit={isAdmin}
-            onEditModeChange={setIsEditingProducts}
+            canEdit={isAdmin && !listStale}
+            onEditModeChange={changeEditMode}
             onSave={handleBulkSave}
             headerActions={(
               <>
@@ -1497,7 +1607,7 @@ export default function Products() {
                   <option value="">Any setup</option>
                   <option value="incomplete">Incomplete setup ({incompleteCount})</option>
                 </select>
-                {canBulkAction && !loadError && filtered.some((p) => isAdmin || p.is_active) && (
+                {canBulkAction && !listBlocked && filtered.some((p) => isAdmin || p.is_active) && (
                   <button
                     onClick={toggleAll}
                     className="px-3 py-2 text-xs font-medium text-secondary hover:text-nav-dark transition-colors"
@@ -1518,7 +1628,7 @@ export default function Products() {
           open={setupWorkbookOpen}
           profileId={profile?.id ?? ''}
           onClose={() => setSetupWorkbookOpen(false)}
-          onSaved={() => { void fetchProducts(); }}
+          onSaved={() => { void reloadList(); }}
         />
       )}
       {isAdmin && (
@@ -1529,7 +1639,7 @@ export default function Products() {
         open={bulkProductImportOpen}
         onClose={() => setBulkProductImportOpen(false)}
         onSuccess={() => {
-          fetchProducts();
+          void reloadList();
           setBulkProductImportOpen(false);
         }}
       />
@@ -1538,7 +1648,7 @@ export default function Products() {
         <QuickPriceChangeModal
           key={quickPriceProduct.id}
           product={quickPriceProduct}
-          onClose={() => setQuickPriceProductId(null)}
+          onClose={() => setQuickPrice(null)}
           onSubmit={(fields) => submitQuickPrice(quickPriceProduct.id, fields)}
         />
       )}
@@ -1565,7 +1675,8 @@ export default function Products() {
         onSubmit={(value) => void previewInlinePricing(value)}
       />
 
-      {salesSheetFormat && (
+      {/* The sheet prints the list's prices, so it closes when a refresh fails. */}
+      {salesSheetFormat && !listBlocked && (
         <CustomerSalesSheetModal
           format={salesSheetFormat}
           products={filtered.filter((p) => p.is_active)}

@@ -1,6 +1,6 @@
 # Coding Guidelines
 
-Search `docs/manual/DECISION_LOG.md` by keyword before reopening a settled design choice, and `docs/manual/KNOWN_ISSUES.md` before claiming a problem is new. Both are long running logs: search them for the area you are touching; never read them whole.
+Search `docs/manual/DECISION_LOG.md` and `docs/manual/decision-log.d/` by keyword before reopening a settled design choice, and `docs/manual/KNOWN_ISSUES.md` and `docs/manual/known-issues.d/` before claiming a problem is new. Write a new entry as a new file in the `.d/` folder (its `README.md`), never into the big file. Both are long running logs: search them for the area you are touching; never read them whole.
 
 Read this for every code change. `AGENTS.md` carries the short always-loaded version; this file explains how to apply it.
 
@@ -18,7 +18,7 @@ The earlier third-party principles and Karpathy experiment-loop passage Mason as
 ## Make Surgical Changes
 
 - Every changed line should trace to the requested outcome, a required test, or a directly exposed defect.
-- Match existing style and reuse shared helpers, types, components, and database patterns.
+- Match existing style and reuse shared helpers, types, components, and database patterns: shared types from `src/types/index.ts`, `ConfirmModal` (never `confirm()`/`alert()`), toasts, Lucide icons, Tailwind CSS, and Sentry through `src/lib/sentry` (moved from `AGENTS.md` › CRX Hard Rules, 2026-11-25).
 - Do not add `any` or `@ts-ignore`. The existing `src/lib/reportPdf.ts` `columnStyles` cast is the one narrow compatibility exception; do not copy it elsewhere.
 - Do not reformat or refactor adjacent code merely because you would write it differently.
 - Remove imports, branches, helpers, and tests made obsolete by your change. Mention unrelated dead code; do not remove it unless asked.

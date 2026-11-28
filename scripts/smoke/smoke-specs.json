@@ -141,6 +141,13 @@
         "security"
       ]
     },
+    "reject_liquid_density_draft": {
+      "chain": "smoke-reject-liquid-density-draft.sql",
+      "container_prover": "prove-reject-liquid-density-draft-real-schema.mjs",
+      "description": "A different active admin rejects the pinned liquid draft with a reason. Rejecting leaves the approval and audit trail in place and permits a new draft. The receipt replays once per actor and request.",
+      "covers": ["reject_liquid_density_draft"],
+      "area": ["inventory", "security", "idempotency"]
+    },
     "fill_tote_from_bulk": {
       "chain": "smoke-tote_fill_from_bulk.sql",
       "container_prover": "prove-tote-fill-real-schema.mjs",
@@ -156,6 +163,29 @@
         "inventory",
         "security"
       ]
+    },
+    "approve_liquid_density_draft": {
+      "chain": "smoke-liquid-density-review.sql",
+      "container_prover": "prove-liquid-density-review-real-schema.mjs",
+      "description": "REQUIRES 20270307210000. With the switch closed, the new actions refuse while legacy approval remains usable. After cutover, liquid review confirms current brands and SDS links, enforces a different admin, keeps a waiting draft, and rechecks on brand joins. The disposable prover exercises both states.",
+      "covers": ["approve_liquid_density_draft", "submit_liquid_density_draft", "get_liquid_density_review", "approve_weights", "_write_parent_density", "liquid_density_review_open"],
+      "area": ["inventory", "security", "idempotency"]
+    },
+    "return_liquid_density_to_draft_for_brand": {
+      "chain": "smoke-liquid-weight-brand-recheck.sql",
+      "container_prover": "prove-liquid-weight-brand-recheck-real-schema.mjs",
+      "container_only": true,
+      "description": "REQUIRES 20270315110000. Disposable before-and-after proof of active-brand rename recheck, inactive groups, waiting drafts, captured blend ticket weights, and the closed legacy approval path.",
+      "covers": ["return_liquid_density_to_draft_for_brand", "approve_weights"],
+      "area": ["inventory", "security", "idempotency"]
+    },
+    "liquid_density_brand_rename": {
+      "chain": "smoke-liquid-density-brand-rename.sql",
+      "container_only": true,
+      "container_prover": "prove-liquid-density-cutover-real-schema.mjs",
+      "description": "With staging review open, cosmetic active-brand name edits preserve approval. A substantive rename returns it to draft or preserves the draft already waiting, and a previously saved ticket keeps its captured weight.",
+      "covers": ["return_liquid_density_to_draft_for_brand"],
+      "area": ["inventory", "security"]
     },
     "apply_product_setup": {
       "chain": "smoke-product_setup_workbook.sql",
@@ -233,6 +263,22 @@
       "description": "CONTAINER ONLY: assigned driver completes a synthetic delivery through the public RPC; deferred office report uses final quantities, saved explanation and recorded type. Covers shortage, damage explanation, absent optional fields, no-issue completion, audience/sender, retry deduplication, notification failure rollback and retry. Restores the real schema and proves failure before the candidate and with premature trigger execution.",
       "covers": ["_notify_driver_delivery_issue"],
       "area": ["lifecycle", "idempotency", "regression"]
+    },
+    "idempotency_key_printable_only_1912": {
+      "chain": "smoke-adjust-inventory-intent-binding.sql",
+      "container_only": true,
+      "container_prover": "prove-adjust-inventory-key-real-schema.mjs",
+      "description": "CONTAINER ONLY - run via scripts/smoke/prove-adjust-inventory-key-real-schema.mjs, never through run-smoke.mjs against the live database. Covers 20270201140000 (adjust_inventory) and 20270228160000 (19 more functions), #1912: a retry key holding any character outside printable ASCII is refused with IDEMPOTENCY_KEY_REQUIRED and changes nothing, real app key shapes still adjust stock and replay, each of the 20 functions refuses a newline key, a second apply is refused, the registered full adjust_inventory chain (smoke-adjust-inventory-intent-binding.sql) ends in SMOKE_PASS_ROLLBACK on the new body, and a signed-in sales rep removes a customer document with a normal key (stamped deleted_by, same-key replay returns the same answer) while a newline key is refused and leaves the other document in place. The adjust_inventory and soft_delete_customer_document specs' own provers replay only up to older migrations (and the older document chain's cross-rep refusal predates 20261013220000, reps work any customer).",
+      "covers": [
+        "adjust_inventory",
+        "soft_delete_customer_document"
+      ],
+      "area": [
+        "inventory",
+        "security",
+        "idempotency",
+        "regression"
+      ]
     },
     "adjust_inventory": {
       "chain": "smoke-adjust-inventory-intent-binding.sql",
@@ -771,8 +817,7 @@
       "covers": [
         "save_invoice",
         "get_customer_statement",
-        "complete_delivery",
-        "_mark_delivery_aggregate_short_stock"
+        "complete_delivery"
       ],
       "area": [
         "billing",
@@ -827,6 +872,22 @@
         "inventory",
         "lifecycle"
       ]
+    },
+    "receive_po_items_with_excess_notice": {
+      "chain": "smoke-receiving-excess-notice.sql",
+      "container_only": true,
+      "container_prover": "prove-receiving-excess-notice-local.mjs",
+      "description": "CONTAINER ONLY: saved excess quantities, administrator notice recipients and sender, ordinary and refused receiving, repeated lines, old and new receipt-key replay, failed notice and receipt reversal.",
+      "covers": ["receive_po_items_with_excess_notice"],
+      "area": ["inventory", "lifecycle", "idempotency", "security"]
+    },
+    "receiving_damage_receipts": {
+      "chain": "smoke-receiving-damage-receipts.sql",
+      "container_only": true,
+      "container_prover": "prove-receiving-damage-receipts-local.mjs",
+      "description": "CONTAINER ONLY: one saved multi-order receipt sends one damage notice per active admin, keeps the inbox read action, handles legacy references and refuses unauthorized sends.",
+      "covers": ["notify_damaged_receiving"],
+      "area": ["inventory", "lifecycle", "idempotency", "security"]
     },
     "remaining_money_inventory_hardening": {
       "chain": "smoke-remaining-money-inventory-hardening.sql",
@@ -1030,7 +1091,7 @@
     },
     "booking_planning_fields": {
       "chain": "smoke-booking-planning-fields.sql",
-      "container_prover": "prove-booking-timing-purchasing-plan-real-schema.mjs",
+      "container_prover": "prove-purchasing-plan-reservations-real-schema.mjs",
       "description": "REQUIRES 20270127110000. Bookings Phase A PR 1b: a marked save writes section timing and confidence; an omitted key keeps the saved value, an explicit null clears it, a new section starts unset; an unmarked (old page) save of a booking with planning data is refused PLANNING_RELOAD_REQUIRED and changes nothing, while an unplanned booking still saves the old way; a value outside the lists is a check_violation. Terminal rollback.",
       "covers": [
         "save_quote"
@@ -1041,8 +1102,19 @@
     },
     "purchasing_plan": {
       "chain": "smoke-purchasing-plan.sql",
-      "container_prover": "prove-booking-timing-purchasing-plan-real-schema.mjs",
-      "description": "REQUIRES 20270127110000. get_purchasing_plan nets bookings (by timing and confidence), open orders, active jobs, holds, stock and open POs per product: delivery dating, later POs, cancelled orders and completed jobs, latest-first draw allocation with the drawn part listed as section unknown, over-drawn bookings, timing windows, firm needs without a date, mixed-unit lines (qt and Gal convert; a mismatched pack unit goes to Check units), lead days; an applicator or no signed-in user is refused 42501. Read-only; terminal rollback.",
+      "container_prover": "prove-purchasing-plan-reservations-real-schema.mjs",
+      "description": "REQUIRES 20270127110000 and 20270216110000. get_purchasing_plan nets bookings (by timing and confidence), open orders, active jobs, manual holds, stock and open POs per product: delivery dating, cancelled orders and completed jobs, least-sure latest-first draw allocation with the drawn part listed as section unknown, over-drawn bookings, timing windows, firm needs without a date, mixed-unit lines (qt and Gal convert; a mismatched pack unit goes to Check units), lead days; one allocation per product (Firm, orders, jobs and manual holds first, then Likely, then Maybe; a late PO is cover and never a second buy); a counted booking's or active job's holds are never read; a stale hold reserves the shelf only; a window crossing New Year ends next year and an invalid start month-day falls back the whole window; an applicator or no signed-in user is refused 42501. Read-only; terminal rollback.",
+      "covers": [
+        "get_purchasing_plan"
+      ],
+      "area": [
+        "inventory"
+      ]
+    },
+    "purchasing_plan_reservations": {
+      "chain": "smoke-purchasing-plan-reservations.sql",
+      "container_prover": "prove-purchasing-plan-reservations-real-schema.mjs",
+      "description": "REQUIRES 20270216110000. Contract cases C1-C19 of docs/plans/2026-11-21-booking-reservations-CONTRACT.md: the booking line is the reservation; shelf then POs by date; Firm, orders, jobs and manual holds choose first, then Likely, then Maybe; each need takes the latest supply by its date, then the earliest later supply (late cover, never bought); a stock deficit first; draft Planned bookings count like sent ones and their holds are never read; a stale hold takes the shelf only; overdue follow-up from 14 days past the need date; the horizon never changes the allocation; conservation and order independence; the allocator is not client-callable. Read-only; terminal rollback.",
       "covers": [
         "get_purchasing_plan"
       ],
@@ -1302,6 +1374,26 @@
         "inventory"
       ]
     },
+    "po_cost_expected_cost": {
+      "chain": "smoke-po-cost-expected-cost.sql",
+      "description": "REQUIRES 20270217120000 (KI-197). An active admin corrects a [SMOKE] PO line with the cost they saw (saved), then from a stale screen (refused PO_COST_CHANGED_SINCE_LOADED, cost unchanged). Terminal rollback.",
+      "covers": [
+        "set_purchase_order_item_costs"
+      ],
+      "area": [
+        "regression"
+      ]
+    },
+    "create_cycle_count": {
+      "chain": "smoke-create-cycle-count.sql",
+      "description": "KI-160 (20270209160000): one call saves the count and a line per stock row at the location (expected = on-hand); the same key replays the same count; a second start at that location is refused with COUNT_ALREADY_OPEN. Uses one active admin and [SMOKE] fixtures at a [SMOKE] location; terminal rollback.",
+      "covers": [
+        "create_cycle_count"
+      ],
+      "area": [
+        "inventory"
+      ]
+    },
     "complete_cycle_count": {
       "chain": "smoke-cycle-count-concurrency-guards.sql",
       "description": "Cycle-count complete/reverse chain: quantity changes 100->112->100, both replays are stable, lifecycle states advance correctly, and both wrappers retain inventory row locks.",
@@ -1551,9 +1643,17 @@
         "security"
       ]
     },
+    "dispatch_location_with_notices": {
+      "chain": "smoke-dispatch-location-notices.sql",
+      "container_only": true,
+      "container_prover": "prove-dispatch-location-notices-local.mjs",
+      "description": "CONTAINER ONLY: use the screen walkthrough's invented fixtures to prove saved notice recipients, role checks, exact replay across old and new callers, notice failure isolation, dispatch racing assignee deactivation, and no removal notice while the applicator still holds another location on the job (20270311190000).",
+      "covers": ["dispatch_location_with_notices"],
+      "area": ["lifecycle", "security", "idempotency", "regression"]
+    },
     "dispatch_job_locations": {
       "chain": "smoke-dispatch-job-locations.sql",
-      "description": "Field-app parity #36 (REQUIRES 20260626120000): per-location dispatch wizard commit. Proves through the REAL dispatch_job_locations RPC + the new job_location_dispatches table: MULTI-APPLICATOR SPLIT (location A->applicator 1 and location B->applicator 2 in one call -> {dispatched:2}, two rows with DIFFERENT applicators); IDEMPOTENCY (same key -> same result, no new rows); RE-DISPATCH UPSERT (re-dispatching a location to a crew REPLACES its row in place, never duplicates); XOR GUARD (both-assignee and neither-assignee both raise ONE_ASSIGNEE_REQUIRED); ROLE GATE (an applicator caller -> INSUFFICIENT_ROLE); ACTOR GATE (forged p_performed_by -> ACTOR_MISMATCH); LIFECYCLE GATE (a location on a cancelled job -> JOB_NOT_DISPATCHABLE); RLS READ (the dispatched applicator can SELECT their own row though not the whole-job applicator); RLS WRITE — RPC-ONLY (neither an applicator NOR an admin can directly INSERT; the SECURITY DEFINER RPC is the sole write path); LICENSE GATE (an applicator with an all-expired active license -> LICENSE_EXPIRED, admin p_license_override succeeds); CREW-MEMBER RLS READ (a member of the dispatched crew can read the crew dispatch row AND the parent job AND its job_fields); PER-LOCATION-APPLICATOR JOB READ (a per-location-only assignee can read the parent job via jobs_select_location_dispatchee — the recursion-safe _is_dispatched_to_me helper breaks the jobs<->dispatches policy cycle); CANCELLED-DISPATCH VISIBILITY REVOKE (a cancelled dispatch no longer surfaces the row/job/fields to the former assignee); LICENSE-OVERRIDE AUDIT (an actual override writes a job_location_dispatched activity_feed row + returns license_overrides count); FK CASCADE (deleting an assignee cascades the dispatch row, never failing the XOR check); CUSTOMER RLS READ (a per-location assignee can read the job's embedded customer); SOFT-DELETED JOB rejected (the RLS-bypassing RPC requires deleted_at IS NULL → JOB_NOT_FOUND); ACTIVITY LOG (every normal dispatch — not just overrides — writes a job_location_dispatched activity_feed row, restoring the audit trail); DEACTIVATED ASSIGNEE LOSES VISIBILITY (the is_active re-check in _is_dispatched_to_me + the SELECT policy revokes a deactivated user's dispatch/job read even with a live token). Self-contained fixtures.",
+      "description": "Field-app parity #36 (REQUIRES 20260626120000; reads jobs_crew when 20270308040000 is present, else jobs): per-location dispatch wizard commit. Proves through the REAL dispatch_job_locations RPC + the new job_location_dispatches table: MULTI-APPLICATOR SPLIT (location A->applicator 1 and location B->applicator 2 in one call -> {dispatched:2}, two rows with DIFFERENT applicators); IDEMPOTENCY (same key -> same result, no new rows); RE-DISPATCH UPSERT (re-dispatching a location to a crew REPLACES its row in place, never duplicates); XOR GUARD (both-assignee and neither-assignee both raise ONE_ASSIGNEE_REQUIRED); ROLE GATE (an applicator caller -> INSUFFICIENT_ROLE); ACTOR GATE (forged p_performed_by -> ACTOR_MISMATCH); LIFECYCLE GATE (a location on a cancelled job -> JOB_NOT_DISPATCHABLE); RLS READ (the dispatched applicator can SELECT their own row though not the whole-job applicator); RLS WRITE — RPC-ONLY (neither an applicator NOR an admin can directly INSERT; the SECURITY DEFINER RPC is the sole write path); LICENSE GATE (an applicator with an all-expired active license -> LICENSE_EXPIRED, admin p_license_override succeeds); CREW-MEMBER RLS READ (a member of the dispatched crew can read the crew dispatch row AND the parent job AND its job_fields); PER-LOCATION-APPLICATOR JOB READ (a per-location-only assignee can read the parent job through jobs_crew (jobs_select_location_dispatchee until 20270314160000) — the recursion-safe _is_dispatched_to_me helper breaks the jobs<->dispatches policy cycle); CANCELLED-DISPATCH VISIBILITY REVOKE (a cancelled dispatch no longer surfaces the row/job/fields to the former assignee); LICENSE-OVERRIDE AUDIT (an actual override writes a job_location_dispatched activity_feed row + returns license_overrides count); FK CASCADE (deleting an assignee cascades the dispatch row, never failing the XOR check); CUSTOMER RLS READ (a per-location assignee can read the job's embedded customer); SOFT-DELETED JOB rejected (the RLS-bypassing RPC requires deleted_at IS NULL → JOB_NOT_FOUND); ACTIVITY LOG (every normal dispatch — not just overrides — writes a job_location_dispatched activity_feed row, restoring the audit trail); DEACTIVATED ASSIGNEE LOSES VISIBILITY (the is_active re-check in _is_dispatched_to_me + the SELECT policy revokes a deactivated user's dispatch/job read even with a live token). Self-contained fixtures.",
       "covers": [
         "dispatch_job_locations",
         "_is_dispatched_to_me"
@@ -1645,9 +1745,22 @@
         "security"
       ]
     },
+    "edit_jobs": {
+      "chain": "smoke-edit-jobs.sql",
+      "container_only": true,
+      "container_prover": "prove-edit-jobs-real-schema.mjs",
+      "description": "#1979 PR A (REQUIRES 20270203110000): edit_jobs, the one server function for spray job planning edits, cancel and soft delete. Auth probes (no user, anon, applicator, forged actor, inactive rep) refused with nothing written; mixed-status cancel with skips and hold release; same-key replay and refusal of other ids or another action; delete skips invoiced; every refused shape and value, also on an all-skipped selection; patch meaning (absent keys untouched, null clears); license rule unchanged; billed jobs skipped as invoiced for a rep and an admin, including one billed through a deleted blend ticket; changes + cancel in one call; a refused patch aborts the combined cancel; 500 jobs in one call (timed). Ends in SMOKE_PASS_ROLLBACK.",
+      "covers": [
+        "edit_jobs"
+      ],
+      "area": [
+        "lifecycle",
+        "inventory"
+      ]
+    },
     "enforce_billed_job_immutability": {
       "chain": "smoke-billed-job-immutability.sql",
-      "description": "Field-app parity #12 + P1 remediation (REQUIRES 20260625190000 & 20260629120000): regression guard for the _enforce_billed_job_immutability BEFORE-UPDATE trigger on jobs. Proves with a sales_rep under RLS (role authenticated) on an INVOICED job: BLOCKED — soft-delete (deleted_at NULL->non-NULL) RAISES 'cannot be deleted by a non-admin'; rewrite total_price_cents RAISES 'cannot edit its billed-relevant fields'; rewrite invoice_id->NULL (detach) and invoice_id->other (repoint) BOTH RAISE the same (the P1 remediation closing the invoice_id hole); and a sanity check that no blocked path leaked a mutation. EXEMPT — printed_at/last_printed_by (print audit), applied_acres (as-applied recompute), updated_at/updated_by (bookkeeping) all SUCCEED for the non-admin. HATCH — an ADMIN (jwt sub=admin, is_admin()=true) CAN correct total_price_cents; the app.admin_override='true' definer-flow hatch lets an otherwise-blocked non-admin write through. LEGIT WRITERS — transfer_job_to_invoice (writes jobs.invoice_id while status='completed', guard early-returns) and transfer_invoice_to_job (clears invoice_id under the override hatch) both still succeed. Self-contained fixtures; ends in SMOKE_PASS_ROLLBACK. (Trigger-only migration; the covers token is the trigger/function name so `--spec enforce_billed_job_immutability` resolves this chain.)",
+      "description": "Field-app parity #12 + P1 remediation (REQUIRES 20260625190000 & 20260629120000): regression guard for the _enforce_billed_job_immutability BEFORE-UPDATE trigger on jobs. Proves with a sales_rep JWT as the owner (the API roles cannot write jobs since 20270303110000) on an INVOICED job: BLOCKED — soft-delete (deleted_at NULL->non-NULL) RAISES 'cannot be deleted by a non-admin'; rewrite total_price_cents RAISES 'cannot edit its billed-relevant fields'; rewrite invoice_id->NULL (detach) and invoice_id->other (repoint) BOTH RAISE the same (the P1 remediation closing the invoice_id hole); and a sanity check that no blocked path leaked a mutation. EXEMPT — printed_at/last_printed_by (print audit), applied_acres (as-applied recompute), updated_at/updated_by (bookkeeping) all SUCCEED for the non-admin. HATCH — an ADMIN (jwt sub=admin, is_admin()=true) CAN correct total_price_cents; the app.admin_override='true' definer-flow hatch lets an otherwise-blocked non-admin write through. LEGIT WRITERS — transfer_job_to_invoice (writes jobs.invoice_id while status='completed', guard early-returns) and transfer_invoice_to_job (clears invoice_id under the override hatch) both still succeed. Self-contained fixtures; ends in SMOKE_PASS_ROLLBACK. (Trigger-only migration; the covers token is the trigger/function name so `--spec enforce_billed_job_immutability` resolves this chain.)",
       "covers": [
         "enforce_billed_job_immutability",
         "_enforce_billed_job_immutability"
@@ -1936,6 +2049,12 @@
         "security"
       ]
     },
+    "change_brand_document_links": {
+      "chain": "smoke-brand-document-links.sql",
+      "description": "Brand document auth, blocked host rollback, save and report replay, stale hide refusal, dismissal and history.",
+      "covers": ["change_brand_document_links", "preview_brand_document_links", "get_brand_document_workspace", "brand_document_links", "brand_document_link_events"],
+      "area": ["security"]
+    },
     "upsert_product_brand": {
       "chain": "smoke-upsert-product-brand.sql",
       "description": "Product brands (20261022086500): auth probes P1 no-auth, P2 anon, P3 non-admin refused with nothing written (no actor parameter, so no forged-actor probe); an active admin adds a brand; the exact retry replays the same row with its receipt bound to the admin; an edit with the version it read bumps row_version; a stale edit is refused (BRAND_CHANGED); the same name in another case is refused (BRAND_NAME_TAKEN). Container proof of the migration itself: prove-product-brands.mjs.",
@@ -2177,10 +2296,30 @@
       "covers": ["_epa_proposal_items", "start_epa_lookup", "record_epa_lookup", "_epa_lookup_input"],
       "area": ["regression"]
     },
+    "commit_epa_proposal_batch": {
+      "chain": "smoke-commit_epa_proposal_batch.sql",
+      "container_prover": "prove-epa-batch-commit-real-schema.mjs",
+      "description": "REQUIRES 20270130100000 (#1976). On two invented products an admin starts an EPA lookup and the epa-lookup role records a one-ingredient answer; the batch save accepting only the ingredient commits and writes exactly one ingredient row, a same-key retry returns the same receipt, and a save declining the ingredient is refused EPA_BATCH_DECISION_INVALID with nothing written and the proposal still open. Terminal rollback.",
+      "covers": ["commit_epa_proposal_batch", "commit_epa_proposal", "start_epa_lookup", "record_epa_lookup"],
+      "area": ["regression", "idempotency"]
+    },
     "farm_group_no_loops": {
       "chain": "smoke-farm_group_no_loops.sql",
       "description": "REQUIRES 20270127200000 (KI-146). An admin builds invented customers A > B > C through save_customer; putting A under its grandchild C is refused and A keeps no parent; get_customer_farm_group from C returns A, B and C with only A marked parent. Fails before the migration. Terminal rollback.",
       "covers": ["get_customer_farm_group", "guard_customer_parent_no_loop_20270127", "save_customer"],
+      "area": ["regression"]
+    },
+    "page_access_locks_reports": {
+      "chain": "smoke-page-access-locks-reports.sql",
+      "description": "REQUIRES 20270201100000 (KI-119). As real active profiles under RLS: an admin (even with a stale hidden list) and a rep with nothing hidden run every Reports Library and Sales Reports function; a rep with reports hidden is refused PAGE_ACCESS_DENIED: reports on the balance listing, chemical history, batch year-end and the four logbooks but keeps Sales Reports and the one-customer year-end summary, which is refused (PAGE_ACCESS_DENIED: reports, customers) only when Customers is hidden too; sales-reports hidden refuses both sales reports only; drivers, applicators and a signed-in user with no profile are refused (the container prover checks a seeded inactive rep); a rep's own commission rows disappear while reports is hidden (not for sales-reports) and the admin still sees them; clearing the list lets the next call through; anon and PUBLIC cannot execute the helper or the logbooks. Fails before the migration. Terminal rollback.",
+      "covers": ["_require_page_access", "get_customer_balance_listing", "get_chemical_history", "get_batch_year_end_summaries", "get_customer_year_end_summary", "get_logbook_faa", "get_logbook_by_field", "get_logbook_by_customer", "get_logbook_by_applicator", "get_sales_summary_report", "get_sales_detail_report"],
+      "area": ["regression"]
+    },
+    "vehicle_logbook_registration": {
+      "chain": "smoke-vehicle-logbook-registration.sql",
+      "psql_only": true,
+      "description": "Invented local screen-walk database only. The four existing logbooks keep registrations with the proposed narrow vehicle grants. Reports-enabled admins and reps can read the registration helper. Denied office accounts and field roles cannot read it, and anon cannot execute it. Run through the vehicle-logbook-registration local browser proof. Terminal rollback.",
+      "covers": ["_logbook_vehicle_registrations"],
       "area": ["regression"]
     }
   }

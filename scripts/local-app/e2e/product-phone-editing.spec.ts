@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 // same review as the product page. Emulated phone size in Chromium, not a real iPhone. Invented data only.
 const run = Date.now();
 const phone = { width: 375, height: 812 };
-const shot = (name: string) => `scripts/local-app/.state/${name}.png`;
+const shot = (name: string) => test.info().outputPath(`${name}.png`);
 
 async function signIn(page: Page) {
   await page.goto('/login');
@@ -20,7 +20,7 @@ async function addProduct(page: Page, name: string): Promise<string> {
     const { supabase } = await import(/* @vite-ignore */ path);
     const { data, error } = await supabase
       .from('products')
-      .insert({ product_name: productName, product_form: 'liquid', is_active: true })
+      .insert({ product_name: productName, product_form: 'liquid', inventory_unit: 'Gal', is_active: true })
       .select('id')
       .single();
     if (error) throw new Error(error.message);

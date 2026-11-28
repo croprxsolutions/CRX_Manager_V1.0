@@ -1,5 +1,7 @@
 # Plan: Bookings Phase B (reserving stock), Phase C (applicator invoices), Prepay and price lock
 
+> **Partly superseded (2026-11-25).** Phase B (stock holds) is still the rule the inventory plan builds from. The **Prepay and price lock** sections are replaced by `docs/plans/2026-11-24-customer-price-lock-design.md` and `docs/research/2026-11-25-chemical-sales-final-plan.md`; do not build prepay from this file.
+
 Status: whole plan settled at v3 (2026-11-17); each phase still gets its own plan-contract before build. Originally drafted 2026-11-17, read at origin/staging 2bf18b3ef.
 - Builds on Phase A (`2026-11-17-bookings-phase-a-CONTRACT.md`, settled).
 - The gap IDs (A1–F3) refer to the audit `docs/research/2026-11-17-bookings-flow-audit/README.md`.
@@ -186,7 +188,7 @@ Sol (gpt-6-sol, high) returned 83 findings: `docs/research/2026-11-17-bookings-f
 The rules below **replace** the matching v1 text; where they conflict, v2 wins.
 
 ### Phase A changes (amend contract v4)
-- **A-R1 (Sol 1):** picking a timing fills an empty needed-by date with the **current** window's start if today falls inside the window, otherwise the next one. The rep sees the filled year and can change it.
+- **A-R1 (Sol 1):** picking a timing fills an empty needed-by date with the **current** window's start if today falls inside the window, otherwise the next one. The rep sees the filled year and can change it. *Amended (Sol on PR #1980):* never a past date. Inside a window that already began it fills today, because a past needed-by date would cut short a Planned booking's stock hold, which runs to 14 days after the needed-by date.
 - **A-R2 (Sol 2):** a section qualifies for the review list if it has a needed-by date, whether or not it has a timing. Proof: a section with a date and no timing.
 - **A-R3 (Sol 3):** undated Firm demand is shown at the top of Purchasing as "Firm, needs a date: N units". The buy plan reads "incomplete" until it is cleared.
 - **A-R4 (Sol 4):** an open order line's need date is its delivery date when set, otherwise today. B8 keeps the same rule.

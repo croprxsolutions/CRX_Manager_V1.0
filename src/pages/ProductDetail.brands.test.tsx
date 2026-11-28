@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useEffect } from 'react';
 import type { Product, ProductBrand } from '../types';
 
 const H = vi.hoisted(() => ({
@@ -14,7 +15,12 @@ const H = vi.hoisted(() => ({
   brandSection: vi.fn(),
   savedPayload: null as Record<string, unknown> | null,
   optionLoadFailed: false,
+  unitsFailed: false,
   created: null as { parent: Record<string, unknown>; size: Record<string, unknown> } | null,
+  parent: null as { id: string; name: string; generic_epa_registration: string | null; sizes: Array<{ product_id: string }> } | null,
+  getParent: vi.fn(),
+  fetchParentEpaNumbers: vi.fn(),
+  brandsByParent: {} as Record<string, ProductBrand[]>,
 }));
 
 function baseProduct(overrides: Partial<Product> = {}): Product {
@@ -92,9 +98,14 @@ vi.mock('../lib/db', async () => {
     return builder;
   }
 
-  const from = vi.fn((table: string) => table === 'products'
-    ? chainable({ data: H.product ? [H.product] : [], error: null })
-    : chainable({ data: [], error: null }));
+  const from = vi.fn((table: string) => {
+    if (table === 'products') return chainable({ data: H.product ? [H.product] : [], error: null });
+    if (table === 'unit_conversions') {
+      return chainable(H.unitsFailed ? { data: null, error: { message: 'units unavailable' } }
+        : { data: [{ id: 'u-gal', unit: 'gal', factor_oz: 128, unit_type: 'volume', notes: null }, { id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid', notes: null }], error: null });
+    }
+    return chainable({ data: [], error: null });
+  });
 
   const updateProduct = vi.fn((payload: Record<string, unknown>) => {
     H.savedPayload = payload;
@@ -127,7 +138,7 @@ vi.mock('../lib/db', async () => {
 // PAR-1: a new product is created through the parent RPC; these products have no parent.
 vi.mock('../lib/productParents', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/productParents')>()),
-  getParentOfProduct: async () => null,
+  getParentOfProduct: H.getParent,
   addProductSize: vi.fn(),
   createProductWithParent: async (parent: Record<string, unknown>, size: Record<string, unknown>) => {
     H.created = { parent, size };
@@ -187,6 +198,7 @@ vi.mock('../lib/productSetup', async (importOriginal) => ({
 
 vi.mock('../lib/productUseTimings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/productUseTimings')>()),
+  listProductCropOptions: async () => [],
   listProductUseTimingOptions: async () => {
     if (H.optionLoadFailed) throw new Error('options unavailable');
     return [
@@ -204,10 +216,34 @@ vi.mock('../components/products/ProductPriceHistory', () => ({
 }));
 
 vi.mock('../components/products/ProductBrandsSection', () => ({
-  default: (props: { productId: string; productName: string }) => {
+  default: function MockProductBrandsSection(props: {
+    productId: string;
+    productName: string;
+    onBrandsChange?: (id: string, brands: ProductBrand[]) => void;
+    [key: string]: unknown;
+  }) {
     H.brandSection(props);
-    return <div data-testid="brands-section">{props.productId}: {props.productName}</div>;
+    const { productId, productName, onBrandsChange } = props;
+    useEffect(() => {
+      if (H.parent) onBrandsChange?.(productId, H.brandsByParent[H.parent.id] ?? []);
+    }, [productId, onBrandsChange]);
+    return <div data-testid="brands-section">{productId}: {productName}</div>;
   },
+}));
+
+vi.mock('../components/products/ProductParentPanel', () => ({
+  default: ({ onChanged }: { onChanged: () => void }) => <button onClick={onChanged}>Refresh parent</button>,
+}));
+
+vi.mock('../components/products/ProductChemistrySection', () => ({
+  default: ({ weightReviewRevision }: { weightReviewRevision: number }) => (
+    <output data-testid="chemistry-weight-revision">{weightReviewRevision}</output>
+  ),
+}));
+
+vi.mock('../lib/epaProposals', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/epaProposals')>()),
+  fetchParentEpaNumbers: H.fetchParentEpaNumbers,
 }));
 
 import ProductDetail from './ProductDetail';
@@ -223,6 +259,66 @@ describe('ProductDetail brands section', () => {
     H.savedPayload = null;
     H.created = null;
     H.optionLoadFailed = false;
+    H.unitsFailed = false;
+    H.parent = null;
+    H.getParent.mockImplementation(async () => H.parent);
+    H.fetchParentEpaNumbers.mockResolvedValue([]);
+    H.brandsByParent = {};
+  });
+
+  it("drops the old group's EPA brand after a size moves to another group", async () => {
+    const productSetup = baseProduct({ rei_hours: 0, phi_days: 0 });
+    H.product = productSetup;
+    H.parent = {
+      id: 'parent-1', name: 'First group', generic_epa_registration: null,
+      sizes: [{ product_id: productSetup.id }],
+    };
+    H.getParent.mockImplementation(async () => H.parent);
+    H.brandsByParent = {
+      'parent-1': [{ brand_name: 'First group brand', epa_registration: '111-111' } as ProductBrand],
+      'parent-2': [],
+    };
+    H.fetchParentEpaNumbers.mockImplementation(async (parentId: string) => (
+      parentId === 'parent-1' ? ['111-111'] : []
+    ));
+
+    render(<ProductDetail />);
+    await screen.findByTestId('brands-section');
+    await waitFor(() => expect(screen.getByText(/Still needed for complete setup:/)).not.toHaveTextContent('EPA number'));
+
+    H.parent = {
+      id: 'parent-2', name: 'Second group', generic_epa_registration: null,
+      sizes: [{ product_id: productSetup.id }],
+    };
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh parent' }));
+
+    await waitFor(() => expect(screen.getByText(/Still needed for complete setup:/)).toHaveTextContent('EPA number'));
+  });
+
+  it("shows EPA as needed when a group's last brand number is cleared", async () => {
+    H.product = baseProduct({ rei_hours: 0, phi_days: 0 });
+    H.parent = {
+      id: 'parent-1', name: 'Generic group', generic_epa_registration: null,
+      sizes: [{ product_id: 'product-1' }],
+    };
+    H.getParent.mockImplementation(async () => H.parent);
+    H.brandsByParent = {
+      'parent-1': [{ brand_name: 'Generic brand', epa_registration: '111-111' } as ProductBrand],
+    };
+    let hasGroupEpa = true;
+    H.fetchParentEpaNumbers.mockImplementation(async () => (hasGroupEpa ? ['111-111'] : []));
+
+    render(<ProductDetail />);
+    await screen.findByTestId('brands-section');
+    await waitFor(() => expect(screen.getByText(/Still needed for complete setup:/)).not.toHaveTextContent('EPA number'));
+
+    hasGroupEpa = false;
+    const props = H.brandSection.mock.lastCall![0] as {
+      onBrandsChange: (id: string, brands: ProductBrand[]) => void;
+    };
+    act(() => props.onBrandsChange('product-1', []));
+
+    await waitFor(() => expect(screen.getByText(/Still needed for complete setup:/)).toHaveTextContent('EPA number'));
   });
 
   it('names a brand on a cancelled registration in the page banner', async () => {
@@ -234,6 +330,87 @@ describe('ProductDetail brands section', () => {
     const props = H.brandSection.mock.lastCall![0] as { onBrandsChange: (id: string, b: ProductBrand[] | null | undefined) => void };
     act(() => props.onBrandsChange('product-1', [{ brand_name: 'Slam 5.4', epa_registration: '524-475' } as ProductBrand]));
     expect(await screen.findByTestId('cancelled-registration-banner')).toHaveTextContent('Brand Slam 5.4: EPA Reg. No. 524-475, cancelled (date not recorded).');
+  });
+
+  it('refreshes the Weight card SDS after the Brands section reloads its documents', async () => {
+    let sdsUrl = 'https://manufacturer.example/original-sds.pdf';
+    H.rpc.mockImplementation(async (name: string) => {
+      if (name === 'get_product_weights') {
+        return { data: { products: { 'product-1': {
+          found: true, product_form: 'liquid', subject: { kind: 'density', subject_id: 'parent-1', version: 1 },
+        } } }, error: null };
+      }
+      if (name === 'get_liquid_density_review') {
+        return { data: { review_open: false, brands: [{ brand_id: 'brand-1', brand_name: 'Test Brand', sds_url: sdsUrl }] }, error: null };
+      }
+      return { data: null, error: null };
+    });
+    render(<ProductDetail />);
+    await screen.findByTestId('brands-section');
+    expect(await screen.findByRole('link', { name: 'Open SDS for Test Brand' })).toHaveAttribute('href', sdsUrl);
+
+    sdsUrl = 'https://manufacturer.example/replacement-sds.pdf';
+    const props = H.brandSection.mock.lastCall?.[0] as { onWeightReviewChange?: () => void };
+    act(() => props.onWeightReviewChange?.());
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open SDS for Test Brand' })).toHaveAttribute('href', sdsUrl));
+  });
+
+  it('refreshes the Chemistry card weight after a brand changes', async () => {
+    H.parent = {
+      id: 'parent-1', name: 'Generic group', generic_epa_registration: null,
+      sizes: [{ product_id: 'product-1' }],
+    };
+    render(<ProductDetail />);
+    await screen.findByTestId('brands-section');
+    const chemistry = await screen.findByTestId('chemistry-weight-revision');
+    expect(chemistry).toHaveTextContent('0');
+    const props = H.brandSection.mock.lastCall?.[0] as { onWeightReviewChange: (parentId: string | undefined) => void };
+    await act(async () => props.onWeightReviewChange('parent-1'));
+
+    expect(chemistry).toHaveTextContent('1');
+  });
+
+  it.each([
+    { destination: 'a size in the same group', parentId: 'parent-1', revision: '1' },
+    { destination: 'an unrelated product', parentId: 'parent-2', revision: '0' },
+  ])('checks the scope of a late brand save after navigating to $destination', async ({ parentId, revision }) => {
+    H.parent = {
+      id: 'parent-1', name: 'Generic group', generic_epa_registration: null,
+      sizes: [{ product_id: 'product-1' }, { product_id: 'product-2' }],
+    };
+    const view = render(<ProductDetail key={H.routeId} />);
+    await screen.findByTestId('chemistry-weight-revision');
+    const previous = H.brandSection.mock.lastCall?.[0] as { onWeightReviewChange: (parentId: string | undefined) => void };
+
+    H.routeId = 'product-2';
+    H.product = baseProduct({ id: 'product-2', product_name: 'Other size' });
+    H.parent = { id: parentId, name: 'Current group', generic_epa_registration: null, sizes: [{ product_id: 'product-2' }] };
+    view.rerender(<ProductDetail key={H.routeId} />);
+    const chemistry = await screen.findByTestId('chemistry-weight-revision');
+    expect(chemistry).toHaveTextContent('0');
+
+    await act(async () => previous.onWeightReviewChange('parent-1'));
+
+    expect(chemistry).toHaveTextContent(revision);
+  });
+
+  it('refreshes a sibling when the brand editor loaded its group before the origin page', async () => {
+    H.getParent.mockImplementationOnce(() => new Promise(() => {}));
+    const view = render(<ProductDetail key={H.routeId} />);
+    await screen.findByTestId('brands-section');
+    expect(screen.queryByTestId('chemistry-weight-revision')).not.toBeInTheDocument();
+    const previous = H.brandSection.mock.lastCall?.[0] as { onWeightReviewChange: (parentId: string) => void };
+
+    H.routeId = 'product-2';
+    H.product = baseProduct({ id: 'product-2', product_name: 'Sibling size' });
+    H.parent = { id: 'parent-1', name: 'Shared group', generic_epa_registration: null, sizes: [{ product_id: 'product-2' }] };
+    view.rerender(<ProductDetail key={H.routeId} />);
+    const chemistry = await screen.findByTestId('chemistry-weight-revision');
+
+    await act(async () => previous.onWeightReviewChange('parent-1'));
+
+    expect(chemistry).toHaveTextContent('1');
   });
 
   it('after switching products, the previous brands never show under the new one', async () => {
@@ -397,6 +574,9 @@ describe('ProductDetail brands section', () => {
     render(<ProductDetail />);
     fireEvent.change(screen.getByRole('textbox', { name: /Product Name/ }), { target: { value: 'New Herbicide' } });
     fireEvent.change(screen.getByLabelText('Product Form'), { target: { value: 'liquid' } });
+    const unit = screen.getByLabelText('Inventory Unit');
+    await within(unit).findByRole('option', { name: 'Gal' });
+    fireEvent.change(unit, { target: { value: 'Gal' } });
     fireEvent.change(await screen.findByRole('combobox', { name: 'Vendor' }), { target: { value: 'New Vendor' } });
     await screen.findByRole('option', { name: 'Herbicide' });
     fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Herbicide' } });
@@ -410,6 +590,9 @@ describe('ProductDetail brands section', () => {
     const created = render(<ProductDetail />);
     fireEvent.change(screen.getByRole('textbox', { name: /Product Name/ }), { target: { value: 'New Herbicide' } });
     fireEvent.change(screen.getByLabelText('Product Form'), { target: { value: 'liquid' } });
+    const unit = screen.getByLabelText('Inventory Unit');
+    await within(unit).findByRole('option', { name: 'Gal' });
+    fireEvent.change(unit, { target: { value: 'Gal' } });
     await screen.findByRole('option', { name: 'Herbicide' });
     fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Herbicide' } });
     const group = await screen.findByRole('group', { name: 'Use Timing' });
@@ -434,6 +617,44 @@ describe('ProductDetail brands section', () => {
     expect(await screen.findByText('Use timings could not be loaded. Refresh before changing them.')).toBeInTheDocument();
     expect(screen.getByText('Pre-Emerge Corn; Post-Emerge Soybeans')).toBeInTheDocument();
     expect(within(screen.getByRole('group', { name: 'Use Timing' })).queryAllByRole('checkbox')).toHaveLength(0);
+  });
+
+  it('shows saved timing codes when options fail to load and the old text is blank', async () => {
+    H.product = baseProduct({ use_timings: ['pre_emerge_corn'], use_timing: null });
+    H.optionLoadFailed = true;
+    render(<ProductDetail />);
+    expect(await screen.findByText('pre_emerge_corn')).toBeInTheDocument();
+  });
+
+  it('refuses a category change it cannot check while timings are unloaded, and Try again recovers', async () => {
+    H.product = baseProduct({ use_timings: ['pre_emerge_corn'] });
+    H.optionLoadFailed = true;
+    render(<ProductDetail />);
+    const banner = await screen.findByText(/Could not load use timings\./);
+    await parentChecked();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Category' }), { target: { value: 'Foliar Fertilizer' } });
+    expect(H.toast).toHaveBeenCalledWith('error', 'Use timings have not loaded. Use Try again before changing the category.');
+    expect(screen.queryByText('This product has use timings. Changing the category clears them.')).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Category' })).toHaveValue('Herbicide');
+    expect(screen.queryByRole('button', { name: 'Manage crop and timing choices' })).not.toBeInTheDocument();
+    H.optionLoadFailed = false;
+    fireEvent.click(within(banner.parentElement!).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('checkbox', { name: 'Pre-Emerge Corn' })).toBeChecked();
+    // This fixture has no cost-basis workspace, so only the pick-list banner is checked.
+    expect(screen.queryByText(/Could not load use timings/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Manage crop and timing choices' })).toBeInTheDocument();
+  });
+
+  it('keeps Product Form off while units are unloaded, and Try again turns it on', async () => {
+    H.routeId = 'new';
+    H.unitsFailed = true;
+    render(<ProductDetail />);
+    const banner = await screen.findByText(/Could not load units\./);
+    expect(screen.getByLabelText('Product Form')).toBeDisabled();
+    H.unitsFailed = false;
+    fireEvent.click(within(banner.parentElement!).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByLabelText('Product Form')).toBeEnabled());
+    expect(screen.queryByText(/Could not load/)).not.toBeInTheDocument();
   });
 
   it('cancels or confirms clearing timings on a category change', async () => {

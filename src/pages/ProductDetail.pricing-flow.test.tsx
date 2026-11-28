@@ -9,6 +9,7 @@ const {
   mockProductEq,
   mockToast,
   mockGetCostBasisWorkspace,
+  mockGetProductPriceHistory,
   mockNavigate,
 } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
@@ -19,6 +20,7 @@ const {
   mockProductEq: vi.fn(),
   mockToast: vi.fn(),
   mockGetCostBasisWorkspace: vi.fn(),
+  mockGetProductPriceHistory: vi.fn(),
 }));
 
 const product = {
@@ -105,8 +107,12 @@ function chainable(resolveWith: unknown) {
   return builder;
 }
 
-// The Vendors section has its own tests; these page tests do not mock its reads.
-vi.mock('../components/products/ProductVendorsSection', () => ({ default: () => null }));
+// The Vendors section has its own tests; these page tests only keep its callbacks (KI-170).
+type VendorSectionProps = { onVendorChanged: () => void; onVendorSaving: (saving: boolean) => void; lockedReason: string | null };
+const vendorSection = vi.hoisted(() => ({ props: null as null | VendorSectionProps }));
+vi.mock('../components/products/ProductVendorsSection', () => ({
+  default: (props: VendorSectionProps) => { vendorSection.props = props; return null; },
+}));
 vi.mock('../lib/db', async () => {
   // Use the REAL sanitizeError. Stubbing it as `e instanceof Error ? e.message : …`
   // would re-implement the very defect these screens were just fixed for: a
@@ -123,6 +129,8 @@ vi.mock('../lib/db', async () => {
         ? { data: [product], error: null }
         : table === 'cost_history'
           ? costHistoryLoadResult
+        : table === 'unit_conversions'
+          ? { data: [{ id: 'u-gal', unit: 'gal', factor_oz: 128, unit_type: 'volume', notes: null }], error: null }
         : { data: [], error: null },
     )),
     rpc: vi.fn(() => chainable({ data: {}, error: null })),
@@ -179,8 +187,14 @@ vi.mock('../lib/productCostBasis', async (importOriginal) => {
   return { ...actual, getProductCostBasisWorkspace: mockGetCostBasisWorkspace };
 });
 
+vi.mock('../lib/supplierPricing', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/supplierPricing')>();
+  return { ...actual, getProductPriceHistory: mockGetProductPriceHistory };
+});
+
 vi.mock('../components/products/ProductPriceHistory', () => ({
-  default: ({ costBasisWorkspace, onSelectSupplierBasis, onSelectPurchaseBasis }: {
+  default: ({ costBasisWorkspace, costBasisBusy, onSelectSupplierBasis, onSelectPurchaseBasis }: {
+    costBasisBusy?: boolean;
     costBasisWorkspace?: {
       supplier_candidates: Array<{ supplier_price_observation_id: string }>;
       purchase_candidates: Array<{ purchase_order_item_id: string }>;
@@ -188,7 +202,7 @@ vi.mock('../components/products/ProductPriceHistory', () => ({
     onSelectSupplierBasis?: (candidate: unknown) => void;
     onSelectPurchaseBasis?: (candidate: unknown) => void;
   }) => (
-    <div>
+    <div data-testid="price-history" data-busy={String(Boolean(costBasisBusy))}>
       {costBasisWorkspace?.supplier_candidates.map((candidate) => (
         <button key={candidate.supplier_price_observation_id} type="button" onClick={() => onSelectSupplierBasis?.(candidate)}>
           Select supplier evidence
@@ -216,8 +230,9 @@ vi.mock('react-router-dom', () => ({
   useLocation: () => ({ pathname: `/products/${product.id}`, state: routeState }),
 }));
 
+const unsavedPrompt = vi.hoisted(() => ({ state: 'unblocked' as 'unblocked' | 'blocked' }));
 vi.mock('../hooks/useUnsavedChanges', () => ({
-  useUnsavedChanges: () => ({ state: 'unblocked' }),
+  useUnsavedChanges: () => ({ state: unsavedPrompt.state, reset: vi.fn(), proceed: vi.fn() }),
 }));
 
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
@@ -255,6 +270,7 @@ describe('ProductDetail governed pricing flow', () => {
     routeState = null;
     productLoadResults = [];
     costHistoryLoadResult = { data: [], error: null };
+    mockGetProductPriceHistory.mockResolvedValue({ product_id: product.id, points: [] });
     productMutationResult = { data: [product], error: null };
     mockPreviewPricing.mockResolvedValue({
       change_set_id: '22222222-2222-4222-8222-222222222222',
@@ -432,6 +448,9 @@ describe('ProductDetail governed pricing flow', () => {
         old_cost: 49,
         new_cost: 50,
         change_note: 'Legacy cost update',
+        change_source: 'product_page',
+        price_source: 'Vendor price list',
+        changer: { full_name: 'Casey Green' },
         changed_at: '2026-08-04T12:00:00Z',
       }],
       error: null,
@@ -441,7 +460,53 @@ describe('ProductDetail governed pricing flow', () => {
     render(<ProductDetail />);
 
     expect(await screen.findByText('Legacy cost update')).toBeInTheDocument();
+    expect(screen.getByText('Casey Green · Product page · Vendor price list')).toBeInTheDocument();
     expect(screen.queryByText('Loading cost history…')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['vendor-change-set', 'Vendor price list (recorded as manual override)'],
+    ['newer-manual-change-set', 'manual override'],
+  ])('shows the current basis source from its own change set (%s)', async (changeSetId, label) => {
+    const workspace = await mockGetCostBasisWorkspace();
+    mockGetCostBasisWorkspace.mockResolvedValue({
+      ...workspace,
+      current_basis: {
+        id: 'current-basis', basis_type: 'manual_override', cost_cents: 5000n, reason: 'Updated cost',
+        selection_source: 'product_page', selected_at: '2026-08-05T12:00:00Z',
+      },
+    });
+    mockGetProductPriceHistory.mockResolvedValue({ product_id: product.id, points: [
+      { stream: 'selected_cost_basis', source_id: 'current-basis', provenance: { pricing_change_set_id: changeSetId } },
+    ] });
+    costHistoryLoadResult = { error: null, data: [
+      { id: 'vendor-history', change_set_id: 'vendor-change-set', old_cost: 49, new_cost: 50,
+        price_source: 'Vendor price list', change_source: 'product_page', changed_at: '2026-08-04T12:00:00Z' },
+    ] };
+
+    render(<ProductDetail />);
+    const basis = await screen.findByText('Current selected basis');
+    expect(await within(basis.parentElement!).findByText(label)).toBeInTheDocument();
+  });
+
+  it('Cost History lists only real cost changes, the newest 20, with No cost for a blank side and business-day dates', async () => {
+    // Newest first, as the server sorts: price-only rows (cost unchanged) sit among 30 real changes.
+    const rows = Array.from({ length: 35 }, (_, i) => (i % 7 === 3
+      ? { id: `same-${i}`, old_cost: 50, new_cost: 50, change_note: `Price only ${i}`, changed_at: '2026-08-04T12:00:00Z' }
+      : { id: `real-${i}`, old_cost: i === 0 ? null : 49, new_cost: 50, change_note: `Real change ${i}`,
+        // 03:00 UTC on Aug 5 is still Aug 4 in the business time zone.
+        changed_at: '2026-08-05T03:00:00Z' }));
+    costHistoryLoadResult = { data: rows, error: null };
+    render(<ProductDetail />);
+    const first = await screen.findByText('Real change 0');
+    expect(screen.getAllByText(/^Real change \d+$/)).toHaveLength(20);
+    expect(screen.queryByText(/^Price only/)).not.toBeInTheDocument();
+    expect(screen.getByText('Real change 22')).toBeInTheDocument();
+    expect(screen.queryByText('Real change 23')).not.toBeInTheDocument();
+    const entry = first.parentElement!;
+    expect(within(entry).getByText('No cost')).toBeInTheDocument();
+    expect(within(entry).getByText('8/4/2026')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('$undefined');
   });
 
   it('rejects a direct detail save when the loaded pricing version is stale', async () => {
@@ -978,6 +1043,72 @@ describe('ProductDetail governed pricing flow', () => {
     expect(screen.getByRole('button', { name: 'Reload Product' })).toBeInTheDocument();
   });
 
+  it('#2308: the rate-correction window closes once the Product reloads, even while Cost Basis hangs', async () => {
+    mockLoadRateLock.mockResolvedValue({ ...ratesOpen, is_locked: true, changed_by_name: 'Other Admin', reason: 'season' });
+    render(<ProductDetail />);
+    const banner = await screen.findByTestId('product-rates-locked');
+    fireEvent.click(await within(banner).findByRole('button', { name: 'Correct rates' }));
+    mockGetCostBasisWorkspace.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish correction' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Finish correction' })).toBeNull());
+    expect(screen.queryByText(/Editing is locked until the latest values load/i)).toBeNull();
+  });
+
+  it('#2308: an older Product read that is superseded does not release Reload Product while the newer read is out', async () => {
+    mockLoadRateLock.mockResolvedValue({ ...ratesOpen, is_locked: true, changed_by_name: 'Other Admin', reason: 'season' });
+    render(<ProductDetail />);
+    const banner = await screen.findByTestId('product-rates-locked');
+    // A failed reload after a correction leaves editing locked, with Reload Product offered.
+    fireEvent.click(await within(banner).findByRole('button', { name: 'Correct rates' }));
+    productLoadResults.push({ data: null, error: new Error('reload failed') });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish correction' }));
+    expect(await screen.findByRole('button', { name: 'Reload Product' })).toBeEnabled();
+    // Two Finish clicks while the first Product read is still out: the second read supersedes the first.
+    fireEvent.click(within(banner).getByRole('button', { name: 'Correct rates' }));
+    let settleSecond: (value: unknown) => void = () => {};
+    productLoadResults.push(new Promise(() => {}) as never);
+    productLoadResults.push(new Promise((resolve) => { settleSecond = resolve; }) as never);
+    fireEvent.click(screen.getByRole('button', { name: 'Finish correction' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reload Product' })).toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Finish correction' }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByRole('button', { name: 'Reload Product' })).toBeDisabled();
+    settleSecond({ data: null, error: new Error('reload failed') });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reload Product' })).toBeEnabled());
+  });
+
+  it('#2308: leaving the Product during Reload Product shows no failure toast', async () => {
+    const { unmount } = render(<ProductDetail />);
+    const quotingNotes = await screen.findByLabelText('Quoting Notes');
+    fireEvent.change(quotingNotes, { target: { value: 'New guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/could not be refreshed, so what is shown may be out of date/i);
+    mockToast.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringContaining('could not be reloaded'));
+  });
+
+  it('#2308: a side read that settles after leaving the Product reports nothing', async () => {
+    const { unmount } = render(<ProductDetail />);
+    const quotingNotes = await screen.findByLabelText('Quoting Notes');
+    fireEvent.change(quotingNotes, { target: { value: 'New guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/could not be refreshed, so what is shown may be out of date/i);
+    let settleBasis: (value: unknown) => void = () => {};
+    mockGetCostBasisWorkspace.mockReturnValueOnce(new Promise((resolve) => { settleBasis = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Reload Product' })).toBeNull());
+    mockToast.mockClear();
+    unmount();
+    settleBasis(await mockGetCostBasisWorkspace.getMockImplementation()?.());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mockToast.mock.calls.filter(([, message]) => String(message).startsWith('Product reloaded'))).toEqual([]);
+  });
+
   it('opens the folded section that holds a refused field', async () => {
     render(<ProductDetail />);
     await screen.findByText('Grower Description');
@@ -1070,5 +1201,291 @@ describe('ProductDetail governed pricing flow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Review Cost Change' }));
     expect(await screen.findByLabelText('Source')).toBeInTheDocument();
     expect(mockToast).not.toHaveBeenCalledWith('error', 'Save or discard the unsaved Product details before reviewing a pricing change.');
+  });
+
+  // PM Wave 2 piece 6: the product, cost history and cost-basis reads load through useLoad.
+  it('a failed first product read offers Try again instead of an empty form, and Try again recovers', async () => {
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    render(<ProductDetail />);
+    expect(await screen.findByText('Could not load this product.')).toBeInTheDocument();
+    expect(screen.queryByText('Product not found')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByLabelText('Quoting Notes')).toHaveValue('Default quote guidance');
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+  });
+
+  it('says Product not found only when the read succeeds with no product', async () => {
+    productLoadResults.push({ data: null, error: null });
+    render(<ProductDetail />);
+    expect(await screen.findByText('Product not found')).toBeInTheDocument();
+    expect(screen.queryByText('Could not load this product.')).not.toBeInTheDocument();
+  });
+
+  it('a failed refresh after a save locks editing until the product reloads', async () => {
+    render(<ProductDetail />);
+    const quotingNotes = await screen.findByLabelText('Quoting Notes');
+    fireEvent.change(quotingNotes, { target: { value: 'New guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(await screen.findByText(/could not be refreshed, so what is shown may be out of date/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    expect(screen.getByLabelText('Quoting Notes')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    await waitFor(() => expect(screen.queryByText(/could not be refreshed/i)).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+    expect(screen.getByLabelText('Quoting Notes')).toBeEnabled();
+  });
+
+  it('#2200: Reload Product answers as soon as the Product read settles, even while a side read hangs', async () => {
+    render(<ProductDetail />);
+    const quotingNotes = await screen.findByLabelText('Quoting Notes');
+    fireEvent.change(quotingNotes, { target: { value: 'New guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/could not be refreshed, so what is shown may be out of date/i);
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    mockGetCostBasisWorkspace.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'error', 'This Product could not be reloaded. Try again before making another change.'));
+    expect(screen.getByRole('button', { name: 'Reload Product' })).toBeEnabled();
+  });
+
+  it('#2200: two Reload Product clicks report once, even when the first one\'s side read settles last', async () => {
+    render(<ProductDetail />);
+    const quotingNotes = await screen.findByLabelText('Quoting Notes');
+    fireEvent.change(quotingNotes, { target: { value: 'New guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/could not be refreshed, so what is shown may be out of date/i);
+    let settleFirstBasis: (value: unknown) => void = () => {};
+    mockGetCostBasisWorkspace.mockReturnValueOnce(new Promise((resolve) => { settleFirstBasis = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Reload Product' })).not.toBeInTheDocument());
+    // While the first reload's Cost Basis read is still out, a second failed refresh offers Reload Product again.
+    fireEvent.change(screen.getByLabelText('Quoting Notes'), { target: { value: 'Newer guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reload Product' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Product reloaded.'));
+    settleFirstBasis(await mockGetCostBasisWorkspace.getMockImplementation()?.());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const reloadToasts = mockToast.mock.calls.filter(([, message]) => String(message).startsWith('Product reloaded'));
+    expect(reloadToasts).toEqual([['success', 'Product reloaded.']]);
+  });
+
+  it('#2200: an out-of-date cost-basis read is not shown as the current basis in Cost History', async () => {
+    mockGetCostBasisWorkspace.mockResolvedValueOnce({
+      enabled: true,
+      product: {
+        id: product.id, product_name: product.product_name, sku: product.sku, pricing_version: product.pricing_version,
+        current_cost_cents: 5_000n, tier1_margin_percent: '20', tier2_margin_percent: '15', tier3_margin_percent: '10',
+      },
+      current_basis: {
+        id: 'basis-current', basis_type: 'migration_baseline', cost_cents: 5_000n, supplier_price_observation_id: null,
+        purchase_order_item_id: null, selection_source: 'migration_baseline', reason: 'Current cost baseline',
+        selected_at: '2026-08-04T12:00:00Z',
+      },
+      supplier_candidates: [],
+      purchase_candidates: [],
+    });
+    render(<ProductDetail />);
+    expect(await screen.findByText(/Current governed cost baseline:/)).toBeInTheDocument();
+    const quotingNotes = screen.getByLabelText('Quoting Notes');
+    fireEvent.change(quotingNotes, { target: { value: 'New guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/could not be refreshed, so what is shown may be out of date/i);
+    mockGetCostBasisWorkspace.mockRejectedValueOnce(new Error('workspace unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    expect(await screen.findByText(/could not be refreshed, so the current basis is not shown/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Current governed cost baseline:/)).not.toBeInTheDocument();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'warning', 'Product reloaded, but Cost Basis did not load. Use Try again on that card.'));
+  });
+
+  it('#2308: Cost History does not call the cached basis current while Cost Basis is still refreshing', async () => {
+    mockGetCostBasisWorkspace.mockResolvedValueOnce({
+      enabled: true,
+      product: {
+        id: product.id, product_name: product.product_name, sku: product.sku, pricing_version: product.pricing_version,
+        current_cost_cents: 5_000n, tier1_margin_percent: '20', tier2_margin_percent: '15', tier3_margin_percent: '10',
+      },
+      current_basis: {
+        id: 'basis-current', basis_type: 'migration_baseline', cost_cents: 5_000n, supplier_price_observation_id: null,
+        purchase_order_item_id: null, selection_source: 'migration_baseline', reason: 'Current cost baseline',
+        selected_at: '2026-08-04T12:00:00Z',
+      },
+      supplier_candidates: [],
+      purchase_candidates: [],
+    });
+    render(<ProductDetail />);
+    expect(await screen.findByText(/Current governed cost baseline:/)).toBeInTheDocument();
+    const quotingNotes = screen.getByLabelText('Quoting Notes');
+    fireEvent.change(quotingNotes, { target: { value: 'New guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/could not be refreshed, so what is shown may be out of date/i);
+    mockGetCostBasisWorkspace.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Reload Product' })).toBeNull());
+    expect(await screen.findByText(/details are refreshing, so the current basis is not shown yet/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Current governed cost baseline:/)).not.toBeInTheDocument();
+  });
+
+  it('#2308: a card that fails and recovers before the Product reloads is not reported', async () => {
+    render(<ProductDetail />);
+    const quotingNotes = await screen.findByLabelText('Quoting Notes');
+    fireEvent.change(quotingNotes, { target: { value: 'New guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/could not be refreshed, so what is shown may be out of date/i);
+    let settleProduct: (value: unknown) => void = () => {};
+    productLoadResults.push(new Promise((resolve) => { settleProduct = resolve; }) as never);
+    costHistoryLoadResult = { data: null, error: { message: 'history unavailable' } };
+    mockToast.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    const stale = await screen.findByText('Could not refresh the cost history. It may be out of date.');
+    costHistoryLoadResult = { data: [], error: null };
+    fireEvent.click(within(stale.parentElement!).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText('Could not refresh the cost history. It may be out of date.')).toBeNull());
+    settleProduct({ data: product, error: null });
+    await waitFor(() => expect(screen.queryByText(/could not be refreshed, so what is shown may be out of date/i)).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mockToast.mock.calls.filter(([, message]) => String(message).includes('did not load'))).toEqual([]);
+  });
+
+  it('#2308: a failed card is reported when it fails, not after another card recovers', async () => {
+    render(<ProductDetail />);
+    const quotingNotes = await screen.findByLabelText('Quoting Notes');
+    fireEvent.change(quotingNotes, { target: { value: 'New guidance' } });
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/could not be refreshed, so what is shown may be out of date/i);
+    let settleBasis: (value: unknown) => void = () => {};
+    mockGetCostBasisWorkspace.mockReturnValueOnce(new Promise((resolve) => { settleBasis = resolve; }));
+    costHistoryLoadResult = { data: null, error: { message: 'history unavailable' } };
+    mockToast.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'warning', 'Product reloaded, but Cost History did not load. Use Try again on that card.'));
+    settleBasis(await mockGetCostBasisWorkspace.getMockImplementation()?.());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mockToast.mock.calls.filter(([, message]) => String(message).startsWith('Product reloaded'))).toEqual([
+      ['warning', 'Product reloaded, but Cost History did not load. Use Try again on that card.'],
+    ]);
+  });
+
+  it('a failed cost history read offers Try again, which recovers', async () => {
+    costHistoryLoadResult = { data: null, error: { message: 'history unavailable' } };
+    render(<ProductDetail />);
+    const failure = await screen.findByText('Cost history could not be loaded.');
+    costHistoryLoadResult = {
+      data: [{ id: 'history-1', old_cost: 49, new_cost: 50, change_note: 'Legacy cost update', changed_at: '2026-08-04T12:00:00Z' }],
+      error: null,
+    };
+    fireEvent.click(within(failure.parentElement!).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Legacy cost update')).toBeInTheDocument();
+    expect(screen.queryByText('Cost history could not be loaded.')).not.toBeInTheDocument();
+  });
+
+  it('a failed cost-basis read says so, not that options are unavailable, and Try again recovers', async () => {
+    mockGetCostBasisWorkspace.mockRejectedValueOnce(new Error('workspace unavailable'));
+    render(<ProductDetail />);
+    const failure = await screen.findByText('Could not load the governed cost-basis options.');
+    expect(screen.queryByText(/options are unavailable for this Product/)).not.toBeInTheDocument();
+    fireEvent.click(within(failure.parentElement!).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Select supplier evidence' })).toBeInTheDocument();
+    expect(screen.queryByText('Could not load the governed cost-basis options.')).not.toBeInTheDocument();
+  });
+
+  it('after a pricing apply the history cards refresh at once and cost-basis selection waits for the new options', async () => {
+    render(<ProductDetail />);
+    await screen.findByRole('button', { name: 'Select supplier evidence' });
+    expect(mockGetProductPriceHistory).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('Pricing mode'), { target: { value: 'margin_driven' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update cost' }));
+    fireEvent.change(screen.getByLabelText('New Cost'), { target: { value: '55.00' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review Cost Change' }));
+    await giveSourceAndReason('Helena list', 'Cost up');
+    await screen.findByText('Ready for approval');
+    // The cost-basis re-read never answers: the cards must not wait for it (Sol r2 #29).
+    mockGetCostBasisWorkspace.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply approved changes' }));
+    await waitFor(() => expect(mockGetProductPriceHistory).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('price-history')).toHaveAttribute('data-busy', 'true');
+    expect(screen.getByText('Refreshing the cost-basis options…')).toBeInTheDocument();
+  });
+
+  it('KI-170: a vendor change re-reads the product; Save and the copy actions wait for that read', async () => {
+    render(<ProductDetail />);
+    await screen.findByLabelText('Quoting Notes');
+    await waitFor(() => expect(vendorSection.props).not.toBeNull());
+    let answer!: (value: { data: typeof product; error: null }) => void;
+    productLoadResults.push(new Promise((resolve) => { answer = resolve; }) as unknown as { data: typeof product; error: null });
+    // The section keeps the callback from when the vendor action was clicked; it must still re-read.
+    const heldCallback = vendorSection.props!.onVendorChanged;
+    act(() => heldCallback());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled());
+    expect(screen.getByText('Loading the latest Product values…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New product' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add a size' })).toBeDisabled();
+    expect(vendorSection.props!.lockedReason).toMatch(/finishes saving or loading/);
+    // Typing now would be replaced when the read lands, so the form waits too (Luna r5).
+    expect(screen.getByLabelText('Quoting Notes')).toBeDisabled();
+    await act(async () => { answer({ data: { ...product, vendor: 'New Vendor' }, error: null }); });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    expect(screen.getByDisplayValue('New Vendor')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New product' })).toBeEnabled();
+    expect(vendorSection.props!.lockedReason).toBeNull();
+  });
+
+  it('KI-170: the form is locked while a vendor change is still saving (Sol r4)', async () => {
+    render(<ProductDetail />);
+    await screen.findByLabelText('Quoting Notes');
+    await waitFor(() => expect(vendorSection.props).not.toBeNull());
+    act(() => vendorSection.props!.onVendorSaving(true));
+    expect(screen.getByLabelText('Quoting Notes')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'New product' })).toBeDisabled();
+    act(() => vendorSection.props!.onVendorSaving(false));
+    expect(screen.getByLabelText('Quoting Notes')).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+  });
+
+  it('KI-170: a failed product re-read after a vendor change keeps Save off until Reload Product', async () => {
+    render(<ProductDetail />);
+    await screen.findByLabelText('Quoting Notes');
+    await waitFor(() => expect(vendorSection.props).not.toBeNull());
+    productLoadResults.push({ data: null, error: new Error('products unavailable') });
+    act(() => vendorSection.props!.onVendorChanged());
+    expect(await screen.findByText(/could not be refreshed, so what is shown may be out of date/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'New product' })).toBeDisabled();
+    productLoadResults.push({ data: { ...product, vendor: 'New Vendor' }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Product' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    expect(screen.getByDisplayValue('New Vendor')).toBeInTheDocument();
+  });
+
+  it('vendor changes are off while the product has unsaved edits, so a re-read never discards them', async () => {
+    render(<ProductDetail />);
+    const quotingNotes = await screen.findByLabelText('Quoting Notes');
+    await waitFor(() => expect(vendorSection.props?.lockedReason).toBeNull());
+    fireEvent.change(quotingNotes, { target: { value: 'Unsaved guidance' } });
+    await waitFor(() => expect(vendorSection.props!.lockedReason).toBe('Save or discard your Product changes before changing vendors.'));
+  });
+
+  it('a leave blocked by unsaved edits still asks on the load-failure screen (Sol r3)', async () => {
+    productLoadResults.push({ data: null, error: { message: 'products unavailable' } });
+    unsavedPrompt.state = 'blocked';
+    try {
+      render(<ProductDetail />);
+      expect(await screen.findByText('Could not load this product.')).toBeInTheDocument();
+      expect(screen.getByText('Leave without saving?')).toBeInTheDocument();
+    } finally {
+      unsavedPrompt.state = 'unblocked';
+    }
   });
 });

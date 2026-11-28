@@ -93,6 +93,9 @@ export interface Product {
   rei_hours: number | null;
   /** Pre-harvest interval in days, from the product label (NULL = not entered) */
   phi_days: number | null;
+  /** The label gives no REI / no PHI; only while the interval is blank. Never stored as 0. */
+  rei_not_applicable?: boolean;
+  phi_not_applicable?: boolean;
   product_form: ProductForm | null;
   product_family_id?: string | null;
   return_policy?: 'returnable' | 'no_return' | 'not_applicable' | 'unknown';
@@ -153,6 +156,8 @@ export type MobileProduct = Pick<
   | 'signal_word'
   | 'rei_hours'
   | 'phi_days'
+  | 'rei_not_applicable'
+  | 'phi_not_applicable'
 >;
 
 // ─── EPA PPLS Lookup ────────────────────────────────────────────────────────
@@ -464,6 +469,21 @@ export interface ProductBrand {
   updated_by: string;
   created_at: string;
   updated_at: string;
+}
+
+export type BrandDocumentKind = 'specimen' | 'sds' | 'supplemental';
+
+export interface BrandDocumentLink {
+  id: string;
+  legacy_brand_id: string | null;
+  parent_brand_id: string | null;
+  document_kind: BrandDocumentKind;
+  url: string;
+  state_code: string | null;
+  expires_on: string | null;
+  row_version: number;
+  hidden_at: string | null;
+  reported_at: string | null;
 }
 
 /** One row of get_product_vendors (20261105180000): a vendor linked to a product. */
@@ -840,7 +860,14 @@ export interface QuoteSection {
   section_header_notes: string | null;
   needed_by_date: string | null;
   field_id: string | null;
+  /** 20270127110000; absent before that migration. */
+  timing?: BookingTiming | null;
+  confidence?: BookingConfidence | null;
 }
+
+/** A booking section's timing and confidence picks (quote_sections CHECKs, 20270127110000). */
+export type BookingTiming = 'pre_plant' | 'in_season' | 'late_summer';
+export type BookingConfidence = 'firm' | 'likely' | 'maybe';
 
 /** The last price charged to a customer for one product (get_last_charged_prices, To-Do 0.3). */
 export interface LastChargedPrice {
@@ -1226,6 +1253,8 @@ export interface DeliveryEvidencePhoto {
   image_url: string;
   caption: string | null;
   uploaded_at?: string | null;
+  // The lines the screen showed when a signed-ticket photo was taken (20270309170000).
+  lines_seen?: { order_item_id: string; product_id: string; quantity: number; delivered: number }[] | null;
 }
 /** A delivery's receipt address, read through get_delivery_receipt_recipient. App-shaped: fetchReceiptRecipient maps the RPC's snake_case keys; never cast the raw result to this. */
 export interface ReceiptRecipient {
@@ -1358,6 +1387,8 @@ export interface DeliveryPhoto {
   uploaded_at: string;
   file_size: number | null;
   sort_order: number;
+  // The lines the screen showed when a signed-ticket photo was taken (20270309170000); never changes after save.
+  lines_seen?: { order_item_id: string; product_id: string; quantity: number; delivered: number }[] | null;
   uploader?: Profile;
 }
 
@@ -1542,6 +1573,8 @@ export interface PurchaseOrder {
   closed_at?: string | null;
   closed_by?: string | null;
   close_reason?: string | null;
+  /** KI-144: the vendor the PO's text named when written; kept across vendor renames. */
+  vendor_id?: string | null;
 }
 
 export interface PurchaseOrderItem {
@@ -1898,7 +1931,21 @@ export type ProductWeightSource = 'measured' | 'sds' | 'label' | 'supplier';
 export type ProductWeightReviewState = 'draft' | 'approved' | 'superseded';
 export type ProductWeightKind = 'density' | 'net_weight' | 'unit_weight' | 'none';
 export type ProductWeightNoneReason = 'no_parent' | 'no_approved_weight' | 'seed_or_each' | 'unit_not_convertible' | 'unknown_form';
-export type ProductWeightEventType = 'draft_saved' | 'draft_replaced' | 'approved' | 'corrected' | 'returned_to_draft';
+export type ProductWeightEventType = 'draft_saved' | 'draft_replaced' | 'approved' | 'corrected' | 'returned_to_draft' | 'draft_rejected';
+
+export interface LiquidDensityBrand {
+  brand_id: string;
+  brand_name: string;
+  epa_registration: string | null;
+  manufacturer: string | null;
+  sds_link_id: string | null;
+  sds_url: string | null;
+}
+
+export interface LiquidDensityReview {
+  review_open: boolean;
+  brands: LiquidDensityBrand[];
+}
 
 /** lower(trim(unit)) -> pounds (weight), gallons (volume) or count per unit; names that collide are listed in `ambiguous`. */
 export interface WeightUnitFactors {
@@ -2644,6 +2691,8 @@ export interface RateReviewOutcomeRow {
   note: string | null;
 }
 
+/** was = the parent value the draft was derived from; now = the parent's value today (null when cleared). */
+export interface RateReviewParentChanged { was: string; now: string | null }
 export type RateReviewRowStatus = 'unchanged' | 'change' | 'stale' | 'invalid' | 'not_found';
 /** preview_rate_review; commit_rate_review returns the same rows plus counts. */
 export interface RateReviewResult {
@@ -2652,6 +2701,8 @@ export interface RateReviewResult {
     index: number; rate_id?: string | null; parent_id?: string | null; name?: string; status: RateReviewRowStatus;
     decision?: 'approve' | 'reopen' | 'delete' | null; problem?: string;
     actions?: ('save' | 'approve' | 'reopen' | 'delete')[] | null; label_check?: ProductRateLabelCheck;
+    /** Approving a derived draft whose parent rate moved since it was derived (#1722: warns, never blocks). */
+    parent_changed?: RateReviewParentChanged;
   }[];
   outcomes: {
     index: number; parent_id: string | null; name: string | null; outcome?: ProductRateOutcome | null; note?: string | null;
@@ -3374,7 +3425,15 @@ export type FieldObstacleKind =
   | 'tree_line'
   | 'power_line'
   | 'waterway'
-  | 'other';
+  | 'other'
+  | 'field_entrance'
+  | 'washout'
+  | 'pole'
+  | 'garden'
+  | 'well'
+  | 'pivot'
+  | 'sensitive_crop'
+  | 'gate';
 
 export interface FieldObstacle {
   id: string;
@@ -3385,6 +3444,17 @@ export interface FieldObstacle {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  entrance_number: number | null;
+}
+
+export interface FieldMarkerState {
+  checking?: boolean;
+  status: 'loading' | 'complete' | 'incomplete' | 'unavailable' | 'stale';
+  markers: FieldObstacle[];
+  authors: Map<string, string>;
+  authorsUnavailable?: boolean;
+  accessDenied?: true;
+  checkedAt?: number;
 }
 
 // Result shapes for the two-acre RPCs (migration 20260623130000)
@@ -3419,6 +3489,8 @@ export interface FieldBillingDefault {
   notes: string | null;
   price_override_cents: number | null;
   pricing_note: string | null;
+  /** FP-1: the split version this read-only copy row came from. */
+  source_split_version_id: string | null;
   created_at: string;
   updated_at: string;
   customer?: Customer;
@@ -3776,6 +3848,10 @@ export interface Vehicle {
   created_at: string;
   updated_at: string;
 }
+
+// Equipment fields used by Job Detail and its worksheets.
+export type JobVehicle = Pick<Database['public']['Tables']['vehicles']['Row'],
+  'id' | 'vehicle_name' | 'vehicle_type' | 'category' | 'capacity_gallons' | 'capacity_unit' | 'status'>;
 
 // Application Services (custom application pricing per vehicle/service)
 
@@ -4602,6 +4678,8 @@ export interface InventoryCostRow {
   sku: string | null;
   category: string | null;
   vendor: string | null;
+  /** Stock location of this row; null for an active product with no stock record. */
+  location: string | null;
   quantity_available: number;
   quantity_prebooked: number;
   net_available: number;
@@ -5303,6 +5381,25 @@ export interface BelowCostApprovalDetail {
    * (20261021070000).
    */
   zero_lines: BelowCostZeroLine[];
+  /**
+   * Every below-cost line the database found in this save (pricing audit fix 1); empty when the
+   * database did not send a list (before that migration), and then the prompt names only the first line.
+   */
+  lines: BelowCostLine[];
+  /** Lines found beyond those listed. The database lists every line, so it sends 0; kept for a future cap. */
+  more_count: number;
+  /** The whole save's shortfall in cents, listed lines and the rest; null when not sent. */
+  total_shortfall_cents: number | null;
+}
+
+export interface BelowCostLine {
+  product_name: string | null;
+  unit_price_cents: number;
+  locked_unit_cost_cents: number;
+  quantity: number;
+  line_shortfall_cents: number;
+  /** 'unit': price and cost are per unit; 'line': a non-product invoice line, price and cost are the line's totals. */
+  per: 'unit' | 'line';
 }
 
 export interface BelowCostZeroLine {

@@ -36,7 +36,6 @@ import {
   pushIsForced,
   pushUsesBulkMode,
   pullRequestChecksGreen as sharedPullRequestChecksGreen,
-  pushDestinationBranches,
   reviewProofPathMentioned,
   reviewStateDirectoryMentioned,
   riskyFiles,
@@ -67,10 +66,11 @@ import {
   teammateCommentsUnreadableDenial,
 } from "../../.claude/hooks/teammate-comments-lib.mjs";
 import { agentMergeProblem, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem, GATED_MERGE_BASES, mainCommitsInPrOnGitHub, solRiskOnGitHub } from "../../.claude/hooks/sol-risk-lib.mjs";
-import { followUpsDenial, followUpsProblem } from "../../.claude/hooks/followups-lib.mjs";
 import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipStateDirs } from "../../.claude/hooks/coderabbit-skip-lib.mjs";
+import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "../../.claude/hooks/taha-lane-lib.mjs";
 import { literalReadOnlySearch } from "../../.claude/hooks/read-only-search-lib.mjs";
 import { claimOrRefuse, claimsFileFor } from "../../.claude/hooks/pr-claim-lib.mjs";
+import { ownerAcceptedForPr, usesCarriedSkip } from "../../.claude/hooks/sol-accept-lib.mjs";
 
 // Sol HIGH finding (2026-08-14, write-scope review): with the Supabase connector
 // write-enabled, ANY mutating Supabase tool Codex can reach is a route to
@@ -127,7 +127,9 @@ const NODE_REPL_TOOL = /(?:^|__)node[_-]?repl(?:__|$)/i;
 // rules every later Codex session starts from.
 // `pr-claim-lib` and the `registry-freshness-lib` it imports joined 2026-11-19
 // (#1948): imported at startup, and the claim decides whether a push or merge is refused.
-const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
+// `taha-lane-lib` joined 2026-11-22: imported at startup, and it decides whether a
+// merge in Taha's areas is refused without Taha's Approve on the head (no end date).
+const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|sol-accept-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib|taha-lane-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
 const PROTECTED_HARNESS_PATH_RE = new RegExp(String.raw`(?:^|[\\/])${PROTECTED_HARNESS_SOURCE}$`, "i");
 const PROTECTED_HARNESS_FRAGMENT_RE = new RegExp(`(?<![\\w.-])${PROTECTED_HARNESS_SOURCE}(?![\\w.-])`, "i");
 // The same set, spelled out, for the glob matcher below: a wildcard token has
@@ -143,6 +145,7 @@ export const PROTECTED_HARNESS_FILES = Object.freeze([
   ".claude/hooks/live-testdata-lib.mjs",
   ".claude/hooks/sol-risk-lib.mjs",
   ".claude/hooks/coderabbit-skip-lib.mjs",
+  ".claude/hooks/sol-accept-lib.mjs", // owner-accepted Sol proofs: which PR they count for (2026-11-22)
   ".claude/hooks/teammate-comments-lib.mjs",
   ".claude/hooks/followups-lib.mjs",
   ".claude/hooks/read-only-search-lib.mjs",
@@ -152,6 +155,7 @@ export const PROTECTED_HARNESS_FILES = Object.freeze([
   ".claude/hooks/session-context-reminder.mjs",
   ".claude/hooks/pr-claim-lib.mjs",
   ".claude/hooks/registry-freshness-lib.mjs",
+  ".claude/hooks/taha-lane-lib.mjs",
   ".codex/hooks/production-action-guard.mjs",
   ".codex/hooks/codex-hook-adapter.mjs",
   "scripts/run-claude-review.mjs",
@@ -425,7 +429,7 @@ function proofRequirement(headSha, riskDescription, detail, baseSha) {
 // 2026-09-26): every merge needs the exact-SHA Sol proof, whether or not the diff
 // is classified risky. The classification still runs so the denial can say what
 // is risky, but it no longer opens an allow path of its own.
-function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authoritativeBaseSha, requireProof = false, laterChangesLowRisk = null }) {
+function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authoritativeBaseSha, requireProof = false, laterChangesLowRisk = null, pullRequest = null }) {
   let headSha = sourceSha || "";
   let baseSha = "";
   try {
@@ -557,7 +561,8 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
           try {
             const data = JSON.parse(readFileSync(p, "utf8"));
             // The commits after the reviewed one must be notes only (Sol, 2026-10-29).
-            return proofValidForMerge({ data, headSha, nowMs, baseSha, isAncestor: isAncestorLocally, mergeBase: mergeBaseLocally })
+            return proofValidForMerge({ data, headSha, nowMs, baseSha, isAncestor: isAncestorLocally, mergeBase: mergeBaseLocally, baseRef: pullRequest?.baseRefName ?? null })
+              && ownerAcceptedForPr(data, { number: pullRequest?.number, url: pullRequest?.url, exactHead: false })
               && typeof laterChangesLowRisk === "function" && laterChangesLowRisk(String(data.head_sha).toLowerCase(), headSha) === true;
           } catch {
             return false;
@@ -579,9 +584,15 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
   // A PR merge may land a head that is behind main (Mason, 2026-10-26;
   // proofValidForMerge): the proof's own base must be in the head and behind
   // GitHub's base. A direct push to main keeps the exact-base binding.
-  const proven = authoritativeBaseSha
-    ? proofValidForMerge({ data: proof, headSha, nowMs, baseSha, isAncestor: isAncestorLocally, mergeBase: mergeBaseLocally })
-    : proofValid(proof, headSha, nowMs, baseSha);
+  // A carried repeat skip lands through Claude's merge guard only (Mason, 2026-11-23): Codex hands it over.
+  if (usesCarriedSkip(proof)) {
+    return proofRequirement(headSha, riskDescription, "This Sol proof carries Mason's earlier skip to a repeat finding; Codex never merges it. Hand the merge to Claude.", baseSha);
+  }
+  // Owner-accepted findings count only for their own pull request at its exact version (Sol gate round 5).
+  const ownerOk = ownerAcceptedForPr(proof, { number: pullRequest?.number, url: pullRequest?.url, exactHead: String(proof?.head_sha).toLowerCase() === String(headSha).toLowerCase() });
+  const proven = ownerOk && (authoritativeBaseSha
+    ? proofValidForMerge({ data: proof, headSha, nowMs, baseSha, isAncestor: isAncestorLocally, mergeBase: mergeBaseLocally, baseRef: pullRequest?.baseRefName ?? null })
+    : proofValid(proof, headSha, nowMs, baseSha));
   if (!proven) {
     return proofRequirement(
       headSha,
@@ -662,7 +673,7 @@ function resolvePullRequest({ request, repoDir, runGh }) {
   // baseRefOid is GitHub's CURRENT tip of the base branch — the commit the merge
   // will actually land on. Without it the gate falls back to local origin/main,
   // which can be stale (Codex P1, 2026-07-25).
-  args.push("--json", "number,baseRefName,baseRefOid,headRefName,headRefOid,mergeStateStatus,reviewDecision,reviews,statusCheckRollup,autoMergeRequest,body,author");
+  args.push("--json", "number,url,baseRefName,baseRefOid,headRefName,headRefOid,mergeStateStatus,reviewDecision,reviews,statusCheckRollup,autoMergeRequest,body,author");
   if (request.repo) args.push("--repo", request.repo);
   const data = JSON.parse(runGh(args, repoDir));
   // baseRefOid is required only for main-bound merges; gatePullRequestMerge
@@ -740,6 +751,20 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
     if (frozen) return denied(`CODEX PRODUCTION GATE: this merge into staging is refused: ${frozen}.`);
     const destructive = stagingDestructiveProblem({ repo: request.repo, gh: (args) => runGh(args, repoDir), number: pullRequest.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? Number(request.selector) : undefined), headSha: pullRequest.headRefOid, baseSha: pullRequest.baseRefOid });
     if (destructive) return denied(`CODEX PRODUCTION GATE: this merge into staging is refused: ${destructive}.`);
+    // Taha's lanes (taha-lane-lib.mjs, Mason 2026-11-22): Taha's Approve on this head, or Mason's `taha override #<PR> <code>`, lets one PR at one commit through.
+    const lanePr = Number(pullRequest.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? request.selector : NaN));
+    const lane = tahaLaneGate({
+      prefix: "CODEX PRODUCTION GATE",
+      pullRequest: lanePr,
+      tahaApproved: () => tahaApprovedOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), pullRequest: lanePr, headSha: pullRequest.headRefOid }),
+      headSha: pullRequest.headRefOid,
+      tellTaha: (body) => tellTahaOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), pullRequest: lanePr, body }),
+      files: prFilesOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), number: lanePr, headSha: pullRequest.headRefOid }),
+      dirs: skipStateDirs([repoDir]),
+      now: nowMs, // undefined → the lib's own Date.now() default
+      notice: (text) => process.stderr.write(text),
+    });
+    if (lane) return denied(lane);
   }
   // Main's PR #560 migrated this gate from "no approval" to "an active
   // objection", matching the Claude side. Taking main's predicate: the denial
@@ -753,9 +778,6 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       "a genuine nitpick may be dismissed with a one-line reason in the thread. Merge only after that."
     );
   }
-  // Every PR names what it put off — mirror of pr-merge-guard.mjs (Mason, 2026-11-09).
-  const followUps = followUpsProblem(pullRequest);
-  if (followUps) return denied(followUpsDenial("CODEX PRODUCTION GATE", request.selector, followUps));
   // Mason's autonomous-landing rule (2026-09-26) — mirror of pr-merge-guard.mjs.
   // An agent merges into main only when the newest run of every check is green
   // and a fresh exact-SHA Sol proof exists (or the diff is documentation-only).
@@ -793,6 +815,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
     nowMs,
     runGit,
     requireProof: true,
+    pullRequest,
     laterChangesLowRisk: (proofHead, head) =>
       !solRiskOnGitHub({ baseSha: proofHead, headSha: head, repo: request.repo, gh: (args) => runGh(args, repoDir) }).risky,
   });
@@ -1543,20 +1566,8 @@ export function evaluateProductionAction({
       return denied("CODEX PRODUCTION GATE: pushes to master/production remain blocked.");
     }
 
-    // Landing claim (pr-claim-lib.mjs, fail open; #1948) — mirror of codex-push-guard.mjs:
-    // the first session to push a PR branch claims it. Checked here, recorded at the
-    // command's allow point, so a refused command claims nothing. A dry run claims nothing.
-    // shortcut: a ref-less push to a differently named upstream claims only the local branch
-    // name (fail open; Codex App P2 on #2041); resolve @{push} only when no refspec was given.
-    if (claim && !/(?:^|\s)(?:--dry-run|-n)(?=\s|$)/.test(segment)) {
-      let destinations = [];
-      try { destinations = pushDestinationBranches(segment, rawBranch); } catch { /* fail open */ }
-      for (const destination of destinations) {
-        const refusal = claim(destination, "push", false);
-        if (refusal) return denied(`CODEX PRODUCTION GATE: ${refusal}`);
-        claimBranches.push({ branch: destination, action: "push" });
-      }
-    }
+    // Ordinary pushes take no landing claim (Mason, 2026-11-23); mirror of
+    // codex-push-guard.mjs. Only merges claim a branch here.
 
     const sourceRef = mainPushSource(segment, currentBranch);
     if (sourceRef === "DELETE") {

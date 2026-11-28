@@ -258,11 +258,28 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // (20261019235000) re-emits the body only to retarget its keyless per-delivery cancel; changing
   // the literal would orphan the wrapper's receipt binding.
   _batch_cancel_deliveries_replay_impl_20261015: ['batch_cancel_deliveries'],
+  // Direct EXECUTE is revoked (postgres-only). 20260716202000 renamed the live complete_delivery body to this
+  // name with ALTER FUNCTION ... RENAME TO, so its replay lookup kept the public 'complete_delivery' literal and
+  // the public wrappers bind that same receipt. #2135 (20270213100000) re-emits it only to drop its duplicate
+  // short-stock warning; changing the literal would orphan existing receipts.
+  _complete_delivery_period_preflight_impl: ['complete_delivery'],
+  // Direct EXECUTE is revoked (postgres-only). Each was renamed from its public wrapper with ALTER FUNCTION ...
+  // RENAME TO (20261019200000, 20270104120000), so its receipt lookup kept the public literal that the wrapper binds.
+  // 20270227110000 re-emits them only to make the driver check refuse a delivery with no driver; changing the
+  // literal would orphan existing receipts.
+  _complete_delivery_replay_impl_20261015: ['complete_delivery'],
+  _complete_delivery_evidence_impl_20270104: ['complete_delivery'],
+  _start_and_complete_delivery_impl_20270104: ['start_and_complete_delivery'],
   // Direct EXECUTE is revoked (postgres-only). Replay-binding batch 4a (20261102180000) renamed the
   // live unpost_invoice_group body to this name and re-emits it only to unpost each member through
   // unpost_invoice's renamed body (no per-member key); it keeps the public operation literal so the
   // wrapper binds that same receipt, and changing it would orphan every existing receipt.
   _unpost_invoice_group_replay_impl_20261015: ['unpost_invoice_group'],
+  // Direct EXECUTE is revoked (postgres-only). Batch 4a (20261102180000) renamed the live unpost_invoice body
+  // to this name with ALTER FUNCTION ... RENAME TO, so it kept the public 'unpost_invoice' literal its wrapper
+  // binds. #2265 (20270225210000) re-emits it only to skip voided-payment history rows; changing the literal
+  // would orphan existing receipts.
+  _unpost_invoice_replay_impl_20261015: ['unpost_invoice'],
   // Direct EXECUTE is revoked (postgres-only). Batch 3b (20261019235000) renamed the live
   // cancel_delivery body to this name with ALTER FUNCTION ... RENAME TO, so it kept the public
   // literal the wrapper binds. 20261102140000 re-emits it only to refuse a completed delivery;
@@ -272,6 +289,10 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // kept the public literal the wrapper binds. 20261106230000 (KI-94) re-emits it only to restore exactly the
   // reservation completion took; changing the literal would orphan every existing receipt.
   _void_delivery_replay_impl_20261015: ['void_delivery'],
+  // Direct EXECUTE is revoked (postgres-only). Batch 3b renamed the live close_accounting_period body to this
+  // name, so it kept the public literal the wrapper binds. 20270206110000 (KI-125/129) re-emits it only to change
+  // the summary figures; changing the literal would orphan every existing receipt.
+  _close_accounting_period_replay_impl_20261015: ['close_accounting_period'],
   // Direct EXECUTE is revoked (postgres-only after batch 3b). Migration 20260714222000 renamed the
   // live void_order body to this name with ALTER FUNCTION ... RENAME TO, so it kept the public
   // void_order literal, and the public wrapper binds that same receipt. Batch 3b (20261019235000)
@@ -313,6 +334,10 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // receipts (it is the only layer the wrapper's key reaches). 20261022021000 re-emits its live body
   // only to add the field-split refusal; changing the literal would orphan every existing receipt.
   _create_invoice_from_order_idem_impl_20260721: ['create_invoice_from_order'],
+  // Direct EXECUTE is revoked (postgres-only). 20260721145936 renamed the governed public body to this name, so it
+  // kept the public operation literal and owns the wrapper's receipts. 20270311010000 (A4) re-emits it only to carry
+  // p_expected_scope into its request binding; changing the literal would orphan every existing receipt.
+  _create_invoice_for_unbilled_delivery_idem_impl_20260721: ['create_invoice_for_unbilled_delivery'],
   // Direct EXECUTE is revoked (postgres-only). 20261016140000 renamed the original
   // create_order_from_blend_ticket body to this name behind a same-signature wrapper (ALTER
   // FUNCTION ... RENAME TO), so the body kept the public operation literal and both layers share
@@ -328,12 +353,28 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // Same rename for start_job; 20261217100000 (KI-73 part C) re-emits it only to end whole-job access with
   // the job. Changing the literal would orphan existing receipts.
   _start_job_replay_impl_20261015: ['start_job'],
+  // Batch 4d (20261114200000) renamed the save_field body; field application FP-1 (20270305190000) re-emits it to
+  // save splits through the versioned writer and keeps the public 'save_field' literal the wrapper's receipts use.
+  _save_field_replay_impl_20261015: ['save_field'],
   // Direct EXECUTE is revoked (postgres-only; service_role on the cancel layer, pinned by batch 4c). Both were renamed
   // from the public cancel_purchase_order and create_vendor_bill bodies (ALTER FUNCTION ... RENAME TO), so they kept the
   // public literal their wrapper binds. 20270103180000 (KI-142) re-emits them only to refuse a closed PO and to bill one;
   // changing the literal would orphan existing receipts.
   _section9_cancel_purchase_order_serialized: ['cancel_purchase_order'],
   _section9_create_vendor_bill_intent_impl_20260826: ['create_vendor_bill'],
+  // Section 9 (20260826221000 onward) moved the public AP bodies into these impls behind their public wrappers, so
+  // each kept the public literal its wrapper binds. 20270228160000 (#1912)
+  // re-emits them only to refuse idempotency keys with a non-printable character; changing the literal would orphan
+  // existing receipts.
+  _section9_create_vendor_bill_cumulative_impl: ['create_vendor_bill'],
+  _section9_update_vendor_bill_intent_impl_20260831: ['update_vendor_bill'],
+  _section9_record_vendor_payment_intent_impl_20260831: ['record_vendor_payment'],
+  _section9_void_vendor_bill_intent_impl_20260831: ['void_vendor_bill'],
+  _section9_receive_po_items_intent_impl_20260831: ['receive_po_items'],
+  // Old and new PO Detail clients share the receipt and the same input fingerprint during rollout.
+  receive_po_items_with_excess_notice: ['receive_po_items'],
+  // 20270310150000 reads the receiver's receipt as notice evidence. Only its own operation stores or returns a notice receipt.
+  notify_damaged_receiving: ['receive_po_items'],
   // Direct EXECUTE is revoked (postgres-only). Batch 4a (20261102180000) renamed the live
   // update_field_app_invoice_billing body to this name, so it kept the public literal the wrapper binds.
   // 20261120100000 (KI-14) re-creates it with one more trailing argument (per-invoice terms); changing
@@ -431,6 +472,9 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // 20260817120000 is the first to CREATE the function under its post-rename
   // name (the rename itself defined no function body on disk).
   _complete_delivery_authorized_impl: ['complete_delivery'],
+  // The same completion body after 20270126110000 renamed it behind the authorizing wrapper; 20270203120000 (#1942)
+  // is the first to CREATE it under this name. It keeps the one 'complete_delivery' namespace for the same reason.
+  _complete_delivery_authorized_impl_20270122: ['complete_delivery'],
   // Direct EXECUTE is revoked from anon/authenticated/service_role (same
   // postflight). Implementation half of the public
   // create_invoice_for_unbilled_delivery RPC, which delegates to it
@@ -496,6 +540,10 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // Same shape. Repair step 5 (20270113100000) re-emits both only to add the KI-139 / KI-141 refusals.
   _reconcile_negative_inventory_replay_impl_20261015: ['reconcile_negative_inventory'],
   _retire_inventory_item_replay_impl_20261015: ['retire_inventory_item'],
+  // Same shape. M9 (20270301180000) re-emits both only to refuse a balance edit / delete of a credit that has a
+  // refund or returned check recorded on it (money_reversal_lines).
+  _edit_prepay_credit_replay_impl_20261015: ['edit_prepay_credit'],
+  _delete_prepay_credit_replay_impl_20261015: ['delete_prepay_credit'],
   // Restore the Wave A alias exemption when its drafts are promoted from
   // scripts/.staging-migrations/.
 };

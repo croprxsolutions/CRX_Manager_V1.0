@@ -9,14 +9,13 @@ import ConfirmModal from '../components/ui/ConfirmModal';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
-import { supabase, assertRpcResult } from '../lib/db';
+import { supabase, assertRpcResult, sanitizeError } from '../lib/db';
 import { Sentry } from '../lib/sentry';
 
 import { logActivity } from '../lib/activityLogger';
 import { useOverloadedDriverCheck } from '../hooks/useGuardrails';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
-import { notifyDriverAssigned } from '../lib/notificationTriggers';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { localToday } from '../lib/dateUtils';
 import { sumNeedByProduct } from '../lib/inventoryShortage';
@@ -202,7 +201,7 @@ export default function NewDelivery() {
       Sentry.captureException(itemsRes.error, { tags: { source: 'fetch', action: 'load_order_items' } });
       toast('error', 'Failed to load order items.');
     }
-    // Without its items and customer (RUP and inventory checks, driver notice) the order cannot be delivered.
+    // Without its items and customer (RUP and inventory checks) the order cannot be delivered.
     // A lines read that answers with no list is failed too: it would read as "nothing left to deliver".
     if (custRes.error || itemsRes.error || !custRes.data || !itemsRes.data) {
       setOrderProblem(custRes.error || itemsRes.error || !itemsRes.data
@@ -443,7 +442,6 @@ export default function NewDelivery() {
     if (!profile) return;
     const activeItems = deliveryItems.filter((item) => item.quantity > 0);
     setSaving(true);
-    // No idempotency key — see comment at top of component
 
     const order = selectedOrder?.id === selectedOrderId ? selectedOrder : null;
     if (!order) {
@@ -474,7 +472,7 @@ export default function NewDelivery() {
     });
 
     if (error) {
-      toast('error', error.message || 'Failed to create delivery');
+      toast('error', sanitizeError(error) || 'Failed to create delivery');
       Sentry.captureException(error, { extra: { context: 'create_delivery_with_items' } });
       setSaving(false);
       return;
@@ -488,12 +486,6 @@ export default function NewDelivery() {
     createDeliveryKey.resetKey();
     toast('success', `Delivery ${deliveryNumber} scheduled`);
     logActivity({ event: 'delivery_created', description: `Delivery ${deliveryNumber} created for order ${order.order_number}`, performedBy: profile.id, entityType: 'delivery', entityId: deliveryId, customerId: order.customer_id });
-
-    // GAP FIX #17: Notify the assigned driver
-    if (selectedDriverId) {
-      const custName = customer?.farm_name || 'customer';
-      await notifyDriverAssigned(selectedDriverId, deliveryNumber, custName, scheduledDate, deliveryId);
-    }
 
     skipUnsavedPromptRef.current = true;
     navigate(`/deliveries/${deliveryId}`);
@@ -567,7 +559,7 @@ export default function NewDelivery() {
                 onChange={(e) => { setIsDirty(true); setSelectedAddressId(e.target.value); }}
                 className="w-full px-3 py-2 text-sm text-nav-dark bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
               >
-                <option value="">Use billing address</option>
+                <option value="">Use farm address (shipping, else billing)</option>
                 {addresses.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.label} - {[a.address_line, a.city, a.state].filter(Boolean).join(', ')}

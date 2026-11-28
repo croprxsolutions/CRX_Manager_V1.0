@@ -82,6 +82,33 @@ assert.deepEqual(pushDestinationBranches("git push -o ci.skip origin a b:c", "x"
 assert.deepEqual(pushDestinationBranches("git status", "x"), []);
 assert.deepEqual(pushDestinationBranches("git push origin 'feat/*:feat/*' b", "x"), ["b"]);
 passed += 7;
+// Shell redirections are not branches (2026-11-21: `2>` and `>` were claimed as branch names).
+for (const [cmd, want] of [
+  ["git -C X push -q origin b 2>&1", ["b"]],
+  ["git -C X push origin b > out.txt", ["b"]],
+  ["git push origin b >> out.txt", ["b"]],
+  ["git push origin b >out.txt", ["b"]],
+  ["git push origin b 2>/dev/null", ["b"]],
+  ["git push origin b 2> err.txt c", ["b", "c"]],
+  ["git push origin b &> all.txt", ["b"]],
+  ["git push origin b < in.txt", ["b"]],
+  ["git push > out.txt origin b", ["b"]],
+  ["git push origin b | tee log", ["b"]],
+  ["git push origin b && echo ok", ["b"]],
+  ["git push origin b; echo ok", ["b"]],
+  ["git push origin b&>all.txt c", ["b", "c"]], // `&>` redirects; the push runs on past it
+  ["git push origin b &>> all.txt c", ["b", "c"]],
+  ["git push origin b <> rw.txt", ["b"]],
+  ["git push origin b <<- EOF", ["b"]],
+  ["git push origin b & git status", ["b"]], // a lone `&` does end the command
+  ["git push origin feat/x>out.txt c", ["feat/x", "c"]], // a redirect glued to a branch
+  ["git push origin feat/x2>err.txt", ["feat/x2"]], // digits glued to a word are not a file descriptor
+  ["git push origin '>' b", [">", "b"]], // a quoted `>` is a real argument, not a redirection
+  ["git push origin 'a>b' c", ["a>b", "c"]],
+]) {
+  assert.deepEqual(pushDestinationBranches(cmd, "cur"), want, cmd);
+  passed += 1;
+}
 
 // ── through the real push guard (Claude-only hook) ───────────────────────────
 const repo = tempDir("pr-claim-repo-");
@@ -102,27 +129,27 @@ function pushGuard(command, sessionId) {
   return reason;
 }
 
-ok(pushGuard("git push origin feat/land", "A") === "", "session A's push is allowed and claims the branch");
-ok(readClaims(claimsPath)["feat/land"]?.session === "A", "the push recorded A's claim in the main checkout's session-state");
-ok(/LANDING CLAIM/.test(pushGuard("git push origin feat/land", "B")), "session B's push to the same branch is refused");
+// Ordinary pushes take no claim (Mason, 2026-11-23); a Sol run does.
+ok(pushGuard("node scripts/write-codex-push-proof.mjs", "A") === "", "session A's Sol run is allowed and claims the branch");
+ok(readClaims(claimsPath)["feat/land"]?.session === "A", "the Sol run recorded A's claim in the main checkout's session-state");
+ok(pushGuard("git push origin feat/land", "B") === "", "session B may still push to the claimed branch");
+ok(readClaims(claimsPath)["feat/land"]?.session === "A", "B's push neither takes nor moves the claim");
 ok(/LANDING CLAIM/.test(pushGuard("node scripts/write-codex-push-proof.mjs", "B")), "session B's Sol run on that branch is refused");
 ok(/LANDING CLAIM/.test(pushGuard("node --no-warnings scripts/write-codex-push-proof.mjs", "B")), "a Sol run with node options is refused too");
 ok(/LANDING CLAIM/.test(pushGuard(`node "${path.join(ROOT, "scripts", "write-codex-push-proof.mjs")}"`, "B")), "a Sol run via another checkout's script path is judged by the folder it runs in");
 ok(pushGuard("node scripts/write-codex-push-proof.mjs --dry-run", "B") === "", "a dry run is never refused");
 ok(pushGuard("node scripts/write-codex-push-proof.mjs", "A") === "", "the holder's Sol run is allowed");
-ok(pushGuard("git push origin other-branch", "B") === "", "B may push a different branch");
-ok(pushGuard("git push --dry-run origin dry-branch", "B") === "" && !("dry-branch" in readClaims(claimsPath)), "a dry-run push claims nothing");
+ok(pushGuard("git push origin other-branch", "B") === "" && !("other-branch" in readClaims(claimsPath)), "a push claims nothing");
 ok(pushGuard("git status && npm test", "B") === "", "ordinary commands are never refused");
-ok(pushGuard("git push origin feat/land") === "", "a call with no session id is never refused");
+ok(pushGuard("node scripts/write-codex-push-proof.mjs") === "", "a call with no session id is never refused");
 writeFileSync(claimsPath, "garbage");
-ok(pushGuard("git push origin feat/land", "B") === "", "a corrupt claim file never blocks");
-pushGuard("git push origin feat/land", "A");
+ok(pushGuard("node scripts/write-codex-push-proof.mjs", "B") === "", "a corrupt claim file never blocks");
 writeFileSync(claimsPath, JSON.stringify({ ...JSON.parse(readFileSync(claimsPath, "utf8")), broken: null }));
 const listed = spawnSync(process.execPath, [path.join(ROOT, "scripts", "pr-claim.mjs"), "list"], { cwd: repo, encoding: "utf8", env: scratchHookEnvironment(repo) });
 ok(listed.status === 0 && /feat\/land: held, session B/.test(listed.stdout), "list shows the claim and skips a malformed one");
 const cli = spawnSync(process.execPath, [path.join(ROOT, "scripts", "pr-claim.mjs"), "release", "feat/land"], { cwd: repo, encoding: "utf8", env: scratchHookEnvironment(repo) });
 ok(/Released/.test(cli.stdout), "the release command releases the claim");
-ok(pushGuard("git push origin feat/land", "B") === "", "after release, B takes over");
+ok(pushGuard("node scripts/write-codex-push-proof.mjs", "A") === "", "after release, A takes over");
 
 // Codex never runs the hooks that hold the claim check.
 const codexHooks = readFileSync(path.join(ROOT, ".codex", "hooks.json"), "utf8");

@@ -5,10 +5,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
-const { mockFrom, mockRpc, mockToast } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, keyResets, mockTie } = vi.hoisted(() => ({
+  // M9: the prepay balance check has its own mock, so every other test sees customers that tie.
+  mockTie: vi.fn(),
   mockFrom: vi.fn(),
   mockRpc: vi.fn().mockImplementation(() => Promise.resolve({ data: null, error: null })),
   mockToast: vi.fn(),
+  keyResets: new Map<string, number>(),
 }));
 
 interface ChainResult {
@@ -29,8 +32,9 @@ interface SummaryFixture {
   orders: { count: number; total_cents: number };
   deliveries: { count: number; completed_count: number };
   applications: { count: number; total_acres: number };
-  commissions: { earned_cents: number; paid_count: number };
+  commissions: { earned_cents: number; paid_count: number; basis?: 'billed_share' };
   ar_balance_cents: number;
+  review_token?: string;
 }
 
 function buildChain(result: ChainResult): Record<string, unknown> {
@@ -64,6 +68,7 @@ function cleanSummary(): SummaryFixture {
     applications: { count: 0, total_acres: 0 },
     commissions: { earned_cents: 0, paid_count: 0 },
     ar_balance_cents: 0,
+    review_token: 'tok-june',
   };
 }
 
@@ -93,7 +98,7 @@ async function switchToMonth(monthIndex: number) {
 }
 
 vi.mock('../lib/db', async () => ({
-  supabase: { from: mockFrom, rpc: mockRpc },
+  supabase: { from: mockFrom, rpc: (name: string, args?: unknown) => (name === 'get_prepay_balance_check' ? mockTie() : mockRpc(name, args)) },
   checkMutationResult: vi.fn(),
   assertRpcResult: vi.fn((d) => d),
   // The REAL sanitizeError, never a stub. The previous stub invented a `Safe: `
@@ -113,7 +118,13 @@ vi.mock('../components/ui/Toast', () => ({
 }));
 
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn() }),
+  // Each reset mints a new key per operation, so a test can see whether a key was retired.
+  useIdempotencyKey: (op: string) => ({
+    getKey: () => `test-idem-key-${op}-${keyResets.get(op) ?? 0}`,
+    resetKey: () => { keyResets.set(op, (keyResets.get(op) ?? 0) + 1); },
+    getKeyFor: (scope: string) => `test-idem-key-${op}-${scope}`,
+    resetKeyFor: () => {},
+  }),
 }));
 
 vi.mock('../lib/statementPdf', () => ({
@@ -165,6 +176,7 @@ describe('MonthEndClose', () => {
       return buildChain({ data: [], error: null });
     });
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: null }));
+    mockTie.mockImplementation(() => Promise.resolve({ data: [], error: null }));
   });
 
   afterEach(() => {
@@ -345,6 +357,49 @@ describe('MonthEndClose', () => {
     expect(screen.getByText(/Resolve all checklist items/i)).toBeInTheDocument();
   });
 
+  it('labels commission as billed-sales commission and AR as today\'s (KI-125, KI-130)', async () => {
+    const summary = cleanSummary();
+    summary.commissions = { earned_cents: 31500, paid_count: 0, basis: 'billed_share' };
+    summary.ar_balance_cents = 1200;
+    mockRpc.mockImplementation((name: string) => (name === 'get_monthly_summary'
+      ? Promise.resolve({ data: summary, error: null })
+      : Promise.resolve({ data: null, error: null })));
+
+    renderMonthEnd();
+
+    expect(await screen.findByText('Current AR (today)')).toBeInTheDocument();
+    expect(screen.queryByText('AR Balance')).not.toBeInTheDocument();
+    expect(screen.getByText('Commissions on Sales Billed')).toBeInTheDocument();
+    expect(screen.getByText(/\$315\.00 on sales billed this period, 0 paid/)).toBeInTheDocument();
+  });
+
+  it('keeps the old commission label until the database reports the billed-share basis', async () => {
+    const summary = cleanSummary();
+    summary.commissions = { earned_cents: 31500, paid_count: 2 };
+    mockRpc.mockImplementation((name: string) => (name === 'get_monthly_summary'
+      ? Promise.resolve({ data: summary, error: null })
+      : Promise.resolve({ data: null, error: null })));
+
+    renderMonthEnd();
+
+    expect(await screen.findByText('Commissions Earned')).toBeInTheDocument();
+    expect(screen.queryByText('Commissions on Sales Billed')).not.toBeInTheDocument();
+    expect(screen.getByText(/\$315\.00 earned, 2 paid/)).toBeInTheDocument();
+  });
+
+  it('asks to confirm a negative commission figure too', async () => {
+    const summary = cleanSummary();
+    summary.commissions = { earned_cents: -200, paid_count: 0, basis: 'billed_share' };
+    mockRpc.mockImplementation((name: string) => (name === 'get_monthly_summary'
+      ? Promise.resolve({ data: summary, error: null })
+      : Promise.resolve({ data: null, error: null })));
+
+    renderMonthEnd();
+
+    expect(await screen.findByText(/on sales billed this period, 0 paid/)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /I have reviewed this and confirm it is correct/i })).toBeInTheDocument();
+  });
+
   it('clears ticked review boxes when switching periods', async () => {
     const paymentSummary = cleanSummary();
     paymentSummary.payments = { count: 2, total_cents: 2500 };
@@ -419,6 +474,7 @@ describe('MonthEndClose', () => {
       applications: { count: 0, total_acres: 0 },
       commissions: { earned_cents: 0, paid_count: 0 },
       ar_balance_cents: 0,
+      review_token: 'tok-june',
     };
     mockRpc.mockImplementation((name: string) => {
       if (name === 'get_monthly_summary') return Promise.resolve({ data: validSummary, error: null });
@@ -445,6 +501,254 @@ describe('MonthEndClose', () => {
     await waitFor(() => {
       expect(screen.getByLabelText('Month to review')).toBeDisabled();
       expect(screen.getByLabelText('Year to review')).toBeDisabled();
+    });
+  });
+
+  // #2175: the database re-checks the figures this page showed; the page sends what it reviewed.
+  async function openCloseModal() {
+    renderMonthEnd();
+    await switchToMonth(5);
+    await screen.findByText('June 2026');
+    const rollBtn = await screen.findByRole('button', { name: /Roll the Month/i });
+    await waitFor(() => expect(rollBtn).not.toBeDisabled());
+    fireEvent.click(rollBtn);
+    fireEvent.click(await screen.findByRole('button', { name: /^Close Period$/i }));
+  }
+
+  it('sends the review token and both review ticks with the close (#2175)', async () => {
+    mockCleanCloseableSummary();
+    await openCloseModal();
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('close_accounting_period', expect.objectContaining({
+      p_period_end: '2026-06-30',
+      p_reviewed_token: 'tok-june',
+      p_payments_reviewed: false,
+      p_commissions_reviewed: false,
+    })));
+  });
+
+  it('sends true for the payments and commission ticks the admin ticked (#2175)', async () => {
+    const summary = cleanSummary();
+    summary.payments = { count: 2, total_cents: 2500 };
+    summary.commissions = { earned_cents: 300, paid_count: 0, basis: 'billed_share' };
+    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'get_monthly_summary' ? summary : null, error: null }));
+    renderMonthEnd();
+    await switchToMonth(5);
+    await screen.findByText('June 2026');
+    const boxes = await screen.findAllByRole('checkbox', { name: /I have reviewed this and confirm it is correct/i });
+    expect(boxes).toHaveLength(2);
+    boxes.forEach((box) => fireEvent.click(box));
+    const rollBtn = screen.getByRole('button', { name: /Roll the Month/i });
+    await waitFor(() => expect(rollBtn).not.toBeDisabled());
+    fireEvent.click(rollBtn);
+    fireEvent.click(await screen.findByRole('button', { name: /^Close Period$/i }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('close_accounting_period', expect.objectContaining({
+      p_reviewed_token: 'tok-june',
+      p_payments_reviewed: true,
+      p_commissions_reviewed: true,
+    })));
+  });
+
+  it('keeps Close off and says to reload when the summary has no review token (#2175)', async () => {
+    const summary = cleanSummary();
+    delete summary.review_token;
+    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'get_monthly_summary' ? summary : null, error: null }));
+    renderMonthEnd();
+    await switchToMonth(5);
+    await screen.findByText('Figures ready to close');
+    expect(screen.getByRole('button', { name: /Roll the Month/i })).toBeDisabled();
+  });
+
+  it('reloads the figures and says they changed when the close is refused as stale (#2175)', async () => {
+    let summaryCalls = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'get_monthly_summary') { summaryCalls += 1; return Promise.resolve({ data: cleanSummary(), error: null }); }
+      if (name === 'close_accounting_period') {
+        return Promise.resolve({ data: null, error: { message: "CLOSE_FIGURES_CHANGED: this month's figures changed since you reviewed them; review them again before closing" } });
+      }
+      return Promise.resolve({ data: null, error: null });
+    });
+    await openCloseModal();
+    const before = summaryCalls;
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/figures changed since you reviewed them/)));
+    await waitFor(() => expect(summaryCalls).toBeGreaterThan(before));
+  });
+
+  it('closes again with a fresh key after a lost close reply and a reopen (Sol r5)', async () => {
+    let juneStatus: 'open' | 'closed' = 'open';
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'orders') return buildChain({ data: [], count: 0, error: null });
+      if (table === 'accounting_periods') {
+        return buildChain({ data: juneStatus === 'open' ? [] : [{
+          id: 'period-june', period_start: '2026-06-01', period_end: '2026-06-30',
+          status: juneStatus, closed_at: '2026-07-10T12:00:00Z',
+        }], error: null });
+      }
+      return buildChain({ data: [], error: null });
+    });
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'get_monthly_summary') return Promise.resolve({ data: cleanSummary(), error: null });
+      if (name === 'close_accounting_period') {
+        // The close commits, but its reply is lost.
+        juneStatus = 'closed';
+        return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
+      }
+      if (name === 'reopen_accounting_period') {
+        juneStatus = 'open';
+        return Promise.resolve({ data: { success: true }, error: null });
+      }
+      return Promise.resolve({ data: null, error: null });
+    });
+    await openCloseModal();
+    const reopenBtn = await screen.findByRole('button', { name: /^Reopen$/i });
+    fireEvent.click(reopenBtn);
+    fireEvent.change(await screen.findByPlaceholderText(/Explain why this period needs to be reopened/i), { target: { value: 'fix a payment' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Reopen Period$/i }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Reopen$/i })).not.toBeInTheDocument());
+    const rollBtn = await screen.findByRole('button', { name: /Roll the Month/i });
+    await waitFor(() => expect(rollBtn).not.toBeDisabled());
+    fireEvent.click(rollBtn);
+    fireEvent.click(await screen.findByRole('button', { name: /^Close Period$/i }));
+    await waitFor(() => expect(mockRpc.mock.calls.filter(([n]) => n === 'close_accounting_period')).toHaveLength(2));
+    const [first, second] = mockRpc.mock.calls
+      .filter(([n]) => n === 'close_accounting_period')
+      .map(([, args]) => (args as { p_idempotency_key: string }).p_idempotency_key);
+    expect(second).not.toBe(first);
+  });
+
+  it('starts a fresh key and says to close again when the month was reopened elsewhere (Sol r6)', async () => {
+    let closeCalls = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'get_monthly_summary') return Promise.resolve({ data: cleanSummary(), error: null });
+      if (name === 'close_accounting_period') {
+        closeCalls += 1;
+        // 1: reply lost (another tab reopens before this tab refreshes); 2: the database refuses the old receipt.
+        if (closeCalls === 1) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
+        if (closeCalls === 2) return Promise.resolve({ data: null, error: { message: 'CLOSE_REOPENED_SINCE: this month was reopened after this close; review it and close again' } });
+        return Promise.resolve({ data: { success: true }, error: null });
+      }
+      return Promise.resolve({ data: null, error: null });
+    });
+    const closeOnce = async () => {
+      const rollBtn = await screen.findByRole('button', { name: /Roll the Month/i });
+      await waitFor(() => expect(rollBtn).not.toBeDisabled());
+      fireEvent.click(rollBtn);
+      fireEvent.click(await screen.findByRole('button', { name: /^Close Period$/i }));
+    };
+    await openCloseModal();
+    await waitFor(() => expect(closeCalls).toBe(1));
+    await closeOnce();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/reopened since your last close attempt/)));
+    await closeOnce();
+    await waitFor(() => expect(closeCalls).toBe(3));
+    const keys = mockRpc.mock.calls
+      .filter(([n]) => n === 'close_accounting_period')
+      .map(([, args]) => (args as { p_idempotency_key: string }).p_idempotency_key);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[1]);
+  });
+
+  it('checklist lines that need work link to the lists holding those items', async () => {
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'get_monthly_summary') {
+        return Promise.resolve({
+          data: {
+            ...cleanSummary(),
+            invoices: { ...cleanSummary().invoices, draft_count: 3 },
+            payments: { count: 2, total_cents: 5000 },
+            deliveries: { count: 4, completed_count: 3 },
+          },
+          error: null,
+        });
+      }
+      return Promise.resolve({ data: null, error: null });
+    });
+    renderMonthEnd();
+    expect(await screen.findByText('3 unposted invoice(s) remain')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open chemical invoices' })).toHaveAttribute('href', '/invoices');
+    expect(screen.getByRole('link', { name: 'Open field invoice drafts' })).toHaveAttribute('href', '/field-invoices?tab=drafts');
+    expect(screen.getByRole('link', { name: 'Open payment history' }))
+      .toHaveAttribute('href', '/payment-history?from=2026-07-01&to=2026-07-31');
+    expect(screen.getByText(/includes checks entered on Prepay Credits/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open deliveries' })).toHaveAttribute('href', '/deliveries');
+    expect(screen.getByRole('link', { name: 'Open AR Aging' })).toHaveAttribute('href', '/ar-aging');
+    // Nothing to open where nothing is left: no commissions and no unpriced rush orders this month.
+    expect(screen.queryByRole('link', { name: 'Open commission payments' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open orders' })).toBeNull();
+  });
+
+  it('choosing the month already shown keeps the page (no blank, no stuck loading)', async () => {
+    mockCleanCloseableSummary();
+    renderMonthEnd();
+    expect(await screen.findByText('Period Summary')).toBeInTheDocument();
+    const changeMonth = getReactSelectChangeHandler(screen.getByLabelText('Month to review'));
+    act(() => {
+      changeMonth({ target: { value: String((screen.getByLabelText('Month to review') as HTMLSelectElement).value) } });
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByText('Period Summary')).toBeInTheDocument();
+    expect(screen.getByLabelText('Month to review')).not.toBeDisabled();
+  });
+
+  describe('M9: prepay balances tie', () => {
+    const off = (name: string, stored: number, credits: number) => ({
+      customer_id: `id-${name}`, farm_name: name, stored_cents: stored, credits_cents: credits, expected_cents: credits,
+      difference_cents: stored - credits, ok: false,
+    });
+
+    it('lists each customer that does not tie with stored, credits and difference, and blocks the close', async () => {
+      mockCleanCloseableSummary();
+      mockTie.mockImplementation(() => Promise.resolve({ data: [off('Cedar Bend Ag', 121000, 109250), off('Prairie Ridge Farms', 52500, 50000), { ...off('Fine Farm', 100, 100), ok: true }], error: null }));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText("Prepay balances don't tie · 2 customers")).toBeInTheDocument();
+      expect(screen.getByText('$142.50 in total. Open the history to find the cause.')).toBeInTheDocument();
+      expect(screen.getByText('+$117.50')).toBeInTheDocument();
+      expect(screen.getByText('$1,092.50')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Open Prairie Ridge Farms prepay history' })).toHaveAttribute('href', '/customers/id-Prairie Ridge Farms?section=financials');
+      expect(screen.queryByText('Fine Farm')).not.toBeInTheDocument();
+      expect(screen.getByText('Resolve all checklist items before closing the period.')).toBeInTheDocument();
+    });
+
+    it('says all customers tie when they do', async () => {
+      mockCleanCloseableSummary();
+      mockTie.mockImplementation(() => Promise.resolve({ data: [{ ...off('A', 1, 1), ok: true }, { ...off('B', 2, 2), ok: true }], error: null }));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText('All 2 customers with prepay tie.')).toBeInTheDocument();
+    });
+
+    it('fails closed when the check cannot run', async () => {
+      mockCleanCloseableSummary();
+      mockTie.mockImplementation(() => Promise.resolve({ data: null, error: { message: 'INSUFFICIENT_ROLE' } }));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText('The prepay balance check could not run. Reload the page to try again')).toBeInTheDocument();
+      expect(screen.getByText('Resolve all checklist items before closing the period.')).toBeInTheDocument();
+    });
+
+    it('a month whose only money event is a returned check or an outside refund still needs the payments review (audit X2)', async () => {
+      mockRpc.mockImplementation((name: string) => (name === 'get_monthly_summary'
+        ? Promise.resolve({ data: { ...cleanSummary(), payments: { count: 0, total_cents: -170000 }, refunds: { count: 1, total_cents: 12000 }, returned_checks: { count: 1, total_cents: 170000 } }, error: null })
+        : Promise.resolve({ data: null, error: null })));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText(/1 returned check \(\$1,700\.00\) and 1 refund paid outside CRX \(\$120\.00\)/)).toBeInTheDocument();
+      expect(screen.queryByText('No payments this period')).not.toBeInTheDocument();
+      expect(screen.getByText('Resolve all checklist items before closing the period.')).toBeInTheDocument();
+      const tick = screen.getAllByRole('checkbox', { name: /I have reviewed this and confirm it is correct/ })[0];
+      fireEvent.click(tick);
+      await waitFor(() => expect(screen.queryByText('Resolve all checklist items before closing the period.')).not.toBeInTheDocument());
+    });
+
+    it('shows prepay refunded and checks returned in the Period Summary', async () => {
+      mockRpc.mockImplementation((name: string) => (name === 'get_monthly_summary'
+        ? Promise.resolve({ data: { ...cleanSummary(), refunds: { count: 2, total_cents: 45000 }, returned_checks: { count: 1, total_cents: 40000 } }, error: null })
+        : Promise.resolve({ data: null, error: null })));
+      renderMonthEnd();
+      expect(await screen.findByText('Prepay refunded')).toBeInTheDocument();
+      expect(screen.getByText('2 · $450.00')).toBeInTheDocument();
+      expect(screen.getByText('Checks returned')).toBeInTheDocument();
+      expect(screen.getByText('1 · $400.00')).toBeInTheDocument();
     });
   });
 });

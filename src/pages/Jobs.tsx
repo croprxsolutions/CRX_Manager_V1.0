@@ -13,11 +13,12 @@ import BulkDeleteConfirmModal from '../components/ui/BulkDeleteConfirmModal';
 import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
-import { supabase, checkMutationResult, assertRpcResult } from '../lib/db';
-import { JOB_COLUMNS } from '../lib/costFields';
+import { supabase, assertRpcResult } from '../lib/db';
+import { JOB_COLUMNS, JOB_CREW_COLUMNS, usesOfficeJobReads } from '../lib/costFields';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { chunkIds } from '../lib/dispatchDisplay';
 import { logActivity } from '../lib/activityLogger';
+import { editJobs, editJobsErrorMessage, editJobsLimitMessage, summarizeEditJobs } from '../lib/editJobs';
 import { useRowSelection, createCheckboxColumn } from '../hooks/useRowSelection';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
@@ -237,6 +238,8 @@ export default function Jobs() {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { role, profile } = useAuth();
+  // edit_jobs lets only an admin delete a completed job; a rep is never offered one, and no other role may delete.
+  const deletableStatuses: JobStatus[] = role === 'admin' ? DELETABLE : role === 'sales_rep' ? ['scheduled', 'in_progress'] : [];
   const [jobs, setJobs] = useState<JobRow[]>([]);
   const [loading, setLoading] = useState(true);
   // The newest jobs read failed: show "could not be loaded", never "No jobs found" (To-Do 10.5).
@@ -318,7 +321,8 @@ export default function Jobs() {
     });
   }, []);
 
-  const canBulkAction = role === 'admin' || role === 'sales_rep';
+  const office = usesOfficeJobReads(role);
+  const canBulkAction = office;
 
   // Field-app parity #6: load every reference list the filter pickers need in
   // one shot (customers, applicators, vehicles, application-service "types").
@@ -457,9 +461,8 @@ export default function Jobs() {
     // client-side County/State filters can read them.
     // A fresh query per page: fetchAllRows reads every job, page by page (KI-32).
     const baseQuery = (options: { count: 'exact' }) => {
-      let query = supabase
-        .from('jobs')
-        .select(`
+      const selection = office
+        ? supabase.from('jobs').select(`
           ${JOB_COLUMNS},
           customer:customers(farm_name, account_number, phone),
           vehicle:vehicles(vehicle_name),
@@ -469,7 +472,16 @@ export default function Jobs() {
           batch:job_batches(name),
           job_location_dispatches(applicator_id, crew_id, dispatch_status)
         `, options)
-        .is('deleted_at', null);
+        : supabase.from('jobs_crew').select(`
+          ${JOB_CREW_COLUMNS},
+          customer:customers(farm_name, account_number, phone),
+          vehicle:vehicles(vehicle_name),
+          job_fields(crop, field:fields(field_name, crop_type, county, state)),
+          job_tag_assignments(tag:job_tags(id, name, color, created_by, created_at, updated_at)),
+          batch:job_batches(name),
+          job_location_dispatches(applicator_id, crew_id, dispatch_status)
+        `, options);
+      let query = selection.is('deleted_at', null);
 
       // ---- SERVER-side filters (indexed scalar columns on jobs) ----
       if (applied.statuses.length > 0) query = query.in('status', applied.statuses);
@@ -532,12 +544,19 @@ export default function Jobs() {
     // dropped (Codex). Pull the share job_ids first, then match either one.
     if (applied.customerIds.length > 0) {
       // Every matching share, page by page; a failed read stops the load (Goal 4 N5).
-      const { data: shareJobs, error: shareError } = await fetchAllRows((from, to) => supabase
-        .from('job_field_shares')
-        .select('id, job_id', { count: 'exact' })
-        .in('customer_id', applied.customerIds)
-        .order('id')
-        .range(from, to));
+      const { data: shareJobs, error: shareError } = office
+        ? await fetchAllRows((from, to) => supabase
+          .from('job_field_shares')
+          .select('id, job_id', { count: 'exact' })
+          .in('customer_id', applied.customerIds)
+          .order('id')
+          .range(from, to))
+        : await fetchAllRows((from, to) => supabase
+          .from('job_field_shares_crew')
+          .select('id, job_id', { count: 'exact' })
+          .in('customer_id', applied.customerIds)
+          .order('id')
+          .range(from, to));
       if (superseded()) return;
       if (shareError) {
         Sentry.captureException(shareError, { tags: { source: 'fetch', action: 'load_jobs_customer_filter' } });
@@ -558,7 +577,7 @@ export default function Jobs() {
       }
     }
 
-    const read = await fetchAllRows((from, to) => pageWithList(
+    const read = await fetchAllRows((from, to) => pageWithList<FilterRow>(
       serverFilters.reduce((q, filter) => filter(q), baseQuery({ count: 'exact' }))
         .order('job_date', { ascending: false })
         .order('id')
@@ -567,7 +586,7 @@ export default function Jobs() {
     if (superseded()) return;
     const { error } = read;
     const data = Array.isArray(read.data)
-      ? (read.data as FilterRow[]).filter((row) => localFilters.every((keep) => keep(row)))
+      ? read.data.filter((row) => localFilters.every((keep) => keep(row)))
       : null;
 
     // No list is not "No jobs found": treat it as a failed read.
@@ -585,7 +604,7 @@ export default function Jobs() {
       customer?: { farm_name?: string; account_number?: string | null; phone?: string | null };
       vehicle?: { vehicle_name?: string };
       job_fields?: Array<{ crop?: string | null; field?: { field_name?: string; crop_type?: string | null; county?: string | null; state?: string | null } }>;
-      job_chemicals?: Array<{ rate_per_acre?: number | null; rate_unit?: string | null; product?: { product_name?: string } }>;
+      job_chemicals?: Array<{ rate_per_acre?: number | null; rate_unit?: string | null; product?: { product_name?: string | null } | null }>;
       job_tag_assignments?: Array<{ tag?: JobTag | null }>;
       batch?: { name?: string } | null;
       job_location_dispatches?: Array<{ applicator_id?: string | null; crew_id?: string | null; dispatch_status?: string }>;
@@ -596,6 +615,32 @@ export default function Jobs() {
       last_printed_by?: string | null;
     };
     const raw = (data || []) as RawJob[];
+
+    if (!office) {
+      const { data: chemicals, error: chemicalError } = await fetchAllRowsForIds(
+        raw.map((job) => job.id as string),
+        (ids, from, to) => pageWithList(supabase
+          .from('job_chemicals_crew')
+          .select('id, job_id, rate_per_acre, rate_unit, product:products(product_name)', { count: 'exact' })
+          .in('job_id', ids)
+          .order('id')
+          .range(from, to)),
+      );
+      if (superseded()) return;
+      if (chemicalError) {
+        Sentry.captureException(chemicalError, { tags: { source: 'fetch', action: 'load_crew_job_chemicals' } });
+        setJobs([]);
+        setLoadError(true);
+        toast('error', 'Failed to load jobs');
+        setLoading(false);
+        return;
+      }
+      const byJob = new Map(raw.map((job) => [job.id, job]));
+      for (const chemical of chemicals ?? []) {
+        const job = byJob.get(chemical.job_id);
+        if (job) (job.job_chemicals ??= []).push(chemical);
+      }
+    }
 
     // U13 (Codex R2 #1): the batch must ALSO include the ACTIVE per-location
     // dispatch applicator_ids — a dispatch-only/split assignee isn't in any of
@@ -779,7 +824,7 @@ export default function Jobs() {
     setJobs(rows);
     setLoadError(false);
     setLoading(false);
-  }, [applied, toast]);
+  }, [applied, office, toast]);
 
   useEffect(() => {
     fetchReferenceLists();
@@ -1024,7 +1069,7 @@ export default function Jobs() {
   const handlePrintList = async () => {
     setPrintingList(true);
     try {
-      const visibleIds = orderedVisibleColumnIds(listSettings);
+      const visibleIds = orderedVisibleColumnIds(listSettings, role);
       if (visibleIds.length === 0) {
         toast('error', 'Turn on at least one column in List Settings before printing.');
         setPrintingList(false);
@@ -1089,7 +1134,7 @@ export default function Jobs() {
   const handleRowLoaderWorksheet = async (jobId: string) => {
     setRowLoaderId(jobId);
     try {
-      const data = await fetchLoaderWorksheetData([jobId]);
+      const data = await fetchLoaderWorksheetData([jobId], office);
       if (data.length === 0) {
         toast('error', 'No loader-worksheet data for that job.');
         setRowLoaderId(null);
@@ -1116,7 +1161,7 @@ export default function Jobs() {
   const handleRowChemicalReport = async (jobId: string) => {
     setRowChemReportId(jobId);
     try {
-      const data = await fetchChemicalApplicationReportData(jobId);
+      const data = await fetchChemicalApplicationReportData(jobId, { office });
       if (!data) {
         toast('error', 'No chemical-report data for that job.');
         setRowChemReportId(null);
@@ -1153,17 +1198,17 @@ export default function Jobs() {
   const handleRowApplicatorSheet = async (jobId: string) => {
     setRowSheetId(jobId);
     try {
-      const data = await fetchApplicatorSheetData(jobId);
+      const data = await fetchApplicatorSheetData(jobId, office);
       if (!data || data.products.length === 0 || data.fields.length === 0) {
         toast('error', 'This job needs fields and chemicals before printing an applicator sheet.');
         return;
       }
       // Row printing stays one-click: use the saved packet defaults with the
       // Original format, because format itself is intentionally not persisted.
-      const options = await loadApplicatorPrintOptions();
-      const printableData = await prepareApplicatorSheetPrintData(jobId, data, options);
+      const options = await loadApplicatorPrintOptions(role);
+      const printableData = await prepareApplicatorSheetPrintData(jobId, data, options, office);
       await generateApplicatorSheetPdf(printableData, 'original', null, {
-        includeBillingSplits: options.includeBillingSplits,
+        includeBillingSplits: office && options.includeBillingSplits,
         blankSections: options.blankSections,
         includePreviousApplications: options.includePreviousApplications,
         showBanner: options.showBanner,
@@ -1450,7 +1495,7 @@ export default function Jobs() {
       // summarized/exported). Delete must stay gated to DELETABLE: re-filter the
       // selection here so an invoiced/finished job is NEVER soft-deleted, even if
       // it's checkbox-selected for a report. Skipped jobs are surfaced in the toast.
-      const deletableRows = selectedRows.filter((j) => DELETABLE.includes(j.status));
+      const deletableRows = selectedRows.filter((j) => deletableStatuses.includes(j.status));
       const ids = deletableRows.map((j) => j.id);
       const skipped = selectedRows.length - ids.length;
       if (ids.length === 0) {
@@ -1459,42 +1504,50 @@ export default function Jobs() {
         setDeleteModalOpen(false);
         return;
       }
-      // Belt-and-suspenders: scope the soft-delete by status IN DELETABLE at the
-      // QUERY level too (not just the in-memory `ids` filter above). If the
-      // in-memory status were ever stale/wrong, the DB query still refuses to
-      // stamp deleted_at on an invoiced/cancelled job. This mirrors the new
-      // server-side _enforce_billed_job_immutability trigger (#12 DB guard).
-      const result = await supabase
-        .from('jobs')
-        .update({ deleted_at: new Date().toISOString() })
-        .in('id', ids)
-        .in('status', DELETABLE)
-        .select('id');
-      checkMutationResult(result, 'Delete jobs');
-      // If the DB matched fewer rows than we asked to delete, a selected job was
-      // not in a deletable status (e.g. it was billed between fetch and delete) and
-      // the query correctly skipped it. Surface that instead of claiming success.
-      const deletedCount = result.data?.length ?? 0;
-      const dbSkipped = ids.length - deletedCount;
-      const totalSkipped = skipped + dbSkipped;
-      toast(
-        totalSkipped > 0 ? 'info' : 'success',
-        totalSkipped > 0
-          ? `Deleted ${deletedCount} job(s); ${totalSkipped} skipped — invoiced/finished jobs can't be deleted.`
-          : `Deleted ${deletedCount} job(s)`,
-      );
+      if (!profile) throw new Error('Sign in again to delete jobs.');
+      // #1979: edit_jobs soft-deletes in one transaction and skips any job no longer deletable
+      // (billed since loading; a rep's completed job). Selection skips are reported with the server's.
+      const jobIds = [...ids].sort();
+      const result = await editJobs({
+        jobIds, action: 'delete', performedBy: profile.id,
+      });
+      const localSkips = selectedRows
+        .filter((j) => !deletableStatuses.includes(j.status))
+        .map((j) => ({ id: j.id, reason: 'status' as const, status: j.status }));
+      const all = { ...result, skipped: [...localSkips, ...result.skipped] };
+      toast(all.skipped.length > 0 ? 'info' : 'success', summarizeEditJobs(all));
       clearSelection();
       fetchJobs();
     } catch (err) {
-      toast('error', sanitizeError(err));
+      Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_bulk_delete' } });
+      toast('error', editJobsErrorMessage(err));
     }
     setDeleting(false);
     setDeleteModalOpen(false);
   };
 
+  // edit_jobs takes at most 500 jobs per save: say so before the user confirms anything.
+  const openEditJobsAction = (open: () => void) => {
+    const limit = editJobsLimitMessage(editableSelectedRows.length);
+    if (limit) { toast('error', limit); return; }
+    openMutatingAction(open);
+  };
+  const openDeleteConfirm = () => {
+    const count = selectedRows.filter((j) => deletableStatuses.includes(j.status)).length;
+    if (count === 0) {
+      toast('error', role === 'admin'
+        ? "No deletable jobs selected — invoiced or cancelled jobs can't be deleted."
+        : 'No deletable jobs selected — only scheduled or in-progress jobs can be deleted.');
+      return;
+    }
+    const limit = editJobsLimitMessage(count);
+    if (limit) { toast('error', limit); return; }
+    setDeleteModalOpen(true);
+  };
+
   const bulkActions = [
-    { key: 'mass-edit', label: 'Mass Edit', icon: <Pencil className="w-4 h-4" />, onClick: () => openMutatingAction(() => setMassEditOpen(true)) },
-    { key: 'batch', label: 'Add to Batch', icon: <Layers className="w-4 h-4" />, onClick: () => openMutatingAction(() => setAssignBatchOpen(true)) },
+    { key: 'mass-edit', label: 'Mass Edit', icon: <Pencil className="w-4 h-4" />, onClick: () => openEditJobsAction(() => setMassEditOpen(true)) },
+    { key: 'batch', label: 'Add to Batch', icon: <Layers className="w-4 h-4" />, onClick: () => openEditJobsAction(() => setAssignBatchOpen(true)) },
     { key: 'tags', label: 'Edit Job Tags', icon: <Tag className="w-4 h-4" />, onClick: () => openMutatingAction(() => setBulkTagsOpen(true)) },
     { key: 'csv', label: 'Export CSV', icon: <Download className="w-4 h-4" />, onClick: handleExportCSV },
     { key: 'pdf', label: 'Download PDF', icon: <FileText className="w-4 h-4" />, onClick: handleExportPDF, loading: exporting },
@@ -1503,7 +1556,7 @@ export default function Jobs() {
     { key: 'chem-summary', label: 'Chemical Summary Report', icon: <ClipboardList className="w-4 h-4" />, onClick: handleChemicalSummaryReport, loading: summaryExporting },
     { key: 'projected-use', label: 'Projected Use Report', icon: <PackageOpen className="w-4 h-4" />, onClick: handleProjectedUseReport, loading: projectedExporting },
     { key: 'master-mix', label: 'Master Mix Summary', icon: <Beaker className="w-4 h-4" />, onClick: handleMasterMixSummary, loading: masterMixExporting },
-    { key: 'delete', label: 'Delete Jobs', icon: <Trash2 className="w-4 h-4" />, onClick: () => setDeleteModalOpen(true), variant: 'danger' as const },
+    { key: 'delete', label: 'Delete Jobs', icon: <Trash2 className="w-4 h-4" />, onClick: openDeleteConfirm, variant: 'danger' as const },
   ];
 
   const dataColumns: Column<JobRow>[] = [
@@ -1782,7 +1835,7 @@ export default function Jobs() {
   // REGISTRY ORDER (orderedVisibleColumnIds), so toggling visibility never
   // reorders the table. The checkbox column is presentation-fixed and always
   // leads when bulk actions are allowed.
-  const orderedVisibleIds = orderedVisibleColumnIds(listSettings);
+  const orderedVisibleIds = orderedVisibleColumnIds(listSettings, role);
   const columnByKey = new Map(dataColumns.map((c) => [c.key, c]));
   const visibleDataColumns = orderedVisibleIds
     .map((id) => columnByKey.get(id))
@@ -2192,7 +2245,7 @@ export default function Jobs() {
       <BulkDeleteConfirmModal
         open={deleteModalOpen}
         onClose={() => setDeleteModalOpen(false)}
-        count={selectedCount}
+        count={selectedRows.filter((j) => deletableStatuses.includes(j.status)).length}
         entityName="job"
         onConfirm={handleDelete}
         loading={deleting}
@@ -2261,6 +2314,7 @@ export default function Jobs() {
         open={listSettingsOpen}
         onClose={() => setListSettingsOpen(false)}
         settings={listSettings}
+        role={role}
         onChange={updateListSettings}
         saving={savingSettings}
       />

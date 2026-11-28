@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import Card, { CardHeader } from '../ui/Card';
+import { LoadFailedState } from '../ui/EmptyState';
 import Select from '../ui/Select';
-import { sanitizeError } from '../../lib/errorSanitizer';
-import { timeFraction } from '../../lib/sellPriceHistory';
+import type { useLoad } from '../../hooks/useLoad';
+import { costBasisSourceLabel, timeFraction } from '../../lib/sellPriceHistory';
 import {
   formatSupplierCents,
-  getProductPriceHistory,
   type SupplierPriceHistory,
   type SupplierPriceHistoryPoint,
 } from '../../lib/supplierPricing';
@@ -57,43 +57,37 @@ function chartPosition(
 
 interface ProductPriceHistoryProps {
   productId: string;
+  read: ReturnType<typeof useLoad<SupplierPriceHistory>>;
+  costHistoryPriceSources?: ReadonlyMap<string, string>;
   costBasisWorkspace?: ProductCostBasisWorkspace | null;
   costBasisBusy?: boolean;
-  reloadToken?: number;
   onSelectSupplierBasis?: (candidate: SupplierCostBasisCandidate) => void;
   onSelectPurchaseBasis?: (candidate: PurchaseCostBasisCandidate) => void;
 }
 
 export default function ProductPriceHistory({
   productId,
+  read,
+  costHistoryPriceSources,
   costBasisWorkspace,
   costBasisBusy = false,
-  reloadToken = 0,
   onSelectSupplierBasis,
   onSelectPurchaseBasis,
 }: ProductPriceHistoryProps) {
-  const [history, setHistory] = useState<SupplierPriceHistory | null>(null);
-  const [supplierId, setSupplierId] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError(null);
-    setSupplierId('');
-    getProductPriceHistory(productId)
-      .then((result) => {
-        if (active) setHistory(result);
-      })
-      .catch((reason) => {
-        if (active) setError(sanitizeError(reason));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, [productId, reloadToken]);
+  const history = read.status === 'loaded' ? read.data : null;
+  // Shown evidence that is being re-read, or whose last re-read failed, is not acted on.
+  const outdated = read.status === 'loaded' && (read.refreshing || read.stale);
+  const retry = () => { void read.reload(); };
+  // The filter is kept across a refresh of the same product, but only while that supplier is still listed.
+  const [filter, setFilter] = useState({ productId, supplierId: '' });
+  const supplierId = filter.productId === productId
+    && history?.suppliers.some((supplier) => supplier.id === filter.supplierId)
+    ? filter.supplierId
+    : '';
+  // A dropped filter is forgotten, so it never comes back on its own if the supplier or product returns.
+  if (filter.supplierId && supplierId !== filter.supplierId && (filter.productId !== productId || history)) {
+    setFilter({ productId, supplierId: '' });
+  }
 
   const points = useMemo(() => {
     const all = history?.points ?? [];
@@ -103,10 +97,12 @@ export default function ProductPriceHistory({
     ));
   }, [history, supplierId]);
 
-  const plotted = useMemo(() => points.map((point) => ({
-    point,
-    value: point.normalized_cost_cents ?? point.cost_cents,
-  })), [points]);
+  // One unit on one axis (audit 2026-11-24 #2): only costs per inventory unit are charted. A package
+  // quote or PO cost the database could not convert stays in the list below, labelled as recorded.
+  const plotted = useMemo(() => points.flatMap((point) => (
+    point.normalized_cost_cents === null ? [] : [{ point, value: point.normalized_cost_cents }]
+  )), [points]);
+  const unchartedCount = points.length - plotted.length;
   const minimum = plotted.reduce<bigint | null>(
     (current, item) => current === null || item.value < current ? item.value : current,
     null,
@@ -130,7 +126,7 @@ export default function ProductPriceHistory({
       <Select
         label="Filter supplier"
         value={supplierId}
-        onChange={(event) => setSupplierId(event.target.value)}
+        onChange={(event) => setFilter({ productId, supplierId: event.target.value })}
         placeholder="All suppliers"
         options={(history?.suppliers ?? []).map((supplier) => ({
           value: supplier.id,
@@ -138,6 +134,17 @@ export default function ProductPriceHistory({
         }))}
       />
 
+      {read.status === 'loaded' && read.stale && (
+        <div role="alert" className="mt-4 flex flex-wrap items-center gap-2 text-sm text-amber-800">
+          <span>Could not refresh. This evidence may be out of date, so Select as cost basis is off.</span>
+          <Button size="sm" variant="secondary" onClick={retry} disabled={read.refreshing}>Try again</Button>
+        </div>
+      )}
+      {read.status === 'loaded' && read.refreshing && (
+        <p className="mt-4 text-sm text-secondary" role="status">Refreshing supplier and purchase evidence…</p>
+      )}
+
+      <div aria-busy={outdated} className={outdated ? 'opacity-60' : undefined}>
       {history && (
         <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-lg border border-blue-100 bg-blue-50 p-3">
@@ -182,19 +189,17 @@ export default function ProductPriceHistory({
         </div>
       )}
 
-      {loading && <p className="mt-4 text-sm text-secondary">Loading supplier and purchase evidence…</p>}
-      {error && (
-        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-          Supplier history is unavailable: {error}
-        </div>
-      )}
-      {!loading && !error && points.length === 0 && (
+      {read.status === 'loading' && <p className="mt-4 text-sm text-secondary" role="status">Loading supplier and purchase evidence…</p>}
+      {read.status === 'failed' && <LoadFailedState title="Supplier price history could not be loaded" onRetry={retry} />}
+      {history && points.length === 0 && (
         <p className="mt-4 text-sm text-secondary">No supplier observations, selected cost basis, or purchase facts yet.</p>
       )}
 
-      {!loading && !error && plotted.length > 0 && minimum !== null && maximum !== null && (
+      {history && points.length > 0 && (
         <>
+          {plotted.length > 0 && minimum !== null && maximum !== null && (
           <div className="mt-4 rounded-lg border border-gray-200 bg-gray-50 p-3">
+            <p className="mb-1 text-xs font-medium text-secondary">Cost per inventory unit</p>
             <svg
               role="img"
               aria-label="Product supplier price history chart"
@@ -235,6 +240,13 @@ export default function ProductPriceHistory({
               ))}
             </div>
           </div>
+          )}
+          {unchartedCount > 0 && (
+            <p className="mt-2 text-xs text-secondary" role="note">
+              {unchartedCount} cost{unchartedCount === 1 ? ' is' : 's are'} recorded in a unit that could not be converted to the inventory unit,
+              so {unchartedCount === 1 ? 'it is' : 'they are'} listed below but not charted.
+            </p>
+          )}
 
           <div className="mt-4 max-h-96 space-y-3 overflow-y-auto">
             {[...points].reverse().map((point) => (
@@ -250,13 +262,14 @@ export default function ProductPriceHistory({
                   </span>
                   <span className="text-sm font-semibold tabular-nums text-nav-dark">
                     {formatSupplierCents(point.normalized_cost_cents ?? point.cost_cents)}
+                    <span className="ml-1 text-xs font-normal text-secondary">
+                      {point.normalized_cost_cents === null ? 'as recorded, not per inventory unit' : 'per inventory unit'}
+                    </span>
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-secondary">
-                  {formatBusinessDate(point.occurred_at)} · {point.detail.replace(/_/g, ' ')}
-                  {point.normalized_cost_cents === null && point.stream === 'supplier_observation'
-                    ? ' · package quote cannot be normalized'
-                    : ''}
+                  {formatBusinessDate(point.occurred_at)} · {costBasisSourceLabel(point.detail, point.provenance.pricing_change_set_id, costHistoryPriceSources)}
+                  {point.normalized_cost_cents === null ? ' · not charted: cannot be converted to the inventory unit' : ''}
                 </p>
                 {point.stream === 'supplier_observation' && (() => {
                   const candidate = costBasisWorkspace?.supplier_candidates.find(
@@ -267,7 +280,7 @@ export default function ProductPriceHistory({
                       className="mt-2"
                       size="sm"
                       type="button"
-                      disabled={!costBasisWorkspace?.enabled || costBasisBusy}
+                      disabled={!costBasisWorkspace?.enabled || costBasisBusy || outdated}
                       onClick={() => onSelectSupplierBasis(candidate)}
                     >
                       Select as cost basis
@@ -284,7 +297,7 @@ export default function ProductPriceHistory({
                       size="sm"
                       type="button"
                       variant="secondary"
-                      disabled={!costBasisWorkspace?.enabled || costBasisBusy}
+                      disabled={!costBasisWorkspace?.enabled || costBasisBusy || outdated}
                       onClick={() => onSelectPurchaseBasis(candidate)}
                     >
                       Select as cost basis
@@ -296,6 +309,7 @@ export default function ProductPriceHistory({
           </div>
         </>
       )}
+      </div>
     </Card>
   );
 }

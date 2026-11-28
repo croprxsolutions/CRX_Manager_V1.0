@@ -56,7 +56,7 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_SETUP: no open finance-charge date available';
   END IF;
   v_future := (now() AT TIME ZONE 'America/Chicago')::date + 1;
-  -- M7 (20270316100000): this chain back-dates rows (earliest v_as_of - 40). If a month it touches is closed, open it
+  -- M7 (20270316140000): this chain back-dates rows (earliest v_as_of - 40). If a month it touches is closed, open it
   -- inside this rolled-back transaction, so the chain proves the same thing as before. Nothing here is committed.
   UPDATE public.accounting_periods SET status = 'open'
    WHERE status = 'closed' AND period_end >= v_as_of - 40 AND period_start <= (now() AT TIME ZONE 'America/Chicago')::date;

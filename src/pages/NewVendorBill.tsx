@@ -46,13 +46,13 @@ export default function NewVendorBillPage() {
   const { profile } = useAuth();
   const userId = profile?.id ?? '';
   const saveFlight = useBillSaveFlight(userId);
-  return <NewVendorBill key={JSON.stringify([userId, requestedPo])} requestedPo={requestedPo} saveFlight={saveFlight} />;
+  return <NewVendorBill key={JSON.stringify([userId, requestedPo])} requestedPo={requestedPo} saveFlight={saveFlight} userId={userId} />;
 }
 
-function NewVendorBill({ requestedPo, saveFlight }: { requestedPo: string | null; saveFlight: ReturnType<typeof useBillSaveFlight> }) {
+function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: string | null; saveFlight: ReturnType<typeof useBillSaveFlight>; userId: string }) {
   const navigate = useNavigate();
   const { profile } = useAuth();
-  const { openAfterSave, toast } = useBillSaveFeedback(profile?.id ?? '');
+  const { openAfterSave, toast } = useBillSaveFeedback(userId);
   const isAdmin = profile?.role === 'admin';
   const createBillIntent = useUncertainMutationIntent<{
     args: {
@@ -70,7 +70,7 @@ function NewVendorBill({ requestedPo, saveFlight }: { requestedPo: string | null
     };
   }>({
     operation: 'create_vendor_bill',
-    userId: profile?.id || '',
+    userId,
     surface: 'new-vendor-bill',
     getIntentIdentity: (intent) => intent.args,
   });

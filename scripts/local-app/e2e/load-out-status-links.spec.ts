@@ -106,13 +106,16 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
     await page.getByRole('link', { name: poNumber, exact: true }).click();
 
     await expect(page).toHaveURL(new RegExp(`/purchase-orders/${po}$`));
-    const poRead = (url: URL) => url.pathname.endsWith('/rest/v1/purchase_orders') && url.searchParams.get('id') === `eq.${po}`;
+    const createFromPo = page.getByRole('link', { name: 'Create vendor bill', exact: true });
+    await expect(createFromPo).toBeVisible();
+    const poRead = (url: URL) => url.pathname.endsWith('/rest/v1/purchase_orders') && url.searchParams.get('id') === `eq.${po}`
+      && url.searchParams.get('select') === 'id,po_number,vendor,vendor_id,status';
     let releasePendingRead!: () => void;
     const pendingRead = new Promise<void>(resolve => { releasePendingRead = resolve; });
     await page.route(poRead, async route => { await pendingRead; await route.continue(); });
     const dueDays = page.getByLabel('Days Until Due');
     try {
-      await page.getByRole('link', { name: 'Create vendor bill', exact: true }).click();
+      await createFromPo.click();
       await expect(dueDays).toBeDisabled();
     } finally {
       releasePendingRead();

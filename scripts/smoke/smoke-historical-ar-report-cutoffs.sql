@@ -30,6 +30,10 @@ BEGIN
   IF v_admin IS NULL THEN
     RAISE EXCEPTION 'SMOKE_SETUP: no active admin profile';
   END IF;
+  -- M7 (20270316100000): this chain back-dates rows (earliest v_cutoff - 60). If a month it touches is closed, open it
+  -- inside this rolled-back transaction, so the chain proves the same thing as before. Nothing here is committed.
+  UPDATE public.accounting_periods SET status = 'open' WHERE status = 'closed' AND period_end >= v_cutoff - 60;
+
 
   PERFORM set_config(
     'request.jwt.claims',

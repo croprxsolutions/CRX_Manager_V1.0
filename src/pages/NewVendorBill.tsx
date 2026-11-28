@@ -5,7 +5,7 @@
  * Option to link to existing PO (fills in its vendor; the amount is typed from the vendor bill).
  * Uses the create_vendor_bill() RPC. Admin-only.
  */
-import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import Card from '../components/ui/Card';
@@ -49,7 +49,7 @@ export default function NewVendorBillPage() {
 
 function NewVendorBill({ requestedPo, saveFlight }: { requestedPo: string | null; saveFlight: ReturnType<typeof useBillSaveFlight> }) {
   const navigate = useNavigate();
-  const openAfterSave = useBillSaveNavigation();
+  const { openAfterSave, isCurrentForm } = useBillSaveNavigation();
   const { toast } = useToast();
   const { profile } = useAuth();
   const isAdmin = profile?.role === 'admin';
@@ -333,7 +333,8 @@ function NewVendorBill({ requestedPo, saveFlight }: { requestedPo: string | null
 
       openAfterSave(`/accounts-payable/bills/${createdBillId}`, 'success', 'Vendor bill created');
     } catch (err) {
-      toast('error', sanitizeError(err));
+      const message = sanitizeError(err);
+      toast('error', isCurrentForm() ? message : `An earlier vendor bill save failed. ${message}`);
     } finally {
       saveFlight.end();
     }
@@ -558,22 +559,29 @@ function NewVendorBill({ requestedPo, saveFlight }: { requestedPo: string | null
 }
 
 const EMPTY_VENDORS: Vendor[] = [];
+let billSaveActive = false;
+const billSaveListeners = new Set<() => void>();
+
+function updateBillSaveActive(active: boolean) {
+  billSaveActive = active;
+  billSaveListeners.forEach(listener => listener());
+}
+
+function subscribeToBillSave(listener: () => void) {
+  billSaveListeners.add(listener);
+  return () => { billSaveListeners.delete(listener); };
+}
 
 function useBillSaveFlight() {
-  const active = useRef(false);
-  const [saving, setSaving] = useState(false);
+  const saving = useSyncExternalStore(subscribeToBillSave, () => billSaveActive);
   return {
     saving,
     begin: () => {
-      if (active.current) return false;
-      active.current = true;
-      setSaving(true);
+      if (billSaveActive) return false;
+      updateBillSaveActive(true);
       return true;
     },
-    end: () => {
-      active.current = false;
-      setSaving(false);
-    },
+    end: () => updateBillSaveActive(false),
   };
 }
 
@@ -585,10 +593,16 @@ function useBillSaveNavigation() {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  return (path: string, variant: 'success' | 'warning', message: string) => {
-    if (!mounted.current) return;
-    toast(variant, message);
-    navigate(path);
+  return {
+    isCurrentForm: () => mounted.current,
+    openAfterSave: (path: string, variant: 'success' | 'warning', message: string) => {
+      if (!mounted.current) {
+        toast('success', 'The earlier vendor bill was saved. Open it from Vendor Bills.');
+        return;
+      }
+      toast(variant, message);
+      navigate(path);
+    },
   };
 }
 

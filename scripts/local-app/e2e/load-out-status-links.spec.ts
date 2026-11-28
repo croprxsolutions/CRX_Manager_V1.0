@@ -32,7 +32,7 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
   const vendorName = `Invented link vendor ${tag}`;
   const printedVendorName = `Invented former vendor ${tag}`;
   const secondVendorName = `Invented due-on-receipt vendor ${tag}`;
-  const vendorFixturePrefix = `A Load-Out fixture ${tag} `;
+  const extraVendorIds = Array.from({ length: 1000 }, randomUUID).map(id => `'${id}'`).join(',');
   const poNumber = `LINK-PO-${tag}`;
   const secondNumber = `LINK-ALT-${tag}`;
   const otherNumber = `LINK-OTHER-${tag}`;
@@ -56,7 +56,7 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
       VALUES ('${vendor}', '${vendorName}', 'Net 45', 45),
              ('${secondVendor}', '${secondVendorName}', 'Due on Receipt', 0);
     INSERT INTO public.vendors (id, name)
-      SELECT gen_random_uuid(), '${vendorFixturePrefix}' || n FROM generate_series(1, 1000) n;
+      SELECT id, 'A Load-Out fixture ${tag} ' || n FROM unnest(ARRAY[${extraVendorIds}]::uuid[]) WITH ORDINALITY AS fixture(id, n);
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size) VALUES
       ('${stock}', '${stockName}', 'liquid', 'Gal', 'Gal'),
       ('${missing}', '${missingName}', 'liquid', 'Gal', 'Gal'),
@@ -185,10 +185,13 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
       expect(await savedOnServer).toBe(true);
       await changeBillPoInPlace(page, secondPo);
       await expect(retryBill).toBeDisabled();
-      const redirected = page.waitForURL(/\/accounts-payable\/bills\/[0-9a-f-]+$/, { timeout: 2500 })
-        .then(() => true, () => false);
+      await page.getByRole('link', { name: 'Load-Out Board', exact: true }).click();
+      await expect(page).toHaveURL(/\/to-ship/);
+      await page.goBack();
+      await expect(retryBill).toBeDisabled();
       finishResponse();
-      expect(await redirected).toBe(false);
+      await expect(page.getByText('The earlier vendor bill was saved. Open it from Vendor Bills.')).toBeVisible();
+      await expect(page.getByRole('button', { name: /^(Retry Exact Bill|Create Bill)$/ })).toBeEnabled();
       await expect(page).toHaveURL(new RegExp(`purchaseOrder=${secondPo}$`));
     } finally {
       finishResponse();
@@ -277,7 +280,7 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
       DELETE FROM public.purchase_order_items WHERE purchase_order_id IN ('${po}', '${secondPo}', '${otherPo}');
       DELETE FROM public.purchase_orders WHERE id IN ('${po}', '${secondPo}', '${otherPo}');
       DELETE FROM public.inventory WHERE product_id='${stock}';
-      DELETE FROM public.vendors WHERE id IN ('${vendor}', '${secondVendor}') OR name LIKE '${vendorFixturePrefix}%';
+      DELETE FROM public.vendors WHERE id IN ('${vendor}', '${secondVendor}', ${extraVendorIds});
       COMMIT;`);
     deleteLocalProducts([stock, missing, other]);
   }

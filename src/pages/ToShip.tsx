@@ -130,6 +130,7 @@ function groupInboundOrders(lines: NonNullable<Awaited<ReturnType<typeof readInb
   const orders = new Map<string, PORow>();
   for (const { purchase_order, ...item } of lines) {
     if (item.quantity_ordered <= item.quantity_received) continue;
+    if (!purchase_order?.id) throw new Error('An inbound line is missing its purchase order');
     const order = orders.get(purchase_order.id) ?? { ...purchase_order, items: [] };
     order.items.push(item);
     orders.set(order.id, order);
@@ -141,16 +142,17 @@ function groupInboundOrders(lines: NonNullable<Awaited<ReturnType<typeof readInb
 function hasConsistentDemand(result: LoadOutPayload, positions: Map<string, Position>): boolean {
   if (positions.size !== result.positions.length) return false;
   const seen = new Set<string>();
-  const owedByProduct = new Map<string, number>();
+  const owedByProduct = new Map<string, { total: number; count: number }>();
   for (const line of result.lines) {
     if (seen.has(line.id) || !positions.has(line.product_id)) return false;
     seen.add(line.id);
-    owedByProduct.set(line.product_id, (owedByProduct.get(line.product_id) ?? 0) + line.quantity_remaining);
+    const current = owedByProduct.get(line.product_id) ?? { total: 0, count: 0 };
+    owedByProduct.set(line.product_id, { total: current.total + line.quantity_remaining, count: current.count + 1 });
   }
   return result.positions.every(position => {
-    const total = owedByProduct.get(position.product_id) ?? 0;
+    const { total, count } = owedByProduct.get(position.product_id) ?? { total: 0, count: 1 };
     // SQL sums exact quantities. The browser adds parsed numbers only to validate that total.
-    const tolerance = Number.EPSILON * Math.max(total, position.owed) * Math.max(1, result.lines.length);
+    const tolerance = Number.EPSILON * Math.max(total, position.owed) * count;
     return Number.isFinite(total) && Math.abs(total - position.owed) <= tolerance;
   });
 }
@@ -197,6 +199,7 @@ export default function ToShip() {
   // newer load reads that section successfully.
   const [deliveriesFailed, setDeliveriesFailed] = useState(false);
   const [posFailed, setPosFailed] = useState(false);
+  const inboundAbort = useRef<AbortController | null>(null);
   const [snapshotFailed, setSnapshotFailed] = useState(false);
   const retryFocus = useRef<HTMLButtonElement>(null);
   const activeLoad = useRef<AbortController | null>(null);
@@ -224,14 +227,19 @@ export default function ToShip() {
     setDeliveriesLoading(false);
   }, []);
 
-  const fetchInbound = useCallback(async (signal: AbortSignal, productId: string) => {
+  const fetchInbound = useCallback(async (productId: string) => {
     const seq = ++inboundSeq.current;
+    inboundAbort.current?.abort();
+    const controller = new AbortController();
+    inboundAbort.current = controller;
     setPosLoading(true);
-    const { data, error } = await readInboundOrders(signal, productId).catch(readFailure);
+    const { data, error } = await readInboundOrders(controller.signal, productId)
+      .then(({ data, error }) => ({ data: error ? null : groupInboundOrders(data ?? []), error }))
+      .catch(readFailure);
     if (seq !== inboundSeq.current) return;
     if (error) Sentry.captureException(error, { tags: { source: 'fetch', action: 'to_ship_inbound_pos' } });
     setPosFailed(Boolean(error));
-    setPos({ pos: groupInboundOrders(data ?? []), productId });
+    setPos({ pos: data ?? [], productId });
     setPosLoading(false);
   }, []);
 
@@ -273,13 +281,13 @@ export default function ToShip() {
       deliverySeq.current += 1;
       inboundSeq.current += 1;
       controller.abort();
+      inboundAbort.current?.abort();
       activeLoad.current = null;
     };
   }, [fetchSnapshot, fetchDeliveries]);
 
   useLayoutEffect(() => {
-    const signal = activeLoad.current?.signal;
-    if (signal) void fetchInbound(signal, inboundProductId);
+    void fetchInbound(inboundProductId);
   }, [fetchInbound, inboundProductId]);
 
   const retry = (read: (signal: AbortSignal) => void) => {
@@ -781,7 +789,7 @@ export default function ToShip() {
             <div aria-hidden="true" className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
         ) : posFailed ? (
-          <LoadFailedState title="Inbound purchase orders could not be loaded" onRetry={() => retry(signal => fetchInbound(signal, inboundProductId))} />
+          <LoadFailedState title="Inbound purchase orders could not be loaded" onRetry={() => retry(() => fetchInbound(inboundProductId))} />
         ) : (
           <>
             {inboundProductId ? (

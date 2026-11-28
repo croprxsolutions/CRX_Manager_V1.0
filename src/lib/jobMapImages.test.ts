@@ -142,15 +142,13 @@ describe('fetchJobMapImages', () => {
       features: Array<{ geometry: { type: string }; properties: Record<string, string> }>;
     };
     const marker = overlay.features.find((feature) => feature.geometry.type === 'Point');
-    expect(marker?.properties).toMatchObject({
-      kind: 'oil_well',
-      label: 'West well',
+    expect(marker?.properties).toEqual({
       'marker-color': '#dc2626',
       'marker-size': 'small',
     });
   });
 
-  it('drops oversized obstacle points before dropping the field fill', async () => {
+  it('keeps an obstacle and the field fill even if private text would exceed the URL limit', async () => {
     setupRpc();
     mockObstacleIn.mockResolvedValue({
       data: [{
@@ -179,7 +177,8 @@ describe('fetchJobMapImages', () => {
     const overlay = JSON.parse(decodeURIComponent(encodedOverlay?.[1] ?? '')) as {
       features: Array<{ geometry: { type: string }; properties: Record<string, string | number> }>;
     };
-    expect(overlay.features.some((feature) => feature.geometry.type === 'Point')).toBe(false);
+    expect(overlay.features.some((feature) => feature.geometry.type === 'Point')).toBe(true);
+    expect(JSON.stringify(overlay)).not.toContain('x'.repeat(100));
     expect(overlay.features[0].properties).toMatchObject({
       fill: '#FFD700',
       'fill-opacity': 0.15,
@@ -200,7 +199,7 @@ describe('fetchJobMapImages', () => {
     expect(result?.perField).toHaveLength(1);
   });
 
-  it('draws an overview acreage label at the Mercator-matched position for a non-square bbox', async () => {
+  it.each([['north', 0.25], ['center', 0.5], ['south', 0.75]])('places a %s acreage label correctly on a wide overview', async (_side, fractionFromTop) => {
     const minLatitude = 39;
     const maxLatitude = 39.1;
     const mercatorY = (latitude: number) => {
@@ -208,9 +207,11 @@ describe('fetchJobMapImages', () => {
       return (1 - Math.log(Math.tan(radians) + 1 / Math.cos(radians)) / Math.PI) / 2;
     };
     const latitudeForMercatorY = (y: number) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI;
+    const northY = mercatorY(maxLatitude);
+    const southY = mercatorY(minLatitude);
     const centroid: [number, number] = [
       -89.85,
-      latitudeForMercatorY((mercatorY(minLatitude) + mercatorY(maxLatitude)) / 2),
+      latitudeForMercatorY(northY + (southY - northY) * fractionFromTop),
     ];
     const nonSquareBoundary = JSON.stringify({
       type: 'Polygon',
@@ -246,7 +247,11 @@ describe('fetchJobMapImages', () => {
     const [text, x, y] = context.fillText.mock.calls[0] as [string, number, number];
     expect(text).toBe('1 · 10 ac');
     expect(Math.abs(x - width / 2)).toBeLessThanOrEqual(1);
-    expect(Math.abs(y - height / 2)).toBeLessThanOrEqual(1);
+    const padding = new URL(url).searchParams.get('padding');
+    expect(padding).not.toBeNull();
+    const inset = Number(padding);
+    const expectedY = inset + (height - 2 * inset) * fractionFromTop;
+    expect(Math.abs(y - expectedY)).toBeLessThanOrEqual(1);
   });
 
   it('omits acreage when the job-field acreage query fails', async () => {

@@ -19,7 +19,7 @@
 --                          works; editing, re-dating, unposting, voiding or deleting it does not (Q2 default: the fix
 --                          is a credit memo dated today). New or re-dated drafts in a closed month are refused (B12b).
 --                          field_application invoices are skipped (Q3 default; to include them, delete the one
---                          IF ... 'field_application' line in the function).
+--                          IF ... 'field_application' line in the function and the preflight's matching filter).
 --        allocation_sets   payment_date (a Record Payment; sets without a payment date are skipped). Only
 --                          total_allocated_cents may change: an open-month unpost or void can move where the check is
 --                          applied, and Month-End counts the whole check.
@@ -30,16 +30,21 @@
 --                          a closed-month row may change).
 --        money_reversals   entry_date (M9 refunds and returned checks, which Month-End nets in their entry month;
 --                          already append-only, so this refuses an entry dated in a closed month).
---   2. _m7_refuse_close_with_unbilled_deliveries(): a BEFORE INSERT OR UPDATE OF status trigger on accounting_periods.
---      When a month becomes closed it refuses CLOSE_UNBILLED_DELIVERIES while any chemical delivery (one with an
---      order) completed in that month (Chicago day) is unbilled by the Unbilled list's own rule
---      (get_dashboard_action_items section 9, A4): no active non-credit invoice covers it, or delivery_billing_remainders
---      shows units still unbilled; a delivery marked billed outside CRX (delivery_external_billings) does not count
---      (Q4 default). It runs inside close_accounting_period, under the close's exclusive month lock.
+--   2. _m7_refuse_close_with_unbilled_deliveries(): a BEFORE INSERT OR UPDATE trigger on accounting_periods. When a
+--      row becomes closed, or a closed row's dates change, it takes the exclusive month lock itself (as
+--      close_accounting_period does; a re-take there is a no-op), so a write already holding the month finishes first
+--      even on a direct UPDATE. It then refuses a draft or unposted invoice dated in the period (the close's own rule,
+--      repeated for a direct write) and CLOSE_UNBILLED_DELIVERIES while any chemical delivery (one with an order)
+--      completed in the period (Chicago time) is unbilled by the Unbilled list's own rule (get_dashboard_action_items
+--      section 9, A4): no active non-credit invoice covers it, or delivery_billing_remainders shows units still
+--      unbilled; a delivery marked billed outside CRX (delivery_external_billings) does not count (Q4 default).
 -- NOT CHANGED: every function body (check_period_open, close_accounting_period, save_invoice, the payment and prepay
 --   writers), grants on tables, rows. Rows already dated in a closed month are not re-validated; the preflight stops
 --   if a draft or unposted invoice already sits in a closed month (it could never be fixed or deleted afterwards).
--- KNOWN LIMITS: a writer locking a row and then the month, while a close of that month is queued behind a writer
+-- KNOWN LIMITS: the month lock serializes only READ COMMITTED transactions (every app path; a REPEATABLE READ
+--   snapshot taken before a close does not see it, as with check_period_open today). A delivery that becomes unbilled
+--   after its month closed (its invoice voided, its outside-billing mark removed) shows on the Unbilled list and is
+--   billed in the open month. A writer locking a row and then the month, while a close of that month is queued behind a writer
 --   holding the month, can deadlock; PostgreSQL cancels one (40P01) and nothing is written (KI-19 class). Payment-driven
 --   invoice fields stay writable by anyone with table UPDATE rights, as in an open month. write_offs,
 --   credit_memo_applications and prepay_applications get no trigger: every writer of those already checks the period.
@@ -57,6 +62,8 @@ DECLARE
   v_fn record;
   v_stuck integer;
 BEGIN
+  -- Hold off invoice writers from the stranded-draft scan until the trigger is in place (released at commit).
+  LOCK TABLE public.invoices IN SHARE ROW EXCLUSIVE MODE;
   -- Under autocommit the ON COMMIT DROP marker is already gone here.
   IF to_regclass('pg_temp.m7_closed_month_lock_tx') IS NULL THEN
     RAISE EXCEPTION 'M7_LOCK_PREFLIGHT: apply this file as one transaction';
@@ -146,17 +153,33 @@ CREATE FUNCTION public._m7_refuse_close_with_unbilled_deliveries()
 AS $function$
 DECLARE
   v_count integer;
+  v_from timestamptz := NEW.period_start::timestamp AT TIME ZONE 'America/Chicago';
+  v_to timestamptz := (NEW.period_end + 1)::timestamp AT TIME ZONE 'America/Chicago';
 BEGIN
-  IF NEW.status IS DISTINCT FROM 'closed' OR (TG_OP = 'UPDATE' AND OLD.status = 'closed') THEN
+  IF NEW.status IS DISTINCT FROM 'closed'
+     OR (TG_OP = 'UPDATE' AND OLD.status = 'closed'
+         AND OLD.period_start = NEW.period_start AND OLD.period_end = NEW.period_end) THEN
     RETURN NEW;
   END IF;
-  -- The Unbilled list's rule (get_dashboard_action_items section 9, A4), for chemical deliveries completed in the month.
+  -- The close's exclusive month lock, taken here too so a direct write waits for writers holding the month.
+  PERFORM _lock_accounting_months(ARRAY[NEW.period_start, NEW.period_end], true);
+
+  SELECT count(*) INTO v_count
+    FROM invoices
+   WHERE invoice_date BETWEEN NEW.period_start AND NEW.period_end
+     AND status IN ('draft', 'unposted')
+     AND deleted_at IS NULL;
+  IF v_count > 0 THEN
+    RAISE EXCEPTION 'Cannot close period: % unposted invoice(s) exist between % and %', v_count, NEW.period_start, NEW.period_end;
+  END IF;
+
+  -- The Unbilled list's rule (get_dashboard_action_items section 9, A4), for chemical deliveries completed in the period.
   SELECT count(*) INTO v_count
     FROM deliveries d
    WHERE d.status = 'completed'
      AND d.deleted_at IS NULL
      AND d.order_id IS NOT NULL
-     AND (d.completed_at AT TIME ZONE 'America/Chicago')::date BETWEEN NEW.period_start AND NEW.period_end
+     AND d.completed_at >= v_from AND d.completed_at < v_to
      AND NOT EXISTS (SELECT 1 FROM delivery_external_billings b WHERE b.delivery_id = d.id)
      AND (NOT EXISTS (
             SELECT 1 FROM invoices i
@@ -200,7 +223,7 @@ CREATE TRIGGER zzzz_m7_closed_month_money_reversals
   BEFORE INSERT ON public.money_reversals
   FOR EACH ROW EXECUTE FUNCTION public._m7_refuse_closed_month_write('entry_date', 'date', '{}');
 CREATE TRIGGER m7_close_refuses_unbilled_deliveries
-  BEFORE INSERT OR UPDATE OF status ON public.accounting_periods
+  BEFORE INSERT OR UPDATE ON public.accounting_periods
   FOR EACH ROW EXECUTE FUNCTION public._m7_refuse_close_with_unbilled_deliveries();
 
 DO $postflight$
@@ -211,8 +234,8 @@ BEGIN
   FOR v_fn IN
     SELECT p.proname, p.prosecdef, p.proconfig, p.proacl, pg_get_userbyid(p.proowner) AS owner
       FROM pg_proc p
-     WHERE p.pronamespace = 'public'::regnamespace
-       AND p.proname IN ('_m7_refuse_closed_month_write', '_m7_refuse_close_with_unbilled_deliveries')
+     WHERE p.oid IN ('public._m7_refuse_closed_month_write()'::regprocedure,
+                     'public._m7_refuse_close_with_unbilled_deliveries()'::regprocedure)
   LOOP
     IF NOT v_fn.prosecdef OR v_fn.owner <> 'postgres'
        OR v_fn.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
@@ -231,6 +254,15 @@ BEGIN
                                    ('public.accounting_periods'::regclass, 'm7_close_refuses_unbilled_deliveries'));
   IF v_count <> 6 THEN
     RAISE EXCEPTION 'M7_LOCK_POSTFLIGHT: expected 6 enabled M7 triggers, found %', v_count;
+  END IF;
+  -- Each guard must be the last BEFORE row trigger on its table, so no later trigger can change a date it approved.
+  SELECT count(*) INTO v_count
+    FROM pg_trigger m
+    JOIN pg_trigger o ON o.tgrelid = m.tgrelid AND NOT o.tgisinternal AND o.tgname > m.tgname
+                     AND (o.tgtype & 3) = 3
+   WHERE m.tgname LIKE 'zzzz\_m7\_%' AND NOT m.tgisinternal;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'M7_LOCK_POSTFLIGHT: % BEFORE row trigger(s) run after an M7 guard', v_count;
   END IF;
   RAISE NOTICE 'M7_LOCK_POSTFLIGHT_OK';
 END;

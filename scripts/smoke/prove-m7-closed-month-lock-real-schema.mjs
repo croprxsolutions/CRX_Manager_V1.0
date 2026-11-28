@@ -183,6 +183,11 @@ const CASES = {
   p2_soft_delete: () => raw1(`UPDATE public.invoices SET deleted_at = now() WHERE id = '${INV_OCT2}'`),
   p2_insert: () => raw1(`INSERT INTO public.invoices (invoice_number, customer_id, invoice_type, status, invoice_date, total_amount_cents, created_by)
     VALUES ('M7-INS', '${CA}', 'misc_charge', 'draft', DATE '2026-10-21', 0, '${ADMIN}')`),
+  // Sol r1 H5 (refuted by proof): a closed-month posted invoice's lines are already frozen by
+  // trg_refuse_posted_invoice_child_write (posting locks lines), so M7 adds no invoice_items trigger.
+  p2_line: () => probe(`${direct(`UPDATE public.invoice_items SET description = 'changed' WHERE invoice_id = '${INV_OCT}'`)} v := t;`,
+    raw(`INSERT INTO public.invoice_items (invoice_id, description, quantity, unit_price_cents, extended_cents, cost_cents, charge_type)
+      VALUES ('${INV_OCT}', '[M7] freight', 1, 50000, 50000, 0, 'freight');`)),
   // P2b: the legacy payments table and M9's reversal entries (Month-End counts both by their own date)
   p2_legacy_payment: () => raw1(`INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, recorded_by)
     VALUES ('${CA}', DATE '2026-10-22', 10, 'check', '${ADMIN}')`),
@@ -227,6 +232,11 @@ const CASES = {
   p6_outside: () => closeSep(delivery('2026-09-12', 10, 0, { outside: true })),
   p6_billed: () => closeSep(delivery('2026-09-13', 10, 10)),
   p6_october_delivery: () => closeSep(delivery('2026-10-14', 10, 0)),
+  // Sol r1 H2 / H8: a direct INSERT of a closed September row, and moving the closed October row onto September.
+  p6_direct_close: () => probe(`${direct(`INSERT INTO public.accounting_periods (period_start, period_end, status, closed_at)
+    VALUES (DATE '2026-09-01', DATE '2026-09-30', 'closed', now())`)} v := t;`, delivery('2026-09-15', 10, 0)),
+  p6_widen: () => probe(`${direct(`UPDATE public.accounting_periods SET period_start = DATE '2026-09-01', period_end = DATE '2026-09-30' WHERE id = ${OCT_PERIOD}`)} v := t;`,
+    delivery('2026-09-16', 10, 0)),
   // P7 reopen, edit, close again
   p7_reopen: () => probe(`${call(ADMIN, `PERFORM public.reopen_accounting_period(${OCT_PERIOD}, 'm7: fix the manual credit', '${ADMIN}', 'm7-p7-reopen')`)} v := 'reopen ' || t;
     ${call(ADMIN, `PERFORM public.edit_prepay_credit(${MANUAL_OCT}, 9000, NULL, NULL, NULL, '${ADMIN}', 'm7-p7-edit')`)} v := v || ' | edit ' || t;
@@ -245,51 +255,79 @@ function probeAll(label) {
 }
 
 // --- P7b: two sessions. October reopened (committed); A saves a draft dated October and holds; B closes October. ---
-function race() {
+/** Polls until the SQL condition is true (pg_stat_activity), so the two sessions are ordered by evidence, not timers. */
+async function until(label, cond) {
+  for (let i = 0; i < 200; i += 1) {
+    if (scalar(`SELECT (${cond})::text;`) === 'true') return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`race: timed out waiting for ${label}`);
+}
+const waiting = (tag) => `EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%${tag}%' AND query NOT LIKE '%pg_stat_activity%'
+  AND wait_event_type = 'Lock' AND wait_event = 'advisory')`;
+/**
+ * October reopened (committed). A saves a draft dated October and holds its transaction open (pg_sleep); once A is
+ * sleeping, B closes October, through the close RPC or (direct) a plain UPDATE of the period row. Reports whether B
+ * waited on the month lock, how B ended, and whether a draft landed in a closed October.
+ */
+async function race(direct = false) {
   const ok = run(`BEGIN; DO $s$ DECLARE r jsonb; BEGIN ${claims(ADMIN)} SET LOCAL ROLE authenticated;
     r := public.reopen_accounting_period(${OCT_PERIOD}, 'm7 race', '${ADMIN}', 'm7-race-reopen-${Date.now()}'); RESET ROLE; END $s$; COMMIT;`);
   assert.equal(ok.status, 0, ok.stderr);
+  const tag = `m7race${Date.now()}`;
   const a = runAsync(`BEGIN;
     DO $a$ DECLARE u uuid; BEGIN ${claims(ADMIN)} SET LOCAL ROLE authenticated;
-      u := public.save_invoice(jsonb_build_object('customer_id', '${CA}', 'invoice_type', 'misc_charge', 'invoice_date', '2026-10-22', 'header_notes', 'M7-RACE'), '[]'::jsonb, 'm7-race-a-${Date.now()}');
+      u := public.save_invoice(jsonb_build_object('customer_id', '${CA}', 'invoice_type', 'misc_charge', 'invoice_date', '2026-10-22', 'header_notes', 'M7-RACE'), '[]'::jsonb, '${tag}-a');
       RESET ROLE; END $a$;
-    SELECT 'A_SAVED', pg_sleep(4);
+    SELECT 'A_SAVED', pg_sleep(4) /* ${tag}-sleep */;
     COMMIT;`);
-  // B starts while A holds its transaction open (A saved its draft, then sleeps before committing).
-  const b = new Promise((resolve) => setTimeout(resolve, 1500)).then(() => runAsync(`BEGIN; DO $b$ DECLARE r jsonb; BEGIN ${claims(ADMIN)} SET LOCAL ROLE authenticated;
-    r := public.close_accounting_period(DATE '2026-10-31', '${ADMIN}', 'm7-race-b-${Date.now()}', ${token('2026-10-01', '2026-10-31')}, true, true);
-    RESET ROLE; RAISE NOTICE 'B|closed'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'B|refused: %', left(SQLERRM, 70); END $b$; COMMIT;`));
-  const done = Promise.all([a, b]);
-  return done.then(([aOut, bRes]) => {
-    const bOut = /B\|([^\n]*)/.exec(bRes)?.[1] ?? bRes;
-    const landed = scalar(`SELECT count(*) || ' race draft(s) in October, October ' || (SELECT status FROM public.accounting_periods WHERE period_end = DATE '2026-10-31')
-      FROM public.invoices WHERE header_notes = 'M7-RACE' AND deleted_at IS NULL;`);
-    // Leave the setup as it was: remove the race draft and close October again (triggers off for the cleanup only).
-    const clean = run(`BEGIN; ${raw(`DELETE FROM public.invoices WHERE header_notes = 'M7-RACE';
-      UPDATE public.accounting_periods SET status = 'closed', closed_at = now() WHERE period_end = DATE '2026-10-31';`)} COMMIT;`);
-    assert.equal(clean.status, 0, clean.stderr);
-    const result = `A ${/A_SAVED/.test(aOut) ? 'saved' : `refused (${aOut.trim().slice(0, 60)})`} | B ${bOut} | ${landed}`;
-    console.log(`  race                 ${result}`);
-    return result;
-  });
+  await until('A to hold its draft', `EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%${tag}-sleep%' AND query NOT LIKE '%pg_stat_activity%' AND state = 'active')`);
+  const call = direct
+    ? `SET LOCAL ROLE postgres; UPDATE public.accounting_periods SET status = 'closed', closed_at = now() WHERE id = ${OCT_PERIOD}; RESET ROLE;`
+    : `${claims(ADMIN)} SET LOCAL ROLE authenticated;
+      r := public.close_accounting_period(DATE '2026-10-31', '${ADMIN}', '${tag}-b', ${token('2026-10-01', '2026-10-31')}, true, true); RESET ROLE;`;
+  const b = runAsync(`BEGIN; DO $b$ DECLARE r jsonb; BEGIN /* ${tag}-b */ ${call}
+    RAISE NOTICE 'B|closed'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'B|refused: %', left(SQLERRM, 70); END $b$; COMMIT;`);
+  let bWaited = 'no';
+  for (let i = 0; i < 30 && bWaited === 'no'; i += 1) {
+    if (scalar(`SELECT (${waiting(`${tag}-b`)})::text;`) === 'true') bWaited = 'yes';
+    else await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const [aOut, bRes] = await Promise.all([a, b]);
+  const bOut = /B\|([^\n]*)/.exec(bRes)?.[1] ?? bRes;
+  const landed = scalar(`SELECT count(*) || ' race draft(s) in October, October ' || (SELECT status FROM public.accounting_periods WHERE period_end = DATE '2026-10-31')
+    FROM public.invoices WHERE header_notes = 'M7-RACE' AND deleted_at IS NULL;`);
+  // Leave the setup as it was: remove the race draft and close October again (triggers off for the cleanup only).
+  const clean = run(`BEGIN; ${raw(`DELETE FROM public.invoices WHERE header_notes = 'M7-RACE';
+    UPDATE public.accounting_periods SET status = 'closed', closed_at = now() WHERE period_end = DATE '2026-10-31';`)} COMMIT;`);
+  assert.equal(clean.status, 0, clean.stderr);
+  const result = `A ${/A_SAVED/.test(aOut) ? 'saved' : `refused (${aOut.trim().slice(0, 60)})`} | B waited ${bWaited} | B ${bOut} | ${landed}`;
+  console.log(`  race${direct ? ' (direct)' : ''}${' '.repeat(direct ? 8 : 17)}${result}`);
+  return result;
 }
+
+const installed = () => scalar("SELECT to_regprocedure('public._m7_refuse_closed_month_write()') IS NOT NULL;") === 't';
 
 try {
   if (!reuse) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
   // Resumable: each setup write is keyed or ON CONFLICT, so a setup that stopped part way can run again.
-  if (scalar("SELECT to_regclass('m7_proof.ids') IS NULL OR NOT EXISTS (SELECT 1 FROM m7_proof.ids WHERE name = 'setup_done');") === 't') setup();
+  if (scalar("SELECT to_regclass('m7_proof.ids') IS NULL;") === 't'
+      || scalar("SELECT count(*) FROM m7_proof.ids WHERE name = 'setup_done';") === '0') setup();
   assert.equal(scalar("SELECT count(*) FROM m7_proof.ids WHERE name = 'setup_done';"), '1', 'a reused container must hold a finished setup (rebuild it)');
   assert.equal(scalar("SELECT to_regprocedure('public._m7_refuse_closed_month_write()') IS NULL;"), 't', 'start without M7');
   DRAFT_NOV = `'${scalar("SELECT id FROM m7_proof.ids WHERE name = 'draft_nov';")}'::uuid`;
 
   const before = probeAll('Before M7');
   const raceBefore = await race();
+  const raceDirectBefore = await race(true);
   // Staging today: the gaps M7 closes (each saved), and what is already refused.
   for (const k of ['p1_new_draft', 'p1_redate', 'p2_total', 'p2_redate', 'p2_void', 'p2_soft_delete', 'p2_insert', 'p2_legacy_payment', 'p2_reversal_entry',
-    'p3_amount', 'p3_date', 'p3_deactivate', 'p4_manual_amount', 'p4_direct_amount', 'p4_direct_delete', 'p4_delete', 'p6_unbilled', 'p6_short', 'p8_field']) {
+    'p3_amount', 'p3_date', 'p3_deactivate', 'p4_manual_amount', 'p4_direct_amount', 'p4_direct_delete', 'p4_delete', 'p6_unbilled', 'p6_short',
+    'p6_direct_close', 'p6_widen', 'p8_field']) {
     assert.match(before[k], /^saved/, `${k} must reproduce on staging's schema`);
   }
-  assert.match(raceBefore, /A saved \| B closed \| 1 race draft\(s\) in October, October closed/, 'the race must land a draft in closed October on staging');
+  assert.match(raceBefore, /A saved \| B waited no \| B closed \| 1 race draft\(s\) in October, October closed/, 'the race must land a draft in closed October on staging');
+  assert.match(raceDirectBefore, /B closed \| 1 race draft\(s\) in October, October closed/, 'a direct close lands it too on staging');
 
   console.log('Apply:');
   const auto = run(candidate);
@@ -305,6 +343,7 @@ try {
 
   const after = probeAll('After M7');
   const raceAfter = await race();
+  const raceDirectAfter = await race(true);
   const CLOSED = /^refused: CLOSED OCTOBER/;
   for (const k of ['p1_new_draft', 'p1_new_draft_rep', 'p1_redate', 'p2_total', 'p2_redate', 'p2_void', 'p2_soft_delete', 'p2_insert', 'p2_legacy_payment', 'p2_reversal_entry',
     'p3_amount', 'p3_date', 'p3_deactivate', 'p3_pay_october', 'p3_void', 'p4_manual_amount', 'p4_direct_amount', 'p4_direct_delete', 'p4_delete']) {
@@ -319,11 +358,17 @@ try {
   assert.match(after.p5_overdue, /saved overdue/);
   assert.match(after.p6_unbilled, /^refused: CLOSE_UNBILLED_DELIVERIES: 1 delivery completed in September 2026 is not fully billed/);
   assert.match(after.p6_short, /^refused: CLOSE_UNBILLED_DELIVERIES: 1 delivery completed in September 2026/);
+  assert.match(after.p6_direct_close, /^refused: CLOSE_UNBILLED_DELIVERIES: 1 delivery completed in September 2026/);
+  assert.match(after.p6_widen, /^refused: CLOSE_UNBILLED_DELIVERIES: 1 delivery completed in September 2026/);
+  assert.match(before.p2_line, /^refused: INVOICE_POSTED_LOCKED/, 'posted lines are already frozen on staging');
+  assert.equal(after.p2_line, before.p2_line);
   for (const k of ['p6_outside', 'p6_billed', 'p6_october_delivery']) assert.equal(after[k], 'saved', `${k}: the close goes through`);
   assert.match(after.p7_reopen, /^reopen saved \| edit saved \| close saved \| edit again refused: CLOSED OCTOBER/);
   assert.equal(after.p8_field, 'saved', 'field application invoices are left out (Q3 default)');
   assert.equal(after.p8_field, before.p8_field);
-  assert.match(raceAfter, /^A saved \| B refused: Cannot close period: 1 unposted invoice\(s\) exist/, 'the close waits for the write and sees its draft');
+  assert.match(raceAfter, /^A saved \| B waited yes \| B refused: Cannot close period: 1 unposted invoice\(s\) exist/, 'the close waits for the write and sees its draft');
+  assert.match(raceDirectAfter, /^A saved \| B waited yes \| B refused: Cannot close period: 1 unposted invoice\(s\) exist/, 'a direct close waits too (Sol r1 H2)');
+  assert.match(raceDirectAfter, /1 race draft\(s\) in October, October open/);
   assert.match(raceAfter, /1 race draft\(s\) in October, October open/, 'October stays open: no draft lands in a closed month');
 
   console.log('Reverse:');
@@ -336,9 +381,10 @@ try {
   assert.deepEqual(reversed, before, 'the reverse must give every BEFORE result back');
   const again = runAs('postgres', candidate, ['-1']);
   assert.match(again.stderr, /M7_LOCK_POSTFLIGHT_OK/, 'M7 must re-apply after the reverse');
-  if (reuse) assert.equal(runAs('postgres', reverse, ['-1']).status, 0, 'leave a reused container as found');
 
   console.log('M7_CLOSED_MONTH_LOCK_PROOF_PASS');
 } finally {
+  // A reused container is left as found (without M7), whatever happened.
+  if (reuse && installed()) assert.equal(runAs('postgres', reverse, ['-1']).status, 0, 'leave a reused container as found');
   if (!reuse && process.env.CRX_PROVER_KEEP_CONTAINER !== '1') removeContainer();
 }

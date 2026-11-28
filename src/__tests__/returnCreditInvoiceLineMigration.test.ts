@@ -83,6 +83,20 @@ describe('20270315170000 a return credits the exact posted invoice line', () => 
     const credit = body('_issue_return_credit_intent_impl_20260812');
     expect(credit).toContain("SET status = 'credited', credited_at = now(), credited_by = v_actor, total_credit_cents = 0");
     expect(credit.indexOf("SET status = 'credited'")).toBeLessThan(credit.indexOf('_issue_return_credit_impl(p_return_id'));
+    // Sol r3 H1: billed units at $0 are refused before any $0 close
+    expect(credit.indexOf('RETURN_CREDIT_BY_HAND')).toBeGreaterThan(0);
+    expect(credit.indexOf('RETURN_CREDIT_BY_HAND')).toBeLessThan(credit.indexOf("SET status = 'credited'"));
+  });
+
+  it('Sol r3: recorded parts are checked for life first, then exactly after the line is priced again', () => {
+    const helper = body('_return_price_from_invoice_lines_20270315');
+    const first = helper.indexOf('_return_check_parts_20270315(p_return_id, false)');
+    const store = helper.indexOf('_return_store_lot_allocation_20270315(v_line.id, NULL)');
+    const last = helper.indexOf('_return_check_parts_20270315(p_return_id, true)');
+    expect(first).toBeGreaterThan(0);
+    expect(store).toBeGreaterThan(first);
+    expect(last).toBeGreaterThan(store);
+    expect(body('get_return_line_sources')).toContain('v_memos_hidden');
   });
 
   it('one formula prices a part of a lot, and receive/credit re-check against it', () => {

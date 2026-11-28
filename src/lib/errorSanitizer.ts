@@ -309,6 +309,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    "The invoice line picked for this return is not a posted line of this product for this customer on this sale. Pick a line from this sale's posted invoices. No changes were saved"],
   [/^RETURN_QUANTITY_EXCEEDS_INVOICE_LINE\b/i,
    "The invoice line picked for this return has fewer units left to return. Lower the quantity or leave the line unpicked. No changes were saved"],
+  [/^RETURN_CREDIT_BY_HAND\b/i,
+   "These returned units were billed at $0, or what was billed for them is already credited, so the app cannot credit them automatically. Credit this return by hand. No changes were saved"],
   [/^RETURN_NOTHING_TO_CREDIT\b/i,
    "None of these returned units was billed, so there is nothing to credit. The return is complete once it is received. No changes were saved"],
   [/^RETURN_SOURCE_LINE_CHANGED\b/i,

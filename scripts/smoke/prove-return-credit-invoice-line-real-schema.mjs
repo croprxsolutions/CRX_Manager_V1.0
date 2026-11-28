@@ -9,7 +9,7 @@
  *      none because its fixture failed; the guards (6, 7, 10) pass; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing;
  *   3. APPLY (committed): POSTFLIGHT_OK;
- *   4. AFTER: the new chain passes (all 30 cases; 12-34 run only with A2 and pin the Sol round 1 and 2 fixes); every covering chain that passed before still passes; #2066's chain
+ *   4. AFTER: the new chain passes (cases 1-11, and 12-37 which run only with A2 and pin the Sol round 1-3 fixes); every covering chain that passed before still passes; #2066's chain
  *      differs only where A2 changes the rule on purpose (see A2_CHANGES_2066);
  *   5. RE-APPLY: refused by the preflight;
  *   6. ROLLBACK: refused while an open return is priced from invoice lines (Sol r1 H7: it would be stranded); once that
@@ -39,8 +39,8 @@ const FUNCTIONS = [
 const HELPERS = [
   'public.get_return_line_sources(uuid, uuid)',
   'public._return_price_from_invoice_lines_20270315(uuid, text)',
-  'public._return_store_lot_allocation_20270315(uuid, uuid, boolean)',
-  'public._return_check_parts_20270315(uuid)',
+  'public._return_store_lot_allocation_20270315(uuid, uuid)',
+  'public._return_check_parts_20270315(uuid, boolean)',
   'public._return_line_lot_allocation_20270315(uuid, uuid, uuid, uuid, numeric, uuid)',
   'public._return_lot_part_cents_20270315(numeric, bigint, numeric, bigint, numeric)',
   'public._return_lot_use_20270315(uuid, uuid)',
@@ -191,7 +191,7 @@ async function main() {
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the new chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: all 30 cases pass (12-21 and 20, 22-27, 32, 34: the Sol round 1 and 2 fixes, each red on A2 before its fix): $46.80 billed credits $93.60; a picked line credits from that line and an over-pick is refused; a return across two invoices credits each line its own rate ($193.20, then $93.60, together what was billed); after a credited $100 lot one unit credits its own $110 (or $50) lot; a split payer credits its own line; one taxed lot; never more than paid; units on a draft wait; damaged without the tick does not restock; an older order-price return on a line billed at two prices is priced from its line at receive');
+  console.log('[case] 4a AFTER: every case passes (1-11 A2; 12-37 the Sol round 1-3 fixes, each red on A2 before its fix): $46.80 billed credits $93.60; a picked line credits from that line and an over-pick is refused; a return across two invoices credits each line its own rate ($193.20, then $93.60, together what was billed); after a credited $100 lot one unit credits its own $110 (or $50) lot; a split payer credits its own line; one taxed lot; never more than paid; units on a draft wait; damaged without the tick does not restock; an older order-price return on a line billed at two prices is priced from its line at receive');
   covering('AFTER', passedBefore);
   console.log('[case] 4b AFTER: every covering chain that passed before still passes');
   expectTaxChainAfter();
@@ -232,7 +232,9 @@ async function main() {
   const openId = scalar(`SELECT r.id FROM returns r JOIN orders o ON o.id = r.order_id WHERE o.order_number = 'A2-ROLLBACK-OPEN';`);
   assert.ok(openId, 'ROLLBACK: the open return fixture was not committed');
   const rollbackSql = `BEGIN;
-    -- (Sol r2 H10) no return line can start or change while the guard decides
+    -- (Sol r2 H10) no return line can start or change while the guard decides; (Sol r3 #13) returns first, the table
+    -- every return writer locks a row of before it touches the line tables, so the rollback never deadlocks with one
+    LOCK TABLE public.returns IN EXCLUSIVE MODE;
     LOCK TABLE public.return_items, public.return_item_sources IN SHARE ROW EXCLUSIVE MODE;
     DO $g$ BEGIN
       IF EXISTS (SELECT 1 FROM public.return_items ri JOIN public.returns r ON r.id = ri.return_id

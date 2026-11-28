@@ -35,10 +35,11 @@
 --   current body (pinned below) plus only the hunks marked (A2). CREATE OR REPLACE keeps each OID, owner and exact ACL.
 --
 -- ROLLBACK (its own reviewed migration): refuse while any open return (not credited, cancelled or rejected) is priced
---   from invoice lines (a return closed at $0 as "credited" is done; Sol r2 H9), holding SHARE ROW EXCLUSIVE locks on
---   return_items and return_item_sources so none can start meanwhile (Sol r2 H10); the old bodies would strand it (Sol
+--   from invoice lines (a return closed at $0 as "credited" is done; Sol r2 H9), holding an EXCLUSIVE lock on returns
+--   (every return writer takes a returns row first, so none waits on the rollback mid-write; Sol r3 #13) and SHARE ROW
+--   EXCLUSIVE locks on return_items and return_item_sources (Sol r2 H10); the old bodies would strand it (Sol
 --   r1 H7; finish or cancel those first). Then re-emit the four
---   bodies pinned in the preflight, drop get_return_line_sources and the six _20270315 helpers, put back the priced_from
+--   bodies pinned in the preflight, drop get_return_line_sources and the seven _20270315 helpers, put back the priced_from
 --   check without 'invoice_lines' after setting such (closed) lines to 'billed_share' (their stored cents stay), then drop
 --   return_item_sources. Credits issued meanwhile keep their lines. The prover runs exactly this.
 --
@@ -57,7 +58,12 @@
 --   re-pricing (H5); duplicate lines compare as uuids (H6); create takes the per-line locks (H7); the credit
 --   implementation locks the return row first (H8); nothing to credit ends credited at $0 with a note, no memo (H9);
 --   the rollback guard locks the return tables (H10); a retry key replays only its own return (#20); the $0 note
---   says whether the units were billed (#23). Not changed: #21 (the credit header already refuses a session with no
+--   says whether the units were billed (#23).
+-- SOL ROUND 3 (28 Nov; Taha: refuse billed-at-$0, fix H3 H4 #8 #13, accept H2): only a return none of whose units was
+--   billed closes at $0; units billed at $0 or already fully credited are refused, RETURN_CREDIT_BY_HAND (H1; so no
+--   $0-closed return holds parts, H2); recorded parts are checked for life and room before units billed since are priced,
+--   the whole line is then priced again and checked exactly (H3); preview figures from credit memos a rep cannot read
+--   show 0 (H4); an empty return never closes (#8); the rollback locks returns first, then the line tables (#13). Not changed: #21 (the credit header already refuses a session with no
 --   user, AUTH_REQUIRED, so that path cannot credit at all); #22 (split payers keep Mason's "not billed" words).
 
 SET LOCAL lock_timeout = '5s';
@@ -285,10 +291,7 @@ END;
 $function$;
 
 -- 5. (A2) Price one return line from its posted lines and record them -------------------------------------------------
--- p_extend (Sol r2 H3): keep the parts already recorded and price only the units still uncovered (they were on no
--- invoice when the return was made); the recorded parts count as used, so no lot is taken twice.
-CREATE FUNCTION public._return_store_lot_allocation_20270315(p_return_item_id uuid, p_pick uuid DEFAULT NULL,
-  p_extend boolean DEFAULT false)
+CREATE FUNCTION public._return_store_lot_allocation_20270315(p_return_item_id uuid, p_pick uuid DEFAULT NULL)
  RETURNS void
  LANGUAGE plpgsql
  SET search_path TO 'public', 'pg_temp'
@@ -298,7 +301,6 @@ DECLARE
   v_share_only boolean;
   v_billed numeric;
   v_cents bigint;
-  v_need numeric;
   v_restricted boolean := NOT public.is_admin();
 BEGIN
   SELECT ri.id, ri.return_id, ri.order_item_id, ri.quantity, r.order_id, r.customer_id, o.customer_id AS order_customer_id
@@ -320,20 +322,11 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'RETURN_INVOICE_LINE_NOT_ON_SALE: the picked invoice line is not a posted line of this product for this customer on this sale';
   END IF;
-  IF p_extend THEN
-    v_need := v_ri.quantity - coalesce((SELECT sum(s.quantity) FROM public.return_item_sources s
-                                         WHERE s.return_item_id = p_return_item_id), 0);
-  ELSE
-    DELETE FROM public.return_item_sources WHERE return_item_id = p_return_item_id;
-    v_need := v_ri.quantity;
-  END IF;
-  INSERT INTO public.return_item_sources AS cur (return_item_id, source_invoice_item_id, quantity, extended_cents)
+  DELETE FROM public.return_item_sources WHERE return_item_id = p_return_item_id;
+  INSERT INTO public.return_item_sources (return_item_id, source_invoice_item_id, quantity, extended_cents)
   SELECT p_return_item_id, a.source_invoice_item_id, a.quantity, a.extended_cents
-    FROM public._return_line_lot_allocation_20270315(v_ri.order_id, v_ri.order_item_id, v_ri.customer_id,
-           CASE WHEN p_extend THEN NULL ELSE v_ri.return_id END, v_need, p_pick) a
-   WHERE v_need > 0
-  ON CONFLICT (return_item_id, source_invoice_item_id) DO UPDATE
-    SET quantity = cur.quantity + EXCLUDED.quantity, extended_cents = cur.extended_cents + EXCLUDED.extended_cents;
+    FROM public._return_line_lot_allocation_20270315(v_ri.order_id, v_ri.order_item_id, v_ri.customer_id, v_ri.return_id,
+                                                      v_ri.quantity, p_pick) a;
   SELECT coalesce(sum(s.quantity), 0), coalesce(sum(s.extended_cents), 0)::bigint INTO v_billed, v_cents
     FROM public.return_item_sources s WHERE s.return_item_id = p_return_item_id;
   IF v_billed < v_ri.quantity THEN
@@ -383,14 +376,16 @@ BEGIN
 END;
 $function$;
 
--- 5b. (A2; Sol r2 H3/H4) Every recorded part of this return still matches its lines --------------------------------------
+-- 5b. (A2; Sol r2 H3/H4, r3 H3) Every recorded part of this return still matches its lines ------------------------------
+-- p_exact false checks only that each part's line still exists and has room (before units billed since are priced in);
+-- p_exact true also checks each part's cents.
 -- Each part is still a live posted sale line of this customer and product on this sale with room for its units and
 -- cents (a void, or another return credited meanwhile: RETURN_SOURCE_LINE_CHANGED); and, line by line in the
 -- allocator's own order and with its own whole-line budget, each part's cents are still exactly what the allocator
 -- gives it now (an earlier return of the lot cancelled after this one was made leaves it stale: Mason's #1010 rule,
 -- RETURN_SPLIT_SHARE_REPRICED, cancel and recreate). A line with credits that name no lot (from before lineage) is held
 -- only to what is left of it.
-CREATE FUNCTION public._return_check_parts_20270315(p_return_id uuid)
+CREATE FUNCTION public._return_check_parts_20270315(p_return_id uuid, p_exact boolean DEFAULT true)
  RETURNS void
  LANGUAGE plpgsql
  STABLE
@@ -426,6 +421,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'RETURN_SOURCE_LINE_CHANGED: an invoice line this return is credited from changed (voided, or credited by another return); cancel this return and create it again';
   END IF;
+  IF NOT p_exact THEN RETURN; END IF;
   FOR v_line IN
     SELECT ri.id, ri.order_item_id FROM public.return_items ri
      WHERE ri.return_id = p_return_id AND ri.priced_from = 'invoice_lines' ORDER BY ri.order_item_id
@@ -537,13 +533,13 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'RETURN_OLDER_RETURN_AT_ORDER_PRICE: an older return of this product for this customer was priced the old way and is not credited yet; credit or cancel it first';
   END IF;
-  -- (Sol r2 H3) The parts already recorded are checked before anything is re-priced, so a voided line is never
-  -- silently swapped for another.
-  PERFORM public._return_check_parts_20270315(p_return_id);
+  -- (Sol r2 H3; r3 H3) The parts already recorded must still be live lines with room before anything is re-priced, so a
+  -- voided line is never silently swapped for another; their exact cents are checked after the line is priced again.
+  PERFORM public._return_check_parts_20270315(p_return_id, false);
   -- A line priced at the order price before A2 (#2066) is priced from its posted lines now, oldest first, whatever the
   -- sale's tax or prices (this lifts #2066's RETURN_REPRICE_MIXED_RATES), with one audit row. (Sol r1 H5) Units that
-  -- were on no invoice when the return was made are priced from the lines that bill them since (or wait on a draft),
-  -- keeping the parts already recorded.
+  -- were on no invoice when the return was made are priced from the lines that bill them since (or wait on a draft):
+  -- the whole line is priced again, oldest first, from live lines only.
   FOR v_line IN
     SELECT ri.id, ri.order_item_id, ri.extended_cents, ri.priced_from FROM public.return_items ri
      WHERE ri.return_id = p_return_id
@@ -553,7 +549,7 @@ BEGIN
                     < ri.quantity))
      ORDER BY ri.order_item_id
   LOOP
-    PERFORM public._return_store_lot_allocation_20270315(v_line.id, NULL, v_line.priced_from = 'invoice_lines');
+    PERFORM public._return_store_lot_allocation_20270315(v_line.id, NULL);
     SELECT v_lines || jsonb_build_array(jsonb_build_object(
              'return_item_id', ri.id, 'order_item_id', ri.order_item_id, 'from', v_line.priced_from,
              'old_extended_cents', v_line.extended_cents, 'extended_cents', ri.extended_cents,
@@ -576,7 +572,7 @@ BEGIN
       'Return re-priced from the posted invoice lines it reverses (A2)'
     );
   END IF;
-  PERFORM public._return_check_parts_20270315(p_return_id);
+  PERFORM public._return_check_parts_20270315(p_return_id, true);
 END;
 $function$;
 
@@ -584,8 +580,8 @@ REVOKE ALL ON FUNCTION public._return_line_lots_20270315(uuid, uuid, uuid) FROM 
 REVOKE ALL ON FUNCTION public._return_lot_use_20270315(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._return_lot_part_cents_20270315(numeric, bigint, numeric, bigint, numeric) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._return_line_lot_allocation_20270315(uuid, uuid, uuid, uuid, numeric, uuid) FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public._return_store_lot_allocation_20270315(uuid, uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public._return_check_parts_20270315(uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._return_store_lot_allocation_20270315(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._return_check_parts_20270315(uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._return_price_from_invoice_lines_20270315(uuid, text) FROM PUBLIC, anon, authenticated, service_role;
 
 -- 7. (A2) The Returns screen's preview: the customer's posted lines of the order, oldest first, with what each billed and
@@ -600,6 +596,8 @@ CREATE FUNCTION public.get_return_line_sources(p_order_id uuid, p_customer_id uu
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 #variable_conflict use_column
+DECLARE
+  v_memos_hidden boolean;
 BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF NOT EXISTS (
@@ -617,9 +615,20 @@ BEGIN
        AND NOT (hidden.created_by IS NOT DISTINCT FROM auth.uid()
                 OR hidden.salesman_id IS NOT DISTINCT FROM auth.uid())
   ) THEN RETURN; END IF;
+  v_memos_hidden := NOT public.is_admin() AND EXISTS (
+    SELECT 1 FROM public.invoices hidden
+     WHERE hidden.order_id = p_order_id
+       AND hidden.customer_id = p_customer_id
+       AND hidden.invoice_type = 'credit_memo'
+       AND hidden.deleted_at IS NULL
+       AND NOT (hidden.created_by IS NOT DISTINCT FROM auth.uid()
+                OR hidden.salesman_id IS NOT DISTINCT FROM auth.uid()));
   RETURN QUERY
   SELECT x.order_item_id, x.invoice_item_id, x.invoice_number, x.posted_at, x.lot_qty, x.lot_cents, x.used_qty,
-         x.used_cents, x.on_draft, coalesce(n.qty, 0), coalesce(n.cents, 0)::bigint
+         x.used_cents, x.on_draft,
+         -- (Sol r3 H4) old credits naming no line come from credit memos: 0 to a caller who cannot read them all
+         CASE WHEN v_memos_hidden THEN 0 ELSE coalesce(n.qty, 0) END,
+         CASE WHEN v_memos_hidden THEN 0 ELSE coalesce(n.cents, 0) END::bigint
     FROM (
       SELECT oi.id AS order_item_id, ii.id AS invoice_item_id, i.invoice_number, l.posted_at, l.created_at,
              u.lot_qty, u.lot_cents, u.used_qty, u.used_cents, false AS on_draft
@@ -1480,19 +1489,26 @@ BEGIN
     -- (A2) Under these locks: an order-price line received before A2 is priced from its posted invoice lines, and every
     -- invoice-line price is re-checked before the credit memo is written.
     PERFORM public._return_price_from_invoice_lines_20270315(p_return_id, 'return_credit_issued');
-    -- (A2; Sol r2 H9, Taha 28 Nov) Nothing to credit (every unit was on no invoice, or what was billed for them is already
-    -- credited): the return ends credited at $0 with a note, and no credit memo is made.
-    IF NOT EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.return_id = p_return_id
-                    AND ri.priced_from IS DISTINCT FROM 'invoice_lines')
+    -- (A2; Sol r2 H9, Taha 28 Nov) Nothing to credit because no returned unit was billed: the return ends credited at $0
+    -- with a note, and no credit memo is made. (Sol r3 H1, Taha) Units that were billed but come to $0 (billed at $0, or
+    -- already fully credited) are refused: their cost may need reversing, so they are credited by hand.
+    IF EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.return_id = p_return_id)
+       AND NOT EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.return_id = p_return_id
+                        AND ri.priced_from IS DISTINCT FROM 'invoice_lines')
+       AND coalesce((SELECT sum(ri.extended_cents) FROM public.return_items ri WHERE ri.return_id = p_return_id), 0) = 0
+       AND EXISTS (SELECT 1 FROM public.return_item_sources s JOIN public.return_items ri ON ri.id = s.return_item_id
+                    WHERE ri.return_id = p_return_id) THEN
+      RAISE EXCEPTION 'RETURN_CREDIT_BY_HAND: these units were billed at $0 or are already fully credited, so there is nothing to credit automatically; credit it by hand';
+    END IF;
+    -- (Sol r3 #8) only a return with lines can close at $0
+    IF EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.return_id = p_return_id)
+       AND NOT EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.return_id = p_return_id
+                        AND ri.priced_from IS DISTINCT FROM 'invoice_lines')
        AND coalesce((SELECT sum(ri.extended_cents) FROM public.return_items ri WHERE ri.return_id = p_return_id), 0) = 0 THEN
       UPDATE public.returns
          SET status = 'credited', credited_at = now(), credited_by = v_actor, total_credit_cents = 0,
              notes = concat_ws(E'
-', nullif(notes, ''), CASE
-               WHEN EXISTS (SELECT 1 FROM public.return_item_sources s JOIN public.return_items ri ON ri.id = s.return_item_id
-                             WHERE ri.return_id = p_return_id)
-               THEN 'Nothing to credit: what was billed for these units is already credited.'
-               ELSE 'Nothing to credit: none of these units was billed.' END)
+', nullif(notes, ''), 'Nothing to credit: none of these units was billed.')
        WHERE id = p_return_id;
       INSERT INTO public.financial_audit_log (
         operation_type, entity_type, entity_id, actor_user_id, old_values, new_values, total_impact_cents, description
@@ -1794,7 +1810,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.return_id = p_return_id
                   AND ri.priced_from IS DISTINCT FROM 'invoice_lines')
      AND coalesce((SELECT sum(ri.extended_cents) FROM public.return_items ri WHERE ri.return_id = p_return_id), 0) = 0 THEN
-    RAISE EXCEPTION 'RETURN_NOTHING_TO_CREDIT: nothing to credit; close it through issue_return_credit';
+    RAISE EXCEPTION 'RETURN_NOTHING_TO_CREDIT: nothing to credit automatically; close it through issue_return_credit, or credit it by hand';
   END IF;
 
   -- The delegated header helper uses CURRENT_DATE for its period gate and
@@ -2176,8 +2192,8 @@ BEGIN
       ('public._return_lot_use_20270315(uuid,uuid)'),
       ('public._return_lot_part_cents_20270315(numeric,bigint,numeric,bigint,numeric)'),
       ('public._return_line_lot_allocation_20270315(uuid,uuid,uuid,uuid,numeric,uuid)'),
-      ('public._return_store_lot_allocation_20270315(uuid,uuid,boolean)'),
-      ('public._return_check_parts_20270315(uuid)'),
+      ('public._return_store_lot_allocation_20270315(uuid,uuid)'),
+      ('public._return_check_parts_20270315(uuid,boolean)'),
       ('public._return_price_from_invoice_lines_20270315(uuid,text)')
     ) AS f(name)
    WHERE NOT EXISTS (

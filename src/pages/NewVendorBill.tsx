@@ -43,15 +43,16 @@ import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
 export default function NewVendorBillPage() {
   const [params] = useSearchParams();
   const requestedPo = params.get('purchaseOrder')?.toLowerCase() ?? null;
-  const saveFlight = useBillSaveFlight();
-  return <NewVendorBill key={requestedPo ?? undefined} requestedPo={requestedPo} saveFlight={saveFlight} />;
+  const { profile } = useAuth();
+  const userId = profile?.id ?? '';
+  const saveFlight = useBillSaveFlight(userId);
+  return <NewVendorBill key={JSON.stringify([userId, requestedPo])} requestedPo={requestedPo} saveFlight={saveFlight} />;
 }
 
 function NewVendorBill({ requestedPo, saveFlight }: { requestedPo: string | null; saveFlight: ReturnType<typeof useBillSaveFlight> }) {
   const navigate = useNavigate();
-  const { openAfterSave, isCurrentForm } = useBillSaveNavigation();
-  const { toast } = useToast();
   const { profile } = useAuth();
+  const { openAfterSave, toast } = useBillSaveFeedback(profile?.id ?? '');
   const isAdmin = profile?.role === 'admin';
   const createBillIntent = useUncertainMutationIntent<{
     args: {
@@ -333,8 +334,7 @@ function NewVendorBill({ requestedPo, saveFlight }: { requestedPo: string | null
 
       openAfterSave(`/accounts-payable/bills/${createdBillId}`, 'success', 'Vendor bill created');
     } catch (err) {
-      const message = sanitizeError(err);
-      toast('error', isCurrentForm() ? message : `An earlier vendor bill save failed. ${message}`);
+      toast('error', sanitizeError(err), 'An earlier vendor bill save could not be confirmed. Check Vendor Bills or retry the exact request.');
     } finally {
       saveFlight.end();
     }
@@ -559,11 +559,12 @@ function NewVendorBill({ requestedPo, saveFlight }: { requestedPo: string | null
 }
 
 const EMPTY_VENDORS: Vendor[] = [];
-let billSaveActive = false;
+const activeBillSaves = new Set<string>();
 const billSaveListeners = new Set<() => void>();
 
-function updateBillSaveActive(active: boolean) {
-  billSaveActive = active;
+function updateBillSaveActive(userId: string, active: boolean) {
+  if (active) activeBillSaves.add(userId);
+  else activeBillSaves.delete(userId);
   billSaveListeners.forEach(listener => listener());
 }
 
@@ -572,35 +573,46 @@ function subscribeToBillSave(listener: () => void) {
   return () => { billSaveListeners.delete(listener); };
 }
 
-function useBillSaveFlight() {
-  const saving = useSyncExternalStore(subscribeToBillSave, () => billSaveActive);
+function useBillSaveFlight(userId: string) {
+  const saving = useSyncExternalStore(subscribeToBillSave, () => activeBillSaves.has(userId));
   return {
     saving,
     begin: () => {
-      if (billSaveActive) return false;
-      updateBillSaveActive(true);
+      if (!userId || activeBillSaves.has(userId)) return false;
+      updateBillSaveActive(userId, true);
       return true;
     },
-    end: () => updateBillSaveActive(false),
+    end: () => updateBillSaveActive(userId, false),
   };
 }
 
-function useBillSaveNavigation() {
+function useBillSaveFeedback(userId: string) {
   const navigate = useNavigate();
-  const { toast } = useToast();
+  const { toast: notify } = useToast();
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  const toast = (variant: Parameters<typeof notify>[0], message: string, earlierMessage = `An earlier vendor bill request returned this result. ${message}`) => {
+    if (mounted.current) {
+      notify(variant, message);
+      return;
+    }
+    if (userId) void supabase.auth.getSession().then(({ data }) => {
+      if (data.session?.user.id === userId) notify(variant, earlierMessage);
+    }).catch(() => undefined);
+  };
   return {
-    isCurrentForm: () => mounted.current,
+    toast,
     openAfterSave: (path: string, variant: 'success' | 'warning', message: string) => {
+      const earlier = variant === 'warning'
+        ? 'The earlier vendor bill was already recorded. Check Vendor Bills before creating another.'
+        : 'The earlier vendor bill was saved. Open it from Vendor Bills.';
+      toast(variant, message, earlier);
       if (!mounted.current) {
-        toast('success', 'The earlier vendor bill was saved. Open it from Vendor Bills.');
         return;
       }
-      toast(variant, message);
       navigate(path);
     },
   };

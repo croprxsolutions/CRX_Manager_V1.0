@@ -152,6 +152,13 @@ ROLLBACK;`);
   assert.match(r.out, /PREFLIGHT_BOOKING_CLOSE_GUARD_JOBS_TRIGGER/, 'a disabled jobs trigger must stop the apply');
   r = run(`BEGIN;\nALTER TABLE public.quote_sections DISABLE TRIGGER quote_sections_live_job_stays;\n${candidate}\nROLLBACK;`);
   assert.match(r.out, /PREFLIGHT_BOOKING_CLOSE_GUARD_SECTIONS_TRIGGER/, 'a disabled sections trigger must stop the apply');
+  r = run(`BEGIN;\nALTER FUNCTION public._enforce_section_with_live_job_stays() STABLE;\n${candidate}\nROLLBACK;`);
+  assert.match(r.out, /PREFLIGHT_BOOKING_CLOSE_GUARD_SECTIONS_TRIGGER/, 'a STABLE sections function must stop the apply (Sol r4 MED 5)');
+  r = run(`BEGIN;\nALTER FUNCTION public._enforce_section_with_live_job_stays() SET search_path = public;\n${candidate}\nROLLBACK;`);
+  assert.match(r.out, /PREFLIGHT_BOOKING_CLOSE_GUARD_SECTIONS_TRIGGER/, 'a changed sections search_path must stop the apply (Sol r4 MED 5)');
+  r = run(`BEGIN;\n${candidate}\nSELECT 'SECTIONS_LOCK=' || count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND relation = 'public.quote_sections'::regclass AND mode = 'ShareRowExclusiveLock';\nROLLBACK;`, ['-A', '-t']);
+  assert.match(r.out, /SECTIONS_LOCK=1/, 'the apply must hold quote_sections in SHARE ROW EXCLUSIVE mode (Sol r4 MED 6)');
+  assert.equal(bodyMd5(), OLD_MD5);
   assert.equal(bodyMd5(), OLD_MD5);
   r = run(candidate, ['-1']);
   assert.equal(r.status, 0, `the candidate must apply:\n${r.out}`);
@@ -159,7 +166,7 @@ ROLLBACK;`);
   r = run(candidate, ['-1']);
   assert.match(r.out, /PREFLIGHT_BOOKING_CLOSE_GUARD_DRIFT/, 'a second apply must be refused');
   assert.equal(bodyMd5(), NEW_MD5);
-  console.log('[apply] autocommit, REPEATABLE READ and a disabled jobs or sections trigger refused; postflight refused an applied booking with a live job; applied once; re-apply refused');
+  console.log('[apply] autocommit, REPEATABLE READ, a disabled jobs or sections trigger and a STABLE or re-pathed sections function refused; quote_sections locked; postflight refused an applied booking with a live job; applied once; re-apply refused');
 
   // 3. AFTER.
   assert.match(probe(REP_A, closeApplied(Q_JOB, REP_A)),

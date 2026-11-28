@@ -46,8 +46,9 @@
 
 SET LOCAL lock_timeout = '5s';
 -- Hold off booking and job writes for the apply (a few hundred ms), so a close in flight under the old body
--- finishes first and none lands between the preflight, the replacement and the postflight scan.
-LOCK TABLE public.quotes, public.jobs IN SHARE ROW EXCLUSIVE MODE;
+-- finishes first and none lands between the preflight, the replacement and the postflight scan. quote_sections too
+-- (Sol r4 MED 6), so its pinned trigger cannot be disabled between the preflight and the commit.
+LOCK TABLE public.quotes, public.jobs, public.quote_sections IN SHARE ROW EXCLUSIVE MODE;
 
 DO $preflight$
 BEGIN
@@ -85,11 +86,12 @@ BEGIN
   END IF;
   -- Sol r3 HIGH: the job check reaches section-linked jobs through quote_sections.quote_id, so a section with a live
   -- job must not move to another booking (a closed one included). quote_sections_live_job_stays refuses that move;
-  -- pinned as 20270127120000 made it.
+  -- pinned as 20270127120000 made it, attributes included like the jobs function (Sol r4 MED 5).
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public._enforce_section_with_live_job_stays()'))
        IS DISTINCT FROM 'c5618a112f035d08972359aa289ac0db'
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._enforce_section_with_live_job_stays()')
-                      AND p.prosecdef AND p.proowner = 'postgres'::regrole)
+                      AND p.provolatile = 'v' AND p.prosecdef AND p.proowner = 'postgres'::regrole
+                      AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[])
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.quote_sections'::regclass AND t.tgname = 'quote_sections_live_job_stays'
                       AND t.tgtype = 23 AND t.tgenabled = 'O' AND t.tgqual IS NULL
                       AND t.tgfoid = 'public._enforce_section_with_live_job_stays()'::regprocedure

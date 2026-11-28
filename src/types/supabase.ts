@@ -20699,6 +20699,10 @@ export type Database = {
           unit: string
         }[]
       }
+      get_month_end_unbilled: {
+        Args: { p_period_end: string; p_period_start: string }
+        Returns: Json
+      }
       get_monthly_summary: {
         Args: { p_period_end: string; p_period_start: string }
         Returns: Json

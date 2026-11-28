@@ -5,9 +5,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
-const { mockFrom, mockRpc, mockToast, keyResets, mockTie } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, keyResets, mockTie, mockUnbilled } = vi.hoisted(() => ({
   // M9: the prepay balance check has its own mock, so every other test sees customers that tie.
   mockTie: vi.fn(),
+  // M7 gap 21: the month's unbilled list has its own mock, so every other test sees nothing unbilled.
+  mockUnbilled: vi.fn(),
   mockFrom: vi.fn(),
   mockRpc: vi.fn().mockImplementation(() => Promise.resolve({ data: null, error: null })),
   mockToast: vi.fn(),
@@ -98,7 +100,8 @@ async function switchToMonth(monthIndex: number) {
 }
 
 vi.mock('../lib/db', async () => ({
-  supabase: { from: mockFrom, rpc: (name: string, args?: unknown) => (name === 'get_prepay_balance_check' ? mockTie() : mockRpc(name, args)) },
+  supabase: { from: mockFrom, rpc: (name: string, args?: unknown) => (name === 'get_prepay_balance_check' ? mockTie()
+    : name === 'get_month_end_unbilled' ? mockUnbilled(args) : mockRpc(name, args)) },
   checkMutationResult: vi.fn(),
   assertRpcResult: vi.fn((d) => d),
   // The REAL sanitizeError, never a stub. The previous stub invented a `Safe: `
@@ -177,6 +180,7 @@ describe('MonthEndClose', () => {
     });
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: null }));
     mockTie.mockImplementation(() => Promise.resolve({ data: [], error: null }));
+    mockUnbilled.mockImplementation(() => Promise.resolve({ data: { deliveries: [], rush_orders: [] }, error: null }));
   });
 
   afterEach(() => {
@@ -215,7 +219,7 @@ describe('MonthEndClose', () => {
     // With get_monthly_summary returning null, the period cannot be closed: the
     // fail-closed note is shown and the "Roll the Month" button is disabled.
     expect(screen.getByText(/Resolve all checklist items/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Roll the Month/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Roll the Month' })).toBeDisabled();
   });
 
   it('renders statements section', async () => {
@@ -267,11 +271,12 @@ describe('MonthEndClose', () => {
 
     await screen.findByText('July 2026');
     await waitFor(() => {
-      expect(screen.getByText('No unpriced rush orders')).toBeInTheDocument();
+      expect(screen.getByText(/delivery is billed and no rush order is waiting for a price/)).toBeInTheDocument();
     });
 
-    expect(screen.getByRole('button', { name: /Roll the Month/i })).toBeDisabled();
-    expect(screen.getByText(/month has not ended yet/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Roll the Month' })).toBeDisabled();
+    // The banner, the header hint and the checklist foot all say it.
+    expect(screen.getAllByText(/month has not ended yet/i)).toHaveLength(3);
   });
 
   // NOTE (Codex gate P3): this test only DISCRIMINATES on a host whose timezone differs from
@@ -294,11 +299,12 @@ describe('MonthEndClose', () => {
 
     await screen.findByText('July 2026');
     await waitFor(() => {
-      expect(screen.getByText('No unpriced rush orders')).toBeInTheDocument();
+      expect(screen.getByText(/delivery is billed and no rush order is waiting for a price/)).toBeInTheDocument();
     });
 
-    expect(screen.getByRole('button', { name: /Roll the Month/i })).toBeDisabled();
-    expect(screen.getByText(/month has not ended yet/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Roll the Month' })).toBeDisabled();
+    // The banner, the header hint and the checklist foot all say it.
+    expect(screen.getAllByText(/month has not ended yet/i)).toHaveLength(3);
   });
 
   it('keeps an ended month closeable when the checklist is clean', async () => {
@@ -309,10 +315,10 @@ describe('MonthEndClose', () => {
 
     await screen.findByText('June 2026');
     await waitFor(() => {
-      expect(screen.getByText('No unpriced rush orders')).toBeInTheDocument();
+      expect(screen.getByText(/delivery is billed and no rush order is waiting for a price/)).toBeInTheDocument();
     });
 
-    expect(screen.getByRole('button', { name: /Roll the Month/i })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Roll the Month' })).not.toBeDisabled();
   });
 
   it('keeps a newly-selected period fail-closed when an older summary response resolves late', async () => {
@@ -352,7 +358,7 @@ describe('MonthEndClose', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Roll the Month/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Roll the Month' })).toBeDisabled();
     });
     expect(screen.getByText(/Resolve all checklist items/i)).toBeInTheDocument();
   });
@@ -439,26 +445,7 @@ describe('MonthEndClose', () => {
     await waitFor(() => {
       expect(screen.getByText(/Resolve all checklist items/i)).toBeInTheDocument();
     });
-    expect(screen.getByRole('button', { name: /Roll the Month/i })).toBeDisabled();
-  });
-
-  it('requires manual confirmation when the unpriced rush-order count query fails', async () => {
-    mockCleanCloseableSummary();
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'orders') {
-        return buildChain({ data: [], count: null, error: { message: 'count failed' } });
-      }
-      return buildChain({ data: [], error: null });
-    });
-
-    renderMonthEnd();
-
-    await screen.findByText('Rush orders priced');
-    expect(screen.getByText(/Could not verify unpriced rush orders/i)).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', {
-      name: /I have reviewed this and confirm it is correct/i,
-    })).not.toBeChecked();
-    expect(screen.getByRole('button', { name: /Roll the Month/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Roll the Month' })).toBeDisabled();
   });
 
   it('disables the month/year selects while a close is in flight (Codex R6 structural guard)', async () => {
@@ -488,7 +475,7 @@ describe('MonthEndClose', () => {
     await screen.findByText('June 2026');
 
     // Period is closeable -> selects enabled, "Roll the Month" enabled.
-    const rollBtn = await screen.findByRole('button', { name: /Roll the Month/i });
+    const rollBtn = await screen.findByRole('button', { name: 'Roll the Month' });
     await waitFor(() => expect(rollBtn).not.toBeDisabled());
     expect(screen.getByLabelText('Month to review')).not.toBeDisabled();
 
@@ -509,7 +496,7 @@ describe('MonthEndClose', () => {
     renderMonthEnd();
     await switchToMonth(5);
     await screen.findByText('June 2026');
-    const rollBtn = await screen.findByRole('button', { name: /Roll the Month/i });
+    const rollBtn = await screen.findByRole('button', { name: 'Roll the Month' });
     await waitFor(() => expect(rollBtn).not.toBeDisabled());
     fireEvent.click(rollBtn);
     fireEvent.click(await screen.findByRole('button', { name: /^Close Period$/i }));
@@ -537,7 +524,7 @@ describe('MonthEndClose', () => {
     const boxes = await screen.findAllByRole('checkbox', { name: /I have reviewed this and confirm it is correct/i });
     expect(boxes).toHaveLength(2);
     boxes.forEach((box) => fireEvent.click(box));
-    const rollBtn = screen.getByRole('button', { name: /Roll the Month/i });
+    const rollBtn = screen.getByRole('button', { name: 'Roll the Month' });
     await waitFor(() => expect(rollBtn).not.toBeDisabled());
     fireEvent.click(rollBtn);
     fireEvent.click(await screen.findByRole('button', { name: /^Close Period$/i }));
@@ -555,7 +542,7 @@ describe('MonthEndClose', () => {
     renderMonthEnd();
     await switchToMonth(5);
     await screen.findByText('Figures ready to close');
-    expect(screen.getByRole('button', { name: /Roll the Month/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Roll the Month' })).toBeDisabled();
   });
 
   it('reloads the figures and says they changed when the close is refused as stale (#2175)', async () => {
@@ -604,7 +591,7 @@ describe('MonthEndClose', () => {
     fireEvent.change(await screen.findByPlaceholderText(/Explain why this period needs to be reopened/i), { target: { value: 'fix a payment' } });
     fireEvent.click(screen.getByRole('button', { name: /^Reopen Period$/i }));
     await waitFor(() => expect(screen.queryByRole('button', { name: /^Reopen$/i })).not.toBeInTheDocument());
-    const rollBtn = await screen.findByRole('button', { name: /Roll the Month/i });
+    const rollBtn = await screen.findByRole('button', { name: 'Roll the Month' });
     await waitFor(() => expect(rollBtn).not.toBeDisabled());
     fireEvent.click(rollBtn);
     fireEvent.click(await screen.findByRole('button', { name: /^Close Period$/i }));
@@ -629,7 +616,7 @@ describe('MonthEndClose', () => {
       return Promise.resolve({ data: null, error: null });
     });
     const closeOnce = async () => {
-      const rollBtn = await screen.findByRole('button', { name: /Roll the Month/i });
+      const rollBtn = await screen.findByRole('button', { name: 'Roll the Month' });
       await waitFor(() => expect(rollBtn).not.toBeDisabled());
       fireEvent.click(rollBtn);
       fireEvent.click(await screen.findByRole('button', { name: /^Close Period$/i }));
@@ -749,6 +736,86 @@ describe('MonthEndClose', () => {
       expect(screen.getByText('2 · $450.00')).toBeInTheDocument();
       expect(screen.getByText('Checks returned')).toBeInTheDocument();
       expect(screen.getByText('1 · $400.00')).toBeInTheDocument();
+    });
+  });
+
+  describe('M7 gap 21: Delivered, not billed yet (a warning the admin reviews)', () => {
+    const delivery = (n: number, extra: Record<string, unknown> = {}) => ({
+      delivery_id: `del-${n}`, delivery_number: `D-${10480 + n}`, farm_name: `Synthetic Farm ${n}`, completed_on: '2026-06-1' + (n % 10),
+      delivered_qty: 10, unbilled_qty: 10, unit: 'Gal', unbilled_cents: 40000, nothing_billed: true, ...extra,
+    });
+    const rush = (n: number) => ({ order_id: `ord-${n}`, order_number: `ORD-${2290 + n}`, farm_name: `Synthetic Farm R${n}`, order_date: '2026-06-09' });
+    const lists = (deliveries: unknown[], rushOrders: unknown[] = []) => () => Promise.resolve({ data: { deliveries, rush_orders: rushOrders }, error: null });
+    const tick = () => screen.getByRole('checkbox', { name: /I have reviewed these\. June can close with them unbilled\./ });
+    const roll = () => screen.getByRole('button', { name: 'Roll the Month' });
+
+    it('needs review: lists each delivery and rush order, asks for the June period, and keeps the close off', async () => {
+      mockCleanCloseableSummary();
+      mockUnbilled.mockImplementation(lists([delivery(1), delivery(2, { nothing_billed: false, unbilled_qty: 4, unbilled_cents: 16000 })], [rush(1)]));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText('Delivered, not billed yet')).toBeInTheDocument();
+      expect(mockUnbilled).toHaveBeenLastCalledWith({ p_period_start: '2026-06-01', p_period_end: '2026-06-30' });
+      expect(screen.getByText('Needs review (1)')).toBeInTheDocument();
+      expect(screen.getByText(/Closing does not bill these\. .* They stay on the Unbilled list for July\./)).toBeInTheDocument();
+      expect(screen.getByText('2 June deliveries not fully billed')).toBeInTheDocument();
+      expect(screen.getByText('$560.00')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /Delivery D-10482, Synthetic Farm 2, .*4 of 10 gal not billed, \$160\.00/ })).toHaveAttribute('href', '/deliveries/del-2');
+      expect(screen.getByRole('link', { name: /Order ORD-2291, Synthetic Farm R1, Jun 9, waiting for a price/ })).toHaveAttribute('href', '/orders/ord-1');
+      expect(screen.getByRole('link', { name: 'Open the Unbilled list' })).toHaveAttribute('href', '/office-cockpit#cockpit-exceptions');
+      expect(tick()).not.toBeChecked();
+      expect(roll()).toBeDisabled();
+      // Said by the header button and again at the foot of the checklist.
+      expect(screen.getAllByText('1 checklist item needs your review before June can close.')).toHaveLength(2);
+    });
+
+    it('reviewed: the tick lets June close; the row stays in place, keeps its box and can be unticked', async () => {
+      mockCleanCloseableSummary();
+      mockUnbilled.mockImplementation(lists([delivery(1)], [rush(1)]));
+      renderMonthEnd();
+      await switchToMonth(5);
+      fireEvent.click(await screen.findByRole('checkbox', { name: /I have reviewed these\. June can close/ }));
+      await waitFor(() => expect(roll()).not.toBeDisabled());
+      expect(screen.getByText('1 delivery ($400.00) and 1 rush order stay unbilled.')).toBeInTheDocument();
+      expect(screen.getByText('Needs review (1)')).toBeInTheDocument();
+      expect(tick()).toBeChecked();
+      expect(screen.queryByText('June ready to close.')).toBeNull();
+      expect(screen.getByText('June is ready to close.')).toBeInTheDocument();
+      fireEvent.click(tick());
+      await waitFor(() => expect(roll()).toBeDisabled());
+    });
+
+    it('nothing unbilled: the row is done, has no box and does not hold the close', async () => {
+      mockCleanCloseableSummary();
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText('Every June delivery is billed and no rush order is waiting for a price.')).toBeInTheDocument();
+      expect(screen.queryByRole('checkbox', { name: /I have reviewed these/ })).toBeNull();
+      expect(screen.getByText(/^Done \(\d\)$/)).toBeInTheDocument();
+      await waitFor(() => expect(roll()).not.toBeDisabled());
+    });
+
+    it('long list: shows the first 5 of each and links to all of them', async () => {
+      mockCleanCloseableSummary();
+      mockUnbilled.mockImplementation(lists(Array.from({ length: 23 }, (_, i) => delivery(i + 1)), Array.from({ length: 7 }, (_, i) => rush(i + 1))));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText('23 June deliveries not fully billed')).toBeInTheDocument();
+      expect(screen.getAllByRole('link', { name: /^Delivery D-/ })).toHaveLength(5);
+      expect(screen.getAllByRole('link', { name: /^Order ORD-/ })).toHaveLength(5);
+      expect(screen.getByRole('link', { name: 'Show all 23 deliveries in the Unbilled list' })).toHaveAttribute('href', '/office-cockpit#cockpit-exceptions');
+    });
+
+    it('could not load: never read as empty; the row stays open until an admin checks and ticks it', async () => {
+      mockCleanCloseableSummary();
+      mockUnbilled.mockImplementation(() => Promise.resolve({ data: null, error: { message: 'Permission denied: requires admin' } }));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText(/Could not check for unbilled deliveries\. Reload the page, or open the Unbilled list/)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Open the Unbilled list' })).toBeInTheDocument();
+      expect(roll()).toBeDisabled();
+      fireEvent.click(tick());
+      await waitFor(() => expect(roll()).not.toBeDisabled());
     });
   });
 });

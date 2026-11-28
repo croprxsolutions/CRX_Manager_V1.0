@@ -12223,6 +12223,7 @@ export type Database = {
           total_cost_cents: number | null
           updated_at: string
           vendor: string
+          vendor_id: string | null
         }
         Insert: {
           cancel_reason?: string | null
@@ -12243,6 +12244,7 @@ export type Database = {
           total_cost_cents?: number | null
           updated_at?: string
           vendor?: string
+          vendor_id?: string | null
         }
         Update: {
           cancel_reason?: string | null
@@ -12263,6 +12265,7 @@ export type Database = {
           total_cost_cents?: number | null
           updated_at?: string
           vendor?: string
+          vendor_id?: string | null
         }
         Relationships: [
           {
@@ -12284,6 +12287,13 @@ export type Database = {
             columns: ["created_by"]
             isOneToOne: false
             referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "purchase_orders_vendor_id_fkey"
+            columns: ["vendor_id"]
+            isOneToOne: false
+            referencedRelation: "vendors"
             referencedColumns: ["id"]
           },
         ]
@@ -20857,6 +20867,7 @@ export type Database = {
         Args: { p_customer_id: string; p_product_ids: string[] }
         Returns: Json
       }
+      get_load_out_snapshot: { Args: never; Returns: Json }
       get_loader_worksheet_weights: {
         Args: { p_job_ids?: string[]; p_worksheet_ids?: string[] }
         Returns: Json

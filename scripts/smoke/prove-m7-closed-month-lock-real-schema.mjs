@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Real-schema proof for 20270316100000_m7_closed_month_lock.sql (M7: Close Month locked in the database, chemical
- * sales and payments; gap 21: Month-End can't close while deliveries are unbilled). Written first: on staging's schema
+ * sales, field application invoices and payments; gap 21: Month-End lists unbilled deliveries for review). Written first: on staging's schema
  * every "refused" case below is saved (or the close goes through), which this script asserts before applying M7.
  *
  * Builds the production baseline plus every post-baseline migration before M7 in a network-disabled PostgreSQL
@@ -18,11 +18,14 @@
  *   P5 today-dated work on October rows: pay, pay then void that payment, apply prepay, write-off,
  *      credit memo, mark overdue, returned check (bank date October), outside refund, notes edit     saved, and
  *      October's Month-End figures (review token) unchanged
- *   P6 gap 21, closing September: an unbilled delivery; 10 delivered and 6 billed                    refused
- *      the same marked billed outside CRX; fully billed; an unbilled October delivery                 closed
+ *   P6 gap 21 is a warning (Mason, 28 Nov): get_month_end_unbilled lists September's unbilled delivery and short
+ *      bill (not the one billed outside CRX, the fully billed one or October's) and the rush order waiting for a
+ *      price; a rep is refused; the close still goes through. A direct close or a moved closed period over a draft:
+ *      refused (the close's draft rule, now on the table too)
  *   P7 reopen October (admin, reason), edit, close again: locked again. Two sessions: a draft dated
  *      October saved while October is being closed: the close waits and is refused (no draft lands in a closed month)
- *   P8 a field application invoice dated October                                                     unchanged (Q3)
+ *   P8 field application invoices (Mason, Q3: locked too): a direct change and a save dated October are refused;
+ *      the field screen's save in the open month is unchanged
  *   P9 apply: autocommit refused; refused while a draft sits in a closed month; a second apply refused; the reverse
  *      (scripts/smoke/m7-closed-month-lock-reverse.sql) restores every BEFORE result; M7 re-applies.
  *
@@ -48,7 +51,7 @@ const ADMIN = USERS.admin; const REP = USERS.rep;
 const uid = (n) => `7c7a0000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const CA = uid('b7c1'); const CS = uid('b7c2'); const CM = uid('b7c3'); const MANUAL = uid('b7a1');
 const INV_OCT = uid('b7e1'); const INV_OCT2 = uid('b7e2'); const INV_FIELD = uid('b7e3'); const MEMO = uid('b7e4');
-const PROD = uid('b7d1');
+const PROD = uid('b7d1'); const PFIELD = uid('b7d2'); const GF = uid('b7b1');
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const PAY_OCT = `(SELECT id FROM public.allocation_sets WHERE customer_id = '${CA}' AND check_number = '7001')`;
 const CHECK_OCT = `(SELECT id FROM public.prepay_credits WHERE customer_id = '${CA}' AND source_type = 'check')`;
@@ -116,6 +119,13 @@ function setup() {
         VALUES ('${MANUAL}', '${CM}', 2026, 10000, 10000, 'cash', 'M7-MAN', 'legacy credit', '${ADMIN}', '2026-10-11 15:00Z') ON CONFLICT DO NOTHING;
       UPDATE public.customers SET prepay_balance_cents = 10000 WHERE id = '${CM}';
       INSERT INTO public.products (id, product_name, unit_size, product_form, inventory_unit) VALUES ('${PROD}', '[M7] product', 'Gal', 'liquid', 'Gal') ON CONFLICT DO NOTHING;
+      -- Field application fixtures (Q3: field invoices are locked too), as prove-field-app-save-refuses-other-editors.
+      INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit, container_unit,
+          current_cost, tier1_price, tier2_price, tier3_price, is_active)
+        VALUES ('${PFIELD}', '[M7] field chem', 'M7-F1', 'liquid', 'Gal', 'Gal', 'oz', 'Gal', 5, 30, 30, 30, true) ON CONFLICT DO NOTHING;
+      INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active) VALUES ('${GF}', '${CA}', '[M7] field', 100, true) ON CONFLICT DO NOTHING;
+      INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents)
+        SELECT '${GF}', '${CA}', 100, true, NULL WHERE NOT EXISTS (SELECT 1 FROM public.field_billing_defaults WHERE field_id = '${GF}');
       INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, posted_by, posted_at) VALUES
         ('${INV_OCT}', 'M7-OCT', '${CA}', 'misc_charge', 'posted', DATE '2026-10-05', DATE '2027-01-31', 50000, '${ADMIN}', '${ADMIN}', '2026-10-05 15:00Z'),
         ('${INV_OCT2}', 'M7-OCT2', '${CA}', 'misc_charge', 'posted', DATE '2026-10-06', DATE '2026-11-01', 30000, '${ADMIN}', '${ADMIN}', '2026-10-06 15:00Z'),
@@ -168,6 +178,12 @@ function delivery(day, units, billed, { outside = false } = {}) {
         VALUES ('${inv}', '${l}', '${PROD}', '[M7] product', ${billed}, 4000, ${billed * 4000}, 2000, 'Gal');` : ''}
     ${outside ? `INSERT INTO public.delivery_external_billings (delivery_id, reason, recorded_by) VALUES ('${d}', 'billed in Chem Man', '${ADMIN}');` : ''}`);
 }
+const septDraft = () => raw(`INSERT INTO public.invoices (invoice_number, customer_id, invoice_type, status, invoice_date, total_amount_cents, created_by)
+  VALUES ('M7-SEP', '${CS}', 'misc_charge', 'draft', DATE '2026-09-15', 0, '${ADMIN}');`);
+const fieldSave = (day, key) => `PERFORM public.save_field_app_invoice(NULL, jsonb_build_object('invoice_date', ${day}, 'salesman_id', '${ADMIN}'),
+  jsonb_build_array(jsonb_build_object('field_id', '${GF}', 'map_number', 1, 'total_acres', 100, 'planted_acres', 100, 'applied_acres', 10, 'sort_order', 1)),
+  jsonb_build_array(jsonb_build_object('description', 'M7 field chem', 'rate_per_acre', 128, 'rate_unit', 'oz', 'unit_size', 'Gal',
+    'cost_cents', 500, 'sort_order', 0, 'manual_override', false, 'product_id', '${PFIELD}')), '${ADMIN}', NULL, '${key}')`;
 const closeSep = (fixture) => probe(`${call(ADMIN, `r := public.close_accounting_period(DATE '2026-09-30', '${ADMIN}', 'm7-close-sep-${fx}',
     ${token('2026-09-01', '2026-09-30')}, true, true)`)} v := t;`, fixture);
 
@@ -227,23 +243,36 @@ const CASES = {
     t := t || ' ' || (SELECT balance_cents FROM public.prepay_credits WHERE id = ${CHECK_OCT});`),
   p5_notes: () => kept(`${call(ADMIN, `PERFORM public.edit_prepay_credit(${CHECK_OCT}, NULL, NULL, NULL, 'm7 note', '${ADMIN}', 'm7-p5h')`)}`),
   // P6 gap 21 (closing September)
-  p6_unbilled: () => closeSep(delivery('2026-09-10', 10, 0)),
-  p6_short: () => closeSep(delivery('2026-09-11', 10, 6)),
-  p6_outside: () => closeSep(delivery('2026-09-12', 10, 0, { outside: true })),
-  p6_billed: () => closeSep(delivery('2026-09-13', 10, 10)),
-  p6_october_delivery: () => closeSep(delivery('2026-10-14', 10, 0)),
-  // Sol r1 H2 / H8: a direct INSERT of a closed September row, and moving the closed October row onto September.
+  // P6 gap 21 is a warning (Mason, Q4): Month-End lists unbilled deliveries and rush orders waiting for pricing;
+  // the close still goes through. One probe: five deliveries and a rush order, then the list (admin, rep), then close.
+  p6_review: () => probe(`${call(ADMIN, `r := public.get_month_end_unbilled(DATE '2026-09-01', DATE '2026-09-30')`)}
+    v := 'list ' || t || ' ' || COALESCE((SELECT string_agg((e->>'delivery_number') || ':' || CASE WHEN (e->>'nothing_billed')::boolean THEN 'none' ELSE 'short' END
+        || ':' || (e->>'unbilled_qty')::numeric::int || COALESCE(e->>'unit', '') || ':' || COALESCE(e->>'unbilled_cents', '?'), ',' ORDER BY e->>'delivery_number') FROM jsonb_array_elements(r->'deliveries') e), '-')
+      || ' rush=' || COALESCE((SELECT string_agg(e->>'order_number', ',') FROM jsonb_array_elements(r->'rush_orders') e), '-');
+    ${call(REP, `r := public.get_month_end_unbilled(DATE '2026-09-01', DATE '2026-09-30')`)} v := v || ' | rep ' || left(t, 40);
+    ${call(ADMIN, `PERFORM public.close_accounting_period(DATE '2026-09-30', '${ADMIN}', 'm7-close-sep', ${token('2026-09-01', '2026-09-30')}, true, true)`)}
+    v := v || ' | close ' || t;`,
+    [delivery('2026-09-10', 10, 0), delivery('2026-09-11', 10, 6), delivery('2026-09-12', 10, 0, { outside: true }),
+      delivery('2026-09-13', 10, 10), delivery('2026-10-14', 10, 0),
+      raw(`INSERT INTO public.orders (id, order_number, customer_id, status, booking_draw, pricing_status, order_date)
+        VALUES ('${uid('b7f99')}', '[M7] rush', '${CS}', 'confirmed', false, 'needs_pricing', DATE '2026-09-20');`)].join('\n')),
+  // Sol r1 H2 / H8: a direct INSERT of a closed September row, and moving the closed October row onto September, with a
+  // September draft: refused (the close's draft rule, now also on a direct write).
   p6_direct_close: () => probe(`${direct(`INSERT INTO public.accounting_periods (period_start, period_end, status, closed_at)
-    VALUES (DATE '2026-09-01', DATE '2026-09-30', 'closed', now())`)} v := t;`, delivery('2026-09-15', 10, 0)),
+    VALUES (DATE '2026-09-01', DATE '2026-09-30', 'closed', now())`)} v := t;`, septDraft()),
   p6_widen: () => probe(`${direct(`UPDATE public.accounting_periods SET period_start = DATE '2026-09-01', period_end = DATE '2026-09-30' WHERE id = ${OCT_PERIOD}`)} v := t;`,
-    delivery('2026-09-16', 10, 0)),
+    septDraft()),
   // P7 reopen, edit, close again
   p7_reopen: () => probe(`${call(ADMIN, `PERFORM public.reopen_accounting_period(${OCT_PERIOD}, 'm7: fix the manual credit', '${ADMIN}', 'm7-p7-reopen')`)} v := 'reopen ' || t;
     ${call(ADMIN, `PERFORM public.edit_prepay_credit(${MANUAL_OCT}, 9000, NULL, NULL, NULL, '${ADMIN}', 'm7-p7-edit')`)} v := v || ' | edit ' || t;
     ${call(ADMIN, `PERFORM public.close_accounting_period(DATE '2026-10-31', '${ADMIN}', 'm7-p7-close', ${token('2026-10-01', '2026-10-31')}, true, true)`)} v := v || ' | close ' || t;
     ${call(ADMIN, `PERFORM public.edit_prepay_credit(${MANUAL_OCT}, 8000, NULL, NULL, NULL, '${ADMIN}', 'm7-p7-edit2')`)} v := v || ' | edit again ' || t;`),
   // P8 (Q3 default)
+  // P8 field application invoices are locked too (Mason, Q3); the field screen's save still works in the open month.
   p8_field: () => raw1(`UPDATE public.invoices SET total_amount_cents = total_amount_cents + 100 WHERE id = '${INV_FIELD}'`),
+  p8_field_save_today: () => probe(`${call(ADMIN, fieldSave(`${TODAY}::text`, 'm7-p8-today'))}
+    v := t || ' ' || COALESCE((SELECT status || ':' || total_amount_cents FROM public.invoices WHERE invoice_type = 'field_application' AND customer_id = '${CA}' AND invoice_date = ${TODAY} AND deleted_at IS NULL LIMIT 1), 'none');`),
+  p8_field_save_october: () => one(ADMIN, fieldSave("'2026-10-20'", 'm7-p8-oct')),
 };
 const short = (s) => s.replace(/Date 2026-\d\d-\d\d falls in closed accounting period \(2026-10-01 to 2026-10-31\)/, 'CLOSED OCTOBER');
 function probeAll(label) {
@@ -322,8 +351,8 @@ try {
   const raceDirectBefore = await race(true);
   // Staging today: the gaps M7 closes (each saved), and what is already refused.
   for (const k of ['p1_new_draft', 'p1_redate', 'p2_total', 'p2_redate', 'p2_void', 'p2_soft_delete', 'p2_insert', 'p2_legacy_payment', 'p2_reversal_entry',
-    'p3_amount', 'p3_date', 'p3_deactivate', 'p4_manual_amount', 'p4_direct_amount', 'p4_direct_delete', 'p4_delete', 'p6_unbilled', 'p6_short',
-    'p6_direct_close', 'p6_widen', 'p8_field']) {
+    'p3_amount', 'p3_date', 'p3_deactivate', 'p4_manual_amount', 'p4_direct_amount', 'p4_direct_delete', 'p4_delete',
+    'p6_direct_close', 'p6_widen', 'p8_field', 'p8_field_save_october']) {
     assert.match(before[k], /^saved/, `${k} must reproduce on staging's schema`);
   }
   assert.match(raceBefore, /A saved \| B waited no \| B closed \| 1 race draft\(s\) in October, October closed/, 'the race must land a draft in closed October on staging');
@@ -356,16 +385,19 @@ try {
   }
   assert.match(after.p5_pay, /saved paid:0/);
   assert.match(after.p5_overdue, /saved overdue/);
-  assert.match(after.p6_unbilled, /^refused: CLOSE_UNBILLED_DELIVERIES: 1 delivery completed in September 2026 is not fully billed/);
-  assert.match(after.p6_short, /^refused: CLOSE_UNBILLED_DELIVERIES: 1 delivery completed in September 2026/);
-  assert.match(after.p6_direct_close, /^refused: CLOSE_UNBILLED_DELIVERIES: 1 delivery completed in September 2026/);
-  assert.match(after.p6_widen, /^refused: CLOSE_UNBILLED_DELIVERIES: 1 delivery completed in September 2026/);
+  // Gap 21 warning: the September list names the unbilled delivery (all 10, $400.00) and the short one (4, $160.00),
+  // not the one billed outside CRX, the fully billed one or October's; the rush order; a rep is refused; the close goes through.
+  assert.match(before.p6_review, /^list refused: .*get_month_end_unbilled.* \| close saved$/, 'staging has no list');
+  assert.match(after.p6_review, /^list saved \[M7\] d1:none:10Gal:40000,\[M7\] d2:short:4Gal:16000 rush=\[M7\] rush \| rep refused: .* \| close saved$/);
+  assert.match(after.p6_direct_close, /^refused: Cannot close period: 1 unposted invoice\(s\) exist between 2026-09-01/);
+  assert.match(after.p6_widen, /^refused: Cannot close period: 1 unposted invoice\(s\) exist between 2026-09-01/);
   assert.match(before.p2_line, /^refused: INVOICE_POSTED_LOCKED/, 'posted lines are already frozen on staging');
   assert.equal(after.p2_line, before.p2_line);
-  for (const k of ['p6_outside', 'p6_billed', 'p6_october_delivery']) assert.equal(after[k], 'saved', `${k}: the close goes through`);
   assert.match(after.p7_reopen, /^reopen saved \| edit saved \| close saved \| edit again refused: CLOSED OCTOBER/);
-  assert.equal(after.p8_field, 'saved', 'field application invoices are left out (Q3 default)');
-  assert.equal(after.p8_field, before.p8_field);
+  assert.match(after.p8_field, CLOSED, 'field application invoices are locked too (Q3)');
+  assert.match(after.p8_field_save_october, CLOSED, 'a field invoice dated in a closed month is refused (Q3)');
+  assert.match(after.p8_field_save_today, /^saved draft:\d+$/, 'the field screen saves in the open month');
+  assert.equal(after.p8_field_save_today, before.p8_field_save_today, 'field billing in the open month is unchanged');
   assert.match(raceAfter, /^A saved \| B waited yes \| B refused: Cannot close period: 1 unposted invoice\(s\) exist/, 'the close waits for the write and sees its draft');
   assert.match(raceDirectAfter, /^A saved \| B waited yes \| B refused: Cannot close period: 1 unposted invoice\(s\) exist/, 'a direct close waits too (Sol r1 H2)');
   assert.match(raceDirectAfter, /1 race draft\(s\) in October, October open/);

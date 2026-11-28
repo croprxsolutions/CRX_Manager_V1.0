@@ -7,6 +7,7 @@ vi.mock('../../lib/db', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../lib/db')>(), supabase: { from },
 }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
+vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 const task: AssignmentTask = {
   id: 'task', title: 'Alder callback', assigned_to: null, due_date: null, updated_at: '2026-11-28T09:00:00Z',
@@ -27,18 +28,31 @@ function resultQuery(data: unknown, error: unknown = null) {
 beforeEach(() => vi.resetAllMocks());
 
 describe('Assigning callbacks on Today', () => {
-  it.each([false, true])('looks for the saved assignment after a lost response (deleted: %s)', async (deleted) => {
+  const latest = { assigned_to: 'rep', due_date: null, updated_at: '2026-11-28T09:30:00Z' };
+
+  it.each([
+    { scenario: 'lost response after commit', mutationData: null, mutationError: new Error('Lost response'), current: latest, outcome: 'success' },
+    { scenario: 'another manager assigned it first', mutationData: [], mutationError: null, current: { ...latest, assigned_to: 'other' }, outcome: 'warning' },
+    { scenario: 'the task was removed', mutationData: [], mutationError: null, current: null, outcome: 'warning' },
+    { scenario: 'the write was refused with no change', mutationData: [], mutationError: null,
+      current: { assigned_to: null, due_date: null, updated_at: task.updated_at }, outcome: 'retry' },
+  ])('reconciles $scenario without issuing another write', async ({ mutationData, mutationError, current, outcome }) => {
     const directory = resultQuery([rep]);
     const checkStaff = resultQuery(rep);
-    const update = resultQuery(null, new Error('Lost response'));
-    const receipt = resultQuery(deleted ? null : { assigned_to: 'rep', due_date: null, updated_at: '2026-11-28T09:30:00Z' });
+    const update = resultQuery(mutationData, mutationError);
+    const receipt = resultQuery(current);
     from.mockReturnValueOnce(directory).mockReturnValueOnce(checkStaff).mockReturnValueOnce(update).mockReturnValueOnce(receipt);
     const close = vi.fn();
     render(<CallbackAssignmentModal task={task} onClose={close} />);
     await screen.findByRole('option', { name: 'Alder Rep' });
     fireEvent.change(screen.getByLabelText('Assignee'), { target: { value: 'rep' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save assignment' }));
-    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    if (outcome === 'retry') {
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm the assignment. Try again.');
+      expect(close).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    }
 
     expect(checkStaff.eq).toHaveBeenCalledWith('is_active', true);
     expect(update.update).toHaveBeenCalledExactlyOnceWith({ assigned_to: 'rep', updated_at: expect.any(String) });
@@ -47,7 +61,27 @@ describe('Assigning callbacks on Today', () => {
     expect(update.is).toHaveBeenCalledWith('due_date', null);
     expect(update.is).toHaveBeenCalledWith('deleted_at', null);
     expect(receipt.is).toHaveBeenCalledWith('deleted_at', null);
-    if (deleted) expect(toast).toHaveBeenCalledWith('warning', 'This callback changed. The queue has been refreshed.');
-    else expect(toast).toHaveBeenCalledWith('success', 'Callback assignment saved.');
+    if (outcome === 'warning') expect(toast).toHaveBeenCalledWith('warning', 'This callback changed. The queue has been refreshed.');
+    if (outcome === 'success') expect(toast).toHaveBeenCalledWith('success', 'Callback assignment saved.');
+  });
+
+  it('filters out ineligible assignees and refuses to save a staff member who lost access', async () => {
+    const current = { ...rep, id: 'current', full_name: 'Current Assignee' };
+    const deniedToday = { ...rep, id: 'today-denied', full_name: 'Denied Today', denied_pages: ['office-cockpit'] };
+    const deniedCustomer = { ...rep, id: 'customer-denied', full_name: 'Denied Customers', denied_pages: ['customers'] };
+    const directory = resultQuery([rep, current, deniedToday, deniedCustomer]);
+    const newAccess = resultQuery({ ...rep, denied_pages: ['customers'] });
+    from.mockReturnValueOnce(directory).mockReturnValueOnce(newAccess).mockReturnValue(resultQuery([current]));
+    const close = vi.fn();
+    render(<CallbackAssignmentModal task={{ ...task, assigned_to: current.id }} onClose={close} />);
+    await screen.findByRole('option', { name: 'Alder Rep' });
+    for (const name of ['Current Assignee', 'Denied Today', 'Denied Customers']) {
+      expect(screen.queryByRole('option', { name })).not.toBeInTheDocument();
+    }
+    fireEvent.change(screen.getByLabelText('Assignee'), { target: { value: 'rep' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save assignment' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('That person can no longer receive this callback.');
+    expect(from).not.toHaveBeenCalledWith('team_notes');
+    expect(close).not.toHaveBeenCalled();
   });
 });

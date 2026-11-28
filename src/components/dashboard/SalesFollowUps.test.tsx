@@ -132,6 +132,26 @@ describe('Sales follow-ups', () => {
     expect(approvedQuoteTasks.eq).not.toHaveBeenCalledWith('assigned_to', expect.anything());
   });
 
+  it('reloads the first manager page when closing an assignment from a later page', async () => {
+    const rows = [{ ...callback('task', 'Unassigned call', '2026-11-26'), assigned_to: null }];
+    const tasks = read(rows, null, Promise.resolve({ data: rows, count: 9, error: null }));
+    db.from.mockImplementation((table) => {
+      if (table === 'team_notes') return { select: (columns: string) => columns.includes('title') ? tasks : read([]) };
+      if (table === 'customers') return read([{ id: 'farm', farm_name: 'Oak Farm' }]);
+      return read([]);
+    });
+    render(<MemoryRouter><SalesFollowUps profile={{ id: 'admin', role: 'admin' }} deniedPages={[]} /></MemoryRouter>);
+    const list = screen.getByRole('region', { name: 'Team callbacks' });
+    fireEvent.click(await within(list).findByRole('button', { name: 'Next page' }));
+    expect(await within(list).findByText('Page 2')).toBeVisible();
+    fireEvent.click(await within(list).findByRole('button', { name: 'Assign Unassigned call' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Assign callback' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(await within(list).findByText('Page 1')).toBeVisible();
+    expect(await within(list).findByRole('link', { name: 'Unassigned call' })).toBeVisible();
+    expect(tasks.range.mock.calls).toEqual([[0, 5], [6, 11], [0, 5]]);
+  });
+
   it('offers a retry for a failed context lookup while keeping the stale quote list available', async () => {
     let farmError = true;
     db.from.mockImplementation((table) => {

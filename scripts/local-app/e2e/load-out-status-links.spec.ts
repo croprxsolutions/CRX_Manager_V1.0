@@ -24,17 +24,20 @@ async function changeBillPoInPlace(page: Page, poId: string) {
 
 test('Load-Out links exact products, opens their POs, and preselects a bill for admins', async ({ page, browser }, info) => {
   test.setTimeout(120_000);
-  const [stock, missing, other, po, secondPo, otherPo, order, customer, vendor, repId] = Array.from({ length: 10 }, randomUUID);
+  const [stock, missing, other, po, secondPo, otherPo, order, customer, vendor, secondVendor, repId] = Array.from({ length: 11 }, randomUUID);
   const tag = stock.slice(0, 8);
   const stockName = `Invented link stock ${tag}`;
   const similarName = `${stockName} extra`;
   const missingName = `Invented link missing ${tag}`;
   const vendorName = `Invented link vendor ${tag}`;
   const printedVendorName = `Invented former vendor ${tag}`;
+  const secondVendorName = `Invented due-on-receipt vendor ${tag}`;
+  const vendorFixturePrefix = `A Load-Out fixture ${tag} `;
   const poNumber = `LINK-PO-${tag}`;
   const secondNumber = `LINK-ALT-${tag}`;
   const otherNumber = `LINK-OTHER-${tag}`;
   const billNumber = `LINK-BILL-${tag}`;
+  const lateBillNumber = `${billNumber}-LATE`;
   const originalPoLabel = `${poNumber} — ${printedVendorName}`;
   const repEmail = `rep-${repId}@fixture.example.test`;
   const email = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
@@ -50,7 +53,10 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
     INSERT INTO public.profiles (id, email, full_name, role, is_active)
       VALUES ('${repId}', '${repEmail}', 'Invented Load-Out Rep', 'sales_rep', true);
     INSERT INTO public.vendors (id, name, default_payment_terms, default_payment_terms_days)
-      VALUES ('${vendor}', '${vendorName}', 'Net 45', 45);
+      VALUES ('${vendor}', '${vendorName}', 'Net 45', 45),
+             ('${secondVendor}', '${secondVendorName}', 'Due on Receipt', 0);
+    INSERT INTO public.vendors (id, name)
+      SELECT gen_random_uuid(), '${vendorFixturePrefix}' || n FROM generate_series(1, 1000) n;
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size) VALUES
       ('${stock}', '${stockName}', 'liquid', 'Gal', 'Gal'),
       ('${missing}', '${missingName}', 'liquid', 'Gal', 'Gal'),
@@ -63,7 +69,7 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
       ('${order}', '${stock}', '${stockName}', 5, 5, 12), ('${order}', '${missing}', '${missingName}', 3, 3, 12);
     INSERT INTO public.purchase_orders (id, po_number, vendor, vendor_id, status, created_by, expected_delivery_date, total_cost) VALUES
       ('${po}', '${poNumber}', '${printedVendorName}', '${vendor}', 'partially_received', '${actor}', current_date + 3, 16),
-      ('${secondPo}', '${secondNumber}', '${vendorName}', NULL, 'submitted', '${actor}', current_date + 4, 8),
+      ('${secondPo}', '${secondNumber}', '${secondVendorName}', NULL, 'submitted', '${actor}', current_date + 4, 8),
       ('${otherPo}', '${otherNumber}', '${vendorName}', NULL, 'submitted', '${actor}', current_date + 2, 8);
     INSERT INTO public.purchase_order_items (purchase_order_id, product_id, product_name, quantity_ordered, quantity_received, unit_cost, unit_size) VALUES
       ('${po}', '${stock}', '${stockName}', 4, 2, 4, 'Gal'),
@@ -76,7 +82,12 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
     await page.getByRole('link', { name: 'Load-Out Board', exact: true }).click();
     await page.getByRole('button', { name: 'To-Ship', exact: true }).click();
     const inbound = page.getByRole('link', { name: `Short now · PO inbound: view purchase orders for ${stockName}` });
+    const scopedInbound = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith('/rest/v1/purchase_order_items') && url.searchParams.get('product_id') === `eq.${stock}`;
+    });
     await inbound.press('Enter');
+    expect((await scopedInbound).ok()).toBe(true);
     await expect(page).toHaveURL(new RegExp(`inboundProduct=${stock}$`));
     await expect(page.getByText(`Inbound for ${stockName}`, { exact: true })).toBeVisible();
     for (const number of [poNumber, secondNumber]) await expect(page.getByRole('link', { name: number, exact: true })).toBeVisible();
@@ -128,7 +139,8 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
     await expect(page.getByLabel('Subtotal ($) *')).toHaveValue('');
     await page.getByLabel('Subtotal ($) *').fill('12');
     await changeBillPoInPlace(page, secondPo);
-    await expect(page.getByRole('combobox', { name: 'Link to Purchase Order' })).toHaveValue(`${secondNumber} — ${vendorName}`);
+    await expect(page.getByRole('combobox', { name: 'Link to Purchase Order' })).toHaveValue(`${secondNumber} — ${secondVendorName}`);
+    await expect(dueDays).toHaveValue('0');
     await expect(page.getByLabel('Subtotal ($) *')).toHaveValue('');
     await page.goBack();
     await expect(page.getByRole('combobox', { name: 'Link to Purchase Order' })).toHaveValue(originalPoLabel);
@@ -153,8 +165,38 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
     await expect(page).toHaveURL(/\/accounts-payable\/bills\/[0-9a-f-]+$/);
     expect(localSql(`SELECT concat_ws('|', purchase_order_id, vendor_id, subtotal_cents, due_date - bill_date)
       FROM public.vendor_bills WHERE bill_number='${billNumber}';`)).toBe(`${po}|${vendor}|400|10`);
+
+    await page.goto(`/accounts-payable/bills/new?purchaseOrder=${po}`);
+    await expect(page.getByRole('combobox', { name: 'Link to Purchase Order' })).toHaveValue(originalPoLabel);
+    await page.getByLabel('Bill Number *').fill(lateBillNumber);
+    await page.getByLabel('Subtotal ($) *').fill('1');
+    let finishResponse!: () => void;
+    const holdResponse = new Promise<void>(resolve => { finishResponse = resolve; });
+    let signalSaved!: (ok: boolean) => void;
+    const savedOnServer = new Promise<boolean>(resolve => { signalSaved = resolve; });
+    await page.route('**/rest/v1/rpc/create_vendor_bill', async route => {
+      const response = await route.fetch();
+      signalSaved(response.ok());
+      await holdResponse;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      await page.getByRole('button', { name: 'Create Bill', exact: true }).click();
+      expect(await savedOnServer).toBe(true);
+      await changeBillPoInPlace(page, secondPo);
+      await expect(retryBill).toBeDisabled();
+      const redirected = page.waitForURL(/\/accounts-payable\/bills\/[0-9a-f-]+$/, { timeout: 2500 })
+        .then(() => true, () => false);
+      finishResponse();
+      expect(await redirected).toBe(false);
+      await expect(page).toHaveURL(new RegExp(`purchaseOrder=${secondPo}$`));
+    } finally {
+      finishResponse();
+    }
+
     await page.goto(`/purchase-orders/${po}`);
-    await expect(page.getByRole('link', { name: `Bill #${billNumber}` })).toBeVisible();
+    await expect(page.getByRole('link', { name: `Bill #${billNumber}`, exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: `Bill #${lateBillNumber}`, exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('po-linked-bill.png') });
 
     const failedRead = { status: 400, json: { message: 'Invented read failure' }, headers: { 'access-control-allow-origin': '*' } };
@@ -176,6 +218,8 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
     await page.goto(`/accounts-payable/bills/new?purchaseOrder=${randomUUID()}`);
     await expect(page.getByRole('alert').filter({ hasText: 'The purchase order could not be linked' })).toBeVisible();
     await page.goto('/accounts-payable/bills/new?purchaseOrder=abc');
+    await expect(page.getByRole('alert').filter({ hasText: 'The purchase order could not be linked' })).toBeVisible();
+    await page.goto('/accounts-payable/bills/new?purchaseOrder=');
     await expect(page.getByRole('alert').filter({ hasText: 'The purchase order could not be linked' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Retry purchase order' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Create Bill', exact: true })).toBeDisabled();
@@ -222,18 +266,18 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
       DELETE FROM public.profiles WHERE id='${repId}';
       DELETE FROM auth.users WHERE id='${repId}';
       DELETE FROM public.idempotency_keys WHERE operation='create_vendor_bill' AND result->>'bill_id' IN
-        (SELECT id::text FROM public.vendor_bills WHERE bill_number='${billNumber}');
+        (SELECT id::text FROM public.vendor_bills WHERE bill_number IN ('${billNumber}', '${lateBillNumber}'));
       DELETE FROM public.financial_audit_log WHERE entity_type='vendor_bill' AND entity_id IN
-        (SELECT id FROM public.vendor_bills WHERE bill_number='${billNumber}');
+        (SELECT id FROM public.vendor_bills WHERE bill_number IN ('${billNumber}', '${lateBillNumber}'));
       DELETE FROM public.notifications WHERE notification_type='vendor_bill_drift' AND related_entity_id='${po}';
-      DELETE FROM public.vendor_bills WHERE bill_number='${billNumber}';
+      DELETE FROM public.vendor_bills WHERE bill_number IN ('${billNumber}', '${lateBillNumber}');
       DELETE FROM public.order_items WHERE order_id='${order}';
       DELETE FROM public.orders WHERE id='${order}';
       DELETE FROM public.customers WHERE id='${customer}';
       DELETE FROM public.purchase_order_items WHERE purchase_order_id IN ('${po}', '${secondPo}', '${otherPo}');
       DELETE FROM public.purchase_orders WHERE id IN ('${po}', '${secondPo}', '${otherPo}');
       DELETE FROM public.inventory WHERE product_id='${stock}';
-      DELETE FROM public.vendors WHERE id='${vendor}';
+      DELETE FROM public.vendors WHERE id IN ('${vendor}', '${secondVendor}') OR name LIKE '${vendorFixturePrefix}%';
       COMMIT;`);
     deleteLocalProducts([stock, missing, other]);
   }

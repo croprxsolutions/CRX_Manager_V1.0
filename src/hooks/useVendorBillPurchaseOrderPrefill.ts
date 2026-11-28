@@ -17,7 +17,7 @@ type PrefillOptions = {
 
 export function useVendorBillPurchaseOrderPrefill({ requestedPo, vendorsReady, intentLocked, selectPurchaseOrder }: PrefillOptions) {
   const [status, setStatus] = useState<'pending' | 'unavailable' | 'done'>(() => {
-    if (!requestedPo) return 'done';
+    if (requestedPo === null) return 'done';
     return PO_ID.test(requestedPo) ? 'pending' : 'unavailable';
   });
   const activeStatus = intentLocked ? 'done' : status;

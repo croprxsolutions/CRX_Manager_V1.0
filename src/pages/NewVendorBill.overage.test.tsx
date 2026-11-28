@@ -27,7 +27,7 @@ const { mockFrom, mockRpc, mockToast, mockNavigate } = vi.hoisted(() => ({
 function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {
   const chain: Record<string, unknown> = {};
   const method = (..._args: unknown[]) => chain;
-  for (const name of ['select', 'eq', 'is', 'in', 'order', 'limit']) chain[name] = method;
+  for (const name of ['select', 'eq', 'is', 'in', 'order', 'limit', 'range']) chain[name] = method;
   const promise = Promise.resolve(result);
   chain.then = promise.then.bind(promise);
   chain.catch = promise.catch.bind(promise);

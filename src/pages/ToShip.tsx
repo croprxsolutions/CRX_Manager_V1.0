@@ -113,8 +113,47 @@ type PORow = {
   vendor: string | null;
   status: string;
   expected_delivery_date: string | null;
-  items: POItem[] | null;
+  items: POItem[];
 };
+
+async function readInboundOrders(signal: AbortSignal, productId: string) {
+  return fetchAllRows((from, to) => {
+    const query = supabase.from('purchase_order_items')
+      .select('id, product_name, product_id, quantity_ordered, quantity_received, unit_size, purchase_order:purchase_orders!inner(id, po_number, vendor, status, expected_delivery_date)', { count: 'exact' })
+      .in('purchase_order.status', ['submitted', 'partially_received']);
+    if (productId) query.eq('product_id', productId);
+    return query.order('id').range(from, to).abortSignal(signal);
+  });
+}
+
+function groupInboundOrders(lines: NonNullable<Awaited<ReturnType<typeof readInboundOrders>>['data']>): PORow[] {
+  const orders = new Map<string, PORow>();
+  for (const { purchase_order, ...item } of lines) {
+    if (item.quantity_ordered <= item.quantity_received) continue;
+    const order = orders.get(purchase_order.id) ?? { ...purchase_order, items: [] };
+    order.items.push(item);
+    orders.set(order.id, order);
+  }
+  return [...orders.values()].sort((a, b) => (a.expected_delivery_date ?? '\uffff')
+    .localeCompare(b.expected_delivery_date ?? '\uffff') || a.id.localeCompare(b.id));
+}
+
+function hasConsistentDemand(result: LoadOutPayload, positions: Map<string, Position>): boolean {
+  if (positions.size !== result.positions.length) return false;
+  const seen = new Set<string>();
+  const owedByProduct = new Map<string, number>();
+  for (const line of result.lines) {
+    if (seen.has(line.id) || !positions.has(line.product_id)) return false;
+    seen.add(line.id);
+    owedByProduct.set(line.product_id, (owedByProduct.get(line.product_id) ?? 0) + line.quantity_remaining);
+  }
+  return result.positions.every(position => {
+    const total = owedByProduct.get(position.product_id) ?? 0;
+    // SQL sums exact quantities. The browser adds parsed numbers only to validate that total.
+    const tolerance = Number.EPSILON * Math.max(total, position.owed) * Math.max(1, result.lines.length);
+    return Number.isFinite(total) && Math.abs(total - position.owed) <= tolerance;
+  });
+}
 
 const fmtUnits = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 15 });
 const descendingCents = (a: bigint, b: bigint) => a > b ? -1 : Number(a < b);
@@ -144,6 +183,7 @@ export default function ToShip() {
   const focusInboundSearch = useRef(false);
   const setSection = (next: BoardSection) => {
     if (next === section && !inboundProductId) return;
+    if (next === 'inbound' && inboundProductId) setSearch('');
     setParams(previous => {
       const updated = new URLSearchParams(previous);
       updated.delete('inboundProduct');
@@ -152,7 +192,7 @@ export default function ToShip() {
     });
   };
   const [deliveries, setDeliveries] = useState<DeliveryRow[]>([]);
-  const [pos, setPos] = useState<PORow[]>([]);
+  const [{ pos, productId: loadedInboundProduct }, setPos] = useState<{ pos: PORow[]; productId: string | null }>({ pos: [], productId: null });
   // A failed read must not look like an empty section; these stay set until a
   // newer load reads that section successfully.
   const [deliveriesFailed, setDeliveriesFailed] = useState(false);
@@ -184,21 +224,14 @@ export default function ToShip() {
     setDeliveriesLoading(false);
   }, []);
 
-  const fetchInbound = useCallback(async (signal: AbortSignal) => {
+  const fetchInbound = useCallback(async (signal: AbortSignal, productId: string) => {
     const seq = ++inboundSeq.current;
     setPosLoading(true);
-    const { data, error } = await fetchAllRows((from, to) => supabase
-      .from('purchase_orders')
-      .select('id, po_number, vendor, status, expected_delivery_date, items:purchase_order_items(id, product_name, product_id, quantity_ordered, quantity_received, unit_size)', { count: 'exact' })
-      .in('status', ['submitted', 'partially_received'])
-      .order('expected_delivery_date', { ascending: true, nullsFirst: false })
-      .order('id')
-      .range(from, to)
-      .abortSignal(signal)).catch(readFailure);
+    const { data, error } = await readInboundOrders(signal, productId).catch(readFailure);
     if (seq !== inboundSeq.current) return;
     if (error) Sentry.captureException(error, { tags: { source: 'fetch', action: 'to_ship_inbound_pos' } });
     setPosFailed(Boolean(error));
-    setPos((data || []) as unknown as PORow[]);
+    setPos({ pos: groupInboundOrders(data ?? []), productId });
     setPosLoading(false);
   }, []);
 
@@ -216,7 +249,7 @@ export default function ToShip() {
         throw new Error('Load-Out snapshot returned an invalid list');
       }
       const positions = new Map(result.positions.map(position => [position.product_id, position]));
-      if (positions.size !== result.positions.length || result.lines.some(line => (positions.get(line.product_id)?.owed ?? 0) <= 0)) {
+      if (!hasConsistentDemand(result, positions)) {
         throw new Error('Load-Out snapshot returned inconsistent product positions');
       }
       const lines = result.lines.map(({ value_cents, ...line }) => ({ ...line, valueCents: BigInt(value_cents) }));
@@ -235,7 +268,6 @@ export default function ToShip() {
     const { signal } = controller;
     void fetchSnapshot(signal);
     void fetchDeliveries(signal);
-    void fetchInbound(signal);
     return () => {
       fetchSeq.current += 1;
       deliverySeq.current += 1;
@@ -243,7 +275,12 @@ export default function ToShip() {
       controller.abort();
       activeLoad.current = null;
     };
-  }, [fetchSnapshot, fetchDeliveries, fetchInbound]);
+  }, [fetchSnapshot, fetchDeliveries]);
+
+  useLayoutEffect(() => {
+    const signal = activeLoad.current?.signal;
+    if (signal) void fetchInbound(signal, inboundProductId);
+  }, [fetchInbound, inboundProductId]);
 
   const retry = (read: (signal: AbortSignal) => void) => {
     const signal = activeLoad.current?.signal;
@@ -738,13 +775,13 @@ export default function ToShip() {
       )}
 
       {section === 'inbound' && (
-        posLoading ? (
+        (posLoading || loadedInboundProduct !== inboundProductId) ? (
           <div role="status" aria-label="Loading inbound purchase orders" className="flex items-center justify-center py-20">
             <span className="sr-only">Loading inbound purchase orders…</span>
             <div aria-hidden="true" className="w-8 h-8 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
           </div>
         ) : posFailed ? (
-          <LoadFailedState title="Inbound purchase orders could not be loaded" onRetry={() => retry(fetchInbound)} />
+          <LoadFailedState title="Inbound purchase orders could not be loaded" onRetry={() => retry(signal => fetchInbound(signal, inboundProductId))} />
         ) : (
           <>
             {inboundProductId ? (
@@ -752,7 +789,6 @@ export default function ToShip() {
                 <span className="text-sm font-medium text-nav-dark">Inbound for {inboundProductName || 'selected product'}</span>
                 <button type="button" className={`${statusLink} text-sm font-medium text-crx-green`} onClick={() => {
                   focusInboundSearch.current = true;
-                  setSearch('');
                   setSection('inbound');
                 }}>Show all inbound</button>
               </div>

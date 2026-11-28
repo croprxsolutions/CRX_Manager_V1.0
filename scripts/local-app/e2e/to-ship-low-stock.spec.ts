@@ -319,11 +319,11 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
     free_now: 2, inbound: 0, net: 2, reorder_point: 3, owed: 0, short_by: 0, status: 'ready', low_stock: 'low',
   };
   const queues = [
-    { section: 'Inbound', table: 'purchase_orders', search: 'Search inbound', error: 'Inbound purchase orders could not be loaded', recover: false },
-    { section: 'Deliveries', table: 'deliveries', search: 'Search deliveries', error: 'Open deliveries could not be loaded', recover: false },
+    { section: 'Inbound', table: 'purchase_order_items', statusParam: 'purchase_order.status', search: 'Search inbound', error: 'Inbound purchase orders could not be loaded', recover: false },
+    { section: 'Deliveries', table: 'deliveries', statusParam: 'status', search: 'Search deliveries', error: 'Open deliveries could not be loaded', recover: false },
   ];
   for (const queue of queues) {
-    await page.route(url => url.pathname.endsWith(`/rest/v1/${queue.table}`) && url.searchParams.has('status'), route =>
+    await page.route(url => url.pathname.endsWith(`/rest/v1/${queue.table}`) && url.searchParams.has(queue.statusParam), route =>
       queue.recover ? route.fulfill({ headers: { 'content-range': '*/0' }, json: [] })
         : route.fulfill({ status: 500, json: { message: 'Injected local queue read failure' } }));
   }
@@ -333,7 +333,7 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
     if (response === 'invalid') {
       await invalidResponseReady;
       return route.fulfill({ json: {
-        positions: [{ ...position, owed: 12, free_now: null, net: null, short_by: null, status: 'unknown', low_stock: null }],
+        positions: [{ ...position, owed: 1, free_now: 1, net: 1, reorder_point: 0, status: 'ready', low_stock: null }],
         lines: [{ id: randomUUID(), order_id: randomUUID(), order_number: 'SYNTHETIC', order_date: '2026-11-27',
           customer_id: randomUUID(), customer_name: 'Invented customer', tier: 1, product_id: position.product_id,
           product_name: position.product_name, unit_size: null, quantity_remaining: 12, value_cents: '1200' }],

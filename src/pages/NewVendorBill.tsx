@@ -138,23 +138,16 @@ function NewVendorBill({ requestedPo }: { requestedPo: string | null }) {
     return () => { cancelled = true; };
   }, [purchaseOrderId, purchaseOrderLabel]);
 
-  // When vendor selected, apply default terms
-  useEffect(() => {
-    if (!vendorId || createBillIntent.isIntentLocked) return;
-    const v = vendors.find((x) => x.id === vendorId);
-    if (v) {
-      if (v.default_payment_terms) setPaymentTerms(v.default_payment_terms);
-      if (v.default_payment_terms_days) setPaymentTermsDays(v.default_payment_terms_days);
-    }
-  }, [vendorId, vendors, createBillIntent.isIntentLocked]);
+  const selectVendor = useCallback((vendor?: Vendor) => {
+    setVendorId(vendor?.id ?? '');
+    if (vendor?.default_payment_terms) setPaymentTerms(vendor.default_payment_terms);
+    if (vendor?.default_payment_terms_days) setPaymentTermsDays(vendor.default_payment_terms_days);
+  }, []);
 
   // When PO selected, fill in its vendor. The amount is NOT filled from the PO (KI-143): the admin types the vendor
   // bill's own figure, and the server asks for a reason when it exceeds what was received (plus 5%).
   const selectPurchaseOrder = useCallback((po: BillPurchaseOrder | null) => {
-    // The server refuses a vendor whose name differs from the PO's vendor text (ignoring case and outer spaces;
-    // Postgres trim() strips spaces only), so a PO naming no vendor on the list is not linked at all.
-    const nameKey = (name: string) => name.replace(/^ +| +$/g, '').toLowerCase();
-    const matchedVendor = po ? vendors.find((v) => nameKey(v.name) === nameKey(po.vendor)) : undefined;
+    const matchedVendor = po ? findBillVendor(po, vendors) : undefined;
     if (po && !matchedVendor) {
       setPurchaseOrderId('');
       setPurchaseOrderLabel('');
@@ -165,9 +158,9 @@ function NewVendorBill({ requestedPo }: { requestedPo: string | null }) {
     setPurchaseOrderId(po?.id ?? '');
     setPurchaseOrderLabel(po ? purchaseOrderSearchLabel(po) : '');
     setPurchaseOrderClosed(po?.status === 'closed');
-    if (matchedVendor) setVendorId(matchedVendor.id);
+    if (matchedVendor) selectVendor(matchedVendor);
     return true;
-  }, [toast, vendors]);
+  }, [selectVendor, toast, vendors]);
 
   const prefill = useVendorBillPurchaseOrderPrefill({ requestedPo, vendorsReady: vendorLoad.status === 'loaded',
     intentLocked: createBillIntent.isIntentLocked, selectPurchaseOrder });
@@ -401,7 +394,7 @@ function NewVendorBill({ requestedPo }: { requestedPo: string | null }) {
             <label className="text-sm font-medium text-nav-dark">Vendor *</label>
             <select
               value={vendorId}
-              onChange={(e) => setVendorId(e.target.value)}
+              onChange={(e) => selectVendor(vendors.find(vendor => vendor.id === e.target.value))}
               disabled={createBillIntent.isIntentLocked || prefill.status === 'pending'}
               className="mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             >
@@ -436,7 +429,7 @@ function NewVendorBill({ requestedPo }: { requestedPo: string | null }) {
               <label className="text-sm font-medium text-nav-dark">Payment Terms</label>
               <select
                 value={paymentTerms}
-                disabled={createBillIntent.isIntentLocked}
+                disabled={prefill.locksTerms}
                 onChange={(e) => {
                   setPaymentTerms(e.target.value);
                   const daysMap: Record<string, number> = {
@@ -467,7 +460,7 @@ function NewVendorBill({ requestedPo }: { requestedPo: string | null }) {
               type="number"
               value={String(paymentTermsDays)}
               onChange={(e) => setPaymentTermsDays(Number(e.target.value))}
-              disabled={createBillIntent.isIntentLocked}
+              disabled={prefill.locksTerms}
             />
           </div>
 
@@ -568,6 +561,13 @@ function NewVendorBill({ requestedPo }: { requestedPo: string | null }) {
 
 const EMPTY_VENDORS: Vendor[] = [];
 
+function findBillVendor(po: BillPurchaseOrder, vendors: Vendor[]) {
+  if (po.vendor_id) return vendors.find(vendor => vendor.id === po.vendor_id);
+  // Legacy POs without a vendor ID still compare the printed name using PostgreSQL trim semantics.
+  const nameKey = (name: string) => name.replace(/^ +| +$/g, '').toLowerCase();
+  return vendors.find(vendor => nameKey(vendor.name) === nameKey(po.vendor));
+}
+
 function useBillVendors(isAdmin: boolean) {
   const vendorLoad = useLoad(isAdmin ? 'bill-vendors' : null, async () => {
     const { data, error } = await supabase
@@ -597,7 +597,7 @@ function PurchaseOrderPrefillNotice({ prefill, vendorLoad }: {
   );
   if (prefill.status === 'pending') return <p role="status" className="mt-2 text-sm text-secondary">Loading the linked purchase order…</p>;
   if (prefill.status === 'unavailable') return (
-    <p role="alert" className="mt-2 text-sm text-red-700">The purchase order could not be linked. Select an eligible purchase order above before saving.</p>
+    <p role="alert" className="mt-2 text-sm text-red-700">The purchase order could not be linked. Check the link or select an eligible purchase order above before saving.</p>
   );
   return null;
 }

@@ -253,6 +253,10 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
         total_units_needed, quantity_delivered, quantity_remaining, price_per_unit, cost_per_unit)
       VALUES ('${order}', '${retired}', '${retiredName}', 'Gal', 6, 0, 6, 12, 8);
       COMMIT;`);
+    const retiredShortage = asLocalCaller('sales_rep', true, `SELECT concat_ws('|', p->>'free_now', p->>'owed',
+      p->>'short_by', p->>'low_stock')
+      FROM jsonb_array_elements(public.get_load_out_snapshot()->'positions') p WHERE p->>'product_id' = '${retired}'`);
+    expect(retiredShortage).toBe('5|6|1|short');
     await page.reload();
     const retiredCard = page.getByRole('group', { name: retiredName, exact: true });
     await expect(retiredCard.getByText('Short 1', { exact: true })).toBeVisible();

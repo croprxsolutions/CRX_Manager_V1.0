@@ -4,7 +4,9 @@ import { supabase } from '../lib/db';
 import { BILL_LINKABLE_PO_STATUSES } from '../lib/purchaseOrderBilling';
 import type { PurchaseOrder } from '../types';
 
-export type BillPurchaseOrder = Pick<PurchaseOrder, 'id' | 'po_number' | 'vendor'> & { status: string };
+export type BillPurchaseOrder = Pick<PurchaseOrder, 'id' | 'po_number' | 'vendor' | 'vendor_id'> & { status: string };
+
+const PO_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 type PrefillOptions = {
   requestedPo: string | null;
@@ -14,11 +16,14 @@ type PrefillOptions = {
 };
 
 export function useVendorBillPurchaseOrderPrefill({ requestedPo, vendorsReady, intentLocked, selectPurchaseOrder }: PrefillOptions) {
-  const [status, setStatus] = useState<'pending' | 'unavailable' | 'done'>(requestedPo ? 'pending' : 'done');
+  const [status, setStatus] = useState<'pending' | 'unavailable' | 'done'>(() => {
+    if (!requestedPo) return 'done';
+    return PO_ID.test(requestedPo) ? 'pending' : 'unavailable';
+  });
   const activeStatus = intentLocked ? 'done' : status;
   const purchaseOrder = useLoad(vendorsReady && activeStatus === 'pending' ? requestedPo : null, async () => {
     const { data, error } = await supabase.from('purchase_orders')
-      .select('id, po_number, vendor, status')
+      .select('id, po_number, vendor, vendor_id, status')
       .eq('id', requestedPo || '')
       .in('status', [...BILL_LINKABLE_PO_STATUSES])
       .maybeSingle();
@@ -34,5 +39,7 @@ export function useVendorBillPurchaseOrderPrefill({ requestedPo, vendorsReady, i
   }, [intentLocked, purchaseOrder, selectPurchaseOrder, status]);
 
   const viewStatus = activeStatus === 'pending' && purchaseOrder.status === 'failed' ? 'failed' : activeStatus;
-  return { status: viewStatus, blocksSave: activeStatus !== 'done', retry: purchaseOrder.reload, confirmSelection: () => setStatus('done') };
+  const blocksSave = activeStatus !== 'done';
+  return { status: viewStatus, blocksSave, locksTerms: intentLocked || blocksSave,
+    retry: purchaseOrder.reload, confirmSelection: () => setStatus('done') };
 }

@@ -62,6 +62,10 @@ type LoadOutPayload = {
 type BoardSection = 'to-ship' | 'low-stock' | 'deliveries' | 'inbound';
 const statusLink = 'inline-flex min-h-11 items-center rounded underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-crx-green sm:min-h-6';
 
+function readSection(value: string | null): BoardSection | null {
+  return value === 'to-ship' || value === 'low-stock' || value === 'deliveries' || value === 'inbound' ? value : null;
+}
+
 const emptySnapshot = { lines: [] as OpenLine[], positions: new Map<string, Position>() };
 
 const isId = (value: unknown): boolean => typeof value === 'string' && value.length > 0;
@@ -126,16 +130,17 @@ export default function ToShip() {
   const [view, setView] = useState<'product' | 'customer'>(() => (localStorage.getItem('toship.view') === 'customer' ? 'customer' : 'product'));
   const [search, setSearch] = useState('');
   const [shortOnly, setShortOnly] = useState(() => localStorage.getItem('toship.shortOnly') === '1');
-  const [selectedSection, setSelectedSection] = useState<BoardSection>(() => {
-    const s = localStorage.getItem('toship.section');
-    return s === 'low-stock' || s === 'deliveries' || s === 'inbound' ? s : 'to-ship';
-  });
-  const section = inboundProductId ? 'inbound' : selectedSection;
+  const [initialSection] = useState(() => readSection(localStorage.getItem('toship.section')) || 'to-ship');
+  const sectionParam = readSection(params.get('section'));
+  const savedSection = sectionParam || initialSection;
+  const section = inboundProductId ? 'inbound' : savedSection;
+  const focusInboundSearch = useRef(false);
   const setSection = (next: BoardSection) => {
-    setSelectedSection(next);
-    if (inboundProductId) setParams(previous => {
+    if (next === section && !inboundProductId) return;
+    setParams(previous => {
       const updated = new URLSearchParams(previous);
       updated.delete('inboundProduct');
+      updated.set('section', next);
       return updated;
     });
   };
@@ -244,7 +249,15 @@ export default function ToShip() {
   // Remember the user's last view + short-only filter across visits.
   useEffect(() => { localStorage.setItem('toship.view', view); }, [view]);
   useEffect(() => { localStorage.setItem('toship.shortOnly', shortOnly ? '1' : '0'); }, [shortOnly]);
-  useEffect(() => { localStorage.setItem('toship.section', selectedSection); }, [selectedSection]);
+  useEffect(() => {
+    if (inboundProductId) return;
+    localStorage.setItem('toship.section', savedSection);
+    if (!sectionParam) setParams(previous => {
+      const updated = new URLSearchParams(previous);
+      updated.set('section', savedSection);
+      return updated;
+    }, { replace: true });
+  }, [inboundProductId, savedSection, sectionParam, setParams]);
 
   // Grouped by product
   const products = useMemo(() => {
@@ -731,6 +744,7 @@ export default function ToShip() {
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 <span className="text-sm font-medium text-nav-dark">Inbound for {inboundProductName || 'selected product'}</span>
                 <button type="button" className={`${statusLink} text-sm font-medium text-crx-green`} onClick={() => {
+                  focusInboundSearch.current = true;
                   setSearch('');
                   setSection('inbound');
                 }}>Show all inbound</button>
@@ -738,6 +752,12 @@ export default function ToShip() {
             ) : <div className="relative max-w-md">
               <Search className="w-4 h-4 text-secondary absolute left-3 top-1/2 -translate-y-1/2" />
               <input
+                ref={node => {
+                  if (node && focusInboundSearch.current) {
+                    focusInboundSearch.current = false;
+                    node.focus();
+                  }
+                }}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search vendor or product…"

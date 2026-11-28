@@ -6,7 +6,7 @@
  * Uses the create_vendor_bill() RPC. Admin-only.
  */
 import { useEffect, useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -22,6 +22,7 @@ import {
   useUncertainMutationIntent,
 } from '../hooks/useUncertainMutationIntent';
 import { useAuth } from '../contexts/AuthContext';
+import { useLoad } from '../hooks/useLoad';
 import { useVendorBillPurchaseOrderPrefill, type BillPurchaseOrder } from '../hooks/useVendorBillPurchaseOrderPrefill';
 import { localToday, parseLocalDate, formatLocalDate } from '../lib/dateUtils';
 import {
@@ -38,7 +39,13 @@ import { BILL_LINKABLE_PO_STATUSES } from '../lib/purchaseOrderBilling';
 import type { Vendor } from '../types';
 import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
 
-export default function NewVendorBill() {
+export default function NewVendorBillPage() {
+  const [params] = useSearchParams();
+  const requestedPo = params.get('purchaseOrder') || null;
+  return <NewVendorBill key={requestedPo ?? undefined} requestedPo={requestedPo} />;
+}
+
+function NewVendorBill({ requestedPo }: { requestedPo: string | null }) {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { profile } = useAuth();
@@ -75,8 +82,6 @@ export default function NewVendorBill() {
   const [overageBlockedMessage, setOverageBlockedMessage] = useState<string | null>(null);
 
   // Lookups
-  const [vendors, setVendors] = useState<Vendor[]>([]);
-  const [vendorsReady, setVendorsReady] = useState(false);
   // Label of the linked PO; the PO picker searches the database, so no PO list is loaded.
   const [purchaseOrderLabel, setPurchaseOrderLabel] = useState('');
   // A closed-short PO can never be billed past what arrived, overage reason or not (KI-142).
@@ -113,19 +118,7 @@ export default function NewVendorBill() {
   // editing the page must not mint a fresh key that could create a second bill;
   // the intent-bound RPC will fail closed on changed input under this key.
 
-  const fetchVendors = useCallback(async () => {
-    const { data } = await supabase
-      .from('vendors')
-      .select('*')
-      .is('deleted_at', null)
-      .order('name');
-    setVendors((data || []) as Vendor[]);
-    setVendorsReady(true);
-  }, []);
-
-  useEffect(() => {
-    fetchVendors();
-  }, [fetchVendors]);
+  const { vendorLoad, vendors } = useBillVendors(isAdmin);
 
   // A bill recovered from an unconfirmed save names its PO by id only; read its label.
   useEffect(() => {
@@ -176,7 +169,7 @@ export default function NewVendorBill() {
     return true;
   }, [toast, vendors]);
 
-  const prefill = useVendorBillPurchaseOrderPrefill({ isAdmin, vendorsReady,
+  const prefill = useVendorBillPurchaseOrderPrefill({ requestedPo, vendorsReady: vendorLoad.status === 'loaded',
     intentLocked: createBillIntent.isIntentLocked, selectPurchaseOrder });
   const handlePOSelect = (po: BillPurchaseOrder | null) => {
     const accepted = selectPurchaseOrder(po);
@@ -394,7 +387,7 @@ export default function NewVendorBill() {
           placeholder="No linked PO. Search by PO # or vendor..."
           ariaLabel="Link to Purchase Order"
         />
-        <PurchaseOrderPrefillNotice status={prefill.status} />
+        <PurchaseOrderPrefillNotice prefill={prefill} vendorLoad={vendorLoad} />
         <p className="text-xs text-secondary mt-1">
           Linking a PO fills in its vendor. Enter the amount from the vendor&apos;s bill; billing more than was received or ordered on the PO (plus 5%) needs a reason; before anything arrives, the ordered total is the limit.
         </p>
@@ -573,9 +566,37 @@ export default function NewVendorBill() {
   );
 }
 
-function PurchaseOrderPrefillNotice({ status }: { status: ReturnType<typeof useVendorBillPurchaseOrderPrefill>['status'] }) {
-  if (status === 'pending') return <p role="status" className="mt-2 text-sm text-secondary">Loading the linked purchase order…</p>;
-  if (status === 'unavailable') return (
+const EMPTY_VENDORS: Vendor[] = [];
+
+function useBillVendors(isAdmin: boolean) {
+  const vendorLoad = useLoad(isAdmin ? 'bill-vendors' : null, async () => {
+    const { data, error } = await supabase
+      .from('vendors')
+      .select('*')
+      .is('deleted_at', null)
+      .order('name');
+    if (error) throw error;
+    return (data || []) as Vendor[];
+  }, { report: { tags: { source: 'fetch', page: 'new-vendor-bill', action: 'load_vendors' } } });
+  return { vendorLoad, vendors: vendorLoad.status === 'loaded' ? vendorLoad.data : EMPTY_VENDORS };
+}
+
+function PurchaseOrderPrefillNotice({ prefill, vendorLoad }: {
+  prefill: ReturnType<typeof useVendorBillPurchaseOrderPrefill>;
+  vendorLoad: ReturnType<typeof useLoad<Vendor[]>>;
+}) {
+  if (vendorLoad.status === 'failed') return (
+    <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-700">
+      Vendors could not be loaded. <Button size="sm" variant="ghost" onClick={() => void vendorLoad.reload()}>Retry vendors</Button>
+    </div>
+  );
+  if (prefill.status === 'failed') return (
+    <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-700">
+      The purchase order could not be loaded. <Button size="sm" variant="ghost" onClick={() => void prefill.retry()}>Retry purchase order</Button>
+    </div>
+  );
+  if (prefill.status === 'pending') return <p role="status" className="mt-2 text-sm text-secondary">Loading the linked purchase order…</p>;
+  if (prefill.status === 'unavailable') return (
     <p role="alert" className="mt-2 text-sm text-red-700">The purchase order could not be linked. Select an eligible purchase order above before saving.</p>
   );
   return null;

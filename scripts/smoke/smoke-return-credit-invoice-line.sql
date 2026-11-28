@@ -38,6 +38,12 @@
 --      credited; (17) the credit implementation itself re-checks; (18) a draft in another unit does not hold a return;
 --      (19) a rep gets the same words with or without a hidden draft; (20) an all-unbilled return has nothing to
 --      credit; (21) the preview lists draft lines. (8) also holds each line to its full value.
+--  20, 22-34  Sol round 2 (28 Nov): (20) an all-unbilled return closes credited at $0 with a note, no memo (Taha); (22) a
+--      rep never sees a hidden draft in the preview; (23) a rep cannot receive a return priced from an invoice it cannot
+--      read; (24) recorded parts on a voided invoice are refused, never swapped; (25) the receipt re-check agrees with
+--      the whole-line budget; (26) an open old-way return holds re-pricing; (27) duplicate spellings of one line; (H7 create's line lock and H8 the credit's lock order are pinned in
+--      src/__tests__/returnCreditInvoiceLineMigration.test.ts: in one transaction the lock is already held by posting)
+--      (32) a retry key replays only its own return; (34) billed units with nothing left close at $0 as "already credited".
 --  11  A return #2066 priced at the order price (on a line billed at $100 and then $110 with tax) is priced from its posted
 --      line when it is received: one unit of the $110 lot, with an audit row (lifts #2066's RETURN_REPRICE_MIXED_RATES).
 --
@@ -694,11 +700,14 @@ BEGIN
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
     BEGIN
       PERFORM issue_return_credit(v_ret2, v_admin, 'smk-a2-ic-20b-' || v_suffix);
-      v_fails := v_fails || ' (20) a return of only unbilled units was credited;';
-    EXCEPTION WHEN OTHERS THEN
-      IF SQLERRM NOT LIKE 'RETURN_NOTHING_TO_CREDIT%' THEN
-        v_fails := v_fails || format(' (20) the refusal is not RETURN_NOTHING_TO_CREDIT: %s;', SQLERRM);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      IF NOT EXISTS (SELECT 1 FROM returns WHERE id = v_ret2 AND status = 'credited' AND total_credit_cents = 0
+                      AND credit_invoice_id IS NULL AND notes LIKE '%none of these units was billed%') THEN
+        v_fails := v_fails || format(' (20) a return of only unbilled units is %s, want credited at $0 with a note and no memo;',
+          (SELECT status || '/' || total_credit_cents || '/' || coalesce(credit_invoice_id::text, 'no memo') FROM returns WHERE id = v_ret2));
       END IF;
+    EXCEPTION WHEN OTHERS THEN
+      v_fails := v_fails || format(' (20) closing a return of only unbilled units failed: %s;', SQLERRM);
     END;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (20) setup failed: %s;', SQLERRM);
@@ -722,8 +731,221 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (21) setup failed: %s;', SQLERRM);
   END;
+
+  -- Sol round 2 fixes (28 Nov). A2 only; each failed on A2 at 4f37eb4f7 and passes after its fix.
+  -- 22 (H1): a sales rep never sees a draft it cannot read in the preview.
+  DECLARE
+    v_rep uuid;
+  BEGIN
+    SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at LIMIT 1;
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 8, '22-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 5, '22a-' || v_suffix);
+    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;
+    PERFORM pg_temp.a2_post(v_inv, '22a-' || v_suffix);
+    PERFORM pg_temp.a2_deliver(v_admin, v_order, v_customer, 3, '22b-' || v_suffix);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    EXECUTE 'SELECT count(*) FILTER (WHERE on_draft)::text || ''/'' || count(*) FROM get_return_line_sources($1, $2)'
+      INTO v_txt USING v_order, v_customer;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    IF v_txt IS DISTINCT FROM '0/1' THEN
+      v_fails := v_fails || format(' (22) a rep sees %s preview rows (drafts/all), want only its posted lot;', v_txt);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_fails := v_fails || format(' (22) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 23 (H2): a rep cannot receive a return whose unbilled units were billed since on an invoice it cannot read.
+  DECLARE
+    v_rep uuid;
+  BEGIN
+    SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at LIMIT 1;
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 8, '23-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 8, '23-' || v_suffix);
+    PERFORM pg_temp.a2_short_bill(v_inv, 5, '23-' || v_suffix);
+    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;
+    PERFORM pg_temp.a2_post(v_inv, '23a-' || v_suffix);
+    v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 8, '23-' || v_suffix);
+    PERFORM create_invoice_for_unbilled_delivery(pg_temp.a2_delivery_of(v_inv), v_admin, 'smk-a2-rest-23' || v_suffix, 'rest_delivery');
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    SELECT id INTO v_inv_b FROM invoices WHERE order_id = v_order AND invoice_type <> 'credit_memo' AND id <> v_inv
+       AND deleted_at IS NULL AND status IN ('draft', 'unposted');
+    UPDATE invoices SET salesman_id = v_admin, created_by = v_admin WHERE id = v_inv_b;
+    PERFORM pg_temp.a2_post(v_inv_b, '23b-' || v_suffix);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    BEGIN
+      PERFORM receive_return(v_ret, v_rep, 'smk-a2-rc-23-' || v_suffix);
+      v_txt := 'received at ' || (SELECT extended_cents FROM return_items WHERE return_id = v_ret);
+    EXCEPTION WHEN OTHERS THEN
+      v_txt := split_part(SQLERRM, ':', 1);
+    END;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    IF v_txt IS DISTINCT FROM 'RETURN_SPLIT_INVOICE_NOT_VISIBLE' THEN
+      v_fails := v_fails || format(' (23) a rep receiving a return priced from an invoice it cannot read got: %s;', v_txt);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_fails := v_fails || format(' (23) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 24 (H3): a return of 8 with 5 recorded from invoice A and 3 unbilled; A is voided and re-billed at another price: the
+  --      recorded parts are refused, never silently swapped for the new invoice.
+  BEGIN
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 8, '24-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 8, '24-' || v_suffix);
+    PERFORM pg_temp.a2_short_bill(v_inv, 5, '24-' || v_suffix);
+    PERFORM pg_temp.a2_post(v_inv, '24a-' || v_suffix);
+    v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 8, '24-' || v_suffix);
+    PERFORM void_invoice(v_inv, 'Rolled-back smoke: re-billed at another price', 'smk-a2-void-24' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.a2_price(v_order, 50);
+    PERFORM create_invoice_for_unbilled_delivery(pg_temp.a2_delivery_of(v_inv), v_admin, 'smk-a2-rebill-24' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    SELECT id INTO v_inv_b FROM invoices WHERE order_id = v_order AND invoice_type <> 'credit_memo' AND id <> v_inv
+       AND deleted_at IS NULL AND status IN ('draft', 'unposted');
+    PERFORM pg_temp.a2_post(v_inv_b, '24b-' || v_suffix);
+    BEGIN
+      PERFORM receive_return(v_ret, v_admin, 'smk-a2-rc-24-' || v_suffix);
+      v_fails := v_fails || format(' (24) a return whose recorded invoice was voided was re-priced from the new one at %s cents;',
+        (SELECT extended_cents FROM return_items WHERE return_id = v_ret));
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'RETURN_SOURCE_LINE_CHANGED%' THEN
+        v_fails := v_fails || format(' (24) the refusal is not RETURN_SOURCE_LINE_CHANGED: %s;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (24) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 25 (H4): lot A ($100) was credited $150 by an old return; one unit of lot B ($100) is held to the $50 left of the
+  --      line, and the receipt re-check agrees (no endless "cancel and recreate").
+  BEGIN
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 100, 2, '25-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 1, '25a-' || v_suffix);
+    UPDATE invoice_items SET created_at = created_at - interval '1 day' WHERE id = pg_temp.a2_line(v_inv);
+    PERFORM pg_temp.a2_post(v_inv, '25a-' || v_suffix);
+    v_inv_b := pg_temp.a2_deliver(v_admin, v_order, v_customer, 1, '25b-' || v_suffix);
+    PERFORM pg_temp.a2_post(v_inv_b, '25b-' || v_suffix);
+    PERFORM pg_temp.a2_price(v_order, 150);
+    v_ret := pg_temp.a2_legacy_return(v_admin, v_customer, v_order, 1, 15000, 'unrecorded');
+    v_credit := pg_temp.a2_settle(v_admin, v_ret, '25a-' || v_suffix);
+    IF v_credit <> 15000 OR pg_temp.a2_credit_lines(v_ret) IS DISTINCT FROM pg_temp.a2_line(v_inv)::text || ':-15000' THEN
+      RAISE EXCEPTION 'the old credit is % on [%], want 15000 on lot A', v_credit, pg_temp.a2_credit_lines(v_ret);
+    END IF;
+    PERFORM pg_temp.a2_price(v_order, 100);
+    v_ret2 := pg_temp.a2_return(v_admin, v_customer, v_order, 1, '25b-' || v_suffix);
+    BEGIN
+      v_credit2 := pg_temp.a2_settle(v_admin, v_ret2, '25b-' || v_suffix);
+      IF v_credit2 IS DISTINCT FROM 5000 THEN
+        v_fails := v_fails || format(' (25) one unit of lot B after a $150 credit on lot A credited %s cents, want 5000;', v_credit2);
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      v_fails := v_fails || format(' (25) one unit of lot B after a $150 credit on lot A failed: %s;', SQLERRM);
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (25) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 26 (H5): while an older open return of the line priced the old way is not credited, an order-price return is not
+  --      re-priced at receive.
+  BEGIN
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '26-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 10, '26-' || v_suffix);
+    PERFORM pg_temp.a2_short_bill(v_inv, 5, '26-' || v_suffix);
+    PERFORM pg_temp.a2_post(v_inv, '26-' || v_suffix);
+    v_ret := pg_temp.a2_legacy_return(v_admin, v_customer, v_order, 5, 4680, 'unrecorded');
+    v_ret2 := pg_temp.a2_legacy_return(v_admin, v_customer, v_order, 5, 4680, 'order_price');
+    BEGIN
+      PERFORM receive_return(v_ret2, v_admin, 'smk-a2-rc-26-' || v_suffix);
+      v_fails := v_fails || ' (26) an order-price return was re-priced while an older old-way return of the line is open;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'RETURN_OLDER_RETURN_AT_ORDER_PRICE%' THEN
+        v_fails := v_fails || format(' (26) the refusal is not RETURN_OLDER_RETURN_AT_ORDER_PRICE: %s;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (26) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 27 (H6): one order line spelled in upper and lower case is a duplicate.
+  BEGIN
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '27-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 10, '27-' || v_suffix);
+    PERFORM pg_temp.a2_post(v_inv, '27-' || v_suffix);
+    BEGIN
+      PERFORM create_return(jsonb_build_object('customer_id', v_customer, 'order_id', v_order, 'reason', 'damaged'),
+        (SELECT jsonb_build_array(
+           jsonb_build_object('order_item_id', lower(oi.id::text), 'quantity', 4, 'condition', 'unopened'),
+           jsonb_build_object('order_item_id', upper(oi.id::text), 'quantity', 4, 'condition', 'unopened'))
+           FROM order_items oi WHERE oi.order_id = v_order), 'smk-a2-ret-27' || v_suffix);
+      v_fails := v_fails || ' (27) two spellings of one order line made two return lines;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'DUPLICATE_RETURN_ORDER_ITEM%' THEN
+        v_fails := v_fails || format(' (27) the refusal is not DUPLICATE_RETURN_ORDER_ITEM: %s;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (27) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 32 (#20): a retry key used for one return's credit never replays it for another return.
+  BEGIN
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '32-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 10, '32-' || v_suffix);
+    PERFORM pg_temp.a2_post(v_inv, '32-' || v_suffix);
+    v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 1, '32a-' || v_suffix);
+    v_credit := pg_temp.a2_settle(v_admin, v_ret, '32a-' || v_suffix);
+    v_ret2 := pg_temp.a2_return(v_admin, v_customer, v_order, 1, '32b-' || v_suffix);
+    PERFORM receive_return(v_ret2, v_admin, 'smk-a2-rc-32b-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    BEGIN
+      PERFORM _issue_return_credit_impl(v_ret2, v_admin, 'smk-a2-ic-32a-' || v_suffix);
+      v_fails := v_fails || format(' (32) another return''s retry key was replayed (this return is %s);',
+        (SELECT status FROM returns WHERE id = v_ret2));
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'IDEMPOTENCY_KEY_REUSED%' THEN
+        v_fails := v_fails || format(' (32) the refusal is not IDEMPOTENCY_KEY_REUSED: %s;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (32) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 34 (#23): units billed but whose line is already fully credited by an old credit close at $0 with "already
+  --      credited", not "none of these units was billed".
+  BEGIN
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 100, 3, '34-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 3, '34-' || v_suffix);
+    PERFORM pg_temp.a2_price(v_order, 300);
+    v_ret := pg_temp.a2_legacy_return(v_admin, v_customer, v_order, 1, 30000, 'unrecorded');
+    v_credit := pg_temp.a2_settle(v_admin, v_ret, '34a-' || v_suffix);
+    PERFORM pg_temp.a2_price(v_order, 100);
+    PERFORM pg_temp.a2_post(v_inv, '34-' || v_suffix);
+    v_ret2 := pg_temp.a2_return(v_admin, v_customer, v_order, 2, '34b-' || v_suffix);
+    PERFORM receive_return(v_ret2, v_admin, 'smk-a2-rc-34b-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    BEGIN
+      PERFORM issue_return_credit(v_ret2, v_admin, 'smk-a2-ic-34b-' || v_suffix);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      IF NOT EXISTS (SELECT 1 FROM returns WHERE id = v_ret2 AND status = 'credited' AND total_credit_cents = 0
+                      AND credit_invoice_id IS NULL AND notes LIKE '%already credited%') THEN
+        v_fails := v_fails || format(' (34) a return of billed units with nothing left to credit is %s / %s;',
+          (SELECT status || '/' || total_credit_cents FROM returns WHERE id = v_ret2), (SELECT notes FROM returns WHERE id = v_ret2));
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      v_fails := v_fails || format(' (34) closing billed units with nothing left to credit failed: %s;', SQLERRM);
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (34) setup failed: %s;', SQLERRM);
+  END;
   ELSE
-    RAISE NOTICE 'A2 Sol round 1 cases 12-21 skipped: A2 is not applied';
+    RAISE NOTICE 'A2 Sol round 1 and 2 cases 12-34 skipped: A2 is not applied';
   END IF;
 
   -- 8: never more than paid, over every credit this chain issued.
@@ -738,7 +960,8 @@ BEGIN
              END AS allowed
         FROM invoices ci
         JOIN orders o ON o.id = ci.order_id AND o.order_number LIKE 'SMK-A2-%' || v_suffix
-         AND o.order_number NOT LIKE 'SMK-A2-13-%'  -- case 13's old credit names no line on purpose
+         -- cases 13, 25 and 34 make old credits (no lot, or above a lot) on purpose
+         AND o.order_number NOT LIKE 'SMK-A2-13-%' AND o.order_number NOT LIKE 'SMK-A2-25-%' AND o.order_number NOT LIKE 'SMK-A2-34-%'
         JOIN invoice_items cl ON cl.invoice_id = ci.id AND cl.quantity < 0 AND cl.product_id IS NOT NULL
         LEFT JOIN invoice_items src ON src.id = cl.return_credit_source_item_id
        WHERE ci.invoice_type = 'credit_memo' AND ci.deleted_at IS NULL
@@ -754,6 +977,6 @@ BEGIN
   END IF;
 
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: A2 return credit line, 21 cases';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: A2 return credit line, 30 cases';
 END
 $smoke$;

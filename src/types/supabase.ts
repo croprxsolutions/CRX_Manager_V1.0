@@ -20933,7 +20933,9 @@ export type Database = {
           lot_qty: number
           on_draft: boolean
           order_item_id: string
-          posted_at: string
+          posted_at: string | null
+          unlinked_cents: number
+          unlinked_qty: number
           used_cents: number
           used_qty: number
         }[]

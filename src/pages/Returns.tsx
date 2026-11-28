@@ -31,7 +31,7 @@ import { mapReturnPolicyRpcError, RETURN_POLICY_NO_RETURN_CODE } from '../lib/re
 import type { Return, ReturnItem, Customer, Order, ReturnStatus, ReturnReason, ReturnItemCondition } from '../types';
 import type { Json } from '../types/supabase';
 import { returnableHundredths } from '../lib/returnQuantity';
-import { previewReturnCredit, type ReturnLineSource } from '../lib/returnCreditPreview';
+import { previewReturnCredit, repReturnableQty, type ReturnLineSource } from '../lib/returnCreditPreview';
 
 type ReturnRow = Return & {
   customer_name: string;
@@ -351,18 +351,23 @@ export default function Returns() {
       sources = (sourcesResult.data || []).map((row) => ({
         ...row, lot_qty: Number(row.lot_qty), lot_cents: Number(row.lot_cents),
         used_qty: Number(row.used_qty), used_cents: Number(row.used_cents), on_draft: Boolean(row.on_draft),
+        unlinked_qty: Number(row.unlinked_qty ?? 0), unlinked_cents: Number(row.unlinked_cents ?? 0),
       }));
     }
     const returnableItems = ((itemsResult.data || []) as Omit<ReturnableOrderItem, 'quantity_returnable' | 'share_left_qty' | 'share_left_cents' | 'sources'>[])
       .map((item) => {
         const allowance = allowanceByLine.get(item.id);
+        const lineSources = sources.filter((source) => source.order_item_id === item.id);
+        // A return holds 2 places; a payer's 4-place share is offered rounded down (create_return refuses finer).
+        const returnable = allowance ? returnableHundredths(Number(allowance.returnable_qty)) : 0;
         return {
           ...item,
-          // A return holds 2 places; a payer's 4-place share is offered rounded down (create_return refuses finer).
-          quantity_returnable: allowance ? returnableHundredths(Number(allowance.returnable_qty)) : 0,
+          // A2 (Sol r2 #19): a sales rep may return only billed units, so a rep is offered no more than is still free
+          // on the posted invoice lines (only when the preview read succeeded; the server decides either way).
+          quantity_returnable: role !== 'admin' && !sourcesResult.error ? repReturnableQty(lineSources, returnable) : returnable,
           share_left_qty: allowance?.share_left_qty != null ? Number(allowance.share_left_qty) : null,
           share_left_cents: allowance?.share_left_cents ?? null,
-          sources: sources.filter((source) => source.order_item_id === item.id),
+          sources: lineSources,
         };
       })
       .filter((item) => item.quantity_returnable > 0);

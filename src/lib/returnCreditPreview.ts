@@ -1,8 +1,10 @@
 /**
  * A2 (Mason, 25 Nov): a return credits the exact posted invoice lines it reverses, oldest first. This previews what
- * create_return will price, from get_return_line_sources, by the same per-line formula as the database
- * (_return_lot_part_cents_20270315): a part of a line is that line's running total less what is already used of it,
- * never more than what is left. Display only: the database prices the return.
+ * create_return will price, from get_return_line_sources, by the same rules as the database: a part of a line is that
+ * line's running total less what is already used of it, never more than what is left of it nor more than its own
+ * units' share (_return_lot_part_cents_20270315), and the whole order line never more than what its lines billed,
+ * counting old credits that name no line at what they refunded (_return_line_lot_allocation_20270315).
+ * Display only: the database prices the return.
  */
 export interface ReturnLineSource {
   order_item_id: string;
@@ -15,6 +17,9 @@ export interface ReturnLineSource {
   used_cents: number;
   /** a line of a draft invoice: its units wait until it is posted (create_return refuses them meanwhile) */
   on_draft: boolean;
+  /** this order line's old credits that name no invoice line (the same on every row of the line) */
+  unlinked_qty: number;
+  unlinked_cents: number;
 }
 
 export interface ReturnCreditPart {
@@ -41,40 +46,64 @@ const toUnits = (qty: number): bigint => BigInt(Math.round(qty * 10000));
 const fromUnits = (units: bigint): number => Number(units) / 10000;
 /** round(a / b) for a >= 0, b > 0, half away from zero (PostgreSQL's round on numeric). */
 const roundDiv = (a: bigint, b: bigint): bigint => (2n * a + b) / (2n * b);
+const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
+const min = (...xs: bigint[]): bigint => xs.reduce((m, x) => (x < m ? x : m));
+const max0 = (x: bigint): bigint => (x > 0n ? x : 0n);
 
 function partCents(lotUnits: bigint, lotCents: bigint, usedUnits: bigint, usedCents: bigint, takeUnits: bigint): bigint {
   const running = roundDiv(lotCents * (usedUnits + takeUnits), lotUnits) - usedCents;
-  const left = lotCents - usedCents;
-  const cents = running < left ? running : left;
-  return cents > 0n ? cents : 0n;
+  return max0(min(running, lotCents - usedCents, ceilDiv(lotCents * takeUnits, lotUnits)));
 }
 
-/** `sources` are one order line's posted lines, oldest first, as get_return_line_sources returns them. */
+/** `sources` are one order line's lines, oldest first, as get_return_line_sources returns them. */
 export function previewReturnCredit(sources: ReturnLineSource[], qty: number): ReturnCreditPreview {
   let need = toUnits(qty);
+  const posted = sources.filter((s) => !s.on_draft);
+  // old credits that name no line used billed units: oldest lines first, and their real cents come off the line
+  let unlinked = toUnits(posted[0]?.unlinked_qty ?? 0);
+  let lineLeft = posted.reduce((sum, s) => sum + BigInt(s.lot_cents) - BigInt(s.used_cents), 0n)
+    - BigInt(posted[0]?.unlinked_cents ?? 0);
   const parts: ReturnCreditPart[] = [];
   let total = 0n;
-  for (const s of sources) {
-    if (need <= 0n) break;
-    if (s.on_draft) continue;
+  for (const s of posted) {
     const lotUnits = toUnits(s.lot_qty);
+    if (lotUnits <= 0n) continue;
     const usedUnits = toUnits(s.used_qty);
-    const free = lotUnits - usedUnits;
-    if (lotUnits <= 0n || free <= 0n) continue;
-    const take = free < need ? free : need;
-    const cents = partCents(lotUnits, BigInt(s.lot_cents), usedUnits, BigInt(s.used_cents), take);
+    let free = max0(lotUnits - usedUnits);
+    const skip = min(free, unlinked);
+    unlinked -= skip;
+    free -= skip;
+    if (need <= 0n || free <= 0n) continue;
+    const take = min(free, need);
+    const lotCents = BigInt(s.lot_cents);
+    const used = BigInt(s.used_cents) + roundDiv(lotCents * skip, lotUnits);
+    const cents = max0(min(lineLeft, partCents(lotUnits, lotCents, usedUnits + skip, used, take)));
+    lineLeft -= cents;
     parts.push({
       invoiceItemId: s.invoice_item_id,
       invoiceNumber: s.invoice_number,
       qty: fromUnits(take),
       cents: Number(cents),
-      rateCents: Number(roundDiv(BigInt(s.lot_cents) * SCALE, lotUnits)),
+      rateCents: Number(roundDiv(lotCents * SCALE, lotUnits)),
     });
     total += cents;
     need -= take;
   }
   const onDrafts = sources.filter((s) => s.on_draft).reduce((sum, s) => sum + toUnits(s.lot_qty), 0n);
-  const left = need > 0n ? need : 0n;
-  const draft = left < onDrafts ? left : onDrafts;
+  const left = max0(need);
+  const draft = min(left, onDrafts);
   return { parts, draftQty: fromUnits(draft), unbilledQty: fromUnits(left - draft), totalCents: Number(total) };
+}
+
+/**
+ * Sol r2 #19: a sales rep may return only billed units (create_return refuses a rep's units on no invoice), so the
+ * form offers a rep no more than is still free on the posted lines, and never more than the server's allowance.
+ */
+export function repReturnableQty(sources: ReturnLineSource[], allowanceQty: number): number {
+  const posted = sources.filter((s) => !s.on_draft);
+  const free = posted.reduce((sum, s) => sum + max0(toUnits(s.lot_qty) - toUnits(s.used_qty)), 0n)
+    - toUnits(posted[0]?.unlinked_qty ?? 0);
+  const cap = min(max0(free), toUnits(allowanceQty));
+  // a return holds 2 places: offer it rounded down
+  return Math.floor(Number(cap) / 100) / 100;
 }

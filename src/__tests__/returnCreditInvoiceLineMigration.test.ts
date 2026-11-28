@@ -66,12 +66,28 @@ describe('20270315170000 a return credits the exact posted invoice line', () => 
     expect(body('_return_lot_part_cents_20270315')).toContain('ceil(p_lot_cents * p_take / p_lot_qty)');
     expect(MIGRATION).toContain('quantity numeric(14,4) NOT NULL');
     expect(body('_create_return_intent_impl_20260812')).toContain("RAISE EXCEPTION 'RETURN_QUANTITY_EXCEEDS_BILLED_SHARE'");
-    expect(body('_return_price_from_invoice_lines_20270315')).toContain('RETURN_NOTHING_TO_CREDIT');
+    expect(body('_issue_return_credit_impl')).toContain('RETURN_NOTHING_TO_CREDIT');
+  });
+
+  it('Sol r2: create takes the line locks, the credit locks the return row first, $0 closes without a memo', () => {
+    const create = body('_create_return_intent_impl_20260812');
+    const lock = create.indexOf('pg_advisory_xact_lock(hashtextextended(v_return_item_id::text, 361))');
+    expect(lock).toBeGreaterThan(0);
+    expect(lock).toBeLessThan(create.indexOf('_return_store_lot_allocation_20270315('));
+    expect(create).toContain("count(DISTINCT (item->>'order_item_id')::uuid)");
+    const impl = body('_issue_return_credit_impl');
+    const row = impl.indexOf('PERFORM 1 FROM public.returns WHERE id = p_return_id FOR UPDATE');
+    expect(row).toBeGreaterThan(0);
+    expect(row).toBeLessThan(impl.indexOf('pg_advisory_xact_lock(hashtextextended(v_lock_order_item_id::text, 361))'));
+    expect(impl).toContain('IDEMPOTENCY_KEY_REUSED');
+    const credit = body('_issue_return_credit_intent_impl_20260812');
+    expect(credit).toContain("SET status = 'credited', credited_at = now(), credited_by = v_actor, total_credit_cents = 0");
+    expect(credit.indexOf("SET status = 'credited'")).toBeLessThan(credit.indexOf('_issue_return_credit_impl(p_return_id'));
   });
 
   it('one formula prices a part of a lot, and receive/credit re-check against it', () => {
     expect(body('_return_line_lot_allocation_20270315')).toContain('_return_lot_part_cents_20270315');
-    expect(body('_return_price_from_invoice_lines_20270315')).toContain('_return_lot_part_cents_20270315');
-    expect(body('_return_price_from_invoice_lines_20270315')).toContain('RETURN_SOURCE_LINE_CHANGED');
+    expect(body('_return_check_parts_20270315')).toContain('_return_lot_part_cents_20270315');
+    expect(body('_return_check_parts_20270315')).toContain('RETURN_SOURCE_LINE_CHANGED');
   });
 });

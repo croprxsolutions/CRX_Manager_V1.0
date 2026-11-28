@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { previewReturnCredit, type ReturnLineSource } from './returnCreditPreview';
+import { previewReturnCredit, repReturnableQty, type ReturnLineSource } from './returnCreditPreview';
 
 const lot = (id: string, lotQty: number, lotCents: number, usedQty = 0, usedCents = 0): ReturnLineSource => ({
   order_item_id: 'oi-1', invoice_item_id: id, invoice_number: `INV-${id}`, posted_at: null,
   lot_qty: lotQty, lot_cents: lotCents, used_qty: usedQty, used_cents: usedCents, on_draft: false,
+  unlinked_qty: 0, unlinked_cents: 0,
 });
 const draft = (id: string, qty: number, cents: number): ReturnLineSource => ({ ...lot(id, qty, cents), on_draft: true });
 
@@ -52,5 +53,24 @@ describe('previewReturnCredit (A2: the same per-line rule as create_return)', ()
     expect(p.unbilledQty).toBe(0);
     const q = previewReturnCredit([lot('a', 5, 23400), draft('d', 1, 4680)], 8);
     expect([q.draftQty, q.unbilledQty]).toEqual([1, 2]);
+  });
+
+  it('a part never credits more than its own units: an old $50 credit is not handed back (Sol r2 #14)', () => {
+    expect(previewReturnCredit([lot('a', 10, 100000, 1, 5000)], 1).totalCents).toBe(10000);
+  });
+
+  it('old credits that name no line count at what they refunded (Sol r2 #15)', () => {
+    const old = { unlinked_qty: 1, unlinked_cents: 15000 };
+    const p = previewReturnCredit([{ ...lot('a', 3, 30000), ...old }], 2);
+    expect(p.totalCents).toBe(15000);
+    expect(p.parts.map((x) => x.qty)).toEqual([2]);
+  });
+});
+
+describe('repReturnableQty (Sol r2 #19: a sales rep may return only billed units)', () => {
+  it('caps a rep at what is still free on posted lines', () => {
+    expect(repReturnableQty([lot('a', 5, 23400, 1, 4680), draft('d', 3, 14040)], 8)).toBe(4);
+    expect(repReturnableQty([], 8)).toBe(0);
+    expect(repReturnableQty([lot('a', 5, 23400)], 3)).toBe(3);
   });
 });

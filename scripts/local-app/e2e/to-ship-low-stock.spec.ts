@@ -265,8 +265,8 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
     free_now: 2, inbound: 0, net: 2, reorder_point: 3, owed: 0, short_by: 0, status: 'ready', low_stock: 'low',
   };
   const queues = [
-    { section: 'Inbound', table: 'purchase_orders', search: 'Search inbound', recover: false },
-    { section: 'Deliveries', table: 'deliveries', search: 'Search deliveries', recover: false },
+    { section: 'Inbound', table: 'purchase_orders', search: 'Search inbound', error: 'Inbound purchase orders could not be loaded', recover: false },
+    { section: 'Deliveries', table: 'deliveries', search: 'Search deliveries', error: 'Open deliveries could not be loaded', recover: false },
   ];
   for (const queue of queues) {
     await page.route(url => url.pathname.endsWith(`/rest/v1/${queue.table}`) && url.searchParams.has('status'), route =>
@@ -294,7 +294,7 @@ test('a failed snapshot retries as one read and keeps Inbound usable', async ({ 
   await expect(page.getByText('Nothing left to ship', { exact: true })).toHaveCount(0);
   for (const queue of queues) {
     await page.getByRole('button', { name: queue.section, exact: true }).click();
-    const retry = page.getByRole('alert').getByRole('button', { name: 'Try again' });
+    const retry = page.getByRole('alert').filter({ hasText: queue.error }).getByRole('button', { name: 'Try again' });
     await expect(retry).toBeVisible();
     queue.recover = true;
     await retry.press('Enter');

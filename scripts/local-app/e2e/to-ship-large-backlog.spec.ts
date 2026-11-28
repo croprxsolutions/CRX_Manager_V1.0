@@ -36,6 +36,9 @@ test('real Load-Out read holds 2,000 orders and 6,000 lines', async ({ page }, i
       )
       INSERT INTO public.order_items (order_id, product_id, product_name, unit_size, total_units_needed, quantity_remaining, price_per_unit)
       SELECT d.id, p.id, p.product_name, 'Gal', d.qty, d.qty, 12 FROM demand d JOIN public.products p ON p.id = d.product::uuid;
+      -- This fixture grows an almost empty database in one transaction. Give the planner current row estimates.
+      ANALYZE public.orders;
+      ANALYZE public.order_items;
       COMMIT;`);
 
     await page.addLocatorHandler(page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
@@ -50,8 +53,8 @@ test('real Load-Out read holds 2,000 orders and 6,000 lines', async ({ page }, i
     const start = performance.now();
     await page.getByRole('link', { name: 'Load-Out Board', exact: true }).click();
     const reply = await read;
-    expect(reply.status()).toBe(200);
     const body = await reply.body();
+    expect(reply.status(), reply.ok() ? undefined : body.toString()).toBe(200);
     const finished = performance.now();
     const payload = JSON.parse(body.toString()) as { lines: { id: string; order_id: string; product_id: string; quantity_remaining: number }[] };
     const lines = payload.lines.filter(line => products.includes(line.product_id));
@@ -68,7 +71,10 @@ test('real Load-Out read holds 2,000 orders and 6,000 lines', async ({ page }, i
     const rendered = performance.now();
 
     await page.getByRole('button', { name: 'Low stock', exact: true }).click();
-    await expect(page.getByRole('row').filter({ hasText: shortName }).getByText('Reorder', { exact: true }).and(page.getByRole('cell').locator('span'))).toBeVisible();
+    const reorderBadge = page.getByRole('row').filter({ hasText: shortName })
+      .getByRole('cell', { name: 'Reorder', exact: true })
+      .filter({ hasNot: page.getByRole('button', { name: 'Reorder', exact: true }) });
+    await expect(reorderBadge).toBeVisible();
     const unknownRow = page.getByRole('row').filter({ hasText: missingName });
     await expect(unknownRow.getByText('Unknown', { exact: true })).toBeVisible();
     await expect(unknownRow.getByRole('cell', { name: '0.04', exact: true })).toBeVisible();

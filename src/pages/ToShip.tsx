@@ -51,7 +51,7 @@ interface Position {
   owed: number;
   status: 'unknown' | 'ready' | 'po' | 'short';
   short_by: number | null;
-  low_stock: 'unknown' | 'low' | 'reorder' | null;
+  low_stock: 'unknown' | 'low' | 'reorder' | 'short' | null;
 }
 
 type LoadOutPayload = {
@@ -87,8 +87,15 @@ function validPosition(position: Position): boolean {
       position.low_stock === (position.owed > 0 ? 'unknown' : null);
   }
   return [position.free_now, position.net, position.short_by].every(Number.isFinite) &&
-    ['ready', 'po', 'short'].includes(position.status) && [null, 'low', 'reorder'].includes(position.low_stock);
+    ['ready', 'po', 'short'].includes(position.status) && [null, 'low', 'reorder', 'short'].includes(position.low_stock);
 }
+
+function LowStockBadge({ state }: { state: Exclude<Position['low_stock'], 'unknown'> }) {
+  if (state === 'reorder') return <Badge variant="error">Reorder</Badge>;
+  if (state === 'short') return <Badge variant="error">Short · retired</Badge>;
+  return <Badge variant="warning">Low</Badge>;
+}
+
 type DeliveryRow = {
   id: string;
   delivery_number: string | null;
@@ -641,9 +648,9 @@ export default function ToShip() {
                         <td className="text-right">{p.owed > 0 ? fmtUnits(p.owed) : '—'}</td>
                         <td className="text-right">{p.low_stock === 'unknown'
                           ? stockLink(p.product_id, p.product_name, 'Unknown')
-                          : p.low_stock === 'reorder' ? <Badge variant="error">Reorder</Badge> : <Badge variant="warning">Low</Badge>}</td>
+                          : <LowStockBadge state={p.low_stock} />}</td>
                         <td className="text-right">
-                          {(p.low_stock === 'reorder' || (p.net !== null && p.reorder_point > 0)) && (
+                          {(p.low_stock === 'reorder' || (p.low_stock === 'low' && p.reorder_point > 0)) && (
                           <button
                             onClick={() => navigate(`/purchase-orders/new?product=${p.product_id}`)}
                             title="Start a purchase order for this product (pre-fills the product)"

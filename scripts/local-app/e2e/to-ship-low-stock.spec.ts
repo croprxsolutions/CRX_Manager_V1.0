@@ -39,8 +39,8 @@ function asLocalCaller(role: 'admin' | 'sales_rep' | 'driver', active: boolean, 
 
 test('a shipment cannot mix stock and demand and missing coverage stays Unknown', async ({ page }) => {
   test.setTimeout(120_000);
-  const [product, missing, inboundOnly, zero, reorder, fraction, multi, customer, order, line, secondLine, purchaseOrder] =
-    Array.from({ length: 12 }, randomUUID);
+  const [product, missing, inboundOnly, zero, reorder, fraction, multi, retired, customer, order, line, secondLine, purchaseOrder] =
+    Array.from({ length: 13 }, randomUUID);
   const tag = product.slice(0, 8);
   const name = 'Invented snapshot stock ' + tag;
   const missingName = 'Invented missing stock ' + tag;
@@ -49,9 +49,10 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
   const reorderName = 'Invented reorder only ' + tag;
   const fractionName = 'Invented fractional coverage ' + tag;
   const multiName = 'Invented multi-location stock ' + tag;
+  const retiredName = 'Invented retired stock ' + tag;
   const multiOrderName = 'Original order label ' + tag;
   const writerLabel = 'loadout-proof-' + tag;
-  const products = [product, missing, inboundOnly, zero, reorder, fraction, multi];
+  const products = [product, missing, inboundOnly, zero, reorder, fraction, multi, retired];
   const actor = localActor();
   localSql(`BEGIN;
     SET LOCAL session_replication_role = replica;
@@ -63,11 +64,14 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
       ('${reorder}', '${reorderName}', 'liquid', 'Gal', 'Gal'),
       ('${fraction}', '${fractionName}', 'liquid', 'Gal', 'Gal'),
       ('${multi}', '${multiName}', 'liquid', 'Gal', 'Gal');
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, is_active)
+      VALUES ('${retired}', '${retiredName}', 'liquid', 'Gal', 'Gal', false);
     INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, reorder_point, unit_size) VALUES
       ('${product}', 'Main Warehouse', 6, 0, 0, 'Gal'),
       ('${product}', 'North Barn', 4, 0, 0, 'Gal'),
       ('${zero}', 'Main Warehouse', 0, 0, 0, 'Gal'),
       ('${reorder}', 'Main Warehouse', 2, 0, 10, 'Gal'),
+      ('${retired}', 'Main Warehouse', 5, 0, 10, 'Gal'),
       ('${fraction}', 'Main Warehouse', 16777216.06, 16777216, 0, 'Gal'),
       ('${multi}', 'Main Warehouse', 5, 0, 0, 'Gal'),
       ('${multi}', 'North Barn', 5, 0, 0, 'Gal');
@@ -196,6 +200,8 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
     await expect(zeroRow.getByRole('cell', { name: '0', exact: true })).toBeVisible();
     await expect(zeroRow.getByRole('button', { name: 'Reorder' })).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: reorderName })).toBeVisible();
+    const retiredRow = page.getByRole('row').filter({ hasText: retiredName });
+    await expect(retiredRow).toHaveCount(0);
     await expect(page.getByText(allClearText, { exact: true })).toHaveCount(0);
 
     localSql(`BEGIN;
@@ -240,6 +246,19 @@ test('a shipment cannot mix stock and demand and missing coverage stays Unknown'
     await page.getByRole('button', { name: 'To-Ship', exact: true }).click();
     await page.getByRole('button', { name: 'By product', exact: true }).click();
     await expect(knownCard.getByText('Ready to ship', { exact: true })).toBeVisible();
+
+    localSql(`BEGIN;
+      SET LOCAL session_replication_role = replica;
+      INSERT INTO public.order_items (order_id, product_id, product_name, unit_size,
+        total_units_needed, quantity_delivered, quantity_remaining, price_per_unit, cost_per_unit)
+      VALUES ('${order}', '${retired}', '${retiredName}', 'Gal', 6, 0, 6, 12, 8);
+      COMMIT;`);
+    await page.reload();
+    const retiredCard = page.getByRole('group', { name: retiredName, exact: true });
+    await expect(retiredCard.getByText('Short 1', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Low stock', exact: true }).click();
+    await expect(retiredRow.getByRole('cell', { name: 'Short · retired', exact: true })).toBeVisible();
+    await expect(retiredRow.getByRole('button', { name: 'Reorder' })).toHaveCount(0);
   } finally {
     localSql(`BEGIN;
       SET LOCAL session_replication_role = replica;

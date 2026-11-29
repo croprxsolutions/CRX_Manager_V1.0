@@ -33,7 +33,10 @@
 --   owner-only (EXECUTE revoked from PUBLIC, anon, authenticated, service_role).
 -- caller-analysis: _complete_job_replay_impl_20261015 :: called only by complete_job (grants unchanged, revoked from API roles).
 --   _create_app_record_from_bt_replay_impl_20261015 :: called only by create_application_record_from_blend_ticket.
---   reverse_application_record :: public RPC, same signature, grants unchanged (authenticated, service_role); no screen caller.
+--   reverse_application_record :: public RPC; gains an optional third argument p_expected_source_id (the blend ticket the
+--   screen's Undo Filing was clicked on), so the two-argument version is dropped and the three-argument one re-granted
+--   exactly as before (authenticated, service_role). Existing two-argument callers still resolve (the new one defaults NULL).
+--   Screen caller: Blend Ticket Detail's admin Undo Filing.
 --   _job_stock_group_20270310 :: called only by the two bodies above.
 --   next_application_record_number :: same signature and grants (service_role only); called by the job and ticket bodies.
 --   _retire_application_record_number_20270314 :: trigger only (AFTER DELETE ON application_records); owner-only.
@@ -987,7 +990,9 @@ BEGIN
 END;
 $function$;
 
-CREATE OR REPLACE FUNCTION public.reverse_application_record(p_application_record_id uuid, p_idempotency_key text DEFAULT NULL::text)
+-- Sol r9 (Mason 2026-11-29): Undo Filing names its ticket, so the database refuses another ticket's record.
+DROP FUNCTION public.reverse_application_record(uuid, text);
+CREATE FUNCTION public.reverse_application_record(p_application_record_id uuid, p_idempotency_key text DEFAULT NULL::text, p_expected_source_id uuid DEFAULT NULL::uuid)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -1056,6 +1061,12 @@ BEGIN
     FROM public.application_records ar
    WHERE ar.id = p_application_record_id
    FOR UPDATE;
+
+  -- The screen says which blend ticket it is undoing: never another ticket's (or a job's) record.
+  IF FOUND AND p_expected_source_id IS NOT NULL
+     AND (v_record.source_type IS DISTINCT FROM 'blend_ticket' OR v_record.source_id IS DISTINCT FROM p_expected_source_id) THEN
+    RAISE EXCEPTION 'UNDO_WRONG_TICKET: application record % is not this blend ticket''s filing; nothing was undone', p_application_record_id;
+  END IF;
 
   IF NOT FOUND THEN
     SELECT EXISTS (
@@ -1325,6 +1336,8 @@ BEGIN
   RETURN v_result;
 END;
 $function$;
+REVOKE ALL ON FUNCTION public.reverse_application_record(uuid, text, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reverse_application_record(uuid, text, uuid) TO authenticated, service_role;
 
 -- Same body, with retired numbers counted (grants unchanged: EXECUTE stays with service_role only).
 
@@ -1381,7 +1394,7 @@ BEGIN
       FROM (VALUES
         ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '0fc4e07bd31e23a56c37ca7bf8c9301b', false),
         ('public._create_app_record_from_bt_replay_impl_20261015(uuid, uuid, text)', '65ff342c6eccd4043ea3db7c4f7635d1', false),
-        ('public.reverse_application_record(uuid, text)', '8f3656f84e005203248b9f933543fd7a', true)
+        ('public.reverse_application_record(uuid, text, uuid)', '4770554797339bd209730a3d4ac524a1', true)
       ) AS x(sig, md5, api)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(x.sig)
   LOOP
@@ -1395,6 +1408,9 @@ BEGIN
       RAISE EXCEPTION 'COUNT_ONCE_POSTFLIGHT: % grants changed', v_fn.sig;
     END IF;
   END LOOP;
+  IF to_regprocedure('public.reverse_application_record(uuid, text)') IS NOT NULL THEN
+    RAISE EXCEPTION 'COUNT_ONCE_POSTFLIGHT: the two-argument reverse_application_record is still there';
+  END IF;
   IF has_function_privilege('anon', 'public._job_stock_customer_20270310(uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public._job_stock_customer_20270310(uuid)', 'EXECUTE')
      OR has_function_privilege('service_role', 'public._job_stock_customer_20270310(uuid)', 'EXECUTE')

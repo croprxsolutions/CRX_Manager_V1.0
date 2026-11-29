@@ -922,8 +922,44 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     await act(async () => { finishSigning({ data: { signedUrl: 'http://test/signed-2' }, error: null }); });
     fireEvent.click(await screen.findByRole('button', { name: 'Undo Filing' }));
     fireEvent.click(screen.getAllByRole('button', { name: 'Undo Filing' })[1]);
-    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('reverse_application_record', expect.objectContaining({ p_application_record_id: 'app-record-2' })));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('reverse_application_record', expect.objectContaining({ p_application_record_id: 'app-record-2', p_expected_source_id: 'tk-2' })));
     expect(mockRpc).not.toHaveBeenCalledWith('reverse_application_record', expect.objectContaining({ p_application_record_id: 'app-record-1' }));
+  });
+
+  it('refuses a filing clicked after leaving for another ticket while the first is still shown (Sol r9 HIGH)', async () => {
+    mockFrom.mockReset();
+    let onSecond = false;
+    let releaseSecond: () => void = () => {};
+    const secondLoaded = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets' && onSecond) {
+        const chain = buildChain({ data: { ...baseTicket, id: 'tk-2', ticket_number: 'BT-2002' }, error: null });
+        const late = secondLoaded.then(() => ({ data: { ...baseTicket, id: 'tk-2', ticket_number: 'BT-2002' }, error: null }));
+        chain.then = late.then.bind(late);
+        return chain;
+      }
+      if (table === 'blend_tickets') return buildChain({ data: baseTicket, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    mockRpc.mockResolvedValue({ data: ['app-record-1'], error: null });
+    const router = createMemoryRouter([{ path: '/blend-tickets/:id', element: <BlendTicketDetail /> }], {
+      initialEntries: ['/blend-tickets/tk-1'],
+    });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole('button', { name: 'Create App Record' });
+
+    onSecond = true;
+    await act(async () => { await router.navigate('/blend-tickets/tk-2'); });
+    // The route is tk-2, but tk-1 is still on screen.
+    expect(screen.getByRole('heading', { name: 'BT-2001' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create App Record' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Create Record' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', expect.stringContaining('nothing was filed')));
+    expect(mockRpc).not.toHaveBeenCalledWith('create_application_record_from_blend_ticket', expect.anything());
+
+    await act(async () => { releaseSecond(); });
+    await screen.findByRole('heading', { name: 'BT-2002' });
+    expect(screen.queryByRole('button', { name: 'Undo Filing' })).not.toBeInTheDocument();
   });
 
   it('does not give a late filing reply to another ticket opened meanwhile', async () => {

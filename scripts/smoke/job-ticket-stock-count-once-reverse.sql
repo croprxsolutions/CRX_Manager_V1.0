@@ -2,6 +2,7 @@
 -- After any job_applied row carries application_record_id (every posting under the new bodies), fix forward instead.
 -- Restores the three previous bodies and the number generator, and drops the group helpers and the number-retiring
 -- trigger. The two ledger columns, their index and the (empty) retired-numbers table stay (harmless when unused).
+-- Database-only: a screen with Undo Filing then gets an error (the third argument is gone) and undoes nothing.
 -- Run in one transaction: psql -1 -f scripts/smoke/job-ticket-stock-count-once-reverse.sql
 
 \set ON_ERROR_STOP on
@@ -20,7 +21,7 @@ BEGIN
   END IF;
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)')), chr(13), '')) IS DISTINCT FROM '0fc4e07bd31e23a56c37ca7bf8c9301b'
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._create_app_record_from_bt_replay_impl_20261015(uuid, uuid, text)')), chr(13), '')) IS DISTINCT FROM '65ff342c6eccd4043ea3db7c4f7635d1'
-     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.reverse_application_record(uuid, text)')), chr(13), '')) IS DISTINCT FROM '8f3656f84e005203248b9f933543fd7a'
+     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.reverse_application_record(uuid, text, uuid)')), chr(13), '')) IS DISTINCT FROM '4770554797339bd209730a3d4ac524a1'
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.next_application_record_number()')), chr(13), '')) IS DISTINCT FROM '5364a8bb55fa9342d8f3c09c03de2ca7' THEN
     RAISE EXCEPTION 'COUNT_ONCE_ROLLBACK_REFUSED: the live bodies are not the count-once bodies';
   END IF;
@@ -775,7 +776,9 @@ BEGIN
 END;
 $function$;
 
-CREATE OR REPLACE FUNCTION public.reverse_application_record(p_application_record_id uuid, p_idempotency_key text DEFAULT NULL::text)
+-- The count-once version takes a third argument; drop it and bring back the two-argument one with its grants.
+DROP FUNCTION public.reverse_application_record(uuid, text, uuid);
+CREATE FUNCTION public.reverse_application_record(p_application_record_id uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -990,6 +993,8 @@ BEGIN
   RETURN v_result;
 END;
 $function$;
+REVOKE ALL ON FUNCTION public.reverse_application_record(uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reverse_application_record(uuid, text) TO authenticated, service_role;
 
 
 CREATE OR REPLACE FUNCTION public.next_application_record_number()

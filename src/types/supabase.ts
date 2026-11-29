@@ -22006,7 +22006,11 @@ export type Database = {
       }
       retry_failed_notifications: { Args: never; Returns: Json }
       reverse_application_record: {
-        Args: { p_application_record_id: string; p_idempotency_key?: string }
+        Args: {
+          p_application_record_id: string
+          p_expected_source_id?: string
+          p_idempotency_key?: string
+        }
         Returns: Json
       }
       reverse_blend_ticket_approval: {

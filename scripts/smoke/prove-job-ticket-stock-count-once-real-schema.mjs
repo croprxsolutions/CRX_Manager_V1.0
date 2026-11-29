@@ -31,6 +31,7 @@ const SIG = {
   job: 'public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)',
   bt: 'public._create_app_record_from_bt_replay_impl_20261015(uuid, uuid, text)',
   rev: 'public.reverse_application_record(uuid, text)',
+  rev3: 'public.reverse_application_record(uuid, text, uuid)',
   gen: 'public.next_application_record_number()',
 };
 const WRAPPERS = ['public.complete_job(uuid, jsonb, uuid, text)', 'public.create_application_record_from_blend_ticket(uuid, uuid, text)'];
@@ -155,6 +156,8 @@ try {
   for (let n = 0; n <= 9; n += 1) product(n);
   for (const n of ['a', 'b', 'c', 'd', 'e', 'f', 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]) product(n);
   const wrapperAcl = WRAPPERS.map(acl);
+  const sortedAcl = (sig) => acl(sig).replace(/[{}]/g, '').split(',').sort().join(',');
+  const revAcl = sortedAcl(SIG.rev);
 
   // BEFORE: the bug. Ticket 6 on an in-progress job, then the job's 10: 16 out.
   job(0, [[0, 10]]); ticket(0, 0, [[0, 6]]);
@@ -186,7 +189,9 @@ try {
     }
   }
   assert.deepEqual(WRAPPERS.map(acl), wrapperAcl, 'wrapper grants unchanged');
-  assert.equal(scalar(`SELECT has_function_privilege('authenticated', '${SIG.rev}', 'EXECUTE')::text || '/' || has_function_privilege('anon', '${SIG.rev}', 'EXECUTE')::text;`), 'true/false');
+  assert.equal(scalar(`SELECT has_function_privilege('authenticated', '${SIG.rev3}', 'EXECUTE')::text || '/' || has_function_privilege('anon', '${SIG.rev3}', 'EXECUTE')::text;`), 'true/false');
+  assert.equal(sortedAcl(SIG.rev3), revAcl, 'the three-argument reversal has the two-argument grants');
+  assert.equal(scalar(`SELECT to_regprocedure('${SIG.rev}') IS NULL;`), 't', 'the two-argument reversal is gone (no overload)');
   console.log('[COUNT-ONCE] GRANTS: the group helper is owner-only; wrapper and reversal grants unchanged');
 
   // Straddling the migration: the earlier half carries no link and is still counted.
@@ -404,6 +409,14 @@ try {
   file(T(43));
   assert.equal(scalar(`SELECT record_number FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(43)}';`), `${prefix}-10000`, 'after 9999 comes 10000, not 1000');
   console.log(`[COUNT-ONCE] RECORD NUMBERS: service_role cannot clear the list; after ${prefix}-9999 the next filing gets ${prefix}-10000`);
+  // Sol r9 HIGH (Mason 2026-11-29): Undo Filing names its ticket; another ticket's record is refused and left alone.
+  const before43 = onHand(31);
+  refused(USERS.admin, `SELECT public.reverse_application_record(${recordOf(T(43))}, '${key()}', '${T(42)}');`, /UNDO_WRONG_TICKET/);
+  assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(43)}';`), '1', 'the other ticket keeps its filing');
+  assert.equal(onHand(31), before43, 'a refused undo moves no stock');
+  assert.match(ok(USERS.admin, `SELECT public.reverse_application_record(${recordOf(T(43))}, '${key()}', '${T(43)}');`), /"status": "reversed"/);
+  assert.equal(onHand(31), before43 + 1, 'the right ticket undoes and returns its 1');
+  console.log('[COUNT-ONCE] UNDO NAMES ITS TICKET: a record of another ticket is refused with no change; its own record undoes');
 
   // Races: each must wait for the completion's lock, then act on the committed job record.
   job(11, [['d', 10]]); ticket(11, 11, [['d', 6]]);
@@ -457,6 +470,8 @@ try {
   assert.deepEqual([md5(SIG.job), md5(SIG.bt), md5(SIG.rev), md5(SIG.gen)], [PRE.job, PRE.bt, PRE.rev, PRE.gen], 'previous bodies restored');
   assert.equal(scalar(`SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_retire_application_record_number';`), '0', 'the number-retiring trigger is gone');
   assert.deepEqual(WRAPPERS.map(acl), wrapperAcl, 'wrapper grants unchanged after rollback');
+  assert.equal(sortedAcl(SIG.rev), revAcl, 'the two-argument reversal is back with its grants');
+  assert.equal(scalar(`SELECT to_regprocedure('${SIG.rev3}') IS NULL;`), 't', 'the three-argument reversal is gone');
   job(15, [[0, 1]]); complete(J(15));
   // The documented command (no -v ON_ERROR_STOP): the file sets it, so a refusal still exits non-zero.
   r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-1', '-f', '/tmp/rollback.sql'], { allowFailure: true });
@@ -464,7 +479,7 @@ try {
   // Re-apply after a rollback: the columns stayed, the migration applies again.
   r = applyFile();
   assert.equal(r.status, 0, `re-apply after rollback: ${out(r)}`);
-  assert.notDeepEqual([md5(SIG.job), md5(SIG.bt), md5(SIG.rev)], [PRE.job, PRE.bt, PRE.rev], 'count-once bodies back');
+  assert.notDeepEqual([md5(SIG.job), md5(SIG.bt), md5(SIG.rev3)], [PRE.job, PRE.bt, PRE.rev], 'count-once bodies back');
   assert.notEqual(md5(SIG.gen), PRE.gen, 'the number generator counts retired numbers again');
   console.log('[COUNT-ONCE] ROLLBACK: refused once counted rows exist; otherwise restores the previous bodies, a job still completes, a refused run exits non-zero, and the migration re-applies');
 

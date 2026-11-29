@@ -51,7 +51,7 @@ type UndoFilingResult = {
 } | null;
 
 /** The toast after Undo Filing (reverse_application_record's result). */
-function undoFilingMessage(result: UndoFilingResult, hasJob: boolean): ['info' | 'success', string] {
+function undoFilingMessage(result: UndoFilingResult): ['info' | 'success', string] {
   // not_found / already_reversed: this call changed no stock; the page reloads to show the current state.
   if (result?.status !== 'reversed') return ['info', 'This filing was already undone or removed; no stock changed. Refreshing the page.'];
   const notes = [
@@ -59,12 +59,8 @@ function undoFilingMessage(result: UndoFilingResult, hasJob: boolean): ['info' |
     (result.over_taken_lines ?? 0) > 0 && 'Extra stock other tickets for the job had taken is back in Main Warehouse.',
   ].filter(Boolean);
   if (notes.length > 0) return ['success', `Filing undone. ${notes.join(' ')} The lines are flagged for review in inventory.`];
-  // A ticket its job had already counted took nothing, so undoing it moves nothing (Sol r6); name a job only if there is one (Sol r8).
-  if (result.inventory_transactions_reversed === 0) {
-    return ['success', hasJob
-      ? 'Filing undone. No stock changed: this ticket had not taken any (its linked job had already counted it).'
-      : 'Filing undone. No stock changed: this ticket had not taken any stock.'];
-  }
+  // A ticket that took nothing (its job had counted it, or no line matched a product) moves nothing back (Sol r6, r9).
+  if (result.inventory_transactions_reversed === 0) return ['success', 'Filing undone. No stock changed: this ticket had not taken any stock.'];
   return ['success', 'Filing undone. The ticket’s stock is back in Main Warehouse.'];
 }
 
@@ -1032,7 +1028,12 @@ export function BlendTicketDetail() {
       toast('error', 'Save your ticket changes before creating an application record.');
       return;
     }
-    const createRouteId = id;
+    // File only the ticket on screen, and only once the screen has caught up with the route (Sol r9).
+    const filedTicketId = ticket.id;
+    if (filedTicketId !== routeIdRef.current) {
+      toast('info', 'The ticket on screen is still changing, so nothing was filed. Try again once it has loaded.');
+      return;
+    }
     setCreatingAppRecord(true);
     try {
       const appRecKey = appRecordIdem.getKey();
@@ -1054,12 +1055,12 @@ export function BlendTicketDetail() {
       // downstream lock immediately and do not allow a newly dirty field draft
       // that the database trigger would reject. Only if this ticket is still on screen:
       // another ticket opened meanwhile must not take this one's record id (Sol r6).
-      if (routeIdRef.current === createRouteId) {
+      if (routeIdRef.current === filedTicketId) {
         setHasApplicationRecord(true);
         // The RPC returns the new record ids (uuid[]); a ticket files one record.
         const createdRecordId = Array.isArray(appRecData) ? appRecData[0] : null;
         setApplicationRecordId(typeof createdRecordId === 'string' ? createdRecordId : null);
-        setApplicationRecordTicketId(createRouteId ?? null);
+        setApplicationRecordTicketId(filedTicketId);
       }
       logActivity({ event: 'application_record_created', description: `Application record created from blend ticket ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
       toast('success', 'Application record created successfully');
@@ -1100,6 +1101,8 @@ export function BlendTicketDetail() {
       const { data, error } = await supabase.rpc('reverse_application_record', {
         p_application_record_id: recordId,
         p_idempotency_key: undoFilingIdem.getKeyFor(recordId),
+        // The database refuses a record that is not this ticket's filing (Sol r9).
+        p_expected_source_id: ticket.id,
       });
       if (error) {
         const bindingRejection = getIdempotencyBindingRejection(error);
@@ -1114,7 +1117,7 @@ export function BlendTicketDetail() {
       if (routeIdRef.current === undoRouteId) appRecordIdem.resetKey();
       const result = data as UndoFilingResult;
       // reverse_application_record writes its own application_record_reversed activity entry.
-      const [level, message] = undoFilingMessage(result, Boolean(ticket.job_id));
+      const [level, message] = undoFilingMessage(result);
       toast(level, message);
       // Moved to another ticket meanwhile: reloading would put this ticket's data on that ticket's screen.
       if (routeIdRef.current === undoRouteId) await loadTicketData();

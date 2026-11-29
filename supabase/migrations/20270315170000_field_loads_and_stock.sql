@@ -225,6 +225,14 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
 BEGIN
+  IF NEW.job_id IS DISTINCT FROM OLD.job_id
+     AND EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = NEW.job_id AND j.stock_path = 'batch')
+     AND (NEW.payment_status = 'billed'
+          OR EXISTS (SELECT 1 FROM public.invoices i
+                      WHERE i.blend_ticket_id = NEW.id AND i.deleted_at IS NULL
+                        AND COALESCE(i.status, '') NOT IN ('voided','cancelled'))) THEN
+    RAISE EXCEPTION 'BLEND_TICKET_BILLED_JOB_LOCKED: a billed blend ticket can''t move to another job. Void its invoice first.';
+  END IF;
   IF NEW.payment_status = 'billed'
      AND EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = NEW.job_id AND j.stock_path = 'batch') THEN
     RAISE EXCEPTION 'This job is billed through field review, not from the blend ticket. Nothing was saved.';
@@ -236,7 +244,7 @@ ALTER FUNCTION public._refuse_batch_blend_ticket_direct_invoice() OWNER TO postg
 REVOKE ALL ON FUNCTION public._refuse_batch_blend_ticket_direct_invoice() FROM PUBLIC, anon, authenticated, service_role;
 DROP TRIGGER IF EXISTS a0_refuse_batch_blend_ticket_invoice ON public.blend_tickets;
 CREATE TRIGGER a0_refuse_batch_blend_ticket_invoice
-  BEFORE UPDATE OF payment_status ON public.blend_tickets
+  BEFORE UPDATE OF payment_status, job_id ON public.blend_tickets
   FOR EACH ROW EXECUTE FUNCTION public._refuse_batch_blend_ticket_direct_invoice();
 
 GRANT SELECT (stock_path) ON public.jobs TO authenticated;
@@ -1364,7 +1372,6 @@ DECLARE
   v_source_id uuid;
   v_source_leftover numeric := 0;
   v_last record;
-  v_revision_id uuid;
   v_job_count integer;
   v_flags text[] := '{}';
 BEGIN
@@ -1424,6 +1431,21 @@ BEGIN
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'confirm_field_load', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL THEN
     IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
+    IF (SELECT count(*) FROM public.jobs j WHERE j.id = ANY(p_job_ids)) <> cardinality(p_job_ids) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_JOB_NOT_FOUND';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = ANY(p_job_ids)
+                AND (j.stock_path <> 'batch' OR j.deleted_at IS NOT NULL OR j.invoice_id IS NOT NULL
+                     OR j.status NOT IN ('scheduled','in_progress'))) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_JOB_NOT_OPEN_BATCH: every job must be open on the batch stock path';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM public.blend_tickets bt
+        JOIN public.invoices i ON i.blend_ticket_id = bt.id
+        WHERE bt.job_id = ANY(p_job_ids) AND i.deleted_at IS NULL
+          AND COALESCE(i.status, '') NOT IN ('voided','cancelled')) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED';
+    END IF;
     RETURN v_replay->'result';
   END IF;
 
@@ -1519,6 +1541,11 @@ BEGIN
     UPDATE public.field_loads SET carried_in_taken_by_load_id = p_load_id WHERE id = v_source_id;
   END IF;
   v_result := public._field_load_create_revision(p_load_id, NULL, 'confirm', NULL, p_inputs, v_actor);
+  IF p_leftover_gallons IS NOT NULL THEN
+    UPDATE public.field_loads
+       SET leftover_recorded_revision_id = current_revision_id, updated_at = now()
+     WHERE id = p_load_id;
+  END IF;
   IF COALESCE(p_leftover_gallons > p_finished_gallons + COALESCE(v_source_leftover,0), false) THEN
     UPDATE public.field_loads SET requires_review = true,
       review_flags = ARRAY(SELECT DISTINCT x FROM unnest(review_flags || ARRAY['LEFTOVER_EXCEEDS_TANK']) x ORDER BY x)
@@ -1564,6 +1591,22 @@ BEGIN
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'add_to_field_load', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL THEN
     IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.field_loads l WHERE l.id = p_load_id) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
+                WHERE lj.load_id = p_load_id AND (j.stock_path <> 'batch' OR j.status NOT IN ('scheduled','in_progress')
+                  OR j.deleted_at IS NOT NULL OR j.invoice_id IS NOT NULL)) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_JOB_NOT_OPEN_BATCH';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM public.field_load_jobs lj
+        JOIN public.blend_tickets bt ON bt.job_id = lj.job_id
+        JOIN public.invoices i ON i.blend_ticket_id = bt.id
+        WHERE lj.load_id = p_load_id AND i.deleted_at IS NULL
+          AND COALESCE(i.status, '') NOT IN ('voided','cancelled')) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED';
+    END IF;
     RETURN v_replay->'result';
   END IF;
 
@@ -1624,6 +1667,22 @@ BEGIN
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'correct_field_load', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL THEN
     IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.field_loads l WHERE l.id = p_load_id) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
+                WHERE lj.load_id = p_load_id AND (j.stock_path <> 'batch' OR j.status NOT IN ('scheduled','in_progress')
+                  OR j.deleted_at IS NOT NULL OR j.invoice_id IS NOT NULL)) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_JOB_NOT_OPEN_BATCH';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM public.field_load_jobs lj
+        JOIN public.blend_tickets bt ON bt.job_id = lj.job_id
+        JOIN public.invoices i ON i.blend_ticket_id = bt.id
+        WHERE lj.load_id = p_load_id AND i.deleted_at IS NULL
+          AND COALESCE(i.status, '') NOT IN ('voided','cancelled')) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED';
+    END IF;
     RETURN v_replay->'result';
   END IF;
   -- Keep lifecycle and recipe writers serialized while allowing booking-draw FK checks to key-share a batch job.
@@ -1683,6 +1742,32 @@ BEGIN
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'record_field_load_leftover', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL THEN
     IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
+    SELECT l.* INTO v_load FROM public.field_loads l WHERE l.id = p_load_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
+    IF NOT (public.is_admin() OR public.is_sales_rep()) AND NOT (
+        v_load.confirmed_by = v_actor
+        OR EXISTS (
+          SELECT 1 FROM public.field_load_jobs lj
+          JOIN public.jobs j ON j.id = lj.job_id
+          WHERE lj.load_id = p_load_id
+            AND j.stock_path = 'batch' AND j.status IN ('scheduled', 'in_progress')
+            AND j.deleted_at IS NULL AND j.invoice_id IS NULL)
+        OR EXISTS (
+          SELECT 1 FROM public.field_load_jobs lj
+          WHERE lj.load_id = p_load_id
+            AND (public._is_job_applicator(lj.job_id) OR public._is_dispatched_to_me(lj.job_id)))) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
+                WHERE lj.load_id = p_load_id AND (j.invoice_id IS NOT NULL OR j.status = 'invoiced'))
+       OR EXISTS (
+        SELECT 1 FROM public.field_load_jobs lj
+        JOIN public.blend_tickets bt ON bt.job_id = lj.job_id
+        JOIN public.invoices i ON i.blend_ticket_id = bt.id
+        WHERE lj.load_id = p_load_id AND i.deleted_at IS NULL
+          AND COALESCE(i.status, '') NOT IN ('voided','cancelled')) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED';
+    END IF;
     RETURN v_replay->'result';
   END IF;
   SELECT l.vehicle_id INTO v_vehicle_id FROM public.field_loads l WHERE l.id = p_load_id;
@@ -1720,12 +1805,6 @@ BEGIN
            AND (public._is_job_applicator(lj.job_id) OR public._is_dispatched_to_me(lj.job_id)))) THEN
     RAISE EXCEPTION 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE';
   END IF;
-  IF v_load.current_revision_id IS DISTINCT FROM p_expected_revision_id THEN
-    RAISE EXCEPTION 'This load has changed since you opened it';
-  END IF;
-  IF v_load.leftover_recorded_revision_id IS NOT DISTINCT FROM p_expected_revision_id THEN
-    RAISE EXCEPTION 'This load has changed since you opened it';
-  END IF;
   IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
               WHERE lj.load_id = p_load_id AND (j.invoice_id IS NOT NULL OR j.status = 'invoiced'))
      OR EXISTS (
@@ -1735,6 +1814,12 @@ BEGIN
       WHERE lj.load_id = p_load_id AND i.deleted_at IS NULL
         AND COALESCE(i.status, '') NOT IN ('voided','cancelled')) THEN
     RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED';
+  END IF;
+  IF v_load.current_revision_id IS DISTINCT FROM p_expected_revision_id THEN
+    RAISE EXCEPTION 'This load has changed since you opened it';
+  END IF;
+  IF v_load.leftover_recorded_revision_id IS NOT DISTINCT FROM p_expected_revision_id THEN
+    RAISE EXCEPTION 'This load has changed since you opened it';
   END IF;
   IF p_disposition = 'none' AND (v_load.water_gallons <> 0 OR p_leftover_gallons <> 0) THEN
     RAISE EXCEPTION 'LEFTOVER_NONE_REQUIRES_DRY_LOAD';
@@ -4078,8 +4163,8 @@ BEGIN
         AND t.tgname = 'a0_refuse_batch_blend_ticket_invoice'
         AND t.tgfoid = 'public._refuse_batch_blend_ticket_direct_invoice()'::regprocedure
         AND t.tgenabled = 'O'
-        AND position('payment_status' IN pg_get_triggerdef(t.oid)) > 0) THEN
-    RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: batch blend-ticket invoice refusal is not attached to the billed transition';
+        AND position('UPDATE OF payment_status, job_id' IN pg_get_triggerdef(t.oid)) > 0) THEN
+    RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: batch blend-ticket invoice refusal must guard billed and relink updates';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger t
       WHERE t.tgrelid='public.idempotency_keys'::regclass

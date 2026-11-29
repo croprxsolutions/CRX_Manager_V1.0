@@ -12,7 +12,7 @@ import { MARKER_REQUEST_TIMEOUT_MS, readFieldMarkers } from './fieldMarkerData';
 import { fieldObstacleName, fieldObstaclePinIdentity, isFieldObstaclePoint } from './fieldObstacles';
 import type { FieldObstacle } from '../types';
 
-export const INCOMPLETE_PRINT_FIELDS = 'Could not verify every saved field on this job. Refresh the job before printing.';
+export const INCOMPLETE_PRINT_FIELDS = 'Could not verify every saved field and its route order. Refresh the job before printing.';
 
 interface ApplicationRecordJoin {
   application_date: string;
@@ -312,13 +312,20 @@ function readSheetHazards(fields: ApplicatorSheetData['fields']) {
 
 async function verifySavedPrintFields(jobId: string, fields: ApplicatorSheetData['fields']): Promise<void> {
   const { data: saved, count, error } = await supabase.from('job_fields')
-    .select('field_id', { count: 'exact' })
+    .select('field_id,sort_order', { count: 'exact' })
     .eq('job_id', jobId)
     .abortSignal(AbortSignal.timeout(5_000));
   const fieldIds = new Set(fields.map(({ field_id }) => field_id));
   if (error || !saved || count !== fields.length || saved.length !== count || fieldIds.size !== count
     || saved.some(({ field_id }) => !field_id || !fieldIds.has(field_id))) {
     throw new Error(INCOMPLETE_PRINT_FIELDS);
+  }
+  const savedOrder = new Map(saved.map(({ field_id, sort_order }) => [field_id, sort_order ?? 0] as const));
+  let previousOrder = -Infinity;
+  for (const { field_id } of fields) {
+    const order = savedOrder.get(field_id ?? '') ?? 0;
+    if (order < previousOrder) throw new Error(INCOMPLETE_PRINT_FIELDS);
+    previousOrder = order;
   }
 }
 

@@ -25,7 +25,7 @@ import type { FieldObstacle } from '../types';
 
 function savedFieldReply(ids: string[], count = ids.length, error: unknown = null) {
   return {
-    select: () => ({ eq: () => ({ abortSignal: async () => ({ data: ids.map((field_id) => ({ field_id })), count, error }) }) }),
+    select: () => ({ eq: () => ({ abortSignal: async () => ({ data: ids.map((field_id, sort_order) => ({ field_id, sort_order })), count, error }) }) }),
   };
 }
 
@@ -131,6 +131,20 @@ it('settles queued fields and labels them unchecked at the shared hazard cutoff'
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('stops before hazard reads when the same fields have been reordered on the saved job', async () => {
+  vi.clearAllMocks();
+  mockFrom.mockReturnValue(savedFieldReply(['second', 'first']));
+  const data: ApplicatorSheetData = {
+    job_number: 'JOB-REORDERED', customers: [], scheduled_date: '', scheduled_time: null, applicator_name: null,
+    vehicle_name: null, total_acres: 2, loader_comment: null, products: [],
+    fields: ['first', 'second'].map((field_id, i) => ({ field_id, stop: i + 1, field_name: field_id, county: null, state: null, acres: 1, crop: null, pest: null })),
+  };
+  await expect(prepareApplicatorSheetPrintData('job-1', data, DEFAULT_APPLICATOR_PRINT_OPTIONS))
+    .rejects.toThrow(INCOMPLETE_PRINT_FIELDS);
+  expect(readFieldMarkers).not.toHaveBeenCalled();
+  expect(fetchJobMapImages).not.toHaveBeenCalled();
 });
 
 describe('fetchApplicatorSheetBillingSplits', () => {

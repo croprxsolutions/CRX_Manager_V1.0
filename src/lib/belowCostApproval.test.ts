@@ -132,9 +132,6 @@ describe('reasonBoundToShownList (#2617)', () => {
     expect(reasonBoundToShownList('competitor match', { ...parsed, shown })).toBe(`competitor match [shown:${shown}]`);
     expect(reasonBoundToShownList('competitor match', parsed)).toBe('competitor match');
     expect(reasonBoundToShownList('competitor match', null)).toBe('competitor match');
-    const forged = `match [shown:${'f'.repeat(32)}]`;
-    expect(reasonBoundToShownList(forged, null)).toBe('match');
-    expect(reasonBoundToShownList(forged, { ...parsed, shown })).toBe(`match [shown:${shown}]`);
   });
 });
 

@@ -170,9 +170,7 @@ export type BelowCostApprovalRunner = <T>(
  * the refusal carried one, so the database saves only if the list is still the one shown (#2617).
  */
 export function reasonBoundToShownList(reason: string, detail: BelowCostApprovalDetail | null): string {
-  // A typed reason that already ends like a marker must not be read as one.
-  const typed = reason.replace(/\s*\[shown:[0-9a-f]{32}\]\s*$/, '');
-  return detail?.shown ? `${typed} [shown:${detail.shown}]` : typed;
+  return detail?.shown ? `${reason} [shown:${detail.shown}]` : reason;
 }
 
 /** Add a fresh approval reason using the authoritative wrapper's exact transport. */

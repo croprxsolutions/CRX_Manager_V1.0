@@ -210,7 +210,8 @@ interface LocalItem {
   // are never rewritten then, only flagged for the rep to check (Mason, 2026-11-27, #2713).
   // 'product_changed': the line's product was swapped while it had acres, saved lines too, since
   // a loaded line has no marker (Sol round 8, #2713).
-  acres_prefill?: 'line_above' | 'field' | 'field_changed' | 'product_changed';
+  // 'customer_changed': the quote's customer changed while the line had acres (Sol round 9, #2713).
+  acres_prefill?: 'line_above' | 'field' | 'field_changed' | 'product_changed' | 'customer_changed';
   // The rep confirmed these flagged acres when saving: no longer highlighted. A later field change
   // or product change flags them again (Mason, 2026-11-27, #2713).
   acres_confirmed?: boolean;
@@ -292,16 +293,20 @@ function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number
         <p id={hintId} className="mt-1 text-xs text-amber-800">
           {item.acres_prefill === 'line_above' ? 'Copied from line above'
             : item.acres_prefill === 'field_changed' ? 'Field changed'
-            : item.acres_prefill === 'product_changed' ? 'Product changed' : 'Filled from field'}: check
+            : item.acres_prefill === 'product_changed' ? 'Product changed'
+            : item.acres_prefill === 'customer_changed' ? 'Customer changed' : 'Filled from field'}: check
         </p>
       )}
     </>
   );
 }
 
-/** Lines whose acres were filled in automatically and not yet checked by the rep. */
-function unconfirmedAcresCount(sections: LocalSection[]): number {
-  return uncheckedAcres(sections).size;
+/** Each unchecked auto-filled line as "Product: N ac", so the rep sees what they approve (Sol round 9, #2713). */
+function uncheckedAcresLines(sections: LocalSection[]): string[] {
+  const keys = uncheckedAcres(sections);
+  return sections.flatMap((sec) => sec.items)
+    .filter((i) => keys.has(i._key))
+    .map((i) => `${i.product?.product_name || 'An item'}: ${i.acres} ac`);
 }
 
 /** Each unchecked auto-filled line's key, with the acres the rep is asked about. */
@@ -393,7 +398,8 @@ function hasUserEnteredItemValues(item: LocalItem): boolean {
     || item.price_override !== null
     || item.actual_rate !== null
     || item.rate_unit !== null
-    || (item.acres !== null && (!item.acres_prefill || item.acres_prefill === 'field_changed' || item.acres_prefill === 'product_changed'))
+    || (item.acres !== null && (!item.acres_prefill || item.acres_prefill === 'field_changed' || item.acres_prefill === 'product_changed'
+      || item.acres_prefill === 'customer_changed'))
     || item.total_units_needed !== null
     || item.unit_size !== null
     || item.price_unit !== null
@@ -819,7 +825,7 @@ export default function QuoteBuilder() {
   // reopen routes through the hardened admin-only revert_quote_status RPC.
   const [confirmDeclineOpen, setConfirmDeclineOpen] = useState(false);
   // The open "check auto-filled acres" question and its answer's resolver (Mason, #2445).
-  const [acresCheck, setAcresCheck] = useState<{ count: number; answer: (ok: boolean) => void } | null>(null);
+  const [acresCheck, setAcresCheck] = useState<{ lines: string[]; answer: (ok: boolean) => void } | null>(null);
   const acresCheckRef = useLatestRef(acresCheck);
   // Moving to another quote cancels an open check, so its answer can never save the quote left behind (Sol, #2445).
   useEffect(() => () => acresCheckRef.current?.answer(false), [id, acresCheckRef]);
@@ -1863,6 +1869,9 @@ export default function QuoteBuilder() {
       toast('error', 'Products are still loading. Try again in a moment.');
       return false;
     }
+    // A different customer may farm different acres: every line with acres is flagged, field or
+    // not, and never rewritten (Sol round 9, Mason, 2026-11-29, #2713).
+    const customerChanged = !!customerId && customerId !== cust.id;
     customerPickedSinceLoadRef.current = true;
     setCustomerId(cust.id);
     setCustomerRow(cust);
@@ -1874,13 +1883,23 @@ export default function QuoteBuilder() {
     // field still loading by id is kept; the unresolved-field check blocks saving until it loads.
     // Every line keeps its acres and is flagged for the rep to check (Mason, 2026-11-27, #2713).
     const clearedSections = sections.filter((sec) => sec.field_id && fields[sec.field_id] && fields[sec.field_id].customer_id !== cust.id);
-    if (clearedSections.length > 0) {
-      setSections((prev) => prev.map((sec) => (
-        sec.field_id && fields[sec.field_id] && fields[sec.field_id].customer_id !== cust.id
+    if (clearedSections.length > 0 || customerChanged) {
+      setSections((prev) => prev.map((sec) => {
+        const kept = sec.field_id && fields[sec.field_id] && fields[sec.field_id].customer_id !== cust.id
           ? clearSectionField(sec)
-          : sec
-      )));
+          : sec;
+        return customerChanged ? {
+          ...kept,
+          items: kept.items.map((item) => ((item.acres ?? 0) > 0
+            ? { ...item, acres_prefill: item.acres_prefill ?? 'customer_changed', acres_confirmed: undefined }
+            : item)),
+        } : kept;
+      }));
+    }
+    if (clearedSections.length > 0) {
       toast('warning', `The previous customer's field was removed from ${clearedSections.map((sec) => sec.section_name || 'a section').join(', ')}. Check those lines' acres.`);
+    } else if (customerChanged && sections.some((sec) => sec.items.some((item) => (item.acres ?? 0) > 0))) {
+      toast('warning', 'The customer changed. Check the acres highlighted in yellow.');
     }
     return true;
   };
@@ -2454,10 +2473,10 @@ export default function QuoteBuilder() {
   // Auto-filled acres set the quantity, the price and a job's treated acres, so the rep checks
   // them once before a save or a PDF (Mason, #2445: auto-fill, then confirm).
   const confirmAutoAcres = async (): Promise<boolean> => {
-    const count = unconfirmedAcresCount(sections);
-    if (count === 0) return true;
+    const lines = uncheckedAcresLines(sections);
+    if (lines.length === 0) return true;
     if (acresCheckRef.current) return false; // one question at a time; a second action waits for a new click (Luna, #2445)
-    const ok = await new Promise<boolean>((answer) => setAcresCheck({ count, answer }));
+    const ok = await new Promise<boolean>((answer) => setAcresCheck({ lines, answer }));
     setAcresCheck(null);
     return ok;
   };
@@ -6671,7 +6690,7 @@ export default function QuoteBuilder() {
         onClose={() => acresCheck?.answer(false)}
         onConfirm={() => acresCheck?.answer(true)}
         title="Check the auto-filled acres"
-        message={`${acresCheck?.count === 1 ? '1 line has' : `${acresCheck?.count ?? 0} lines have`} acres filled in automatically (highlighted in yellow). They can set the quantity, the price and the treated acres. Are they right?`}
+        message={`${acresCheck?.lines.length === 1 ? '1 line has' : `${acresCheck?.lines.length ?? 0} lines have`} acres filled in automatically (highlighted in yellow): ${acresCheck?.lines.join('; ') ?? ''}. They can set the quantity, the price and the treated acres. Are they right?`}
         confirmLabel="Yes, they're right"
         cancelLabel="Let me check"
         variant="warning"

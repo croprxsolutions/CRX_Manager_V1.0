@@ -339,6 +339,33 @@ describe('QuoteBuilder — acres on a new line', () => {
     expect(await screen.findByText(/^1 line has acres filled in automatically/)).toBeInTheDocument();
   });
 
+  it("a customer change flags a fieldless saved line's acres, and the question names each line and its acres (Sol round 9, #2713)", { timeout: 20000 }, async () => {
+    const customerB = { ...customer, id: 'customer-2', farm_name: 'South Farm' };
+    mockFrom.mockImplementation((table: string) => rowChain(
+      table === 'quotes' ? savedQuote : table === 'quote_sections' ? [{ ...savedSection, field_id: null }]
+        : table === 'quote_items' ? [savedItem]
+          : table === 'customers' ? [customer, customerB] : table === 'products' ? [product] : table === 'fields' ? [] : [],
+    ));
+    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'get_quote_versions' ? [] : null, error: null }));
+    const router = createMemoryRouter(
+      [{ path: '/quotes/:id/edit', element: <QuoteBuilder /> }],
+      { initialEntries: ['/quotes/quote-1/edit'] },
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(acres()).toEqual(['80']));
+    expect(screen.getByLabelText('Acres')).not.toHaveClass('bg-amber-50');
+
+    const customerBox = await screen.findByRole('combobox', { name: 'Customer' });
+    fireEvent.change(customerBox, { target: { value: 'South' } });
+    fireEvent.click(await screen.findByRole('option', { name: /South Farm/ }));
+    await waitFor(() => expect(screen.getByText(/^Customer changed: check/)).toBeInTheDocument());
+    expect(acres()).toEqual(['80']);
+    expect(screen.getByLabelText('Acres')).toHaveClass('bg-amber-50');
+    expect(mockToast).toHaveBeenCalledWith('warning', 'The customer changed. Check the acres highlighted in yellow.');
+    fireEvent.click(screen.getByText('Save draft'));
+    expect(await screen.findByText(/^1 line has acres filled in automatically \(highlighted in yellow\): Alpha Chem: 80 ac\. /)).toBeInTheDocument();
+  });
+
   it('Download PDF refuses a rate line with no acres, which would print at $0 (Sol, #2713)', { timeout: 20000 }, async () => {
     renderNewQuote();
     await pickCustomer();

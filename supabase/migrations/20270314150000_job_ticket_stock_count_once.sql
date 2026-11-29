@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS public.application_record_numbers_retired (
 COMMENT ON TABLE public.application_record_numbers_retired IS
   'Application record numbers whose record was deleted (an undone filing). next_application_record_number() never hands one out again. Write-once.';
 ALTER TABLE public.application_record_numbers_retired ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.application_record_numbers_retired FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.application_record_numbers_retired FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON TABLE public.application_record_numbers_retired TO authenticated;
 DROP POLICY IF EXISTS application_record_numbers_retired_admin_select ON public.application_record_numbers_retired;
 CREATE POLICY application_record_numbers_retired_admin_select ON public.application_record_numbers_retired
@@ -1366,7 +1366,8 @@ BEGIN
   FROM (SELECT ar.record_number FROM public.application_records ar
         UNION ALL
         SELECT rn.record_number FROM public.application_record_numbers_retired rn) n;
-  v_next := 'APP-' || v_year || '-' || lpad((v_max_num + 1)::text, 4, '0');
+  -- At least four digits; lpad alone would cut 10000 down to 1000 (Sol r8).
+  v_next := 'APP-' || v_year || '-' || lpad((v_max_num + 1)::text, greatest(4, length((v_max_num + 1)::text)), '0');
   RETURN v_next;
 END;
 $fn$;
@@ -1405,7 +1406,7 @@ BEGIN
   -- The number generator: reviewed body, service_role only (as since 20260903160000).
   SELECT p.oid, p.prosrc, p.prosecdef, p.proconfig INTO v_fn
     FROM pg_proc p WHERE p.oid = to_regprocedure('public.next_application_record_number()');
-  IF v_fn.oid IS NULL OR md5(replace(v_fn.prosrc, chr(13), '')) IS DISTINCT FROM '20aae1cd55a9cf4da1057293d5e49ebe'
+  IF v_fn.oid IS NULL OR md5(replace(v_fn.prosrc, chr(13), '')) IS DISTINCT FROM '5364a8bb55fa9342d8f3c09c03de2ca7'
      OR NOT v_fn.prosecdef OR v_fn.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] THEN
     RAISE EXCEPTION 'COUNT_ONCE_POSTFLIGHT: next_application_record_number() is not the reviewed body';
   END IF;
@@ -1421,7 +1422,8 @@ BEGIN
   END IF;
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.application_record_numbers_retired'::regclass)
      OR has_table_privilege('anon', 'public.application_record_numbers_retired', 'SELECT')
-     OR has_table_privilege('authenticated', 'public.application_record_numbers_retired', 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
+     OR has_table_privilege('authenticated', 'public.application_record_numbers_retired', 'INSERT,UPDATE,DELETE,TRUNCATE')
+     OR has_table_privilege('service_role', 'public.application_record_numbers_retired', 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
     RAISE EXCEPTION 'COUNT_ONCE_POSTFLIGHT: retired record numbers are not locked down';
   END IF;
 END;

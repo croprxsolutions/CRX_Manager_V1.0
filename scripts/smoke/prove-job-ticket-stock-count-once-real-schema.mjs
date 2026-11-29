@@ -396,6 +396,14 @@ try {
   refused(USERS.admin, `INSERT INTO public.application_record_numbers_retired (record_number, application_record_id) VALUES ('APP-X', '${record31}');`, /permission denied/);
   refused(USERS.admin, `DELETE FROM public.application_record_numbers_retired;`, /permission denied/);
   console.log(`[COUNT-ONCE] RECORD NUMBERS: undoing ${number31} retires it; the next filing gets ${number32}; admins read the list, nobody writes it`);
+  // Sol r8: service_role cannot clear the list either, and a number past 9999 keeps every digit.
+  assert.equal(scalar(`SELECT has_table_privilege('service_role', 'public.application_record_numbers_retired', 'INSERT,UPDATE,DELETE,TRUNCATE')::text;`), 'false', 'service_role cannot write or truncate retired numbers');
+  const prefix = number32.split('-').slice(0, 2).join('-');
+  scalar(`INSERT INTO public.application_record_numbers_retired (record_number, application_record_id) VALUES ('${prefix}-9999', '${record31}') RETURNING 1;`);
+  ticket(43, null, [[31, 1]]);
+  file(T(43));
+  assert.equal(scalar(`SELECT record_number FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(43)}';`), `${prefix}-10000`, 'after 9999 comes 10000, not 1000');
+  console.log(`[COUNT-ONCE] RECORD NUMBERS: service_role cannot clear the list; after ${prefix}-9999 the next filing gets ${prefix}-10000`);
 
   // Races: each must wait for the completion's lock, then act on the committed job record.
   job(11, [['d', 10]]); ticket(11, 11, [['d', 6]]);

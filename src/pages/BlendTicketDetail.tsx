@@ -85,6 +85,8 @@ export function BlendTicketDetail() {
   const [saveHydrationRequired, setSaveHydrationRequired] = useState(false);
   const [hasApplicationRecord, setHasApplicationRecord] = useState(false);
   const [applicationRecordId, setApplicationRecordId] = useState<string | null>(null);
+  // The ticket that record was loaded or filed for: the header can switch tickets before the record does (Sol r8).
+  const [applicationRecordTicketId, setApplicationRecordTicketId] = useState<string | null>(null);
   const [hasActiveInvoice, setHasActiveInvoice] = useState(false);
   const initialLoadDone = useRef(false);
   const loadSeqRef = useRef(0);
@@ -351,6 +353,7 @@ export function BlendTicketDetail() {
       setJobLabel(linkedJob ? jobSearchLabel(linkedJob) : ticketResult.data.job_id ? 'Linked job (not visible)' : '');
       setHasApplicationRecord((applicationRecordResult.data || []).length > 0);
       setApplicationRecordId(applicationRecordResult.data?.[0]?.id ?? null);
+      setApplicationRecordTicketId(id ?? null);
       setHasActiveInvoice((activeInvoiceResult.data || []).length > 0);
       setSelectedJobId(ticketResult.data.job_id || '');
       // Fetch application services for dropdown
@@ -1034,6 +1037,7 @@ export function BlendTicketDetail() {
         // The RPC returns the new record ids (uuid[]); a ticket files one record.
         const createdRecordId = Array.isArray(appRecData) ? appRecData[0] : null;
         setApplicationRecordId(typeof createdRecordId === 'string' ? createdRecordId : null);
+        setApplicationRecordTicketId(createRouteId ?? null);
       }
       logActivity({ event: 'application_record_created', description: `Application record created from blend ticket ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
       toast('success', 'Application record created successfully');
@@ -1051,6 +1055,8 @@ export function BlendTicketDetail() {
   const [undoingFiling, setUndoingFiling] = useState(false);
   // The record the open confirmation is for, captured when it opens: the route can switch tickets meanwhile.
   const [undoFilingRecordId, setUndoFilingRecordId] = useState<string | null>(null);
+  // Only the record of the ticket on screen can be undone.
+  const shownRecordId = ticket && ticket.id === id && applicationRecordTicketId === ticket.id ? applicationRecordId : null;
   // Same test as reverse_application_record's refusal (Mason 2026-11-26): void the invoice first.
   const undoFilingBlockReason = ticket && (ticket.payment_status === 'billed' || hasActiveInvoice)
     ? 'This ticket has an active invoice, so its filing cannot be undone. Void the invoice first, then undo the filing.'
@@ -1061,6 +1067,10 @@ export function BlendTicketDetail() {
     const undoRouteId = id;
     setUndoFilingRecordId(null);
     if (!ticket || !profile || !recordId) return;
+    if (recordId !== shownRecordId || routeIdRef.current !== ticket.id) {
+      toast('info', 'The ticket on screen changed, so nothing was undone. Check the ticket and try again.');
+      return;
+    }
     setUndoingFiling(true);
     try {
       const { data, error } = await supabase.rpc('reverse_application_record', {
@@ -1095,7 +1105,9 @@ export function BlendTicketDetail() {
         toast('success', notes.length > 0
           ? `Filing undone. ${notes.join(' ')} The lines are flagged for review in inventory.`
           : movedNothing
-            ? 'Filing undone. No stock changed: this ticket had not taken any (its linked job had already counted it).'
+            ? (ticket.job_id
+              ? 'Filing undone. No stock changed: this ticket had not taken any (its linked job had already counted it).'
+              : 'Filing undone. No stock changed: this ticket had not taken any stock.')
             : 'Filing undone. The ticket’s stock is back in Main Warehouse.');
       }
       // Moved to another ticket meanwhile: reloading would put this ticket's data on that ticket's screen.
@@ -1934,9 +1946,9 @@ export function BlendTicketDetail() {
             <HelpTip text="Create Application Record files the legal as-applied record (product, field, date, rate) for compliance. It does NOT bill anyone — it's the regulatory paperwork, separate from Create Invoice (billing) and from linking to a job." />
           </span>
         )}
-        {profile?.role === 'admin' && hasApplicationRecord && applicationRecordId && (
+        {profile?.role === 'admin' && hasApplicationRecord && shownRecordId && (
           <span className="inline-flex items-center gap-1">
-            <Button variant="secondary" onClick={() => setUndoFilingRecordId(applicationRecordId)} loading={undoingFiling} disabled={hasUnsavedChanges || Boolean(undoFilingBlockReason)}>
+            <Button variant="secondary" onClick={() => setUndoFilingRecordId(shownRecordId)} loading={undoingFiling} disabled={hasUnsavedChanges || Boolean(undoFilingBlockReason)}>
               <Undo2 className="h-4 w-4" />
               Undo Filing
             </Button>
@@ -1971,7 +1983,7 @@ export function BlendTicketDetail() {
       />
 
       <ConfirmModal
-        open={undoFilingRecordId !== null && undoFilingRecordId === applicationRecordId}
+        open={undoFilingRecordId !== null && undoFilingRecordId === shownRecordId}
         onClose={() => setUndoFilingRecordId(null)}
         onConfirm={executeUndoFiling}
         title="Undo Filing"

@@ -485,6 +485,27 @@ export type Database = {
           },
         ]
       }
+      application_record_numbers_retired: {
+        Row: {
+          application_record_id: string
+          record_number: string
+          retired_at: string
+          retired_by: string | null
+        }
+        Insert: {
+          application_record_id: string
+          record_number: string
+          retired_at?: string
+          retired_by?: string | null
+        }
+        Update: {
+          application_record_id?: string
+          record_number?: string
+          retired_at?: string
+          retired_by?: string | null
+        }
+        Relationships: []
+      }
       application_records: {
         Row: {
           application_date: string

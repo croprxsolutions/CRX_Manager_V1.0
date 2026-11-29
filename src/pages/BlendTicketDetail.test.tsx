@@ -857,7 +857,7 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
   it('does not reload the old ticket onto another ticket opened while Undo Filing was running', async () => {
     mockFrom.mockReset();
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'blend_tickets') return buildChain({ data: baseTicket, error: null });
+      if (table === 'blend_tickets') return buildChain({ data: { ...baseTicket, id: router.state.location.pathname.split('/').pop() }, error: null });
       if (table === 'application_records') return buildChain({ data: [{ id: 'app-record-1' }], error: null });
       return buildChain({ data: [], error: null });
     });
@@ -886,6 +886,44 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     expect(ticketLoads()).toBe(loadsAfterMove);
     // The other ticket's filing key is left alone (Luna r8).
     expect(mockResetKey).not.toHaveBeenCalled();
+  });
+
+  it("never offers Undo Filing on the previous ticket's record while another ticket is loading (Sol r8 HIGH)", async () => {
+    mockFrom.mockReset();
+    let onSecond = false;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: onSecond ? { ...baseTicket, id: 'tk-2', ticket_number: 'BT-2002' } : baseTicket, error: null });
+      if (table === 'application_records') return buildChain({ data: [{ id: onSecond ? 'app-record-2' : 'app-record-1' }], error: null });
+      if (table === 'blend_ticket_images') return buildChain({ data: onSecond ? [{ id: 'image-2', storage_path: 'tk-2/1.jpg', image_url: 'legacy', upload_order: 1 }] : [], error: null });
+      return buildChain({ data: [], error: null });
+    });
+    let finishSigning: (value: unknown) => void = () => {};
+    mockCreateSignedUrl.mockImplementation(() => new Promise((resolve) => { finishSigning = resolve; }));
+    mockRpc.mockResolvedValue({ data: { success: true, status: 'reversed', kept_on_job_lines: 0, over_taken_lines: 0 }, error: null });
+    const router = createMemoryRouter([{ path: '/blend-tickets/:id', element: <BlendTicketDetail /> }], {
+      initialEntries: ['/blend-tickets/tk-1'],
+    });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole('button', { name: 'Undo Filing' });
+
+    onSecond = true;
+    await act(async () => { await router.navigate('/blend-tickets/tk-2'); });
+    // The second ticket's header is up while its images are still signing.
+    await screen.findByRole('heading', { name: 'BT-2002' });
+    const undo = screen.queryByRole('button', { name: 'Undo Filing' });
+    if (undo) {
+      fireEvent.click(undo);
+      const confirm = screen.queryAllByRole('button', { name: 'Undo Filing' })[1];
+      if (confirm) fireEvent.click(confirm);
+    }
+    await act(async () => { await Promise.resolve(); });
+    expect(mockRpc).not.toHaveBeenCalledWith('reverse_application_record', expect.objectContaining({ p_application_record_id: 'app-record-1' }));
+
+    await act(async () => { finishSigning({ data: { signedUrl: 'http://test/signed-2' }, error: null }); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo Filing' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Undo Filing' })[1]);
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('reverse_application_record', expect.objectContaining({ p_application_record_id: 'app-record-2' })));
+    expect(mockRpc).not.toHaveBeenCalledWith('reverse_application_record', expect.objectContaining({ p_application_record_id: 'app-record-1' }));
   });
 
   it('does not give a late filing reply to another ticket opened meanwhile', async () => {
@@ -931,6 +969,8 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Undo Filing' }));
     fireEvent.click(screen.getAllByRole('button', { name: 'Undo Filing' })[1]);
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('No stock changed')));
+    // baseTicket has no linked job, so the message must not invent one (Sol r8 LOW).
+    expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('linked job'));
   });
 
   it('locks application-field controls when an application record exists', async () => {

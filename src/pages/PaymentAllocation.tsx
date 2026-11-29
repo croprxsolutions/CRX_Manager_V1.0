@@ -109,6 +109,9 @@ interface PaymentEntry {
   dateChosen: boolean;
   notes: string;
   allocations: { invoice_id: string; amount_cents: number }[];
+  // Every open invoice on screen when the check was allocated, at the balance shown (an empty list included):
+  // allocate_payment refuses the check if they changed since (Mason, 2026-11-29).
+  openInvoices: { invoice_id: string; balance_cents: number }[];
 }
 
 /** A validated payment waiting on one warning that names every question it raises (a duplicate, an old date,
@@ -119,6 +122,8 @@ interface PaymentToConfirm {
   oldDays: number | null;
   laterInvoices: string[];
 }
+
+const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
 
 const prepayMessage = (cents: number): string =>
   `No invoices allocated. ${fmt(cents)} will be added as prepay credit. Continue?`;
@@ -171,6 +176,9 @@ export default function PaymentAllocation() {
 
   // Customer: the shared customer box (type to search, arrow keys, Enter to choose).
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerOption | null>(null);
+  // Read when a late refusal lands: it reloads the list only if that customer is still the one on screen.
+  const selectedCustomerIdRef = useRef<string | null>(null);
+  useEffect(() => { selectedCustomerIdRef.current = selectedCustomer?.id ?? null; }, [selectedCustomer]);
   // What the customer box shows while it is being edited; null once a pick, blur or Escape settles it.
   const [customerBoxText, setCustomerBoxText] = useState<string | null>(null);
   // A customer chosen in the box sends the cursor straight to the check amount.
@@ -287,7 +295,7 @@ export default function PaymentAllocation() {
       setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents })));
     } else {
       if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0)) {
-        toast('warning', "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.");
+        toast('warning', STALE_LIST_MESSAGE);
       }
       setInvoices(mapped);
     }
@@ -492,6 +500,7 @@ export default function PaymentAllocation() {
           invoice_id: inv.invoice_id,
           amount_cents: inv.allocated_cents,
         })),
+      openInvoices: invoices.map((inv) => ({ invoice_id: inv.invoice_id, balance_cents: inv.balance_cents })),
     };
     setRetryRefused(false);
     setPaymentDateRefused(null);
@@ -555,6 +564,7 @@ export default function PaymentAllocation() {
         p_check_number: payment.checkNumber || undefined,
         p_payment_date: payment.dateChosen ? payment.paymentDate : undefined,
         p_notes: payment.notes || undefined,
+        p_expected_open_invoices: payment.openInvoices,
       };
       // One key for this check until it is confirmed: allocate_payment compares a retry's arguments with the
       // first attempt's (the payment date and check number included), so an edited retry after a lost reply
@@ -578,7 +588,9 @@ export default function PaymentAllocation() {
       }
       toast('success', parts.join('. '));
     } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
+      const staleList = hasRpcCode(err, RpcErrorCodes.STALE_INVOICE_LIST);
+      // An expected refusal, not a failure: kept out of Sentry.
+      if (!staleList) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
       const retryRefused = hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH);
       // A definite refusal of a first attempt means it rolled back: nothing was saved. Any other failure (a lost
       // reply, a connection ended mid-statement) may have saved, and so may an earlier attempt still unanswered.
@@ -587,7 +599,14 @@ export default function PaymentAllocation() {
         saveUnresolvedRef.current = false;
       }
       const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
-      if (retryRefused) setRetryRefused(true);
+      if (staleList) {
+        // Nothing was saved. The amounts clear and the list reloads; the check's details stay to allocate again.
+        // Only the farm still on screen is cleared and reloaded, so only then does the warning say so.
+        if (selectedCustomerIdRef.current === payment.customerId) {
+          toast('warning', STALE_LIST_MESSAGE);
+          fetchInvoices(payment.customerId);
+        } else toast('warning', "Nothing was saved: that customer's open invoices changed since the check was allocated.");
+      } else if (retryRefused) setRetryRefused(true);
       else if (dateRefusal) refuseDate(dateRefusal);
       else toast('error', rpcAuthErrorMessage(err) ?? sanitizeError(err));
     }

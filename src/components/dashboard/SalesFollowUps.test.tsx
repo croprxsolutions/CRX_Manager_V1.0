@@ -308,4 +308,27 @@ describe('Sales follow-ups', () => {
     expect(onClose).toHaveBeenCalledExactlyOnceWith(true);
     if (edited) expect(db.toast).toHaveBeenCalledWith('error', 'The earlier callback was already saved. Open it on Team Board to make changes.');
   });
+
+  it('does not treat a deleted earlier callback as saved after a lost response', async () => {
+    const fields = {
+      title: 'Call Oak', content: null, note_type: 'todo', priority: 'medium', assigned_to: null,
+      due_date: null, created_by: 'rep', linked_entity_type: 'quote', linked_entity_id: 'quote-1',
+    };
+    const insert = vi.fn()
+      .mockResolvedValueOnce({ error: new Error('Lost save response') })
+      .mockResolvedValueOnce({ error: { code: '23505' } });
+    const existing = read(fields);
+    const select = existing.select.mockReturnValue({ eq: existing.eq });
+    existing.eq.mockReturnValue({ eq: existing.eq, maybeSingle: vi.fn().mockResolvedValue({ data: { ...fields, deleted_at: '2026-11-29T12:00:00Z' }, error: null }) });
+    db.from.mockImplementation((table) => table === 'team_notes' ? { insert, select } : read(names));
+    const onCreated = vi.fn();
+    render(<QuickTaskModal open callbackOnly entityType="quote" entityId="quote-1" prefillTitle="Call Oak"
+      onCreated={onCreated} onClose={vi.fn()} />);
+    const save = screen.getByRole('button', { name: 'Save callback' });
+    fireEvent.click(save);
+    await waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', 'Lost save response'));
+    fireEvent.click(save);
+    await waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', 'This callback was saved and then deleted on Team Board. Close this form to schedule a new one.'));
+    expect(onCreated).not.toHaveBeenCalled();
+  });
 });

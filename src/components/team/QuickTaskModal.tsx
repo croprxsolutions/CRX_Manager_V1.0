@@ -53,9 +53,10 @@ async function saveQuickTask(fields: TaskFields, callbackId: string | null) {
 
   // A lost save response can leave this same callback in Team Board already.
   const prior = await supabase.from('team_notes')
-    .select('title, content, note_type, priority, assigned_to, due_date, created_by, linked_entity_type, linked_entity_id')
+    .select('title, content, note_type, priority, assigned_to, due_date, created_by, linked_entity_type, linked_entity_id, deleted_at')
     .eq('id', callbackId).eq('created_by', fields.created_by).maybeSingle();
   if (prior.error || !prior.data) throw prior.error ?? error;
+  if (prior.data.deleted_at) throw new Error('This callback was saved and then deleted on Team Board. Close this form to schedule a new one.');
   const saved = prior.data;
   return Object.keys(fields).every((key) => saved[key as keyof TaskFields] === fields[key as keyof TaskFields]);
 }

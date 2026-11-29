@@ -13,6 +13,13 @@
       "description": "REQUIRES 20270316140000. Read-only Load-Out smoke under the authenticated role. Checks grants and Page Access, refuses read committed, and checks snapshot shape, open demand and cost exclusion under repeatable read.",
       "covers": ["get_load_out_snapshot"]
     },
+    "get_program_completion": {
+      "chain": "smoke-confirmed-program-acres.sql",
+      "psql_only": true,
+      "area": ["regression", "security"],
+      "description": "Confirmed program acreage on a migrated database. Saved passes, field and quote-season attribution, excluded ticket-only and removed plans, unchanged invoice cents, and office role boundaries. Invented records roll back.",
+      "covers": ["get_program_completion"]
+    },
     "get_deliveries_page": {
       "chain": "smoke-goal4-deliveries-page.sql",
       "container_prover": "prove-deliveries-page-real-schema.mjs",

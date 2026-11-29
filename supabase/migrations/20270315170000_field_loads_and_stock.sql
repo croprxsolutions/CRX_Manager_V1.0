@@ -1960,6 +1960,30 @@ CREATE TRIGGER a1_refuse_cancel_or_delete_loaded_job
   BEFORE UPDATE OF status, deleted_at ON public.jobs
   FOR EACH ROW EXECUTE FUNCTION public._refuse_cancel_or_delete_loaded_job();
 
+CREATE OR REPLACE FUNCTION public._refuse_batch_job_completion_without_field_review()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF NEW.stock_path = 'batch'
+     AND NEW.status = 'completed'
+     AND OLD.status IS DISTINCT FROM 'completed'
+     AND current_setting('crx.field_review_close', true) IS DISTINCT FROM NEW.id::text THEN
+    RAISE EXCEPTION 'BATCH_JOB_COMPLETION_FORBIDDEN: This job closes through field review, not here. Nothing was saved.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+ALTER FUNCTION public._refuse_batch_job_completion_without_field_review() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._refuse_batch_job_completion_without_field_review() FROM PUBLIC, anon, authenticated, service_role;
+DROP TRIGGER IF EXISTS a2_refuse_batch_job_completion_without_field_review ON public.jobs;
+CREATE TRIGGER a2_refuse_batch_job_completion_without_field_review
+  BEFORE UPDATE OF status ON public.jobs
+  FOR EACH ROW EXECUTE FUNCTION public._refuse_batch_job_completion_without_field_review();
+
 CREATE OR REPLACE FUNCTION public.complete_job(
   p_job_id uuid, p_applied_info jsonb, p_performed_by uuid,
   p_idempotency_key text DEFAULT NULL::text
@@ -4016,6 +4040,7 @@ BEGIN
       ('public._refuse_customer_vendor_bill()'),
       ('public._job_chemical_price_required()'),
       ('public._refuse_cancel_or_delete_loaded_job()'),
+      ('public._refuse_batch_job_completion_without_field_review()'),
       ('public._job_edit_version(uuid)'),
       ('public._save_job_cost_step2_batch_impl(uuid,jsonb,jsonb,jsonb,uuid,text)'),
       ('public._cost_step2_job_chemicals(uuid,jsonb)')) AS h(signature)
@@ -4029,6 +4054,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM (VALUES
       ('public.jobs'::regclass, 'a0_assign_and_lock_job_stock_path'),
       ('public.jobs'::regclass, 'a1_refuse_cancel_or_delete_loaded_job'),
+      ('public.jobs'::regclass, 'a2_refuse_batch_job_completion_without_field_review'),
       ('public.job_chemicals'::regclass, 'a0_guard_batch_job_chemical_source'),
       ('public.blend_tickets'::regclass, 'a0_refuse_batch_blend_ticket_invoice'),
       ('public.jobs'::regclass, 'trg_zz_lock_job_stock_rows'),
@@ -4037,8 +4063,16 @@ BEGIN
       LEFT JOIN pg_trigger t ON t.tgrelid = expected.relid AND t.tgname = expected.trigger_name
                             AND NOT t.tgisinternal AND t.tgenabled = 'O'
      WHERE t.oid IS NULL) THEN
-     RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: required stock-path, source, cancellation, stock-lock, or receipt trigger is missing';
+      RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: required stock-path, source, completion, cancellation, stock-lock, or receipt trigger is missing';
   END IF;
+   IF NOT EXISTS (SELECT 1 FROM pg_trigger t
+       WHERE t.tgrelid = 'public.jobs'::regclass
+         AND t.tgname = 'a2_refuse_batch_job_completion_without_field_review'
+         AND t.tgfoid = 'public._refuse_batch_job_completion_without_field_review()'::regprocedure
+         AND NOT t.tgisinternal AND t.tgenabled = 'O'
+         AND position('BEFORE UPDATE OF status' IN pg_get_triggerdef(t.oid)) > 0) THEN
+     RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: batch completion guard is not attached to status updates';
+   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger t
       WHERE t.tgrelid = 'public.blend_tickets'::regclass
         AND t.tgname = 'a0_refuse_batch_blend_ticket_invoice'

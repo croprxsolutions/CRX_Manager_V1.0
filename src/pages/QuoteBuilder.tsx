@@ -1855,8 +1855,19 @@ export default function QuoteBuilder() {
       : { kind: 'none', customer: cust.farm_name, unusable: cust.default_commission_split != null }); // Sol LOW
   };
 
+  // A different customer may farm different acres: every line with acres is flagged, field or not,
+  // and never rewritten (Sol rounds 9-10, Mason, 2026-11-29, #2713).
+  const flagCustomerAcres = (sec: LocalSection): LocalSection => ({
+    ...sec,
+    items: sec.items.map((item) => ((item.acres ?? 0) > 0
+      ? { ...item, acres_prefill: item.acres_prefill ?? 'customer_changed', acres_confirmed: undefined }
+      : item)),
+  });
+
   const handleCustomerChange = (cust: QuoteCustomer | null): boolean => {
     if (!cust) {
+      // Clearing is the first half of a change: flag now, so clear-then-pick cannot skip the check (Sol round 10).
+      if (customerId) setSections((prev) => prev.map(flagCustomerAcres));
       setCustomerId('');
       setSplitNote(null);
       // A new quote's split that only came from that customer goes with them; a split changed by hand stays. With
@@ -1869,8 +1880,6 @@ export default function QuoteBuilder() {
       toast('error', 'Products are still loading. Try again in a moment.');
       return false;
     }
-    // A different customer may farm different acres: every line with acres is flagged, field or
-    // not, and never rewritten (Sol round 9, Mason, 2026-11-29, #2713).
     const customerChanged = !!customerId && customerId !== cust.id;
     customerPickedSinceLoadRef.current = true;
     setCustomerId(cust.id);
@@ -1888,12 +1897,7 @@ export default function QuoteBuilder() {
         const kept = sec.field_id && fields[sec.field_id] && fields[sec.field_id].customer_id !== cust.id
           ? clearSectionField(sec)
           : sec;
-        return customerChanged ? {
-          ...kept,
-          items: kept.items.map((item) => ((item.acres ?? 0) > 0
-            ? { ...item, acres_prefill: item.acres_prefill ?? 'customer_changed', acres_confirmed: undefined }
-            : item)),
-        } : kept;
+        return customerChanged ? flagCustomerAcres(kept) : kept;
       }));
     }
     if (clearedSections.length > 0) {

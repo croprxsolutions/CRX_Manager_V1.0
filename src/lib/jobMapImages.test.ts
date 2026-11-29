@@ -503,7 +503,7 @@ describe('fetchJobMapImages', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('marks an oversized detailed outline without sending a changed outline to Mapbox', async () => {
+  it('retains the size-limit reason when the outline still cannot fit after simplification', async () => {
     const vertices = Array.from({ length: 1_500 }, (_, index) => [
       -89 + (index % 2 === 0 ? 0 : 0.02),
       39 + index * 0.00001,
@@ -516,12 +516,14 @@ describe('fetchJobMapImages', () => {
     const result = await fetchJobMapImages('job-1', { hazards: noHazards });
 
     expect(result).toEqual({ overview: null, overviewTooDetailed: true, perField: [], tooDetailedFields: ['field-1'] });
+    await expect(fetchJobMapImages('job-1', { perField: false, hazards: noHazards }))
+      .resolves.toEqual({ overview: null, overviewTooDetailed: true, perField: [] });
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('keeps all closeups when the combined overview cannot fit exact outlines', async () => {
+  it('keeps the overview and closeups when the combined exact outlines cannot fit', async () => {
     setupRpc();
-    const rows = Array.from({ length: 12 }, (_, index) => {
+    const rows = Array.from({ length: 6 }, (_, index) => {
       const lng = -89 - index * 0.05;
       const vertices = Array.from({ length: 32 }, (_, vertex) => {
         const angle = vertex * Math.PI / 16;
@@ -542,10 +544,14 @@ describe('fetchJobMapImages', () => {
 
     const result = await fetchJobMapImages('job-1', { hazards: noHazards });
 
-    expect(result?.overviewTooDetailed).toBe(true);
-    expect(result?.overview).toBeNull();
+    expect(result?.overviewTooDetailed).toBeUndefined();
+    expect(result?.overview).toBe('data:image/png;base64,cG5n');
     expect(result?.perField.map(({ fieldId }) => fieldId)).toEqual(rows.map(({ id }) => id));
-    expect(mockFetch).toHaveBeenCalledTimes(rows.length);
+    expect(mockFetch).toHaveBeenCalledTimes(rows.length + 1);
+    const overviewUrl = String(mockFetch.mock.calls[0][0]);
+    const overlay = JSON.parse(decodeURIComponent(overviewUrl.match(/geojson\((.+)\)\/auto/)?.[1] ?? ''));
+    expect(overlay.features).toHaveLength(rows.length);
+    expect(overlay.features[0].geometry.coordinates[0].length).toBeLessThan(33);
   });
 });
 

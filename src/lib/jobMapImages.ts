@@ -2,7 +2,7 @@
  * Fetch static satellite map images for the selected fields on one job.
  *
  * This module intentionally has no React or PDF dependency. It gets geometry from
- * the job-scoped RPC, preserves coordinates within Mapbox's static-image
+ * the job-scoped RPC, fits the overlay within Mapbox's static-image
  * URL limit, and returns PNG data URLs that a PDF renderer can draw directly.
  */
 import { supabase, assertRpcResult } from './db';
@@ -12,6 +12,7 @@ import type { FieldObstacle } from '../types';
 const MAPBOX_STYLE = 'mapbox/satellite-streets-v12';
 const MAPBOX_STATIC_URL = `https://api.mapbox.com/styles/v1/${MAPBOX_STYLE}/static`;
 const MAX_STATIC_URL_LENGTH = 8_000;
+const SIMPLIFY_TOLERANCES = [0, 0.00005, 0.0001, 0.0005, 0.001];
 const MAPBOX_FETCH_TIMEOUT_MS = 10_000;
 const JOB_MAP_DEADLINE_MS = 25_000;
 
@@ -233,6 +234,66 @@ function centroidFromGeoJson(raw: string | null): { lat: number | null; lng: num
   return { lat: geometry.coordinates[1], lng: geometry.coordinates[0] };
 }
 
+function distanceToSegment(point: Position, start: Position, end: Position): number {
+  const deltaX = end[0] - start[0];
+  const deltaY = end[1] - start[1];
+  if (deltaX === 0 && deltaY === 0) return Math.hypot(point[0] - start[0], point[1] - start[1]);
+  const ratio = Math.max(0, Math.min(1, ((point[0] - start[0]) * deltaX + (point[1] - start[1]) * deltaY) / (deltaX * deltaX + deltaY * deltaY)));
+  return Math.hypot(point[0] - (start[0] + ratio * deltaX), point[1] - (start[1] + ratio * deltaY));
+}
+
+/** A small local Douglas-Peucker implementation; @turf/simplify is not installed. */
+function simplifyLine(points: Position[], tolerance: number): Position[] {
+  if (points.length <= 2 || tolerance <= 0) return points;
+  let greatestDistance = 0;
+  let greatestIndex = 0;
+  for (let index = 1; index < points.length - 1; index += 1) {
+    const distance = distanceToSegment(points[index], points[0], points[points.length - 1]);
+    if (distance > greatestDistance) {
+      greatestDistance = distance;
+      greatestIndex = index;
+    }
+  }
+  if (greatestDistance <= tolerance) return [points[0], points[points.length - 1]];
+  return [
+    ...simplifyLine(points.slice(0, greatestIndex + 1), tolerance).slice(0, -1),
+    ...simplifyLine(points.slice(greatestIndex), tolerance),
+  ];
+}
+
+function samePosition(first: Position, second: Position): boolean {
+  return first[0] === second[0] && first[1] === second[1];
+}
+
+function simplifyRing(ring: Position[], tolerance: number): Position[] {
+  const closed = ring.length > 1 && samePosition(ring[0], ring[ring.length - 1]);
+  const openRing = closed ? ring.slice(0, -1) : ring;
+  const simplified = simplifyLine(openRing, tolerance);
+  // A polygon ring must retain at least three vertices plus the closing vertex.
+  if (simplified.length < 3) return ring;
+  return [...simplified, simplified[0]];
+}
+
+function simplifyGeometry(geometry: GeoJsonGeometry, tolerance: number): GeoJsonGeometry {
+  switch (geometry.type) {
+    case 'LineString':
+      return { ...geometry, coordinates: simplifyLine(geometry.coordinates, tolerance) };
+    case 'Polygon':
+      return { ...geometry, coordinates: geometry.coordinates.map((ring) => simplifyRing(ring, tolerance)) };
+    case 'MultiLineString':
+      return { ...geometry, coordinates: geometry.coordinates.map((line) => simplifyLine(line, tolerance)) };
+    case 'MultiPolygon':
+      return {
+        ...geometry,
+        coordinates: geometry.coordinates.map((polygon) => polygon.map((ring) => simplifyRing(ring, tolerance))),
+      };
+    case 'GeometryCollection':
+      return { ...geometry, geometries: geometry.geometries.map((child) => simplifyGeometry(child, tolerance)) };
+    default:
+      return geometry;
+  }
+}
+
 function positionsInGeometry(geometry: GeoJsonGeometry): Position[] {
   switch (geometry.type) {
     case 'Point':
@@ -250,7 +311,7 @@ function positionsInGeometry(geometry: GeoJsonGeometry): Position[] {
   }
 }
 
-function boundaryFeature(field: ParsedJobField, includeFill: boolean): BoundaryFeature {
+function boundaryFeature(field: ParsedJobField, includeFill: boolean, tolerance: number): BoundaryFeature {
   const properties: Record<string, string | number> = {
     stroke: '#FFD700',
     'stroke-width': 3,
@@ -259,7 +320,7 @@ function boundaryFeature(field: ParsedJobField, includeFill: boolean): BoundaryF
     properties.fill = '#FFD700';
     properties['fill-opacity'] = 0.15;
   }
-  return { type: 'Feature', properties, geometry: field.geometry };
+  return { type: 'Feature', properties, geometry: simplifyGeometry(field.geometry, tolerance) };
 }
 
 function staticImageUrl(features: BoundaryFeature[], options: BuildStaticUrlOptions): string {
@@ -273,21 +334,25 @@ function buildStaticImageUrl(
   obstacleFeatures: BoundaryFeature[],
   options: BuildStaticUrlOptions,
 ): StaticImageBuild | null {
-  const filledBoundaries = fields.map((field) => boundaryFeature(field, true));
-  // Keep the saved outline exact. Pins and fill are optional when the URL is full.
-  if (obstacleFeatures.length > 0) {
-    const withPins = [...filledBoundaries, ...obstacleFeatures];
-    const pinnedUrl = staticImageUrl(withPins, options);
-    if (pinnedUrl.length <= MAX_STATIC_URL_LENGTH) return { url: pinnedUrl, features: withPins };
+  for (const tolerance of SIMPLIFY_TOLERANCES) {
+    const filledBoundaries = fields.map((field) => boundaryFeature(field, true, tolerance));
+    // Obstacle points are useful but expendable. Under URL pressure, remove them
+    // before removing the field fill, then simplify the boundary as a last resort.
+    if (tolerance === 0 && obstacleFeatures.length > 0) {
+      const features = [...filledBoundaries, ...obstacleFeatures];
+      const url = staticImageUrl(features, options);
+      if (url.length <= MAX_STATIC_URL_LENGTH) return { url, features };
+    }
+    const filledUrl = staticImageUrl(filledBoundaries, options);
+    if (filledUrl.length <= MAX_STATIC_URL_LENGTH) return { url: filledUrl, features: filledBoundaries };
+
+    const outlineBoundaries = fields.map((field) => boundaryFeature(field, false, tolerance));
+    const outlineUrl = staticImageUrl(outlineBoundaries, options);
+    if (outlineUrl.length <= MAX_STATIC_URL_LENGTH) return { url: outlineUrl, features: outlineBoundaries };
   }
-
-  const filledUrl = staticImageUrl(filledBoundaries, options);
-  if (filledUrl.length <= MAX_STATIC_URL_LENGTH) return { url: filledUrl, features: filledBoundaries };
-
-  const outlineBoundaries = fields.map((field) => boundaryFeature(field, false));
-  const outlineUrl = staticImageUrl(outlineBoundaries, options);
-  return outlineUrl.length <= MAX_STATIC_URL_LENGTH ? { url: outlineUrl, features: outlineBoundaries } : null;
+  return null;
 }
+
 function clampDimension(value: number, fallback: number): number {
   if (!Number.isFinite(value) || value <= 0) return fallback;
   return Math.min(1280, Math.round(value));
@@ -711,7 +776,8 @@ export async function fetchJobMapImages(
   try {
     await Promise.race([collectJobMapImages(jobId, opts, token.trim(), controller.signal, result), cutoff]);
     result.perField.sort((first, second) => (first.sprayNumber ?? 0) - (second.sprayNumber ?? 0));
-    return result.overview || result.perField.length > 0 || result.tooDetailedFields?.length ? result : null;
+    return result.overview || result.overviewTooDetailed || result.perField.length > 0 || result.tooDetailedFields?.length
+      ? result : null;
   } finally {
     clearTimeout(timeoutId);
   }

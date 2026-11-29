@@ -322,6 +322,7 @@ async function verifySavedPrintFields(jobId: string, fields: ApplicatorSheetData
   }
   const savedOrder = new Map(saved.map(({ field_id, sort_order }) => [field_id, sort_order ?? 0] as const));
   if (savedOrder.size !== count) throw new Error(INCOMPLETE_PRINT_FIELDS);
+  // Tied values (including quote-created jobs) have no saved order within the tie.
   let previousOrder = -Infinity;
   for (const { field_id } of fields) {
     const order = savedOrder.get(field_id ?? '') ?? 0;

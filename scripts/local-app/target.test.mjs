@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
@@ -16,7 +17,7 @@ import {
   denyInsideCheckout,
 } from './target.mjs';
 import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
-import { checkoutRevision } from './checkout-revision.mjs';
+import { checkoutRevision, watchCheckout } from './checkout-revision.mjs';
 import { schemaFingerprint } from './schema-fingerprint.mjs';
 import { isFileLoadingAllowed, resolveConfig } from 'vite';
 import { tempDir } from "../lib/test-temp-dir.mjs";
@@ -576,6 +577,8 @@ it('walkthrough proof changes with staged, unstaged, and untracked content', (t)
     assert.throws(() => checkoutRevision(root, git), /without assume-unchanged or skip-worktree/);
     git(['update-index', `--no-${flag}`, 'tracked']);
   }
+  git(['update-index', '--add', '--cacheinfo', `160000,${commit},submodule`]);
+  assert.throws(() => checkoutRevision(root, git), /without Git submodules/);
 });
 
 it('manual reservation persists until a successful stop and blocks lane mutations', async (t) => {
@@ -594,4 +597,28 @@ it('manual reservation persists until a successful stop and blocks lane mutation
   await runWalkthroughCommand(marker, 'stop', pass);
   assert.equal(existsSync(marker), false);
   await runWalkthroughCommand(marker, 'test', pass);
+});
+
+it('watcher rejects a file edit that is restored before the final snapshot', async (t) => {
+  const root = scratch(t);
+  const source = path.join(root, 'source');
+  writeFileSync(source, 'before');
+  const monitor = watchCheckout(root, (paths) => new Set(paths.filter((file) => file === 'ignored')));
+  t.after(() => monitor.close());
+  writeFileSync(path.join(root, 'ignored'), 'generated output');
+  writeFileSync(source, 'changed');
+  writeFileSync(source, 'before');
+  assert.equal(readFileSync(source, 'utf8'), 'before');
+
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    try {
+      monitor.assertUnchanged();
+    } catch (error) {
+      assert.match(error.message, /checkout changed during the browser test/);
+      break;
+    }
+    if (Date.now() >= deadline) assert.fail('The watcher missed the restored edit.');
+    await wait(10);
+  }
 });

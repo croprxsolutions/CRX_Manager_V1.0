@@ -33,7 +33,7 @@ The shared `app.mjs` copy, sales gauntlet and document-proof stack retain their 
 Each walkthrough's generated login, local keys and browser evidence stay under its ignored
 `scripts/local-app/.state/screen-walk/` folder. `last-test.json` records the spec, tested commit, whether there
 were uncommitted changes, a fingerprint of the staged, unstaged and untracked changes, the database build, result and the checkout-relative path to the run's evidence folder. The test refuses proof if the commit or fingerprint changes during the run.
-Keep the checkout unchanged for the entire run. The two snapshots detect changes that are still present at the end.
+Keep the checkout unchanged for the entire run. The runner watches for file changes and compares snapshots before and after the test.
 At least one browser test must actually pass for the run to count. Use a passed record from a clean checkout
 at the candidate commit for PR proof. Keep credentials out of the handoff.
 
@@ -85,7 +85,9 @@ be running. Confirm the original CLI job and its subprocesses for this checkout 
 `first-start.lock` to a dated `.stale` name. If you cannot establish that, use a fresh checkout and leave the old
 lane intact. After clearing a stale lock, run `status` and try `start` when resuming the walkthrough. The launcher
 requires `rebuild` only if the build record is missing or mismatched. If its frontend is still running, have the
-owner run `stop` first. A malformed lock is left intact for inspection. A brand-new checkout is
+owner run `stop` first. If `stop` cannot pass preflight, verify the checkout's walkthrough and commands have ended before
+renaming only its `manual-walkthrough` marker in the same state folder to a dated `.stale` name. If ownership is
+uncertain, leave the old lane intact and use a fresh checkout. A malformed lock is left intact for inspection. A brand-new checkout is
 safe only in a new, uniquely named folder: its lane (and Docker project) is derived from the folder path, so it has
 its own lock and resources. If the same folder was deleted and recreated while its Docker resources remain, use a new
 folder instead; the old lane is preserved for deliberate manual recovery.

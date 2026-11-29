@@ -77,9 +77,9 @@ The business date is the delivery's `completed_at` (or the ledger row's `created
 
 ---
 
-## Fourteen Transaction Types
+## Fifteen Transaction Types
 
-Every inventory change creates an `inventory_transactions` record. Here are all 14 types:
+Every inventory change creates an `inventory_transactions` record. Here are all 15 types:
 
 | Type | When used | Effect on quantity_available |
 |------|-----------|------------------------------|
@@ -90,6 +90,7 @@ Every inventory change creates an `inventory_transactions` record. Here are all 
 | `adjusted` | Manual inventory adjustment or cycle count variance | +/- (can go either direction) — **see caveat below** |
 | `transferred` | Allowed by the type check and shown in the ledger, but no current code writes it (there is no warehouse-transfer function) | +/- if ever used (decrease at source, increase at destination) |
 | `job_applied` | Product applied during a job or field application (incl. blend-ticket applications) | - (decreases stock) |
+| `field_load` | Product mixed into an applicator load; the immutable load revision is linked | - (positive quantity with `from_location` decreases stock; a correction credit uses `to_location`) |
 | `prebooked` | A quick delivery creates its order, or an order edit adds a line or raises a quantity | No change to quantity_available (adds to quantity_prebooked) |
 | `released` | An order is cancelled or voided (its undelivered remainder), an order edit removes or lowers a line, or a quick delivery is cancelled. Completing a delivery lowers quantity_prebooked without a `released` row | No change to quantity_available (reduces quantity_prebooked) |
 | `prebook_reconciliation` | Data-fix correction of `quantity_prebooked` only (added 2026-06-10) | **No change to quantity_available** (prebooked-only) |

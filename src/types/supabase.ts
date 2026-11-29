@@ -6942,6 +6942,7 @@ export type Database = {
           rate_per_acre: number | null
           rate_unit: string | null
           rei_hours: number | null
+          source_vendor_id: string | null
           sort_order: number | null
           unit: string | null
           vendor: string | null
@@ -6961,6 +6962,7 @@ export type Database = {
           rate_per_acre?: number | null
           rate_unit?: string | null
           rei_hours?: number | null
+          source_vendor_id?: string | null
           sort_order?: number | null
           unit?: string | null
           vendor?: string | null
@@ -6980,6 +6982,7 @@ export type Database = {
           rate_per_acre?: number | null
           rate_unit?: string | null
           rei_hours?: number | null
+          source_vendor_id?: string | null
           sort_order?: number | null
           unit?: string | null
           vendor?: string | null
@@ -7005,6 +7008,13 @@ export type Database = {
             columns: ["product_id"]
             isOneToOne: false
             referencedRelation: "view_unmigrated_products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_chemicals_source_vendor_id_fkey"
+            columns: ["source_vendor_id"]
+            isOneToOne: false
+            referencedRelation: "vendors"
             referencedColumns: ["id"]
           },
         ]
@@ -7632,6 +7642,7 @@ export type Database = {
           schedule_date: string | null
           scheduled_time: string | null
           season: number | null
+          stock_path: string
           status: string
           tags: string[] | null
           time_proposed: string | null
@@ -7680,6 +7691,7 @@ export type Database = {
           schedule_date?: string | null
           scheduled_time?: string | null
           season?: number | null
+          stock_path?: string
           status?: string
           tags?: string[] | null
           time_proposed?: string | null
@@ -7728,6 +7740,7 @@ export type Database = {
           schedule_date?: string | null
           scheduled_time?: string | null
           season?: number | null
+          stock_path?: string
           status?: string
           tags?: string[] | null
           time_proposed?: string | null
@@ -15367,6 +15380,8 @@ export type Database = {
           rate_unit: string | null
           rei_hours: number | null
           sort_order: number | null
+          source_label: string | null
+          source_vendor_id: string | null
           unit: string | null
           vendor: string | null
           warehouse: string | null

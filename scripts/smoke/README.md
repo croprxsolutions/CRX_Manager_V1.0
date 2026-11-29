@@ -96,6 +96,31 @@ The same disposable database loads the checked-in atomic OCR commit function
 and proves three real two-session losers roll back cleanly: approval-first,
 link-first, and lease-change-first.
 
+## Disposable Field Loads and Stock database proof
+
+The field application slice 2.1 migration has a separate real-schema,
+role-aware proof for contract cases 1–12, source-aware save refusals, the
+new-job stock-path reader and archived-vendor name reader, plus two-session
+stock, completion, receiving, correction, and lifecycle races:
+
+```bash
+node scripts/smoke/prove-field-loads-and-stock-real-schema.mjs
+```
+
+It rebuilds the checked-in production baseline, replays the ordered pending
+migration chain, applies the candidate transactionally, and exercises the
+contract cases using real database roles with RLS enabled. Docker networking
+is disabled and PostgreSQL data is temporary. Before starting it, inspect
+`docker ps`, then use `docker stats --no-stream` twice one minute apart: no
+non-screen proof container may exceed 50% CPU, and Docker must have at least
+4 GiB free after subtracting all container memory use from `docker info` total
+memory. Long-lived `crx-screen-*` stacks and idle proof containers do not block
+the run. If either check fails, recheck every three minutes for up to 90 minutes,
+then run with one container; never stop or remove another session's container.
+The script writes the full log, per-case expected/observed tables, baseline
+chain, and candidate hash to `C:\CRX_wt\field-db-proof\2.1\`; no remote
+database is contacted.
+
 ## Disposable Supplier Pricing Phase 1a proof
 
 The live additive bootstrap, live pre-deploy zero-cost guard, and parked

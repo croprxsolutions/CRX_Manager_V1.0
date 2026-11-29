@@ -43,6 +43,7 @@ async function readStaleQuotes() {
   ]);
   return {
     rows, total: page.total, names: directory.names, byQuote: callbacks.byQuote,
+    directoryUnavailable: Boolean(directory.error),
     callbacksUnavailable: Boolean(callbacks.error),
     detailsUnavailable: reportContextError(directory.error ?? callbacks.error),
   };
@@ -244,7 +245,8 @@ export default function SalesFollowUps({ profile, deniedPages }: { profile: Pick
           open callbackOnly
           entityType="quote" entityId={selectedQuote.quote_id}
           prefillTitle={`Follow up on quote #${selectedQuote.quote_number}`}
-          prefillAssignee={selectedQuote.assigned_sales_rep && quoteData.names.has(selectedQuote.assigned_sales_rep) ? selectedQuote.assigned_sales_rep : ''}
+          prefillAssignee={quoteData.directoryUnavailable || quoteData.names.has(selectedQuote.assigned_sales_rep ?? '')
+            ? selectedQuote.assigned_sales_rep ?? '' : ''}
           onCreated={refreshLists}
           onClose={(saved) => {
             setSelectedQuoteId(null);

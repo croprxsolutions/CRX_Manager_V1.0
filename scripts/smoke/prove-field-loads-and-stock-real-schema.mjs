@@ -62,7 +62,7 @@ const C = {
   overrideJob: u('e5'),
   liquid: u('b1'), liquid2: u('b2'), dryProduct: u('b3'), missing: u('b4'), directInvoiceProduct: u('b5'),
   j1: u('d1'), j2: u('d2'), short: u('d3'), vendorJob: u('d4'), vendor2Job: u('d5'),
-  sub: u('d6'), carry1: u('d7'), carry2: u('d8'), carry3: u('d9'), batchDone: u('da'), old: u('db'),
+  sub: u('d6'), carry1: u('d7'), carry2: u('d8'), carry3: u('d9'), batchDone: u('da'), old: u('db'), directOld: u('e6'),
   raceJob: u('dc'), completionRace: u('dd'), dryJob: u('de'), noConversion: u('df'), warehouseJob: u('e0'),
   cancel: u('e1'), delete: u('e2'), blendBatch: u('e3'), blendOld: u('e4'),
   receivingRaceJob: u('d10'), lateJob: u('d11'), cancelRaceFirst: u('d12'), deleteRaceFirst: u('d13'), rainEndJob: u('d14'), sameRaceJob: u('d15'),
@@ -215,6 +215,7 @@ function setupFixtures({ usersSeeded = false } = {}) {
   UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, applicator_id, vehicle_id, total_acres, created_by) VALUES
     ('${C.old}', 'FL21-011', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle}', 29, '${USERS.admin}'),
+     ('${C.directOld}', 'FL21-OLD-DIRECT', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle}', 0, '${USERS.admin}'),
      ('${C.blendOld}', 'FL21-020', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle}', 100, '${USERS.admin}'),
      ('${C.completionRace}', 'FL21-OLD-RACE', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle2}', 1, '${USERS.admin}'),
      ('${C.deliveryRaceJob}', 'FL21-DELIVERY-RACE', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle2}', 1, '${USERS.admin}');
@@ -291,6 +292,7 @@ function setupFixtures({ usersSeeded = false } = {}) {
   assert.equal(scalar(`SELECT setting_value FROM public.app_settings WHERE setting_key = 'field_batch_stock_enabled';`), 'true');
   assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${C.overrideJob}';`), 'batch', 'insert trigger must override supplied at_completion');
   assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${C.old}';`), 'at_completion', 'off switch must preserve the old path');
+  assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${C.directOld}';`), 'at_completion', 'direct-close fixture must use the old path');
 }
 
 function seedDeliveryRaceFixtures() {
@@ -1098,13 +1100,25 @@ try {
       && changeConsumedCarryDisposition.includes('FIELD_LOAD_CARRY_ALREADY_TAKEN')
       && carryOldLoad.includes('FIELD_LOAD_CARRY_REQUIRES_LAST'));
 
-  // 7. Batch completion is stopped before records/invoices; triggers on direct status completion skip stock.
+  // 7. Batch completion is reserved for field review; old-path completion remains unchanged.
   const batchCompletion = refused(attempt(USERS.admin, `${refuse(`PERFORM public.complete_job('${C.batchDone}', '{}'::jsonb, '${USERS.admin}'::uuid, 'field-batch-complete-7')`)} v:=t;`), 'batch completion', 'BATCH_JOB_COMPLETION_FORBIDDEN');
+  const batchDirectCompletion = successful(attempt(USERS.admin, `BEGIN
+      UPDATE public.jobs SET status='completed' WHERE id='${C.batchDone}';
+      v := 'NOT REFUSED';
+    EXCEPTION WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS t = MESSAGE_TEXT, t2 = RETURNED_SQLSTATE;
+      v := t2 || '|' || t;
+    END;`), 'batch direct status completion guard');
+  const batchStatusAfterRefusal = scalar(`SELECT status FROM public.jobs WHERE id='${C.batchDone}';`);
   psql(`SELECT public._sync_job_holds('${C.batchDone}'::uuid,'${USERS.admin}'::uuid);
     SELECT public._sync_job_holds('${C.rainEndJob}'::uuid,'${USERS.admin}'::uuid);`);
   const batchHoldBefore = scalar(`SELECT count(*) FROM public.inventory_holds WHERE source_id='${C.batchDone}' AND hold_type='job' AND is_active;`);
   const rainHoldBefore = scalar(`SELECT count(*) FROM public.inventory_holds WHERE source_id='${C.rainEndJob}' AND hold_type='job' AND is_active;`);
-  psql(`UPDATE public.jobs SET status='completed' WHERE id='${C.batchDone}';`);
+  psql(`BEGIN;
+    SELECT set_config('crx.field_review_close','${C.batchDone}',true);
+    UPDATE public.jobs SET status='completed' WHERE id='${C.batchDone}';
+    COMMIT;`);
+  const batchStatusAfterMarker = scalar(`SELECT status FROM public.jobs WHERE id='${C.batchDone}';`);
   const batchMissingRows = scalar(`SELECT count(*) FROM public.inventory WHERE product_id='${C.missing}' AND location='${MAIN}';`);
   const batchLedger = scalar(`SELECT count(*) FROM public.inventory_transactions WHERE job_id='${C.batchDone}' AND transaction_type='job_applied';`);
   const batchHoldAfter = scalar(`SELECT count(*) FROM public.inventory_holds WHERE source_id='${C.batchDone}' AND hold_type='job' AND is_active;`);
@@ -1112,6 +1126,8 @@ try {
   const batchHoldAfterRetry = scalar(`SELECT count(*) FROM public.inventory_holds WHERE source_id='${C.batchDone}' AND hold_type='job' AND is_active;`);
   psql(`UPDATE public.jobs SET status='cancelled' WHERE id='${C.rainEndJob}';`);
   const rainHoldAfter = scalar(`SELECT count(*) FROM public.inventory_holds WHERE source_id='${C.rainEndJob}' AND hold_type='job' AND is_active;`);
+  psql(`UPDATE public.jobs SET status='completed' WHERE id='${C.directOld}';`);
+  const directOldStatus = scalar(`SELECT stock_path || ':' || status FROM public.jobs WHERE id='${C.directOld}';`);
   const oldStockBefore = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${MAIN}';`);
   const oldCompleteCall = `public.complete_job('${C.old}'::uuid,'{}'::jsonb,'${USERS.admin}'::uuid,'field-old-complete-7')`;
   const oldCompletion = successful(attempt(USERS.admin, `${asUser(`SELECT ${oldCompleteCall} INTO r;`)} v:=r::text;`, { commit: true }), 'old-path completion');
@@ -1119,9 +1135,11 @@ try {
   const oldStock = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${MAIN}';`);
   const oldLedger = scalar(`SELECT count(*) FROM public.inventory_transactions WHERE job_id='${C.old}' AND transaction_type='job_applied';`);
   const oldLoad = refused(attempt(USERS.applicator, `${refuse(`PERFORM ${callConfirm({ load: u('298'), jobs: [C.old], inputs: [cInput(C.liquid, 1, {job_id:C.old,job_chemical_id:C.lineOld})], key:'field-old-load-refuse-7' })}`)} v:=t;`), 'old stock path load', 'FIELD_LOAD_JOB_NOT_OPEN_BATCH');
-  recordCase(7, 'S18 batch and at-completion lifecycle', 'batch complete refuses with no ledger/empty stock row; its hold releases on close and replay; rained-out terminal path releases its hold; old completion deducts the legacy line quantity of 2 and exact retry replays; old path rejects a load',
-    `batch_refused=${batchCompletion.slice(0,90)}; missing_rows=${batchMissingRows}; batch_ledger=${batchLedger}; batch_hold=${batchHoldBefore}->${batchHoldAfter}/${batchHoldAfterRetry}; rain_hold=${rainHoldBefore}->${rainHoldAfter}; old_stock=${oldStockBefore}->${oldStock}; old_ledger=${oldLedger}; old_replay=${oldCompletionReplay===oldCompletion}; old_load_refused=${oldLoad.slice(0,70)}; old_result=${oldCompletion.slice(0,70)}`,
-    batchMissingRows === '0' && batchLedger === '0' && oldLedger === '1'
+  recordCase(7, 'S18 batch and at-completion lifecycle', 'batch complete_job and direct status completion refuse without the field-review marker and leave the job open; the marker permits close with no stock rows or deductions; its hold releases once; direct and RPC completion still work on at_completion jobs, with the RPC deducting the legacy line quantity of 2 and replaying; old path rejects a load',
+    `batch_rpc_refused=${batchCompletion.slice(0,90)}; batch_direct=${batchDirectCompletion}; status=${batchStatusAfterRefusal}->${batchStatusAfterMarker}; missing_rows=${batchMissingRows}; batch_ledger=${batchLedger}; batch_hold=${batchHoldBefore}->${batchHoldAfter}/${batchHoldAfterRetry}; rain_hold=${rainHoldBefore}->${rainHoldAfter}; direct_old=${directOldStatus}; old_stock=${oldStockBefore}->${oldStock}; old_ledger=${oldLedger}; old_replay=${oldCompletionReplay===oldCompletion}; old_load_refused=${oldLoad.slice(0,70)}; old_result=${oldCompletion.slice(0,70)}`,
+    batchDirectCompletion === 'P0001|BATCH_JOB_COMPLETION_FORBIDDEN: This job closes through field review, not here. Nothing was saved.'
+      && batchStatusAfterRefusal === 'in_progress' && batchStatusAfterMarker === 'completed'
+      && directOldStatus === 'at_completion:completed' && batchMissingRows === '0' && batchLedger === '0' && oldLedger === '1'
       && Number(oldStock) === Number(oldStockBefore) - 2 && oldLoad.includes('FIELD_LOAD_JOB_NOT_OPEN_BATCH')
       && batchHoldBefore !== '0' && batchHoldAfter === '0' && batchHoldAfterRetry === '0'
       && rainHoldBefore !== '0' && rainHoldAfter === '0' && oldCompletionReplay === oldCompletion);
@@ -1758,8 +1776,12 @@ try {
   const lateLoad = successful(attempt(USERS.applicator,
     `${asUser(`SELECT ${callConfirm({load:C.loadLate,jobs:[C.lateJob],inputs:[],key:'field-late-load-8',vehicle:C.vehicle2,finished:0,leftover:0,disposition:'ran_dry'})} INTO r;`)} v:=r::text;`,
     { commit: true }), 'late-window load fixture');
-  psql(`UPDATE public.jobs SET status='completed' WHERE id IN ('${C.j1}','${C.lateJob}');
-    BEGIN; SET LOCAL session_replication_role=replica;
+  psql(`BEGIN;
+    SELECT set_config('crx.field_review_close','${C.j1}',true);
+    UPDATE public.jobs SET status='completed' WHERE id='${C.j1}';
+    SELECT set_config('crx.field_review_close','${C.lateJob}',true);
+    UPDATE public.jobs SET status='completed' WHERE id='${C.lateJob}';
+    SET LOCAL session_replication_role=replica;
       UPDATE public.jobs SET completed_at=now()-interval '8 days' WHERE id='${C.j1}';
       UPDATE public.jobs SET completed_at=now()-interval '6 days' WHERE id='${C.lateJob}';
     COMMIT;`);

@@ -1,4 +1,4 @@
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Refused } from './target.mjs';
 
 function processIsRunning(pid) {
@@ -40,4 +40,15 @@ export function acquireLaneLock(lockPath, pid = process.pid) {
     throw new Refused(`The lane lock records process ${owner}, which is no longer running. Nothing was changed. A subprocess may still be active. Follow the interrupted-command recovery in scripts/local-app/README.md or use a different uniquely named checkout.`);
   }
   throw new Refused(`Could not acquire the walkthrough lane lock at ${lockPath}; another command may be starting.`);
+}
+
+/** Called under the command lock. A manual browser session outlives its start process. */
+export async function runWalkthroughCommand(marker, name, command) {
+  const manual = existsSync(marker);
+  if (manual && ['seed', 'test', 'rebuild'].includes(name)) {
+    throw new Refused('A manual walkthrough has this lane reserved. If you started it, run walkthrough.mjs stop and retry. Otherwise, ask its owner to stop it.');
+  }
+  await command();
+  if (name === 'start' && !manual) writeFileSync(marker, 'manual walkthrough\n', { flag: 'wx', mode: 0o600 });
+  if (name === 'stop') rmSync(marker, { force: true });
 }

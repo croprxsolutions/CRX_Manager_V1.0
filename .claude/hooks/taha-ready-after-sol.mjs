@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { APP_REPO_NAME } from "./app-repo-identity.mjs";
 import { gitPushCwd, headContainsBaseOnGitHub, isGitPush, mergeBaseOnGitHub, nativeFolder, proofSearchDirs, proofValid, proofValidForMerge } from "./codex-push-lib.mjs";
 import { solRiskOnGitHub } from "./sol-risk-lib.mjs";
-import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneProblem, TAHA_LOGIN } from "./taha-lane-lib.mjs";
+import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneProblem, TAHA_LOGIN, wiringOnly } from "./taha-lane-lib.mjs";
 
 const LABEL = "ready-for-taha";
 // One deadline for the whole hook (Taha LOW 3). The router's 40 s limit holds the DIRTY-PR warning (up to 15 s)
@@ -51,6 +51,8 @@ export function tahaReadyAfterSolProblem({ pr, proofClean, files }) {
   if (lane && !lane.files?.length) return FILES_UNREADABLE;
   const hits = lane?.files ?? [];
   if (!hits.length) return "not in Taha's lane";
+  // Only the lane block's own launchers and settings: Mason's code, not Taha's review (the Taha ready bot's skip; Taha on #2639).
+  if (hits.every(wiringOnly)) return "only the lane block's own files";
   // A migration whose SQL could not be read counts as lane for the merge gates, but here it only means "unknown".
   if (hits.every((hit) => hit.endsWith(UNREAD_SQL))) return LANE_UNKNOWN;
   return null;
@@ -146,7 +148,7 @@ export function askTahaAfterSol({ cwd, headSha = null, pr: target = null, gh = d
   // signed off some commit, only a code change needs him again.
   const signedOff = (p) => (p?.reviews ?? []).some((r) => isTaha(r.author?.login) && ["APPROVED", "DISMISSED"].includes(r.state));
   const unfinished = (p, n, why) => `PR #${n ?? "?"}: not labelled for Taha yet (${why}, so it could not tell whether it changes Taha's areas). `
-    + `Only if it does${signedOff(p) ? ` and ${SIGNED_OFF_IF}` : ""}, run: ${manual(n)}`;
+    + `Only if it does${p ? (signedOff(p) ? ` and ${SIGNED_OFF_IF}` : "") : ` and, if Taha signed off an earlier commit, only if ${SIGNED_OFF_IF}`}, run: ${manual(n)}`;
   // Silent unless a clean Sol proof of one of these commits is on disk: then something may be due, so say so.
   const notYet = (p, n, why, shas) => (shas.map(lower).some((sha) => cleanSolShape(read(sha), now)) ? unfinished(p, n, why) : "");
   const view = () => JSON.parse(call(["pr", "view", ...(target ? [String(target)] : []), "--json", PR_FIELDS]));
@@ -184,7 +186,7 @@ export function askTahaAfterSol({ cwd, headSha = null, pr: target = null, gh = d
       return `PR #${pr.number}: not labelled for Taha yet. Taha signed off an earlier commit and GitHub could not finish checking whether it carries over. `
         + `Only if ${SIGNED_OFF_IF}, run: ${manual(pr.number)}`;
     }
-    if (covered === null) return `PR #${pr.number}: not labelled for Taha yet (GitHub could not confirm the Sol covers this head); run: ${manual(pr.number)}`;
+    if (covered === null) return `PR #${pr.number}: not labelled for Taha yet (GitHub could not confirm the Sol covers this head). Only if a clean Sol covers this head (a Sol of this head, or the commits since the Sol'd commit stay off the Sol list), run: ${manual(pr.number)}`;
     // The request first: a label alone would claim he was asked (Taha LOW 5).
     call(["api", `repos/{owner}/{repo}/pulls/${pr.number}/requested_reviewers`, "-f", "reviewers[]=TahaKhanAbdalli"]);
     try {

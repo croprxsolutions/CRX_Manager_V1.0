@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270310180000_dispatch_location_notices.sql` (SQL sha256: `ec7cb8c7a3c577fa4b477d33d6cb2cf2708dc7d7c4809510fe2b1bb0ed29b526`) adds an office dispatch operation that sends location notices using the saved assignment and the signed-in dispatcher.
+**APPLIED LIVE 2026-11-28 19:31:13 UTC (1:31 PM Central)**, ledger version `20261128193113` carrying name `20270310180000_dispatch_location_notices` (release v0.2.0, #2727; read-only ledger check 2026-11-28). `20270310180000_dispatch_location_notices.sql` (SQL sha256: `ec7cb8c7a3c577fa4b477d33d6cb2cf2708dc7d7c4809510fe2b1bb0ed29b526`) adds an office dispatch operation that sends location notices using the saved assignment and the signed-in dispatcher.
 
 The Wizard sends one incoming notice per applicator and job. The Board uses the saved assignment to notify the incoming or outgoing applicator on a real change. The existing operations stay available during rollout. An exact retry uses their existing receipt and sends no new notice.
 

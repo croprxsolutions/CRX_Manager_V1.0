@@ -11,11 +11,13 @@ import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import type { Profile } from '../../types';
 import QuickTaskModal from '../team/QuickTaskModal';
+import CallbackAssignmentModal, { type AssignmentTask } from './CallbackAssignmentModal';
 import Button from '../ui/Button';
 import { LoadFailedState } from '../ui/EmptyState';
 import SectionCard from '../ui/SectionCard';
 
 const PREVIEW_SIZE = 6;
+type CallbackView = 'attention' | 'all';
 const linkClass = 'inline-flex min-h-11 max-w-full items-center rounded font-medium text-crx-green hover:underline focus-visible:ring-2 focus-visible:ring-crx-green';
 const shortDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const contactDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/Chicago' });
@@ -65,18 +67,18 @@ async function readQuoteCallbacks(quoteIds: string[]) {
   return { byQuote, error: null };
 }
 
-async function readCallbacks(userId: string, isAdmin: boolean, entityTypes: string[]) {
-  const result = await fetchAllRows((from, to) => {
-    let query = supabase.from('team_notes')
-      .select('id, title, due_date, assigned_to, linked_entity_type, linked_entity_id', { count: 'exact' })
-      .eq('note_type', 'todo').eq('is_completed', false).is('deleted_at', null)
-      .in('linked_entity_type', entityTypes).not('linked_entity_id', 'is', null);
-    if (!isAdmin) query = query.eq('assigned_to', userId);
-    return pageWithList(query.order('due_date', { nullsFirst: false }).order('id').range(from, to));
-  });
-  if (result.error || !result.data) throw result.error ?? new Error('Missing callback list');
-  const all = result.data;
-  const rows = all.slice(0, PREVIEW_SIZE);
+async function readCallbacks({ userId, isAdmin, entityTypes, page, overdueBefore }: {
+  userId: string; isAdmin: boolean; entityTypes: string[]; page: number; overdueBefore: string | null;
+}) {
+  let query = supabase.from('team_notes')
+    .select('id, title, due_date, assigned_to, linked_entity_type, linked_entity_id, updated_at', { count: 'exact' })
+    .eq('note_type', 'todo').eq('is_completed', false).is('deleted_at', null)
+    .in('linked_entity_type', entityTypes).not('linked_entity_id', 'is', null);
+  if (!isAdmin) query = query.eq('assigned_to', userId);
+  if (overdueBefore) query = query.or(`assigned_to.is.null,due_date.lt.${overdueBefore}`);
+  const from = page * PREVIEW_SIZE;
+  const { data: rows, count, error } = await query.order('due_date', { nullsFirst: false }).order('id').range(from, from + PREVIEW_SIZE - 1);
+  if (error || !rows || count === null) throw error ?? new Error('Missing callback list');
   const farmIds = rows.flatMap((row) => row.linked_entity_type === 'customer' && row.linked_entity_id ? [row.linked_entity_id] : []);
   const quoteIds = rows.flatMap((row) => row.linked_entity_type === 'quote' && row.linked_entity_id ? [row.linked_entity_id] : []);
   const [directory, farms, quotes] = await Promise.all([
@@ -87,7 +89,7 @@ async function readCallbacks(userId: string, isAdmin: boolean, entityTypes: stri
   const detailsUnavailable = reportContextError(directory.error ?? farms?.error ?? quotes?.error);
   const farmNames = new Map(farms?.data?.map((row) => [row.id, row.farm_name]));
   const quoteDetails = new Map(quotes?.data?.map((row) => [row.id, row]));
-  return { rows, total: all.length, names: directory.names, farmNames, quoteDetails, detailsUnavailable };
+  return { rows, total: count, names: directory.names, farmNames, quoteDetails, detailsUnavailable };
 }
 
 function assigneeLabel(id: string | null, names: Map<string, string>) {
@@ -103,9 +105,20 @@ function dueLabel(dueDate: string | null, today: string) {
 }
 
 type CallbackListData = Awaited<ReturnType<typeof readCallbacks>>;
+type CallbackRow = CallbackListData['rows'][number];
 
-function CallbackRows({ list, today }: { list: CallbackListData; today: string }) {
-  if (!list.total) return <p className="py-2 text-sm text-secondary">No open callbacks.</p>;
+function hasLinkedRecord(row: CallbackRow, list: CallbackListData): row is AssignmentTask {
+  if (!row.linked_entity_id) return false;
+  return (row.linked_entity_type === 'quote' && list.quoteDetails.has(row.linked_entity_id))
+    || (row.linked_entity_type === 'customer' && list.farmNames.has(row.linked_entity_id));
+}
+
+function CallbackRows({ list, today, onAssign, view }: {
+  list: CallbackListData; today: string; onAssign?: (task: AssignmentTask) => void; view?: CallbackView;
+}) {
+  if (!list.rows.length) return <p className="py-2 text-sm text-secondary">
+    {list.total ? 'No callbacks on this page.' : view === 'attention' ? 'No overdue or unassigned callbacks.' : 'No open callbacks.'}
+  </p>;
   return (
     <>
       <ul className="divide-y divide-gray-100">
@@ -123,12 +136,41 @@ function CallbackRows({ list, today }: { list: CallbackListData; today: string }
                   {dueLabel(row.due_date, today)}
                 </span>
               </p>
+              {onAssign && hasLinkedRecord(row, list) && (
+                <Button variant="secondary" size="sm" className="mb-2 min-h-11" onClick={() => onAssign(row)}
+                  aria-label={`${row.assigned_to ? 'Reassign' : 'Assign'} ${row.title}`}>
+                  {row.assigned_to ? 'Reassign' : 'Assign'}
+                </Button>
+              )}
             </li>
           );
         })}
       </ul>
-      {list.total > list.rows.length && <p className="pt-2 text-sm text-secondary">Showing {list.rows.length} of {list.total} open callbacks.</p>}
+      {!view && list.total > list.rows.length && <p className="pt-2 text-sm text-secondary">Showing {list.rows.length} of {list.total} open callbacks.</p>}
     </>
+  );
+}
+
+function CallbackPager({ page, total, onPage }: { page: number; total: number; onPage: (page: number) => void }) {
+  if (!page && total <= PREVIEW_SIZE) return null;
+  return (
+    <nav aria-label="Team callbacks pages" className="flex flex-wrap items-center justify-between gap-2 pt-2">
+      <Button variant="secondary" size="sm" className="min-h-11" disabled={page === 0} onClick={() => onPage(page - 1)}>Previous page</Button>
+      <span className="text-sm text-secondary">Page {page + 1}</span>
+      <Button variant="secondary" size="sm" className="min-h-11" disabled={(page + 1) * PREVIEW_SIZE >= total}
+        onClick={() => onPage(page + 1)}>Next page</Button>
+    </nav>
+  );
+}
+
+function CallbackViewButtons({ view, onView }: { view: CallbackView; onView: (view: CallbackView) => void }) {
+  return (
+    <div className="flex flex-wrap gap-2 py-2" role="group" aria-label="Filter team callbacks">
+      {(['attention', 'all'] as const).map((option) => (
+        <Button key={option} variant={view === option ? 'primary' : 'secondary'} size="sm" className="min-h-11"
+          aria-pressed={view === option} onClick={() => onView(option)}>{option === 'attention' ? 'Needs attention' : 'All open'}</Button>
+      ))}
+    </div>
   );
 }
 
@@ -201,22 +243,49 @@ function freshData<T>(state: LoadState<T>): T | null {
   return state.status === 'loaded' && !state.stale ? state.data : null;
 }
 
+function TeamCallbacksPanel({ userId, isAdmin, entityTypes, refreshToken }: {
+  userId: string; isAdmin: boolean; entityTypes: string[]; refreshToken: number;
+}) {
+  const [view, setView] = useState<CallbackView>('attention');
+  const [managerPage, setManagerPage] = useState(0);
+  const [assignmentTask, setAssignmentTask] = useState<AssignmentTask | null>(null);
+  const today = localToday();
+  const page = isAdmin ? managerPage : 0;
+  const overdueBefore = isAdmin && view === 'attention' ? today : null;
+  const callbacks = useLoad(entityTypes.length ? `${userId}:${isAdmin}:${entityTypes.join(',')}:${overdueBefore ?? ''}:${page}` : null,
+    () => readCallbacks({ userId, isAdmin, entityTypes, page, overdueBefore }), { refreshToken });
+  const data = freshData(callbacks);
+
+  return (
+    <FollowUpPanel title={isAdmin ? 'Team callbacks' : 'My callbacks'} subject="callbacks" state={callbacks}
+      detailsUnavailable={data?.detailsUnavailable} link={{ to: '/team-board', label: 'Team Board' }}>
+      {isAdmin && <CallbackViewButtons view={view} onView={(next) => { setView(next); setManagerPage(0); }} />}
+      {data && <CallbackRows list={data} today={today} view={isAdmin ? view : undefined}
+        onAssign={isAdmin && callbacks.status === 'loaded' && !callbacks.refreshing ? setAssignmentTask : undefined} />}
+      {isAdmin && <CallbackPager page={page} total={data?.total ?? 0} onPage={setManagerPage} />}
+      {isAdmin && assignmentTask && (
+        <CallbackAssignmentModal task={assignmentTask} onClose={() => {
+          setAssignmentTask(null);
+          if (page) setManagerPage(0);
+          else void callbacks.reload();
+        }} />
+      )}
+    </FollowUpPanel>
+  );
+}
+
 export default function SalesFollowUps({ profile, deniedPages }: { profile: Pick<Profile, 'id' | 'role'>; deniedPages: string[] }) {
   const { id: userId, role } = profile;
   const canOpenQuotes = hasPageAccess(role, deniedPages, 'quotes');
   const canOpenCustomers = hasPageAccess(role, deniedPages, 'customers');
   const canReadStaleQuotes = canOpenQuotes && hasPageAccess(role, deniedPages, 'call-lists');
-  const isAdmin = role === 'admin';
   const entityTypes = [...(canOpenCustomers ? ['customer'] : []), ...(canOpenQuotes ? ['quote'] : [])];
   const staleQuotes = useLoad(canReadStaleQuotes ? `${userId}:${role}` : null, readStaleQuotes);
-  const callbacks = useLoad(entityTypes.length ? `${userId}:${role}:${entityTypes.join(',')}` : null,
-    () => readCallbacks(userId, isAdmin, entityTypes));
+  const [callbackRefresh, setCallbackRefresh] = useState(0);
   const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null);
-  const today = localToday();
-  const callbackData = freshData(callbacks);
   const quoteData = freshData(staleQuotes);
   const selectedQuote = quoteData?.rows.find((row) => row.quote_id === selectedQuoteId);
-  const refreshLists = () => { void callbacks.reload(); void staleQuotes.reload(); };
+  const refreshLists = () => { setCallbackRefresh((value) => value + 1); void staleQuotes.reload(); };
 
   async function scheduleCallback(row: StaleQuoteRow) {
     const refreshed = await staleQuotes.reload();
@@ -229,10 +298,7 @@ export default function SalesFollowUps({ profile, deniedPages }: { profile: Pick
   return (
     <SectionCard id="cockpit-sales-followups" title="Sales Follow-ups" icon={<ClipboardList className="h-5 w-5" />}>
       <div className="grid grid-cols-1 divide-y divide-gray-200 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-        <FollowUpPanel title={isAdmin ? 'Team callbacks' : 'My callbacks'} subject="callbacks" state={callbacks}
-          detailsUnavailable={callbackData?.detailsUnavailable} link={{ to: '/team-board', label: 'Team Board' }}>
-          {callbackData && <CallbackRows list={callbackData} today={today} />}
-        </FollowUpPanel>
+        <TeamCallbacksPanel userId={userId} isAdmin={role === 'admin'} entityTypes={entityTypes} refreshToken={callbackRefresh} />
         <FollowUpPanel title="Stale quotes" subject="stale quotes" state={staleQuotes}
           detailsUnavailable={quoteData?.detailsUnavailable} link={{ to: '/call-lists?list=stale-quotes', label: 'View Call Lists' }}>
           {staleQuotes.status === 'loaded' && quoteData && (
@@ -244,7 +310,8 @@ export default function SalesFollowUps({ profile, deniedPages }: { profile: Pick
         <QuickTaskModal
           open callbackOnly
           entityType="quote" entityId={selectedQuote.quote_id}
-          prefillTitle={`Follow up on quote #${selectedQuote.quote_number}`}
+          // Team Board shows titles to every role; the quote number stays behind the quote link (Sol r3).
+          prefillTitle="Follow up on a stale quote"
           prefillAssignee={quoteData.directoryUnavailable || quoteData.names.has(selectedQuote.assigned_sales_rep ?? '')
             ? selectedQuote.assigned_sales_rep ?? '' : ''}
           onCreated={refreshLists}

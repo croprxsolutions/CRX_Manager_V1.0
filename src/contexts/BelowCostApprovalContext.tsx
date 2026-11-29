@@ -4,6 +4,7 @@ import { useToast } from '../components/ui/Toast';
 import {
   BelowCostApprovalHandledError,
   parseBelowCostApprovalError,
+  reasonBoundToShownList,
   type BelowCostApprovalRunner,
   type BelowCostApprovalDetail,
 } from '../lib/belowCostApproval';
@@ -41,34 +42,41 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
   const runWithBelowCostApproval = useCallback(async <T,>(
     attempt: (reason: string | null, detail: BelowCostApprovalDetail | null) => PromiseLike<T>,
   ): Promise<T> => {
-    let firstResult: T;
-    try {
-      firstResult = await attempt(null, null);
-    } catch (error: unknown) {
-      const parsed = parseBelowCostApprovalError(error);
-      if (!parsed) throw error;
-      firstResult = { error } as T;
-    }
+    let reason: string | null = null;
+    let detail: BelowCostApprovalDetail | null = null;
+    // Loops only while an admin approves each new list: a retry whose list changed since the prompt
+    // is refused with the new list (#2617, "refuse if changed"), and that list is shown again.
+    for (;;) {
+      let result: T;
+      try {
+        result = await attempt(reason, detail);
+      } catch (error: unknown) {
+        if (!parseBelowCostApprovalError(error)) throw error;
+        result = { error } as T;
+      }
 
-    const responseError = firstResult && typeof firstResult === 'object' && 'error' in firstResult
-      ? (firstResult as { error?: unknown }).error
-      : null;
-    const parsed = parseBelowCostApprovalError(responseError);
-    if (!parsed) return firstResult;
+      const responseError = result && typeof result === 'object' && 'error' in result
+        ? (result as { error?: unknown }).error
+        : null;
+      const parsed = parseBelowCostApprovalError(responseError);
+      if (!parsed) return result;
 
-    const product = parsed.detail?.product_name || 'this product';
-    if (parsed.kind === 'admin') {
-      toast('error', `Below-cost price requires an admin. Ask an active admin to complete this save for ${product}.`);
-      throw new BelowCostApprovalHandledError();
+      const product = parsed.detail?.product_name || 'this product';
+      if (parsed.kind === 'admin') {
+        toast('error', `Below-cost price requires an admin. Ask an active admin to complete this save for ${product}.`);
+        throw new BelowCostApprovalHandledError();
+      }
+      if (parsed.kind === 'context') {
+        const operation = parsed.detail?.operation || 'unknown operation';
+        toast('error', `Below-cost approval could not be started for ${product}. Database wiring is missing for ${operation}.`);
+        throw new BelowCostApprovalHandledError();
+      }
+      if (reason) toast('warning', 'Prices, costs or quantities changed since you approved. Nothing was saved. Review the new list.');
+      const typed = await requestReason(parsed.detail);
+      if (!typed) throw new BelowCostApprovalHandledError();
+      detail = parsed.detail;
+      reason = reasonBoundToShownList(typed, detail);
     }
-    if (parsed.kind === 'context') {
-      const operation = parsed.detail?.operation || 'unknown operation';
-      toast('error', `Below-cost approval could not be started for ${product}. Database wiring is missing for ${operation}.`);
-      throw new BelowCostApprovalHandledError();
-    }
-    const reason = await requestReason(parsed.detail);
-    if (!reason) throw new BelowCostApprovalHandledError();
-    return attempt(reason, parsed.detail);
   }, [requestReason, toast]);
 
   const value = useMemo(() => ({ runWithBelowCostApproval }), [runWithBelowCostApproval]);

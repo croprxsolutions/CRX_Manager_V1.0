@@ -95,6 +95,7 @@ function parseDetail(raw: string): BelowCostApprovalDetail | null {
       // A line the screen cannot show exactly (bad shape, or cents beyond JavaScript's safe range) still counts.
       more_count: (nullableInteger(detail.more_count) ?? 0) + rawLines.length - lines.length,
       total_shortfall_cents: nullableInteger(detail.total_shortfall_cents),
+      shown: typeof detail.shown === 'string' && /^[0-9a-f]{32}$/.test(detail.shown) ? detail.shown : null,
     };
   } catch {
     return null;
@@ -123,8 +124,9 @@ export function parseBelowCostApprovalError(error: unknown): BelowCostApprovalEr
 
 const APPROVAL_NOTE_PREFIX = 'Below-cost approved:';
 
+// The database reads the first approval line, so an older one left in the notes would win over this one (#2617).
 function appendApprovalNote(notes: unknown, reason: string): string {
-  const base = typeof notes === 'string' ? notes.trim() : '';
+  const base = typeof notes === 'string' ? stripBelowCostApprovalNote(notes) ?? '' : '';
   const marker = `${APPROVAL_NOTE_PREFIX} ${reason.replace(/\s+/g, ' ').trim()}`;
   return base ? `${base}\n${marker}` : marker;
 }
@@ -162,6 +164,14 @@ type BelowCostOperation =
 export type BelowCostApprovalRunner = <T>(
   attempt: (reason: string | null, detail: BelowCostApprovalDetail | null) => PromiseLike<T>,
 ) => Promise<T>;
+
+/**
+ * The reason to send for an approval typed against `detail`: ends with " [shown:<fingerprint>]" when
+ * the refusal carried one, so the database saves only if the list is still the one shown (#2617).
+ */
+export function reasonBoundToShownList(reason: string, detail: BelowCostApprovalDetail | null): string {
+  return detail?.shown ? `${reason} [shown:${detail.shown}]` : reason;
+}
 
 /** Add a fresh approval reason using the authoritative wrapper's exact transport. */
 export function withBelowCostReason<T extends Record<string, unknown>>(

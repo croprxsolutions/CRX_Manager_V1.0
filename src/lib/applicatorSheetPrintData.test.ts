@@ -16,7 +16,7 @@ vi.mock('./db', () => ({
 vi.mock('./jobMapImages', () => ({ fetchJobMapImages: vi.fn(), fetchJobFieldLocations: vi.fn(async () => new Map()) }));
 vi.mock('./fieldMarkerData', () => ({ MARKER_REQUEST_TIMEOUT_MS: 15_000, readFieldMarkers: vi.fn() }));
 
-import { fetchApplicatorSheetBillingSplits, INCOMPLETE_PRINT_FIELDS, prepareApplicatorSheetPrintData } from './applicatorSheetPrintData';
+import { describeApplicatorPrintFailure, fetchApplicatorSheetBillingSplits, INCOMPLETE_PRINT_FIELDS, prepareApplicatorSheetPrintData } from './applicatorSheetPrintData';
 import { DEFAULT_APPLICATOR_PRINT_OPTIONS } from './applicatorPrintOptions';
 import { readFieldMarkers } from './fieldMarkerData';
 import { fetchJobMapImages } from './jobMapImages';
@@ -104,10 +104,25 @@ it.each([
     vehicle_name: null, total_acres: 1, loader_comment: null, products: [],
     fields: [{ field_id: 'a', stop: 1, field_name: 'A', county: null, state: null, acres: 1, crop: null, pest: null }],
   };
-  await expect(prepareApplicatorSheetPrintData('job-1', data, DEFAULT_APPLICATOR_PRINT_OPTIONS))
-    .rejects.toThrow(INCOMPLETE_PRINT_FIELDS);
+  const failure = await prepareApplicatorSheetPrintData('job-1', data, DEFAULT_APPLICATOR_PRINT_OPTIONS)
+    .catch((cause: unknown) => cause);
+  expect(describeApplicatorPrintFailure(failure, 'Failed to print')).toEqual({
+    message: error ? 'Could not read the saved fields. Try printing again.' : INCOMPLETE_PRINT_FIELDS,
+    report: Boolean(error),
+  });
+  expect(describeApplicatorPrintFailure(failure, data.job_number, 'batch')).toEqual({
+    message: error ? 'JOB-INCOMPLETE (saved fields could not be read)' : 'JOB-INCOMPLETE (could not verify saved fields)',
+    report: Boolean(error),
+  });
   expect(readFieldMarkers).not.toHaveBeenCalled();
   expect(fetchJobMapImages).not.toHaveBeenCalled();
+});
+
+it('keeps an unexpected batch print failure reportable with the job number', () => {
+  expect(describeApplicatorPrintFailure(new Error('PDF generation failed'), 'JOB-UNEXPECTED', 'batch')).toEqual({
+    message: 'JOB-UNEXPECTED',
+    report: true,
+  });
 });
 
 it('settles queued fields and labels them unchecked at the shared hazard cutoff', async () => {

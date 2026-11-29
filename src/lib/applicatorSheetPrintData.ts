@@ -13,6 +13,20 @@ import { fieldObstacleName, fieldObstaclePinIdentity, isFieldObstaclePoint } fro
 import type { FieldObstacle } from '../types';
 
 export const INCOMPLETE_PRINT_FIELDS = 'Could not verify every saved field and its route order. Refresh the job before printing.';
+const UNAVAILABLE_PRINT_FIELDS = 'Could not read the saved fields. Try printing again.';
+
+class ApplicatorPrintFieldsError extends Error {
+  constructor(readonly reason: 'changed' | 'unavailable') {
+    super(reason === 'changed' ? INCOMPLETE_PRINT_FIELDS : UNAVAILABLE_PRINT_FIELDS);
+  }
+}
+
+export function describeApplicatorPrintFailure(error: unknown, fallback: string, mode: 'single' | 'batch' = 'single') {
+  if (!(error instanceof ApplicatorPrintFieldsError)) return { message: fallback, report: true };
+  const report = error.reason === 'unavailable';
+  const batchReason = report ? 'saved fields could not be read' : 'could not verify saved fields';
+  return { message: mode === 'batch' ? `${fallback} (${batchReason})` : error.message, report };
+}
 
 interface ApplicationRecordJoin {
   application_date: string;
@@ -315,18 +329,19 @@ async function verifySavedPrintFields(jobId: string, fields: ApplicatorSheetData
     .select('field_id,sort_order', { count: 'exact' })
     .eq('job_id', jobId)
     .abortSignal(AbortSignal.timeout(MARKER_REQUEST_TIMEOUT_MS));
+  if (error || !saved || count === null) throw new ApplicatorPrintFieldsError('unavailable');
   const fieldIds = new Set(fields.map(({ field_id }) => field_id));
-  if (error || !saved || count !== fields.length || saved.length !== count || fieldIds.size !== count
+  if (count !== fields.length || saved.length !== count || fieldIds.size !== count
     || saved.some(({ field_id }) => !field_id || !fieldIds.has(field_id))) {
-    throw new Error(INCOMPLETE_PRINT_FIELDS);
+    throw new ApplicatorPrintFieldsError('changed');
   }
   const savedOrder = new Map(saved.map(({ field_id, sort_order }) => [field_id, sort_order ?? 0] as const));
-  if (savedOrder.size !== count) throw new Error(INCOMPLETE_PRINT_FIELDS);
+  if (savedOrder.size !== count) throw new ApplicatorPrintFieldsError('changed');
   // Tied values (including quote-created jobs) have no saved order within the tie.
   let previousOrder = -Infinity;
   for (const { field_id } of fields) {
     const order = savedOrder.get(field_id ?? '') ?? 0;
-    if (order < previousOrder) throw new Error(INCOMPLETE_PRINT_FIELDS);
+    if (order < previousOrder) throw new ApplicatorPrintFieldsError('changed');
     previousOrder = order;
   }
 }

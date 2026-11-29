@@ -28,7 +28,7 @@ import { generateLoaderWorksheetBatchPdf, generateLoaderWorksheetPdf } from '../
 import { fetchApplicatorSheetData, fetchChemicalApplicationReportData } from '../lib/chemicalApplicationReportFetch';
 import { generateChemicalApplicationReportPdf } from '../lib/chemicalApplicationReportPdf';
 import { generateApplicatorSheetPdf } from '../lib/applicatorSheetPdf';
-import { INCOMPLETE_PRINT_FIELDS, prepareApplicatorSheetPrintData } from '../lib/applicatorSheetPrintData';
+import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData } from '../lib/applicatorSheetPrintData';
 import { loadApplicatorPrintOptions } from '../lib/applicatorPrintOptions';
 import { parseCustomConfig, SHEET_FORMAT_LABELS, type ApplicatorSheetCustomConfig } from '../lib/applicatorSheetData';
 import { fetchChemicalSummaryData } from '../lib/chemicalSummaryReportFetch';
@@ -1220,12 +1220,11 @@ export default function Jobs() {
       if (profile) logActivity({ event: 'applicator_sheet_printed', description: `Original Applicator Report generated for job ${data.job_number}`, performedBy: profile.id, entityType: 'job', entityId: jobId });
       toast('success', 'Applicator sheet generated');
     } catch (err) {
-      if (err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS) {
-        toast('error', err.message);
-      } else {
+      const failure = describeApplicatorPrintFailure(err, sanitizeError(err));
+      if (failure.report) {
         Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_applicator_sheet' } });
-        toast('error', sanitizeError(err));
       }
+      toast('error', failure.message);
     } finally {
       setRowSheetId(null);
     }
@@ -1266,13 +1265,9 @@ export default function Jobs() {
           });
           printedIds.push(job.id);
         } catch (err) {
-          const incomplete = err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS;
-          if (incomplete) {
-            failedJobNumbers.push(`${job.job_number} (could not verify saved fields)`);
-            continue;
-          }
-          failedJobNumbers.push(job.job_number);
-          if (!reportedUnexpectedFailure) {
+          const failure = describeApplicatorPrintFailure(err, job.job_number, 'batch');
+          failedJobNumbers.push(failure.message);
+          if (failure.report && !reportedUnexpectedFailure) {
             reportedUnexpectedFailure = true;
             Sentry.captureException(toSentryError(err), {
               extra: { context: 'jobs_bulk_applicator_sheets', job_id: job.id, job_number: job.job_number },

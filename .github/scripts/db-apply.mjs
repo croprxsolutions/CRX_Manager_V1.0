@@ -28,7 +28,16 @@ BEGIN
     WHERE p.oid IS NULL OR p.prokind <> 'f' OR p.prorettype <> 'jsonb'::regtype
       OR p.proowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
       OR p.provolatile::text <> expected.volatility OR p.prosecdef
-      OR (p.proconfig @> ARRAY['search_path=public, pg_temp']) IS DISTINCT FROM true
+      OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+      OR EXISTS (
+        SELECT 1 FROM pg_catalog.pg_proc other
+        WHERE other.pronamespace = p.pronamespace AND other.proname = p.proname AND other.oid <> p.oid
+      )
+      OR p.proacl IS NULL
+      OR EXISTS (
+        SELECT 1 FROM pg_catalog.aclexplode(p.proacl) a
+        WHERE a.grantee <> p.proowner AND (a.grantee <> 'authenticated'::regrole OR a.is_grantable)
+      )
       OR pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE') IS DISTINCT FROM true
       OR pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE')
       OR pg_catalog.has_function_privilege('service_role', p.oid, 'EXECUTE')
@@ -120,6 +129,7 @@ export function stagingStockSplitMigration(stems, read, oneShots = new Set()) {
   if (stem && (oneShots.has(stem) || isNoTransaction(read(stem)))) {
     throw new Error('STOPPED: staging stock split must run in its ledger transaction');
   }
+  // Split stock binds the project marker to the current apply transaction.
   return stem ? { stem, replayContext: `${APPLY_TX_MARKER} ${STOCK_SPLIT_MARKER}` } : null;
 }
 

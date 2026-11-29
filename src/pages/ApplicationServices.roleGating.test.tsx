@@ -176,14 +176,14 @@ describe('ApplicationServices cost gating', () => {
     expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load application service costs');
   });
 
-  it('shows the billing and outside company columns while their data is unavailable', async () => {
+  it('hides the billing and outside company columns until the database lane is ready', async () => {
     H.role.current = 'sales_rep';
     await renderPage();
 
     expect(await screen.findByText('Y-Drop Nitrogen')).toBeTruthy();
-    expect(screen.getByText('Billed by CRX')).toBeTruthy();
-    expect(screen.getByText('Outside Company')).toBeTruthy();
-    expect(screen.getAllByText('Not available yet')).toHaveLength(2);
+    expect(screen.queryByText('Billed by CRX')).toBeNull();
+    expect(screen.queryByText('Outside Company')).toBeNull();
+    expect(screen.queryByText('Not available yet')).toBeNull();
     expect(H.toast).not.toHaveBeenCalled();
     expect(H.billingRead).toHaveBeenCalledWith(['svc-1'], false);
   });

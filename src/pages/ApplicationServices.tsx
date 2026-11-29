@@ -285,9 +285,11 @@ export default function ApplicationServices() {
   // Non-admins never receive cost_per_acre_cents -- the column grant is revoked and
   // the RPC above is not called for them -- so the column would be a wall of '-'.
   // Drop it rather than advertise a figure they cannot see.
-  const visibleColumns = isAdmin
-    ? dataColumns
-    : dataColumns.filter((c) => c.key !== 'cost_per_acre_cents');
+  const billingColumnKeys = ['billsCustomer', 'outsideVendorName'];
+  const visibleColumns = dataColumns.filter((c) =>
+    (isAdmin || c.key !== 'cost_per_acre_cents')
+    // Until the database lane lands these settings, the columns would read "Not available yet" on every row.
+    && (APPLICATION_SERVICE_BILLING_DB_READY || !billingColumnKeys.includes(String(c.key))));
   const columns = canBulkAction ? [checkboxCol, ...visibleColumns] : visibleColumns;
 
   return (

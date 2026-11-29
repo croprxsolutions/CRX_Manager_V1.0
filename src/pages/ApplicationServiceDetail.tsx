@@ -381,7 +381,7 @@ export default function ApplicationServiceDetail() {
         {isAdmin && <Input label="Cost / Acre ($)" type="number" step="0.01" min={0} value={form.cost_per_acre} onChange={(e) => updateField('cost_per_acre', e.target.value)} placeholder={costKnown ? 'e.g. 6.50' : 'Unavailable'} disabled={!costKnown} error={costKnown ? undefined : 'Could not load the current cost — editing is locked so it cannot be overwritten. Reload to try again.'} />}
         <Input label="Sort Order" type="number" value={form.sort_order} onChange={(e) => updateField('sort_order', e.target.value)} placeholder="0" />
         <div><label className="block text-sm font-medium text-nav-dark mb-1">Status</label><select value={form.is_active ? 'active' : 'inactive'} onChange={(e) => updateField('is_active', e.target.value === 'active')} className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
-        <ApplicationServiceBillingFields
+        {APPLICATION_SERVICE_BILLING_DB_READY && <ApplicationServiceBillingFields
           billsCustomer={form.bills_customer}
           outsideVendorId={form.outside_vendor_id}
           billingAvailable={billingControlsAvailable}
@@ -390,7 +390,7 @@ export default function ApplicationServiceDetail() {
           existingOutsideVendor={existingOutsideVendor}
           onBillsCustomerChange={(value) => updateField('bills_customer', value)}
           onOutsideVendorChange={(value) => updateField('outside_vendor_id', value)}
-        />
+        />}
       </div></Card>
       </fieldset>
 

@@ -177,8 +177,8 @@ export default function PaymentAllocation() {
   // Customer: the shared customer box (type to search, arrow keys, Enter to choose).
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerOption | null>(null);
   // Read when a late refusal lands: it reloads the list only if that customer is still the one on screen.
+  // Set with the customer itself (not after render), so a reply landing mid-switch already sees the new one.
   const selectedCustomerIdRef = useRef<string | null>(null);
-  useEffect(() => { selectedCustomerIdRef.current = selectedCustomer?.id ?? null; }, [selectedCustomer]);
   // What the customer box shows while it is being edited; null once a pick, blur or Escape settles it.
   const [customerBoxText, setCustomerBoxText] = useState<string | null>(null);
   // A customer chosen in the box sends the cursor straight to the check amount.
@@ -320,6 +320,7 @@ export default function PaymentAllocation() {
       setPaymentDateInput(startingPaymentDate);
       setPaymentDateRefused(null);
     }
+    selectedCustomerIdRef.current = c.id;
     setSelectedCustomer(c);
     prepayReadSeq.current += 1;
     setPrepayBalanceCents(c.prepay_balance_cents);
@@ -333,6 +334,7 @@ export default function PaymentAllocation() {
     invoiceLoadSeq.current += 1;
     setLoadingInvoices(false);
     setInvoicesFailed(false);
+    selectedCustomerIdRef.current = null;
     setSelectedCustomer(null);
     setCustomerBoxText(null);
     prepayReadSeq.current += 1;

@@ -46,6 +46,28 @@ type PickerProduct = Product & ProductOptionPresentationModel;
 // Thrown inside loadTicketData when a newer load has started; it is not an error.
 const STALE_TICKET_LOAD = Symbol('stale blend ticket load');
 
+type UndoFilingResult = {
+  status?: string; inventory_transactions_reversed?: number; kept_on_job_lines?: number; over_taken_lines?: number;
+} | null;
+
+/** The toast after Undo Filing (reverse_application_record's result). */
+function undoFilingMessage(result: UndoFilingResult, hasJob: boolean): ['info' | 'success', string] {
+  // not_found / already_reversed: this call changed no stock; the page reloads to show the current state.
+  if (result?.status !== 'reversed') return ['info', 'This filing was already undone or removed; no stock changed. Refreshing the page.'];
+  const notes = [
+    (result.kept_on_job_lines ?? 0) > 0 && 'Some stock stays with the linked job.',
+    (result.over_taken_lines ?? 0) > 0 && 'Extra stock other tickets for the job had taken is back in Main Warehouse.',
+  ].filter(Boolean);
+  if (notes.length > 0) return ['success', `Filing undone. ${notes.join(' ')} The lines are flagged for review in inventory.`];
+  // A ticket its job had already counted took nothing, so undoing it moves nothing (Sol r6); name a job only if there is one (Sol r8).
+  if (result.inventory_transactions_reversed === 0) {
+    return ['success', hasJob
+      ? 'Filing undone. No stock changed: this ticket had not taken any (its linked job had already counted it).'
+      : 'Filing undone. No stock changed: this ticket had not taken any stock.'];
+  }
+  return ['success', 'Filing undone. The ticket’s stock is back in Main Warehouse.'];
+}
+
 export function BlendTicketDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -1088,28 +1110,10 @@ export function BlendTicketDetail() {
       // deleted record on the next Create App Record instead of filing again (Codex P2 on #2679).
       // Only while this ticket is on screen: the key is screen-wide, and another ticket's pending filing may own it (Luna r8).
       if (routeIdRef.current === undoRouteId) appRecordIdem.resetKey();
-      const result = data as {
-        status?: string; inventory_transactions_reversed?: number; kept_on_job_lines?: number; over_taken_lines?: number;
-      } | null;
+      const result = data as UndoFilingResult;
       // reverse_application_record writes its own application_record_reversed activity entry.
-      if (result?.status !== 'reversed') {
-        // not_found / already_reversed: this call changed no stock; reload to show the current state.
-        toast('info', 'This filing was already undone or removed; no stock changed. Refreshing the page.');
-      } else {
-        const notes = [
-          (result.kept_on_job_lines ?? 0) > 0 && 'Some stock stays with the linked job.',
-          (result.over_taken_lines ?? 0) > 0 && 'Extra stock other tickets for the job had taken is back in Main Warehouse.',
-        ].filter(Boolean);
-        // A ticket its job had already counted took nothing, so undoing it moves nothing (Sol r6).
-        const movedNothing = notes.length === 0 && result.inventory_transactions_reversed === 0;
-        toast('success', notes.length > 0
-          ? `Filing undone. ${notes.join(' ')} The lines are flagged for review in inventory.`
-          : movedNothing
-            ? (ticket.job_id
-              ? 'Filing undone. No stock changed: this ticket had not taken any (its linked job had already counted it).'
-              : 'Filing undone. No stock changed: this ticket had not taken any stock.')
-            : 'Filing undone. The ticket’s stock is back in Main Warehouse.');
-      }
+      const [level, message] = undoFilingMessage(result, Boolean(ticket.job_id));
+      toast(level, message);
       // Moved to another ticket meanwhile: reloading would put this ticket's data on that ticket's screen.
       if (routeIdRef.current === undoRouteId) await loadTicketData();
     } catch (err: unknown) {

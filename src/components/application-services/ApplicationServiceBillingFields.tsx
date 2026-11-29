@@ -1,4 +1,4 @@
-import type { ApplicationServiceVendorChoice } from '../../lib/applicationServiceBilling';
+import { APPLICATION_SERVICE_BILLING_DB_READY, type ApplicationServiceVendorChoice } from '../../lib/applicationServiceBilling';
 
 interface Props {
   billsCustomer: boolean;
@@ -21,6 +21,8 @@ export default function ApplicationServiceBillingFields({
   onBillsCustomerChange,
   onOutsideVendorChange,
 }: Props) {
+  // Until the database lane lands these settings, show nothing rather than disabled controls.
+  if (!APPLICATION_SERVICE_BILLING_DB_READY) return null;
   const hasInactiveSelection = Boolean(
     outsideVendorId
     && existingOutsideVendor

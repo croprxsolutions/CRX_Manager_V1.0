@@ -189,8 +189,13 @@ export default function QuickTaskModal({
             value={content}
             onChange={(e) => setContent(e.target.value)}
             rows={3}
+            aria-describedby={`${fieldId}-audience`}
             className={selectClass}
           />
+          {/* Team Board is readable by every staff role, drivers included (Sol r4 on #2729). */}
+          <p id={`${fieldId}-audience`} className="mt-1 text-xs text-secondary">
+            Team Board is visible to all staff. Keep prices and quote details on the quote.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

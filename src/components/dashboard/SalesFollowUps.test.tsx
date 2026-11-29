@@ -266,6 +266,7 @@ describe('Sales follow-ups', () => {
       prefillAssignee="inactive-rep" onClose={vi.fn()} onCreated={onCreated} />);
     const save = screen.getByRole('button', { name: 'Save callback' });
     expect(save).toBeDisabled();
+    expect(screen.getByLabelText('Content')).toHaveAccessibleDescription('Team Board is visible to all staff. Keep prices and quote details on the quote.');
     finish({ data: names, error: null });
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);

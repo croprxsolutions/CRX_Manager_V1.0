@@ -1400,8 +1400,12 @@ export default function JobDetail() {
       if (profile) logActivity({ event: 'applicator_sheet_printed', description: `${SHEET_FORMAT_LABELS[format]} generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
       setPrintOptionsOpen(false);
     } catch (err) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'applicator_sheet_pdf' } });
-      toast('error', err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS ? INCOMPLETE_PRINT_FIELDS : 'Failed to generate field sheet');
+      if (err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS) {
+        toast('error', err.message);
+      } else {
+        Sentry.captureException(toSentryError(err), { extra: { context: 'applicator_sheet_pdf' } });
+        toast('error', 'Failed to generate field sheet');
+      }
     }
     setGeneratingSheet(null);
   };

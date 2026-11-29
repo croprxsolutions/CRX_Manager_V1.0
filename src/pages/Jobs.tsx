@@ -1220,8 +1220,12 @@ export default function Jobs() {
       if (profile) logActivity({ event: 'applicator_sheet_printed', description: `Original Applicator Report generated for job ${data.job_number}`, performedBy: profile.id, entityType: 'job', entityId: jobId });
       toast('success', 'Applicator sheet generated');
     } catch (err) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_applicator_sheet' } });
-      toast('error', err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS ? INCOMPLETE_PRINT_FIELDS : sanitizeError(err));
+      if (err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS) {
+        toast('error', err.message);
+      } else {
+        Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_applicator_sheet' } });
+        toast('error', sanitizeError(err));
+      }
     } finally {
       setRowSheetId(null);
     }

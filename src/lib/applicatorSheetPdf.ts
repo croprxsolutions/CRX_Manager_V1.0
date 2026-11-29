@@ -431,7 +431,9 @@ function drawFieldHazards(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(...GRAY);
-    const overviewNotice = data.maps?.perField.length
+    const overviewNotice = data.maps?.overviewTooDetailed
+      ? 'No overview picture: field boundaries too detailed'
+      : data.maps?.perField.length
       ? 'Overview map picture unavailable'
       : 'Overview map picture unavailable. Retry or check field boundaries.';
     doc.text(overviewNotice, margin, y);

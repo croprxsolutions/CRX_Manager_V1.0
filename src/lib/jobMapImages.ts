@@ -38,6 +38,7 @@ export interface JobFieldMapImage {
 
 export interface JobMapImages {
   overview: string | null;
+  overviewTooDetailed?: boolean;
   perField: JobFieldMapImage[];
   tooDetailedFields?: string[];
 }
@@ -807,6 +808,7 @@ async function collectJobMapImages(
         if (signal.aborted) return;
         result.overview = overview;
       } else {
+        result.overviewTooDetailed = true;
         console.warn('Skipping applicator-sheet overview map because its geometry exceeds Mapbox URL limits.');
       }
     }

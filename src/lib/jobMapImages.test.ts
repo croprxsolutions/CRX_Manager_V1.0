@@ -515,7 +515,7 @@ describe('fetchJobMapImages', () => {
 
     const result = await fetchJobMapImages('job-1', { hazards: noHazards });
 
-    expect(result).toEqual({ overview: null, perField: [], tooDetailedFields: ['field-1'] });
+    expect(result).toEqual({ overview: null, overviewTooDetailed: true, perField: [], tooDetailedFields: ['field-1'] });
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });

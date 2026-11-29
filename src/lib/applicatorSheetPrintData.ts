@@ -314,13 +314,14 @@ async function verifySavedPrintFields(jobId: string, fields: ApplicatorSheetData
   const { data: saved, count, error } = await supabase.from('job_fields')
     .select('field_id,sort_order', { count: 'exact' })
     .eq('job_id', jobId)
-    .abortSignal(AbortSignal.timeout(5_000));
+    .abortSignal(AbortSignal.timeout(MARKER_REQUEST_TIMEOUT_MS));
   const fieldIds = new Set(fields.map(({ field_id }) => field_id));
   if (error || !saved || count !== fields.length || saved.length !== count || fieldIds.size !== count
     || saved.some(({ field_id }) => !field_id || !fieldIds.has(field_id))) {
     throw new Error(INCOMPLETE_PRINT_FIELDS);
   }
   const savedOrder = new Map(saved.map(({ field_id, sort_order }) => [field_id, sort_order ?? 0] as const));
+  if (savedOrder.size !== count) throw new Error(INCOMPLETE_PRINT_FIELDS);
   let previousOrder = -Infinity;
   for (const { field_id } of fields) {
     const order = savedOrder.get(field_id ?? '') ?? 0;

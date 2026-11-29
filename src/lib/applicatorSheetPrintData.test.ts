@@ -133,9 +133,9 @@ it('settles queued fields and labels them unchecked at the shared hazard cutoff'
   }
 });
 
-it('stops before hazard reads when the same fields have been reordered on the saved job', async () => {
+it.each([['second', 'first'], ['first', 'first']])('stops before hazard reads when the saved route is %s, %s', async (first, second) => {
   vi.clearAllMocks();
-  mockFrom.mockReturnValue(savedFieldReply(['second', 'first']));
+  mockFrom.mockReturnValue(savedFieldReply([first, second]));
   const data: ApplicatorSheetData = {
     job_number: 'JOB-REORDERED', customers: [], scheduled_date: '', scheduled_time: null, applicator_name: null,
     vehicle_name: null, total_acres: 2, loader_comment: null, products: [],

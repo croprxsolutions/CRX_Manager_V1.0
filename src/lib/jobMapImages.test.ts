@@ -518,6 +518,35 @@ describe('fetchJobMapImages', () => {
     expect(result).toEqual({ overview: null, overviewTooDetailed: true, perField: [], tooDetailedFields: ['field-1'] });
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it('keeps all closeups when the combined overview cannot fit exact outlines', async () => {
+    setupRpc();
+    const rows = Array.from({ length: 12 }, (_, index) => {
+      const lng = -89 - index * 0.05;
+      const vertices = Array.from({ length: 32 }, (_, vertex) => {
+        const angle = vertex * Math.PI / 16;
+        return [lng + 0.015 * Math.cos(angle), 39 + 0.015 * Math.sin(angle)];
+      });
+      return {
+        ...makeRow(JSON.stringify({ type: 'Polygon', coordinates: [[...vertices, vertices[0]]] }), [lng, 39]),
+        id: 'field-' + index,
+        sort_order: index,
+      };
+    });
+    mockRpc.mockResolvedValue({ data: rows, error: null });
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(['png'], { type: 'image/png' }),
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const result = await fetchJobMapImages('job-1', { hazards: noHazards });
+
+    expect(result?.overviewTooDetailed).toBe(true);
+    expect(result?.overview).toBeNull();
+    expect(result?.perField.map(({ fieldId }) => fieldId)).toEqual(rows.map(({ id }) => id));
+    expect(mockFetch).toHaveBeenCalledTimes(rows.length);
+  });
 });
 
 describe('sprayNumbersByFieldId', () => {

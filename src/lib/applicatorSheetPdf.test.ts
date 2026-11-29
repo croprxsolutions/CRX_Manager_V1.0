@@ -354,7 +354,11 @@ describe('map pages only print', () => {
 
   it.each([false, true])('prints hidden hazards even without any map image (maps only: %s)', async (mapsOnly) => {
     const { default: autoTable } = await import('jspdf-autotable');
-    const data = makeSheetData({ maps: { overview: null, perField: [], tooDetailedFields: ['detailed-field'] }, fieldMapPagesRequested: true });
+    const data = makeSheetData({
+      maps: { overview: null, overviewTooDetailed: true, perField: [], tooDetailedFields: ['detailed-field'] },
+      fieldMapPagesRequested: true,
+      overviewMapRequested: true,
+    });
     const [field] = data.fields;
     data.fields = [
       { ...field, field_id: 'detailed-field', hazards: { complete: false, markers: [
@@ -380,6 +384,7 @@ describe('map pages only print', () => {
       ['2', 'South', 'Map picture unavailable for this stop'],
     ]);
     expect(mockDoc.addImage).not.toHaveBeenCalled();
+    expect(mockDoc.text).toHaveBeenCalledWith('No overview picture: field boundaries too detailed', 40, expect.any(Number));
     expect(mockDoc.save).toHaveBeenCalledOnce();
   });
   const maps = {

@@ -27,7 +27,9 @@ const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const CANDIDATE = path.join(MIGRATIONS, '20270227170000_job_completion_missing_stock_rows.sql');
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'job-completion-missing-stock-rows-reverse.sql');
-const FOLLOW_UPS = [];
+// #2679 re-creates next_application_record_number and complete_job but keeps the number lock where this proof
+// expects it; this proof checks the candidate as it shipped, so the later file is allowed, not replayed.
+const FOLLOW_UPS = [path.join(MIGRATIONS, '20270314150000_job_ticket_stock_count_once.sql')];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([
   '20260914100700_customer_document_bytes_server_only.sql',

@@ -310,7 +310,8 @@ export default function SalesFollowUps({ profile, deniedPages }: { profile: Pick
         <QuickTaskModal
           open callbackOnly
           entityType="quote" entityId={selectedQuote.quote_id}
-          prefillTitle={`Follow up on quote #${selectedQuote.quote_number}`}
+          // Team Board shows titles to every role; the quote number stays behind the quote link (Sol r3).
+          prefillTitle="Follow up on a stale quote"
           // A failed name lookup still prefills the rep; the modal rechecks them against active profiles.
           prefillAssignee={selectedQuote.assigned_sales_rep && (quoteData.namesUnavailable || quoteData.names.has(selectedQuote.assigned_sales_rep))
             ? selectedQuote.assigned_sales_rep : ''}

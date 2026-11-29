@@ -180,6 +180,8 @@ describe('Sales follow-ups', () => {
     expect(dialog).toBeVisible();
     // The quote's rep stays prefilled, so the callback is not saved as Unassigned (Taha LOW 1 on #2729).
     expect(within(dialog).getByLabelText('Assign To')).toHaveValue('rep');
+    // The default title never carries the quote number onto the shared Team Board.
+    expect(within(dialog).getByLabelText('Title')).toHaveValue('Follow up on a stale quote');
   });
 
   it('keeps quotes visible and disables scheduling if their callback lookup fails', async () => {

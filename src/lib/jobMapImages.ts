@@ -311,7 +311,7 @@ function positionsInGeometry(geometry: GeoJsonGeometry): Position[] {
   }
 }
 
-function boundaryFeature(field: ParsedJobField, includeFill: boolean, tolerance: number): BoundaryFeature {
+function boundaryFeature(field: ParsedJobField, includeFill: boolean, tolerance = 0): BoundaryFeature {
   const properties: Record<string, string | number> = {
     stroke: '#FFD700',
     'stroke-width': 3,

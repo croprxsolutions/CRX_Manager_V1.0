@@ -1267,8 +1267,12 @@ export default function Jobs() {
           printedIds.push(job.id);
         } catch (err) {
           const incomplete = err instanceof Error && err.message === INCOMPLETE_PRINT_FIELDS;
-          failedJobNumbers.push(incomplete ? `${job.job_number} (could not verify saved fields)` : job.job_number);
-          if (!incomplete && !reportedUnexpectedFailure) {
+          if (incomplete) {
+            failedJobNumbers.push(`${job.job_number} (could not verify saved fields)`);
+            continue;
+          }
+          failedJobNumbers.push(job.job_number);
+          if (!reportedUnexpectedFailure) {
             reportedUnexpectedFailure = true;
             Sentry.captureException(toSentryError(err), {
               extra: { context: 'jobs_bulk_applicator_sheets', job_id: job.id, job_number: job.job_number },

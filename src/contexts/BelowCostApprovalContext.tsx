@@ -71,7 +71,14 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
         toast('error', `Below-cost approval could not be started for ${product}. Database wiring is missing for ${operation}.`);
         throw new BelowCostApprovalHandledError();
       }
-      if (reason) toast('warning', 'Prices, costs or quantities changed since you approved. Nothing was saved. Review the new list.');
+      if (reason) {
+        // Only a different fingerprint means the list changed; the same one (or none) would just ask again forever.
+        if (!parsed.detail?.shown || parsed.detail.shown === detail?.shown) {
+          toast('error', `The below-cost approval was not accepted for ${product}. Nothing was saved.`);
+          throw new BelowCostApprovalHandledError();
+        }
+        toast('warning', 'Prices, costs or quantities changed since you approved. Nothing was saved. Review the new list.');
+      }
       const typed = await requestReason(parsed.detail);
       if (!typed) throw new BelowCostApprovalHandledError();
       detail = parsed.detail;

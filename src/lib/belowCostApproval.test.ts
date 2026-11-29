@@ -132,6 +132,9 @@ describe('reasonBoundToShownList (#2617)', () => {
     expect(reasonBoundToShownList('competitor match', { ...parsed, shown })).toBe(`competitor match [shown:${shown}]`);
     expect(reasonBoundToShownList('competitor match', parsed)).toBe('competitor match');
     expect(reasonBoundToShownList('competitor match', null)).toBe('competitor match');
+    const forged = `match [shown:${'f'.repeat(32)}]`;
+    expect(reasonBoundToShownList(forged, null)).toBe('match');
+    expect(reasonBoundToShownList(forged, { ...parsed, shown })).toBe(`match [shown:${shown}]`);
   });
 });
 
@@ -142,6 +145,14 @@ describe('order-note approval line (#2617, contract item 21)', () => {
     expect(sent.p_notes).toBe('Deliver Tuesday\nGate code 12\nBelow-cost approved: new reason [shown:0123456789abcdef0123456789abcdef]');
     const lines = sent.p_notes.split('\n').filter((line) => line.trimStart().startsWith('Below-cost approved:'));
     expect(lines).toHaveLength(1);
+  });
+
+  it('drops an older approval line from the first send too, so it cannot approve before any prompt', () => {
+    expect(withBelowCostReason('bulk_import_order', { p_notes: 'Gate 12\nBelow-cost approved: stale' }, null).p_notes)
+      .toBe('Gate 12');
+    const untouched = { p_notes: 'Gate 12' };
+    expect(withBelowCostReason('create_direct_order', untouched, null)).toBe(untouched);
+    expect(withBelowCostReason('save_invoice', { p_items: [] }, null)).toEqual({ p_items: [] });
   });
 
   it('writes only the approval line when the notes held nothing else', () => {

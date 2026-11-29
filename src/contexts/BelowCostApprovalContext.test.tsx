@@ -197,6 +197,22 @@ describe('BelowCostApprovalProvider', () => {
     expect(rpc).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['the same fingerprint', SHOWN_A],
+    ['no fingerprint', null],
+  ])('stops with an error, not a second prompt, when the approved retry is refused with %s', async (_label, again) => {
+    rpc.mockResolvedValueOnce({ data: null, error: listError(SHOWN_A, ['Roundup']) });
+    rpc.mockResolvedValueOnce({ data: null, error: again ? listError(again, ['Roundup']) : reasonError });
+    renderHarness();
+
+    fireEvent.click(screen.getByText('Save'));
+    await approve('first look');
+    await waitFor(() => expect(screen.getByText('handled')).toBeInTheDocument());
+    expect(screen.getByText(/was not accepted for Roundup|was not accepted for Atrazine 4L/)).toBeInTheDocument();
+    expect(screen.queryByText(/changed since you approved/)).not.toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
   it('shows the admin-required toast and never retries', async () => {
     rpc.mockResolvedValue({
       data: null,

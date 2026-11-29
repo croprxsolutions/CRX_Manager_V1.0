@@ -170,7 +170,9 @@ export type BelowCostApprovalRunner = <T>(
  * the refusal carried one, so the database saves only if the list is still the one shown (#2617).
  */
 export function reasonBoundToShownList(reason: string, detail: BelowCostApprovalDetail | null): string {
-  return detail?.shown ? `${reason} [shown:${detail.shown}]` : reason;
+  // A typed reason that already ends like a marker must not be read as one.
+  const typed = reason.replace(/\s*\[shown:[0-9a-f]{32}\]\s*$/, '');
+  return detail?.shown ? `${typed} [shown:${detail.shown}]` : typed;
 }
 
 /** Add a fresh approval reason using the authoritative wrapper's exact transport. */
@@ -179,7 +181,13 @@ export function withBelowCostReason<T extends Record<string, unknown>>(
   args: T,
   reason: string | null,
 ): T {
-  if (!reason) return args;
+  if (!reason) {
+    // An older approval line already in the notes would be read as an approval nobody was shown (#2617).
+    const notesOperation = operation === 'create_direct_order' || operation === 'bulk_import_order';
+    return notesOperation && typeof args.p_notes === 'string' && args.p_notes.includes(APPROVAL_NOTE_PREFIX)
+      ? { ...args, p_notes: stripBelowCostApprovalNote(args.p_notes) } as T
+      : args;
+  }
   switch (operation) {
     case 'create_direct_order':
     case 'bulk_import_order':

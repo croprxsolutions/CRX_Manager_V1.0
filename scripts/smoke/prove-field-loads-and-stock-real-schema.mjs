@@ -96,6 +96,7 @@ const C = {
   directInvoiceOldJob: u('d22'), directInvoiceOldLine: u('114'),
   linkedInvoiceJob: u('d23'), linkedInvoiceLoad: u('222'), linkedInvoiceTicket: u('223'), linkedInvoice: u('224'),
   linkedInvoiceConfirmLoad: u('227'),
+  directInvoiceUnbilledInvoice: u('228'),
   directInvoiceOldTicket: u('225'), directInvoiceBatchTicket: u('226'),
 };
 const WAREHOUSE_NAME = '2.1 Proof Warehouse';
@@ -109,7 +110,9 @@ const callSaveJob = (job, payload, fields, chemicals, actor, key) =>
     '${actor}'::uuid, ${key === null ? 'NULL' : q(key)})`;
 const callConfirm = ({ load, jobs, inputs, key, vehicle = C.vehicle, finished = 100, water = 0, leftover = 0, disposition = 'ran_dry', actorName = '[UNDO] Applicator' }) => {
   const submittedInputs = inputs.length ? inputs : [cInput(C.missing, 1, { unit: 'cup' })];
-  return `public.confirm_field_load('${load}'::uuid, '${vehicle}'::uuid, ${q(actorName)}, ${finished}, ${water}, ${leftover}, ${q(disposition)}, ARRAY[${jobs.map((x) => `'${x}'::uuid`).join(',')}], ${q(JSON.stringify(submittedInputs))}::jsonb, ${q(key)})`;
+  const leftoverSql = leftover === null ? 'NULL' : String(leftover);
+  const dispositionSql = disposition === null ? 'NULL' : q(disposition);
+  return `public.confirm_field_load('${load}'::uuid, '${vehicle}'::uuid, ${q(actorName)}, ${finished}, ${water}, ${leftoverSql}, ${dispositionSql}, ARRAY[${jobs.map((x) => `'${x}'::uuid`).join(',')}], ${q(JSON.stringify(submittedInputs))}::jsonb, ${q(key)})`;
 };
 const callAdd = (load, revision, inputs, key) =>
   `public.add_to_field_load('${load}'::uuid, '${revision}'::uuid, ${q(JSON.stringify(inputs))}::jsonb, ${key === null ? 'NULL' : q(key)})`;
@@ -890,7 +893,7 @@ try {
     staleTickOverwrite === `false:CRX,false:${C.vendorId}`);
 
   // 1. Confirm, exact replay, mismatched key/load id requests, and null key.
-  const firstCall = callConfirm({ load: C.load1, jobs: [C.j1], inputs: [cInput(C.liquid, 58, { job_id: C.j1, job_chemical_id: C.line1 })], key: 'field-proof-1' , finished: 3480 });
+  const firstCall = callConfirm({ load: C.load1, jobs: [C.j1], inputs: [cInput(C.liquid, 58, { job_id: C.j1, job_chemical_id: C.line1 })], key: 'field-proof-1' , finished: 3480, leftover:null, disposition:null });
   const first = successful(attempt(USERS.applicator, `${asUser(`SELECT ${firstCall} INTO r;`)} v := r::text;`, { commit: true }), 'first confirm');
   const replay = successful(attempt(USERS.applicator, `${asUser(`SELECT ${firstCall} INTO r;`)} v := r::text;`), 'confirm replay');
   assert.equal(replay, first, 'same actor/key/request must return the saved JSON result');
@@ -1194,21 +1197,79 @@ try {
       && batchDirectInvoice.includes('This job is billed through field review, not from the blend ticket. Nothing was saved.')
       && batchDirectInvoiceState === 'unbilled:0');
 
+  const billedAtCompletionRelink = refused(attempt(USERS.admin,
+    `UPDATE public.blend_tickets SET job_id='${C.blendBatch}' WHERE id='${C.directInvoiceOldTicket}';`),
+    'billed at-completion ticket relink to batch', 'BLEND_TICKET_BILLED_JOB_LOCKED');
+  const billedTicketJobAfterRelink = scalar(`SELECT job_id::text FROM public.blend_tickets WHERE id='${C.directInvoiceOldTicket}';`);
+  const unbilledToAtCompletion = successful(attempt(USERS.admin,
+    `UPDATE public.blend_tickets SET job_id='${C.directInvoiceOldJob}' WHERE id='${C.directInvoiceBatchTicket}'; v:='moved to at_completion';`,
+    { commit:true }), 'unbilled ticket relink to at-completion');
+  const unbilledBackToBatch = successful(attempt(USERS.admin,
+    `UPDATE public.blend_tickets SET job_id='${C.blendBatch}' WHERE id='${C.directInvoiceBatchTicket}'; v:='moved to batch';`,
+    { commit:true }), 'unbilled ticket relink back to batch');
+  const unbilledAtCompletionAgain = successful(attempt(USERS.admin,
+    `UPDATE public.blend_tickets SET job_id='${C.directInvoiceOldJob}' WHERE id='${C.directInvoiceBatchTicket}'; v:='moved to at_completion';`,
+    { commit:true }), 'unbilled ticket at-completion relink before invoice');
+  successful(attempt(USERS.admin, `INSERT INTO public.invoices(id,blend_ticket_id,customer_id,invoice_type,status,created_by)
+      VALUES ('${C.directInvoiceUnbilledInvoice}','${C.directInvoiceBatchTicket}','${C.customer}','field_application','draft','${USERS.admin}');
+      v:='active invoice linked';`, { commit:true }), 'active invoice on an unbilled at-completion ticket');
+  const unbilledActiveInvoiceRelink = refused(attempt(USERS.admin,
+    `UPDATE public.blend_tickets SET job_id='${C.blendBatch}' WHERE id='${C.directInvoiceBatchTicket}';`),
+    'unbilled ticket with active invoice relink to batch', 'BLEND_TICKET_BILLED_JOB_LOCKED');
+  const unbilledTicketStateAfterRelink = scalar(`SELECT payment_status || ':' || job_id::text || ':' ||
+      (SELECT count(*) FROM public.invoices WHERE blend_ticket_id='${C.directInvoiceBatchTicket}' AND deleted_at IS NULL)
+    FROM public.blend_tickets WHERE id='${C.directInvoiceBatchTicket}';`);
+  recordCase('R13-ticket-relink', 'batch invoice guard checks ticket relinks',
+    'a billed at-completion ticket cannot move to a batch job; an unbilled ticket without an invoice can move between at-completion and batch; an active invoice on an unbilled ticket also blocks relinking to batch; at-completion Direct Invoice remains available',
+    `billed_relink=${billedAtCompletionRelink}; billed_job=${billedTicketJobAfterRelink}; unbilled_moves=${unbilledToAtCompletion}/${unbilledBackToBatch}/${unbilledAtCompletionAgain}; live_invoice_relink=${unbilledActiveInvoiceRelink}; unbilled_state=${unbilledTicketStateAfterRelink}; direct_invoice=${oldDirectInvoiceState}`,
+    billedAtCompletionRelink.includes('BLEND_TICKET_BILLED_JOB_LOCKED')
+      && billedTicketJobAfterRelink === C.directInvoiceOldJob
+      && unbilledToAtCompletion.includes('moved to at_completion')
+      && unbilledBackToBatch.includes('moved to batch')
+      && unbilledAtCompletionAgain.includes('moved to at_completion')
+      && unbilledActiveInvoiceRelink.includes('BLEND_TICKET_BILLED_JOB_LOCKED')
+      && unbilledTicketStateAfterRelink === `unbilled:${C.directInvoiceOldJob}:1`
+      && oldDirectInvoice.includes('invoice_ids') && oldDirectInvoiceState.startsWith('billed:1'));
+
   psql(`INSERT INTO public.jobs(id,job_number,customer_id,status,job_date,applicator_id,vehicle_id,total_acres,created_by)
       VALUES ('${C.linkedInvoiceJob}','FL21-R10-LINKED-INVOICE','${C.customer}','in_progress',current_date,
         '${USERS.applicator}','${C.vehicle}',1,'${USERS.admin}');
     INSERT INTO public.blend_tickets(id,ticket_number,uploaded_by,customer_id,status,review_status,payment_status,ticket_date,job_id,applicator_name,total_acres,total_volume,total_volume_unit)
       VALUES ('${C.linkedInvoiceTicket}','FL21-R10-LINKED-TICKET','${USERS.admin}','${C.customer}','completed','approved','unbilled',current_date,
         '${C.linkedInvoiceJob}','[UNDO] Applicator',1,1,'gal');`);
+  const linkedConfirmCall = callConfirm({ load:C.linkedInvoiceLoad,jobs:[C.linkedInvoiceJob],inputs:[cInput(C.missing,1,{unit:'cup'})],
+    key:'field-r10-linked-invoice-load',finished:10,actorName:'[UNDO] Applicator' });
   const linkedLoad = JSON.parse(successful(attempt(USERS.admin,
-    asUser('SELECT ' + callConfirm({ load:C.linkedInvoiceLoad,jobs:[C.linkedInvoiceJob],inputs:[cInput(C.missing,1,{unit:'cup'})],
-      key:'field-r10-linked-invoice-load',finished:10,actorName:'[UNDO] Applicator' }) + ' INTO r;') + ' v:=r::text;',
+    asUser('SELECT ' + linkedConfirmCall + ' INTO r;') + ' v:=r::text;',
     { commit:true }), 'batch load before manual invoice link'));
+  const linkedInputs = [cInput(C.missing,1,{unit:'cup'})];
+  const linkedConfirmReplayBeforeInvoice = successful(attempt(USERS.admin,
+    asUser('SELECT ' + linkedConfirmCall + ' INTO r; v:=r::text;')), 'confirm replay before invoice');
+  const linkedConfirmReplayMatches = JSON.stringify(JSON.parse(linkedConfirmReplayBeforeInvoice)) === JSON.stringify(linkedLoad);
+  const linkedAddCall = callAdd(C.linkedInvoiceLoad,linkedLoad.current_revision_id,linkedInputs,'field-r13-linked-invoice-add');
+  const linkedAdd = JSON.parse(successful(attempt(USERS.admin,
+    asUser('SELECT ' + linkedAddCall + ' INTO r;') + ' v:=r::text;', { commit:true }), 'add before invoice'));
+  const linkedAddReplayBeforeInvoice = successful(attempt(USERS.admin,
+    asUser('SELECT ' + linkedAddCall + ' INTO r; v:=r::text;')), 'add replay before invoice');
+  const linkedCorrectCall = callCorrect(C.linkedInvoiceLoad,linkedAdd.current_revision_id,linkedInputs,
+    'field-r13-linked-invoice-correct','invoice replay proof');
+  const linkedCorrect = JSON.parse(successful(attempt(USERS.admin,
+    asUser('SELECT ' + linkedCorrectCall + ' INTO r;') + ' v:=r::text;', { commit:true }), 'correct before invoice'));
+  const linkedCorrectReplayBeforeInvoice = successful(attempt(USERS.admin,
+    asUser('SELECT ' + linkedCorrectCall + ' INTO r; v:=r::text;')), 'correct replay before invoice');
+  const linkedRevision = linkedCorrect.current_revision_id;
+  const linkedLeftoverCall = callLeftover(C.linkedInvoiceLoad,linkedRevision,0,'ran_dry','field-r13-linked-invoice-leftover');
+  const linkedLeftover = successful(attempt(USERS.admin,
+    asUser('SELECT ' + linkedLeftoverCall + ' INTO r; v:=r::text;'), { commit:true }), 'leftover before invoice');
+  const linkedLeftoverReplayBeforeInvoice = successful(attempt(USERS.admin,
+    asUser('SELECT ' + linkedLeftoverCall + ' INTO r; v:=r::text;')), 'leftover replay before invoice');
+  assert.deepEqual(JSON.parse(linkedConfirmReplayBeforeInvoice), linkedLoad);
+  assert.equal(JSON.parse(linkedAddReplayBeforeInvoice).current_revision_id, linkedAdd.current_revision_id);
+  assert.equal(JSON.parse(linkedCorrectReplayBeforeInvoice).current_revision_id, linkedCorrect.current_revision_id);
+  assert.equal(linkedLeftoverReplayBeforeInvoice, linkedLeftover);
   successful(attempt(USERS.admin, `INSERT INTO public.invoices(id,blend_ticket_id,customer_id,invoice_type,status,created_by)
       VALUES ('${C.linkedInvoice}','${C.linkedInvoiceTicket}','${C.customer}','field_application','draft','${USERS.admin}');`,
     { commit:true }), 'manual draft invoice link');
-  const linkedRevision = linkedLoad.current_revision_id;
-  const linkedInputs = [cInput(C.missing,1,{unit:'cup'})];
   const linkedConfirmRefusal = refused(attempt(USERS.admin,
     asUser('SELECT ' + callConfirm({ load:C.linkedInvoiceConfirmLoad,jobs:[C.linkedInvoiceJob],inputs:linkedInputs,
       key:'field-r10-linked-invoice-confirm',finished:10 }) + ' INTO r;') + ' v:=r::text;'),
@@ -1229,11 +1290,68 @@ try {
     FROM public.field_loads l WHERE l.id='${C.linkedInvoiceLoad}';`);
   const linkedStateAfter = linkedLoadState();
   recordCase('R10-linked-invoice-loads', 'a manually linked invoice closes every load write',
-    'confirm, add, correct and leftover all return FIELD_LOAD_ALREADY_INVOICED for a ticket linked through a draft invoice; the existing load stays unchanged',
+    'fresh confirm, add, correct and leftover all return FIELD_LOAD_ALREADY_INVOICED for a ticket linked through a draft invoice; exact pre-invoice replays still worked; the existing load stays unchanged',
     'refusals=' + [linkedConfirmRefusal,linkedAddRefusal,linkedCorrectRefusal,linkedLeftoverRefusal].map((x)=>x.includes('FIELD_LOAD_ALREADY_INVOICED')).join(',')
+      + '; before_replay=' + [linkedConfirmReplayMatches,linkedAddReplayBeforeInvoice.includes(linkedAdd.current_revision_id),
+        linkedCorrectReplayBeforeInvoice.includes(linkedCorrect.current_revision_id),linkedLeftoverReplayBeforeInvoice===linkedLeftover].join(',')
       + '; load_state=' + linkedStateAfter,
     [linkedConfirmRefusal,linkedAddRefusal,linkedCorrectRefusal,linkedLeftoverRefusal].every((x)=>x.includes('FIELD_LOAD_ALREADY_INVOICED'))
-      && linkedStateAfter === linkedRevision + ':NULL:1:0:1');
+      && linkedConfirmReplayMatches
+      && linkedAddReplayBeforeInvoice.includes(linkedAdd.current_revision_id)
+      && linkedCorrectReplayBeforeInvoice.includes(linkedCorrect.current_revision_id)
+      && linkedLeftoverReplayBeforeInvoice === linkedLeftover
+      && linkedStateAfter === linkedRevision + ':' + linkedRevision + ':3:0:1');
+
+  const replayInvoiceConfirmRefusal = refused(attempt(USERS.admin,
+    asUser('SELECT ' + linkedConfirmCall + ' INTO r;') + ' v:=r::text;'), 'confirm replay after active invoice', 'FIELD_LOAD_ALREADY_INVOICED');
+  const replayInvoiceAddRefusal = refused(attempt(USERS.admin,
+    asUser('SELECT ' + linkedAddCall + ' INTO r;') + ' v:=r::text;'), 'add replay after active invoice', 'FIELD_LOAD_ALREADY_INVOICED');
+  const replayInvoiceCorrectRefusal = refused(attempt(USERS.admin,
+    asUser('SELECT ' + linkedCorrectCall + ' INTO r;') + ' v:=r::text;'), 'correct replay after active invoice', 'FIELD_LOAD_ALREADY_INVOICED');
+  const replayInvoiceLeftoverRefusal = refused(attempt(USERS.admin,
+    asUser('SELECT ' + linkedLeftoverCall + ' INTO r;') + ' v:=r::text;'), 'leftover replay after active invoice', 'FIELD_LOAD_ALREADY_INVOICED');
+  const replayInvoiceRefusals = [replayInvoiceConfirmRefusal,replayInvoiceAddRefusal,replayInvoiceCorrectRefusal,replayInvoiceLeftoverRefusal];
+  const noLoadJsonReturned = (result) => !result.includes('"load_id"') && !result.includes('"current_revision_id"');
+  const noReplayJson = replayInvoiceRefusals.every(noLoadJsonReturned);
+  const replayStateAfterActiveInvoice = linkedLoadState();
+  successful(attempt(USERS.admin, `UPDATE public.invoices SET status='cancelled' WHERE id='${C.linkedInvoice}'; v:='cancelled';`,
+    { commit:true }), 'cancel linked draft invoice');
+  const replayAfterCancelledInvoice = [
+    successful(attempt(USERS.admin, asUser('SELECT ' + linkedConfirmCall + ' INTO r; v:=r::text;')), 'confirm retry after cancelled invoice'),
+    successful(attempt(USERS.admin, asUser('SELECT ' + linkedAddCall + ' INTO r; v:=r::text;')), 'add retry after cancelled invoice'),
+    successful(attempt(USERS.admin, asUser('SELECT ' + linkedCorrectCall + ' INTO r; v:=r::text;')), 'correct retry after cancelled invoice'),
+    successful(attempt(USERS.admin, asUser('SELECT ' + linkedLeftoverCall + ' INTO r; v:=r::text;')), 'leftover retry after cancelled invoice'),
+  ];
+  const replayAfterCancelMatches = replayAfterCancelledInvoice[0] === linkedConfirmReplayBeforeInvoice
+    && replayAfterCancelledInvoice[1] === linkedAddReplayBeforeInvoice
+    && replayAfterCancelledInvoice[2] === linkedCorrectReplayBeforeInvoice
+    && replayAfterCancelledInvoice[3] === linkedLeftoverReplayBeforeInvoice;
+  const replayStateAfterCancel = linkedLoadState();
+  successful(attempt(USERS.admin,
+    `UPDATE public.jobs SET invoice_id='${C.linkedInvoice}' WHERE id='${C.linkedInvoiceJob}'; v:='job invoice pointer set';`,
+    { commit:true }), 'set linked job invoice pointer');
+  const confirmJobInvoiceRefusal = refused(attempt(USERS.admin,
+    asUser('SELECT ' + linkedConfirmCall + ' INTO r;') + ' v:=r::text;'), 'confirm retry after job invoice pointer', 'FIELD_LOAD_JOB_NOT_OPEN_BATCH');
+  const addJobInvoiceRefusal = refused(attempt(USERS.admin,
+    asUser('SELECT ' + linkedAddCall + ' INTO r;') + ' v:=r::text;'), 'add retry after job invoice pointer', 'FIELD_LOAD_JOB_NOT_OPEN_BATCH');
+  const correctJobInvoiceRefusal = refused(attempt(USERS.admin,
+    asUser('SELECT ' + linkedCorrectCall + ' INTO r;') + ' v:=r::text;'), 'correct retry after job invoice pointer', 'FIELD_LOAD_JOB_NOT_OPEN_BATCH');
+  const leftoverJobInvoiceRefusal = refused(attempt(USERS.admin,
+    asUser('SELECT ' + linkedLeftoverCall + ' INTO r;') + ' v:=r::text;'), 'leftover retry after job invoice pointer', 'FIELD_LOAD_ALREADY_INVOICED');
+  const jobInvoiceRefusals = [confirmJobInvoiceRefusal,addJobInvoiceRefusal,correctJobInvoiceRefusal,leftoverJobInvoiceRefusal];
+  const replayStateAfterJobInvoice = linkedLoadState();
+  recordCase('R13-linked-invoice-replay', 'keyed load retries recheck the invoice and access cutoff',
+    'all four exact retries refuse with no JSON after a linked active ticket invoice; after cancellation they return the original results without changing revisions/stock; a job invoice pointer again refuses all four with their existing cutoffs',
+    `active=${replayInvoiceRefusals.map((x)=>x.split('|')[0]).join(',')}; no_json=${noReplayJson}; cancelled_replay=${replayAfterCancelMatches}; job_invoice=${jobInvoiceRefusals.map((x)=>x.split('|')[0]).join(',')}; state=${replayStateAfterActiveInvoice}/${replayStateAfterCancel}/${replayStateAfterJobInvoice}`,
+    replayInvoiceRefusals.every((x)=>x.includes('FIELD_LOAD_ALREADY_INVOICED')) && noReplayJson
+      && replayStateAfterActiveInvoice === linkedStateAfter && replayAfterCancelMatches
+      && replayStateAfterCancel === linkedStateAfter
+      && confirmJobInvoiceRefusal.includes('FIELD_LOAD_JOB_NOT_OPEN_BATCH')
+      && addJobInvoiceRefusal.includes('FIELD_LOAD_JOB_NOT_OPEN_BATCH')
+      && correctJobInvoiceRefusal.includes('FIELD_LOAD_JOB_NOT_OPEN_BATCH')
+      && leftoverJobInvoiceRefusal.includes('FIELD_LOAD_ALREADY_INVOICED')
+      && jobInvoiceRefusals.every(noLoadJsonReturned)
+      && replayStateAfterJobInvoice === linkedStateAfter);
 
   const beforeBlend = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${MAIN}';`);
   const batchRecordBefore = successful(attempt(USERS.admin, `${asUser(`SELECT to_jsonb(public.create_application_record_from_blend_ticket('${C.blendTicket1}'::uuid,'${USERS.admin}'::uuid,'field-blend-batch-before-8a')) INTO r;`)} v:=r::text;`, { commit: true }), 'batch blend record before load');
@@ -1700,6 +1818,22 @@ try {
     `leftover=${missing.leftover_gallons}; review=${excessive}; conversion=${missingFlags}; inventory=${missingBefore}/${missingAfter}; ledger=${missingLedger}`,
     missing.leftover_gallons === 30 && excessive === 'true:true' && missingFlags === 'true' && missingBefore === '0' && missingAfter === '0' && missingLedger === '0');
 
+  const missingLeftoverState = () => scalar(`SELECT leftover_gallons::text || ':' || leftover_recorded_revision_id::text || ':' || current_revision_id::text || ':' ||
+      (SELECT count(*) FROM public.field_load_revisions WHERE load_id='${C.loadMissing}')::text || ':' ||
+      (SELECT count(*) FROM public.inventory_transactions WHERE field_load_id='${C.loadMissing}')::text
+    FROM public.field_loads WHERE id='${C.loadMissing}';`);
+  const missingStateBeforeSecondLeftover = missingLeftoverState();
+  const secondConfirmedLeftover = refused(attempt(USERS.applicator,
+    `${refuse(`PERFORM ${callLeftover(C.loadMissing, missing.current_revision_id, 5, 'to_tote', 'field-r13-confirm-leftover-second')}`)} v:=t;`),
+    'second leftover request on the confirm revision', 'This load has changed since you opened it');
+  const missingStateAfterSecondLeftover = missingLeftoverState();
+  recordCase('R13-confirm-leftover-revision', 'confirm records its initial leftover revision',
+    'confirm with an initial leftover marks its own revision; a second leftover request for that revision is stale and leaves gallons, revision, and stock ledger unchanged',
+    `before=${missingStateBeforeSecondLeftover}; retry=${secondConfirmedLeftover}; after=${missingStateAfterSecondLeftover}`,
+    secondConfirmedLeftover.includes('This load has changed since you opened it')
+      && missingStateBeforeSecondLeftover === `${missing.leftover_gallons}:${missing.current_revision_id}:${missing.current_revision_id}:1:0`
+      && missingStateAfterSecondLeftover === missingStateBeforeSecondLeftover);
+
   // Luna r2: a NULL disposition is refused; a fluid unit on a dry product has no stock conversion.
   const nullDisposition = refused(attempt(USERS.applicator,
     `${refuse(`PERFORM public.record_field_load_leftover('${C.loadMissing}'::uuid,'${missing.current_revision_id}'::uuid,5,NULL,'field-null-disposition-12b')`)} v:=t;`),
@@ -1774,7 +1908,7 @@ try {
   // R11 ended-load window: day-eight access stays with the confirmer, while an applicator
   // still in #1650 scope can read a different ended load. An unrelated active applicator cannot.
   const lateLoad = successful(attempt(USERS.applicator,
-    `${asUser(`SELECT ${callConfirm({load:C.loadLate,jobs:[C.lateJob],inputs:[],key:'field-late-load-8',vehicle:C.vehicle2,finished:0,leftover:0,disposition:'ran_dry'})} INTO r;`)} v:=r::text;`,
+    `${asUser(`SELECT ${callConfirm({load:C.loadLate,jobs:[C.lateJob],inputs:[],key:'field-late-load-8',vehicle:C.vehicle2,finished:0,leftover:null,disposition:null})} INTO r;`)} v:=r::text;`,
     { commit: true }), 'late-window load fixture');
   psql(`BEGIN;
     SELECT set_config('crx.field_review_close','${C.j1}',true);
@@ -1807,19 +1941,27 @@ try {
     `${refuse(`PERFORM ${callLeftover(C.loadLate, lateRevision, 0, 'ran_dry', 'field-late-leftover-stale-8')}`)} v:=t;`), 'second leftover update on same revision', 'This load has changed since you opened it');
   const unrelatedLeftover = refused(attempt(USERS_EXTRA.applicator3,
     `${refuse(`PERFORM ${callLeftover(C.loadLate, lateRevision, 0, 'ran_dry', 'field-late-leftover-out-of-scope-8')}`)} v:=t;`), 'late leftover by unrelated mixer', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE');
+  psql(`BEGIN;
+    SET LOCAL session_replication_role=replica;
+    UPDATE public.jobs SET applicator_id='${USERS_EXTRA.applicator3}' WHERE id='${C.lateJob}';
+    COMMIT;`);
+  const scopedLeftoverReplayAfterAccessLoss = refused(attempt(USERS_EXTRA.applicator2,
+    `${refuse(`PERFORM ${scopedLeftoverCall}`)} v:=t;`), 'late leftover replay after applicator scope loss', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE');
+  const noScopedReplayJson = noLoadJsonReturned(scopedLeftoverReplayAfterAccessLoss);
   const confirmerLateCall = callLeftover(C.load1, JSON.parse(first).current_revision_id, 0, 'ran_dry', 'field-day-eight-confirmed-leftover');
   const confirmerLate = successful(attempt(USERS.applicator,
     `${asUser(`SELECT ${confirmerLateCall} INTO r; v:=r::text;`)}`, { commit: true }), 'day-eight confirmer leftover');
   const confirmerLateReplay = successful(attempt(USERS.applicator,
     `${asUser(`SELECT ${confirmerLateCall} INTO r; v:=r::text;`)}`), 'day-eight confirmer leftover replay');
   recordCase('R11', 'day-eight leftover and ended-load scope', 'the confirmer can read and record on day eight; a different applicator cannot access it; an applicator in #1650 scope can read/record on another ended load while an unrelated active applicator cannot; a fresh second same-revision write is stale',
-    `late_job_created=${lateLoad.includes(C.loadLate)}; confirmer_read=${oldLoadReadConfirmer.includes(C.load1)}; out_of_scope_load=${oldLoadReadOutOfScope.slice(0,75)}; scoped_load=${scopedEndedRead.includes(C.loadLate)}; unrelated_load=${unrelatedEndedRead.slice(0,75)}; phone_scoped=${scopedPhoneRead.includes(C.loadLate)}; phone_unrelated=${unrelatedPhoneRead.slice(0,75)}; leftover=${scopedLeftover.includes(C.loadLate)}; replay=${scopedLeftover===scopedLeftoverReplay}; stale=${staleSameRevisionLeftover}; unrelated_leftover=${unrelatedLeftover.slice(0,75)}; day8_confirmer=${confirmerLate.includes(C.load1)}; replay=${confirmerLate===confirmerLateReplay}`,
+    `late_job_created=${lateLoad.includes(C.loadLate)}; confirmer_read=${oldLoadReadConfirmer.includes(C.load1)}; out_of_scope_load=${oldLoadReadOutOfScope.slice(0,75)}; scoped_load=${scopedEndedRead.includes(C.loadLate)}; unrelated_load=${unrelatedEndedRead.slice(0,75)}; phone_scoped=${scopedPhoneRead.includes(C.loadLate)}; phone_unrelated=${unrelatedPhoneRead.slice(0,75)}; leftover=${scopedLeftover.includes(C.loadLate)}; replay=${scopedLeftover===scopedLeftoverReplay}; stale=${staleSameRevisionLeftover}; unrelated_leftover=${unrelatedLeftover.slice(0,75)}; access_lost_replay=${scopedLeftoverReplayAfterAccessLoss}; no_json=${noScopedReplayJson}; day8_confirmer=${confirmerLate.includes(C.load1)}; replay=${confirmerLate===confirmerLateReplay}`,
     lateLoad.includes(C.loadLate) && oldLoadReadConfirmer.includes(C.load1) && oldLoadReadOutOfScope.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')
       && scopedEndedRead.includes(C.loadLate) && unrelatedEndedRead.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')
       && scopedPhoneRead.includes(C.loadLate) && unrelatedPhoneRead.includes('INSUFFICIENT_ROLE')
       && scopedLeftover.includes(C.loadLate) && scopedLeftover === scopedLeftoverReplay
       && staleSameRevisionLeftover.includes('This load has changed since you opened it')
       && unrelatedLeftover.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')
+      && scopedLeftoverReplayAfterAccessLoss.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE') && noScopedReplayJson
       && confirmerLate.includes(C.load1) && confirmerLate === confirmerLateReplay);
 
   // R12 guard under both race orders: confirm wins and cancel/delete refuse; terminal

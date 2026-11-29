@@ -176,7 +176,10 @@ describe('Sales follow-ups', () => {
     const pane = screen.getByRole('region', { name: 'Stale quotes' });
     expect(await within(pane).findByText('Some details could not be loaded.')).toBeVisible();
     fireEvent.click(within(pane).getByRole('button', { name: 'Schedule callback for quote Q-1' }));
-    expect(await screen.findByRole('dialog')).toBeVisible();
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toBeVisible();
+    // The quote's rep stays prefilled, so the callback is not saved as Unassigned (Taha LOW 1 on #2729).
+    expect(within(dialog).getByLabelText('Assign To')).toHaveValue('rep');
   });
 
   it('keeps quotes visible and disables scheduling if their callback lookup fails', async () => {

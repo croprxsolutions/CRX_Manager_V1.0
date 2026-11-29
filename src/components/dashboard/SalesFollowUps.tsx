@@ -46,6 +46,7 @@ async function readStaleQuotes() {
   return {
     rows, total: page.total, names: directory.names, byQuote: callbacks.byQuote,
     callbacksUnavailable: Boolean(callbacks.error),
+    namesUnavailable: Boolean(directory.error),
     detailsUnavailable: reportContextError(directory.error ?? callbacks.error),
   };
 }
@@ -310,7 +311,9 @@ export default function SalesFollowUps({ profile, deniedPages }: { profile: Pick
           open callbackOnly
           entityType="quote" entityId={selectedQuote.quote_id}
           prefillTitle={`Follow up on quote #${selectedQuote.quote_number}`}
-          prefillAssignee={selectedQuote.assigned_sales_rep && quoteData.names.has(selectedQuote.assigned_sales_rep) ? selectedQuote.assigned_sales_rep : ''}
+          // A failed name lookup still prefills the rep; the modal rechecks them against active profiles.
+          prefillAssignee={selectedQuote.assigned_sales_rep && (quoteData.namesUnavailable || quoteData.names.has(selectedQuote.assigned_sales_rep))
+            ? selectedQuote.assigned_sales_rep : ''}
           onCreated={refreshLists}
           onClose={(saved) => {
             setSelectedQuoteId(null);

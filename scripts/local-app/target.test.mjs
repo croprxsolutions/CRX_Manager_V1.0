@@ -1,9 +1,9 @@
 // Run: node --test scripts/local-app/target.test.mjs
 // The command tests start each real command and need port 5199 free.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -15,7 +15,8 @@ import {
   sameComposePath, assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity,
   denyInsideCheckout,
 } from './target.mjs';
-import { acquireLaneLock } from './lane-lock.mjs';
+import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
+import { checkoutRevision } from './checkout-revision.mjs';
 import { schemaFingerprint } from './schema-fingerprint.mjs';
 import { isFileLoadingAllowed, resolveConfig } from 'vite';
 import { tempDir } from "../lib/test-temp-dir.mjs";
@@ -225,6 +226,23 @@ describe('walkthrough lane lock', () => {
       for (const alt of alternates) assert.equal(existsSync(path.join(alt, 'first-start.lock')), false);
     } finally {
       for (const folder of [root, ...alternates]) rmSync(folder, { recursive: true, force: true });
+    }
+  });
+  it('refuses mutating walkthrough commands before Docker while a manual reservation exists', (t) => {
+    const { root, dir, lock } = fixture();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(path.dirname(lock), { recursive: true });
+    const marker = path.join(path.dirname(lock), 'manual-walkthrough');
+    writeFileSync(marker, 'manual walkthrough\n');
+    for (const args of [['seed'], ['rebuild'], ['test', 'product-unit.spec.ts']]) {
+      const result = spawnSync(process.execPath, [path.join(dir, 'walkthrough.mjs'), ...args], {
+        encoding: 'utf8', timeout: 30000, env: cleanEnv(),
+      });
+      assert.equal(result.status, 3, `${args[0]}: ${result.stdout}${result.stderr}`);
+      assert.match(result.stderr, /manual walkthrough has this lane reserved/);
+      assert.match(result.stderr, /If you started it, run walkthrough\.mjs stop and retry/);
+      assert.equal(existsSync(lock), false);
+      assert.equal(readFileSync(marker, 'utf8'), 'manual walkthrough\n');
     }
   });
   it('the other three profiles take no lane lock', () => {
@@ -512,3 +530,68 @@ async function runAsync(command, dir, args = []) {
     child.on('close', (status) => resolve({ status, output }));
   });
 }
+
+function scratch(t) {
+  const root = mkdtempSync(path.join(tmpdir(), 'crx-walk-proof-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+it('walkthrough proof changes with staged, unstaged, and untracked content', (t) => {
+  const root = scratch(t);
+  const git = (args) => execFileSync('git', args, { cwd: root });
+  const write = (file, value) => writeFileSync(path.join(root, file), value);
+  git(['init', '--quiet']);
+  git(['config', 'core.autocrlf', 'false']);
+  write('tracked', 'original\n');
+  git(['add', 'tracked']);
+  const tree = git(['write-tree']).toString().trim();
+  const commit = git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'Fixture']).toString().trim();
+  git(['update-ref', 'HEAD', commit]);
+  assert.equal(checkoutRevision(root, git).uncommittedChanges, false);
+  write('tracked', 'staged\n');
+  git(['add', 'tracked']);
+  write('tracked', 'working\n');
+  write('new file', 'untracked\n');
+  let snapshot = checkoutRevision(root, git);
+  for (const change of [
+    () => write('new file', 'changed untracked\n'),
+    () => write('tracked', 'changed working\n'),
+    () => {
+      write('tracked', 'changed staged\n');
+      git(['add', 'tracked']);
+      write('tracked', 'changed working\n');
+    },
+  ]) {
+    change();
+    const after = checkoutRevision(root, git);
+    assert.equal(after.commit, snapshot.commit);
+    assert.ok(after.uncommittedChanges);
+    assert.notEqual(after.workingTreeFingerprint, snapshot.workingTreeFingerprint);
+    snapshot = after;
+  }
+  assert.deepEqual(checkoutRevision(root, git), snapshot);
+  for (const flag of ['assume-unchanged', 'skip-worktree']) {
+    git(['update-index', `--${flag}`, 'tracked']);
+    assert.throws(() => checkoutRevision(root, git), /without assume-unchanged or skip-worktree/);
+    git(['update-index', `--no-${flag}`, 'tracked']);
+  }
+});
+
+it('manual reservation persists until a successful stop and blocks lane mutations', async (t) => {
+  const marker = path.join(scratch(t), 'manual-walkthrough');
+  const fail = async () => { throw new Error('command failed'); };
+  const pass = async () => {};
+  await assert.rejects(runWalkthroughCommand(marker, 'start', fail), /command failed/);
+  assert.equal(existsSync(marker), false);
+  await runWalkthroughCommand(marker, 'start', pass);
+  for (const name of ['test', 'seed', 'rebuild']) {
+    await assert.rejects(runWalkthroughCommand(marker, name, fail), /manual walkthrough has this lane reserved/);
+  }
+  await runWalkthroughCommand(marker, 'status', pass);
+  await assert.rejects(runWalkthroughCommand(marker, 'stop', fail), /command failed/);
+  assert.equal(existsSync(marker), true);
+  await runWalkthroughCommand(marker, 'stop', pass);
+  assert.equal(existsSync(marker), false);
+  await runWalkthroughCommand(marker, 'test', pass);
+});

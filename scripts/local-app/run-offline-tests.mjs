@@ -4,6 +4,6 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const tests = ['target.test.mjs', 'walkthrough-proof.test.mjs'].map((name) => fileURLToPath(new URL(name, import.meta.url)));
-const { status } = spawnSync(process.execPath, ['--test', '--test-skip-pattern=every command refuses before it changes anything', ...tests], { stdio: 'inherit' });
+const test = fileURLToPath(new URL('./target.test.mjs', import.meta.url));
+const { status } = spawnSync(process.execPath, ['--test', '--test-skip-pattern=every command refuses before it changes anything', test], { stdio: 'inherit' });
 process.exit(status ?? 1);

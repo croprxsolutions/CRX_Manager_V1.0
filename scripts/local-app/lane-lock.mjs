@@ -46,7 +46,7 @@ export function acquireLaneLock(lockPath, pid = process.pid) {
 export async function runWalkthroughCommand(marker, name, command) {
   const manual = existsSync(marker);
   if (manual && ['seed', 'test', 'rebuild'].includes(name)) {
-    throw new Refused('A manual walkthrough has this lane reserved. Ask its owner to run walkthrough.mjs stop before changing the lane.');
+    throw new Refused('A manual walkthrough has this lane reserved. If you started it, run walkthrough.mjs stop and retry. Otherwise, ask its owner to stop it.');
   }
   await command();
   if (name === 'start' && !manual) writeFileSync(marker, 'manual walkthrough\n', { flag: 'wx', mode: 0o600 });

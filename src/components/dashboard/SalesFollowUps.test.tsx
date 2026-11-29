@@ -170,15 +170,16 @@ describe('Sales follow-ups', () => {
     expect(within(pane).queryByText('Some details could not be loaded.')).not.toBeInTheDocument();
   });
 
-  it('keeps scheduling available when only the quote assignee name fails to load', async () => {
-    db.from.mockImplementation((table) => table === 'team_notes' ? read([]) : read(null, { message: 'Unavailable' }));
+  it('keeps the quote rep selected when only the dashboard name lookup fails', async () => {
+    db.from.mockImplementation((table) => table === 'profile_public_view'
+      ? { select: (columns: string) => columns.includes('role') ? read(names) : read(null, { message: 'Unavailable' }) }
+      : read([]));
     render(<MemoryRouter><SalesFollowUps profile={profile} deniedPages={[]} /></MemoryRouter>);
     const pane = screen.getByRole('region', { name: 'Stale quotes' });
     expect(await within(pane).findByText('Some details could not be loaded.')).toBeVisible();
     fireEvent.click(within(pane).getByRole('button', { name: 'Schedule callback for quote Q-1' }));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog).toBeVisible();
-    // The quote's rep stays prefilled, so the callback is not saved as Unassigned (Taha LOW 1 on #2729).
+    await within(dialog).findByRole('option', { name: 'Oak Rep' });
     expect(within(dialog).getByLabelText('Assign To')).toHaveValue('rep');
     // The default title never carries the quote number onto the shared Team Board.
     expect(within(dialog).getByLabelText('Title')).toHaveValue('Follow up on a stale quote');

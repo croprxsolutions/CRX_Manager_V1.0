@@ -1077,6 +1077,8 @@ export function BlendTicketDetail() {
   const [undoingFiling, setUndoingFiling] = useState(false);
   // The record the open confirmation is for, captured when it opens: the route can switch tickets meanwhile.
   const [undoFilingRecordId, setUndoFilingRecordId] = useState<string | null>(null);
+  // A confirmation belongs to the ticket it was opened on: switching tickets closes it for good (Luna r10).
+  useEffect(() => { setUndoFilingRecordId(null); }, [id]);
   // Only the record of the ticket on screen can be undone.
   const shownRecordId = ticket && ticket.id === id && applicationRecordTicketId === ticket.id ? applicationRecordId : null;
   // Same test as reverse_application_record's refusal (Mason 2026-11-26): void the invoice first.

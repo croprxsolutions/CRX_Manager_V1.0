@@ -7,6 +7,12 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "get_load_out_snapshot": {
+      "chain": "smoke-load-out-snapshot.sql",
+      "area": ["inventory", "security"],
+      "description": "REQUIRES 20270316140000. Read-only Load-Out smoke under the authenticated role. Checks grants and Page Access, refuses read committed, and checks snapshot shape, open demand and cost exclusion under repeatable read.",
+      "covers": ["get_load_out_snapshot"]
+    },
     "get_program_completion": {
       "chain": "smoke-confirmed-program-acres.sql",
       "psql_only": true,

@@ -962,6 +962,24 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     expect(screen.queryByRole('button', { name: 'Undo Filing' })).not.toBeInTheDocument();
   });
 
+  it('closes a Create App Record confirmation when another ticket opens (Luna r11 HIGH)', async () => {
+    mockFrom.mockReset();
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: { ...baseTicket, id: router.state.location.pathname.split('/').pop() }, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    const router = createMemoryRouter([{ path: '/blend-tickets/:id', element: <BlendTicketDetail /> }], {
+      initialEntries: ['/blend-tickets/tk-1'],
+    });
+    render(<RouterProvider router={router} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Create App Record' }));
+    expect(await screen.findByRole('button', { name: 'Create Record' })).toBeInTheDocument();
+
+    await act(async () => { await router.navigate('/blend-tickets/tk-2'); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Create Record' })).not.toBeInTheDocument());
+    expect(mockRpc).not.toHaveBeenCalledWith('create_application_record_from_blend_ticket', expect.anything());
+  });
+
   it('does not give a late filing reply to another ticket opened meanwhile', async () => {
     mockFrom.mockReset();
     mockFrom.mockImplementation((table: string) => {
@@ -984,7 +1002,7 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     await act(async () => { await router.navigate('/blend-tickets/tk-2'); });
     await act(async () => { finishCreate({ data: ['app-record-1'], error: null }); });
 
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Application record created successfully'));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Application record created for blend ticket BT-2001'));
     // The other ticket has no filing: no Undo Filing for the first ticket's record.
     expect(screen.queryByRole('button', { name: 'Undo Filing' })).not.toBeInTheDocument();
   });

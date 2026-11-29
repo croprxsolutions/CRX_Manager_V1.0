@@ -1063,7 +1063,8 @@ export function BlendTicketDetail() {
         setApplicationRecordTicketId(filedTicketId);
       }
       logActivity({ event: 'application_record_created', description: `Application record created from blend ticket ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
-      toast('success', 'Application record created successfully');
+      // Named, because a late reply can arrive while another ticket is on screen (Luna r11).
+      toast('success', `Application record created for blend ticket ${ticket.ticket_number}`);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_application_record_from_blend_ticket' } });
       toast('error', sanitizeError(err));
@@ -1078,8 +1079,8 @@ export function BlendTicketDetail() {
   const [undoingFiling, setUndoingFiling] = useState(false);
   // The record the open confirmation is for, captured when it opens: the route can switch tickets meanwhile.
   const [undoFilingRecordId, setUndoFilingRecordId] = useState<string | null>(null);
-  // A confirmation belongs to the ticket it was opened on: switching tickets closes it for good (Luna r10).
-  useEffect(() => { setUndoFilingRecordId(null); }, [id]);
+  // A confirmation belongs to the ticket it was opened on: switching tickets closes it for good (Luna r10, r11).
+  useEffect(() => { setUndoFilingRecordId(null); setAppRecordConfirmOpen(false); }, [id]);
   // Only the record of the ticket on screen can be undone.
   const shownRecordId = ticket && ticket.id === id && applicationRecordTicketId === ticket.id ? applicationRecordId : null;
   // Same test as reverse_application_record's refusal (Mason 2026-11-26): void the invoice first.
@@ -1118,7 +1119,7 @@ export function BlendTicketDetail() {
       const result = data as UndoFilingResult;
       // reverse_application_record writes its own application_record_reversed activity entry.
       const [level, message] = undoFilingMessage(result);
-      toast(level, message);
+      toast(level, `Blend ticket ${ticket.ticket_number}: ${message}`);
       // Moved to another ticket meanwhile: reloading would put this ticket's data on that ticket's screen.
       if (routeIdRef.current === undoRouteId) await loadTicketData();
     } catch (err: unknown) {

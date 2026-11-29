@@ -414,7 +414,12 @@ try {
   refused(USERS.admin, `SELECT public.reverse_application_record(${recordOf(T(43))}, '${key()}', '${T(42)}');`, /UNDO_WRONG_TICKET/);
   assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(43)}';`), '1', 'the other ticket keeps its filing');
   assert.equal(onHand(31), before43, 'a refused undo moves no stock');
-  assert.match(ok(USERS.admin, `SELECT public.reverse_application_record(${recordOf(T(43))}, '${key()}', '${T(43)}');`), /"status": "reversed"/);
+  const record43 = scalar(`SELECT ${recordOf(T(43))};`);
+  const key43 = key();
+  assert.match(ok(USERS.admin, `SELECT public.reverse_application_record('${record43}', '${key43}', '${T(43)}');`), /"status": "reversed"/);
+  // Luna r12: replaying that saved reversal while naming another ticket is refused too.
+  refused(USERS.admin, `SELECT public.reverse_application_record('${record43}', '${key43}', '${T(42)}');`, /UNDO_WRONG_TICKET/);
+  assert.match(ok(USERS.admin, `SELECT public.reverse_application_record('${record43}', '${key43}', '${T(43)}');`), /"status": "reversed"/);
   assert.equal(onHand(31), before43 + 1, 'the right ticket undoes and returns its 1');
   console.log('[COUNT-ONCE] UNDO NAMES ITS TICKET: a record of another ticket is refused with no change; its own record undoes');
 

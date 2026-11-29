@@ -1034,6 +1034,11 @@ BEGIN
         RAISE EXCEPTION 'IDEMPOTENCY_ARGUMENT_MISMATCH: key % was already used to reverse a different application record',
           p_idempotency_key;
       END IF;
+      -- A saved reversal of another ticket's record never answers for this one (Luna r12).
+      IF p_expected_source_id IS NOT NULL AND v_cached ? 'blend_ticket_id'
+         AND (v_cached->>'blend_ticket_id')::uuid IS DISTINCT FROM p_expected_source_id THEN
+        RAISE EXCEPTION 'UNDO_WRONG_TICKET: application record % is not this blend ticket''s filing; nothing was undone', p_application_record_id;
+      END IF;
       RETURN v_cached;
     END IF;
   END IF;
@@ -1049,6 +1054,11 @@ BEGIN
       IF (v_cached->>'application_record_id')::uuid IS DISTINCT FROM p_application_record_id THEN
         RAISE EXCEPTION 'IDEMPOTENCY_ARGUMENT_MISMATCH: key % was already used to reverse a different application record',
           p_idempotency_key;
+      END IF;
+      -- A saved reversal of another ticket's record never answers for this one (Luna r12).
+      IF p_expected_source_id IS NOT NULL AND v_cached ? 'blend_ticket_id'
+         AND (v_cached->>'blend_ticket_id')::uuid IS DISTINCT FROM p_expected_source_id THEN
+        RAISE EXCEPTION 'UNDO_WRONG_TICKET: application record % is not this blend ticket''s filing; nothing was undone', p_application_record_id;
       END IF;
       RETURN v_cached;
     END IF;
@@ -1394,7 +1404,7 @@ BEGIN
       FROM (VALUES
         ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '0fc4e07bd31e23a56c37ca7bf8c9301b', false),
         ('public._create_app_record_from_bt_replay_impl_20261015(uuid, uuid, text)', '65ff342c6eccd4043ea3db7c4f7635d1', false),
-        ('public.reverse_application_record(uuid, text, uuid)', '4770554797339bd209730a3d4ac524a1', true)
+        ('public.reverse_application_record(uuid, text, uuid)', '4357dbc370c6becdd4a30b04cab39d4a', true)
       ) AS x(sig, md5, api)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(x.sig)
   LOOP

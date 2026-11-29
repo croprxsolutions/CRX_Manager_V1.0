@@ -56,12 +56,13 @@ it('attaches unfiltered hazards by saved field and only treats a verified empty 
   expect(vi.mocked(readFieldMarkers).mock.calls.map(([id]) => id)).toEqual(['a', 'b', 'c']);
   const [jobId, options] = vi.mocked(fetchJobMapImages).mock.calls[0];
   expect(jobId).toBe('job-1');
-  expect([...(await options?.hazards ?? new Map())]).toEqual([
+  expect(await Promise.all([...options.hazards].map(async ([id, pending]) => [id, await pending]))).toEqual([
     ['a', { complete: false, markers: [marker] }],
     ['b', { complete: true, markers: [] }],
+    ['c', undefined],
   ]);
   expect(result.fields.map(({ hazards }) => hazards)).toEqual([
-    { complete: false, markers: [{ name: 'Washout', note: 'Check after rain', pinIdentity: JSON.stringify(['marker-a', -89, 39]) }] },
+    { complete: false, markers: [{ name: 'Washout', note: 'Check after rain', pinIdentity: JSON.stringify(['marker-a', -89, 39]), coordinates: { lat: 39, lng: -89 } }] },
     { complete: true, markers: [] },
     { complete: false, markers: [] },
   ]);
@@ -107,6 +108,29 @@ it.each([
     .rejects.toThrow(INCOMPLETE_PRINT_FIELDS);
   expect(readFieldMarkers).not.toHaveBeenCalled();
   expect(fetchJobMapImages).not.toHaveBeenCalled();
+});
+
+it('settles queued fields and labels them unchecked at the shared hazard cutoff', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.clearAllMocks();
+    const ids = Array.from({ length: 12 }, (_, i) => `field-${i}`);
+    mockFrom.mockReturnValue(savedFieldReply(ids));
+    vi.mocked(readFieldMarkers).mockImplementation(() => new Promise(() => undefined));
+    const data: ApplicatorSheetData = {
+      job_number: 'JOB-CUTOFF', customers: [], scheduled_date: '', scheduled_time: null, applicator_name: null,
+      vehicle_name: null, total_acres: 12, loader_comment: null, products: [],
+      fields: ids.map((field_id, i) => ({ field_id, stop: i + 1, field_name: field_id, county: null, state: null, acres: 1, crop: null, pest: null })),
+    };
+    const pending = prepareApplicatorSheetPrintData('job-1', data, {
+      ...DEFAULT_APPLICATOR_PRINT_OPTIONS, mapPages: 'none', includeBillingSplits: false,
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await pending).fields.map(({ hazards }) => hazards)).toEqual(ids.map(() => ({ complete: false, markers: [] })));
+    expect(readFieldMarkers).toHaveBeenCalledTimes(9);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe('fetchApplicatorSheetBillingSplits', () => {

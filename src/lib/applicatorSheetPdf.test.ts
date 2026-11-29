@@ -357,7 +357,10 @@ describe('map pages only print', () => {
     const data = makeSheetData({ maps: { overview: null, perField: [], tooDetailedFields: ['detailed-field'] }, fieldMapPagesRequested: true });
     const [field] = data.fields;
     data.fields = [
-      { ...field, field_id: 'detailed-field', hazards: { complete: false, markers: [{ name: 'Washout', note: 'Stay west', pinIdentity: null }] } },
+      { ...field, field_id: 'detailed-field', hazards: { complete: false, markers: [
+        { name: 'Washout', note: 'Stay west', pinIdentity: null, coordinates: null },
+        { name: 'Well', note: 'Check north', pinIdentity: 'well-pin', coordinates: { lat: 39.1, lng: -89.2 } },
+      ] } },
       { ...field, stop: 2, field_name: 'South', hazards: { complete: true, markers: [] } },
     ];
 
@@ -369,7 +372,8 @@ describe('map pages only print', () => {
         return Array.isArray(header) && header.some((cell: unknown) => cell === 'Field hazards');
       });
     expect(table?.body).toEqual([
-      ['1', 'North 40', 'Washout · Stay west · Pin could not be placed'],
+      ['1', 'North 40', 'Washout · Stay west · Pin could not be placed · Coordinates unavailable'],
+      ['1', 'North 40', 'Well · Check north · Lat: 39.100000, Lng: -89.200000'],
       ['1', 'North 40', 'Obstacles could not be checked — confirm on site'],
       ['1', 'North 40', 'No picture: field too detailed'],
       ['2', 'South', 'None recorded'],
@@ -396,15 +400,15 @@ describe('map pages only print', () => {
     });
     data.fields[0].field_id = 'field-1';
     data.fields[0].hazards = { complete: true, markers: [
-      { name: 'Washout', note: 'Stay west', pinIdentity: JSON.stringify(['saved-hazard', -89.01, 39]) },
-      { name: 'Well', note: 'Check north', pinIdentity: JSON.stringify(['well', -89.02, 39]) },
+      { name: 'Washout', note: 'Stay west', pinIdentity: JSON.stringify(['saved-hazard', -89.01, 39]), coordinates: { lat: 39, lng: -89.01 } },
+      { name: 'Well', note: 'Check north', pinIdentity: JSON.stringify(['well', -89.02, 39]), coordinates: { lat: 39, lng: -89.02 } },
     ] };
 
     await generateApplicatorSheetPdf(data, 'original', null, { mapsOnly });
 
     expect(mockDoc.text).toHaveBeenCalledWith('Overview map picture unavailable', 40, expect.any(Number));
     expect(autoTable).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ body: [
-      ['1', 'North 40', 'Washout · Stay west · No pin on this map'],
+      ['1', 'North 40', 'Washout · Stay west · No pin on this map · Lat: 39.000000, Lng: -89.010000'],
       ['1', 'North 40', 'Pin B · Well · Check north'],
     ] }));
     expect(mockDoc.addImage).toHaveBeenCalled();

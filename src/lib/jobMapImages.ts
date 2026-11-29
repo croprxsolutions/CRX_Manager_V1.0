@@ -20,7 +20,7 @@ interface JobMapImageOptions {
   perField?: boolean;
   widthPx?: number;
   heightPx?: number;
-  hazards: Promise<ReadonlyMap<string, { markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[] }>>;
+  hazards: ReadonlyMap<string, Promise<{ markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[] } | undefined>>;
 }
 
 export interface JobFieldMapImage {
@@ -811,38 +811,41 @@ async function collectJobMapImages(
       }
     }
 
-    let nextField = 0;
-    async function readFieldPictures() {
-      if (opts.perField === false) return;
-      const hazards = await opts.hazards;
-      while (!signal.aborted && nextField < fields.length) {
-        const field = fields[nextField++];
-        const fieldObstacles = fieldObstacleFeatures(hazards.get(field.id)?.markers ?? [], field, perFieldOptions);
-        const image = buildStaticImageUrl([field], fieldObstacles.map((pin) => pin.feature), perFieldOptions);
-        if (!image) {
-          (result.tooDetailedFields ??= []).push(field.id);
-          continue;
-        }
-        const dataUrl = await fetchImageDataUrl(image.url, 'field', signal);
-        if (signal.aborted) return;
-        if (!dataUrl) continue;
-        const includedFeatures = new Set(image.features);
-        result.perField.push({
-          fieldId: field.id,
-          hazardPins: fieldObstacles.flatMap(({ feature, identities, label }) => (
-            includedFeatures.has(feature) ? identities.map((identity) => ({ identity, label })) : []
-          )),
-          sprayNumber: field.sprayNumber,
-          fieldName: field.name,
-          customerName: customerNames.get(field.customerId) ?? null,
-          acres: field.acres,
-          centroidLat: field.centroidLat,
-          centroidLng: field.centroidLng,
-          dataUrl,
-        });
+    async function readFieldPicture(field: ParsedJobField, markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[]) {
+      const fieldObstacles = fieldObstacleFeatures(markers, field, perFieldOptions);
+      const image = buildStaticImageUrl([field], fieldObstacles.map((pin) => pin.feature), perFieldOptions);
+      if (!image) {
+        (result.tooDetailedFields ??= []).push(field.id);
+        return;
       }
+      const dataUrl = await fetchImageDataUrl(image.url, 'field', signal);
+      if (signal.aborted || !dataUrl) return;
+      const includedFeatures = new Set(image.features);
+      result.perField.push({
+        fieldId: field.id,
+        hazardPins: fieldObstacles.flatMap(({ feature, identities, label }) => (
+          includedFeatures.has(feature) ? identities.map((identity) => ({ identity, label })) : []
+        )),
+        sprayNumber: field.sprayNumber,
+        fieldName: field.name,
+        customerName: customerNames.get(field.customerId) ?? null,
+        acres: field.acres,
+        centroidLat: field.centroidLat,
+        centroidLng: field.centroidLng,
+        dataUrl,
+      });
     }
-    await Promise.all([readOverview(), readFieldPictures(), readFieldPictures()]);
+
+    const activePictures = new Set<Promise<void>>();
+    async function readWhenReady(field: ParsedJobField) {
+      const hazards = await opts.hazards.get(field.id);
+      while (!signal.aborted && activePictures.size >= 2) await Promise.race(activePictures);
+      if (signal.aborted) return;
+      const picture = readFieldPicture(field, hazards?.markers ?? []).finally(() => activePictures.delete(picture));
+      activePictures.add(picture);
+      await picture;
+    }
+    await Promise.all([readOverview(), ...(opts.perField === false ? [] : fields.map(readWhenReady))]);
   } catch (error) {
     if (!signal.aborted) console.warn('Unable to load applicator-sheet field maps.', error);
   }

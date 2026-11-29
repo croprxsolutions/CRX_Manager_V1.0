@@ -25,7 +25,7 @@ vi.mock('./db', () => ({
 
 import { fetchJobFieldLocations, fetchJobMapImages, sprayNumbersByFieldId } from './jobMapImages';
 
-const noHazards = Promise.resolve(new Map<string, never>());
+const noHazards = new Map<string, never>();
 const hazardPoint = { type: 'Point', coordinates: [-89.04, 39.16] } satisfies FieldObstacle['point_geojson'];
 
 const squareBoundary = JSON.stringify({
@@ -126,7 +126,7 @@ describe('fetchJobMapImages', () => {
 
   it('keeps spaced labels, shares exact locations, and leaves an overlapping distinct hazard unplotted', async () => {
     setupRpc();
-    const hazards = Promise.resolve(new Map([['field-1', { markers: [{
+    const hazards = new Map([['field-1', Promise.resolve({ markers: [{
         id: 'obstacle-1',
         field_id: 'field-1',
         kind: 'oil_well',
@@ -139,7 +139,7 @@ describe('fetchJobMapImages', () => {
       id: 'near-location', point_geojson: { type: 'Point' as const, coordinates: [-89.03998, 39.16] as [number, number] },
     }, {
       id: 'east-location', point_geojson: { type: 'Point' as const, coordinates: [-89.02, 39.18] as [number, number] },
-    }] }]]));
+    }] })]]);
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -171,7 +171,7 @@ describe('fetchJobMapImages', () => {
 
   it('keeps an obstacle and the field fill even if private text would exceed the URL limit', async () => {
     setupRpc();
-    const hazards = Promise.resolve(new Map([['field-1', { markers: [{
+    const hazards = new Map([['field-1', Promise.resolve({ markers: [{
         id: 'obstacle-1',
         field_id: 'field-1',
         kind: 'other',
@@ -180,7 +180,7 @@ describe('fetchJobMapImages', () => {
         created_by: 'user-1',
         created_at: '2026-07-11T12:00:00Z',
         updated_at: '2026-07-11T12:00:00Z',
-    }] }]]));
+    }] })]]);
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -217,7 +217,7 @@ describe('fetchJobMapImages', () => {
         coordinates: [-89.05 + (i % 6 - 2.5) * 0.012, 39.15 + (Math.floor(i / 6) - 2) * 0.012] as [number, number],
       },
     }));
-    const hazards = Promise.resolve(new Map([['field-1', { markers }]]));
+    const hazards = new Map([['field-1', Promise.resolve({ markers })]]);
     const mockFetch = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['png'], { type: 'image/png' }) });
     vi.stubGlobal('fetch', mockFetch);
 
@@ -309,12 +309,33 @@ describe('fetchJobMapImages', () => {
     expect(result?.perField[0].acres).toBeNull();
   });
 
-  it('does not start field pictures after a late shared hazard snapshot misses the cutoff', async () => {
+  it('starts a ready third image before two earlier hazard reads finish', async () => {
     vi.useFakeTimers();
     setupRpc();
-    const hazards = new Promise<Map<string, never>>(resolve => {
-      setTimeout(() => resolve(new Map<string, never>()), 30_000);
+    mockRpc.mockResolvedValue({ data: [1, 2, 3].map((i) => ({ ...makeRow(), id: `field-${i}`, sort_order: i })), error: null });
+    const delayed = new Promise<undefined>(resolve => { setTimeout(() => resolve(undefined), 5_000); });
+    const hazards = new Map([['field-1', delayed], ['field-2', delayed], ['field-3', Promise.resolve(undefined)]]);
+    vi.stubGlobal('FileReader', class {
+      onloadend: (() => void) | null = null;
+      result = 'data:image/png;base64,cG5n';
+      readAsDataURL() { this.onloadend?.(); }
     });
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['png'], { type: 'image/png' }) });
+    vi.stubGlobal('fetch', fetcher);
+
+    const result = fetchJobMapImages('job-1', { overview: false, hazards });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await result)?.perField.map(({ fieldId }) => fieldId)).toEqual(['field-1', 'field-2', 'field-3']);
+  });
+
+  it('does not start a field picture after its hazard snapshot misses the cutoff', async () => {
+    vi.useFakeTimers();
+    setupRpc();
+    const hazards = new Map([['field-1', new Promise<undefined>(resolve => {
+      setTimeout(() => resolve(undefined), 30_000);
+    })]]);
     const fetcher = vi.fn();
     vi.stubGlobal('fetch', fetcher);
 

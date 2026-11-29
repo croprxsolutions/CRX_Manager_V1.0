@@ -407,10 +407,11 @@ function drawFieldHazards(
     const markers = hazards?.markers ?? [];
     const image = field_id ? imagesByField.get(field_id) : undefined;
     const pinLabels = new Map(image?.hazardPins?.map(({ identity, label }) => [identity, label] as const));
-    const details = markers.map(({ name, note, pinIdentity }) => {
+    const details = markers.map(({ name, note, pinIdentity, coordinates }) => {
       const label = pinIdentity ? pinLabels.get(pinIdentity) : null;
       const pinNotice = pinIdentity ? (image && !label ? 'No pin on this map' : null) : 'Pin could not be placed';
-      return [label ? `Pin ${label}` : null, name, note, pinNotice]
+      const location = coordinates ? `Lat: ${coordinates.lat.toFixed(6)}, Lng: ${coordinates.lng.toFixed(6)}` : 'Coordinates unavailable';
+      return [label ? `Pin ${label}` : null, name, note, pinNotice, label ? null : location]
         .filter(Boolean).join(' · ');
     });
     if (!hazards?.complete) details.push('Obstacles could not be checked — confirm on site');

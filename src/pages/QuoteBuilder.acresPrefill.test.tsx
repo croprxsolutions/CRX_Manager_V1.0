@@ -313,6 +313,32 @@ describe('QuoteBuilder — acres on a new line', () => {
     expect(await screen.findByText(/^2 lines have acres filled in automatically/)).toBeInTheDocument();
   });
 
+  it("changing a saved line's product keeps its acres but flags them, so the next save asks (Sol round 8, #2713)", { timeout: 20000 }, async () => {
+    const productB = { ...product, id: 'product-2', product_name: 'Beta Chem', rate_per_acre: 1 };
+    mockFrom.mockImplementation((table: string) => rowChain(
+      table === 'quotes' ? savedQuote : table === 'quote_sections' ? [savedSection] : table === 'quote_items' ? [savedItem]
+        : table === 'customers' ? [customer] : table === 'products' ? [product, productB] : table === 'fields' ? [field] : [],
+    ));
+    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'get_quote_versions' ? [] : null, error: null }));
+    const router = createMemoryRouter(
+      [{ path: '/quotes/:id/edit', element: <QuoteBuilder /> }],
+      { initialEntries: ['/quotes/quote-1/edit'] },
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(acres()).toEqual(['80']));
+    expect(screen.getByLabelText('Acres')).not.toHaveClass('bg-amber-50');
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Actions for line 1/ })[0]);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Change product' }));
+    const picker = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
+    fireEvent.click(within(picker.closest('[role="dialog"]') as HTMLElement).getByText('Beta Chem'));
+    await waitFor(() => expect(screen.getByText(/^Product changed: check/)).toBeInTheDocument());
+    expect(acres()).toEqual(['80']);
+    expect(screen.getByLabelText('Acres')).toHaveClass('bg-amber-50');
+    fireEvent.click(screen.getByText('Save draft'));
+    expect(await screen.findByText(/^1 line has acres filled in automatically/)).toBeInTheDocument();
+  });
+
   it('Download PDF refuses a rate line with no acres, which would print at $0 (Sol, #2713)', { timeout: 20000 }, async () => {
     renderNewQuote();
     await pickCustomer();

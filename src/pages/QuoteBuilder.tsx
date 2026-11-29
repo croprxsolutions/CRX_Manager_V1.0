@@ -208,7 +208,9 @@ interface LocalItem {
   // there; not saved. A prefilled line with nothing else in it still counts as untouched.
   // 'field_changed': the section's field changed or was cleared after these acres were set. Acres
   // are never rewritten then, only flagged for the rep to check (Mason, 2026-11-27, #2713).
-  acres_prefill?: 'line_above' | 'field' | 'field_changed';
+  // 'product_changed': the line's product was swapped while it had acres, saved lines too, since
+  // a loaded line has no marker (Sol round 8, #2713).
+  acres_prefill?: 'line_above' | 'field' | 'field_changed' | 'product_changed';
   // The rep confirmed these flagged acres when saving: no longer highlighted. A later field change
   // or product change flags them again (Mason, 2026-11-27, #2713).
   acres_confirmed?: boolean;
@@ -289,7 +291,8 @@ function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number
       {unchecked && (
         <p id={hintId} className="mt-1 text-xs text-amber-800">
           {item.acres_prefill === 'line_above' ? 'Copied from line above'
-            : item.acres_prefill === 'field_changed' ? 'Field changed' : 'Filled from field'}: check
+            : item.acres_prefill === 'field_changed' ? 'Field changed'
+            : item.acres_prefill === 'product_changed' ? 'Product changed' : 'Filled from field'}: check
         </p>
       )}
     </>
@@ -390,7 +393,7 @@ function hasUserEnteredItemValues(item: LocalItem): boolean {
     || item.price_override !== null
     || item.actual_rate !== null
     || item.rate_unit !== null
-    || (item.acres !== null && (!item.acres_prefill || item.acres_prefill === 'field_changed'))
+    || (item.acres !== null && (!item.acres_prefill || item.acres_prefill === 'field_changed' || item.acres_prefill === 'product_changed'))
     || item.total_units_needed !== null
     || item.unit_size !== null
     || item.price_unit !== null
@@ -2178,6 +2181,8 @@ export default function QuoteBuilder() {
               ...item,
               // A new product's acres are checked again: the old product's check does not carry over (Sol, #2713).
               acres_confirmed: undefined,
+              acres_prefill: item.product_id && item.product_id !== product.id && (item.acres ?? 0) > 0
+                ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
               product_id: product.id,
               product,
               notes: preferredQuoteNotes(product),

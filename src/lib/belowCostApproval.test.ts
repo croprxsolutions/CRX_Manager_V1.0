@@ -139,9 +139,22 @@ describe('order-note approval line (#2617, contract item 21)', () => {
   it('replaces every older approval line, so the database reads only the fresh one', () => {
     const notes = 'Deliver Tuesday\nBelow-cost approved: old unmarked reason\nGate code 12\n  Below-cost approved: older still';
     const sent = withBelowCostReason('create_direct_order', { p_notes: notes }, 'new reason [shown:0123456789abcdef0123456789abcdef]');
-    expect(sent.p_notes).toBe('Deliver Tuesday\nGate code 12\nBelow-cost approved: new reason [shown:0123456789abcdef0123456789abcdef]');
+    // The fingerprint never goes into notes reps can read (Sol round 1): these two paths stay unbound.
+    expect(sent.p_notes).toBe('Deliver Tuesday\nGate code 12\nBelow-cost approved: new reason');
     const lines = sent.p_notes.split('\n').filter((line) => line.trimStart().startsWith('Below-cost approved:'));
     expect(lines).toHaveLength(1);
+  });
+
+  it('keeps the shown marker on every other transport', () => {
+    const marked = 'ok [shown:0123456789abcdef0123456789abcdef]';
+    expect(withBelowCostReason('create_rush_order', { p_items: [{ id: 'l1' }] }, marked).p_items)
+      .toEqual([{ id: 'l1', below_cost_reason: marked }]);
+  });
+
+  it('treats a lone carriage return as a line end, as PostgreSQL does', () => {
+    expect(stripBelowCostApprovalNote('Gate 12\rBelow-cost approved: stale\rCall first')).toBe('Gate 12\nCall first');
+    expect(withBelowCostReason('bulk_import_order', { p_notes: 'Gate 12\r\nBelow-cost approved: stale' }, 'fresh').p_notes)
+      .toBe('Gate 12\nBelow-cost approved: fresh');
   });
 
   it('drops an older approval line from the first send too, so it cannot approve before any prompt', () => {
@@ -174,6 +187,15 @@ describe('createBelowCostReasonMemo', () => {
     const reasonFor = createBelowCostReasonMemo();
     reasonFor('k1', 'Price match');
     expect(reasonFor('k2', null)).toBeNull();
+  });
+
+  it('forgets a key\'s reason once that approval was refused or abandoned (#2617)', () => {
+    const reasonFor = createBelowCostReasonMemo();
+    reasonFor('k1', 'Price match');
+    reasonFor('k2', 'Other');
+    reasonFor.forget('k1');
+    expect(reasonFor('k1', null)).toBeNull();
+    expect(reasonFor('k2', null)).toBe('Other');
   });
 
   it('a fresh reason replaces the earlier one for its key', () => {

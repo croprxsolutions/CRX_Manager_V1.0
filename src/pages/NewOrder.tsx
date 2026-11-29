@@ -18,7 +18,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { supabase, assertRpcResult } from '../lib/db';
-import { createBelowCostReasonMemo, withBelowCostReason } from '../lib/belowCostApproval';
+import { createBelowCostReasonMemo, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
@@ -621,7 +621,11 @@ export default function NewOrder() {
             ...rushOrderArgs,
             p_performed_by: profile.id,
             p_idempotency_key: rushKey,
-          }, belowCostReasonFor(rushKey, reason))));
+          }, belowCostReasonFor(rushKey, reason)))).catch((err: unknown) => {
+            // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
+            if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(rushKey);
+            throw err;
+          });
           if (error) {
             // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
             // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
@@ -665,7 +669,11 @@ export default function NewOrder() {
           ...directOrderArgs,
           p_performed_by: profile.id,
           p_idempotency_key: idemKey,
-        }, belowCostReasonFor(idemKey, reason))));
+        }, belowCostReasonFor(idemKey, reason)))).catch((err: unknown) => {
+          // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
+          if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(idemKey);
+          throw err;
+        });
 
         if (error) {
           // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.

@@ -123,6 +123,7 @@ export function parseBelowCostApprovalError(error: unknown): BelowCostApprovalEr
 }
 
 const APPROVAL_NOTE_PREFIX = 'Below-cost approved:';
+const SHOWN_MARKER = / \[shown:[0-9a-f]{32}\]$/;
 
 // The database reads the first approval line, so an older one left in the notes would win over this one (#2617).
 function appendApprovalNote(notes: unknown, reason: string): string {
@@ -189,7 +190,9 @@ export function withBelowCostReason<T extends Record<string, unknown>>(
   switch (operation) {
     case 'create_direct_order':
     case 'bulk_import_order':
-      return { ...args, p_notes: appendApprovalNote(args.p_notes, reason) } as T;
+      // The notes are saved where sales reps read them, and a stored fingerprint would let them test guesses at the
+      // admin-only cost, so these two send the reason unbound (old behaviour) until the database takes it apart (#2617).
+      return { ...args, p_notes: appendApprovalNote(args.p_notes, reason.replace(SHOWN_MARKER, '')) } as T;
     case 'create_rush_order':
     case 'update_order_items':
     case 'price_order':
@@ -212,22 +215,25 @@ export function withBelowCostReason<T extends Record<string, unknown>>(
  * the request the key committed, and an intent-bound replay is refused. Returns the reason to send:
  * a fresh one is recorded for its key; without one, the key's earlier reason (or null) is reused.
  */
-export function createBelowCostReasonMemo(): (key: string, reason: string | null) => string | null {
+export function createBelowCostReasonMemo(): ((key: string, reason: string | null) => string | null) & { forget: (key: string) => void } {
   const approved = new Map<string, string>();
-  return (key, reason) => {
+  const reasonFor = (key: string, reason: string | null) => {
     if (reason) {
       approved.set(key, reason);
       return reason;
     }
     return approved.get(key) ?? null;
   };
+  // A refused or abandoned approval committed nothing, so it must not ride along on the next try (#2617).
+  return Object.assign(reasonFor, { forget: (key: string) => { approved.delete(key); } });
 }
 
 /** Remove the internal marker before order notes are rendered for a customer. */
 export function stripBelowCostApprovalNote(notes: string | null | undefined): string | null {
   if (!notes) return null;
   const visible = notes
-    .split('\n')
+    // PostgreSQL also ends a line at a lone carriage return, which a pasted or imported note can hold.
+    .split(/\r\n|\r|\n/)
     .filter((line) => !line.trimStart().startsWith(APPROVAL_NOTE_PREFIX))
     .join('\n')
     .trim();

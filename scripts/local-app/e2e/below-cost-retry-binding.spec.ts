@@ -32,7 +32,8 @@ function setCost(cost: string) {
 
 async function approve(page: Page, reason: string) {
   const dialog = page.getByRole('dialog').filter({ hasText: 'Approve a below-cost price?' });
-  await expect(dialog.getByLabel('Approval reason (required)')).toBeFocused({ timeout: 10_000 }).catch(() => undefined);
+  // The dialog clears its reason on open, then moves focus inside itself: typing before that could be wiped.
+  await expect.poll(() => dialog.evaluate((el) => el.contains(document.activeElement)), { timeout: 10_000 }).toBe(true);
   await dialog.getByLabel('Approval reason (required)').fill(reason);
   await dialog.getByRole('button', { name: 'Approve and Retry' }).click();
 }
@@ -104,4 +105,63 @@ test('an approved below-cost retry is refused and re-shown when the cost changed
   // Reopening the saved quote shows the line at the approved price.
   await page.reload();
   await expect(page.getByLabel('Price per unit', { exact: true })).toHaveValue(/^10\.50?$/, { timeout: 20_000 });
+});
+
+test('a new order saves its approval without the shown fingerprint, after a Go back (#2617)', async ({ page }) => {
+  test.setTimeout(120_000);
+  const orderProductId = randomUUID();
+  const orderProduct = `Below Cost Order ${run} (invented)`;
+  localSql(`BEGIN;
+    INSERT INTO public.products (id, product_name, category, product_form, inventory_unit, container_unit, container_type,
+      container_size, unit_size, is_active)
+      VALUES ('${orderProductId}', '${orderProduct}', 'Herbicide', 'liquid', 'Gal', 'Gal', 'Jug', 1, 'Gal', true);
+    INSERT INTO public.customers (id, farm_name, contact_name, assigned_tier, default_commission_split)
+      SELECT '${customerId}', '${farm}', 'Invented Contact', 1, '{"splits":[]}'
+      WHERE NOT EXISTS (SELECT 1 FROM public.customers WHERE id = '${customerId}');
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 12.25, tier1_price = 15.00 WHERE id = '${orderProductId}';
+    COMMIT;`);
+
+  const sent: Array<{ key: string; notes: string }> = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/rpc/create_direct_order') && request.method() === 'POST') {
+      const body = request.postDataJSON() ?? {};
+      sent.push({ key: String(body.p_idempotency_key ?? ''), notes: String(body.p_notes ?? '') });
+    }
+  });
+
+  await signIn(page);
+  await page.goto(`/orders/new?customer_id=${customerId}`);
+  await page.getByText('Select product...').first().click();
+  await page.getByPlaceholder('Search products...').fill(orderProduct);
+  await page.getByRole('dialog', { name: 'Select Product' }).getByText(orderProduct, { exact: true }).click();
+  await page.locator('input[type="number"]').first().fill('2');
+  await page.getByLabel('Price per unit', { exact: true }).fill('10.50');
+  await page.getByLabel('Price per unit', { exact: true }).blur();
+  await page.getByPlaceholder('Additional notes...').fill('Gate 12');
+
+  // 1. Going back from the prompt saves nothing.
+  const dialog = page.getByRole('dialog').filter({ hasText: 'Approve a below-cost price?' });
+  await page.getByRole('button', { name: 'Create Order', exact: true }).click();
+  await expect(dialog).toBeVisible({ timeout: 20_000 });
+  await dialog.getByRole('button', { name: 'Go back' }).click();
+  await expect(dialog).toBeHidden();
+
+  // 2. The next try prompts again; approving it saves the order.
+  await page.getByRole('button', { name: 'Create Order', exact: true }).click();
+  await approve(page, 'walkthrough order approval');
+  await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}/i, { timeout: 20_000 });
+  await page.screenshot({ path: test.info().outputPath('4-new-order-saved.png'), fullPage: true });
+
+  // What the screen sent: nothing approved until the admin typed a reason, and never a fingerprint.
+  expect(sent.map((entry) => entry.notes)).toEqual(['Gate 12', 'Gate 12', 'Gate 12\nBelow-cost approved: walkthrough order approval']);
+  expect(new Set(sent.map((entry) => entry.key)).size).toBe(1);
+
+  // The saved notes, which sales reps can read, hold no fingerprint; the approval log holds the reason.
+  const orderId = page.url().match(/\/orders\/([0-9a-f-]{36})/i)![1];
+  const notes = localSql(`SELECT notes FROM public.orders WHERE id = '${orderId}'`);
+  expect(notes).toContain('Below-cost approved: walkthrough order approval');
+  expect(notes).not.toContain('[shown:');
+  expect(localSql(`SELECT reason FROM public.below_cost_approvals WHERE product_id = '${orderProductId}'`))
+    .toBe('walkthrough order approval');
 });

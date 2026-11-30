@@ -1,4 +1,4 @@
--- Reverse of 20270317120000_below_cost_reason_named_key_only: restores the 20260812115237 body of
+-- Reverse of 20270409130000_below_cost_reason_named_key_only: restores the 20260812115237 body of
 -- _below_cost_reason_from_json (owner and grants are kept by CREATE OR REPLACE). The reason is then again read from any
 -- nested string of the payload. Apply as ONE transaction.
 SET LOCAL lock_timeout = '5s';
@@ -8,7 +8,7 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.oid = 'public._below_cost_reason_from_json(jsonb)'::regprocedure
          AND md5(replace(p.prosrc, chr(13), '')) = '9500b7ad6969488858c5ddaa936531c2') <> 1 THEN
-    RAISE EXCEPTION 'BELOW_COST_REASON_KEY_REVERSE_PREFLIGHT: the installed body is not the 20270317120000 one; nothing to reverse';
+    RAISE EXCEPTION 'BELOW_COST_REASON_KEY_REVERSE_PREFLIGHT: the installed body is not the 20270409130000 one; nothing to reverse';
   END IF;
 END;
 $reverse_preflight$;

@@ -1,6 +1,6 @@
 ## 2026-11-29 — The below-cost approval reason is read only from its own field (#2755)
 
-- New migration `20270317120000_below_cost_reason_named_key_only.sql` (not applied live; record in `docs/reference/migrations.d/`). Re-creates `_below_cost_reason_from_json` from `20260812115237`, same signature, owner, grants and settings.
+- New migration `20270409130000_below_cost_reason_named_key_only.sql` (not applied live; record in `docs/reference/migrations.d/`). Re-creates `_below_cost_reason_from_json` from `20260812115237`, same signature, owner, grants and settings.
 - The database now reads the admin's below-cost reason only from the `below_cost_reason` field the screen sends (on the payload, or on each top-level line or section) and from the order-notes line that `create_direct_order` and `bulk_import_order` send. A "Below-cost approved:" line in a quote line note, a section note or an invoice line description no longer counts as the reason, so that save gets the below-cost prompt like any other.
 - No screen change: the app already sends the reason in the named field. Every save path keeps working: `save_quote`, `save_invoice`, `update_order_items`, `price_order`, `create_rush_order`, the four quote lifecycle wrappers, and the order-notes path.
 - Proof: container prover `scripts/smoke/prove-below-cost-reason-named-key-only-real-schema.mjs` (before and after on the real `save_quote` and `price_order`, every caller's payload shape through the gate, rollback `scripts/smoke/below-cost-reason-named-key-only-reverse.sql`). Not yet verified on staging.

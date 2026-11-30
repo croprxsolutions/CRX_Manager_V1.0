@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270317120000_below_cost_reason_named_key_only (#2755). Replay harness copied from
+ * Real-schema proof for 20270409130000_below_cost_reason_named_key_only (#2755). Replay harness copied from
  * prove-below-cost-retry-bound-to-shown-list-real-schema.mjs. Before the candidate, a "Below-cost approved:" line in a
  * quote section note, a quote line note or a price_order line counts as the admin's reason and the save goes through;
  * after it, those saves are refused with BELOW_COST_REASON_REQUIRED, while the named below_cost_reason key (and the
@@ -28,7 +28,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270317120000_below_cost_reason_named_key_only.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270409130000_below_cost_reason_named_key_only.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([

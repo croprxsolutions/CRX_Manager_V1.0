@@ -83,6 +83,10 @@ BEGIN
     AND line.purchase_order_id = po.id AND line.product_id = p_source_product_id
     AND line.quantity_ordered = r.quantity_received AND line.quantity_received = r.quantity_received
     AND line.unit_size = 'Gal'
+    AND line.cost_needs_review IS FALSE
+    AND NOT EXISTS (SELECT 1 FROM public.application_record_lots lot WHERE lot.source_receiving_record_id = r.id)
+    AND NOT EXISTS (SELECT 1 FROM public.accounting_periods period WHERE period.status = 'closed'
+      AND (r.received_at AT TIME ZONE 'America/Chicago')::date BETWEEN period.period_start AND period.period_end)
     AND (SELECT count(*) FROM public.purchase_order_items WHERE purchase_order_id = po.id) = 1
     AND (SELECT count(*) FROM public.receiving_records WHERE purchase_order_id = po.id) = 1;
   IF NOT FOUND THEN RETURN '{"state":"unavailable"}'::jsonb; END IF;
@@ -98,7 +102,8 @@ BEGIN
     WHERE product_id = p_source_product_id AND location = 'Main Warehouse';
   SELECT coalesce((SELECT quantity_available FROM public.inventory
     WHERE product_id = target.id AND location = 'Main Warehouse'), 0) INTO target_qty;
-  IF target_qty IS DISTINCT FROM 0 OR source_qty IS NULL OR receipt.quantity_received <= 0
+  IF target_qty IS DISTINCT FROM 0 OR source_qty IS NULL OR source_qty NOT BETWEEN 1 AND 1000000
+     OR receipt.quantity_received <= 0
      OR NOT EXISTS (
        SELECT 1 FROM public.receiving_records r JOIN public.purchase_orders po ON po.id = r.purchase_order_id
        JOIN public.purchase_order_items line ON line.id = r.po_item_id
@@ -206,13 +211,19 @@ BEGIN
      OR old_line.quantity_received IS DISTINCT FROM receipt.quantity_received
      OR old_line.unit_size IS DISTINCT FROM 'Gal'
      OR (SELECT count(*) FROM public.purchase_order_items WHERE purchase_order_id = old_po.id) <> 1
-     OR (SELECT count(*) FROM public.receiving_records WHERE purchase_order_id = old_po.id) <> 1
-     OR EXISTS (SELECT 1 FROM public.products p WHERE p.id IN (source_product.id, target_product.id)
-       AND (p.is_active IS DISTINCT FROM true OR p.product_form IS DISTINCT FROM 'liquid'
-         OR p.inventory_unit IS DISTINCT FROM 'Gal' OR p.container_size IS DISTINCT FROM 5
-         OR p.container_unit IS DISTINCT FROM 'Gal' OR p.container_type IS DISTINCT FROM 'Jug')) THEN
+     OR (SELECT count(*) FROM public.receiving_records WHERE purchase_order_id = old_po.id) <> 1 THEN
     RAISE EXCEPTION 'STAGING_SPLIT_UNSUPPORTED_FIXTURE';
   END IF;
+
+  -- Brand writes lock their products in this order before changing the list seen below.
+  PERFORM 1 FROM public.products p
+    WHERE (p.id, p.product_name, p.sku) IN ((source_product.id, source_product.product_name, source_product.sku),
+      (target_product.id, target_product.product_name, target_product.sku))
+      AND p.is_active AND p.product_form = 'liquid' AND p.inventory_unit = 'Gal'
+      AND p.container_size = 5 AND p.container_unit = 'Gal' AND p.container_type = 'Jug'
+    ORDER BY p.id FOR NO KEY UPDATE;
+  GET DIAGNOSTICS locked_rows = ROW_COUNT;
+  IF locked_rows <> 2 THEN RAISE EXCEPTION 'STAGING_SPLIT_UNSUPPORTED_FIXTURE'; END IF;
 
   IF (SELECT array_agg(b.brand_name ORDER BY b.brand_name) FROM public.product_parent_members m
       JOIN public.product_parent_brands b ON b.parent_id = m.parent_id AND b.status = 'active'
@@ -256,8 +267,19 @@ BEGIN
     RAISE EXCEPTION 'STAGING_SPLIT_STOCK_NOT_UNCOMMITTED';
   END IF;
 
+  IF (SELECT cost_needs_review FROM public.purchase_order_items WHERE id = old_line.id) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'STAGING_SPLIT_COST_NEEDS_REVIEW';
+  END IF;
+  -- Refuse to erase saved lot provenance, including a link saved during this split.
+  LOCK TABLE public.application_record_lots IN SHARE MODE NOWAIT;
+  IF EXISTS (SELECT 1 FROM public.application_record_lots WHERE source_receiving_record_id = receipt.id) THEN
+    RAISE EXCEPTION 'STAGING_SPLIT_SAVED_LOT_LINK';
+  END IF;
   PERFORM public.reverse_receiving_record(receipt.id, audit_link, actor_id, child_key || ':reverse:' || p_idempotency_key);
   -- The canonical reversal now holds the PO line lock shared with supplier-cost corrections.
+  IF (SELECT cost_needs_review FROM public.purchase_order_items WHERE id = old_line.id) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'STAGING_SPLIT_COST_NEEDS_REVIEW';
+  END IF;
   unit_cost_cents := (public.get_admin_cost_fields('purchase_order_items', ARRAY[old_line.id])
     ->old_line.id::text->>'unit_cost_cents')::bigint;
   IF unit_cost_cents IS NULL THEN RAISE EXCEPTION 'STAGING_SPLIT_COST_MISSING'; END IF;

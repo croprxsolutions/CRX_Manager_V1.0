@@ -4,6 +4,7 @@ DECLARE
   v_admin uuid;
   v_rep uuid;
   v_claims jsonb;
+  v_writer uuid;
   v_tag text := substring(replace(gen_random_uuid()::text, '-', '') FROM 1 FOR 8);
   v_vendor text := 'Invented Atomic Split Vendor ' || v_tag;
   v_product jsonb;
@@ -14,6 +15,7 @@ DECLARE
   v_parent uuid;
   v_source_parent uuid;
   v_po uuid;
+  v_player_po uuid;
   v_line uuid;
   v_receipt uuid;
   v_derecho_receipt uuid;
@@ -23,6 +25,7 @@ DECLARE
   v_mismatch record;
   v_restriction text;
   v_customer uuid;
+  v_application uuid;
   v_overflow text := 'Invented Split Overflow ' || v_tag;
   v_preview jsonb;
   v_done jsonb;
@@ -85,17 +88,21 @@ BEGIN
   END LOOP;
 
   FOR v_fixture IN SELECT * FROM (VALUES ('PLAYER',60),('DERECHO',40)) AS lots(brand, gallons) LOOP
+    v_writer := CASE WHEN v_fixture.brand = 'PLAYER' THEN v_rep ELSE v_admin END;
+    PERFORM set_config('request.jwt.claim.sub', v_writer::text, true);
+    PERFORM set_config('request.jwt.claims', (v_claims || jsonb_build_object('sub',v_writer))::text, true);
     v_po := (public.save_purchase_order(NULL,
       jsonb_build_object('vendor',v_vendor,'status','draft'),
       jsonb_build_array(jsonb_build_object('product_id',v_source,'product_name','Fake Gen Blazer Shared ' || v_tag || ' 5 gal',
         'quantity_ordered',v_fixture.gallons,'unit_cost_cents',1000,'unit_size','Gal')),
-      v_admin,v_tag || '-order-' || v_fixture.brand)->>'po_id')::uuid;
-    PERFORM public.submit_purchase_order(v_po,v_admin,v_tag || '-submit-' || v_fixture.brand);
+      v_writer,v_tag || '-order-' || v_fixture.brand)->>'po_id')::uuid;
+    PERFORM public.submit_purchase_order(v_po,v_writer,v_tag || '-submit-' || v_fixture.brand);
     SELECT id INTO STRICT v_line FROM public.purchase_order_items WHERE purchase_order_id = v_po;
     PERFORM public.receive_po_items_with_excess_notice(jsonb_build_array(jsonb_build_object(
       'po_item_id',v_line,'quantity',v_fixture.gallons,'storage_location','Main Warehouse','condition','good',
-      'lot_number','FAKE-' || v_fixture.brand || '-' || v_tag)),v_admin,v_tag || '-receive-' || v_fixture.brand,false);
+      'lot_number','FAKE-' || v_fixture.brand || '-' || v_tag)),v_writer,v_tag || '-receive-' || v_fixture.brand,false);
     IF v_fixture.brand = 'PLAYER' THEN
+      v_player_po := v_po;
       SELECT id INTO STRICT v_receipt FROM public.receiving_records WHERE purchase_order_id = v_po;
     ELSE
       SELECT id INTO STRICT v_derecho_receipt FROM public.receiving_records WHERE purchase_order_id = v_po;
@@ -113,6 +120,22 @@ BEGIN
   END;
   PERFORM public.upsert_parent_brand(v_source_parent,v_source,'Derecho',NULL,'Invented Manufacturer',true,NULL,NULL,
     p_idempotency_key=>v_tag || '-brand-Derecho');
+  SELECT po_item_id INTO STRICT v_line FROM public.receiving_records WHERE id = v_receipt;
+  IF (SELECT cost_needs_review FROM public.purchase_order_items WHERE id = v_line) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the sales-rep receipt did not carry an unconfirmed cost';
+  END IF;
+  IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: unconfirmed cost offered for split';
+  END IF;
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-split');
+    RAISE EXCEPTION 'SMOKE_FAIL: unconfirmed cost accepted for split';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_COST_NEEDS_REVIEW' THEN RAISE; END IF;
+  END;
+  PERFORM public.set_purchase_order_item_costs(v_player_po,
+    jsonb_build_array(jsonb_build_object('id',v_line,'unit_cost_cents',1000)),
+    'Confirm synthetic supplier cost for Split stock proof',v_admin,v_tag || '-confirm-cost');
   v_name := 'Fake Gen Blazer Player ' || v_other_tag;
   v_product := public.create_product_with_parent(
     jsonb_build_object('name',v_name,'product_form','liquid','category','Herbicide'),
@@ -179,7 +202,8 @@ BEGIN
   END;
   -- Each nested transaction restores the valid fixture before the next case.
   FOREACH v_restriction IN ARRAY ARRAY['prebooked', 'on order', 'stocked destination', 'active hold',
-      'prior movement', 'overflow warehouse', 'extra receipt', 'missing Derecho lot', 'wrong Derecho order line'] LOOP
+      'prior movement', 'overflow warehouse', 'extra receipt', 'missing Derecho lot', 'wrong Derecho order line',
+      'saved application link', 'closed receipt period'] LOOP
     BEGIN
       RESET ROLE;
       CASE v_restriction
@@ -207,6 +231,17 @@ BEGIN
           UPDATE public.receiving_records SET lot_number = 'FAKE-UNMATCHED-' || v_tag WHERE id = v_derecho_receipt;
         WHEN 'wrong Derecho order line' THEN
           UPDATE public.receiving_records SET po_item_id = v_line WHERE id = v_derecho_receipt;
+        WHEN 'saved application link' THEN
+          INSERT INTO public.customers (farm_name) VALUES ('Invented Split Trace ' || v_tag) RETURNING id INTO v_customer;
+          INSERT INTO public.application_records (record_number,source_type,source_id,customer_id,application_date)
+            VALUES ('FAKE-SPLIT-' || v_tag,'job',gen_random_uuid(),v_customer,current_date) RETURNING id INTO v_application;
+          INSERT INTO public.application_record_lots (application_record_id,product_id,lot_number,source_receiving_record_id)
+            VALUES (v_application,v_source,'FAKE-PLAYER-' || v_tag,v_receipt);
+        WHEN 'closed receipt period' THEN
+          INSERT INTO public.accounting_periods (period_start,period_end,status)
+            VALUES ('2001-01-01','2001-01-31','closed')
+            ON CONFLICT (period_start,period_end) DO UPDATE SET status = 'closed';
+          UPDATE public.receiving_records SET received_at = '2001-01-15 12:00:00+00' WHERE id = v_receipt;
       END CASE;
       SET LOCAL ROLE authenticated;
       IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
@@ -218,7 +253,10 @@ BEGIN
           v_tag || '-split');
         RAISE EXCEPTION 'SMOKE_FAIL: % accepted for split', v_restriction;
       EXCEPTION WHEN raise_exception THEN
-        IF SQLERRM <> 'STAGING_SPLIT_STOCK_NOT_UNCOMMITTED' THEN RAISE; END IF;
+        IF v_restriction = 'closed receipt period' AND SQLERRM LIKE 'Date % falls in closed accounting period%' THEN NULL;
+        ELSIF SQLERRM <> (CASE v_restriction
+            WHEN 'saved application link' THEN 'STAGING_SPLIT_SAVED_LOT_LINK'
+            ELSE 'STAGING_SPLIT_STOCK_NOT_UNCOMMITTED' END) THEN RAISE; END IF;
       END;
       RAISE SQLSTATE 'P5601' USING MESSAGE = 'Rollback stock-eligibility smoke case';
     EXCEPTION WHEN SQLSTATE 'P5601' THEN NULL;

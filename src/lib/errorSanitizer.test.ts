@@ -138,6 +138,7 @@ describe('sanitizeError', () => {
     ['ORDER_LOAD_OUT', 'deliveries D-1042 with Sam Driver, D-1043 are out. Complete or cancel them, then Cancel Remaining'],
     ['COMMISSION_SPLIT_INVALID', 'the open commission shares on order ORD-2026-0042 add up to 60%, not 100%. Fix the commission split, then Cancel Remaining'],
     ['ORDER_LOAD_OUT', 'delivery D-1042 with its assigned driver is out. Complete it or cancel it, then Cancel Remaining'],
+    ['ORDER_LOAD_OUT', 'delivery D-1042 with Sam Driver is out. Complete it or cancel it, then cancel the order'],
   ])('explains a Cancel Remaining refusal %s (A3) without the raw token', (token, sentence) => {
     expect(sanitizeError({ code: 'P0001', message: `${token}: ${sentence}` }))
       .toBe(`Nothing was changed. ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`);

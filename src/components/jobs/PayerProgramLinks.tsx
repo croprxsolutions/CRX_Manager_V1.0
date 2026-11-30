@@ -14,6 +14,7 @@ type PayerProgramLink = {
   payer_id: string;
   payer_name: string;
   section_id: string | null;
+  can_edit: boolean;
   options: { id: string; label: string }[];
 };
 
@@ -38,7 +39,7 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, refreshing }: {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving || refreshing || !changed) return;
+    if (!link.can_edit || saving || refreshing || !changed) return;
     setSaving(true);
     const intent = JSON.stringify([link.field_id, link.payer_id, link.section_id, selected]);
     try {
@@ -54,11 +55,14 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, refreshing }: {
       toast('success', selected ? 'Paying farm’s plan linked.' : 'Paying farm’s plan link removed.');
       await onReload();
     } catch (error: unknown) {
-      if (hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_LINK_CHANGED)
+      const bookingReadOnly = hasRpcCode(error, RpcErrorCodes.BOOKING_NOT_YOURS);
+      if (bookingReadOnly || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_LINK_CHANGED)
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_PLAN_UNAVAILABLE)
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_JOB_UNAVAILABLE)) {
         resetKeyFor(intent);
-        toast('warning', 'This plan or job changed. Check the refreshed choices and try again.');
+        toast('warning', bookingReadOnly
+          ? 'Only the booking’s rep or an admin can change this plan link.'
+          : 'This plan or job changed. Check the refreshed choices and try again.');
         await onReload();
       } else {
         Sentry.captureException(toSentryError(error), { tags: { action: 'save_payer_program_link' } });
@@ -74,17 +78,22 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, refreshing }: {
       <label htmlFor={inputId} className="block text-sm font-medium text-nav-dark">
         {link.payer_name} · {link.field_name}
       </label>
-      {invalid && <p className="text-sm text-secondary">This link is inactive. Select an eligible plan or remove it.</p>}
+      {invalid && <p className="text-sm text-secondary">
+        {link.can_edit ? 'This link is inactive. Select an eligible plan or remove it.' : 'This saved link is inactive.'}
+      </p>}
+      {!link.can_edit && <p className="text-sm text-secondary">
+        Only the booking’s rep or an admin can change this plan link.
+      </p>}
       <div className="flex flex-wrap items-center gap-2">
         <select id={inputId} value={selected} onChange={(event) => setSelected(event.target.value)}
-          disabled={saving || refreshing} className="min-h-11 max-w-full rounded-lg border border-gray-300 bg-white px-3 text-base text-nav-dark focus-visible:ring-2 focus-visible:ring-crx-green">
+          disabled={!link.can_edit || saving || refreshing} className="min-h-11 max-w-full rounded-lg border border-gray-300 bg-white px-3 text-base text-nav-dark focus-visible:ring-2 focus-visible:ring-crx-green">
           <option value="">No plan linked</option>
           {invalid && <option value={link.section_id ?? ''} disabled>Inactive saved link</option>}
           {link.options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
         </select>
-        <Button type="submit" variant="secondary" className="min-h-11" loading={saving} disabled={!changed || refreshing}>
+        {link.can_edit && <Button type="submit" variant="secondary" className="min-h-11" loading={saving} disabled={!changed || refreshing}>
           Save plan link
-        </Button>
+        </Button>}
       </div>
     </form>
   );

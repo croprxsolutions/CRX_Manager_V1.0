@@ -13,7 +13,8 @@ describe('JobDetail customer list', () => {
 
   it('reads no commission split or balance', () => {
     const columns = source.match(/const JOB_CUSTOMER_COLUMNS = '([^']+)'/)?.[1] ?? '';
-    expect(columns).toContain('farm_name');
-    expect(columns).not.toMatch(/commission|balance|sales_rep/);
+    expect(columns.split(',').map((c) => c.trim()).sort()).toEqual(
+      ['account_number', 'assigned_tier', 'default_application_service_id', 'farm_name', 'id'],
+    );
   });
 });

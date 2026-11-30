@@ -2935,7 +2935,6 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 // names are present in the full snapshot, and the pending M4 functions are
 // explicitly retained in the staging schema overlay.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
-  'cancel_order_with_notice', // 20270317140000. Prune once generated types cover this RPC.
   'create_direct_order_with_credit_notice', // 20270315150000. The later New Order caller adds the generated types.
   'send_direct_order_credit_notice', // 20270315150000. Prune once generated types cover this RPC.
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.

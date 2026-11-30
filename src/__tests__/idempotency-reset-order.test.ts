@@ -1262,7 +1262,7 @@ describe('F1 guard — resets are verified outside the pinned files, and the pin
   /**
    * Found by driving the real screen, not by the sweep: reordering the post-RPC reset
    * is not enough when a BUTTON retires the key before the RPC runs. Both RPCs below
-   * take a payload that cannot vary between attempts — cancel_order takes only
+   * take a payload that cannot vary between attempts — cancel_order_with_notice takes only
    * (p_order_id, p_performed_by, p_idempotency_key) and create_split_invoices_from_order only
    * (p_order_id, p_salesman_id, p_invoice_type, p_idempotency_key) — so reopening
    * either dialog is the SAME intent and must reuse the key.
@@ -1280,7 +1280,7 @@ describe('F1 guard — resets are verified outside the pinned files, and the pin
    * requiring at least one reset per key means deleting the call cannot pass either.
    */
   const FIXED_PAYLOAD_KEYS: Array<[string, string]> = [
-    ['cancelOrderIdem', 'cancel_order'],
+    ['cancelOrderIdem', 'cancel_order_with_notice'],
     ['splitInvoiceIdem', 'create_split_invoices_from_order'],
   ];
 

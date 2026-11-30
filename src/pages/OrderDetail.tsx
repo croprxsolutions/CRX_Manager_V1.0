@@ -33,7 +33,6 @@ import { useSaveShortcut } from '../hooks/useSaveShortcut';
 import { generateIdempotencyKey, getIdempotencyBindingRejection } from '../lib/idempotency';
 import { logActivity } from '../lib/activityLogger';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
-import { notifyOrderStatusChange } from '../lib/notificationTriggers';
 import { supabase, checkMutationResult, sanitizeError, assertRpcResult, hasRpcCode, RpcErrorCodes, describePostInvoiceBlock } from '../lib/db';
 import { Sentry } from '../lib/sentry';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -95,7 +94,7 @@ export default function OrderDetail() {
   // reporting B cancelled without cancelling it, or opening A's invoice. Scoping
   // keeps retry-under-the-same-key for the SAME order while minting a fresh key
   // per order.
-  const cancelOrderIdem = useIdempotencyKey('cancel_order', profile?.id || '', id ?? '');
+  const cancelOrderIdem = useIdempotencyKey('cancel_order_with_notice', profile?.id || '', id ?? '');
   const priceOrderIdem = useIdempotencyKey('price_order', profile?.id || '');
   // Keyed per order and value: a retry of "on" never replays an "off".
   const salesTaxIdem = useIdempotencyKey('set_order_sales_tax', profile?.id || '');
@@ -857,7 +856,7 @@ export default function OrderDetail() {
           // Atomic RPC: a zero-delivery order is cancelled; a partially delivered
           // order keeps its delivered lineage and closes only the remaining quantity.
           const cancelKey = cancelOrderIdem.getKey();
-          const { data: cancelResult, error } = await supabase.rpc('cancel_order', {
+          const { data: cancelResult, error } = await supabase.rpc('cancel_order_with_notice', {
             p_order_id: id!,
             p_performed_by: profile.id,
             p_idempotency_key: cancelKey,
@@ -874,7 +873,7 @@ export default function OrderDetail() {
             draft_invoices_cancelled: number;
             posted_invoices_flagged: number;
             paid_commissions_flagged: number;
-          }>(cancelResult, 'cancel_order');
+          }>(cancelResult, 'cancel_order_with_notice');
           cancelOrderIdem.resetKey();
           // Show summary toast with cascade details
           if (result && result.success) {
@@ -898,15 +897,15 @@ export default function OrderDetail() {
 
           // Idempotent/status-only responses (for example already_cancelled)
           // are not a new cancellation. Refresh the page state, but do not
-          // write duplicate client activity or send a false status notice.
+          // write duplicate client activity.
           if (!result.success) {
             await fetchOrder();
             return;
           }
 
           // A remainder close finishes as fulfilled, so do not write or notify a
-          // second, false "cancelled" client event. Preserve the existing client
-          // activity/notification behavior for a true full cancellation below.
+          // second, false "cancelled" client event. Keep the activity entry
+          // for a true whole cancellation below.
           if (result.mode === 'remainder_closed') {
             await fetchOrder();
             return;
@@ -919,10 +918,6 @@ export default function OrderDetail() {
         }
 
         logActivity({ event: 'order_status_changed', description: `Order ${order.order_number} status changed to ${targetStatus}`, performedBy: profile.id, entityType: 'order', entityId: order.id, customerId: order.customer_id });
-        // NOTE: the `orders` table has no created_by column, so the order-creator
-        // notification path is not available here (it would require a migration to
-        // add the column). Admins are still notified inside notifyOrderStatusChange.
-        notifyOrderStatusChange(order.id, order.order_number, customer?.farm_name || 'customer', targetStatus);
 
         // The "Order Confirmed" customer email is now sent at the order
         // creation sites (QuoteBuilder.executeConvertToOrder and
@@ -1627,7 +1622,7 @@ export default function OrderDetail() {
                   ...(isAdmin && (order.status === 'confirmed' || order.status === 'partially_fulfilled') ? [{
                     id: 'cancel', danger: true, icon: <X className="h-4 w-4" />,
                     label: order.status === 'partially_fulfilled' ? 'Cancel remaining quantity…' : 'Cancel order…',
-                    // F1: no per-open reset. cancel_order takes only
+                    // F1: no per-open reset. cancel_order_with_notice takes only
                     // (p_order_id, p_performed_by, p_idempotency_key) — nothing varies
                     // between attempts, so reopening this dialog is the SAME intent and a
                     // fresh key would let an ambiguous first attempt cancel twice.

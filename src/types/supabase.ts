@@ -19170,6 +19170,14 @@ export type Database = {
         }
         Returns: Json
       }
+      cancel_order_with_notice: {
+        Args: {
+          p_idempotency_key?: string
+          p_order_id: string
+          p_performed_by?: string
+        }
+        Returns: Json
+      }
       cancel_purchase_order: {
         Args: {
           p_idempotency_key?: string

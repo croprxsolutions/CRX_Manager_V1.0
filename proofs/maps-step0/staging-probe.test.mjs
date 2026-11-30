@@ -188,10 +188,22 @@ test.each([
   ['preview', 'staging', false],
   ['production', 'main', false],
   ['', '', false],
-])('adds the drawing bundle only to staging builds of staging (%s, %s)', (target, branch, expected) => {
-  const environment = { VERCEL_TARGET_ENV: target, VERCEL_GIT_COMMIT_REF: branch };
+])('limits the proof bundle and shared Google keys to staging builds of staging (%s, %s)', (target, branch, expected) => {
+  const environment = {
+    VERCEL_TARGET_ENV: target,
+    VERCEL_GIT_COMMIT_REF: branch,
+    CRX_STEP0_GOOGLE_MAP_TILES_KEY: 'synthetic-tiles',
+    CRX_STEP0_GOOGLE_PLACES_KEY: 'synthetic-places',
+    CRX_STEP0_GOOGLE_STATIC_MAPS_KEY: 'must-not-be-compiled',
+  };
   const config = createAppViteConfig(environment);
   assert.equal(config.plugins.some((plugin) => plugin?.name === 'staging-maps-drawing-proof'), expected);
+  const browserKeys = config.plugins.find((plugin) => plugin?.name === 'staging-google-browser-keys');
+  assert.equal(browserKeys.apply, 'build');
+  assert.deepEqual(browserKeys.config().define, {
+    'import.meta.env.VITE_GOOGLE_MAP_TILES_KEY': JSON.stringify(expected ? 'synthetic-tiles' : ''),
+    'import.meta.env.VITE_GOOGLE_PLACES_KEY': JSON.stringify(expected ? 'synthetic-places' : ''),
+  });
   const workbox = mapsProofWorkboxOptions(environment);
   assert.equal(workbox.globIgnores.includes('api/maps-step0-draw/**'), expected);
   const managesNavigation = workbox.runtimeCaching.find((rule) => rule.options?.cacheName === 'crx-pages').urlPattern;
@@ -205,9 +217,9 @@ test.each([
 
 test('reserves both proof routes from the normal app rewrite and policy', () => {
   const config = JSON.parse(readFileSync(new URL('../../vercel.json', import.meta.url), 'utf8'));
-  const appHeaders = config.headers.find((entry) => entry.source === config.rewrites[0].source);
-  assert.ok(appHeaders);
-  for (const rule of [config.rewrites[0], appHeaders]) {
+  const appHeaders = config.headers.filter((entry) => entry.source === config.rewrites[0].source);
+  assert.equal(appHeaders.length, 3);
+  for (const rule of [config.rewrites[0], ...appHeaders]) {
     const source = new RegExp('^' + rule.source + '$');
     for (const path of ['/', '/fields', '/maps-step0', '/api/maps-step01', '/api/maps-step0/other', '/api/maps-step0-drawing']) {
       assert.ok(source.test(path), path);
@@ -221,6 +233,22 @@ test('reserves both proof routes from the normal app rewrite and policy', () => 
   assert.equal(drawingHeaders.find((entry) => entry.key === 'Cache-Control')?.value, 'private, no-store');
   assert.match(drawingHeaders.find((entry) => entry.key === 'Content-Security-Policy')?.value ?? '',
     /worker-src 'self';.*connect-src 'self' https:\/\/basemap\.nationalmap\.gov https:\/\/api\.mapbox\.com;/);
+  const policyOf = (entry) => entry.headers.find((header) => header.key === 'Content-Security-Policy')?.value;
+  const staging = appHeaders.find((entry) => entry.has);
+  const other = appHeaders.find((entry) => entry.missing);
+  assert.deepEqual(staging.has, other.missing);
+  const [{ type, value }] = staging.has;
+  assert.equal(type, 'host');
+  const hostPattern = new RegExp(value);
+  assert.equal(hostPattern.test('staging.croprxsolutions.app'), true);
+  for (const name of ['croprxsolutions.app', 'preview.vercel.app', 'other-staging.croprxsolutions.app', 'staging.croprxsolutions.app.example']) {
+    assert.equal(hostPattern.test(name), false);
+  }
+  const googleAccess = ' https://tile.googleapis.com https://places.googleapis.com';
+  assert.ok(policyOf(staging).includes("connect-src 'self'" + googleAccess));
+  assert.equal(policyOf(staging).replace(googleAccess, ''), policyOf(other));
+  assert.ok(!policyOf(other).includes('://tile.googleapis.com'));
+  assert.ok(!policyOf(other).includes('://places.googleapis.com'));
 });
 
 function startBrowserProbe(fetch, Image) {

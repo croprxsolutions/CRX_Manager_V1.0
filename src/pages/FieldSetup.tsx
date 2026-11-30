@@ -231,6 +231,8 @@ function FieldSetupPage() {
   const [hasSavedBoundary, setHasSavedBoundary] = useState(false);
   const [mapCenter, setMapCenter] = useState<[number, number] | undefined>(undefined);
   const [mapZoom, setMapZoom] = useState<number | undefined>(undefined);
+  const [initialBounds, setInitialBounds] = useState<ReturnType<typeof computeBounds>>(null);
+  const [cameraTarget, setCameraTarget] = useState<{ center: [number, number]; zoom: number } | null>(null);
   const [overlayMapCenter, setOverlayMapCenter] = useState<[number, number]>([-89, 40]);
   const [otherFields, setOtherFields] = useState<FieldsGeojsonRow[]>([]);
   const [showOtherFieldBoundaries, setShowOtherFieldBoundaries] = useState(() => {
@@ -261,11 +263,6 @@ function FieldSetupPage() {
   const [fsaOpen, setFsaOpen] = useState(false);
   const [billingOpen, setBillingOpen] = useState(false);
 
-  // Auto-zoom to existing boundary
-  const initialBounds = useMemo(() => {
-    if (!boundaryGeoJSON) return null;
-    return computeBounds([JSON.stringify(boundaryGeoJSON.geometry)]);
-  }, [boundaryGeoJSON]);
 
   const legalLookupPoint = useMemo(() => {
     const geometry = drawnPolygons[0]?.polygon ?? boundaryGeoJSON;
@@ -427,6 +424,7 @@ function FieldSetupPage() {
         return false;
       }
       const geoRows = assertRpcResult<Array<{ boundary_geojson?: string; centroid_geojson?: string }>>(geoData, 'get_field_geojson');
+      setInitialBounds(null);
       if (geoRows && geoRows.length > 0) {
         const geo = geoRows[0];
         if (geo.boundary_geojson) {
@@ -435,6 +433,7 @@ function FieldSetupPage() {
             if (isBoundaryGeometry(parsed)) {
               loadedBoundary = { type: 'Feature', properties: {}, geometry: parsed };
               setBoundaryGeoJSON(loadedBoundary);
+              setInitialBounds(computeBounds([JSON.stringify(parsed)]));
             }
             if (geo.centroid_geojson) {
               const centroid = JSON.parse(geo.centroid_geojson);
@@ -984,10 +983,6 @@ function FieldSetupPage() {
       });
     }
     if (initialLoadDone.current) { setGeometryDirty(true); setIsDirty(true); }
-    if (polygons.length > 0) {
-      const center = turfCentroid(polygons[0].polygon);
-      setMapCenter([center.geometry.coordinates[0], center.geometry.coordinates[1]]);
-    }
   }, []);
 
   const checkCsbOverlap = useCallback((polygons: DrawnPolygon[]) => {
@@ -1054,8 +1049,7 @@ function FieldSetupPage() {
 
   // Address search handler — fly map to selected location
   const handleAddressSelect = useCallback((lng: number, lat: number) => {
-    setMapCenter([lng, lat]);
-    setMapZoom(16);
+    setCameraTarget({ center: [lng, lat], zoom: 16 });
   }, []);
 
   const clearCsbPreview = useCallback(() => {
@@ -1612,6 +1606,7 @@ function FieldSetupPage() {
             <CRXMap
               center={mapCenter}
               zoom={mapZoom}
+              cameraTarget={cameraTarget}
               bounds={initialBounds}
               showLocateMe
               showFollowMe

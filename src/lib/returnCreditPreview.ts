@@ -4,7 +4,8 @@
  * line's running total less what is already used of it, never more than what is left of it nor more than its own
  * units' share (_return_lot_part_cents_20270315), and the whole order line never more than what its lines billed,
  * counting old credits that name no line at what they refunded (_return_line_lot_allocation_20270315).
- * Display only: the database prices the return.
+ * X9 (Taha, 30 Nov Q1): units on no invoice come back first, at no credit (_return_unbilled_first_20270317); only the
+ * rest is credited from the posted lines. Display only: the database prices the return.
  */
 export interface ReturnLineSource {
   order_item_id: string;
@@ -20,6 +21,8 @@ export interface ReturnLineSource {
   /** this order line's old credits that name no invoice line (the same on every row of the line) */
   unlinked_qty: number;
   unlinked_cents: number;
+  /** X9: this order line's units on no invoice that a return takes first, at no credit (the same on every row) */
+  unbilled_first_qty: number;
 }
 
 export interface ReturnCreditPart {
@@ -57,7 +60,9 @@ function partCents(lotUnits: bigint, lotCents: bigint, usedUnits: bigint, usedCe
 
 /** `sources` are one order line's lines, oldest first, as get_return_line_sources returns them. */
 export function previewReturnCredit(sources: ReturnLineSource[], qty: number): ReturnCreditPreview {
-  let need = toUnits(qty);
+  // X9: the units on no invoice come back first and get no credit
+  const unbilledFirst = min(toUnits(qty), max0(toUnits(sources[0]?.unbilled_first_qty ?? 0)));
+  let need = toUnits(qty) - unbilledFirst;
   const posted = sources.filter((s) => !s.on_draft);
   // old credits that name no line used billed units: oldest lines first, and their real cents come off the line
   let unlinked = toUnits(posted[0]?.unlinked_qty ?? 0);
@@ -92,7 +97,7 @@ export function previewReturnCredit(sources: ReturnLineSource[], qty: number): R
   const onDrafts = sources.filter((s) => s.on_draft).reduce((sum, s) => sum + toUnits(s.lot_qty), 0n);
   const left = max0(need);
   const draft = min(left, onDrafts);
-  return { parts, draftQty: fromUnits(draft), unbilledQty: fromUnits(left - draft), totalCents: Number(total) };
+  return { parts, draftQty: fromUnits(draft), unbilledQty: fromUnits(unbilledFirst + left - draft), totalCents: Number(total) };
 }
 
 /**

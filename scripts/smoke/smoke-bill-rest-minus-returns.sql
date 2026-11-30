@@ -1,0 +1,499 @@
+-- ============================================================================
+-- ROLLED-BACK smoke: a return comes off the units on no invoice first, and Bill the rest subtracts them (X9)
+-- ----------------------------------------------------------------------------
+-- RED-FIRST (30 Nov): written before 20270317200000_bill_rest_minus_returns.sql. Against A2 (#2768) and #2763 every
+-- X9 case below fails with its own label; the guard (8) already passes. After the migration the whole chain passes.
+--
+-- Mason (26 Nov): units returned before they are billed come off what is still owed when someone clicks Bill the
+-- rest. Taha (30 Nov, Q1): a return comes off the line's unbilled units first; only the rest is credited from the
+-- posted lines (A2's oldest first). Q4: only received or credited returns come off Bill the rest.
+--
+--   1  10 delivered, the invoice lowered to 6 and posted, 4 returned: the return is $0, nothing is left to bill once
+--      it is received, it closes credited at $0 with no memo, and Bill the rest is refused. (A2 alone: a $187.20
+--      credit and Bill the rest still offers the 4, so the grower pays for 2 of the 6 he kept.)
+--   2  The same, 5 returned: 4 come off unbilled, 1 is credited from the posted line at its billed $46.80.
+--      2b: 6 returned: 2 credited ($93.60).
+--   3  Two deliveries (6 billed 4, then 4 billed 2), 3 returned: they come off the newest delivery first (its 2, then 1
+--      of the first): delivery 2 has nothing left, delivery 1 has 1 left at the line's allocation ($46.80), and Bill
+--      the rest drafts exactly that.
+--   4  Bill the rest after a return: the screen read 4 for $187.20, then 3 were received: that click is refused
+--      (UNBILLED_SCOPE_CHANGED); the new 1 for $46.80 drafts; the return closes at $0. Billed 7, kept 7.
+--   5  A return made, then the rest billed before it is received (Q4: an approved return changes nothing): at receipt
+--      the units are priced from the lines that now bill them, oldest first, and credited ($187.20).
+--   6  Two open returns never take the same unbilled units: the first takes the 4 ($0), the second is credited
+--      from the posted line ($187.20); once both are received nothing is left to bill.
+--   7  A cancelled return gives its units back: an approved return leaves Bill the rest at 4, and once cancelled a new
+--      return takes those 4 again ($0).
+--   8  Guard (passes today): a split payer still returns only what it was billed, credited on its own line.
+--   9  #2763's case beside a return: 2.5 gal for $83.33 delivered 1.0 + 1.5, a whole-order invoice bills 0.5, then 0.5
+--      returned: 1.5 left, and the screen's order_rest_cents (4999) is what Bill the rest drafts.
+--  10  A sales rep who can read every invoice of the sale returns 4 of the 10/6 line: accepted, $0 (the rep's limit is
+--      still what the posted lines billed).
+--  11  The Returns preview reads the units a return takes first (get_return_line_sources.unbilled_first_qty = 4).
+--
+-- Tax is written at commit (deferred triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
+-- HOW TO RUN: execute this whole file as ONE statement in a container (the prover does). It ALWAYS ends with an
+-- exception, so every fixture is rolled back: SMOKE_PASS_ROLLBACK when every case passes, SMOKE_FAIL otherwise.
+-- CONTAINER ONLY: it delivers, invoices and credits.
+-- ============================================================================
+
+DO $smoke$
+DECLARE
+  v_admin uuid;
+  v_rep uuid;
+  v_customer uuid;
+  v_payer uuid;
+  v_product public.products%ROWTYPE;
+  v_suffix text := substr(md5(random()::text), 1, 8);
+  v_order uuid;
+  v_inv uuid;
+  v_inv_b uuid;
+  v_line uuid;
+  v_ret uuid;
+  v_ret2 uuid;
+  v_credit bigint;
+  v_n numeric;
+  v_c bigint;
+  v_txt text;
+  v_r jsonb;
+  v_fails text := '';
+BEGIN
+  IF to_regclass('public.billing_m4_switch') IS NOT NULL THEN UPDATE public.billing_m4_switch SET enabled = true; END IF;
+  SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
+  SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at LIMIT 1;
+  SELECT id INTO v_customer FROM customers WHERE is_active = true ORDER BY created_at, id LIMIT 1;
+  SELECT id INTO v_payer FROM customers WHERE is_active = true AND id <> v_customer ORDER BY created_at, id LIMIT 1;
+  SELECT * INTO v_product FROM products
+   WHERE is_active = true AND current_cost > 0 AND current_cost < 30 AND current_cost = round(current_cost, 2)
+   ORDER BY created_at LIMIT 1;
+  IF v_admin IS NULL OR v_rep IS NULL OR v_customer IS NULL OR v_payer IS NULL OR v_product.id IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin and rep, two active customers and an active product costing under $30';
+  END IF;
+
+  EXECUTE $f$
+    -- An order of p_qty at p_price (p_total when given), nothing delivered yet.
+    CREATE FUNCTION pg_temp.x9_order(p_admin uuid, p_product uuid, p_cost numeric, p_customer uuid, p_price numeric,
+      p_qty numeric, p_tag text, p_total numeric DEFAULT NULL) RETURNS uuid LANGUAGE plpgsql AS $b$
+    DECLARE v_order uuid;
+    BEGIN
+      INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id)
+        VALUES ('SMK-X9-' || p_tag, p_customer, CURRENT_DATE, 'confirmed', p_admin) RETURNING id INTO v_order;
+      PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+      INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+        total_units_needed, total_price, quantity_delivered, quantity_remaining)
+        VALUES (v_order, p_product, '[SMOKE] X9 line', 'gal', p_price, p_cost, p_qty, coalesce(p_total, p_price * p_qty), 0, p_qty);
+      PERFORM set_config('app.crx_below_cost_operation', '', true);
+      RETURN v_order;
+    END $b$;
+    -- Deliver p_qty of the order's line; returns its sale invoice (a draft), or NULL for a split order.
+    CREATE FUNCTION pg_temp.x9_deliver(p_admin uuid, p_order uuid, p_customer uuid, p_qty numeric, p_tag text)
+    RETURNS uuid LANGUAGE plpgsql AS $b$
+    DECLARE v_delivery uuid;
+    BEGIN
+      INSERT INTO deliveries (delivery_number, order_id, customer_id, status, scheduled_date, created_by)
+        VALUES ('SMK-X9-' || p_tag, p_order, p_customer, 'scheduled', CURRENT_DATE, p_admin) RETURNING id INTO v_delivery;
+      INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
+        SELECT v_delivery, oi.id, oi.product_id, p_qty, 'gal' FROM order_items oi WHERE oi.order_id = p_order;
+      PERFORM confirm_delivery(v_delivery, p_admin, 'smk-x9-confirm-' || p_tag);
+      PERFORM complete_delivery(v_delivery, 'No proof — recorded by office', p_admin, NULL, NULL, NULL,
+        'smk-x9-complete-' || p_tag, NULL, 'no_proof', 'Rolled-back smoke; X9 bill the rest minus returns');
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      IF EXISTS (SELECT 1 FROM order_item_field_allocations f JOIN order_items oi ON oi.id = f.order_item_id
+                  WHERE oi.order_id = p_order) THEN
+        RETURN NULL;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM invoices WHERE delivery_id = v_delivery AND invoice_type <> 'credit_memo') THEN
+        PERFORM create_invoice_for_unbilled_delivery(v_delivery, p_admin, 'smk-x9-invoice-' || p_tag);
+        SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      END IF;
+      RETURN (SELECT id FROM invoices WHERE delivery_id = v_delivery AND invoice_type <> 'credit_memo'
+                AND status NOT IN ('voided', 'cancelled') AND deleted_at IS NULL);
+    END $b$;
+    CREATE FUNCTION pg_temp.x9_post(p_invoice uuid, p_tag text) RETURNS void LANGUAGE plpgsql AS $b$
+    BEGIN
+      PERFORM post_invoice(p_invoice, _invoice_post_version(p_invoice), 'smk-x9-post-' || p_tag);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    END $b$;
+    -- A draft's one product line set to p_qty units (a short bill), through save_invoice.
+    CREATE FUNCTION pg_temp.x9_short_bill(p_invoice uuid, p_qty numeric, p_tag text) RETURNS void LANGUAGE plpgsql AS $b$
+    BEGIN
+      PERFORM save_invoice(
+        (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = p_invoice),
+        (SELECT jsonb_agg(jsonb_build_object('id', ii.id, 'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+            'description', ii.description, 'quantity', p_qty, 'unit_price_cents', ii.unit_price_cents,
+            'extended_cents', round(p_qty * ii.unit_price_cents)::bigint, 'cost_cents', ii.cost_cents, 'unit_size', ii.unit_size))
+           FROM invoice_items ii WHERE ii.invoice_id = p_invoice AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL),
+        'smk-x9-short-' || p_tag);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    END $b$;
+    -- 10 delivered at $46.80, the draft lowered to p_billed and posted; returns the posted invoice.
+    CREATE FUNCTION pg_temp.x9_short_sale(p_admin uuid, p_product uuid, p_cost numeric, p_customer uuid, p_billed numeric,
+      p_tag text) RETURNS uuid LANGUAGE plpgsql AS $b$
+    DECLARE v_order uuid; v_inv uuid;
+    BEGIN
+      v_order := pg_temp.x9_order(p_admin, p_product, p_cost, p_customer, 46.80, 10, p_tag);
+      v_inv := pg_temp.x9_deliver(p_admin, v_order, p_customer, 10, p_tag);
+      PERFORM pg_temp.x9_short_bill(v_inv, p_billed, p_tag);
+      PERFORM pg_temp.x9_post(v_inv, p_tag);
+      RETURN v_inv;
+    END $b$;
+    -- A return of p_qty of the order's one line (p_extra merged into the item), approved.
+    CREATE FUNCTION pg_temp.x9_return(p_admin uuid, p_customer uuid, p_order uuid, p_qty numeric, p_tag text,
+      p_extra jsonb DEFAULT '{}'::jsonb) RETURNS uuid LANGUAGE plpgsql AS $b$
+    DECLARE v_ret uuid;
+    BEGIN
+      v_ret := (create_return(jsonb_build_object('customer_id', p_customer, 'order_id', p_order, 'reason', 'damaged'),
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', p_qty, 'condition', 'unopened', 'restock', false)
+                          || p_extra)
+           FROM order_items oi WHERE oi.order_id = p_order),
+        'smk-x9-ret-' || p_tag) ->> 'return_id')::uuid;
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      PERFORM approve_return(v_ret, p_admin, 'smk-x9-ap-' || p_tag);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      RETURN v_ret;
+    END $b$;
+    CREATE FUNCTION pg_temp.x9_receive(p_admin uuid, p_ret uuid, p_tag text) RETURNS void LANGUAGE plpgsql AS $b$
+    BEGIN
+      PERFORM receive_return(p_ret, p_admin, 'smk-x9-rc-' || p_tag);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    END $b$;
+    -- Credit a received return: "status/credit cents/memo or no memo".
+    CREATE FUNCTION pg_temp.x9_credit(p_admin uuid, p_ret uuid, p_tag text) RETURNS text LANGUAGE plpgsql AS $b$
+    BEGIN
+      PERFORM issue_return_credit(p_ret, p_admin, 'smk-x9-ic-' || p_tag);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      RETURN (SELECT r.status || '/' || coalesce(abs(i.total_amount_cents), r.total_credit_cents) || '/'
+                     || CASE WHEN r.credit_invoice_id IS NULL THEN 'no memo' ELSE 'memo' END
+                FROM returns r LEFT JOIN invoices i ON i.id = r.credit_invoice_id WHERE r.id = p_ret);
+    END $b$;
+    -- What one return line is priced at.
+    CREATE FUNCTION pg_temp.x9_priced(p_ret uuid) RETURNS bigint LANGUAGE sql AS $b$
+      SELECT sum(extended_cents)::bigint FROM return_items WHERE return_id = p_ret $b$;
+    -- What is left to bill on one delivery: "units/cents".
+    CREATE FUNCTION pg_temp.x9_rest(p_delivery uuid) RETURNS text LANGUAGE sql AS $b$
+      SELECT coalesce(sum(unbilled_qty), 0)::numeric(12,2) || '/' || coalesce(sum(unbilled_cents), 0)
+        FROM delivery_billing_remainders WHERE delivery_id = p_delivery $b$;
+    -- A return's credit lines as "source line id:cents" (cents negative).
+    CREATE FUNCTION pg_temp.x9_credit_lines(p_ret uuid) RETURNS text LANGUAGE sql AS $b$
+      SELECT string_agg(coalesce(ii.return_credit_source_item_id::text, 'none') || ':' || ii.extended_cents, ','
+                        ORDER BY ii.return_credit_source_item_id::text, ii.extended_cents)
+        FROM returns r JOIN invoice_items ii ON ii.invoice_id = r.credit_invoice_id
+       WHERE r.id = p_ret AND ii.quantity < 0 $b$;
+    CREATE FUNCTION pg_temp.x9_line(p_invoice uuid) RETURNS uuid LANGUAGE sql AS $b$
+      SELECT ii.id FROM invoice_items ii WHERE ii.invoice_id = p_invoice AND ii.product_id IS NOT NULL
+         AND ii.charge_type IS NULL AND ii.quantity > 0 ORDER BY ii.created_at, ii.id LIMIT 1 $b$;
+    CREATE FUNCTION pg_temp.x9_order_of(p_invoice uuid) RETURNS uuid LANGUAGE sql AS $b$
+      SELECT order_id FROM invoices WHERE id = p_invoice $b$;
+    CREATE FUNCTION pg_temp.x9_delivery_of(p_invoice uuid) RETURNS uuid LANGUAGE sql AS $b$
+      SELECT delivery_id FROM invoices WHERE id = p_invoice $b$;
+    -- What the order's sale invoices bill: "cents/units".
+    CREATE FUNCTION pg_temp.x9_billed(p_order uuid) RETURNS text LANGUAGE sql AS $b$
+      SELECT coalesce(sum(ii.extended_cents), 0) || '/' || coalesce(sum(ii.quantity), 0)::numeric(12,2)
+        FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+       WHERE i.order_id = p_order AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL
+         AND i.status NOT IN ('voided', 'cancelled') AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL $b$;
+  $f$;
+
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  -- No standing discount, so the only thing moving a price is the invoice line itself.
+  UPDATE customers SET standing_discount_pct = 0 WHERE id IN (v_customer, v_payer);
+
+  -- 1: 10 delivered, 6 billed and posted, 4 returned.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '1-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '1-' || v_suffix);
+    IF pg_temp.x9_priced(v_ret) IS DISTINCT FROM 0 THEN
+      v_fails := v_fails || format(' (1) the return of the 4 unbilled units is priced %s cents, want 0;', pg_temp.x9_priced(v_ret));
+    END IF;
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '1-' || v_suffix);
+    IF pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '0.00/0' THEN
+      v_fails := v_fails || format(' (1) once the 4 are received Bill the rest still offers %s, want 0.00/0;', pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)));
+    END IF;
+    v_txt := pg_temp.x9_credit(v_admin, v_ret, '1-' || v_suffix);
+    IF v_txt IS DISTINCT FROM 'credited/0/no memo' THEN
+      v_fails := v_fails || format(' (1) the return closed %s, want credited/0/no memo;', v_txt);
+    END IF;
+    BEGIN
+      PERFORM create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_admin, 'smk-x9-rest-1' || v_suffix,
+        'rest_delivery', 18720, 4);
+      v_fails := v_fails || ' (1) Bill the rest billed the 4 returned units;';
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+    IF pg_temp.x9_billed(v_order) IS DISTINCT FROM '28080/6.00' THEN
+      v_fails := v_fails || format(' (1) the sale bills %s, want 28080/6.00 (the 6 kept);', pg_temp.x9_billed(v_order));
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (1) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 2 and 2b: 5 and 6 returned of the 10/6 line.
+  DECLARE
+    v_qty numeric;
+    v_want bigint;
+  BEGIN
+    FOREACH v_qty IN ARRAY ARRAY[5, 6]::numeric[] LOOP
+      v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '2-' || v_qty || '-' || v_suffix);
+      v_order := pg_temp.x9_order_of(v_inv);
+      v_line := pg_temp.x9_line(v_inv);
+      v_want := (v_qty - 4) * 4680;
+      v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, v_qty, '2-' || v_qty || '-' || v_suffix);
+      PERFORM pg_temp.x9_receive(v_admin, v_ret, '2-' || v_qty || '-' || v_suffix);
+      v_txt := pg_temp.x9_credit(v_admin, v_ret, '2-' || v_qty || '-' || v_suffix);
+      IF v_txt IS DISTINCT FROM 'credited/' || v_want || '/memo' OR pg_temp.x9_credit_lines(v_ret) IS DISTINCT FROM v_line::text || ':-' || v_want
+         OR pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '0.00/0' THEN
+        v_fails := v_fails || format(' (%s) a return of %s with 4 unbilled closed %s on lines [%s] leaving %s to bill, want %s from the posted line and nothing left;',
+          CASE v_qty WHEN 5 THEN '2' ELSE '2b' END, v_qty, v_txt, pg_temp.x9_credit_lines(v_ret),
+          pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)), v_want);
+      END IF;
+    END LOOP;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (2) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 3: two deliveries, 6 billed 4 and 4 billed 2; 3 returned come off the newest delivery first.
+  BEGIN
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '3-' || v_suffix);
+    v_inv := pg_temp.x9_deliver(v_admin, v_order, v_customer, 6, '3a-' || v_suffix);
+    PERFORM pg_temp.x9_short_bill(v_inv, 4, '3a-' || v_suffix);
+    PERFORM pg_temp.x9_post(v_inv, '3a-' || v_suffix);
+    v_inv_b := pg_temp.x9_deliver(v_admin, v_order, v_customer, 4, '3b-' || v_suffix);
+    PERFORM pg_temp.x9_short_bill(v_inv_b, 2, '3b-' || v_suffix);
+    PERFORM pg_temp.x9_post(v_inv_b, '3b-' || v_suffix);
+    -- fixture only: in one transaction both completions read the same now(); the first was completed earlier
+    UPDATE deliveries SET completed_at = completed_at - interval '1 hour' WHERE id = pg_temp.x9_delivery_of(v_inv);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 3, '3-' || v_suffix);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '3-' || v_suffix);
+    v_txt := pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) || ' and ' || pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv_b));
+    IF v_txt IS DISTINCT FROM '1.00/4680 and 0.00/0' THEN
+      v_fails := v_fails || format(' (3) after 3 returned the deliveries have %s left, want 1.00/4680 and 0.00/0;', v_txt);
+    ELSE
+      v_r := create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_admin, 'smk-x9-rest-3' || v_suffix,
+        'rest_delivery', 4680, 1);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      IF (v_r->>'total_cents')::bigint IS DISTINCT FROM 4680 OR pg_temp.x9_billed(v_order) IS DISTINCT FROM '32760/7.00' THEN
+        v_fails := v_fails || format(' (3) Bill the rest drafted %s, the sale bills %s, want 4680 and 32760/7.00;', v_r->>'total_cents', pg_temp.x9_billed(v_order));
+      END IF;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (3) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 4: the screen read 4 for $187.20; 3 are received before the click.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '4-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    IF pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '4.00/18720' THEN
+      RAISE EXCEPTION 'the screen does not start at 4.00/18720: %', pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv));
+    END IF;
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 3, '4-' || v_suffix);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '4-' || v_suffix);
+    BEGIN
+      PERFORM create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_admin, 'smk-x9-rest-4a' || v_suffix,
+        'rest_delivery', 18720, 4);
+      v_fails := v_fails || ' (4) Bill the rest drafted the 4 the screen read, though 3 were received since;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'UNBILLED_SCOPE_CHANGED%' THEN
+        v_fails := v_fails || format(' (4) the stale click is refused with %s, want UNBILLED_SCOPE_CHANGED;', SQLERRM);
+      END IF;
+    END;
+    BEGIN
+      v_r := create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_admin, 'smk-x9-rest-4b' || v_suffix,
+        'rest_delivery', 4680, 1);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      v_txt := pg_temp.x9_credit(v_admin, v_ret, '4-' || v_suffix);
+      IF (v_r->>'total_cents')::bigint IS DISTINCT FROM 4680 OR v_txt IS DISTINCT FROM 'credited/0/no memo'
+         OR pg_temp.x9_billed(v_order) IS DISTINCT FROM '32760/7.00' THEN
+        v_fails := v_fails || format(' (4) the rest drafted %s, the return closed %s, the sale bills %s, want 4680, credited/0/no memo, 32760/7.00;',
+          v_r->>'total_cents', v_txt, pg_temp.x9_billed(v_order));
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      v_fails := v_fails || format(' (4) Bill the rest of the 1 left failed: %s;', SQLERRM);
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (4) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 5: a return made, the rest billed and posted before it is received: credited from the lines at receipt.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '5-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '5-' || v_suffix);
+    IF pg_temp.x9_priced(v_ret) IS DISTINCT FROM 0 OR pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '4.00/18720' THEN
+      v_fails := v_fails || format(' (5) an approved return of the 4 unbilled is priced %s and leaves %s to bill, want 0 and 4.00/18720 (Q4);',
+        pg_temp.x9_priced(v_ret), pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)));
+    END IF;
+    v_r := create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_admin, 'smk-x9-rest-5' || v_suffix,
+      'rest_delivery', 18720, 4);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.x9_post((v_r->>'invoice_id')::uuid, '5b-' || v_suffix);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '5-' || v_suffix);
+    v_txt := pg_temp.x9_credit(v_admin, v_ret, '5-' || v_suffix);
+    -- (both invoices post in one transaction, so which of the two $46.80 lines is "oldest" is the line id's tiebreak)
+    IF v_txt IS DISTINCT FROM 'credited/18720/memo' OR EXISTS (
+         SELECT 1 FROM returns r JOIN invoice_items cl ON cl.invoice_id = r.credit_invoice_id AND cl.quantity < 0
+          WHERE r.id = v_ret AND cl.return_credit_source_item_id NOT IN (pg_temp.x9_line(v_inv), pg_temp.x9_line((v_r->>'invoice_id')::uuid))) THEN
+      v_fails := v_fails || format(' (5) once the rest was billed the return closed %s on [%s], want 18720 from the sale''s posted lines;', v_txt, pg_temp.x9_credit_lines(v_ret));
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (5) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 6: two open returns of 4 on the 10/6 line.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '6-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '6a-' || v_suffix);
+    v_ret2 := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '6b-' || v_suffix);
+    IF (pg_temp.x9_priced(v_ret), pg_temp.x9_priced(v_ret2)) IS DISTINCT FROM (0::bigint, 18720::bigint) THEN
+      v_fails := v_fails || format(' (6) two open returns of 4 are priced %s and %s, want 0 and 18720;', pg_temp.x9_priced(v_ret), pg_temp.x9_priced(v_ret2));
+    END IF;
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '6a-' || v_suffix);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret2, '6b-' || v_suffix);
+    v_txt := pg_temp.x9_credit(v_admin, v_ret, '6a-' || v_suffix) || ' and ' || pg_temp.x9_credit(v_admin, v_ret2, '6b-' || v_suffix);
+    IF v_txt IS DISTINCT FROM 'credited/0/no memo and credited/18720/memo' OR pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '0.00/0' THEN
+      v_fails := v_fails || format(' (6) the two returns closed %s leaving %s to bill, want credited/0/no memo and credited/18720/memo, nothing left;',
+        v_txt, pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)));
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (6) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 7: a cancelled return gives its units back.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '7-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '7a-' || v_suffix);
+    PERFORM cancel_return(v_ret, 'Rolled-back smoke: X9 cancel', v_admin, 'smk-x9-cancel-7' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    v_ret2 := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '7b-' || v_suffix);
+    IF pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '4.00/18720' OR pg_temp.x9_priced(v_ret2) IS DISTINCT FROM 0 THEN
+      v_fails := v_fails || format(' (7) after a cancelled return %s is left to bill and a new return of 4 is priced %s, want 4.00/18720 and 0;',
+        pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)), pg_temp.x9_priced(v_ret2));
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (7) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 8: guard, a split payer (landlord billed 3 of 6 @ $30) returns 1, credited $30.00 on its own line.
+  DECLARE
+    v_field uuid;
+    v_group uuid;
+  BEGIN
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 30, 6, '8-' || v_suffix);
+    INSERT INTO fields (customer_id, field_name, crop_type, total_acres)
+      VALUES (v_customer, '[SMOKE] X9 split field ' || v_suffix, 'corn', 100) RETURNING id INTO v_field;
+    INSERT INTO field_billing_defaults (field_id, customer_id, split_pct, is_primary)
+      VALUES (v_field, v_customer, 50, true), (v_field, v_payer, 50, false);
+    INSERT INTO order_item_field_allocations (order_item_id, field_id, acres)
+      SELECT oi.id, v_field, 100 FROM order_items oi WHERE oi.order_id = v_order;
+    PERFORM pg_temp.x9_deliver(v_admin, v_order, v_customer, 6, '8-' || v_suffix);
+    IF NOT EXISTS (SELECT 1 FROM invoices WHERE order_id = v_order AND invoice_group_id IS NOT NULL) THEN
+      PERFORM create_split_invoices_from_order(v_order, NULL, 'chemical_sale', 'smk-x9-split-8' || v_suffix);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    END IF;
+    SELECT invoice_group_id INTO v_group FROM invoices WHERE order_id = v_order AND invoice_group_id IS NOT NULL LIMIT 1;
+    PERFORM post_invoice_group(v_group, v_admin,
+      (SELECT jsonb_object_agg(i.id, _invoice_post_version(i.id)) FROM invoices i WHERE i.invoice_group_id = v_group AND i.deleted_at IS NULL),
+      'smk-x9-post-8' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    SELECT ii.id INTO v_line FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+     WHERE i.invoice_group_id = v_group AND i.customer_id = v_payer AND ii.quantity > 0 AND ii.product_id IS NOT NULL;
+    v_ret := pg_temp.x9_return(v_admin, v_payer, v_order, 1, '8-' || v_suffix);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '8-' || v_suffix);
+    v_txt := pg_temp.x9_credit(v_admin, v_ret, '8-' || v_suffix);
+    IF v_txt IS DISTINCT FROM 'credited/3000/memo' OR pg_temp.x9_credit_lines(v_ret) IS DISTINCT FROM v_line::text || ':-3000' THEN
+      v_fails := v_fails || format(' (8) the landlord''s return of 1 closed %s on [%s], want 3000 on its own line;', v_txt, pg_temp.x9_credit_lines(v_ret));
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (8) the split payer guard failed: %s;', SQLERRM);
+  END;
+
+  -- 9: #2763's rounding case beside a return of 0.5.
+  DECLARE
+    v_d1 uuid;
+    v_d2 uuid;
+    v_whole uuid;
+  BEGIN
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 33.33, 2.5, '9-' || v_suffix, 83.33);
+    v_d1 := pg_temp.x9_delivery_of(pg_temp.x9_deliver(v_admin, v_order, v_customer, 1.0, '9a-' || v_suffix));
+    v_d2 := pg_temp.x9_delivery_of(pg_temp.x9_deliver(v_admin, v_order, v_customer, 1.5, '9b-' || v_suffix));
+    UPDATE invoices SET status = 'cancelled' WHERE order_id = v_order AND delivery_id IS NOT NULL;  -- fixture only
+    PERFORM save_invoice(jsonb_build_object('order_id', v_order, 'customer_id', v_customer, 'invoice_type', 'chemical_sale'),
+      (SELECT jsonb_build_array(jsonb_build_object('order_item_id', oi.id, 'product_id', oi.product_id, 'description', '[SMOKE] X9 line',
+         'quantity', 0.5, 'unit_price_cents', 3333, 'extended_cents', 1667, 'cost_cents', round(oi.cost_per_unit * 100), 'unit_size', 'gal'))
+         FROM order_items oi WHERE oi.order_id = v_order), 'smk-x9-whole-9' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    SELECT id INTO v_whole FROM invoices WHERE order_id = v_order AND delivery_id IS NULL AND invoice_type <> 'credit_memo'
+       AND status NOT IN ('voided', 'cancelled');
+    PERFORM pg_temp.x9_post(v_whole, '9w-' || v_suffix);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 0.5, '9-' || v_suffix);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '9-' || v_suffix);
+    SELECT sum(unbilled_qty), sum(order_rest_cents)::bigint INTO v_n, v_c
+      FROM delivery_billing_remainders WHERE order_id = v_order AND unbilled_qty > 0;
+    IF v_n IS DISTINCT FROM 1.5 OR v_c IS DISTINCT FROM 4999 THEN
+      v_fails := v_fails || format(' (9) beside a whole-order invoice and a return of 0.5 the screen reads %s units for %s, want 1.5 for 4999;', v_n, v_c);
+    ELSE
+      v_r := create_invoice_for_unbilled_delivery(v_d2, v_admin, 'smk-x9-rest-9' || v_suffix, 'rest_order', v_c, v_n);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      IF (v_r->>'total_cents')::bigint IS DISTINCT FROM 4999 OR pg_temp.x9_billed(v_order) IS DISTINCT FROM '6666/2.00' THEN
+        v_fails := v_fails || format(' (9) Bill the rest drafted %s and the sale bills %s, want 4999 and 6666/2.00;', v_r->>'total_cents', pg_temp.x9_billed(v_order));
+      END IF;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (9) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 10: a sales rep who can read every invoice of the sale returns 4 of the 10/6 line.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '10-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;  -- fixture only: the rep can read the posted invoice
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    BEGIN
+      v_ret := (create_return(jsonb_build_object('customer_id', v_customer, 'order_id', v_order, 'reason', 'damaged'),
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 4, 'condition', 'unopened'))
+           FROM order_items oi WHERE oi.order_id = v_order), 'smk-x9-ret-10' || v_suffix) ->> 'return_id')::uuid;
+      IF pg_temp.x9_priced(v_ret) IS DISTINCT FROM 0 THEN
+        v_fails := v_fails || format(' (10) a rep''s return of the 4 unbilled is priced %s, want 0;', pg_temp.x9_priced(v_ret));
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      v_fails := v_fails || format(' (10) a rep''s return of 4 of the 6 billed was refused: %s;', SQLERRM);
+    END;
+    BEGIN
+      PERFORM create_return(jsonb_build_object('customer_id', v_customer, 'order_id', v_order, 'reason', 'damaged'),
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 3, 'condition', 'unopened'))
+           FROM order_items oi WHERE oi.order_id = v_order), 'smk-x9-ret-10b' || v_suffix);
+      v_fails := v_fails || ' (10) a rep returned 7 of a line billed for 6;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'RETURN_QUANTITY_EXCEEDS_BILLED_SHARE%' THEN
+        v_fails := v_fails || format(' (10) a rep''s 7th unit is refused with %s, want RETURN_QUANTITY_EXCEEDS_BILLED_SHARE;', SQLERRM);
+      END IF;
+    END;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_fails := v_fails || format(' (10) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 11: the Returns preview reads the units a return takes first.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '11-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    EXECUTE 'SELECT string_agg(DISTINCT unbilled_first_qty::text, '','') FROM public.get_return_line_sources($1, $2)'
+      INTO v_txt USING v_order, v_customer;
+    IF v_txt IS DISTINCT FROM '4' AND v_txt IS DISTINCT FROM '4.0000' THEN
+      v_fails := v_fails || format(' (11) the preview reads %s units taken first, want 4;', v_txt);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (11) the preview read failed: %s;', SQLERRM);
+  END;
+
+  IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-11';
+END
+$smoke$;

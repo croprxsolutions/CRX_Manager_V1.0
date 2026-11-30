@@ -20937,6 +20937,7 @@ export type Database = {
           on_draft: boolean
           order_item_id: string
           posted_at: string | null
+          unbilled_first_qty: number
           unlinked_cents: number
           unlinked_qty: number
           used_cents: number

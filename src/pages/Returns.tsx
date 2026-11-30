@@ -353,6 +353,7 @@ export default function Returns() {
         ...row, lot_qty: Number(row.lot_qty), lot_cents: Number(row.lot_cents),
         used_qty: Number(row.used_qty), used_cents: Number(row.used_cents), on_draft: Boolean(row.on_draft),
         unlinked_qty: Number(row.unlinked_qty ?? 0), unlinked_cents: Number(row.unlinked_cents ?? 0),
+        unbilled_first_qty: Number(row.unbilled_first_qty ?? 0),
       }));
     const returnableItems = ((itemsResult.data || []) as Omit<ReturnableOrderItem, 'quantity_returnable' | 'share_left_qty' | 'share_left_cents' | 'sources'>[])
       .map((item) => {

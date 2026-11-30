@@ -21,8 +21,8 @@ for (const name of [
   "src/pages/Jobs.tsx", "src/pages/Fields.tsx",
   // Tests and specs with a money word in their name (Mason 2026-11-07).
   "src/__tests__/return-credit-remediation-guards.test.ts", "src/lib/invoiceMath.test.ts", "src/lib/priceRules.spec.tsx", "src/lib/__tests__/creditLimit.ts",
-  // Map files are not money code by a word in their name (Mason 2026-11-29, after #2703's map copyright line).
-  "src/components/map/mapCredits.ts", "SRC\\Components\\Map\\MapCredits.tsx", "src/components/map/fieldCostLayer.ts",
+  // In map files "credit" is the map's copyright line, not money (Mason 2026-11-29, after #2703).
+  "src/components/map/mapCredits.ts", "SRC\\Components\\Map\\MapCredits.tsx",
 ]) {
   check(`${name} does not need Sol`, () => assert.equal(solRiskPathProblem(name), null));
 }
@@ -36,6 +36,8 @@ for (const name of [
   "scripts/agent-guidance-locks.json", "scripts/check-agent-guidance.mjs",
   // Outside src/components/map/ a money word still counts (Mason 2026-11-29).
   "src/components/statements/StatementPrintDialog.tsx", "src/components/statements/creditX.ts", "src/lib/mapCredits.ts", "src/components/mapping/creditMap.ts",
+  // Every other money word still counts inside the map folder.
+  "src/components/map/fieldCostLayer.ts", "src/components/map/invoiceStops.tsx", "src/components/map/creditPriceOverlay.ts",
 ]) {
   check(`${name} needs Sol`, () => assert.ok(solRiskPathProblem(name)));
 }

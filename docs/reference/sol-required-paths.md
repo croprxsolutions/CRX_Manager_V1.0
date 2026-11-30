@@ -24,7 +24,8 @@ answer "Sol required".
 **Money and inventory code:** any file under `src/` whose name carries a money word
 (`MONEY_PATH_WORDS` in `.claude/hooks/codex-bot-review-lib.mjs`, deliberately broad). A test or spec (`__tests__/`, `*.test.*`,
 `*.spec.*`) is not money code by its name alone (Mason, 2026-11-07); a test under a listed path below still needs Sol.
-Nor is a file under `src/components/map/` (map drawing; `mapCredits.ts` is the map's copyright line; Mason, 2026-11-29).
+Under `src/components/map/` the word "credit" alone does not count (`mapCredits.ts` is the map's copyright line;
+Mason, 2026-11-29); every other money word still does there.
 
 ## Paths
 

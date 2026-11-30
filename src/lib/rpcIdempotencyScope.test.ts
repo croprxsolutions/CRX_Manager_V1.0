@@ -263,6 +263,17 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // (20261019235000) re-emits the body only to retarget its keyless per-delivery cancel; changing
   // the literal would orphan the wrapper's receipt binding.
   _batch_cancel_deliveries_replay_impl_20261015: ['batch_cancel_deliveries'],
+  // Direct EXECUTE is revoked. Replay-binding batch 1 renamed the live admin_update_profile body to this name
+  // (ALTER FUNCTION ... RENAME TO), so it kept the public operation literal, which the wrapper binds. M8
+  // (20270405130000) re-emits it only to accept the office role; changing the literal would orphan receipts.
+  _admin_update_profile_replay_impl_20261015: ['admin_update_profile'],
+  // Same shape: each body was renamed behind its public wrapper (ALTER FUNCTION ... RENAME TO), keeping the
+  // wrapper's operation literal, and M8 (20270405130000) re-emits it only to add the office role.
+  _create_direct_order_below_cost_impl_20260810: ['create_direct_order'],
+  _create_prepay_check_splits_replay_impl_20261015: ['create_prepay_check_splits'],
+  _post_invoice_customer_scope_impl: ['post_invoice'],
+  _post_invoice_idem_impl_20260721: ['post_invoice'],
+  _post_invoice_group_customer_scope_impl: ['post_invoice_group'],
   // Direct EXECUTE is revoked (postgres-only). 20260716202000 renamed the live complete_delivery body to this
   // name with ALTER FUNCTION ... RENAME TO, so its replay lookup kept the public 'complete_delivery' literal and
   // the public wrappers bind that same receipt. #2135 (20270213100000) re-emits it only to drop its duplicate

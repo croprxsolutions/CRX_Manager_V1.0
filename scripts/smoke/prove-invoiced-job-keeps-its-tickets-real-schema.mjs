@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270317190000_invoiced_job_keeps_its_tickets.sql (contract
+ * Real-schema proof for 20270409190000_invoiced_job_keeps_its_tickets.sql (contract
  * docs/plans/2026-11-29-invoiced-job-keeps-its-tickets-CONTRACT.md). Harness copied from
  * prove-blend-invoice-kept-epa-real-schema.mjs.
  *
@@ -27,10 +27,9 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270317190000_invoiced_job_keeps_its_tickets.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270409190000_invoiced_job_keeps_its_tickets.sql');
 const FOLLOW_UPS = [];
-// #2679's Undo Filing only calls _job_has_live_invoice_20270317 (never re-creates it or the trigger).
-const LATER_READ_ONLY = new Set(['20270406150000_job_ticket_stock_count_once.sql']);
+const LATER_READ_ONLY = new Set(['20270410150000_job_ticket_stock_count_once.sql']); // #2679's Undo Filing only calls _job_has_live_invoice_20270317 (never re-creates it or the trigger).
 const PARKED = new Set([
   '20260914100700_customer_document_bytes_server_only.sql',
   '20261015230000_staff_photo_storage_access.sql',

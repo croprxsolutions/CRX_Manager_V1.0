@@ -111,6 +111,12 @@ describe('sanitizeError', () => {
     expect(invalid).toContain('could not be checked');
     expect(invalid).not.toContain('STALE_INVOICE_LIST');
   });
+  it('tells the editor a draft was posted after they opened it, never that it saved', () => {
+    const message = sanitizeError({ message: 'INVOICE_SAVE_NOT_DRAFT: this invoice is no longer a draft (it was posted, voided or cancelled after you opened it); nothing was saved. Reload it to see the current version' });
+    expect(message).toContain('Nothing was saved');
+    expect(message).toContain('Reload');
+    expect(message).not.toContain('INVOICE_SAVE_NOT_DRAFT');
+  });
   it('explains an UNKNOWN_STORAGE_LOCATION refusal without the raw token (KI-85)', () => {
     const message = sanitizeError({ message: 'UNKNOWN_STORAGE_LOCATION: stock can be received only into Main Warehouse until stock transfers between warehouses exist' });
     expect(message).toContain('only into Main Warehouse');
@@ -131,6 +137,21 @@ describe('sanitizeError', () => {
     ['DELIVERY_ORDER_LOCKED', 'a delivery with lines cannot be moved to another order.'],
   ])('explains a delivery-line refusal %s (20270126110000) without the raw token', (token, sentence) => {
     expect(sanitizeError({ code: '23514', message: `${token}: ${sentence}` })).toBe(`Nothing was saved. ${sentence}`);
+  });
+  // The RAISE texts of 20270407110000_cancel_remaining_releases_undelivered_only.sql (A3) with the values filled in.
+  it.each([
+    ['ORDER_LOAD_OUT', 'delivery D-1042 with Sam Driver is out. Complete it or cancel it, then Cancel Remaining'],
+    ['ORDER_LOAD_OUT', 'deliveries D-1042 with Sam Driver, D-1043 are out. Complete or cancel them, then Cancel Remaining'],
+    ['COMMISSION_SPLIT_INVALID', 'the open commission shares on order ORD-2026-0042 add up to 60%, not 100%. Fix the commission split, then Cancel Remaining'],
+    ['ORDER_LOAD_OUT', 'delivery D-1042 with its assigned driver is out. Complete it or cancel it, then Cancel Remaining'],
+    ['ORDER_LOAD_OUT', 'delivery D-1042 with Sam Driver is out. Complete it or cancel it, then cancel the order'],
+  ])('explains a Cancel Remaining refusal %s (A3) without the raw token', (token, sentence) => {
+    expect(sanitizeError({ code: 'P0001', message: `${token}: ${sentence}` }))
+      .toBe(`Nothing was changed. ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`);
+  });
+  it('leaves a quote split refusal (COMMISSION_SPLIT_INVALID: recipient is required) to the generic path', () => {
+    expect(sanitizeError({ code: 'P0001', message: 'COMMISSION_SPLIT_INVALID: recipient is required' }))
+      .not.toMatch(/^Nothing was changed\./);
   });
   it.each([
     ['DELIVERY_QUANTITIES_STALE', "this delivery's lines changed since the screen loaded them; reload it and enter the quantities again."],

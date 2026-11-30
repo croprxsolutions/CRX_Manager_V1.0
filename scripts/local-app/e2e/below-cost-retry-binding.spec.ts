@@ -157,11 +157,11 @@ test('a new order saves its approval without the shown fingerprint, after a Go b
   expect(sent.map((entry) => entry.notes)).toEqual(['Gate 12', 'Gate 12', 'Gate 12\nBelow-cost approved: walkthrough order approval']);
   expect(new Set(sent.map((entry) => entry.key)).size).toBe(1);
 
-  // The saved notes, which sales reps can read, hold no fingerprint; the approval log holds the reason.
+  // The saved notes, which sales reps can read, hold no approval line or fingerprint (the database removes the
+  // line, #2742); the approval log holds the reason.
   const orderId = page.url().match(/\/orders\/([0-9a-f-]{36})/i)![1];
   const notes = localSql(`SELECT notes FROM public.orders WHERE id = '${orderId}'`);
-  expect(notes).toContain('Below-cost approved: walkthrough order approval');
-  expect(notes).not.toContain('[shown:');
+  expect(notes).toBe('Gate 12');
   expect(localSql(`SELECT reason FROM public.below_cost_approvals WHERE product_id = '${orderProductId}'`))
     .toBe('walkthrough order approval');
 });

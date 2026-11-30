@@ -12442,9 +12442,54 @@ export type Database = {
           },
         ]
       }
+      quote_section_confidence_changes: {
+        Row: {
+          changed_at: string
+          changed_by: string | null
+          from_level: string | null
+          id: number
+          quote_id: string
+          section_id: string
+          section_name: string
+          source: string
+          to_level: string | null
+        }
+        Insert: {
+          changed_at?: string
+          changed_by?: string | null
+          from_level?: string | null
+          id?: never
+          quote_id: string
+          section_id: string
+          section_name: string
+          source: string
+          to_level?: string | null
+        }
+        Update: {
+          changed_at?: string
+          changed_by?: string | null
+          from_level?: string | null
+          id?: never
+          quote_id?: string
+          section_id?: string
+          section_name?: string
+          source?: string
+          to_level?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "quote_section_confidence_changes_quote_id_fkey"
+            columns: ["quote_id"]
+            isOneToOne: false
+            referencedRelation: "quotes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       quote_sections: {
         Row: {
           confidence: string | null
+          confidence_set_at_switch_on: boolean
           field_id: string | null
           id: string
           needed_by_date: string | null
@@ -12457,6 +12502,7 @@ export type Database = {
         }
         Insert: {
           confidence?: string | null
+          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null
@@ -12469,6 +12515,7 @@ export type Database = {
         }
         Update: {
           confidence?: string | null
+          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null
@@ -13154,6 +13201,45 @@ export type Database = {
           },
         ]
       }
+      return_item_sources: {
+        Row: {
+          created_at: string
+          extended_cents: number
+          quantity: number
+          return_item_id: string
+          source_invoice_item_id: string
+        }
+        Insert: {
+          created_at?: string
+          extended_cents: number
+          quantity: number
+          return_item_id: string
+          source_invoice_item_id: string
+        }
+        Update: {
+          created_at?: string
+          extended_cents?: number
+          quantity?: number
+          return_item_id?: string
+          source_invoice_item_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "return_item_sources_return_item_id_fkey"
+            columns: ["return_item_id"]
+            isOneToOne: false
+            referencedRelation: "return_items"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "return_item_sources_source_invoice_item_id_fkey"
+            columns: ["source_invoice_item_id"]
+            isOneToOne: false
+            referencedRelation: "invoice_items"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       return_items: {
         Row: {
           condition: string
@@ -13162,6 +13248,7 @@ export type Database = {
           id: string
           notes: string | null
           order_item_id: string | null
+          priced_from: string
           product_id: string
           product_name: string
           quantity: number
@@ -13180,6 +13267,7 @@ export type Database = {
           id?: string
           notes?: string | null
           order_item_id?: string | null
+          priced_from?: string
           product_id: string
           product_name?: string
           quantity?: number
@@ -13198,6 +13286,7 @@ export type Database = {
           id?: string
           notes?: string | null
           order_item_id?: string | null
+          priced_from?: string
           product_id?: string
           product_name?: string
           quantity?: number
@@ -20919,6 +21008,23 @@ export type Database = {
           share_left_cents: number
           share_left_qty: number
           share_mode: boolean
+        }[]
+      }
+      get_return_line_sources: {
+        Args: { p_customer_id: string; p_order_id: string }
+        Returns: {
+          invoice_item_id: string
+          invoice_number: string
+          lot_cents: number
+          lot_qty: number
+          on_draft: boolean
+          order_item_id: string
+          posted_at: string | null
+          unbilled_first_qty: number
+          unlinked_cents: number
+          unlinked_qty: number
+          used_cents: number
+          used_qty: number
         }[]
       }
       get_rup_sales_register: {

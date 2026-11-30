@@ -1,4 +1,4 @@
--- Rollback for 20270406150000_job_ticket_stock_count_once.sql, BEFORE the first posting under it only.
+-- Rollback for 20270410150000_job_ticket_stock_count_once.sql, BEFORE the first posting under it only.
 -- After any job_applied row carries application_record_id (every posting under the new bodies), fix forward instead.
 -- Restores the three previous bodies and the number generator, and drops the group helpers and the number-retiring
 -- trigger. The two ledger columns, their index and the (empty) retired-numbers table stay (harmless when unused).
@@ -21,7 +21,7 @@ BEGIN
   END IF;
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)')), chr(13), '')) IS DISTINCT FROM '0fc4e07bd31e23a56c37ca7bf8c9301b'
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._create_app_record_from_bt_replay_impl_20261015(uuid, uuid, text)')), chr(13), '')) IS DISTINCT FROM 'b02b90ae450623c35a4885ef748fc5a7'
-     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.reverse_application_record(uuid, text, uuid)')), chr(13), '')) IS DISTINCT FROM '351d31024e8e8680497f44e50e0d9d0c'
+     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.reverse_application_record(uuid, text, uuid)')), chr(13), '')) IS DISTINCT FROM '642ac8f9e185f4eadbe948bdeee8b39f'
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.next_application_record_number()')), chr(13), '')) IS DISTINCT FROM '5364a8bb55fa9342d8f3c09c03de2ca7' THEN
     RAISE EXCEPTION 'COUNT_ONCE_ROLLBACK_REFUSED: the live bodies are not the count-once bodies';
   END IF;

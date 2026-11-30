@@ -33,7 +33,7 @@ describe('useMapPicture', () => {
 
   it('uses an opaque Google source below the drawing layers and falls back on repeated rejection', async () => {
     const token = 'synthetic-mapbox';
-    const fetchMock = vi.fn((url: URL) => Promise.resolve(url.pathname.endsWith('createSession')
+    const fetchMock = vi.fn((url: URL, _init?: RequestInit) => Promise.resolve(url.pathname.endsWith('createSession')
       ? Response.json({ session: 'opaque-for-google', expiry: String(Math.floor(Date.now() / 1000) + 600), tileWidth: 256, tileHeight: 256 })
       : Response.json({ copyright: 'Viewport credit' })));
     vi.stubGlobal('fetch', fetchMock);
@@ -66,6 +66,22 @@ describe('useMapPicture', () => {
     fetchMock.mockRejectedValueOnce(new TypeError('Synthetic connection loss'));
     act(() => settledCamera?.({ sourceId: '', tile: { state: 'loaded' } }));
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url.searchParams.get('zoom') === '18')).toHaveLength(2));
+    expect(result.current.displayedPicture).toBe('google');
+    fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new TypeError('Synthetic request cancelled')), { once: true });
+    }));
+    const move = () => settledCamera?.({ sourceId: '', tile: { state: 'loaded' } });
+    positionedMap.getZoom.mockReturnValue(18);
+    act(move);
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.searchParams.get('zoom') === '19')).toBe(true));
+    const staleSignal = fetchMock.mock.lastCall?.[1]?.signal;
+    const resize = positionedMap.on.mock.calls.find(([event]) => event === 'resize')?.[1];
+    positionedMap.getZoom.mockReturnValue(19);
+    act(() => {
+      for (let index = 0; index < 5; index++) resize?.({ sourceId: '', tile: { state: 'loaded' } });
+    });
+    expect(staleSignal?.aborted).toBe(true);
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url.searchParams.get('zoom') === '20')).toHaveLength(1));
     expect(result.current.displayedPicture).toBe('google');
     expect(positionedMap.addLayer).toHaveBeenCalledWith(expect.objectContaining({ source: GOOGLE_PICTURE_SOURCE_ID }), USDA_PICTURE_LAYER_ID);
     const [id, { tiles }] = positionedMap.addSource.mock.calls[0];

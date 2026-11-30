@@ -42,7 +42,10 @@ function providerError(status: number, payload: unknown, tileGeneration?: number
 
 async function loadJson(url: URL, init?: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Record<string, unknown>> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const abort = () => controller.abort();
+  if (init?.signal?.aborted) throw new GoogleTileRequestError(null);
+  init?.signal?.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(abort, timeoutMs);
   let response: Response;
   let payload: unknown;
   try {
@@ -58,6 +61,7 @@ async function loadJson(url: URL, init?: RequestInit, timeoutMs = REQUEST_TIMEOU
     throw new GoogleTileRequestError(null);
   } finally {
     clearTimeout(timeout);
+    init?.signal?.removeEventListener('abort', abort);
   }
   if (!response.ok) throw providerError(response.status, payload);
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -148,7 +152,8 @@ export async function loadGoogleTile(templateUrl: string, signal: AbortSignal) {
 }
 
 export async function getGoogleTileViewport(
-  key: string, session: GoogleTileSession, zoom: number, bounds: GoogleTileBounds, timeoutMs?: number,
+  key: string, session: GoogleTileSession, zoom: number, bounds: GoogleTileBounds,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<GoogleTileViewport> {
   const longitude = (value: number) => ((value + 180) % 360 + 360) % 360 - 180;
   const latitude = (value: number) => Math.max(-89.999999, Math.min(89.999999, value));
@@ -161,7 +166,7 @@ export async function getGoogleTileViewport(
     key, session: session.token, zoom: String(zoom), north: String(latitude(bounds.north)), south: String(latitude(bounds.south)),
     east: String(east), west: String(west),
   }).toString();
-  const { copyright, maxZoomRects } = await loadJson(url, undefined, timeoutMs);
+  const { copyright, maxZoomRects } = await loadJson(url, { signal: options?.signal }, options?.timeoutMs);
   if (typeof copyright !== 'string' || !copyright.trim()) throw new GoogleTileRequestError(200);
   // Google returns rectangles overlapping the viewport. Use the lowest advertised ceiling so
   // MapLibre can overzoom the picture without requesting tiles missing from any of those areas.

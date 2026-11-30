@@ -6,6 +6,7 @@ import { applyDisplayedPicture, createBlankMapStyle, createPictureTileWatch, GOO
 import { getGoogleTileViewport, getGoogleTileSession, GoogleTileRequestError, type GoogleTileRaster, type GoogleTileSession } from './googleTileSession';
 
 const FALLBACK_WINDOW_MS = 10_000;
+const VIEWPORT_SETTLE_MS = 200;
 const USDA_UNAVAILABLE_NOTICE = 'USDA aerial unavailable — field outlines remain visible';
 const PROVIDER_NAMES = { google: 'Google', usda: 'USDA', mapbox: 'Mapbox' };
 
@@ -56,12 +57,12 @@ function recordRecentError(times: number[]): boolean {
   return recent.length >= 3;
 }
 
-function readGoogleViewport(map: MapLibreMap, key: string, session: GoogleTileSession, timeoutMs?: number) {
+function readGoogleViewport(map: MapLibreMap, key: string, session: GoogleTileSession, signal: AbortSignal, timeoutMs?: number) {
   const box = map.getBounds();
   const zoom = Math.round(map.getZoom() + Math.log2(512 / session.tileSize));
   return getGoogleTileViewport(key, session, Math.min(22, Math.max(0, zoom)), {
     north: box.getNorth(), south: box.getSouth(), east: box.getEast(), west: box.getWest(),
-  }, timeoutMs);
+  }, { signal, timeoutMs });
 }
 
 function isActiveMapboxError(event: MapPictureErrorEvent, picture: MapPicture | null) {
@@ -69,6 +70,16 @@ function isActiveMapboxError(event: MapPictureErrorEvent, picture: MapPicture | 
   const url = event.error?.url;
   // Ignore an error from a Mapbox style the user already left.
   return !url || url.startsWith(mapboxTileTemplate(picture, '').split('/tiles/')[0] + '/');
+}
+
+function listenForViewportUpdates(map: MapLibreMap, update: () => void): () => void {
+  // react-map-gl suppresses moveend when it commits camera props.
+  map.on('moveend', update);
+  map.on('resize', update);
+  return () => {
+    map.off('moveend', update);
+    map.off('resize', update);
+  };
 }
 
 export function useMapPicture({ token, googleToken, baseLayer = 'satellite', printMode = false }: UseMapPictureOptions): UseMapPictureResult {
@@ -94,13 +105,13 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
   const failedProviders = useRef(new Set<PictureProvider>());
   const fallbackNotice = useRef<string | null>(null);
   const googleIntent = useRef(googleAvailable && requestedPicture === 'google');
-  const googleRequest = useRef(0);
+  const googleRequest = useRef<AbortController | undefined>(undefined);
   const googleStarted = useRef(false);
   const googleRaster = useRef<GoogleTileRaster | undefined>(undefined);
   const googleErrors = useRef<number[]>([]);
   const renewedGoogle = useRef(false);
   const rejectedGoogle = useRef<number | undefined>(undefined);
-  const viewportFrame = useRef(0);
+  const viewportTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const stopViewportListeners = useRef<(() => void) | undefined>(undefined);
   const [watch] = useState(createPictureTileWatch);
   const stopWatching = watch.stop;
@@ -114,7 +125,8 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
     const loadsGoogle = next === 'google';
     googleIntent.current = loadsGoogle;
     googleStarted.current = false;
-    googleRequest.current += 1;
+    clearTimeout(viewportTimer.current);
+    googleRequest.current?.abort();
     displayedRef.current = loadsGoogle ? null : next;
     fallbackNotice.current = unavailablePicture(failed, next);
     setDisplayedPicture(displayedRef.current);
@@ -134,12 +146,14 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
     const map = mapRef.current;
     if (!map || !googleToken || !googleIntent.current) return;
     googleStarted.current = true;
-    const request = ++googleRequest.current;
-    const isCurrent = () => googleIntent.current && googleRequest.current === request && mapRef.current === map;
+    googleRequest.current?.abort();
+    const request = new AbortController();
+    googleRequest.current = request;
+    const isCurrent = () => googleIntent.current && !request.signal.aborted && mapRef.current === map;
     try {
       let session = await getGoogleTileSession(googleToken, rejected);
       if (!isCurrent()) return;
-      const viewportFor = (current: GoogleTileSession) => readGoogleViewport(map, googleToken, current);
+      const viewportFor = (current: GoogleTileSession) => readGoogleViewport(map, googleToken, current, request.signal);
       const viewport = await viewportFor(session).catch(async (error: unknown) => {
         if (!(error instanceof GoogleTileRequestError) || !isCurrent()) throw error;
         if (error.expired && !renewedGoogle.current) {
@@ -148,7 +162,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
           return isCurrent() ? viewportFor(session) : null;
         }
         // Bound a dropped-connection retry. Fresh viewport credit is still required.
-        if (displayedRef.current === 'google' && (error.status === null || error.status >= 500)) return readGoogleViewport(map, googleToken, session, 1_000);
+        if (displayedRef.current === 'google' && (error.status === null || error.status >= 500)) return readGoogleViewport(map, googleToken, session, request.signal, 1_000);
         throw error;
       });
       if (!isCurrent() || !viewport) return;
@@ -165,10 +179,11 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
 
   const updateViewport = useCallback(() => {
     if (!googleIntent.current || !googleStarted.current) return;
-    cancelAnimationFrame(viewportFrame.current);
-    viewportFrame.current = requestAnimationFrame(() => {
+    googleRequest.current?.abort();
+    clearTimeout(viewportTimer.current);
+    viewportTimer.current = setTimeout(() => {
       if (googleIntent.current && googleStarted.current) void showGoogle();
-    });
+    }, VIEWPORT_SETTLE_MS);
   }, [showGoogle]);
 
   // Called when the map is created and again on load. A choice made before the style is ready is
@@ -176,13 +191,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
   const onMapLoad = useCallback((map: MapLibreMap) => {
     if (mapRef.current !== map || !stopViewportListeners.current) {
       stopViewportListeners.current?.();
-      // Listen to the actual map: react-map-gl suppresses moveend when it commits camera props.
-      map.on('moveend', updateViewport);
-      map.on('resize', updateViewport);
-      stopViewportListeners.current = () => {
-        map.off('moveend', updateViewport);
-        map.off('resize', updateViewport);
-      };
+      stopViewportListeners.current = listenForViewportUpdates(map, updateViewport);
     }
     mapRef.current = map;
     const apply = () => {
@@ -235,7 +244,8 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
     failedProviders.current.clear();
     setCanRetryGoogle(false);
     fallbackNotice.current = null;
-    googleRequest.current += 1;
+    clearTimeout(viewportTimer.current);
+    googleRequest.current?.abort();
     googleIntent.current = picture === 'google';
     googleStarted.current = false;
     renewedGoogle.current = false;
@@ -260,9 +270,9 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
       document.removeEventListener('visibilitychange', onResume);
       stopViewportListeners.current?.();
       stopViewportListeners.current = undefined;
-      cancelAnimationFrame(viewportFrame.current);
+      clearTimeout(viewportTimer.current);
       stopWatching();
-      googleRequest.current += 1;
+      googleRequest.current?.abort();
       googleStarted.current = false;
     };
   }, [updateViewport, stopWatching]);

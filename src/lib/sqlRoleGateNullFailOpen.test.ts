@@ -171,6 +171,11 @@ const KNOWN_UNGUARDED: Record<string, string> = {
   // KI-10 batch 4d (20261114200000) renamed that body verbatim into
   // _admin_update_profile_replay_impl_20261015, which is never re-emitted on
   // disk, so the scanner no longer sees it; the new public wrapper has no such gate.
+  // M8 (20270321100000) re-emits that renamed body to accept the office role, so the scanner sees the same gate
+  // again: the entry returns under the body's current name, not a new exemption. Safe by design as before: NULL
+  // new_role means "no role change", the NOT IN is a value whitelist, and the auth gate is require_admin() plus the
+  // active-admin check above it.
+  '_admin_update_profile_replay_impl_20261015|new_role': 'value whitelist (NULL = no role change); auth is require_admin() + active admin',
   // create_inventory_hold|v_role was listed here as "parked, never applied". The
   // 2026-07-27 production schema dump proves the parked_010 body IS live. The
   // public wrapper in 20260908130000 gates NULL-safely (NOT EXISTS ... is_active)

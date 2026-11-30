@@ -120,7 +120,9 @@ describe('20270315170000 a return credits the exact posted invoice line', () => 
     const actor = impl.indexOf('ACTOR_MISMATCH');
     expect(actor).toBeGreaterThan(0);
     expect(actor).toBeLessThan(impl.indexOf('this retry key was used for another return'));
-    expect(impl.indexOf('INSUFFICIENT_ROLE')).toBeLessThan(impl.indexOf('RETURN v_cached'));
+    const role = impl.indexOf('INSUFFICIENT_ROLE');
+    expect(role).toBeGreaterThan(0);
+    expect(role).toBeLessThan(impl.indexOf('RETURN v_cached'));
   });
 
   it('Sol r4 #16: a failed preview read is kept as unknown on the Returns screen', () => {

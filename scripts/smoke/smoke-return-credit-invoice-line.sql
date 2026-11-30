@@ -1127,7 +1127,7 @@ BEGIN
               'closed', now(), 'Rolled-back smoke; A2 $0 close in a closed period');
       BEGIN
         PERFORM issue_return_credit(v_ret2, v_admin, 'smk-a2-ic-40p-' || v_suffix);
-        v_txt := 'closed: ' || (SELECT status FROM returns WHERE id = v_ret2);
+        v_txt := 'closed: ' || coalesce((SELECT status FROM returns WHERE id = v_ret2), 'no row');
       EXCEPTION WHEN OTHERS THEN
         v_txt := SQLERRM;
       END;
@@ -1135,7 +1135,7 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       IF SQLERRM <> 'A2_UNDO_PERIOD' THEN RAISE; END IF;
     END;
-    IF v_txt NOT LIKE '%falls in closed accounting period%' THEN
+    IF v_txt IS NULL OR v_txt NOT LIKE '%falls in closed accounting period%' THEN
       v_fails := v_fails || format(' (40) an all-unbilled return in a closed period got: %s;', v_txt);
     END IF;
     -- a deleted return still marked received (written as such: the RPCs never leave one)
@@ -1149,11 +1149,11 @@ BEGIN
         FROM order_items oi WHERE oi.order_id = v_order;
     BEGIN
       PERFORM issue_return_credit(v_ret, v_admin, 'smk-a2-ic-40d-' || v_suffix);
-      v_txt := 'closed: ' || (SELECT status FROM returns WHERE id = v_ret);
+      v_txt := 'closed: ' || coalesce((SELECT status FROM returns WHERE id = v_ret), 'no row');
     EXCEPTION WHEN OTHERS THEN
       v_txt := SQLERRM;
     END;
-    IF v_txt NOT LIKE 'RETURN_NOT_CREDITABLE%' THEN
+    IF v_txt IS NULL OR v_txt NOT LIKE 'RETURN_NOT_CREDITABLE%' THEN
       v_fails := v_fails || format(' (40) a deleted all-unbilled return got: %s;', v_txt);
     END IF;
   EXCEPTION WHEN OTHERS THEN
@@ -1237,6 +1237,6 @@ BEGIN
   END IF;
 
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: A2 return credit line, 36 numbered cases';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: A2 return credit line, cases 1-41';
 END
 $smoke$;

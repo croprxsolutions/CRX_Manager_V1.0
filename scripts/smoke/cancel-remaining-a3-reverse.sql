@@ -1,4 +1,4 @@
--- Rollback text for 20270322100000_cancel_remaining_releases_undelivered_only.sql (A3), shipped as its own reviewed
+-- Rollback text for 20270407110000_cancel_remaining_releases_undelivered_only.sql (A3), shipped as its own reviewed
 -- migration if needed. Re-emits _cancel_order_idem_impl_20260721 as 20260721152604 left it and
 -- _close_undelivered_order_remainder_20260718 as 20260817120000 left it (LF; live held the old close body with CRLF,
 -- which compares equal under the CR-stripped pins). Refuses unless the A3 bodies are the ones installed.

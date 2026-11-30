@@ -585,7 +585,7 @@ export function sanitizeError(error: unknown): string {
   // 20270224100000): the server sentence says what is wrong.
   const deliveryLineRule = message.match(/^(?:DELIVERY_LINE_NOT_ON_ORDER|DELIVERY_LINE_PRODUCT_MISMATCH|DELIVERY_LINE_UNIT_MISMATCH|DELIVERY_LINE_DUPLICATE|DELIVERY_ORDER_LOCKED|DELIVERY_OVER_ORDER|ORDER_LINE_BELOW_DELIVERIES|ORDER_LINE_QUANTITY_NOT_FINITE|ORDER_LINE_CHECK_ISOLATION):\s*(.+)$/s);
   if (deliveryLineRule) return `Nothing was saved. ${deliveryLineRule[1].trim()}`;
-  // Cancel Remaining (A3, 20270322100000): a Started load, or open commission shares that don't add to 100%. The server
+  // Cancel Remaining (A3, 20270407110000): a Started load, or open commission shares that don't add to 100%. The server
   // sentence names the load and its driver (or the order) and says what to do, so it is kept.
   const cancelRemaining = message.match(/^(?:ORDER_LOAD_OUT|COMMISSION_SPLIT_INVALID): ((?:delivery|deliveries|the open commission shares on order) .+)$/s);
   if (cancelRemaining) {

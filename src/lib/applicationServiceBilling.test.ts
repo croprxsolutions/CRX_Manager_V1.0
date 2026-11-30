@@ -20,7 +20,7 @@ vi.mock('./db', async (importOriginal) => {
 
 function query(result: unknown) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'in', 'is', 'order']) builder[method] = () => builder;
+  for (const method of ['select', 'in', 'is', 'order', 'range']) builder[method] = () => builder;
   builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve(result).then(resolve);
   return builder;
 }
@@ -165,6 +165,70 @@ describe('application service billing contract', () => {
     }));
 
     await expect(readApplicationServiceBilling(['service-1'])).resolves.toEqual({
+      available: false,
+      byServiceId: new Map(),
+    });
+  });
+
+  it('chunks billing reads by service ID and pages each chunk', async () => {
+    const serviceIds = Array.from({ length: 201 }, (_, index) => `service-${index}`);
+    const idChunks: string[][] = [];
+    const ranges: Array<[number, number]> = [];
+    let currentIds: string[] = [];
+    let exactCountRequested = false;
+    const builder: Record<string, unknown> = {};
+    builder.select = (_columns: string, options?: { count?: string }) => {
+      exactCountRequested = options?.count === 'exact';
+      return builder;
+    };
+    builder.in = (column: string, ids: string[]) => {
+      expect(column).toBe('id');
+      currentIds = ids;
+      idChunks.push([...ids]);
+      return builder;
+    };
+    builder.order = (column: string) => {
+      expect(column).toBe('id');
+      return builder;
+    };
+    builder.range = (from: number, to: number) => {
+      ranges.push([from, to]);
+      return builder;
+    };
+    builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve({
+      data: currentIds.map((id) => ({
+        id,
+        bills_customer: true,
+        outside_vendor_id: null,
+        outside_vendor: null,
+      })),
+      error: null,
+      count: currentIds.length,
+    }).then(resolve);
+    mocks.from.mockReturnValue(builder);
+
+    const result = await readApplicationServiceBilling(serviceIds);
+
+    expect(result.available).toBe(true);
+    expect(result.byServiceId.size).toBe(serviceIds.length);
+    expect(idChunks.map((chunk) => chunk.length)).toEqual([200, 1]);
+    expect(ranges).toEqual([[0, 999], [0, 999]]);
+    expect(exactCountRequested).toBe(true);
+  });
+
+  it('marks a short billing read unavailable instead of defaulting missing services', async () => {
+    mocks.from.mockReturnValue(query({
+      data: [{
+        id: 'service-1',
+        bills_customer: true,
+        outside_vendor_id: null,
+        outside_vendor: null,
+      }],
+      error: null,
+      count: 1,
+    }));
+
+    await expect(readApplicationServiceBilling(['service-1', 'service-2'])).resolves.toEqual({
       available: false,
       byServiceId: new Map(),
     });

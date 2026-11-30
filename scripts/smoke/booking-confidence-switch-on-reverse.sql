@@ -1,4 +1,4 @@
--- Rollback for 20270319100000_booking_confidence_switch_on. Run as ONE transaction:
+-- Rollback for 20270322100000_booking_confidence_switch_on. Run as ONE transaction:
 --   psql -X -v ON_ERROR_STOP=1 -1 -f scripts/smoke/booking-confidence-switch-on-reverse.sql
 -- It refuses unless the four functions are still the bodies the switch-on installed (a later fix is never overwritten).
 -- Puts back the levels the switch-on set (likely_to_maybe and switch_on log rows), unless a rep has

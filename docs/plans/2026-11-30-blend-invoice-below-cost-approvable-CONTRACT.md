@@ -227,6 +227,19 @@ new screen on the old database is no worse than today, so neither half deadlocks
   "changed" toasts on a mixed ticket): accepted above (re-check 3). LOW 8 (200-row cap): settled #2617 design (re-check
   4); the window states the hidden count.
 
+## Sol round 2 (gpt-6.2-sol high, 2026-11-30, head 639b0bf50, CLEAN, 0 BLOCKER/HIGH, 4 MED, 5 LOW)
+
+- **Already deferred (known-issues.d):** grower split swapped mid-window, notes-only draft edit re-asks, one-cent log
+  rounding.
+- **Already settled:** two "changed" toasts on a mixed ticket, 200-row cap.
+- **Refuted:** an old tab after deploy on a mixed ticket is refused and must refresh: before this change that ticket
+  could not be billed at all, so nothing that worked stops working. Trigger drift to update-only: the 20270315073100
+  apply pinned the trigger; this preflight is a sanity check that the approval machinery is present and on, not a full
+  schema audit, and such drift would break every below-cost screen equally. Rollback run outside one transaction: same
+  as round 1 MED 5; the script states its single-transaction requirement. Same-key case stops before replay: this
+  change does not touch the idempotency receipt path (unchanged from 20270314180000); the case proves a refusal stores
+  nothing.
+
 ## Settled for Luna
 
 - Grower split swapped mid-window, draft re-save re-asks, one-cent shortfall log rounding: deferred, known-issues.d

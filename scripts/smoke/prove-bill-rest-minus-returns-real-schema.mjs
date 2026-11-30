@@ -4,30 +4,30 @@
  * first, and Bill the rest subtracts them; Mason 26 Nov, Taha 30 Nov Q1).
  *
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
- * the candidate (A2 included) and #2763 (20270317100000, read from its branch while it is not in this tree), seeds
+ * the candidate (A2 included) and #2763 (read from staging while it is not in this tree), seeds
  * invented users, two customers and a product, then:
- *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-11) with its own words, none because its
- *      fixture failed; the guard (8) passes; A2's own chain passes; the covering chains are recorded;
+ *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-12, 14, 15) with its own words, none because its
+ *      fixture failed; the guards (8, 13) pass; A2's own chain passes; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing;
  *   3. APPLY (committed): POSTFLIGHT_OK;
  *   4. AFTER: the X9 chain passes; A2's chain still passes; #2066's chain shows exactly what it showed before; every
  *      covering chain that passed before still passes;
  *   5. RE-APPLY: refused by the preflight;
- *   6. ROLLBACK: scripts/smoke/bill-rest-minus-returns-reverse.sql restores the three A2 bodies and #2763's view byte
- *      for byte, and the BEFORE behaviour; a second reverse is refused; the candidate re-applies.
+ *   6. ROLLBACK: refused while a live return holds units that were on no invoice, and outside one transaction; then
+ *      scripts/smoke/bill-rest-minus-returns-reverse.sql restores the A2 and A4 bodies and #2763's view byte for byte, and the BEFORE behaviour; a second reverse is refused; the candidate re-applies.
  *
  * Run: node scripts/smoke/prove-bill-rest-minus-returns-real-schema.mjs   (needs Docker; never touches live)
  * Prints BILL_REST_MINUS_RETURNS_PROOF_PASS on success. UNDO_PATHS_CONTAINER=<name> names the container.
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { NAME, ROOT, buildContainer, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
+import { NAME, ROOT, USERS, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
 const CANDIDATE = '20270317200000_bill_rest_minus_returns.sql';
-const ROUNDING = '20270317100000_bill_rest_whole_order_rounding.sql';
-const ROUNDING_BRANCH = 'mason/taha/bill-rest-rounding';
+const ROUNDING_SUFFIX = '_bill_rest_whole_order_rounding.sql';
+const ROUNDING_REF = 'mason/staging';
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
 const NEW_CHAIN = 'smoke-bill-rest-minus-returns.sql';
 const A2_CHAIN = 'smoke-return-credit-invoice-line.sql';
@@ -39,6 +39,8 @@ const FUNCTIONS = [
   'public._return_store_lot_allocation_20270315(uuid,uuid)',
   'public._create_return_intent_impl_20260812(jsonb,jsonb,text)',
   'public.get_return_line_sources(uuid,uuid)',
+  'public._return_price_from_invoice_lines_20270315(uuid,text)',
+  'public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)',
 ];
 const pid = (s) => `7e900000-0000-4000-8000-${String(s).padStart(12, '0')}`;
 const lf = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
@@ -57,8 +59,11 @@ const RED = [
   ['9', /\(9\) beside a whole-order invoice and a return of 0\.5 the screen reads 2\.0+ units for 6666/, '#2763 rounding case beside a return'],
   ['10', /\(10\) a rep's return of the 4 unbilled is priced 18720/, 'a rep return credits billed units'],
   ['11', /\(11\) the preview read failed: column "unbilled_first_qty" does not exist/, 'the preview cannot see the units taken first'],
+  ['12', /\(12\) with 4 of 10 returned before any invoice the return closed credited\/0\/no memo and Create Invoice drafted 46800/, 'a first invoice bills returned units'],
+  ['14', /\(14\) after the first return was cancelled the second closed credited\/18720\/memo/, 'a cancelled hold leaves the other return on billed units'],
+  ['15', /\(15\) a return of 10 with 4 on a product-only draft was accepted/, 'a product-only draft does not hold the return'],
 ];
-const GUARDS = [['8', 'a split payer is credited on its own line']];
+const GUARDS = [['8', 'a split payer is credited on its own line'], ['13', 'a rep\'s picked return is held to the line\'s billed units']];
 // A2's chain under X9: two cases built "an all-unbilled return" by first returning units A2 credited from the posted
 // line; X9 takes those first returns off the unbilled units instead (Taha, 30 Nov Q1), so the later return is the one
 // credited from the posted line. The totals are the same (20: 5 delivered, 2 billed, all 5 back: credited $93.60 in
@@ -139,8 +144,10 @@ function covering(phase, required) {
 function expectA2ChainAfter() {
   const r = chain(A2_CHAIN);
   assert.ok(!r.pass, 'AFTER: A2\'s chain is expected to show the X9 changes');
-  const entries = r.fail.replace(/^SMOKE_FAIL:\s*/, '').split(/;\s*/).filter(Boolean)
-    .map((e) => /^\((\d+b?)\)\s+(.*)$/.exec(e.trim())).filter(Boolean);
+  const raw = r.fail.replace(/^SMOKE_FAIL:\s*/, '').split(/;\s*/).filter((e) => e.trim());
+  const entries = raw.map((e) => /^\((\d+b?)\)\s+(.*)$/.exec(e.trim()));
+  // (Sol r1 L18) every fragment is a numbered case: nothing unexpected is dropped
+  assert.ok(entries.every(Boolean), `AFTER: A2's chain has a failure that names no case: ${r.fail}`);
   const seen = new Set();
   for (const [, label, text] of entries) {
     const want = X9_CHANGES_A2[label];
@@ -164,13 +171,19 @@ const viewMd5 = () => scalar(`SELECT md5(pg_get_viewdef('public.delivery_billing
 
 async function main() {
   buildContainer({ stopBefore: CANDIDATE });
-  // #2763 first: in this tree once it merges (the replay applied it), else from its branch.
-  if (!existsSync(path.join(ROOT, 'supabase', 'migrations', ROUNDING))) {
-    const sql = execFileSync('git', ['-C', ROOT, 'show', `${ROUNDING_BRANCH}:supabase/migrations/${ROUNDING}`], { encoding: 'utf8' });
+  // #2763 first (merged to staging 30 Nov, restamped there; read from staging while this branch predates it), unless
+  // the replay already applied it.
+  if (/^948017ba81ca71028d29b7d0883ec8f8 /.test(viewMd5())) {
+    const local = readdirSync(path.join(ROOT, 'supabase', 'migrations')).find((f) => f.endsWith(ROUNDING_SUFFIX));
+    const name = local ?? execFileSync('git', ['-C', ROOT, 'ls-tree', '--name-only', ROUNDING_REF, 'supabase/migrations/'], { encoding: 'utf8' })
+      .split('\n').map((f) => path.basename(f)).find((f) => f.endsWith(ROUNDING_SUFFIX));
+    assert.ok(name, `#2763's migration is neither in this tree nor on ${ROUNDING_REF}`);
+    const sql = local ? lf(path.join(ROOT, 'supabase', 'migrations', local))
+      : execFileSync('git', ['-C', ROOT, 'show', `${ROUNDING_REF}:supabase/migrations/${name}`], { encoding: 'utf8' });
     docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/rounding.sql'], { input: sql.replaceAll('\r\n', '\n') });
     const r = psqlFile('/tmp/rounding.sql', ['-1']);
     assert.equal(r.status, 0, `#2763 did not apply: ${r.stdout}\n${r.stderr}`);
-    console.log(`[prover] #2763 applied from ${ROUNDING_BRANCH} (${execFileSync('git', ['-C', ROOT, 'rev-parse', '--short', ROUNDING_BRANCH], { encoding: 'utf8' }).trim()})`);
+    console.log(`[prover] #2763 applied: ${name} from ${local ? 'this tree' : ROUNDING_REF}`);
   }
   seed();
   // 1. BEFORE
@@ -197,19 +210,65 @@ async function main() {
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the X9 chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every X9 case passes (1-11): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; a return billed before receipt is credited; two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds; the preview reads the units taken first');
+  console.log('[case] 4a AFTER: every X9 case passes (1-15): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; a return billed before receipt is credited; two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return');
   expectA2ChainAfter();
   assert.equal(taxChainShape(), taxBefore, 'AFTER: #2066\'s chain changed under X9');
   console.log('[case] 4c AFTER: #2066\'s chain shows exactly what it showed before X9');
   covering('AFTER', passedBefore);
   console.log('[case] 4d AFTER: every covering chain that passed before still passes');
+  const afterBodies = bodies();
   // 5. RE-APPLY
   const again = psqlFile('/tmp/cand.sql', ['-1']);
   assert.notEqual(again.status, 0);
   assert.match(again.stderr, /BILL_REST_MINUS_RETURNS_PREFLIGHT: already applied/);
   console.log('[case] 5 RE-APPLY: refused by the preflight');
-  // 6. ROLLBACK
+  // 6. ROLLBACK (Sol r1 H7): refused while a live return holds units that were on no invoice; runs once it is settled.
   docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/rev.sql'], { input: lf(path.join(SMOKE, 'bill-rest-minus-returns-reverse.sql')) });
+  psql(`BEGIN;\n${claims(USERS.admin)}
+    DO $s$
+    DECLARE v_order uuid; v_delivery uuid; v_inv uuid; v_ret uuid;
+    BEGIN
+      INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id)
+        VALUES ('X9-ROLLBACK-HELD', '${pid('c1')}', CURRENT_DATE, 'confirmed', '${USERS.admin}') RETURNING id INTO v_order;
+      PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+      INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+        total_units_needed, total_price, quantity_delivered, quantity_remaining)
+        VALUES (v_order, '${pid('f1')}', '[PROVER] X9 held', 'gal', 46.80, 24, 10, 468.00, 0, 10);
+      PERFORM set_config('app.crx_below_cost_operation', '', true);
+      INSERT INTO deliveries (delivery_number, order_id, customer_id, status, scheduled_date, created_by)
+        VALUES ('X9-ROLLBACK-HELD', v_order, '${pid('c1')}', 'scheduled', CURRENT_DATE, '${USERS.admin}') RETURNING id INTO v_delivery;
+      INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
+        SELECT v_delivery, oi.id, oi.product_id, 10, 'gal' FROM order_items oi WHERE oi.order_id = v_order;
+      PERFORM confirm_delivery(v_delivery, '${USERS.admin}', 'x9-rb-confirm');
+      PERFORM complete_delivery(v_delivery, 'No proof — recorded by office', '${USERS.admin}', NULL, NULL, NULL,
+        'x9-rb-complete', NULL, 'no_proof', 'Real-schema proof; X9 rollback with a held return');
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      SELECT id INTO v_inv FROM invoices WHERE order_id = v_order AND invoice_type <> 'credit_memo';
+      PERFORM save_invoice(
+        (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = v_inv),
+        (SELECT jsonb_agg(jsonb_build_object('id', ii.id, 'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+            'description', ii.description, 'quantity', 6, 'unit_price_cents', ii.unit_price_cents,
+            'extended_cents', 6 * ii.unit_price_cents, 'cost_cents', ii.cost_cents, 'unit_size', ii.unit_size))
+           FROM invoice_items ii WHERE ii.invoice_id = v_inv AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL), 'x9-rb-short');
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      PERFORM post_invoice(v_inv, _invoice_post_version(v_inv), 'x9-rb-post');
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      PERFORM create_return(jsonb_build_object('customer_id', '${pid('c1')}', 'order_id', v_order, 'reason', 'damaged'),
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 4, 'condition', 'unopened'))
+           FROM order_items oi WHERE oi.order_id = v_order), 'x9-rb-ret');
+    END $s$;
+    COMMIT;`);
+  const heldId = scalar(`SELECT r.id FROM returns r JOIN orders o ON o.id = r.order_id WHERE o.order_number = 'X9-ROLLBACK-HELD';`);
+  assert.ok(heldId, 'ROLLBACK: the held return fixture was not committed');
+  const refused = psqlFile('/tmp/rev.sql', ['-1']);
+  assert.notEqual(refused.status, 0, 'ROLLBACK: it must be refused while a return holds units that were on no invoice');
+  assert.match(refused.stderr, /BILL_REST_MINUS_RETURNS_REVERSE_HELD_UNITS/);
+  assert.equal(bodies(), afterBodies, 'ROLLBACK: a refused reverse changed something');
+  const autoRev = psqlFile('/tmp/rev.sql', []);
+  assert.notEqual(autoRev.status, 0, 'ROLLBACK: the reverse must refuse to run outside one transaction');
+  assert.equal(bodies(), afterBodies, 'ROLLBACK: an autocommit reverse changed something');
+  console.log('[case] 6a ROLLBACK: refused while a return holds units that were on no invoice (Bill the rest would bill them again), and outside one transaction');
+  psql(`BEGIN;\n${claims(USERS.admin)}\nSELECT cancel_return('${heldId}', 'Real-schema proof: cancel before rollback', '${USERS.admin}', 'x9-rb-cancel');\nCOMMIT;`);
   const back = psqlFile('/tmp/rev.sql', ['-1']);
   assert.equal(back.status, 0, `${back.stdout}\n${back.stderr}`);
   assert.match(back.stderr, /BILL_REST_MINUS_RETURNS_REVERSE_OK/);

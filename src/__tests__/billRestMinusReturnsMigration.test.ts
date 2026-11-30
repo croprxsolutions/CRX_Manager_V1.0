@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 const MIGRATION = readFileSync('supabase/migrations/20270317200000_bill_rest_minus_returns.sql', 'utf8');
 const A2 = readFileSync('supabase/migrations/20270315170000_return_credit_invoice_line.sql', 'utf8');
+const A4 = readFileSync('supabase/migrations/20270311010000_unbilled_rest_and_delivery_price_carry_over.sql', 'utf8');
 
 function body(sql: string, name: string): string {
   const start = sql.indexOf(`FUNCTION public.${name}(`);
@@ -16,15 +17,16 @@ function body(sql: string, name: string): string {
 }
 
 describe('20270317200000 a return comes off the unbilled units first; Bill the rest subtracts it', () => {
-  it('runs as one transaction after A2 and #2763, and pins the three A2 bodies it re-emits', () => {
+  it('runs as one transaction after A2 and #2763, and pins the bodies it re-emits', () => {
     expect(MIGRATION).toContain('BILL_REST_MINUS_RETURNS_NOT_IN_TRANSACTION');
     expect(MIGRATION).toContain("'7f5c5cc4fe83876a30fb37b8f0acb113'");
     for (const md5 of ['f0e315c9b6ef753537cb73fa29293e8d', '12243b9e99278f14a9732a101e1e07e2', '719979267b8de23a4c7f4fb2a276cff0']) {
       expect(MIGRATION).toContain(`'${md5}'`);
     }
-    expect(MIGRATION.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(2);
-    // create_invoice_for_unbilled_delivery reads the view; it is not re-emitted
-    expect(MIGRATION).not.toMatch(/FUNCTION public\._create_invoice_for_unbilled_delivery/);
+    expect(MIGRATION.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(4);
+    // only Create Invoice's implementation: the wrappers and the idempotency layer are unchanged
+    expect(MIGRATION).not.toMatch(/FUNCTION public\._create_invoice_for_unbilled_delivery_idem_impl/);
+    expect(MIGRATION).not.toMatch(/FUNCTION public\.create_invoice_for_unbilled_delivery\(/);
   });
 
   it('the allocator takes the units on no invoice first, then A2\'s posted lines; a pick is unchanged', () => {
@@ -41,7 +43,8 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
   it('a rep\'s limit is what the posted lines billed, counting other returns\' units on no invoice', () => {
     const b = body(MIGRATION, '_create_return_intent_impl_20260812');
     expect(b).toContain('_return_units_on_no_invoice_20270317(v_order_id, v_order_item.id, v_return_id)');
-    expect(b).toContain('v_qty + v_held, nullif(v_item->>\'source_invoice_item_id\', \'\')::uuid) a), 0) < v_qty + v_held');
+    // (Sol r1 H2) the whole line's limit, picked or not
+    expect(b).toContain('v_qty + v_held, NULL) a), 0) < v_qty + v_held');
   });
 
   it('only received or credited returns come off Bill the rest (Q4); every live return holds units for the allocator', () => {
@@ -58,12 +61,12 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
   });
 
   it('every re-emitted body is A2\'s plus only the (X9) hunks: exactly these A2 lines are replaced', () => {
-    const replaced: Record<string, string[]> = {
-      _create_return_intent_impl_20260812: [
+    const replaced: Record<string, [string, string[]]> = {
+      _create_return_intent_impl_20260812: [A2, [
         "    IF NOT public.is_admin() AND coalesce((SELECT sum(s.quantity) FROM public.return_item_sources s",
         "                                            WHERE s.return_item_id = v_return_item_id), 0) < v_qty THEN",
-      ],
-      _return_store_lot_allocation_20270315: [
+      ]],
+      _return_store_lot_allocation_20270315: [A2, [
         '  v_share_only := v_ri.customer_id IS DISTINCT FROM v_ri.order_customer_id',
         '    OR EXISTS (SELECT 1 FROM public.orders so WHERE so.id = v_ri.order_id AND COALESCE(so.needs_split_billing, false))',
         '    OR EXISTS (SELECT 1 FROM public.order_item_field_allocations oifa',
@@ -72,20 +75,47 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
         '    OR EXISTS (SELECT 1 FROM public.split_invoice_provenance sp WHERE sp.order_id = v_ri.order_id);',
         '                                                      v_ri.quantity, p_pick) a;',
         '  IF v_billed < v_ri.quantity THEN',
-      ],
-      get_return_line_sources: [
+        '        JOIN public.order_items oi ON oi.id = di.order_item_id',
+        '       WHERE di.order_item_id = v_ri.order_item_id AND di.quantity > 0',
+      ]],
+      get_return_line_sources: [A2, [
         '         CASE WHEN v_memos_hidden THEN 0 ELSE coalesce(n.cents, 0) END::bigint',
-      ],
+      ]],
+      _return_price_from_invoice_lines_20270315: [A2, [
+        "          AND (ri.priced_from = 'order_price'",
+        "               OR (ri.priced_from = 'invoice_lines'",
+        "                   AND coalesce((SELECT sum(s.quantity) FROM public.return_item_sources s WHERE s.return_item_id = ri.id), 0)",
+        "                       < ri.quantity)))",
+        "       AND (ri.priced_from = 'order_price'",
+        "            OR (ri.priced_from = 'invoice_lines'",
+        "                AND coalesce((SELECT sum(s.quantity) FROM public.return_item_sources s WHERE s.return_item_id = ri.id), 0)",
+        "                    < ri.quantity))",
+        "       AND (ri.priced_from = 'order_price'",
+        "            OR (ri.priced_from = 'invoice_lines'",
+        "                AND coalesce((SELECT sum(s.quantity) FROM public.return_item_sources s WHERE s.return_item_id = ri.id), 0)",
+        "                    < ri.quantity))",
+        '  -- the whole line is priced again, oldest first, from live lines only.',
+      ]],
+      _create_invoice_for_unbilled_delivery_impl_20260718: [A4, [
+        '      oi.price_per_unit, oi.cost_per_unit, oi.product_name AS oi_product_name, p.product_name AS p_name',
+      ]],
     };
-    for (const [fn, lines] of Object.entries(replaced)) {
+    for (const [fn, [source, lines]] of Object.entries(replaced)) {
       const ours = new Set(body(MIGRATION, fn).split('\n'));
-      const missing = body(A2, fn).split('\n').filter((line) => line.trim() && !ours.has(line));
-      expect(missing, fn).toEqual(lines);
+      const missing = body(source, fn).split('\n').filter((line) => line.trim() && !ours.has(line));
+      expect([...missing].sort(), fn).toEqual([...lines].sort());
     }
   });
 
+  it('a first invoice of a delivery leaves out units returned before they were billed (Sol r1 H1)', () => {
+    const b = body(MIGRATION, '_create_invoice_for_unbilled_delivery_impl_20260718');
+    expect(b).toContain('UNBILLED_ALL_RETURNED');
+    expect(b.indexOf('UNBILLED_ALL_RETURNED')).toBeLessThan(b.indexOf("next_invoice_number('chemical_sale')"));
+    expect(b).toContain('sum(r.delivered_qty - r.billed_qty - r.unbilled_qty) AS returned');
+  });
+
   it('the helpers are private: no Data API role may call them', () => {
-    for (const fn of ['_return_share_only_20270317(uuid, uuid)', '_return_units_on_no_invoice_20270317(uuid, uuid, uuid)',
+    for (const fn of ['_return_line_to_price_20270317(uuid)', '_return_share_only_20270317(uuid, uuid)', '_return_units_on_no_invoice_20270317(uuid, uuid, uuid)',
       '_return_unbilled_first_20270317(uuid, uuid, uuid)']) {
       expect(MIGRATION).toContain(`REVOKE ALL ON FUNCTION public.${fn} FROM PUBLIC, anon, authenticated, service_role;`);
     }

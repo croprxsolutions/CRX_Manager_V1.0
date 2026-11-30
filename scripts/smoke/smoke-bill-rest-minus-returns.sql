@@ -30,6 +30,10 @@
 --  10  A sales rep who can read every invoice of the sale returns 4 of the 10/6 line: accepted, $0 (the rep's limit is
 --      still what the posted lines billed).
 --  11  The Returns preview reads the units a return takes first (get_return_line_sources.unbilled_first_qty = 4).
+--  12-15  Sol round 1 (30 Nov): (12) a first invoice after the draft was voided leaves out units returned meanwhile,
+--      and an all-returned delivery has nothing to bill; (13) guard: a rep's picked return is held to the whole line's
+--      billed units; (14) when the return that held the unbilled units is cancelled, another takes them at receipt;
+--      (15) units on a draft line naming no order line wait, as Bill the rest counts them billed.
 --
 -- Tax is written at commit (deferred triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
 -- HOW TO RUN: execute this whole file as ONE statement in a container (the prover does). It ALWAYS ends with an
@@ -219,7 +223,10 @@ BEGIN
       PERFORM create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_admin, 'smk-x9-rest-1' || v_suffix,
         'rest_delivery', 18720, 4);
       v_fails := v_fails || ' (1) Bill the rest billed the 4 returned units;';
-    EXCEPTION WHEN OTHERS THEN NULL;
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'This delivery already has an active invoice%' THEN
+        v_fails := v_fails || format(' (1) Bill the rest is refused with %s, want nothing to backfill;', SQLERRM);
+      END IF;
     END;
     IF pg_temp.x9_billed(v_order) IS DISTINCT FROM '28080/6.00' THEN
       v_fails := v_fails || format(' (1) the sale bills %s, want 28080/6.00 (the 6 kept);', pg_temp.x9_billed(v_order));
@@ -493,7 +500,108 @@ BEGIN
     v_fails := v_fails || format(' (11) the preview read failed: %s;', SQLERRM);
   END;
 
+  -- 12 (Sol r1 H1): a first invoice of a delivery whose draft was voided leaves out the units returned meanwhile; when
+  --    all of them came back there is nothing to bill.
+  BEGIN
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '12-' || v_suffix);
+    v_inv := pg_temp.x9_deliver(v_admin, v_order, v_customer, 10, '12-' || v_suffix);
+    v_line := pg_temp.x9_delivery_of(v_inv);
+    UPDATE invoices SET status = 'cancelled' WHERE id = v_inv;  -- fixture only: the draft voided
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '12-' || v_suffix);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '12-' || v_suffix);
+    v_txt := pg_temp.x9_credit(v_admin, v_ret, '12-' || v_suffix);
+    v_r := create_invoice_for_unbilled_delivery(v_line, v_admin, 'smk-x9-new-12' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    IF v_txt IS DISTINCT FROM 'credited/0/no memo' OR (v_r->>'total_cents')::bigint IS DISTINCT FROM 28080 THEN
+      v_fails := v_fails || format(' (12) with 4 of 10 returned before any invoice the return closed %s and Create Invoice drafted %s, want credited/0/no memo and 28080 (the 6 kept);', v_txt, v_r->>'total_cents');
+    END IF;
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 5, '12b-' || v_suffix);
+    v_inv := pg_temp.x9_deliver(v_admin, v_order, v_customer, 5, '12b-' || v_suffix);
+    v_line := pg_temp.x9_delivery_of(v_inv);
+    UPDATE invoices SET status = 'cancelled' WHERE id = v_inv;  -- fixture only
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 5, '12b-' || v_suffix);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '12b-' || v_suffix);
+    BEGIN
+      PERFORM create_invoice_for_unbilled_delivery(v_line, v_admin, 'smk-x9-new-12b' || v_suffix);
+      v_fails := v_fails || ' (12) Create Invoice drafted a delivery all of whose units were returned;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'UNBILLED_ALL_RETURNED%' THEN
+        v_fails := v_fails || format(' (12) an all-returned delivery is refused with %s, want UNBILLED_ALL_RETURNED;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (12) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 13 (Sol r1 H2): guard: a rep's picked return is held to the whole line's billed units too.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '13-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;  -- fixture only
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    PERFORM create_return(jsonb_build_object('customer_id', v_customer, 'order_id', v_order, 'reason', 'damaged'),
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 4, 'condition', 'unopened'))
+         FROM order_items oi WHERE oi.order_id = v_order), 'smk-x9-ret-13a' || v_suffix);
+    BEGIN
+      PERFORM create_return(jsonb_build_object('customer_id', v_customer, 'order_id', v_order, 'reason', 'damaged'),
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 3, 'condition', 'unopened',
+                                             'source_invoice_item_id', pg_temp.x9_line(v_inv)))
+           FROM order_items oi WHERE oi.order_id = v_order), 'smk-x9-ret-13b' || v_suffix);
+      v_fails := v_fails || ' (13) a rep returned 7 of a line billed for 6 by picking the posted line;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'RETURN_QUANTITY_EXCEEDS_%' THEN
+        v_fails := v_fails || format(' (13) the rep''s picked 7th unit is refused with %s;', SQLERRM);
+      END IF;
+    END;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_fails := v_fails || format(' (13) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 14 (Sol r1 H3): the return that held the unbilled units is cancelled; the other, priced from the posted line, takes
+  --    them at receipt.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '14-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '14a-' || v_suffix);
+    v_ret2 := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '14b-' || v_suffix);
+    PERFORM cancel_return(v_ret, 'Rolled-back smoke: X9 cancel', v_admin, 'smk-x9-cancel-14' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.x9_receive(v_admin, v_ret2, '14b-' || v_suffix);
+    v_txt := pg_temp.x9_credit(v_admin, v_ret2, '14b-' || v_suffix);
+    IF v_txt IS DISTINCT FROM 'credited/0/no memo' OR pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '0.00/0' THEN
+      v_fails := v_fails || format(' (14) after the first return was cancelled the second closed %s leaving %s to bill, want credited/0/no memo and nothing left;',
+        v_txt, pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)));
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (14) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 15 (Sol r1 H6): units on a draft line that names no order line wait too, as Bill the rest counts them billed.
+  BEGIN
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '15-' || v_suffix);
+    v_inv := pg_temp.x9_deliver(v_admin, v_order, v_customer, 6, '15a-' || v_suffix);
+    PERFORM pg_temp.x9_post(v_inv, '15a-' || v_suffix);
+    v_inv_b := pg_temp.x9_deliver(v_admin, v_order, v_customer, 4, '15b-' || v_suffix);
+    UPDATE invoice_items SET order_item_id = NULL  -- fixture only: a legacy product-only draft line
+     WHERE invoice_id = v_inv_b AND product_id IS NOT NULL AND charge_type IS NULL;
+    BEGIN
+      v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 10, '15-' || v_suffix);
+      v_fails := v_fails || format(' (15) a return of 10 with 4 on a product-only draft was accepted at %s cents;', pg_temp.x9_priced(v_ret));
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'RETURN_UNITS_ON_DRAFT%' THEN
+        v_fails := v_fails || format(' (15) the refusal is %s, want RETURN_UNITS_ON_DRAFT;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (15) setup failed: %s;', SQLERRM);
+  END;
+
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-11';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-15';
 END
 $smoke$;

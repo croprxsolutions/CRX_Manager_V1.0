@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270406100000_allocate_payment_auth_before_replay.sql (Sol, M8 round 2, HIGH 1):
+ * Real-schema proof for 20270408100000_allocate_payment_auth_before_replay.sql (Sol, M8 round 2, HIGH 1):
  * allocate_payment checks who is calling before it replays a saved receipt, never replays a receipt that did not record
  * its request (a legacy one included), and lets a sales rep allocate only to invoices they can read.
  *
@@ -26,7 +26,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270406100000_allocate_payment_auth_before_replay.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270408100000_allocate_payment_auth_before_replay.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([

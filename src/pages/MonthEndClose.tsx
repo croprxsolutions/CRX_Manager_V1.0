@@ -56,7 +56,7 @@ interface MonthlySummary {
   review_token?: string;
 }
 
-// M7 gap 21 (20270316140000, Mason 2026-11-28: a warning, not a block): what Month-End lists for review before a close.
+// M7 gap 21 (20270319130000, Mason 2026-11-28: a warning, not a block): what Month-End lists for review before a close.
 interface UnbilledDelivery {
   delivery_id: string;
   delivery_number: string | null;

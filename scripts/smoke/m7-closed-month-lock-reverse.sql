@@ -1,4 +1,4 @@
--- Rollback of 20270316140000_m7_closed_month_lock.sql (its own reviewed migration when needed).
+-- Rollback of 20270319130000_m7_closed_month_lock.sql (its own reviewed migration when needed).
 -- Drops the six M7 row triggers, the two TRUNCATE guards, the two trigger functions and get_month_end_unbilled. No function body or row changes.
 -- Run as one transaction (psql -1). Proven by scripts/smoke/prove-m7-closed-month-lock-real-schema.mjs.
 SET LOCAL lock_timeout = '5s';

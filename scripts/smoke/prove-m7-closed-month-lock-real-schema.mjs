@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270316140000_m7_closed_month_lock.sql (M7: Close Month locked in the database, chemical
+ * Real-schema proof for 20270319130000_m7_closed_month_lock.sql (M7: Close Month locked in the database, chemical
  * sales, field application invoices and payments; gap 21: Month-End lists unbilled deliveries for review). Written first: on staging's schema
  * every "refused" case below is saved (or the close goes through), which this script asserts before applying M7.
  *
@@ -39,7 +39,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, scalar } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270316140000_m7_closed_month_lock.sql';
+const CANDIDATE = '20270319130000_m7_closed_month_lock.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'm7-closed-month-lock-reverse.sql'));

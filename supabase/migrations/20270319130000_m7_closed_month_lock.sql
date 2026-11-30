@@ -1,5 +1,5 @@
 -- Written 2026-11-28. STATUS: NOT APPLIED (local candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270316140000_m7_closed_month_lock.md. Re-read the live ledger before applying.
+-- docs/reference/migrations.d/20270319130000_m7_closed_month_lock.md. Re-read the live ledger before applying.
 --
 -- M7: Close Month locked in the database (Mason, 4 Nov: "After that the month is locked in the database, and fixes
 -- are by credit or void only, dated in the open month"; 23 Nov: keep prepay checks locked). Mason's answers, Slack

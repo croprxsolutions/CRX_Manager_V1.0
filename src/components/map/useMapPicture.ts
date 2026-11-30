@@ -58,8 +58,8 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
   const usdaErrorsRef = useRef<number[]>([]);
   const mapboxFailedRef = useRef(false);
   const usdaFailedRef = useRef(false);
-  const readyRef = useRef(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Ends the wait for the Mapbox picture now on screen; a map created later calls it once idle.
+  const pictureSettledRef = useRef<() => void>(() => {});
   const fallbackToUsda = useCallback(() => {
     mapboxFailedRef.current = true;
     if (usdaFailedRef.current) {
@@ -79,12 +79,7 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     const firstSight = mapRef.current !== map;
     mapRef.current = map;
     if (firstSight) {
-      const ready = () => {
-        readyRef.current = true;
-        if (timerRef.current) clearTimeout(timerRef.current);
-      };
-      if (map.loaded()) ready();
-      else map.once('load', ready);
+      map.once('idle', () => pictureSettledRef.current());
       // "Improve this map" gets the position at click time; a move listener here broke corner drags.
       map.getContainer().addEventListener('click', (event) => {
         const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a.crx-mapbox-feedback');
@@ -142,12 +137,23 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     if (mapRef.current) applyDisplayedPicture(mapRef.current, displayedPicture, mapboxToken);
   }, [displayedPicture, mapboxToken]);
 
+  // Each Mapbox picture must settle (the map goes idle) within 12 s, at first load or after a
+  // switch; tiles that hang without an error then fall back to USDA instead of staying blank.
   useEffect(() => {
-    if (displayedPicture === 'usda' || readyRef.current) return;
-    timerRef.current = setTimeout(() => {
-      if (!readyRef.current && displayedRef.current !== 'usda') fallbackToUsda();
+    if (displayedPicture === 'usda') return;
+    const timer = setTimeout(() => {
+      if (displayedRef.current === displayedPicture) fallbackToUsda();
     }, 12_000);
-    return () => { if (timerRef.current) clearTimeout(timerRef.current); };
+    const settle = () => clearTimeout(timer);
+    pictureSettledRef.current = settle;
+    const map = mapRef.current;
+    map?.once('idle', settle);
+    map?.triggerRepaint();
+    return () => {
+      clearTimeout(timer);
+      map?.off('idle', settle);
+      pictureSettledRef.current = () => {};
+    };
   }, [displayedPicture, fallbackToUsda]);
 
   return {

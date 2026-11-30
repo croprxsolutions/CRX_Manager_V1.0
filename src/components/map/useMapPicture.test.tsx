@@ -4,7 +4,7 @@ import { MAP_PICTURE_STORAGE_KEY } from './mapPreferences';
 import { MAPBOX_PICTURE_LAYER_ID, mapboxTileTemplate, USDA_PICTURE_LAYER_ID } from './mapPicture';
 import { useMapPicture } from './useMapPicture';
 
-function fakeMap(token: string) {
+function fakeMap(token: string, settles = true) {
   const container = document.createElement('div');
   const source = {
     tiles: [mapboxTileTemplate('satellite', token)],
@@ -18,8 +18,9 @@ function fakeMap(token: string) {
       getSource: vi.fn(() => source),
       isStyleLoaded: vi.fn(() => true),
       setLayoutProperty: vi.fn(),
-      loaded: vi.fn(() => true),
-      once: vi.fn(),
+      once: vi.fn((event: string, handler: () => void) => { if (event === 'idle' && settles) handler(); }),
+      off: vi.fn(),
+      triggerRepaint: vi.fn(),
       getContainer: vi.fn(() => container),
       getCenter: vi.fn(() => ({ lng: -89.5, lat: 40.25 })),
       getZoom: vi.fn(() => 14),
@@ -56,6 +57,20 @@ describe('useMapPicture', () => {
       link.addEventListener('click', (event) => event.preventDefault());
       link.click();
       expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-89.5/40.25/14');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falls back when a Mapbox picture chosen after load never settles', () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      act(() => result.current.onMapLoad(fakeMap('pk.test', false).map as never));
+      act(() => result.current.selectPicture('roads'));
+      act(() => vi.advanceTimersByTime(11_000));
+      expect(result.current.displayedPicture).toBe('roads');
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(result.current.displayedPicture).toBe('usda');
+      expect(result.current.notice).toBe('Mapbox picture unavailable — showing USDA');
     } finally { vi.useRealTimers(); }
   });
 

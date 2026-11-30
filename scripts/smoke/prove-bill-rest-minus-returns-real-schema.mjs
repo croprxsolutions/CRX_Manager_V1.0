@@ -6,7 +6,7 @@
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
  * the candidate (A2 included), then every later migration staging already has (#2763, M8) as X9 applies after them, seeds
  * invented users, two customers and a product, then:
- *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-12, 14-27) with its own words, none because its
+ *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-12, 14-28) with its own words, none because its
  *      fixture failed; the guards (8, 13) pass; A2's own chain passes; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing;
  *   3. APPLY (committed): POSTFLIGHT_OK;
@@ -72,7 +72,8 @@ const RED = [
   ['25', /\(25\) a return 1 short of creditable lines was accepted/, 'Sol r3 #5: a return short of creditable lines closes at $0'],
   ['26', /\(26\) as a sales rep the view reads 4\.00 before the return and 4\.00 after/, 'Sol r3 #7: the rep reads the same rest as the office (red: no subtraction yet)'],
 ];
-RED.push(['27', /\(27\) Office reads 4\.00\/18720 and its Bill the rest of 1 for 4680 is refused: UNBILLED_SCOPE_CHANGED/, 'M8: Office bills the rest with the held units not subtracted']);
+RED.push(['28', /\(28\) deleting then restoring a return of the 4 unbilled leaves 4\.00\/18720 then 4\.00\/18720/, 'HIGH #3: a restored return does not hold its units']);
+RED.push(['27', /\(27\) Office reads 4\.00\/18720.* and its Bill the rest of 1 for 4680 is refused: UNBILLED_SCOPE_CHANGED/, 'M8: Office bills the rest with the held units not subtracted']);
 const GUARDS = [['8', 'a split payer is credited on its own line'], ['13', 'a rep\'s picked return is held to the line\'s billed units']];
 // A2's chain under X9: two cases built "an all-unbilled return" by first returning units A2 credited from the posted
 // line; X9 takes those first returns off the unbilled units instead (Taha, 30 Nov Q1), so the later return is the one
@@ -296,7 +297,7 @@ async function main() {
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the X9 chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every X9 case passes (1-27): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; an approved return holds its units off Bill the rest (H4/H5: no rest bill at another rate, no draft to void); two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return; no bill from any path includes units a live or settled return holds; a cancel hands the freed units to the other return at once; a stale click gets UNBILLED_SCOPE_CHANGED; a deleted delivery is never invoiced; a hold is pinned to its delivery; a pick while units are unbilled, a line naming no order line for a product on two lines and a return short of creditable lines are refused (credit by hand); a sales rep reads the rest the office reads; Office (M8) bills the rest with held units subtracted');
+  console.log('[case] 4a AFTER: every X9 case passes (1-28): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; an approved return holds its units off Bill the rest (H4/H5: no rest bill at another rate, no draft to void); two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return; no bill from any path includes units a live or settled return holds; a cancel hands the freed units to the other return at once; a stale click gets UNBILLED_SCOPE_CHANGED; a deleted delivery is never invoiced; a hold is pinned to its delivery; a pick while units are unbilled, a line naming no order line for a product on two lines and a return short of creditable lines are refused (credit by hand); a sales rep reads the rest the office reads; Office (M8) bills the rest with held units subtracted and reads only totals; a restored return holds its units again');
   expectA2ChainAfter();
   assert.equal(taxChainShape(), taxBefore, 'AFTER: #2066\'s chain changed under X9');
   console.log('[case] 4c AFTER: #2066\'s chain shows exactly what it showed before X9');

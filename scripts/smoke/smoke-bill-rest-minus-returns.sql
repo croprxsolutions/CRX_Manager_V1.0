@@ -45,7 +45,9 @@
 --      refused, credit by hand: (23) a pick while units on no invoice are free, (24) a line naming no order line for a
 --      product on two order lines, (25) a return short of creditable lines after an older credit naming no line; (26) a
 --      sales rep reads the Bill the rest view as the office does.
---  27  M8 (Office role, merged 30 Nov): Office bills the rest too, and the units a return holds are still subtracted.
+--  27  M8 (Office role, merged 30 Nov): Office bills the rest too, and the units a return holds are still subtracted;
+--      Office reads only the totals, never the hold rows (Sol on the M8 rebuild, HIGH #2).
+--  28  A soft-deleted return that is restored holds its units again; refused if they were billed meanwhile (HIGH #3).
 --
 -- Tax is written at commit (deferred triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
 -- HOW TO RUN: execute this whole file as ONE statement in a container (the prover does). It ALWAYS ends with an
@@ -920,6 +922,13 @@ BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
     SELECT coalesce(sum(unbilled_qty), 0)::numeric(12,2) || '/' || coalesce(sum(unbilled_cents), 0) INTO v_read
       FROM delivery_billing_remainders WHERE delivery_id = pg_temp.x9_delivery_of(v_inv);
+    -- (Sol on the M8 rebuild, HIGH #2) Office reads the totals through the view, never which return holds what
+    BEGIN
+      PERFORM count(*) FROM return_item_holds;
+      v_read := v_read || ' (and read the hold rows)';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'permission denied%' THEN v_read := v_read || ' (hold rows: ' || SQLERRM || ')'; END IF;
+    END;
     EXECUTE 'RESET ROLE';
     BEGIN
       v_r := create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_office, 'smk-x9-rest-27' || v_suffix,
@@ -941,7 +950,41 @@ BEGIN
     v_fails := v_fails || format(' (27) setup failed: %s;', SQLERRM);
   END;
 
+  -- 28 (Sol on the M8 rebuild, HIGH #3): a soft-deleted return that is restored holds its units again; restored after
+  --    the sale billed them meanwhile, it is refused.
+  DECLARE
+    v_delivery uuid;
+    v_seen text := '';
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '28-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    v_delivery := pg_temp.x9_delivery_of(v_inv);
+    v_ret := (create_return(jsonb_build_object('customer_id', v_customer, 'order_id', v_order, 'reason', 'damaged'),
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 4, 'condition', 'unopened'))
+         FROM order_items oi WHERE oi.order_id = v_order), 'smk-x9-ret-28' || v_suffix) ->> 'return_id')::uuid;
+    UPDATE returns SET deleted_at = now() WHERE id = v_ret;  -- a requested return soft-deleted
+    v_seen := pg_temp.x9_rest(v_delivery);
+    UPDATE returns SET deleted_at = NULL WHERE id = v_ret;   -- and restored
+    v_seen := v_seen || ' then ' || pg_temp.x9_rest(v_delivery);
+    IF v_seen IS DISTINCT FROM '4.00/18720 then 0.00/0' THEN
+      v_fails := v_fails || format(' (28) deleting then restoring a return of the 4 unbilled leaves %s to bill, want 4.00/18720 then 0.00/0;', v_seen);
+    END IF;
+    UPDATE returns SET deleted_at = now() WHERE id = v_ret;
+    PERFORM create_invoice_for_unbilled_delivery(v_delivery, v_admin, 'smk-x9-rest-28' || v_suffix, 'rest_delivery', 18720, 4);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    BEGIN
+      UPDATE returns SET deleted_at = NULL WHERE id = v_ret;
+      v_fails := v_fails || ' (28) a return was restored though its 4 units were billed while it was deleted;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'RETURN_RESTORE_UNITS_BILLED%' THEN
+        v_fails := v_fails || format(' (28) the restore is refused with %s, want RETURN_RESTORE_UNITS_BILLED;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (28) setup failed: %s;', SQLERRM);
+  END;
+
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-27';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-28';
 END
 $smoke$;

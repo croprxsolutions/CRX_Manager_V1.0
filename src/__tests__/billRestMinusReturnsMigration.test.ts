@@ -115,6 +115,7 @@ describe('20270409120000 a return comes off the unbilled units first; Bill the r
       ]],
       _create_invoice_for_unbilled_delivery_impl_20260718: [M8, [
         '      oi.price_per_unit, oi.cost_per_unit, oi.product_name AS oi_product_name, p.product_name AS p_name',
+        "  IF NOT public.is_billing_staff() THEN RAISE EXCEPTION 'Admin access required to create an invoice for a delivery'; END IF;",
       ]],
     };
     for (const [fn, [source, lines]] of Object.entries(replaced)) {
@@ -141,6 +142,12 @@ describe('20270409120000 a return comes off the unbilled units first; Bill the r
     // M8: Office cannot read returns, so a hold is read with its delivery alone, and a return that ends drops its holds
     expect(MIGRATION).toContain('USING (EXISTS (SELECT 1 FROM public.deliveries d WHERE d.id = return_item_holds.delivery_id));');
     expect(body(MIGRATION, '_return_frees_units_reprice_peers_20270317')).toContain('DELETE FROM public.return_item_holds h USING public.return_items ri');
+    // (Sol on the M8 rebuild) HIGH #2: readers get totals only, through a definer function; HIGH #3: a restore re-pins
+    expect(MIGRATION).toContain('REVOKE ALL ON public.return_item_holds FROM PUBLIC, anon, authenticated, service_role;');
+    expect(MIGRATION).not.toMatch(/GRANT SELECT ON public\.return_item_holds/);
+    expect(MIGRATION).toContain('FROM public._return_held_units_20270317() h');
+    expect(MIGRATION).toContain('CREATE TRIGGER zz_return_restored_repin');
+    expect(body(MIGRATION, '_return_restored_repin_20270317')).toContain('RETURN_RESTORE_UNITS_BILLED');
     const store = body(MIGRATION, '_return_store_lot_allocation_20270315');
     expect(store.match(/RETURN_CREDIT_BY_HAND/g)).toHaveLength(3);
     expect(store).toContain('public._return_pin_holds_20270317(p_return_item_id');
@@ -153,6 +160,7 @@ describe('20270409120000 a return comes off the unbilled units first; Bill the r
       '_return_unbilled_first_20270317(uuid, uuid, uuid)']) {
       expect(MIGRATION).toContain(`REVOKE ALL ON FUNCTION public.${fn} FROM PUBLIC, anon, authenticated, service_role;`);
     }
-    expect(MIGRATION).not.toMatch(/GRANT EXECUTE ON FUNCTION public\._return_/);
+    // the one exception: the totals a reader of the Bill the rest view sees (its own deliveries only)
+    expect(MIGRATION.match(/GRANT EXECUTE ON FUNCTION public\._return_[a-z_0-9]+/g)).toEqual(['GRANT EXECUTE ON FUNCTION public._return_held_units_20270317']);
   });
 });

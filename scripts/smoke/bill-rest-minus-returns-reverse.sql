@@ -29,7 +29,7 @@ BEGIN
       ('public._create_return_intent_impl_20260812(jsonb,jsonb,text)', '116275cc4722c2b307b21c9d9cbca742', '{postgres=X/postgres}'),
       ('public.get_return_line_sources(uuid,uuid)', '75665e50df381c2bb2d35958f6ded3d2', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._return_price_from_invoice_lines_20270315(uuid,text)', 'd2c286233ce6913d7e8d85a7fc11e406', '{postgres=X/postgres}'),
-      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', '3c95afdd07d3e46946da748478a0af7c', '{postgres=X/postgres}'),
+      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', 'aab1382f9c206b7049f78413466e96e1', '{postgres=X/postgres}'),
       ('public._order_invoice_overbilling(uuid)', '6445d5d70583f307465d2a30fee40c59', '{postgres=X/postgres}')
     ) AS f(name, md5, acl)
    -- (Sol r2 #16) and exactly X9's grants, so a later restriction is never undone
@@ -37,7 +37,7 @@ BEGIN
          IS DISTINCT FROM f.md5 || ' ' || f.acl;
   IF v_bad IS NOT NULL OR to_regprocedure('public._return_unbilled_first_20270317(uuid,uuid,uuid)') IS NULL
      OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass)) || ' ' || relacl::text
-           FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM 'b24f9b3518917effe3f6b69a3a0ec19b {postgres=arwdDxtm/postgres,metabase_ro=r/postgres,authenticated=r/postgres,service_role=r/postgres}' THEN
+           FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM '4ee7859f10393920d59070dbaf4d4655 {postgres=arwdDxtm/postgres,metabase_ro=r/postgres,authenticated=r/postgres,service_role=r/postgres}' THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_REVERSE_DRIFT: X9 is not installed as written (%)', coalesce(v_bad, 'view or helpers');
   END IF;
   IF EXISTS (
@@ -52,6 +52,8 @@ $guard$;
 
 DROP TRIGGER zz_return_frees_units_reprice_peers ON public.returns;
 DROP FUNCTION public._return_frees_units_reprice_peers_20270317();
+DROP TRIGGER zz_return_restored_repin ON public.returns;
+DROP FUNCTION public._return_restored_repin_20270317();
 CREATE OR REPLACE VIEW public.delivery_billing_remainders WITH (security_invoker = true) AS
 WITH delivered AS (
   SELECT d.id AS delivery_id, d.order_id, d.completed_at, di.order_item_id, di.product_id,
@@ -959,6 +961,7 @@ GRANT EXECUTE ON FUNCTION public.get_return_line_sources(uuid, uuid) TO authenti
 COMMENT ON COLUMN public.delivery_billing_remainders.unbilled_qty IS NULL;
 DROP FUNCTION public._return_line_to_price_20270317(uuid);
 DROP FUNCTION public._return_pin_holds_20270317(uuid, numeric);
+DROP FUNCTION public._return_held_units_20270317();
 DROP FUNCTION public._return_unbilled_first_20270317(uuid, uuid, uuid);
 DROP FUNCTION public._return_units_on_no_invoice_20270317(uuid, uuid, uuid);
 DROP FUNCTION public._return_share_only_20270317(uuid, uuid);

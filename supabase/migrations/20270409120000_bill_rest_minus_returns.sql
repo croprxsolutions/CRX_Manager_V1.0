@@ -130,12 +130,32 @@ CREATE INDEX return_item_holds_delivery_idx ON public.return_item_holds (deliver
 COMMENT ON TABLE public.return_item_holds IS
   'X9 (Taha, 30 Nov): the units on no invoice a return took, pinned to the delivery they came off. A row exists only while its return is live or settled: a return cancelled, rejected or deleted drops its rows. No bill may include them: delivery_billing_remainders and the order cap (_order_invoice_overbilling) subtract them. Written only by _return_pin_holds_20270317 and the cancel trigger.';
 ALTER TABLE public.return_item_holds ENABLE ROW LEVEL SECURITY;
+-- (Sol on the M8 rebuild, HIGH #2) No Data API role reads the rows (which return holds what): readers get only the
+-- totals per delivery and order line, through _return_held_units_20270317 (the Bill the rest view reads that).
 REVOKE ALL ON public.return_item_holds FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT ON public.return_item_holds TO authenticated, service_role;
--- Whoever may read the delivery may read how many of its units a return holds (deliveries_select decides), so every
--- reader of the Bill the rest view, Office included (M8; Office cannot read returns), sees the rest the server bills.
 CREATE POLICY return_item_holds_select ON public.return_item_holds FOR SELECT TO authenticated
   USING (EXISTS (SELECT 1 FROM public.deliveries d WHERE d.id = return_item_holds.delivery_id));
+
+-- The units returns hold, as totals per delivery and order line, for the deliveries the caller may read: the same rule
+-- as deliveries_select (billing staff, any sales rep, the assigned driver) and the service role. Office reads them
+-- (M8; Office cannot read returns), so every reader of the Bill the rest view sees the rest the server bills.
+CREATE FUNCTION public._return_held_units_20270317()
+ RETURNS TABLE(delivery_id uuid, order_item_id uuid, qty numeric)
+ LANGUAGE sql
+ STABLE
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  SELECT h.delivery_id, h.order_item_id, sum(h.quantity)
+    FROM public.return_item_holds h
+    JOIN public.deliveries d ON d.id = h.delivery_id
+   WHERE public.is_billing_staff() OR public.is_sales_rep()
+      OR d.assigned_driver = (SELECT auth.uid())
+      OR auth.role() = 'service_role'
+   GROUP BY h.delivery_id, h.order_item_id;
+$function$;
+REVOKE ALL ON FUNCTION public._return_held_units_20270317() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public._return_held_units_20270317() TO authenticated, service_role;
 
 -- 1. (X9) The units on no invoice a return takes first --------------------------------------------------------------
 -- A payer of a split sale, or a field owner, returns only what it was billed (Mason's #1010 rule; A2's v_share_only).
@@ -329,10 +349,8 @@ WITH delivered AS (
 ), pinned AS (
   -- X9 (Mason 26 Nov; Taha 30 Nov): the units a live or settled return holds, each pinned to the delivery it came off
   -- (return_item_holds; Sol r3 #3), so no bill on one delivery can move a hold onto another
-  -- (rows exist only while the return is live or settled; read under the delivery's own policy, Office included)
-  SELECT h.delivery_id, h.order_item_id, sum(h.quantity) AS qty
-    FROM public.return_item_holds h
-   GROUP BY h.delivery_id, h.order_item_id
+  -- (rows exist only while the return is live or settled; totals only, for the deliveries the reader may read)
+  SELECT h.delivery_id, h.order_item_id, h.qty FROM public._return_held_units_20270317() h
 ), netted AS (
   SELECT b.*, LEAST(b.delivered_qty - b.billed_qty, COALESCE(p.qty, 0)) AS returned_qty
     FROM billed b
@@ -868,7 +886,7 @@ BEGIN
   IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'p_performed_by does not match authenticated user';
   END IF;
-  IF NOT public.is_billing_staff() THEN RAISE EXCEPTION 'Admin access required to create an invoice for a delivery'; END IF;
+  IF NOT public.is_billing_staff() THEN RAISE EXCEPTION 'Billing staff (Admin or Office) access required to create an invoice for a delivery'; END IF;  -- (X9)
   IF p_idempotency_key IS NOT NULL THEN
     v_existing := check_idempotency(p_idempotency_key, 'create_invoice_for_unbilled_delivery');
     IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
@@ -1279,6 +1297,44 @@ CREATE TRIGGER zz_return_frees_units_reprice_peers
         OR (NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL))
   EXECUTE FUNCTION public._return_frees_units_reprice_peers_20270317();
 
+-- 4f. (X9; Sol on the M8 rebuild, HIGH #3) A soft-deleted return that is restored takes its units on no invoice back,
+-- pinned again in the same transaction; when the sale has billed them since, the restore is refused (review it).
+CREATE FUNCTION public._return_restored_repin_20270317()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_ri record;
+  v_line uuid;
+BEGIN
+  IF NEW.order_id IS NULL OR NEW.status IN ('rejected', 'cancelled') THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.orders o WHERE o.id = NEW.order_id FOR UPDATE;
+  FOR v_line IN SELECT oi.id FROM public.order_items oi WHERE oi.order_id = NEW.order_id ORDER BY oi.id LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended(v_line::text, 361));
+  END LOOP;
+  FOR v_ri IN
+    SELECT ri.id, ri.quantity - COALESCE((SELECT sum(src.quantity) FROM public.return_item_sources src
+                                           WHERE src.return_item_id = ri.id), 0) AS need
+      FROM public.return_items ri
+     WHERE ri.return_id = NEW.id AND ri.priced_from = 'invoice_lines'
+     ORDER BY ri.id
+  LOOP
+    IF v_ri.need > 0 AND public._return_pin_holds_20270317(v_ri.id, v_ri.need) < v_ri.need THEN
+      RAISE EXCEPTION 'RETURN_RESTORE_UNITS_BILLED: units this return held were billed while it was deleted; cancel it and create it again, or credit it by hand';
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._return_restored_repin_20270317() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER zz_return_restored_repin
+  AFTER UPDATE OF deleted_at ON public.returns
+  FOR EACH ROW
+  WHEN (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL)
+  EXECUTE FUNCTION public._return_restored_repin_20270317();
+
 -- 5. (X9) The Returns preview reads the units a return takes first (a new column, so the function is re-created) --
 DROP FUNCTION public.get_return_line_sources(uuid, uuid);
 CREATE FUNCTION public.get_return_line_sources(p_order_id uuid, p_customer_id uuid)
@@ -1409,7 +1465,7 @@ BEGIN
   IF (SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod), ',' ORDER BY attnum)
         FROM pg_attribute WHERE attrelid = 'public.delivery_billing_remainders'::regclass AND attnum > 0 AND NOT attisdropped)
        IS DISTINCT FROM 'delivery_id:uuid,order_id:uuid,order_item_id:uuid,product_id:uuid,delivered_qty:numeric,billed_qty:numeric,unbilled_qty:numeric,line_billed_qty:numeric,unbilled_cents:bigint,order_rest_cents:bigint'
-     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM 'b24f9b3518917effe3f6b69a3a0ec19b'
+     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM '4ee7859f10393920d59070dbaf4d4655'
      OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[]
      OR has_table_privilege('anon', 'public.delivery_billing_remainders', 'SELECT')
      OR NOT has_table_privilege('authenticated', 'public.delivery_billing_remainders', 'SELECT')
@@ -1426,6 +1482,8 @@ BEGIN
       ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', true, 5, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._return_line_to_price_20270317(uuid)', false, 0, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._return_pin_holds_20270317(uuid,numeric)', false, 0, ARRAY['postgres=X/postgres']::aclitem[]),
+      ('public._return_held_units_20270317()', true, 0, ARRAY['postgres=X/postgres', 'authenticated=X/postgres', 'service_role=X/postgres']::aclitem[]),
+      ('public._return_restored_repin_20270317()', true, 0, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._order_invoice_overbilling(uuid)', true, 0, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._return_frees_units_reprice_peers_20270317()', true, 0, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._return_share_only_20270317(uuid,uuid)', false, 0, ARRAY['postgres=X/postgres']::aclitem[]),
@@ -1445,9 +1503,13 @@ BEGIN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_POSTFLIGHT: not as written: %', v_bad;
   END IF;
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.return_item_holds'::regclass)
-     OR has_table_privilege('authenticated', 'public.return_item_holds', 'INSERT, UPDATE, DELETE')
+     OR has_table_privilege('authenticated', 'public.return_item_holds', 'SELECT, INSERT, UPDATE, DELETE')
      OR has_table_privilege('anon', 'public.return_item_holds', 'SELECT') THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_POSTFLIGHT: return_item_holds is writable or readable without RLS';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zz_return_restored_repin'
+                  AND tgrelid = 'public.returns'::regclass AND NOT tgisinternal AND tgenabled = 'O') THEN
+    RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_POSTFLIGHT: the restore re-pin trigger is missing';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zz_return_frees_units_reprice_peers'
                   AND tgrelid = 'public.returns'::regclass AND NOT tgisinternal AND tgenabled = 'O') THEN

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270317100000_bill_rest_whole_order_rounding.sql (audit 2026-11-30 on #2666).
+ * Real-schema proof for 20270319110000_bill_rest_whole_order_rounding.sql (audit 2026-11-30 on #2666).
  * Builds the production baseline plus every migration before the candidate (scripts/smoke/undo-paths/harness.mjs,
  * Docker, no network), then runs each case through the real complete_delivery, save_invoice and
  * create_invoice_for_unbilled_delivery as an admin, each in a rolled-back probe. Each case: two or more short
@@ -28,7 +28,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-brr-${process.pid}-${Date.now().toStri
 const { buildContainer, removeContainer, seedUsers, seed, attempt, asUser, USERS, ROOT, NAME, docker, scalar } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270317100000_bill_rest_whole_order_rounding.sql';
+const CANDIDATE = '20270319110000_bill_rest_whole_order_rounding.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'bill-rest-whole-order-rounding-reverse.sql'));

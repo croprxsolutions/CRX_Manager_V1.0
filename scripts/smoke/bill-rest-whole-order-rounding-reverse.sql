@@ -1,4 +1,4 @@
--- Reverse of 20270317100000_bill_rest_whole_order_rounding.sql (ship as its own reviewed migration, AFTER the screens
+-- Reverse of 20270319110000_bill_rest_whole_order_rounding.sql (ship as its own reviewed migration, AFTER the screens
 -- that read order_rest_cents are reverted: they select that column). Re-creates the 20270311010000 view byte for byte
 -- (a view column cannot be dropped in place), with its grants and comment.
 -- Proven by scripts/smoke/prove-bill-rest-whole-order-rounding-real-schema.mjs.
@@ -9,7 +9,7 @@ DO $preflight$
 BEGIN
   IF to_regclass('public.delivery_billing_remainders') IS NULL
      OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM '7f5c5cc4fe83876a30fb37b8f0acb113' THEN
-    RAISE EXCEPTION 'BILL_REST_ROUNDING_REVERSE_DRIFT: delivery_billing_remainders is not the 20270317100000 view';
+    RAISE EXCEPTION 'BILL_REST_ROUNDING_REVERSE_DRIFT: delivery_billing_remainders is not the 20270319110000 view';
   END IF;
 END
 $preflight$;

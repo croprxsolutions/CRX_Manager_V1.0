@@ -1,4 +1,4 @@
--- 20270317100000: "Bill the rest" on a whole-order invoice is no longer refused by a rounding cent (audit 2026-11-30
+-- 20270319110000: "Bill the rest" on a whole-order invoice is no longer refused by a rounding cent (audit 2026-11-30
 -- on #2666, LOW).
 --
 -- WHY: delivery_billing_remainders (20270311010000) prices each delivery row's unbilled units on its own, from the

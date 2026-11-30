@@ -8,26 +8,26 @@
 -- the blend-ticket order sets it), and nothing can set it afterwards. Found 11 Nov (F2); Mason OK'd it as the first
 -- job after the release. Plan + Taha's decisions (18 Nov): vault Plans/2026-11-18 Item 5 - New Order records the rep.
 --
--- WHAT:
+-- WHAT (revised rule, Taha 19 Nov, option a: vault Plans/2026-11-19 Item 5 - revised rule):
 --   1. A BEFORE INSERT trigger on orders fills a blank rep, so every creator is covered in one place:
---        a sale from a quote or booking -> the quote's rep (quotes.salesman_id, else its creator) when that person is
---        an active sales rep (Q1: a booking converted by another rep stays the booking's rep's sale, like commission);
---        otherwise a sale a sales rep creates -> that rep;
---        an admin's sale with no rep chosen stays blank (the New Order picker sends one; Q2).
+--        a sale from a quote -> the quote's own rep (quotes.salesman_id), else its creator if an active sales rep,
+--        else blank: never the person converting (Mason's rule: a rep converting someone else's quote isn't credited);
+--        an over-draw's extra sale -> its booking order's rep (active only), else blank;
+--        any other sale a sales rep creates -> that rep; an admin's sale with no rep chosen stays blank.
 --      It is named to run after orders_guard_rep_salesman_20261015, so the guard (a rep may only name themselves)
 --      still judges what the caller typed, and a rep filled from the quote isn't refused.
---   2. set_order_salesman(order, rep, idempotency key): admin only; sets or clears a sale's rep (an active sales rep
---      or NULL), with an audit entry; refused for a cancelled or voided sale; replay-safe.
---   3. Existing sales (Q3): an open sale from a quote gets the quote's rep when blank (cancelled and voided sales are
---      left as they are); sales entered directly stay blank for the office to set on the sale page.
+--   2. The main customer's chemical-sale drafts follow the sale's rep (set on insert and on any save; no refusal, so
+--      retypes and saves keep working). A Bill Split payer's draft (another customer) keeps its own rep.
+--   3. set_order_salesman(order, rep, idempotency key): admin only; sets or clears a sale's rep (an active sales rep
+--      or NULL) and moves the main customer's drafts, with an audit entry; only before the sale is billed (Taha,
+--      18 Nov, option A); refused for a cancelled or voided sale or one with a field-split draft; replay-safe.
+--   4. Existing open, unbilled sales from a quote or an over-draw get their rep as above, then their main-customer
+--      drafts follow. Quotes are not changed.
 --
--- ALSO (attack run, Taha 18 Nov): a quote records its creating rep; a new chemical-sale draft copies its sale's rep, and
--- the backfill gives blank drafts their sale's rep; an over-draw's extra sale takes its booking's rep.
--- A sale's rep changes only before it's billed (Taha, 18 Nov, option A), so a sale and its invoices always show the
--- same rep. NOT CHANGED: commission (orders.commission_split), the guards, posted invoices, every creator's body.
+-- NOT CHANGED: quotes, commission (orders.commission_split), the guards, posted invoices, every creator's body.
 --
--- ROLLBACK (its own reviewed migration): drop the trigger, its function and set_order_salesman. The backfilled reps
--- stay (they are what the quote already said).
+-- ROLLBACK (its own reviewed migration): drop the two triggers, their functions, the two helpers and
+-- set_order_salesman. The backfilled reps stay (they are what the quote or booking already said).
 
 SET LOCAL lock_timeout = '5s';
 
@@ -36,8 +36,11 @@ SELECT pg_current_xact_id()::text AS transaction_id;
 
 DO $preflight$
 BEGIN
-  IF to_regclass('pg_temp.order_records_its_rep_tx') IS NULL
-     OR (SELECT transaction_id FROM pg_temp.order_records_its_rep_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+  -- Two checks: in autocommit the temp table is already gone, and a query naming it would fail before the message.
+  IF to_regclass('pg_temp.order_records_its_rep_tx') IS NULL THEN
+    RAISE EXCEPTION 'ORDER_REP_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.order_records_its_rep_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'ORDER_REP_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
   IF to_regprocedure('public.set_order_salesman(uuid,uuid,text)') IS NOT NULL
@@ -52,7 +55,8 @@ BEGIN
      OR to_regprocedure('public._replay_fingerprint_20261015(jsonb)') IS NULL
      OR to_regprocedure('public._bind_replay_receipt_20261015(text,text,text)') IS NULL
      OR to_regprocedure('public.save_idempotency(text,text,jsonb)') IS NULL
-     OR to_regclass('public.split_invoice_provenance') IS NULL THEN
+     OR to_regclass('public.split_invoice_provenance') IS NULL
+     OR to_regclass('public.split_invoice_mutation_claims') IS NULL THEN
     RAISE EXCEPTION 'ORDER_REP_PREFLIGHT: the rep guard, quotes.salesman_id or the replay helpers are missing';
   END IF;
 END
@@ -105,15 +109,15 @@ AS $function$
 BEGIN
   IF NEW.salesman_id IS NULL THEN
     IF NEW.quote_id IS NOT NULL THEN
+      -- The quote's rep or nobody: never the person converting.
       NEW.salesman_id := public._quote_rep_20270125(NEW.quote_id);
-    ELSE
-      -- An over-draw's extra sale (Taha 18 Nov: the booking's rep): draw-down writes it with no quote_id and the note
-      -- 'Taken over booking <quote> (booking order <order>)', right after inserting that booking order.
+    ELSIF NEW.program_notes ~ '^Taken over booking .+ \(booking order [^)]+\)$' THEN
+      -- An over-draw's extra sale (Taha 18 Nov: the booking's rep, or nobody): draw-down writes it with no quote_id
+      -- and the note 'Taken over booking <quote> (booking order <order>)', right after inserting that booking order.
       -- Only draw-down and convert write program_notes (the API roles can't insert orders), and the booking order
       -- must be the same customer's.
       NEW.salesman_id := public._overdraw_booking_rep_20270125(NEW.program_notes, NEW.customer_id);
-    END IF;
-    IF NEW.salesman_id IS NULL AND public.is_sales_rep() IS TRUE THEN
+    ELSIF public.is_sales_rep() IS TRUE THEN
       NEW.salesman_id := (SELECT auth.uid());
     END IF;
   END IF;
@@ -128,38 +132,10 @@ CREATE TRIGGER z_orders_fill_salesman_20270125
   BEFORE INSERT ON public.orders
   FOR EACH ROW EXECUTE FUNCTION public._order_fill_salesman_20270125();
 
--- 1b. A quote records its rep: the creating sales rep. A season rollover already copies the old quote's rep (the
---     guard accepts it through crx.quote_rollover_source, Mason 15 Oct), so a booking rolled over by another rep stays
---     its original rep's (attack run, 18 Nov: before this, quotes never carried a rep, so the roller became it).
-CREATE FUNCTION public._quote_fill_salesman_20270125()
- RETURNS trigger
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-BEGIN
-  -- Every quote insert is a definer function writing created_by = the signed-in user (the API roles can't insert
-  -- quotes); the creator is still bound to the caller here, or to a service-side insert with no user.
-  IF NEW.salesman_id IS NULL
-     AND (NEW.created_by = (SELECT auth.uid()) OR (SELECT auth.uid()) IS NULL)
-     AND EXISTS (SELECT 1 FROM profiles WHERE id = NEW.created_by AND role = 'sales_rep' AND is_active) THEN
-    NEW.salesman_id := NEW.created_by;
-  END IF;
-  RETURN NEW;
-END
-$function$;
-
-REVOKE ALL ON FUNCTION public._quote_fill_salesman_20270125() FROM PUBLIC, anon, authenticated, service_role;
-
--- After quotes_guard_rep_salesman_20261015 ("z"), so the guard judges what the caller sent.
-CREATE TRIGGER z_quotes_fill_salesman_20270125
-  BEFORE INSERT ON public.quotes
-  FOR EACH ROW EXECUTE FUNCTION public._quote_fill_salesman_20270125();
-
--- 1c. A chemical-sale draft always carries its sale's rep (Taha, 18 Nov: "always"), so the rep can see it and tick its
---     tax, and a sale and its invoices never disagree. A new draft takes the sale's rep (whatever its creator sent);
---     changing an existing draft's rep away from its sale's is refused: change the sale's rep instead. A sale with no
---     rep leaves its drafts as they are.
+-- 2. The main customer's chemical-sale drafts carry the sale's rep (Taha 19 Nov, option a: even when an admin picks
+--    another rep on the draft), so the rep can see them and tick their tax, and a sale and its invoices never disagree.
+--    No refusal: a save or a retype just keeps the sale's rep. A Bill Split payer's draft (another customer) keeps
+--    whatever its flow or an admin gives it. A sale with no rep leaves its drafts as they are.
 CREATE FUNCTION public._invoice_fill_salesman_20270125()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -168,33 +144,24 @@ CREATE FUNCTION public._invoice_fill_salesman_20270125()
 AS $function$
 DECLARE
   v_rep uuid;
+  v_customer uuid;
 BEGIN
-  IF NEW.order_id IS NULL OR NEW.invoice_type IS DISTINCT FROM 'chemical_sale' THEN
+  IF NEW.order_id IS NULL OR NEW.invoice_type IS DISTINCT FROM 'chemical_sale' OR NEW.status IS DISTINCT FROM 'draft' THEN
     RETURN NEW;
   END IF;
-  IF TG_OP = 'INSERT' AND NEW.status IS DISTINCT FROM 'draft' THEN
-    RETURN NEW;
-  END IF;
-  -- An update is checked when it moves the rep, the sale or the type of a draft (before or after the update), so a
-  -- draft can't be posted, moved or retyped into a rep that isn't its sale's. (The API roles can't update invoices;
-  -- this binds the definer functions too.)
-  IF TG_OP = 'UPDATE' AND (
-       (NEW.salesman_id IS NOT DISTINCT FROM OLD.salesman_id AND NEW.order_id IS NOT DISTINCT FROM OLD.order_id
-        AND NEW.invoice_type IS NOT DISTINCT FROM OLD.invoice_type)
-       OR (OLD.status IS DISTINCT FROM 'draft' AND NEW.status IS DISTINCT FROM 'draft')) THEN
+  -- A governed split draft (Bill Split) may change its rep only inside save_invoice (its identity guard), so outside
+  -- that save it keeps its own.
+  IF TG_OP = 'UPDATE' AND EXISTS (SELECT 1 FROM split_invoice_provenance sip WHERE sip.invoice_id = NEW.id)
+     AND NOT EXISTS (SELECT 1 FROM split_invoice_mutation_claims c WHERE c.transaction_id = pg_current_xact_id()
+                      AND c.invoice_id = NEW.id AND c.operation = 'save_invoice') THEN
     RETURN NEW;
   END IF;
   -- FOR SHARE: a rep change in progress holds the sale, so this waits and reads the new rep.
-  v_rep := (SELECT o.salesman_id FROM orders o WHERE o.id = NEW.order_id FOR SHARE);
-  IF v_rep IS NULL OR NEW.salesman_id IS NOT DISTINCT FROM v_rep THEN
-    RETURN NEW;
-  END IF;
-  IF TG_OP = 'INSERT' THEN
+  SELECT o.salesman_id, o.customer_id INTO v_rep, v_customer FROM orders o WHERE o.id = NEW.order_id FOR SHARE;
+  IF v_rep IS NOT NULL AND NEW.customer_id IS NOT DISTINCT FROM v_customer THEN
     NEW.salesman_id := v_rep;
-    RETURN NEW;
   END IF;
-  RAISE EXCEPTION 'INVOICE_REP_FOLLOWS_SALE: a sale''s draft invoices carry the sale''s rep. Change the sale''s rep instead'
-    USING ERRCODE = '55000';
+  RETURN NEW;
 END
 $function$;
 
@@ -202,10 +169,10 @@ REVOKE ALL ON FUNCTION public._invoice_fill_salesman_20270125() FROM PUBLIC, ano
 
 -- "a0" runs before the other invoice triggers, as if the creator had sent the rep.
 CREATE TRIGGER a0_invoices_fill_salesman_20270125
-  BEFORE INSERT OR UPDATE OF salesman_id, order_id, invoice_type ON public.invoices
+  BEFORE INSERT OR UPDATE OF salesman_id, order_id, invoice_type, customer_id, status ON public.invoices
   FOR EACH ROW EXECUTE FUNCTION public._invoice_fill_salesman_20270125();
 
--- 2. The office sets or changes a sale's rep -----------------------------------------------------------------------
+-- 3. The office sets or changes a sale's rep -----------------------------------------------------------------------
 CREATE FUNCTION public.set_order_salesman(p_order_id uuid, p_salesman_id uuid, p_idempotency_key text DEFAULT NULL)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -252,12 +219,12 @@ BEGIN
     RAISE EXCEPTION 'ORDER_REP_BILLED: this sale is already billed, so its rep can''t change. Void and reissue its invoices to change it'
       USING ERRCODE = '55000';
   END IF;
-  -- A governed field-split draft can't change its rep (its identity guard), so the sale can't either: the rep would
-  -- own a sale whose draft they can't open.
+  -- A governed split draft (Bill Split) can't change its rep outside save_invoice (its identity guard), so the sale
+  -- can't either: the sale and its main draft would disagree.
   IF v_order.salesman_id IS DISTINCT FROM p_salesman_id AND EXISTS (
        SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
         WHERE i.order_id = p_order_id AND i.status = 'draft' AND i.deleted_at IS NULL) THEN
-    RAISE EXCEPTION 'ORDER_REP_SPLIT_LOCKED: this sale has a field-split draft, which can''t change its rep. Void the group and redraft it, then change the rep'
+    RAISE EXCEPTION 'ORDER_REP_SPLIT_LOCKED: this sale has a Bill Split draft, which can''t change its rep. Void the group and redraft it, then change the rep'
       USING ERRCODE = '55000';
   END IF;
 
@@ -268,10 +235,11 @@ BEGIN
     VALUES ('order_updated', 'order', p_order_id, v_actor, (SELECT role FROM profiles WHERE id = v_actor),
             jsonb_build_object('salesman_id', v_order.salesman_id), jsonb_build_object('salesman_id', p_salesman_id), 0,
             CASE WHEN p_salesman_id IS NULL THEN 'Sales rep cleared' ELSE 'Sales rep set' END);
-    -- The sale's chemical-sale drafts follow (the sale has no billed invoice, checked above).
+    -- The main customer's chemical-sale drafts follow (the sale has no billed invoice and no field-split draft,
+    -- checked above); a Bill Split payer's draft keeps its own rep.
     UPDATE invoices i SET salesman_id = p_salesman_id
-     WHERE i.order_id = p_order_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
-       AND i.salesman_id IS DISTINCT FROM p_salesman_id;
+     WHERE i.order_id = p_order_id AND i.customer_id = v_order.customer_id AND i.invoice_type = 'chemical_sale'
+       AND i.status = 'draft' AND i.deleted_at IS NULL AND i.salesman_id IS DISTINCT FROM p_salesman_id;
     GET DIAGNOSTICS v_drafts = ROW_COUNT;
   END IF;
 
@@ -287,14 +255,8 @@ $function$;
 REVOKE ALL ON FUNCTION public.set_order_salesman(uuid, uuid, text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.set_order_salesman(uuid, uuid, text) TO authenticated, service_role;
 
--- 3. Existing data (Q3) ---------------------------------------------------------------------------------------------
--- 3a. Quotes made by an active sales rep record that rep, so later rollovers carry it.
-UPDATE quotes q
-   SET salesman_id = q.created_by, updated_at = now()
- WHERE q.salesman_id IS NULL AND q.deleted_at IS NULL
-   AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = q.created_by AND p.role = 'sales_rep' AND p.is_active);
-
--- 3b. Open, unbilled sales from a quote get the quote's rep. Cancelled, voided and billed sales, and sales with a
+-- 4. Existing data (Q3) ---------------------------------------------------------------------------------------------
+-- 4a. Open, unbilled sales from a quote get the quote's rep. Cancelled, voided and billed sales, and sales with a
 --     field-split draft (which can't change its rep), stay as they are, so a sale and its invoices always agree.
 UPDATE orders o
    SET salesman_id = public._quote_rep_20270125(o.quote_id), updated_at = now()
@@ -306,7 +268,7 @@ UPDATE orders o
    AND NOT EXISTS (SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
                     WHERE i.order_id = o.id AND i.status = 'draft' AND i.deleted_at IS NULL);
 
--- 3c. Open over-draw extra sales get their booking order's rep.
+-- 4b. Open over-draw extra sales get their booking order's rep.
 UPDATE orders o
    SET salesman_id = public._overdraw_booking_rep_20270125(o.program_notes, o.customer_id), updated_at = now()
  WHERE o.salesman_id IS NULL AND o.quote_id IS NULL AND o.deleted_at IS NULL
@@ -317,13 +279,13 @@ UPDATE orders o
    AND NOT EXISTS (SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
                     WHERE i.order_id = o.id AND i.status = 'draft' AND i.deleted_at IS NULL);
 
--- 3d. Chemical-sale drafts carry their sale's rep (governed field-split drafts can't change and keep theirs; their sales
---     were left blank above).
+-- 4c. The main customer's chemical-sale drafts carry their sale's rep (governed field-split drafts can't change and keep
+--     theirs; payers' drafts keep their own).
 UPDATE invoices i
    SET salesman_id = o.salesman_id
   FROM orders o
  WHERE o.id = i.order_id AND o.salesman_id IS NOT NULL
-   AND i.salesman_id IS DISTINCT FROM o.salesman_id
+   AND i.salesman_id IS DISTINCT FROM o.salesman_id AND i.customer_id = o.customer_id
    AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM split_invoice_provenance sip WHERE sip.invoice_id = i.id);
 
@@ -331,12 +293,8 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'z_orders_fill_salesman_20270125'
                   AND tgrelid = 'public.orders'::regclass)
-     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'z_quotes_fill_salesman_20270125'
-                     AND tgrelid = 'public.quotes'::regclass)
      OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a0_invoices_fill_salesman_20270125'
                      AND tgrelid = 'public.invoices'::regclass)
-     OR (SELECT proacl FROM pg_proc WHERE oid = 'public._quote_fill_salesman_20270125()'::regprocedure)
-          IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
      OR (SELECT proacl FROM pg_proc WHERE oid = 'public._invoice_fill_salesman_20270125()'::regprocedure)
           IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
      OR (SELECT proacl FROM pg_proc WHERE oid = 'public._overdraw_booking_rep_20270125(text,uuid)'::regprocedure)
@@ -352,7 +310,7 @@ BEGIN
                  WHERE o.salesman_id IS NULL AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL
                    AND o.status NOT IN ('cancelled', 'voided')
                    AND public._quote_rep_20270125(o.quote_id) IS NOT NULL
-   AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.deleted_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.deleted_at IS NULL
                                      AND i.status NOT IN ('draft', 'cancelled', 'voided'))
                    AND NOT EXISTS (SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
                                     WHERE i.order_id = o.id AND i.status = 'draft' AND i.deleted_at IS NULL)) THEN

@@ -1,12 +1,18 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: a sale records its rep
 -- ----------------------------------------------------------------------------
--- Migration 20270125173000_order_records_its_rep.
+-- Migration 20270125173000_order_records_its_rep (revised rule, Taha 19 Nov).
 --   A  A sales rep's New Order (create_direct_order) records that rep
 --   B  An admin's New Order with no rep chosen stays blank
---   C  A rep's new quote records that rep; a sale from it records the quote's rep, even when another person creates it
---   D  set_order_salesman: an admin sets and clears a rep (with audit entries); a rep is refused; a non-rep is
---      refused; a replay with the same key repeats its answer; a cancelled sale is refused
+--   C  A sale from a quote records the quote's own rep, else its creator if an active sales rep, whoever creates the
+--      sale; never the person converting (an admin's quote converted by a rep stays blank); the quote isn't changed
+--   F  An over-draw's extra sale records the booking order's rep, not the rep drawing; a booking with no rep stays blank
+--   G  A Bill Split sale: the main customer's chemical-sale draft carries the sale's rep, and an admin saving it with
+--      another rep keeps the sale's (no refusal); a payer's draft moved to its own rep keeps it (save_invoice)
+--   D  set_order_salesman: refused on a Bill Split sale with an open draft (ORDER_REP_SPLIT_LOCKED); an admin sets and
+--      clears a rep (with audit entries); a rep is refused; a non-rep is refused; a replay repeats its answer; a
+--      cancelled sale is refused
+--   H  A plain sale's draft carries the sale's rep, and follows when the admin changes it (drafts_updated = 1)
 --   E  The anonymous role can't call set_order_salesman
 --
 -- HOW TO RUN: execute this whole file as ONE statement (psql -c, or Supabase MCP execute_sql).
@@ -20,24 +26,31 @@ DECLARE
   v_rep uuid;
   v_rep2 uuid;
   v_customer uuid;
+  v_payer2 uuid;
   v_product public.products%ROWTYPE;
   v_suffix text := substr(md5(random()::text), 1, 8);
   v_order uuid;
   v_quote uuid;
-  v_quote_rep uuid;
+  v_line uuid;
+  v_delivery uuid;
+  v_inv1 uuid;
+  v_inv2 uuid;
+  v_header jsonb;
+  v_items jsonb;
   v_res jsonb;
   v_err text;
   v_fails text := '';
 BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
-  SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at LIMIT 1;
-  SELECT id INTO v_rep2 FROM profiles WHERE role = 'sales_rep' AND is_active = true AND id <> v_rep ORDER BY created_at LIMIT 1;
+  SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at, id LIMIT 1;
+  SELECT id INTO v_rep2 FROM profiles WHERE role = 'sales_rep' AND is_active = true AND id <> v_rep ORDER BY created_at, id LIMIT 1;
   SELECT id INTO v_customer FROM customers WHERE is_active = true ORDER BY created_at, id LIMIT 1;
+  SELECT id INTO v_payer2 FROM customers WHERE is_active = true AND id <> v_customer ORDER BY created_at, id LIMIT 1;
   SELECT * INTO v_product FROM products
    WHERE is_active = true AND current_cost > 0 AND current_cost = round(current_cost, 2)
    ORDER BY created_at LIMIT 1;
-  IF v_admin IS NULL OR v_rep IS NULL OR v_customer IS NULL OR v_product.id IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin and sales rep, an active customer and an active product with a cost';
+  IF v_admin IS NULL OR v_rep IS NULL OR v_rep2 IS NULL OR v_customer IS NULL OR v_payer2 IS NULL OR v_product.id IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin, two sales reps, two active customers and an active product with a cost';
   END IF;
   IF to_regprocedure('public.set_order_salesman(uuid,uuid,text)') IS NULL THEN
     RAISE EXCEPTION 'SMOKE_FAIL order rep: set_order_salesman is missing (20270125173000 not applied)';
@@ -83,31 +96,172 @@ BEGIN
   RESET ROLE;
   SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
 
-  -- C: a sale from a rep's quote, created by someone else, gets the quote's rep
-  v_quote_rep := v_rep;
-  -- The quote is made with the rep signed in (a quote records its creator only when that's the signed-in user).
+  -- C1: a rep's quote (no rep named on it), the sale created with the admin signed in -> the quote's creator
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
   INSERT INTO quotes (quote_number, customer_id, created_by)
-    VALUES ('SMK-OREP-Q-' || v_suffix, v_customer, v_quote_rep) RETURNING id INTO v_quote;
-  -- ...and the sale is created with the admin signed in: the quote's rep still wins.
+    VALUES ('SMK-OREP-Q1-' || v_suffix, v_customer, v_rep) RETURNING id INTO v_quote;
+  IF (SELECT salesman_id FROM quotes WHERE id = v_quote) IS NOT NULL THEN
+    v_fails := v_fails || ' (C1) a new quote was given a rep (quotes are not changed);';
+  END IF;
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
-    VALUES ('SMK-OREP-C-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed')
-    RETURNING id INTO v_order;
-  IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_quote_rep THEN
-    v_fails := v_fails || ' (C) a sale from a rep''s quote did not record the quote''s rep;';
+    VALUES ('SMK-OREP-C1-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed') RETURNING id INTO v_order;
+  IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep THEN
+    v_fails := v_fails || ' (C1) a sale from a rep''s quote did not record the quote''s creator;';
   END IF;
-  IF (SELECT salesman_id FROM quotes WHERE id = v_quote) IS DISTINCT FROM v_quote_rep THEN
-    v_fails := v_fails || ' (C) a rep''s new quote did not record its rep;';
+  -- C2: the quote's own rep wins over its creator, even when another rep converts it
+  INSERT INTO quotes (quote_number, customer_id, created_by, salesman_id)
+    VALUES ('SMK-OREP-Q2-' || v_suffix, v_customer, v_rep, v_rep2) RETURNING id INTO v_quote;
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+  INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
+    VALUES ('SMK-OREP-C2-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed') RETURNING id INTO v_order;
+  IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep2 THEN
+    v_fails := v_fails || ' (C2) a sale from a quote did not record the quote''s own rep;';
   END IF;
-
-  -- D: the office sets and clears a sale's rep (v_order is B's blank sale when C was skipped)
-  SELECT id INTO v_order FROM orders WHERE order_name = '[SMOKE] order rep B' AND order_date = CURRENT_DATE
-   ORDER BY created_at DESC LIMIT 1;
+  -- C3: an admin's quote converted by a rep stays blank: never the person converting (Mason's rule)
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  INSERT INTO quotes (quote_number, customer_id, created_by)
+    VALUES ('SMK-OREP-Q3-' || v_suffix, v_customer, v_admin) RETURNING id INTO v_quote;
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep2, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_rep2::text, true);
+  INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
+    VALUES ('SMK-OREP-C3-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed') RETURNING id INTO v_order;
+  IF (SELECT salesman_id FROM orders WHERE id = v_order) IS NOT NULL THEN
+    v_fails := v_fails || ' (C3) a rep converting an admin''s quote became the sale''s rep;';
+  END IF;
+
+  -- F: an over-draw's extra sale (draw-down's note, no quote link), written while rep 2 draws
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  INSERT INTO quotes (quote_number, customer_id, created_by)
+    VALUES ('SMK-OREP-QF-' || v_suffix, v_customer, v_admin) RETURNING id INTO v_quote;
+  INSERT INTO orders (order_number, quote_id, customer_id, order_date, status, salesman_id)
+    VALUES ('SMK-OREP-F1-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed', v_rep);
+  INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
+    VALUES ('SMK-OREP-F2-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed');
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep2, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_rep2::text, true);
+  INSERT INTO orders (order_number, customer_id, order_date, status, program_notes)
+    VALUES ('SMK-OREP-F1X-' || v_suffix, v_customer, CURRENT_DATE, 'confirmed',
+            'Taken over booking SMK-OREP-QF-' || v_suffix || ' (booking order SMK-OREP-F1-' || v_suffix || ')')
+    RETURNING id INTO v_order;
+  IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep THEN
+    v_fails := v_fails || ' (F) an over-draw''s extra sale did not record the booking''s rep;';
+  END IF;
+  INSERT INTO orders (order_number, customer_id, order_date, status, program_notes)
+    VALUES ('SMK-OREP-F2X-' || v_suffix, v_customer, CURRENT_DATE, 'confirmed',
+            'Taken over booking SMK-OREP-QF-' || v_suffix || ' (booking order SMK-OREP-F2-' || v_suffix || ')')
+    RETURNING id INTO v_order;
+  IF (SELECT salesman_id FROM orders WHERE id = v_order) IS NOT NULL THEN
+    v_fails := v_fails || ' (F) the rep drawing a booking with no rep became the extra sale''s rep;';
+  END IF;
+
+  -- G: rep 1's Bill Split 50/50, delivered by the admin
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id)
+    VALUES ('SMK-OREP-G-' || v_suffix, v_customer, CURRENT_DATE, 'confirmed', v_rep) RETURNING id INTO v_order;
+  PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+  INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+    total_units_needed, total_price, quantity_delivered, quantity_remaining)
+    VALUES (v_order, v_product.id, '[SMOKE] order rep G', 'gal', v_product.current_cost + 1, v_product.current_cost,
+      10, (v_product.current_cost + 1) * 10, 0, 10) RETURNING id INTO v_line;
+  PERFORM set_config('app.crx_below_cost_operation', '', true);
+  INSERT INTO order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents, is_primary, sort_order)
+    VALUES (v_order, v_customer, '[SMOKE] main', 50, 0, true, 1), (v_order, v_payer2, '[SMOKE] payer 2', 50, 0, false, 2);
+  INSERT INTO deliveries (delivery_number, order_id, customer_id, status, scheduled_date, created_by)
+    VALUES ('SMK-OREP-G-' || v_suffix, v_order, v_customer, 'scheduled', CURRENT_DATE, v_admin) RETURNING id INTO v_delivery;
+  INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
+    VALUES (v_delivery, v_line, v_product.id, 10, 'gal');
+  PERFORM confirm_delivery(v_delivery, v_admin, 'smk-orep-confirm-' || v_suffix);
+  PERFORM complete_delivery(v_delivery, 'No proof — recorded by office', v_admin, NULL, NULL, NULL,
+    'smk-orep-complete-' || v_suffix, NULL, 'no_proof', 'Rolled-back smoke; order rep');
+  SELECT id INTO v_inv1 FROM invoices WHERE order_id = v_order AND customer_id = v_customer AND status NOT IN ('voided', 'cancelled');
+  SELECT id INTO v_inv2 FROM invoices WHERE order_id = v_order AND customer_id = v_payer2 AND status NOT IN ('voided', 'cancelled');
+  IF v_inv1 IS NULL OR v_inv2 IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_FAIL order rep: (G) the delivery did not draft two payer invoices';
+  END IF;
+  IF (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep THEN
+    v_fails := v_fails || ' (G) the main customer''s draft did not carry the sale''s rep;';
+  END IF;
+  -- The admin moves payer 2's draft to rep 2, and saves the main draft naming rep 2, through save_invoice.
+  FOREACH v_quote IN ARRAY ARRAY[v_inv2, v_inv1] LOOP
+    SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type, 'status', i.status,
+             'season', i.season, 'salesman_id', v_rep2, 'invoice_date', i.invoice_date, 'payment_terms', i.payment_terms,
+             'header_notes', i.header_notes, 'footer_notes', i.footer_notes)
+      INTO v_header FROM invoices i WHERE i.id = v_quote;
+    SELECT jsonb_agg(jsonb_build_object('id', it.id, 'order_item_id', it.order_item_id, 'product_id', it.product_id,
+             'description', it.description, 'quantity', it.quantity, 'unit_price_cents', it.unit_price_cents,
+             'extended_cents', it.extended_cents, 'cost_cents', it.cost_cents, 'sort_order', it.sort_order,
+             'unit_size', it.unit_size, 'notes', it.notes, 'charge_type', it.charge_type, 'vendor', it.vendor) ORDER BY it.sort_order)
+      INTO v_items FROM invoice_items it WHERE it.invoice_id = v_quote;
+    BEGIN
+      PERFORM save_invoice(v_header, v_items, 'smk-orep-save-' || v_quote || '-' || v_suffix);
+    EXCEPTION WHEN OTHERS THEN
+      v_fails := v_fails || ' (G) saving a draft with another rep was refused: ' || SQLERRM || ';';
+    END;
+  END LOOP;
+  IF (SELECT salesman_id FROM invoices WHERE id = v_inv2) IS DISTINCT FROM v_rep2 THEN
+    v_fails := v_fails || ' (G) payer 2''s draft did not keep its own rep;';
+  END IF;
+  IF (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep THEN
+    v_fails := v_fails || ' (G) the main customer''s draft left the sale''s rep;';
+  END IF;
+
+  -- D: a Bill Split sale with an open draft can't change its rep (its drafts can change only inside save_invoice)
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  v_err := NULL;
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    PERFORM set_order_salesman(v_order, v_rep2, 'smk-orep-d0-' || v_suffix);
+    RESET ROLE;
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  RESET ROLE;
+  IF v_err IS NULL OR v_err NOT LIKE 'ORDER_REP_SPLIT_LOCKED%' THEN
+    v_fails := v_fails || ' (D) a Bill Split sale with a draft changed its rep: ' || COALESCE(v_err, 'it worked') || ';';
+  END IF;
+
+  -- H: a plain sale's draft follows a rep change (an over-the-counter sale: one customer, no split)
+  INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id)
+    VALUES ('SMK-OREP-H-' || v_suffix, v_customer, CURRENT_DATE, 'confirmed', v_rep) RETURNING id INTO v_order;
+  PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+  INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+    total_units_needed, total_price, quantity_delivered, quantity_remaining)
+    VALUES (v_order, v_product.id, '[SMOKE] order rep H', 'gal', v_product.current_cost + 1, v_product.current_cost,
+      10, (v_product.current_cost + 1) * 10, 0, 10) RETURNING id INTO v_line;
+  PERFORM set_config('app.crx_below_cost_operation', '', true);
+  INSERT INTO deliveries (delivery_number, order_id, customer_id, status, scheduled_date, created_by)
+    VALUES ('SMK-OREP-H-' || v_suffix, v_order, v_customer, 'scheduled', CURRENT_DATE, v_admin) RETURNING id INTO v_delivery;
+  INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
+    VALUES (v_delivery, v_line, v_product.id, 10, 'gal');
+  PERFORM confirm_delivery(v_delivery, v_admin, 'smk-orep-confirm-h-' || v_suffix);
+  PERFORM complete_delivery(v_delivery, 'No proof — recorded by office', v_admin, NULL, NULL, NULL,
+    'smk-orep-complete-h-' || v_suffix, NULL, 'no_proof', 'Rolled-back smoke; order rep H');
+  SELECT id INTO v_inv1 FROM invoices WHERE order_id = v_order AND status = 'draft' AND deleted_at IS NULL;
+  IF v_inv1 IS NULL OR (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep THEN
+    v_fails := v_fails || ' (H) a plain sale''s draft did not carry the sale''s rep;';
+  END IF;
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    v_res := set_order_salesman(v_order, v_rep2, 'smk-orep-h1-' || v_suffix);
+    RESET ROLE;
+    IF (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep2 OR (v_res ->> 'drafts_updated')::int <> 1 THEN
+      v_fails := v_fails || format(' (H) the draft did not follow the sale''s new rep: %s;', v_res);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (H) changing a plain sale''s rep failed: ' || SQLERRM || ';';
+  END;
+  RESET ROLE;
+
+  -- D: the office sets and clears a sale's rep (B's blank sale)
+  SELECT id INTO v_order FROM orders WHERE order_name = '[SMOKE] order rep B' AND order_date = CURRENT_DATE
+   ORDER BY created_at DESC LIMIT 1;
   UPDATE orders SET updated_at = now() - interval '1 day' WHERE id = v_order;
   BEGIN
     SET LOCAL ROLE authenticated;
@@ -135,7 +289,7 @@ BEGIN
   v_err := NULL;
   BEGIN  -- the same key with another rep is refused, not replayed
     SET LOCAL ROLE authenticated;
-    PERFORM set_order_salesman(v_order, COALESCE(v_rep2, v_admin), 'smk-orep-d1-' || v_suffix);
+    PERFORM set_order_salesman(v_order, v_rep2, 'smk-orep-d1-' || v_suffix);
     RESET ROLE;
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
   END;
@@ -206,6 +360,6 @@ BEGIN
   IF v_fails <> '' THEN
     RAISE EXCEPTION 'SMOKE_FAIL order rep:%', v_fails;
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK order rep: a rep''s New Order and a sale from a rep''s quote record the rep, an admin''s stays blank, and only an admin sets or clears a sale''s rep (audited, replay-safe, active reps only, not on a cancelled sale)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK order rep: a rep''s New Order records the rep, a sale from a quote records the quote''s rep (never the converter), an over-draw keeps the booking''s rep, the main customer''s draft follows the sale while a payer''s keeps its own, and only an admin sets or clears a sale''s rep (audited, replay-safe, active reps only, not on a cancelled sale)';
 END
 $smoke$;

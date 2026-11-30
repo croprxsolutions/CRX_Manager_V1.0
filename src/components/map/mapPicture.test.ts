@@ -27,6 +27,8 @@ describe('local map picture style', () => {
     try {
       watcher.start(map as never, 'google', undefined, fail, ready);
       map.on.mock.calls[0][1]({ sourceId: GOOGLE_PICTURE_SOURCE_ID, tile: { state: 'loaded' } });
+      watcher.start(map as never, 'google', undefined, fail, ready);
+      expect(map.on).toHaveBeenCalledTimes(2);
       watcher.start(map as never, 'usda', undefined, fail, ready);
       watcher.start(map as never, 'google', undefined, fail, ready);
       vi.advanceTimersByTime(6_000);

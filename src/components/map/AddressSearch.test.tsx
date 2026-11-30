@@ -77,6 +77,22 @@ describe('AddressSearch', () => {
     expect(onFocusChange).toHaveBeenLastCalledWith(false);
   });
 
+  it('keeps a keyboard Google pick inside search until its details resolve', async () => {
+    let resolveDetails: (response: Response) => void = () => undefined;
+    request.mockResolvedValueOnce(suggestions()).mockReturnValueOnce(new Promise<Response>((resolve) => { resolveDetails = resolve; }));
+    const onSelect = vi.fn();
+    render(<MapPictureContext.Provider value="google"><AddressSearch onSelect={onSelect} /></MapPictureContext.Provider>);
+    type('Synthetic keyboard query');
+    const result = await screen.findByRole('button', { name: 'Synthetic landmark' });
+    act(() => result.focus());
+    fireEvent.click(result, { detail: 0 });
+    expect(input()).toHaveFocus();
+    expect(request.mock.calls[1][1].signal?.aborted).toBe(false);
+    resolveDetails(Response.json({ id: placeId, location: { longitude: -93.5, latitude: 42.5 } }));
+    await waitFor(() => expect(onSelect).toHaveBeenCalledExactlyOnceWith(-93.5, 42.5));
+    expect(input()).not.toHaveFocus();
+  });
+
   it('shows explicit Mapbox choices for the original query after failed Google details', async () => {
     request.mockResolvedValueOnce(suggestions()).mockResolvedValueOnce(Response.json({}, { status: 429 }));
     const selected = vi.fn();

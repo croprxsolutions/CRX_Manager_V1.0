@@ -40,6 +40,7 @@ export function createPictureTileWatch() {
   let map: MapLibreMap | undefined;
   let pending: { key: string; cleanup: () => void } | undefined;
   let readyKey: string | undefined;
+  let displayedKey: string | undefined;
   const stop = () => {
     pending?.cleanup();
     pending = undefined;
@@ -49,15 +50,19 @@ export function createPictureTileWatch() {
     reset() {
       stop();
       readyKey = undefined;
+      displayedKey = undefined;
     },
     start(current: MapLibreMap, picture: MapPicture | null, raster: GoogleTileRaster | undefined, fail: (provider: PictureProvider) => void, ready: (provider: PictureProvider) => void) {
       if (map !== current) {
         stop();
         readyKey = undefined;
+        displayedKey = undefined;
         map = current;
       }
       const key = picture === 'google' ? `${picture}:${raster?.session.generation ?? ''}:${raster?.maxZoom ?? ''}` : undefined;
-      if (key === pending?.key) return;
+      const unchanged = key === displayedKey;
+      displayedKey = key;
+      if (key === pending?.key || (unchanged && key === readyKey)) return;
       stop();
       if (!key) return;
       const sourceId = GOOGLE_PICTURE_SOURCE_ID;
@@ -77,7 +82,10 @@ export function createPictureTileWatch() {
       }, GOOGLE_FIRST_TILE_TIMEOUT_MS);
       let deadline = key === readyKey ? undefined : startDeadline();
       const onTileLoading = (event: MapSourceDataEvent) => {
-        if (event.sourceId === sourceId && event.tile) deadline ??= startDeadline();
+        if (event.sourceId === sourceId && event.tile && !deadline) {
+          readyKey = undefined;
+          deadline = startDeadline();
+        }
       };
       pending = { key, cleanup: () => {
         clearTimeout(deadline);

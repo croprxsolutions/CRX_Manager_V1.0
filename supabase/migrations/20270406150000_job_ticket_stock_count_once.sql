@@ -1158,7 +1158,7 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
   -- An invoiced job keeps its tickets (Mason, 2026-11-29, Sol r10/r11): the rule of the blend_tickets job-link trigger
-  -- (20270317100000): the job's invoice, the invoice jobs.invoice_id names, or any of its tickets' blend invoice.
+  -- (20270317190000): the job's invoice, the invoice jobs.invoice_id names, or any of its tickets' blend invoice.
   IF v_job_id IS NOT NULL AND public._job_has_live_invoice_20270317(v_job_id) THEN
     RAISE EXCEPTION 'APPLICATION_RECORD_JOB_INVOICED: this blend ticket''s job is already invoiced. Correct it through billing (void the job''s invoice first), then undo the filing.'
       USING ERRCODE = 'P0001';
@@ -1430,7 +1430,7 @@ BEGIN
       FROM (VALUES
         ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '0fc4e07bd31e23a56c37ca7bf8c9301b', false),
         ('public._create_app_record_from_bt_replay_impl_20261015(uuid, uuid, text)', 'b02b90ae450623c35a4885ef748fc5a7', false),
-        ('public.reverse_application_record(uuid, text, uuid)', '0a047f415ef76214b0a17b9be0c59b66', true)
+        ('public.reverse_application_record(uuid, text, uuid)', '351d31024e8e8680497f44e50e0d9d0c', true)
       ) AS x(sig, md5, api)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(x.sig)
   LOOP

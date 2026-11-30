@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270405130000_job_ticket_stock_count_once: a job and the blend tickets linked to it take a
+ * Real-schema proof for 20270406150000_job_ticket_stock_count_once: a job and the blend tickets linked to it take a
  * product out of stock once (the larger claim), not twice; the later posting takes only the difference and is flagged.
  * Builds the baseline plus every migration before the candidate (shared undo-paths harness), then:
  *   BEFORE: a linked ticket plus its job take the same product twice (the bug).
@@ -23,7 +23,7 @@ import { spawn } from 'node:child_process';
 process.env.UNDO_PATHS_CONTAINER ||= `crx-countonce-${process.pid}-${Date.now().toString(36)}`;
 const { buildContainer, removeContainer, seedUsers, psql, scalar, docker, USERS, id, NAME, ROOT } = await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270405130000_job_ticket_stock_count_once.sql';
+const CANDIDATE = '20270406150000_job_ticket_stock_count_once.sql';
 const ROLLBACK = path.join(ROOT, 'scripts', 'smoke', 'job-ticket-stock-count-once-reverse.sql');
 const CUST = id('c1'), FIELD = id('c2'), CUST2 = id('c3');
 const PRE = { job: '3bd9dfe0729d8175ffbb1cf16b258b5c', bt: '0ad9a78b900cb953e0aa7d2a0d87bda0', rev: 'bb7b45f8dca986c9cf39b5b6a41aa75b', gen: '9bf10abef4830cd6b0ee3aea41c07469' };
@@ -395,7 +395,7 @@ try {
   ok(USERS.admin, reverseSql(T(33)));
   balance(33, 10, 'job invoice cancelled: the undo runs and the 2 come back');
   // Sol r11 gap 2: undone while unbilled, then the office invoices the job; the ticket can no longer leave the job
-  // (blend_tickets job-link trigger, 20270317100000), so it can't be billed a second time.
+  // (blend_tickets job-link trigger, 20270317190000), so it can't be billed a second time.
   seed(`UPDATE public.invoices SET status = 'draft' WHERE id = '${id('f033')}';`);
   refused(USERS.admin, `UPDATE public.blend_tickets SET job_id = NULL WHERE id = '${T(33)}';`, /BLEND_TICKET_INVOICED_JOB_LINK_LOCKED/);
   assert.equal(scalar(`SELECT job_id FROM public.blend_tickets WHERE id = '${T(33)}';`), J(33), 'undone ticket keeps its invoiced job');

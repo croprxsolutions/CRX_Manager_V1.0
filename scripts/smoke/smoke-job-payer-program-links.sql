@@ -1,0 +1,144 @@
+-- Run only on a disposable migrated database. The sentinel rolls back every fixture.
+DO $smoke$
+DECLARE
+  v_actor uuid;
+  v_driver uuid;
+  v_product uuid;
+  v_pricing jsonb;
+  v_owner uuid;
+  v_payer uuid;
+  v_field uuid;
+  v_job uuid;
+  v_record uuid;
+  v_owner_quote uuid;
+  v_payer_quote uuid;
+  v_owner_section uuid;
+  v_payer_section uuid;
+  v_other_section uuid;
+  v_result jsonb;
+  v_report jsonb;
+  v_tag text := substr(gen_random_uuid()::text, 1, 8);
+  v_season integer := public.current_season();
+  v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
+BEGIN
+  SELECT id INTO STRICT v_actor FROM public.profiles WHERE is_active AND role = 'admin' ORDER BY id LIMIT 1;
+  SELECT id INTO v_driver FROM public.profiles WHERE is_active AND role = 'driver' ORDER BY id LIMIT 1;
+  PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_actor,'role','authenticated')::text, true);
+  INSERT INTO public.products (product_name, unit_size, epa_registration, product_form, inventory_unit)
+    VALUES ('QA program product ' || v_tag, 'Gal', '999999-99999', 'liquid', 'Gal') RETURNING id INTO v_product;
+  v_pricing := public.preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object(
+    'product_id',v_product,'row_version',1,'pricing_mode','price_driven',
+    'new_cost','1.00','tier1_price','2.00','tier2_price','2.00','tier3_price','2.00'
+  )),v_actor,'payer-proof-price-preview-' || v_tag);
+  IF v_pricing->>'status' IS DISTINCT FROM 'previewed'
+     OR (v_pricing->>'apply_allowed')::boolean IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'SMOKE_SETUP pricing was not approved for the fixture: %',v_pricing;
+  END IF;
+  PERFORM public.apply_product_pricing_change_set((v_pricing->>'change_set_id')::uuid,
+    v_pricing->>'request_fingerprint',v_actor,'payer-proof-price-apply-' || v_tag);
+
+  INSERT INTO public.customers (farm_name) VALUES ('QA owner ' || v_tag) RETURNING id INTO v_owner;
+  INSERT INTO public.customers (farm_name) VALUES ('QA payer ' || v_tag) RETURNING id INTO v_payer;
+  INSERT INTO public.fields (customer_id, field_name, total_acres)
+    VALUES (v_owner, 'QA shared field ' || v_tag, 10) RETURNING id INTO v_field;
+  INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
+    VALUES ('SMOKE-LINK-OWNER-' || v_tag, v_owner, v_actor, true, v_season) RETURNING id INTO v_owner_quote;
+  INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
+    VALUES ('SMOKE-LINK-PAYER-' || v_tag, v_payer, v_actor, true, v_season) RETURNING id INTO v_payer_quote;
+  INSERT INTO public.quote_sections (quote_id, section_name, field_id)
+    VALUES (v_owner_quote, 'Owner plan', v_field) RETURNING id INTO v_owner_section;
+  INSERT INTO public.quote_sections (quote_id, section_name)
+    VALUES (v_payer_quote, 'Explicit payer plan') RETURNING id INTO v_payer_section;
+  INSERT INTO public.quote_sections (quote_id, section_name)
+    VALUES (v_payer_quote, 'Unselected payer plan') RETURNING id INTO v_other_section;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, acres, price_per_unit)
+    VALUES (v_owner_quote,v_owner_section,v_product,10,1),
+      (v_payer_quote,v_payer_section,v_product,10,1),
+      (v_payer_quote,v_other_section,v_product,10,1);
+  INSERT INTO public.jobs (job_number, customer_id, status, job_date, season, total_acres,
+      quote_id, quote_section_id, created_by)
+    VALUES ('SMOKE-LINK-' || v_tag, v_owner, 'scheduled', v_today, v_season + 1, 10,
+      v_owner_quote, v_owner_section, v_actor) RETURNING id INTO v_job;
+  INSERT INTO public.job_fields (job_id, field_id, acres_to_treat) VALUES (v_job,v_field,10);
+  INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary)
+    VALUES (v_job,v_field,v_owner,60,true), (v_job,v_field,v_payer,40,false);
+
+  SET LOCAL ROLE authenticated;
+  IF NOT public.get_job_payer_program_links(v_job) @>
+    jsonb_build_array(jsonb_build_object('payer_id',v_payer,'field_id',v_field,'section_id',NULL)) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL saved payer plan options missing';
+  END IF;
+  BEGIN
+    PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_owner_section,NULL,'wrong-' || v_tag);
+    RAISE EXCEPTION 'SMOKE_FAIL unrelated plan accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'PAYER_PROGRAM_PLAN_UNAVAILABLE' THEN RAISE; END IF;
+  END;
+  v_result := public.set_job_payer_program_link(v_job,v_field,v_payer,v_payer_section,NULL,'link-' || v_tag);
+  IF v_result IS DISTINCT FROM public.set_job_payer_program_link(v_job,v_field,v_payer,v_payer_section,NULL,'link-' || v_tag) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL same request did not replay exactly';
+  END IF;
+  BEGIN
+    PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_other_section,NULL,'stale-' || v_tag);
+    RAISE EXCEPTION 'SMOKE_FAIL stale selection replaced a link';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'PAYER_PROGRAM_LINK_CHANGED' THEN RAISE; END IF;
+  END;
+  SELECT item INTO STRICT v_result FROM jsonb_array_elements(public.get_program_completion(v_season)) AS rows(item)
+    WHERE item->>'section_id' = v_payer_section::text;
+  IF NOT (v_result @> '{"completed_acres":0,"job_count":0,"status":"not_started"}') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL a plan link counted unconfirmed work: %',v_result;
+  END IF;
+
+  RESET ROLE;
+  INSERT INTO public.job_applied_records (job_id, application_date, created_by, applied_acres)
+    VALUES (v_job,v_today,v_actor,4) RETURNING id INTO v_record;
+  INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres)
+    VALUES (v_record,v_field,4);
+  INSERT INTO public.job_applied_records (job_id, application_date, created_by, applied_acres)
+    VALUES (v_job,v_today,v_actor,5);
+
+  SET LOCAL ROLE authenticated;
+  v_report := public.get_program_completion(v_season);
+  IF NOT (v_report @> jsonb_build_array(
+    jsonb_build_object('section_id',v_owner_section,'completed_acres',4,'job_count',1),
+    jsonb_build_object('section_id',v_payer_section,'completed_acres',4,'job_count',1,'status','in_progress'),
+    jsonb_build_object('section_id',v_other_section,'completed_acres',0,'job_count',0)
+  )) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL linked work was omitted, counted twice, or credited to the wrong plan: %',v_report;
+  END IF;
+  IF v_driver IS NOT NULL THEN
+    PERFORM set_config('request.jwt.claim.sub', v_driver::text, true);
+    BEGIN
+      PERFORM public.get_job_payer_program_links(v_job);
+      RAISE EXCEPTION 'SMOKE_FAIL driver could read payer programs';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
+  END IF;
+
+  RESET ROLE;
+  UPDATE public.quotes SET deleted_at = now() WHERE id = v_payer_quote;
+  SET LOCAL ROLE authenticated;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(public.get_program_completion(v_season)) AS rows(item)
+      WHERE item->>'section_id' = v_payer_section::text) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL removed plan still appeared';
+  END IF;
+  RESET ROLE;
+  UPDATE public.quotes SET deleted_at = NULL WHERE id = v_payer_quote;
+  DELETE FROM public.job_field_shares WHERE job_id = v_job AND field_id = v_field AND customer_id = v_payer;
+  SET LOCAL ROLE authenticated;
+  SELECT item INTO STRICT v_result FROM jsonb_array_elements(public.get_program_completion(v_season)) AS rows(item)
+    WHERE item->>'section_id' = v_payer_section::text;
+  IF NOT (v_result @> '{"completed_acres":0,"job_count":0,"status":"not_started"}') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL a removed payer retained credit: %',v_result;
+  END IF;
+  PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,NULL,v_payer_section,'unlink-' || v_tag);
+  IF public.get_job_payer_program_links(v_job) <> '[]'::jsonb THEN
+    RAISE EXCEPTION 'SMOKE_FAIL inactive link did not clear';
+  END IF;
+
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
+END;
+$smoke$;

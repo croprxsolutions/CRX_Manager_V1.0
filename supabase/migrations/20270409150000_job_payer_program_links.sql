@@ -1,0 +1,320 @@
+-- STATUS: NOT APPLIED (local candidate).
+-- Explicit report-only attribution for a saved job field's paying farm.
+DO $preflight$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc
+    WHERE oid = to_regprocedure('public.get_program_completion(integer)')
+      AND md5(replace(prosrc, chr(13), '')) = 'a4bf0250cdd5ae2dd48589370b2afeec'
+  ) THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_REPORT_BASE_MISMATCH';
+  END IF;
+END;
+$preflight$;
+
+CREATE TABLE public.job_payer_program_links (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  job_id uuid NOT NULL REFERENCES public.jobs(id) ON DELETE CASCADE,
+  field_id uuid NOT NULL REFERENCES public.fields(id) ON DELETE CASCADE,
+  payer_id uuid NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
+  quote_id uuid NOT NULL REFERENCES public.quotes(id) ON DELETE CASCADE,
+  -- Quote save replaces sections inside one transaction. Keep the exact ID,
+  -- and check that it still belongs to the same quote before counting acres.
+  section_id uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (job_id, field_id, payer_id)
+);
+
+CREATE INDEX job_payer_program_links_section_idx
+  ON public.job_payer_program_links (section_id, quote_id);
+
+CREATE TRIGGER job_payer_program_links_updated_at
+BEFORE UPDATE ON public.job_payer_program_links
+FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+
+ALTER TABLE public.job_payer_program_links ENABLE ROW LEVEL SECURITY;
+CREATE POLICY job_payer_program_links_rpc_only ON public.job_payer_program_links
+  FOR ALL TO authenticated USING (false) WITH CHECK (false);
+REVOKE ALL ON TABLE public.job_payer_program_links FROM PUBLIC, anon, authenticated;
+
+CREATE FUNCTION public._require_job_payer_program_access()
+RETURNS void
+LANGUAGE plpgsql
+STABLE
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = auth.uid() AND p.is_active
+      AND (p.role = 'admin' OR (p.role = 'sales_rep'
+        AND NOT (COALESCE(p.denied_pages, ARRAY[]::text[]) && ARRAY['jobs', 'program-tracker'])))
+  ) THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_ACCESS_DENIED' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END;
+$function$;
+
+CREATE FUNCTION public._job_payer_program_options(p_job_id uuid)
+RETURNS TABLE (field_id uuid, payer_id uuid, quote_id uuid, section_id uuid, label text)
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $function$
+  SELECT s.field_id, s.customer_id, q.id, qs.id, q.quote_number || ' · ' || qs.section_name
+  FROM public.jobs j
+  LEFT JOIN public.quotes source ON source.id = j.quote_id
+  JOIN public.job_field_shares s ON s.job_id = j.id
+
+  JOIN public.quotes q ON q.customer_id = s.customer_id AND q.season = COALESCE(source.season, j.season)
+  JOIN public.quote_sections qs ON qs.quote_id = q.id
+  WHERE j.id = p_job_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'
+    AND s.customer_id <> j.customer_id AND s.split_pct > 0
+    AND EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id = j.id AND jf.field_id = s.field_id)
+    AND q.is_planned AND q.deleted_at IS NULL AND q.status NOT IN ('declined', 'expired', 'cancelled')
+    AND qs.id IS DISTINCT FROM j.quote_section_id
+    AND (qs.field_id IS NULL OR qs.field_id = s.field_id)
+$function$;
+
+REVOKE ALL ON FUNCTION public._require_job_payer_program_access() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._job_payer_program_options(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public.get_job_payer_program_links(p_job_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_rows jsonb;
+BEGIN
+  PERFORM public._require_job_payer_program_access();
+
+  WITH options AS MATERIALIZED (
+    SELECT * FROM public._job_payer_program_options(p_job_id)
+  ), keys AS (
+    SELECT options.field_id, options.payer_id FROM options
+    UNION
+    SELECT l.field_id, l.payer_id FROM public.job_payer_program_links l
+    JOIN public.jobs j ON j.id = l.job_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'
+    WHERE l.job_id = p_job_id
+  )
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'field_id', k.field_id, 'field_name', f.field_name, 'payer_id', k.payer_id, 'payer_name', c.farm_name,
+    'section_id', l.section_id,
+    'options', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', o.section_id, 'label', o.label) ORDER BY o.label, o.section_id)
+      FROM options o WHERE o.field_id = k.field_id AND o.payer_id = k.payer_id), '[]'::jsonb)
+  ) ORDER BY f.field_name, c.farm_name, k.field_id, k.payer_id), '[]'::jsonb)
+  INTO v_rows
+  FROM keys k
+  JOIN public.fields f ON f.id = k.field_id
+  JOIN public.customers c ON c.id = k.payer_id
+  LEFT JOIN public.job_payer_program_links l
+    ON l.job_id = p_job_id AND l.field_id = k.field_id AND l.payer_id = k.payer_id;
+
+  RETURN v_rows;
+END;
+$function$;
+
+CREATE FUNCTION public.set_job_payer_program_link(
+  p_job_id uuid, p_field_id uuid, p_payer_id uuid, p_section_id uuid,
+  p_expected_section_id uuid, p_idempotency_key text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_operation text := 'set_job_payer_program_link';
+  v_existing uuid;
+  v_quote_id uuid;
+  v_fingerprint text;
+  v_replay jsonb;
+  v_result jsonb;
+BEGIN
+  PERFORM public._require_job_payer_program_access();
+  IF NULLIF(btrim(p_idempotency_key), '') IS NULL THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
+  END IF;
+
+  v_fingerprint := md5(jsonb_build_array(
+    p_job_id, p_field_id, p_payer_id, p_section_id, p_expected_section_id
+  )::text);
+  -- Claim the replay key before taking the job lock, matching the save wrappers.
+  v_replay := public.check_idempotency_intent(p_idempotency_key, v_operation, v_actor, v_fingerprint);
+
+  PERFORM 1 FROM public.jobs j
+    WHERE j.id = p_job_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'
+    FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_JOB_UNAVAILABLE';
+  END IF;
+  IF v_replay IS NOT NULL THEN
+    RETURN v_replay->'result';
+  END IF;
+
+  SELECT l.section_id INTO v_existing FROM public.job_payer_program_links l
+    WHERE l.job_id = p_job_id AND l.field_id = p_field_id AND l.payer_id = p_payer_id;
+  IF v_existing IS DISTINCT FROM p_expected_section_id THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_LINK_CHANGED';
+  END IF;
+
+  IF p_section_id IS NOT NULL THEN
+    SELECT o.quote_id INTO v_quote_id
+    FROM public._job_payer_program_options(p_job_id) o
+    WHERE o.field_id = p_field_id AND o.payer_id = p_payer_id AND o.section_id = p_section_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'PAYER_PROGRAM_PLAN_UNAVAILABLE';
+    END IF;
+  END IF;
+
+  IF v_existing IS DISTINCT FROM p_section_id THEN
+    IF p_section_id IS NULL THEN
+      DELETE FROM public.job_payer_program_links l
+      WHERE l.job_id = p_job_id AND l.field_id = p_field_id AND l.payer_id = p_payer_id;
+    ELSE
+      INSERT INTO public.job_payer_program_links (job_id, field_id, payer_id, quote_id, section_id)
+      VALUES (p_job_id, p_field_id, p_payer_id, v_quote_id, p_section_id)
+      ON CONFLICT (job_id, field_id, payer_id) DO UPDATE
+        SET quote_id = EXCLUDED.quote_id, section_id = EXCLUDED.section_id;
+    END IF;
+
+    INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+    VALUES ('updated', CASE WHEN p_section_id IS NULL THEN 'Removed a paying farm program link'
+      ELSE 'Selected a paying farm program for confirmed acres' END, v_actor, 'job', p_job_id, p_payer_id);
+  END IF;
+
+  v_result := jsonb_build_object('success', true, 'section_id', p_section_id);
+  PERFORM public.save_idempotency(p_idempotency_key, v_operation, v_result);
+  UPDATE public.idempotency_keys
+    SET request_actor_id = v_actor, request_fingerprint = v_fingerprint
+    WHERE idempotency_key = p_idempotency_key AND operation = v_operation;
+  RETURN v_result;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.get_job_payer_program_links(uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_job_payer_program_links(uuid) TO authenticated;
+REVOKE ALL ON FUNCTION public.set_job_payer_program_link(uuid, uuid, uuid, uuid, uuid, text)
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.set_job_payer_program_link(uuid, uuid, uuid, uuid, uuid, text) TO authenticated;
+
+
+CREATE OR REPLACE FUNCTION public.get_program_completion(p_season integer DEFAULT NULL::integer)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_season integer;
+  v_result jsonb;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'AUTH_REQUIRED' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT (public.is_admin() OR public.is_sales_rep()) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only admins or sales reps can read program completion'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  v_season := COALESCE(p_season, public.current_season());
+
+  WITH planned AS (
+    SELECT q.customer_id, c.farm_name AS customer_name, q.id AS quote_id, q.quote_number,
+      qs.id AS section_id, qs.section_name AS program_name, qs.needed_by_date, qs.field_id,
+      COALESCE(MAX(qi.acres) FILTER (WHERE qi.acres >= 0 AND qi.acres < 'Infinity'::numeric), 0) AS planned_acres
+    FROM public.quotes q
+    JOIN public.customers c ON c.id = q.customer_id
+    JOIN public.quote_sections qs ON qs.quote_id = q.id
+    LEFT JOIN public.quote_items qi ON qi.section_id = qs.id
+    WHERE q.is_planned = true AND q.season = v_season AND q.deleted_at IS NULL
+      AND q.status NOT IN ('declined', 'expired', 'cancelled')
+    GROUP BY q.id, c.farm_name, qs.id
+  )
+  SELECT COALESCE(jsonb_agg(to_jsonb(result) ORDER BY result.customer_name, result.program_name), '[]'::jsonb)
+  INTO v_result
+  FROM (
+    SELECT p.customer_id, p.customer_name, p.quote_id, p.quote_number, p.section_id,
+      p.program_name, p.needed_by_date, p.planned_acres, progress.completed_acres,
+      CASE WHEN p.planned_acres > 0
+        THEN ROUND(progress.completed_acres / p.planned_acres * 100, 1)
+        ELSE 0 END AS completion_pct,
+      CASE
+        WHEN progress.job_count = 0 THEN 'not_started'
+        WHEN p.planned_acres > 0 AND progress.completed_acres >= p.planned_acres THEN 'completed'
+        ELSE 'in_progress'
+      END AS status,
+      progress.job_count,
+      (SELECT COUNT(*) FROM public.jobs j JOIN public.blend_tickets bt ON bt.job_id = j.id
+        WHERE j.quote_section_id = p.section_id AND j.deleted_at IS NULL)::integer AS blend_ticket_count,
+      COALESCE((SELECT SUM(inv.total_amount_cents)
+        FROM public.jobs j JOIN public.blend_tickets bt ON bt.job_id = j.id
+        JOIN public.invoices inv ON inv.blend_ticket_id = bt.id
+        WHERE j.quote_section_id = p.section_id AND j.deleted_at IS NULL
+          AND inv.status NOT IN ('voided', 'cancelled')), 0)::bigint AS invoiced_amount_cents
+    FROM planned p
+    CROSS JOIN LATERAL (
+      SELECT COUNT(*)::integer AS job_count,
+        COALESCE(SUM(applied.acres), 0) AS completed_acres
+      FROM public.jobs j
+      LEFT JOIN LATERAL (
+        SELECT SUM(COALESCE(applied_fields.acres,
+          CASE WHEN p.field_id IS NULL AND r.applied_acres >= 0
+            AND r.applied_acres < 'Infinity'::numeric THEN r.applied_acres END)) AS acres
+        FROM public.job_applied_records r
+        CROSS JOIN LATERAL (
+          -- A pass with field details uses those details. Only a fieldless
+          -- section can use a manual acreage total from a pass with no details.
+          SELECT SUM(CASE WHEN (p.field_id IS NULL OR f.field_id = p.field_id)
+            AND (field.customer_id = p.customer_id OR EXISTS (
+              SELECT 1 FROM public._job_transfer_shares_20270207(j.id) payer
+              WHERE payer.field_id = f.field_id AND payer.customer_id = p.customer_id AND payer.split_pct > 0
+            ))
+            AND f.applied_acres >= 0 AND f.applied_acres < 'Infinity'::numeric
+            THEN f.applied_acres ELSE 0 END) AS acres
+          FROM public.job_applied_record_fields f
+          JOIN public.fields field ON field.id = f.field_id
+          WHERE f.application_record_id = r.id
+        ) applied_fields
+        WHERE r.job_id = j.id
+      ) applied ON true
+      WHERE j.quote_section_id = p.section_id AND j.quote_id = p.quote_id
+        AND j.customer_id = p.customer_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'
+    ) direct_progress
+    LEFT JOIN LATERAL (
+      SELECT COUNT(DISTINCT l.job_id)::integer AS job_count, COALESCE(SUM(f.applied_acres), 0) AS completed_acres
+      FROM public.job_payer_program_links l
+      JOIN public.jobs j ON j.id = l.job_id
+      LEFT JOIN public.quotes source ON source.id = j.quote_id
+
+      JOIN public.job_applied_records r ON r.job_id = l.job_id
+      JOIN public.job_applied_record_fields f ON f.application_record_id = r.id AND f.field_id = l.field_id
+      WHERE l.quote_id = p.quote_id AND l.section_id = p.section_id AND l.payer_id = p.customer_id
+        AND j.deleted_at IS NULL AND j.status <> 'cancelled' AND j.customer_id <> l.payer_id
+        AND j.quote_section_id IS DISTINCT FROM l.section_id
+        AND COALESCE(source.season, j.season) = v_season
+        AND (p.field_id IS NULL OR p.field_id = l.field_id)
+        AND EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id = l.job_id AND jf.field_id = l.field_id)
+        AND f.applied_acres > 0 AND f.applied_acres < 'Infinity'::numeric
+        AND EXISTS (
+          SELECT 1 FROM public.job_field_shares s
+          WHERE s.job_id = l.job_id AND s.field_id = l.field_id
+            AND s.customer_id = l.payer_id AND s.split_pct > 0
+        )
+    ) payer_progress ON true
+    CROSS JOIN LATERAL (
+      SELECT direct_progress.job_count + payer_progress.job_count AS job_count,
+             direct_progress.completed_acres + payer_progress.completed_acres AS completed_acres
+    ) progress
+  ) result;
+
+  RETURN v_result;
+END;
+$function$;
+
+REVOKE EXECUTE ON FUNCTION public.get_program_completion(integer) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_program_completion(integer) TO authenticated, service_role;

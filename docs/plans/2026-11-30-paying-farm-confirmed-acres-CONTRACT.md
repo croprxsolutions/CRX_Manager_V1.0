@@ -1,0 +1,30 @@
+# Confirmed application acres for paying farms
+
+Staging base: c1ba223ee8e4c471712963bb33151544e2ef2931.
+
+## Outcome
+
+Mason approved an explicit plan choice on the job on November 30. When a farm pays for a confirmed application on another farm's field, staff can select that paying farm's plan for that job and field. The staging fixture has a ten-acre owner plan, a ten-acre payer plan, a 60/40 split and a confirmed four-acre pass. When the payer plan is linked, both plans must show four confirmed acres. The link changes no invoice, billing split, stock or application record.
+
+## Proposed behavior
+
+- Store one optional plan section for each job, field and paying customer. Use stable job and field IDs so ordinary job edits can replace location rows. Never infer a plan from a billing share or a name. Preserve the existing owner link.
+- Offer links for other customers with a positive saved share on a job field. Use a positive share saved on this job field in job_field_shares. Do not use changing field defaults. If the job has no saved split, the section asks staff to save that split first. Prefer the source quote's persisted season, then jobs.season. An eligible plan is marked planned, belongs to the payer and the same season, is not deleted and is not declined, expired or cancelled. It can name the same field or have no field. Refuse a different field.
+- Use the existing admin and sales rep boundary for Job Detail and Program Tracker. The database checks active role and required page access, derives relationships from saved records, refuses canceled or removed jobs, and compares the expected current link before writing. Each link RPC checks access to both Jobs and Program Tracker. Keep the shared report's existing access checks. A saved link has no foreign key to the section because quote save deletes and reinserts ordinary sections under the same ID. A changed field, removed section, removed job field, job reassignment to the paying farm or lost payer share makes the link inactive and visible for correction in its job. It grants no credit while inactive. Never automatically relink to a new ID. No automatic backfill. Links can be corrected on a completed job because this changes report attribution only.
+- Use a guarded read RPC for eligible links and plans, an actor- and intent-bound write RPC with a job-row lock and replay key, and the existing shared program-completion report. The table has row-level security, an explicit browser-deny policy, no browser grants, timestamps and an update trigger. Use the established audit log for link changes. Count each eligible confirmed field entry once and ignore pass-wide totals with no field details on the payer route. Include credited payer jobs in the plan's job count and progress status. Reject links back to the primary plan. Keep the ticket and invoiced values on their existing direct path because this is an acreage-only change.
+
+## Proof
+
+Reproduce the staging fixture locally, including the four-acre owner and payer results on both screens. Prove a wrong farm, wrong field, wrong season, stale form, ordinary quote rewrite, section replacement, removed plan, canceled job, fieldless pass and unconfirmed estimate create no false credit. Change and remove a saved payer, unlink a plan, retry the exact save and exercise denied roles. Reuse the confirmed-acres SQL smoke and local browser proof. Stage database support before the UI. Leave production alone.
+The migration must verify that the installed report is the reviewed predecessor and have a reverse SQL proof. Required Luna and Sol reviews, updated RPC types and a changelog entry apply.
+
+## Local evidence
+
+- The migration replayed on the checkout-specific Docker database. The smoke proves a four-acre confirmation credits both intended plans, an unselected plan gets zero, an application with no field acres does not credit the payer, and a lost payer share or removed plan stops counting. It also tests exact replay, stale selection, permission refusal and unlinking. All records roll back.
+- The local browser proved the real Job Detail picker can save, unlink, relink and survive a reload. Program Tracker showed four of ten acres in both intended rows and zero in the unselected row after navigating from Today.
+- The local reverse test restored the exact prior report fingerprint and rolled back the reversal.
+
+## Settled for Luna
+
+- Field Setup defaults are deliberately not enough to opt a payer into an explicit credit link. Use the split saved on that job to prevent nightly default changes from reassigning past progress. The UI tells staff to save a new split before refreshing plans.
+- Use a section locator checked against its stored quote instead of a section foreign key. Normal quote saves delete and reinsert the same section ID. Missing or incompatible sections remain visible as inactive on the job and grant no acres.

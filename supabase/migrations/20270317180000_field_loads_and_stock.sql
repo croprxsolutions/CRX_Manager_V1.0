@@ -996,12 +996,6 @@ BEGIN
       INTO v_product_name, v_stock_unit, v_product_form
       FROM public.products p WHERE p.id = v_product_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_PRODUCT_NOT_FOUND'; END IF;
-    -- A corrected line keeps its prior unit so the stock delta compares like units
-    -- even if the product's inventory unit changed since that revision.
-    IF v_source_snapshot AND v_previous_input.product_id = v_product_id
-       AND v_previous_input.stock_unit IS NOT NULL THEN
-      v_stock_unit := v_previous_input.stock_unit;
-    END IF;
     -- The product's inventory unit defines the ledger unit. The warehouse is selected
     -- independently and never taken from caller-supplied source fields.
     IF NULLIF(v_item->>'warehouse_id', '') IS NOT NULL THEN

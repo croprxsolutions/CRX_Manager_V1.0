@@ -21,6 +21,10 @@
  *   7 deliver   Edit, then deliver everything: the draft invoice's Herbicide cost is 3647 (before 4147) and a note-only
  *               re-save of the draft keeps it.
  *   8 commission The pending commission after case 1 follows the order profit: $160.30 (before $110.30).
+ *   6b          The approved $35.00 line saved back unchanged by the rep (only the Adjuvant changes): saves (before:
+ *               BELOW_COST_ADMIN_REQUIRED).
+ *  10 no cost   Herbicide's catalog cost becomes NULL; the admin changes only the Adjuvant: saves, $36.47 kept (before:
+ *               COST_BASIS_REQUIRED).
  *   9 guards    price_order on a rush order takes today's $41.47; Cancel Remaining after a partial delivery keeps
  *               $36.47; a line with an old zero cost takes today's $41.47 on an edit. Same in every phase.
  * Plus the A1 smoke chain (fails before, passes after) and every registered chain covering the order-edit and below-cost
@@ -46,7 +50,7 @@ const CANDIDATE = '20270410100000_order_edit_keeps_booked_cost.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'order-edit-keeps-cost-reverse.sql');
 const OWN_CHAIN = 'smoke-order-edit-keeps-cost.sql';
 const OLD_BODY = '0efb1da15a45b26a0d7f11b879744833';
-const NEW_BODY = 'ff7eba15c0a688599a32165841ba40d8';
+const NEW_BODY = '08d7269feadcd4c60882dd17aa3818e1';
 const { admin: ADMIN, rep: REP } = USERS;
 const RUN = Date.now().toString(36);
 const SECOND_ADMIN = '7c7a0000-0000-4000-8000-0000000000a6';
@@ -132,7 +136,7 @@ function booking(tag, herbPrice = 45) {
         CURRENT_DATE + 60);
     INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order) VALUES ('${s}', '${q}', 'Field A', 0);
     INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, current_cost, total_units_needed, unit_size, total_price)
-      VALUES ('${q}', '${s}', '${P.herb}', 0, ${herbPrice}, 36.47, 10, 'gal', ${herbPrice * 10}),
+      VALUES ('${q}', '${s}', '${P.herb}', 0, ${herbPrice}, 36.47, 10, 'gal', ${herbPrice} * 10),
              ('${q}', '${s}', '${P.adj}', 1, 8.00, 5.00, 20, 'gal', 160);`);
   const v = () => scalar(`SELECT row_version FROM public.quotes WHERE id = '${q}';`);
   ok(as(ADMIN, `SELECT public.create_quote_version('${q}', '${ADMIN}', 'presented', 'a1-send-${tag}', ${v()});`), 'send booking');
@@ -159,6 +163,7 @@ const setLine = (id, patch) => (items) => items.map((i) => (i.id === id ? { ...i
 const orderState = (order) => JSON.parse(scalar(`SELECT jsonb_build_object(
   'total_profit', (SELECT total_profit FROM public.orders WHERE id = '${order}'),
   'commission', (SELECT order_profit FROM public.commissions WHERE order_id = '${order}' AND status = 'pending' AND deleted_at IS NULL LIMIT 1),
+  'commission_amount', (SELECT commission_amount FROM public.commissions WHERE order_id = '${order}' AND status = 'pending' AND deleted_at IS NULL LIMIT 1),
   'lines', (SELECT jsonb_agg(jsonb_build_array(product_id, cost_per_unit::numeric(12,2), price_per_unit, trim_scale(total_units_needed)) ORDER BY id)
     FROM public.order_items WHERE order_id = '${order}'),
   'approvals', (SELECT count(*) FROM public.below_cost_approvals WHERE entity_id = '${order}'))::text;`));
@@ -185,7 +190,7 @@ const invoiceCost = (inv) => Number(scalar(`SELECT cost_cents FROM public.invoic
 function runAll(phase) {
   const t = (k) => `${phase}-${k}-${RUN}`;
   seedProducts(phase);
-  const b = Object.fromEntries(['mason', 'edited', 'swap', 'fake', 'drop', 'deliver', 'cancel', 'zero']
+  const b = Object.fromEntries(['mason', 'edited', 'swap', 'fake', 'drop', 'deliver', 'cancel', 'zero', 'nocost']
     .map((k) => [k, booking(t(k))]));
   b.untouched = booking(t('untouched'), 40);
   const out = { converted: line(b.mason.herb) };
@@ -222,7 +227,9 @@ function runAll(phase) {
       .map((i, n) => (n === 0 ? { ...i, below_cost_reason: 'A1 prover: matching a competitor' } : i)));
     const approval = JSON.parse(scalar(`SELECT coalesce(jsonb_agg(jsonb_build_array(locked_unit_cost_cents, unit_price_cents)), '[]')
       FROM public.below_cost_approvals WHERE entity_id = '${b.drop.order}' AND line_id = '${b.drop.herb}';`));
-    out.drop = { s0, rep, s1, noReason, s2, reason, approval, herb: line(b.drop.herb) };
+    // Sol r1: the approved $35.00 line, saved back unchanged by the rep while only the Adjuvant changes (Q1).
+    const resave = edit(REP, b.drop, t('drop-resave'), setLine(b.drop.adj, { total_units_needed: 25 }));
+    out.drop = { s0, rep, s1, noReason, s2, reason, approval, resave, herb: line(b.drop.herb) };
   }
   // 7: edit, deliver everything, re-save the draft with a note.
   {
@@ -253,7 +260,17 @@ function runAll(phase) {
       UPDATE public.order_items SET cost_per_unit = 0, cost_at_time_cents = NULL WHERE id = '${b.zero.herb}'; COMMIT;`);
     const zero = edit(ADMIN, b.zero, t('zero'), setLine(b.zero.adj, { total_units_needed: 25 }));
     out.guards = { priced: priced.status === 0 ? 'priced' : err(priced), rush: line(rushLine),
-      cancel: cancel.status === 0 ? 'closed' : err(cancel), cancelled: line(b.cancel.herb), zero, zeroLine: line(b.zero.herb) };
+      cancel: cancel.status === 0 ? 'closed' : err(cancel), cancelled: line(b.cancel.herb), zero, zeroLine: line(b.zero.herb),
+      closedOrder: scalar(`SELECT status || '/' || (SELECT trim_scale(sum(quantity_remaining)) FROM public.order_items WHERE order_id = '${b.cancel.order}')
+        FROM public.orders WHERE id = '${b.cancel.order}';`) };
+  }
+  // Sol r1: Herbicide's catalog cost becomes unusable (NULL, as old data can be); an edit of the Adjuvant only. Last in
+  // the phase: the catalog cost is put back after.
+  {
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.products SET current_cost = NULL WHERE id = '${P.herb}'; COMMIT;`);
+    const r = edit(ADMIN, b.nocost, t('nocost'), setLine(b.nocost.adj, { total_units_needed: 25 }));
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.products SET current_cost = 41.47 WHERE id = '${P.herb}'; COMMIT;`);
+    out.nocost = { r, herb: line(b.nocost.herb) };
   }
   return out;
 }
@@ -266,6 +283,8 @@ function show(label, r) {
   console.log(`[a1] ${label} 4 fake $1.00: ${e(r.fake.r)}; kept $${r.fake.herb.cost}, new $${r.fake.fresh.cost}`);
   console.log(`[a1] ${label} 5 untouched (rep): ${e(r.untouched.r)}; Herbicide $${r.untouched.herb.cost}`);
   console.log(`[a1] ${label} 6 drop: rep ${e(r.drop.rep)} | admin no reason ${e(r.drop.noReason)} | admin reason ${e(r.drop.reason)}; approvals ${JSON.stringify(r.drop.approval)}; Herbicide $${r.drop.herb.cost} at $${r.drop.herb.price}`);
+  console.log(`[a1] ${label} 6b approved line saved back unchanged (rep): ${e(r.drop.resave)}`);
+  console.log(`[a1] ${label} 10 no catalog cost: ${e(r.nocost.r)}; Herbicide $${r.nocost.herb.cost}`);
   console.log(`[a1] ${label} 7 deliver: ${e(r.deliver.r)}; invoice cost ${r.deliver.invoiced}; re-save ${r.deliver.resave} -> ${r.deliver.resaved}`);
   console.log(`[a1] ${label} 8 commission: $${r.mason.after.commission} (was $${r.mason.before.commission})`);
   console.log(`[a1] ${label} 9 guards: price_order ${r.guards.priced} at $${r.guards.rush.cost}; Cancel Remaining ${r.guards.cancel}, Herbicide $${r.guards.cancelled.cost}; zero-cost line ${e(r.guards.zero)} -> $${r.guards.zeroLine.cost}`);
@@ -287,6 +306,9 @@ function assertSame(r, when) {
   assert.equal(r.deliver.resaved, r.deliver.invoiced, `${when}: a note-only re-save keeps the invoiced cost`);
   assert.deepEqual([r.guards.priced, r.guards.rush.cost, r.guards.rush.cents], ['priced', '41.47', 4147], `${when}: price_order takes today's cost (Q2)`);
   assert.deepEqual([r.guards.cancel, r.guards.cancelled.cost, r.guards.cancelled.cents], ['closed', '36.47', 3647], `${when}: Cancel Remaining keeps the cost`);
+  assert.equal(r.guards.closedOrder, 'fulfilled/0', `${when}: Cancel Remaining closed the order with nothing remaining`);
+  assert.deepEqual([r.mason.after.commission_amount, r.mason.after.commission], [r.mason.after.total_profit, r.mason.after.total_profit],
+    `${when}: the pending commission (rep 100%) is paid on the order profit`);
   assert.equal(r.guards.zero.ok, true, `${when}: zero-cost edit ${r.guards.zero.error}`);
   assert.deepEqual([r.guards.zeroLine.cost, r.guards.zeroLine.cents], ['41.47', 4147], `${when}: an old zero-cost line takes today's cost`);
 }
@@ -301,6 +323,8 @@ function assertBroken(r, when) {
   assert.match(r.drop.noReason.error ?? '', /^BELOW_COST_REASON_REQUIRED:.*"locked_unit_cost_cents": 4147/, `${when}: judged against today's cost`);
   assert.deepEqual(r.drop.approval, [[4147, 3500]], `${when}: approval logged against today's cost`);
   assert.equal(r.deliver.invoiced, 4147, `${when}: the invoice bills the re-costed line`);
+  assert.match(r.drop.resave.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: the approved line is judged again on the rep's save`);
+  assert.match(r.nocost.r.error ?? '', /^COST_BASIS_REQUIRED:/, `${when}: an unusable catalog cost stops every edit`);
   assertSame(r, when);
 }
 function assertFixed(r) {
@@ -319,6 +343,9 @@ function assertFixed(r) {
   assert.deepEqual(r.drop.approval, [[3647, 3500]], 'the approval is logged against the kept cost');
   assert.deepEqual([r.drop.herb.cost, Number(r.drop.herb.price)], ['36.47', 35], 'saved at $35.00 on the kept cost');
   assert.equal(r.deliver.invoiced, 3647, 'the invoice line carries the kept $36.47');
+  assert.equal(r.drop.resave.ok, true, `an approved line saved back unchanged is not re-judged: ${r.drop.resave.error}`);
+  assert.equal(r.nocost.r.ok, true, `a kept line needs no catalog cost: ${r.nocost.r.error}`);
+  assert.deepEqual([r.nocost.herb.cost, r.nocost.herb.cents], ['36.47', 3647]);
   assertSame(r, 'AFTER');
 }
 

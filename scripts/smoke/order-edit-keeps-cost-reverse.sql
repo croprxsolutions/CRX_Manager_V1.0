@@ -8,6 +8,9 @@ CREATE TEMP TABLE order_edit_keeps_cost_reverse_tx ON COMMIT DROP AS SELECT pg_c
 
 DO $preflight$
 BEGIN
+  -- One replacement of this function at a time: a second apply (or the reverse) waits here, then its pin below sees
+  -- the body the first one committed and refuses.
+  PERFORM pg_advisory_xact_lock(hashtext('crx:public._enforce_below_cost_line'));
   IF to_regclass('pg_temp.order_edit_keeps_cost_reverse_tx') IS NULL
      OR (SELECT transaction_id FROM pg_temp.order_edit_keeps_cost_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'ORDER_EDIT_KEEPS_COST_REVERSE_DRIFT: apply this file as one transaction';
@@ -15,8 +18,9 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.pronamespace = 'public'::regnamespace
          AND p.proname = '_enforce_below_cost_line'
-         AND md5(replace(p.prosrc, chr(13), '')) = 'ff7eba15c0a688599a32165841ba40d8'
+         AND md5(replace(p.prosrc, chr(13), '')) = '08d7269feadcd4c60882dd17aa3818e1'
          AND p.pronargs = 0 AND p.proowner = 'postgres'::regrole AND p.prosecdef
+         AND p.provolatile = 'v' AND p.proparallel = 'u' AND NOT p.proisstrict AND NOT p.proleakproof
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
          AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
                      FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1)
@@ -24,10 +28,15 @@ BEGIN
      OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = '_enforce_below_cost_line') <> 1 THEN
     RAISE EXCEPTION 'ORDER_EDIT_KEEPS_COST_REVERSE_DRIFT: the A1 body is not the one installed, or its header or grants changed';
   END IF;
+  -- BEFORE INSERT OR UPDATE OF product_id, price_per_unit, total_units_needed, FOR EACH ROW, no WHEN, enabled.
   IF NOT EXISTS (SELECT 1 FROM pg_trigger t
        WHERE t.tgrelid = 'public.order_items'::regclass AND t.tgname = 'zz_crx_below_cost_order_items'
-         AND t.tgfoid = 'public._enforce_below_cost_line()'::regprocedure AND t.tgenabled = 'O') THEN
-    RAISE EXCEPTION 'ORDER_EDIT_KEEPS_COST_REVERSE_DRIFT: the zz_crx_below_cost_order_items trigger is missing or disabled';
+         AND t.tgfoid = 'public._enforce_below_cost_line()'::regprocedure AND t.tgenabled = 'O'
+         AND t.tgtype = 23 AND t.tgqual IS NULL
+         AND ARRAY(SELECT a.attname::text FROM unnest(t.tgattr::int2[]) k JOIN pg_attribute a
+                    ON a.attrelid = t.tgrelid AND a.attnum = k ORDER BY 1)
+             = ARRAY['price_per_unit', 'product_id', 'total_units_needed']) THEN
+    RAISE EXCEPTION 'ORDER_EDIT_KEEPS_COST_REVERSE_DRIFT: the zz_crx_below_cost_order_items trigger is missing, disabled or not BEFORE INSERT OR UPDATE OF product_id, price_per_unit, total_units_needed FOR EACH ROW';
   END IF;
   PERFORM set_config('crx.oekc_acl', (SELECT coalesce(proacl::text, '') FROM pg_proc
     WHERE oid = 'public._enforce_below_cost_line()'::regprocedure), true);
@@ -459,7 +468,7 @@ BEGIN
        WHERE p.oid = 'public._enforce_below_cost_line()'::regprocedure
          AND md5(replace(p.prosrc, chr(13), '')) = '0efb1da15a45b26a0d7f11b879744833'
          AND p.proowner = 'postgres'::regrole AND p.prosecdef
-         AND p.provolatile = 'v' AND NOT p.proisstrict AND NOT p.proleakproof AND NOT p.proretset
+         AND p.provolatile = 'v' AND p.proparallel = 'u' AND NOT p.proisstrict AND NOT p.proleakproof AND NOT p.proretset
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]) <> 1 THEN
     RAISE EXCEPTION 'ORDER_EDIT_KEEPS_COST_REVERSE_DRIFT: _enforce_below_cost_line is not the restored 20270315073100 body, or its header changed';
   END IF;

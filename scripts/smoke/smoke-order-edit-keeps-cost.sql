@@ -127,13 +127,13 @@ BEGIN
     PERFORM update_order_items(v_order, jsonb_build_array(v_i1, v_i2 || '{"total_units_needed": 25}'::jsonb),
       v_admin, 'smk-a1-edit-a-' || v_suffix, (SELECT row_version FROM orders WHERE id = v_order));
   EXCEPTION WHEN OTHERS THEN
-    v_fails := v_fails || ' (A) the edit was refused: ' || left(SQLERRM, 80) || ';';
+    v_fails := v_fails || ' (A) the edit was refused: ' || COALESCE(left(SQLERRM, 80), '') || ';';
   END;
   IF (SELECT cost_per_unit FROM order_items WHERE id = v_l1) IS DISTINCT FROM 36.47
      OR (SELECT cost_at_time_cents FROM order_items WHERE id = v_l1) IS DISTINCT FROM 3647
      OR (SELECT profit FROM order_items WHERE id = v_l1) IS DISTINCT FROM 85.30 THEN
     v_fails := v_fails || ' (A) the untouched line was re-costed to $'
-      || (SELECT cost_per_unit::numeric(12,2) FROM order_items WHERE id = v_l1) || ';';
+      || COALESCE((SELECT cost_per_unit::numeric(12,2)::text FROM order_items WHERE id = v_l1), 'NULL') || ';';
   END IF;
   IF (SELECT total_profit FROM orders WHERE id = v_order) IS DISTINCT FROM 160.30
      OR (SELECT order_profit FROM commissions WHERE order_id = v_order AND status = 'pending' AND deleted_at IS NULL LIMIT 1) IS DISTINCT FROM 160.30 THEN
@@ -154,7 +154,7 @@ BEGIN
           'cost_per_unit', 1.00, 'price_per_unit', 6.00, 'total_units_needed', 5)),
       v_admin, 'smk-a1-edit-b-' || v_suffix, (SELECT row_version FROM orders WHERE id = v_order));
   EXCEPTION WHEN OTHERS THEN
-    v_fails := v_fails || ' (B) the edit was refused: ' || left(SQLERRM, 80) || ';';
+    v_fails := v_fails || ' (B) the edit was refused: ' || COALESCE(left(SQLERRM, 80), '') || ';';
   END;
   IF (SELECT cost_per_unit FROM order_items WHERE id = v_l1) IS DISTINCT FROM 36.47
      OR (SELECT profit FROM order_items WHERE id = v_l1) IS DISTINCT FROM 114.36 THEN
@@ -177,7 +177,7 @@ BEGIN
     PERFORM update_order_items(v_order, jsonb_build_array(v_i1) || v_i2, v_admin, 'smk-a1-edit-d-' || v_suffix,
       (SELECT row_version FROM orders WHERE id = v_order));
   EXCEPTION WHEN OTHERS THEN
-    v_fails := v_fails || ' (D) the swap was refused: ' || left(SQLERRM, 80) || ';';
+    v_fails := v_fails || ' (D) the swap was refused: ' || COALESCE(left(SQLERRM, 80), '') || ';';
   END;
   IF (SELECT cost_per_unit FROM order_items WHERE id = v_l1) IS DISTINCT FROM 12.00
      OR (SELECT cost_at_time_cents FROM order_items WHERE id = v_l1) IS DISTINCT FROM 1200 THEN
@@ -201,7 +201,7 @@ BEGIN
     v_fails := v_fails || ' (E) a $35.00 price under the kept cost was saved by the rep;';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'BELOW_COST_ADMIN_REQUIRED:%' OR SQLERRM LIKE '%locked_unit_cost_cents%' THEN
-      v_fails := v_fails || ' (E) refused with the wrong error: ' || left(SQLERRM, 80) || ';';
+      v_fails := v_fails || ' (E) refused with the wrong error: ' || COALESCE(left(SQLERRM, 80), '') || ';';
     END IF;
   END;
 

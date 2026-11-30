@@ -10,8 +10,8 @@
  * (SET CONSTRAINTS ALL IMMEDIATE) and rolled back:
  *   BEFORE: a line priced  against 0 cost is refused BELOW_COST_CONTEXT_REQUIRED with no operation (the bug).
  *   AFTER:  contract proof cases 1-10b (listed, approved under the list window's marker, logged per line; rep refused
- *           without cost; cost change re-asks; price raised saves with no approval; mixed /usr/bin/bash + below-cost ticket in three
- *           windows; two growers; fee; at cost; /usr/bin/bash only; STALE shapes; one product /usr/bin/bash for one grower and below cost
+ *           without cost; cost change re-asks; price raised saves with no approval; mixed $0 + below-cost ticket in three
+ *           windows; two growers; fee; at cost; $0 only; STALE shapes; one product $0 for one grower and below cost
  *           for the other). Then the reverse script restores the old body.
  *
  * Run: node scripts/smoke/prove-blend-invoice-below-cost-lines-approvable-real-schema.mjs   (needs Docker)

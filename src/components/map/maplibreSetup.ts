@@ -48,14 +48,11 @@ if (typeof document !== 'undefined' && !document.getElementById('crx-maplibre-st
   style.textContent = `${mapLibreCss}\n${scopeDrawCss(drawCss)}
     .crx-mapbox-logo { display: inline-block; vertical-align: middle; width: 88px; height: 23px; margin-right: 4px; background: url(${JSON.stringify(mapboxLogoUrl)}) no-repeat center / contain; }
     .crx-mapbox-logo-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-    @media (min-width: 481px) {
-      .crx-field-setup-drawing .crx-map-layer-toggle { bottom: 156px; }
-    }
     @media (max-width: 480px) {
       .crx-map-picture-notice { top: 140px; max-width: calc(100% - 20px); }
       .crx-field-setup-drawing .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib { margin-bottom: 180px !important; }
       .crx-field-setup-drawing .crx-google-picture-credit { bottom: 180px; }
-      .crx-field-setup-drawing .maplibregl-ctrl-top-right { top: 40px; }
+      .crx-field-setup-drawing .maplibregl-ctrl-top-right { top: 68px; }
     }`;
   document.head.append(style);
 }

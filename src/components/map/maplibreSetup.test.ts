@@ -6,8 +6,8 @@ describe('MapLibre phone drawing offsets', () => {
     const css = document.getElementById('crx-maplibre-styles')?.textContent ?? '';
 
     expect(css).toMatch(/\.crx-field-setup-drawing\s+\.maplibregl-ctrl-bottom-right\s+\.maplibregl-ctrl-attrib\s*\{[^}]*margin-bottom:\s*180px\s*!important/);
-    expect(css).toMatch(/\.crx-field-setup-drawing\s+\.maplibregl-ctrl-top-right\s*\{[^}]*top:\s*40px/);
-    expect(css).not.toMatch(/(?:^|\})\s*\.maplibregl-ctrl-top-right\s*\{[^}]*top:\s*40px/);
+    expect(css).toMatch(/\.crx-field-setup-drawing\s+\.maplibregl-ctrl-top-right\s*\{[^}]*top:\s*68px/);
+    expect(css).not.toMatch(/(?:^|\})\s*\.maplibregl-ctrl-top-right\s*\{[^}]*top:\s*68px/);
     expect(css).not.toMatch(/(?:^|\})\s*\.maplibregl-ctrl-bottom-right\s+\.maplibregl-ctrl-attrib\s*\{[^}]*margin-bottom:\s*180px/);
   });
 });

@@ -80,7 +80,7 @@ export default function MapContainer({
           </MapPictureContext.Provider>
         </MapContainerContext.Provider>
       </Map>
-      {interactive && <LayerToggle activeLayer={mapPicture.displayedPicture} mapboxAvailable={mapPicture.mapboxAvailable}
+      {interactive && mapPicture.googleAvailable && <LayerToggle activeLayer={mapPicture.displayedPicture} mapboxAvailable={mapPicture.mapboxAvailable}
         googleAvailable={mapPicture.googleAvailable} onChange={mapPicture.selectPicture} />}
       <MapPictureNotice message={mapPicture.notice} onRetry={interactive ? mapPicture.retryGoogle : undefined} />
     </div>

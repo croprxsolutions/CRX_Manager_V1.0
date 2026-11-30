@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270321100000_m8_office_role.sql (M8: the Office role for billing staff; billing scenarios
+ * Real-schema proof for 20270405130000_m8_office_role.sql (M8: the Office role for billing staff; billing scenarios
  * B18 and B19). Written first: on staging's schema the office role does not exist (the role list and Settings refuse
  * it), which this script asserts before applying M8.
  *
@@ -35,7 +35,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, seed, attempt, asUser, signIn, id, USERS, ROOT, NAME, docker, psql, scalar } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270321100000_m8_office_role.sql';
+const CANDIDATE = '20270405130000_m8_office_role.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'm8-office-role-reverse.sql'));

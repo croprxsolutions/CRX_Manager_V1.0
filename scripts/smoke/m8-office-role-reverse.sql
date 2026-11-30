@@ -1,4 +1,4 @@
--- Reverse of 20270321100000_m8_office_role.sql (M8, the Office role). Run as its own reviewed migration only.
+-- Reverse of 20270405130000_m8_office_role.sql (M8, the Office role). Run as its own reviewed migration only.
 -- Restores the 39 function bodies and 25 row rules M8 changed (byte-identical, md5 pinned), drops is_office(),
 -- is_billing_staff(), require_billing_staff() and require_admin_sales_rep_or_office(), and takes 'office' out of
 -- profiles_role_check. Refuses while any profile has the office role: give that user another role first, so nobody

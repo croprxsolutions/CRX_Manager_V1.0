@@ -9,13 +9,14 @@
 --   the 4 against the billed 6 (oldest posted lot first) and Bill the rest still offers the 4, so a grower who follows
 --   Mason's rule is billed 6, credited 4 and pays for 2 of the 6 he kept.
 --
--- WHAT (Taha, 30 Nov: Q1 a return comes off the unbilled units first; Q4 only received or credited returns count):
+-- WHAT (Taha, 30 Nov: Q1 a return comes off the unbilled units first; Q4 approved or later returns count, decided after
+--   Sol r1 so Bill the rest never offers units a return holds):
 --   1. _return_unbilled_first_20270317: per order line, the units delivered and on no live invoice, less the units on
 --      no invoice every other live return already holds. A return takes these first; they get no lot and no credit.
 --      None for a split payer (it returns only what it was billed, Mason's #1010 rule) or for a caller who cannot read
 --      every live invoice of the sale (Sol r1 M13 on A2: never learn whether a hidden invoice bills them).
---   2. delivery_billing_remainders: the units of received or credited returns that were on no invoice come off the
---      order line's deliveries, newest completed first, each capped at its own unbilled units; the cents telescope as
+--   2. delivery_billing_remainders: the units of approved, received or credited returns that were on no invoice come
+--      off the order line's deliveries, newest completed first, each capped at its own unbilled units; the cents telescope as
 --      before (unbilled_cents and #2763's order_rest_cents), from the units billed. Every reader follows with no change:
 --      Unbilled, the dashboard counts, Office Cockpit, Integrity Cleanup, Delivery Detail, and
 --      create_invoice_for_unbilled_delivery, whose scope check (units and cents the screen showed) binds the new figures
@@ -40,7 +41,9 @@
 --   units an earlier, cancelled return held (H3; A2's _return_price_from_invoice_lines_20270315 re-emitted, a staff pick
 --   included); a product-only draft line holds a return as Bill the rest counts it (H6); the reverse is refused while
 --   a live return holds units that were on no invoice, and outside one transaction, and pins X9's bodies (H7, #14, #15).
---   Open for Taha (H4, H5): which bill credits units a return took off unbilled that were billed before it was received.
+--   H4, H5 (Taha, 30 Nov, option c): Bill the rest subtracts approved returns too, so the units a return holds are never
+--   billed meanwhile through it (no credit at another invoice's rate, no credit against a draft voided later). A staff
+--   pick is priced again at receipt while units on no invoice are free; a return whose units went onto a draft waits.
 --
 -- ROLLBACK (its own reviewed migration): scripts/smoke/bill-rest-minus-returns-reverse.sql, refused while a live return
 --   holds units that were on no invoice, re-emits the A2 and A4 bodies and #2763's view exactly (proved byte for byte),
@@ -110,7 +113,8 @@ $function$;
 
 -- The units of every live return of one order line (not rejected or cancelled; p_exclude_return_id aside) that came
 -- off its units on no invoice: a line priced from invoice lines with fewer recorded parts than units. The view counts
--- the same, for received or credited returns only (Taha, 30 Nov Q4).
+-- the same for approved, received or credited returns (Taha, 30 Nov: Q4 approved or later, so Bill the rest never offers
+-- units a return holds).
 CREATE FUNCTION public._return_units_on_no_invoice_20270317(p_order_id uuid, p_order_item_id uuid, p_exclude_return_id uuid)
  RETURNS numeric
  LANGUAGE sql
@@ -239,7 +243,8 @@ WITH delivered AS (
          sum(s.b1 + s.b2 + s.b3 + s.b4) OVER (PARTITION BY s.order_item_id) AS line_billed_qty
     FROM step4 s
 ), returned AS (
-  -- X9 (Mason 26 Nov; Taha 30 Nov Q1, Q4): units of received or credited returns that came off the line's units on no
+  -- X9 (Mason 26 Nov; Taha 30 Nov Q1, Q4 as decided after Sol r1: approved or later): units of approved, received or
+  -- credited returns that came off the line's units on no
   -- invoice (a line priced from invoice lines with fewer recorded parts than units; _return_units_on_no_invoice_20270317
   -- counts the same for every live return)
   SELECT rr.order_id, ri.order_item_id,
@@ -247,7 +252,7 @@ WITH delivered AS (
                                                WHERE src.return_item_id = ri.id), 0), 0)) AS qty
     FROM public.return_items ri
     JOIN public.returns rr ON rr.id = ri.return_id
-   WHERE rr.deleted_at IS NULL AND rr.status IN ('received', 'credited')
+   WHERE rr.deleted_at IS NULL AND rr.status IN ('approved', 'received', 'credited')
      AND ri.priced_from = 'invoice_lines' AND ri.order_item_id IS NOT NULL AND rr.order_id IS NOT NULL
    GROUP BY rr.order_id, ri.order_item_id
 ), netted AS (
@@ -291,11 +296,11 @@ SELECT c.delivery_id, c.order_id, c.order_item_id, c.product_id, c.delivered_qty
                    (c.line_billed_qty + c.order_unbilled_through - c.rest_qty, -1)) v(qty, sign)
   ) y;
 COMMENT ON VIEW public.delivery_billing_remainders IS
-  'A4: per completed delivery, order line and product, units delivered, billed (product lines on active non-credit invoices) and not billed, with the cents billing the rest would add (unbilled_cents: this delivery''s rest alone; order_rest_cents: its share of the order''s whole rest, so an order''s rows add up to what Bill the rest drafts on a whole-order invoice). X9: units of received or credited returns that were on no invoice are not billed (unbilled_qty = delivered - billed - those). Read under the reader''s own row policies (security_invoker).';
+  'A4: per completed delivery, order line and product, units delivered, billed (product lines on active non-credit invoices) and not billed, with the cents billing the rest would add (unbilled_cents: this delivery''s rest alone; order_rest_cents: its share of the order''s whole rest, so an order''s rows add up to what Bill the rest drafts on a whole-order invoice). X9: units of approved, received or credited returns that were on no invoice are not billed (unbilled_qty = delivered - billed - those). Read under the reader''s own row policies (security_invoker).';
 COMMENT ON COLUMN public.delivery_billing_remainders.order_rest_cents IS
   'Audit 2026-11-30 (#2666): this row''s share of billing the order''s whole rest; the rows of one order add up to the cents create_invoice_for_unbilled_delivery drafts for rest_order.';
 COMMENT ON COLUMN public.delivery_billing_remainders.unbilled_qty IS
-  'X9 (Mason 26 Nov): delivered less billed less the units of received or credited returns that were on no invoice (newest completed delivery first). Bill the rest bills exactly these.';
+  'X9 (Mason 26 Nov; Taha 30 Nov): delivered less billed less the units of approved, received or credited returns that were on no invoice (newest completed delivery first). Bill the rest bills exactly these.';
 
 -- 3. (X9) A return takes the units on no invoice first ------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public._return_store_lot_allocation_20270315(p_return_item_id uuid, p_pick uuid DEFAULT NULL)
@@ -1099,7 +1104,7 @@ BEGIN
   IF (SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod), ',' ORDER BY attnum)
         FROM pg_attribute WHERE attrelid = 'public.delivery_billing_remainders'::regclass AND attnum > 0 AND NOT attisdropped)
        IS DISTINCT FROM 'delivery_id:uuid,order_id:uuid,order_item_id:uuid,product_id:uuid,delivered_qty:numeric,billed_qty:numeric,unbilled_qty:numeric,line_billed_qty:numeric,unbilled_cents:bigint,order_rest_cents:bigint'
-     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM 'a9242c4668fbaa36ec58fc5ed9e54e46'
+     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM '2d9941ec4cee460dab616cb512385fa0'
      OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[]
      OR has_table_privilege('anon', 'public.delivery_billing_remainders', 'SELECT')
      OR NOT has_table_privilege('authenticated', 'public.delivery_billing_remainders', 'SELECT')

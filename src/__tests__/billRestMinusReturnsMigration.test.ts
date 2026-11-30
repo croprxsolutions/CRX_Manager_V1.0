@@ -47,9 +47,9 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
     expect(b).toContain('v_qty + v_held, NULL) a), 0) < v_qty + v_held');
   });
 
-  it('only received or credited returns come off Bill the rest (Q4); every live return holds units for the allocator', () => {
+  it('approved or later returns come off Bill the rest (Q4, Taha 30 Nov); every live return holds units for the allocator', () => {
     const v = MIGRATION.slice(MIGRATION.indexOf('CREATE OR REPLACE VIEW public.delivery_billing_remainders'));
-    expect(v).toContain("rr.status IN ('received', 'credited')");
+    expect(v).toContain("rr.status IN ('approved', 'received', 'credited')");
     expect(v).toContain('ORDER BY b.completed_at DESC, b.delivery_id DESC');
     expect(body(MIGRATION, '_return_units_on_no_invoice_20270317')).toContain("rr.status NOT IN ('rejected', 'cancelled')");
   });

@@ -6,7 +6,8 @@
 --
 -- Mason (26 Nov): units returned before they are billed come off what is still owed when someone clicks Bill the
 -- rest. Taha (30 Nov, Q1): a return comes off the line's unbilled units first; only the rest is credited from the
--- posted lines (A2's oldest first). Q4: only received or credited returns come off Bill the rest.
+-- posted lines (A2's oldest first). Q4 (decided after Sol r1): approved, received or credited returns come off Bill
+-- the rest.
 --
 --   1  10 delivered, the invoice lowered to 6 and posted, 4 returned: the return is $0, nothing is left to bill once
 --      it is received, it closes credited at $0 with no memo, and Bill the rest is refused. (A2 alone: a $187.20
@@ -18,12 +19,13 @@
 --      the rest drafts exactly that.
 --   4  Bill the rest after a return: the screen read 4 for $187.20, then 3 were received: that click is refused
 --      (UNBILLED_SCOPE_CHANGED); the new 1 for $46.80 drafts; the return closes at $0. Billed 7, kept 7.
---   5  A return made, then the rest billed before it is received (Q4: an approved return changes nothing): at receipt
---      the units are priced from the lines that now bill them, oldest first, and credited ($187.20).
+--   5  Sol r1 H4/H5 (Taha, 30 Nov, option c: approved or later returns come off Bill the rest): an approved return holds
+--      the 4 unbilled units, so Bill the rest cannot bill them meanwhile (not at the order's new $50, not as a draft that
+--      could be voided after a credit); received, it closes at $0 and the sale bills the 6 kept.
 --   6  Two open returns never take the same unbilled units: the first takes the 4 ($0), the second is credited
 --      from the posted line ($187.20); once both are received nothing is left to bill.
---   7  A cancelled return gives its units back: an approved return leaves Bill the rest at 4, and once cancelled a new
---      return takes those 4 again ($0).
+--   7  An approved return holds its units off Bill the rest (0 left); once cancelled they come back (4) and a new return
+--      takes them again ($0).
 --   8  Guard (passes today): a split payer still returns only what it was billed, credited on its own line.
 --   9  #2763's case beside a return: 2.5 gal for $83.33 delivered 1.0 + 1.5, a whole-order invoice bills 0.5, then 0.5
 --      returned: 1.5 left, and the screen's order_rest_cents (4999) is what Bill the rest drafts.
@@ -322,26 +324,36 @@ BEGIN
     v_fails := v_fails || format(' (4) setup failed: %s;', SQLERRM);
   END;
 
-  -- 5: a return made, the rest billed and posted before it is received: credited from the lines at receipt.
+  -- 5 (Sol r1 H4, H5; Taha 30 Nov, option c): an approved return holds the 4 unbilled units, so Bill the rest cannot
+  --    bill them meanwhile, at the order's new $50 or at all: no rest invoice exists to credit at another rate (H4), and
+  --    no rest draft exists to be voided after a credit (H5). Received, the return closes at $0; the sale bills the 6.
   BEGIN
     v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '5-' || v_suffix);
     v_order := pg_temp.x9_order_of(v_inv);
     v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '5-' || v_suffix);
-    IF pg_temp.x9_priced(v_ret) IS DISTINCT FROM 0 OR pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '4.00/18720' THEN
-      v_fails := v_fails || format(' (5) an approved return of the 4 unbilled is priced %s and leaves %s to bill, want 0 and 4.00/18720 (Q4);',
+    IF pg_temp.x9_priced(v_ret) IS DISTINCT FROM 0 OR pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '0.00/0' THEN
+      v_fails := v_fails || format(' (5) an approved return of the 4 unbilled is priced %s and leaves %s to bill, want 0 and 0.00/0 (approved or later);',
         pg_temp.x9_priced(v_ret), pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)));
     END IF;
-    v_r := create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_admin, 'smk-x9-rest-5' || v_suffix,
-      'rest_delivery', 18720, 4);
-    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
-    PERFORM pg_temp.x9_post((v_r->>'invoice_id')::uuid, '5b-' || v_suffix);
+    UPDATE order_items SET price_per_unit = 50, total_price = 500 WHERE order_id = v_order;  -- the order's price moves to $50
+    FOREACH v_txt IN ARRAY ARRAY['18720', '20000'] LOOP
+      BEGIN
+        PERFORM create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_admin, 'smk-x9-rest-5-' || v_txt || v_suffix,
+          'rest_delivery', v_txt::bigint, 4);
+        SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+        v_fails := v_fails || format(' (5) Bill the rest drafted the 4 units an approved return holds (%s cents);', v_txt);
+      EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM NOT LIKE 'This delivery already has an active invoice%' THEN
+          v_fails := v_fails || format(' (5) Bill the rest of the held units is refused with %s, want nothing to backfill;', SQLERRM);
+        END IF;
+      END;
+    END LOOP;
     PERFORM pg_temp.x9_receive(v_admin, v_ret, '5-' || v_suffix);
     v_txt := pg_temp.x9_credit(v_admin, v_ret, '5-' || v_suffix);
-    -- (both invoices post in one transaction, so which of the two $46.80 lines is "oldest" is the line id's tiebreak)
-    IF v_txt IS DISTINCT FROM 'credited/18720/memo' OR EXISTS (
-         SELECT 1 FROM returns r JOIN invoice_items cl ON cl.invoice_id = r.credit_invoice_id AND cl.quantity < 0
-          WHERE r.id = v_ret AND cl.return_credit_source_item_id NOT IN (pg_temp.x9_line(v_inv), pg_temp.x9_line((v_r->>'invoice_id')::uuid))) THEN
-      v_fails := v_fails || format(' (5) once the rest was billed the return closed %s on [%s], want 18720 from the sale''s posted lines;', v_txt, pg_temp.x9_credit_lines(v_ret));
+    IF v_txt IS DISTINCT FROM 'credited/0/no memo' OR pg_temp.x9_billed(v_order) IS DISTINCT FROM '28080/6.00'
+       OR EXISTS (SELECT 1 FROM invoices WHERE order_id = v_order AND id <> v_inv AND invoice_type <> 'credit_memo') THEN
+      v_fails := v_fails || format(' (5) the held return closed %s and the sale bills %s, want credited/0/no memo, 28080/6.00 and no other invoice;',
+        v_txt, pg_temp.x9_billed(v_order));
     END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (5) setup failed: %s;', SQLERRM);
@@ -367,17 +379,21 @@ BEGIN
     v_fails := v_fails || format(' (6) setup failed: %s;', SQLERRM);
   END;
 
-  -- 7: a cancelled return gives its units back.
+  -- 7: an approved return holds its units off Bill the rest; once cancelled they come back, and a new return takes them.
   BEGIN
     v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '7-' || v_suffix);
     v_order := pg_temp.x9_order_of(v_inv);
     v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '7a-' || v_suffix);
+    IF pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '0.00/0' THEN
+      v_fails := v_fails || format(' (7) an approved return of the 4 unbilled leaves %s to bill, want 0.00/0;', pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)));
+    END IF;
     PERFORM cancel_return(v_ret, 'Rolled-back smoke: X9 cancel', v_admin, 'smk-x9-cancel-7' || v_suffix);
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    v_txt := pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv));
     v_ret2 := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '7b-' || v_suffix);
-    IF pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '4.00/18720' OR pg_temp.x9_priced(v_ret2) IS DISTINCT FROM 0 THEN
+    IF v_txt IS DISTINCT FROM '4.00/18720' OR pg_temp.x9_priced(v_ret2) IS DISTINCT FROM 0 THEN
       v_fails := v_fails || format(' (7) after a cancelled return %s is left to bill and a new return of 4 is priced %s, want 4.00/18720 and 0;',
-        pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)), pg_temp.x9_priced(v_ret2));
+        v_txt, pg_temp.x9_priced(v_ret2));
     END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (7) setup failed: %s;', SQLERRM);

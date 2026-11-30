@@ -32,7 +32,7 @@ BEGIN
     ) AS f(name, md5)
    WHERE (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure(f.name)) IS DISTINCT FROM f.md5;
   IF v_bad IS NOT NULL OR to_regprocedure('public._return_unbilled_first_20270317(uuid,uuid,uuid)') IS NULL
-     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM 'a9242c4668fbaa36ec58fc5ed9e54e46' THEN
+     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM '2d9941ec4cee460dab616cb512385fa0' THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_REVERSE_DRIFT: X9 is not installed as written (%)', coalesce(v_bad, 'view or helpers');
   END IF;
   IF EXISTS (

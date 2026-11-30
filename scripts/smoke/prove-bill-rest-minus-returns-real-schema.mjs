@@ -53,7 +53,7 @@ const RED = [
   ['2b', /\(2b\) a return of 6 with 4 unbilled closed credited\/28080\/memo/, 'return 6: all 6 credited'],
   ['3', /\(3\) after 3 returned the deliveries have 2\.00\/9360 and 2\.00\/9360 left/, 'Bill the rest ignores the return'],
   ['4', /\(4\) Bill the rest drafted the 4 the screen read/, 'a stale Bill the rest click bills returned units'],
-  ['5', /\(5\) an approved return of the 4 unbilled is priced 18720/, 'an approved return takes billed units'],
+  ['5', /\(5\) an approved return of the 4 unbilled is priced 18720 and leaves 4\.00\/18720 to bill, want 0 and 0\.00\/0.*\(5\) Bill the rest drafted the 4 units an approved return holds \(20000 cents\)/, 'H4/H5: Bill the rest bills units an approved return holds'],
   ['6', /\(6\) two open returns of 4 are priced 18720 and 9360/, 'two returns both credited from the billed line'],
   ['7', /\(7\) after a cancelled return 4\.00\/18720 is left to bill and a new return of 4 is priced 18720/, 'a new return after a cancel credits billed units'],
   ['9', /\(9\) beside a whole-order invoice and a return of 0\.5 the screen reads 2\.0+ units for 6666/, '#2763 rounding case beside a return'],
@@ -68,8 +68,14 @@ const GUARDS = [['8', 'a split payer is credited on its own line'], ['13', 'a re
 // line; X9 takes those first returns off the unbilled units instead (Taha, 30 Nov Q1), so the later return is the one
 // credited from the posted line. The totals are the same (20: 5 delivered, 2 billed, all 5 back: credited $93.60 in
 // all either way). 40's deleted fixture (a state no RPC leaves) now holds billed units and takes A2's credit path for
-// billed units, unchanged by X9. Nothing else in A2's chain may differ.
+// billed units, unchanged by X9. 16, 23 and 35 bill, through Bill the rest, the units an approved return holds (A2's
+// "billed after the return was made" fixture): Bill the rest now subtracts approved returns (Taha, 30 Nov, option c),
+// so it has nothing to bill there, which is the point of option c (Sol r1 H4/H5). Nothing else in A2's chain may differ.
+const NOTHING_TO_BILL = /^setup failed: This delivery already has an active invoice \(or an order-level invoice covers the whole order\) — nothing to backfill\./;
 const X9_CHANGES_A2 = {
+  16: NOTHING_TO_BILL,
+  23: NOTHING_TO_BILL,
+  35: NOTHING_TO_BILL,
   20: /^a return of only unbilled units is credited\/9360\/[0-9a-f-]{36}, want credited at \$0 with a note and no memo$/,
   40: /^a deleted all-unbilled return got: closed: credited$/,
 };
@@ -156,7 +162,7 @@ function expectA2ChainAfter() {
     seen.add(label);
   }
   assert.deepEqual([...seen].sort(), Object.keys(X9_CHANGES_A2).sort(), `AFTER: A2's chain: expected exactly the X9 changes: ${r.fail}`);
-  console.log(`[case] 4b AFTER: A2's chain (cases 1-41) passes but for the ${seen.size} intended X9 changes (20, 40: an earlier return now takes the unbilled units)`);
+  console.log(`[case] 4b AFTER: A2's chain (cases 1-41) passes but for the ${seen.size} intended X9 changes (20, 40: an earlier return now takes the unbilled units; 16, 23, 35: Bill the rest no longer bills units an approved return holds)`);
 }
 
 /** #2066's chain shows A2's intended changes; what it shows must not move under X9. Case words only (ids differ). */
@@ -210,7 +216,7 @@ async function main() {
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the X9 chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every X9 case passes (1-15): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; a return billed before receipt is credited; two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return');
+  console.log('[case] 4a AFTER: every X9 case passes (1-15): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; an approved return holds its units off Bill the rest (H4/H5: no rest bill at another rate, no draft to void); two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return');
   expectA2ChainAfter();
   assert.equal(taxChainShape(), taxBefore, 'AFTER: #2066\'s chain changed under X9');
   console.log('[case] 4c AFTER: #2066\'s chain shows exactly what it showed before X9');

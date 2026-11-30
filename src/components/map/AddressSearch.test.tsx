@@ -112,6 +112,19 @@ describe('AddressSearch', () => {
     expect(searchMapboxAddresses).not.toHaveBeenCalled();
   });
 
+  it('restarts a pending search for the next picture and keeps its selected Mapbox credit visible', async () => {
+    request.mockReturnValueOnce(new Promise<Response>(() => {}));
+    const selected = vi.fn();
+    const view = render(<MapPictureContext.Provider value="google"><AddressSearch onSelect={selected} /></MapPictureContext.Provider>);
+    type('Same search across pictures');
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    view.rerender(<MapPictureContext.Provider value="usda"><AddressSearch onSelect={selected} /></MapPictureContext.Provider>);
+    expect(request.mock.calls[0][1].signal?.aborted).toBe(true);
+    fireEvent.click(await screen.findByRole('button', { name: mapboxResult.label }));
+    expect(input()).toHaveValue(mapboxResult.label);
+    expect(screen.getByRole('link', { name: '© Mapbox' })).toBeInTheDocument();
+  });
+
   it('restarts an explicitly submitted query in a fresh session after blur', async () => {
     request.mockResolvedValueOnce(suggestions()).mockResolvedValueOnce(suggestions());
     render(<>

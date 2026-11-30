@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { parseAddressCoordinates, searchMapboxAddresses, type MapboxAddressResult } from './addressSearchProviders';
 import { autocompleteGooglePlaces, locateGooglePlace, type GooglePlacePrediction } from './googlePlaces';
 
@@ -58,7 +58,6 @@ export function useAddressSearch(googleKey: string | undefined, onSelect: (lng: 
   }, [stopRequest]);
 
   useLayoutEffect(() => stopRequest, [stopRequest]);
-  useLayoutEffect(() => { abandon(); setCredits([]); }, [googleKey, abandon]);
 
   function clear() {
     abandon();
@@ -102,6 +101,7 @@ export function useAddressSearch(googleKey: string | undefined, onSelect: (lng: 
   function chooseMapbox(result: MapboxAddressResult) {
     abandon();
     setQuery(result.label);
+    setCredits([{ name: '© Mapbox', url: 'https://www.mapbox.com/about/maps/' }]);
     onSelect(...result.center);
   }
 
@@ -130,6 +130,14 @@ export function useAddressSearch(googleKey: string | undefined, onSelect: (lng: 
     if (state.provider === 'google') chooseGoogle(state.matches[0]);
     else chooseMapbox(state.matches[0]);
   }
+
+  const restartForProvider = useEffectEvent(() => {
+    const wasSearching = debounce.current !== undefined || pending.current !== undefined || (state !== null && typeof state === 'object');
+    abandon();
+    setCredits([]);
+    if (wasSearching) change(query);
+  });
+  useLayoutEffect(() => { restartForProvider(); }, [googleKey]);
 
   return { query, state, credits, change, clear, abandon, submit, chooseMapbox, chooseGoogle };
 }

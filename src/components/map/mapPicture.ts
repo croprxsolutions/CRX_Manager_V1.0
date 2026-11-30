@@ -59,8 +59,7 @@ export function createPictureTileWatch() {
       const key = picture === 'google' ? `${picture}:${raster?.session.generation ?? ''}:${raster?.maxZoom ?? ''}` : undefined;
       if (key === pending?.key) return;
       stop();
-      if (!key || key === readyKey) return;
-      readyKey = undefined;
+      if (!key) return;
       const sourceId = GOOGLE_PICTURE_SOURCE_ID;
       const confirmPicture = () => {
         readyKey = key;
@@ -71,13 +70,22 @@ export function createPictureTileWatch() {
         if (event.sourceId === sourceId && event.tile?.state === 'loaded') confirmPicture();
       };
       // Tile success events, unlike source-idle events, exclude all-error sources.
-      const deadline = setTimeout(() => {
+      const startDeadline = () => setTimeout(() => {
         stop();
         const canvas = current.getCanvas();
         if (document.visibilityState === 'visible' && canvas.clientWidth && canvas.clientHeight) fail('google');
       }, GOOGLE_FIRST_TILE_TIMEOUT_MS);
-      pending = { key, cleanup: () => { clearTimeout(deadline); current.off('sourcedata', onTile); } };
+      let deadline = key === readyKey ? undefined : startDeadline();
+      const onTileLoading = (event: MapSourceDataEvent) => {
+        if (event.sourceId === sourceId && event.tile) deadline ??= startDeadline();
+      };
+      pending = { key, cleanup: () => {
+        clearTimeout(deadline);
+        current.off('sourcedata', onTile);
+        current.off('sourcedataloading', onTileLoading);
+      } };
       current.on('sourcedata', onTile);
+      current.on('sourcedataloading', onTileLoading);
     },
   };
 }

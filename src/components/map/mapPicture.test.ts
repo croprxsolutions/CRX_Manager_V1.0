@@ -32,9 +32,13 @@ describe('local map picture style', () => {
       vi.advanceTimersByTime(6_000);
       expect(ready).toHaveBeenCalledOnce();
       expect(fail).not.toHaveBeenCalled();
+      const loading = map.on.mock.calls.filter(([event]) => event === 'sourcedataloading').at(-1)?.[1];
+      loading?.({ sourceId: GOOGLE_PICTURE_SOURCE_ID, tile: { state: 'loading' } });
+      vi.advanceTimersByTime(6_000);
+      expect(fail).toHaveBeenCalledExactlyOnceWith('google');
       watcher.start({ ...map } as never, 'google', undefined, fail, ready);
       vi.advanceTimersByTime(6_000);
-      expect(fail).toHaveBeenCalledWith('google');
+      expect(fail).toHaveBeenCalledTimes(2);
     } finally {
       watcher.stop();
       vi.useRealTimers();

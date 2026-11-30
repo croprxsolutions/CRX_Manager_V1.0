@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stagingStockSplitMigration, wrapperSql } from '../../.github/scripts/db-apply.mjs';
 import { buildContainer, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const stem = '20270406120000_staging_fixture_stock_split';
+const stem = '20270408130000_staging_fixture_stock_split';
 const migration = stem + '.sql';
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const sql = read('../../supabase/migrations/' + migration).replace(/\r\n/g, '\n');

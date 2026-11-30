@@ -1,6 +1,6 @@
 # Product Setup Split stock staging pilot
 
-Staging base for the database pilot proof: `a2d3ac2ea40632496157110c67a152312bea3ed2`, which includes the verified runner from #2737 and the Office role. Mason asked to prepare the tested fake Player/Derecho admin flow for staging. Keep staging Weight open. Production access, changes and activation are outside this task.
+Staging base for the database pilot: `d433b1aaaeaebcb02ba665f5a14db24fb9bae0e6`. It includes the verified installation runner from #2737, the Office role, and the staging-only Sol tooling from #2796. Mason asked to prepare the tested fake Player/Derecho admin flow for staging. Keep staging Weight open. Production access, changes and activation are outside this task.
 
 ## Behavior
 

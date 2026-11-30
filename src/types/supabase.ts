@@ -20989,7 +20989,7 @@ export type Database = {
           p_payer_id: string
           p_section_id: string | null
           p_expected_section_id: string | null
-          p_idempotency_key?: string
+          p_idempotency_key: string
         }
         Returns: Json
       }

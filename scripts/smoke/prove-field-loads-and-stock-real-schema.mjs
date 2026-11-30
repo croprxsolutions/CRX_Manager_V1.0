@@ -2656,6 +2656,37 @@ try {
     p2Snapshots.includes(`2:true@${C.warehouseId}`) && p2Corrected === '1:false'
       && p2Qty(p2After, MAIN) + p2Qty(p2After, WAREHOUSE_NAME) === p2Qty(p2Before, MAIN) + p2Qty(p2Before, WAREHOUSE_NAME) - 1);
 
+  // Taha MED 4 (d214b3336): two rate-matched snapshots plus a Customer snapshot at the named warehouse.
+  // The warehouse step narrows only the rate-matched set, so the correction is refused as ambiguous
+  // instead of switching to the Customer source.
+  const p4Lines = [
+    { ...a5Lines[1], rate_per_acre:1, warehouse:undefined, sort_order:0 },
+    { ...a5Lines[1], rate_per_acre:1, warehouse:undefined, sort_order:1 },
+    { ...a5Lines[0], product_id:C.liquid2, rate_per_acre:2, quantity:8, warehouse:WAREHOUSE_NAME, sort_order:2 },
+  ].map((line) => JSON.parse(JSON.stringify(line)));
+  const p4Job = JSON.parse(successful(saveJobAttempt(USERS.admin, null,
+    { ...a5Payload, notes:'[UNDO] Taha MED 4 rate-matched pair' }, a1Fields, p4Lines, 'field-p4-save', true), 'P4 job'));
+  const p4LineIds = scalar(`SELECT string_agg(id::text, ',' ORDER BY sort_order) FROM public.job_chemicals WHERE job_id='${p4Job.job_id}';`).split(',');
+  const p4Load = JSON.parse(successful(attempt(USERS.applicator,
+    `${asUser(`SELECT ${callConfirm({load:u('7f4'),jobs:[p4Job.job_id],inputs:p4LineIds.map((id) =>
+      cInput(C.liquid2,1,{job_id:p4Job.job_id,job_chemical_id:id})),key:'field-p4-load',finished:10})} INTO r;`)} v:=r::text;`,
+    { commit:true }), 'P4 load'));
+  const p4Snapshots = scalar(`SELECT string_agg(rate_per_acre::text || ':' || source_customer_supplied::text || '@' || COALESCE(warehouse_id::text,'none'), ',' ORDER BY rate_per_acre, source_customer_supplied)
+    FROM public.field_load_inputs WHERE revision_id='${p4Load.current_revision_id}';`);
+  const p4StockBefore = p2Stock();
+  const p4Refusal = refused(attempt(USERS.admin,
+    `${asUser(`SELECT ${callCorrect(u('7f4'), p4Load.current_revision_id, [
+      cInput(C.liquid2,1,{rate_per_acre:1,rate_unit:'gal',warehouse_id:C.warehouseId}),
+    ], 'field-p4-correct', 'one rate-1 line at the Customer warehouse')} INTO r;`)} v:=r::text;`, { commit:true }),
+    'P4 correction', 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS');
+  const p4Revision = scalar(`SELECT current_revision_id FROM public.field_loads WHERE id='${u('7f4')}';`);
+  const p4StockAfter = p2Stock();
+  recordCase('P4-correction-rate-then-warehouse', 'a named warehouse never widens an unlinked correction past its rate',
+    'two rate-1 CRX snapshots and one rate-2 Customer snapshot at the proof warehouse; an unlinked rate-1 correction naming that warehouse is refused as ambiguous, with no new revision and no stock change',
+    `snapshots=${p4Snapshots}; refusal=${p4Refusal.slice(0, 120)}; revision_unchanged=${p4Revision === p4Load.current_revision_id}; stock=${p4StockBefore} -> ${p4StockAfter}`,
+    p4Snapshots.includes(`2:true@${C.warehouseId}`) && p4Refusal.includes('FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS')
+      && p4Revision === p4Load.current_revision_id && p4StockAfter === p4StockBefore);
+
   const hashLine = `sha256  ${HASH}  ${CANDIDATE}\n`;
   writeFileSync(path.join(PROOF_DIR, 'migration.sha256'), hashLine, 'utf8');
   writeFileSync(path.join(PROOF_DIR, 'baseline-chain.txt'), `Baseline (a): current staging at ${STAGING_REF}@${stagingCommit}. Baseline (b): production plus pending staging migrations in release order. The harness reconstructs both from the same production baseline and migration files, so the file sets are identical. This worktree lacks ${stagingTail.length} staging-only migrations from origin/staging; the proof applies those exact blobs in timestamp order, then applies this unchanged candidate as if it had the later delivery stamp.\n\n${baselineFiles.join('\n')}\n`, 'utf8');

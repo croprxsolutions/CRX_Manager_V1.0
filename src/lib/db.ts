@@ -142,6 +142,7 @@ export const RpcErrorCodes = {
   PAYER_PROGRAM_LINK_CHANGED: 'PAYER_PROGRAM_LINK_CHANGED',
   PAYER_PROGRAM_PLAN_UNAVAILABLE: 'PAYER_PROGRAM_PLAN_UNAVAILABLE',
   PAYER_PROGRAM_JOB_UNAVAILABLE: 'PAYER_PROGRAM_JOB_UNAVAILABLE',
+  PAYER_PROGRAM_BUSY: 'PAYER_PROGRAM_BUSY',
   // The product rate lock (migration 20261107060000): a rate change while locked, a correction of a
   // product changed since it was loaded, and a correction once rates were unlocked.
   PRODUCT_RATES_LOCKED: 'PRODUCT_RATES_LOCKED',

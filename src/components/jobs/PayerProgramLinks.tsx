@@ -56,7 +56,9 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, refreshing }: {
       await onReload();
     } catch (error: unknown) {
       const bookingReadOnly = hasRpcCode(error, RpcErrorCodes.BOOKING_NOT_YOURS);
-      if (bookingReadOnly || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_LINK_CHANGED)
+      if (hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_BUSY)) {
+        toast('warning', 'This plan is being updated. Try again in a moment.');
+      } else if (bookingReadOnly || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_LINK_CHANGED)
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_PLAN_UNAVAILABLE)
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_JOB_UNAVAILABLE)) {
         resetKeyFor(intent);

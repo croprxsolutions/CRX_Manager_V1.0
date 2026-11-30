@@ -408,6 +408,11 @@ is_sales_rep()  -- SECURITY DEFINER STABLE
 is_driver()     -- SECURITY DEFINER STABLE
 is_applicator() -- SECURITY DEFINER STABLE
 is_active_profile() -- SECURITY DEFINER STABLE; true when the caller has an active profile (base of the "All authenticated" RLS policies)
+-- M8 (20270405130000, not applied yet): the office role (billing staff). Never a cost gate: cost stays is_admin().
+is_office()        -- SECURITY DEFINER STABLE; active profile with role 'office'
+is_billing_staff() -- SECURITY DEFINER STABLE; active admin or office (who bills, takes payments, reads A/R)
+require_billing_staff()              -- raises unless active admin or office
+require_admin_sales_rep_or_office()  -- raises unless active admin, sales rep or office (screen reads Office shares with reps)
 
 -- Audit #6 (2026-05-13) — canonical commission math
 compute_commission_amount(p_profit numeric, p_percentage numeric) RETURNS numeric

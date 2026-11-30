@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270322110000_full_cancel_refuses_load_out (A3 follow-up).
+ * Real-schema proof for 20270407120000_full_cancel_refuses_load_out (A3 follow-up).
  * Builds the production baseline plus every migration before the candidate (A3 included; Docker, no network), then
  * runs each case before the candidate, after it, and after the rollback text
  * (scripts/smoke/full-cancel-load-out-reverse.sql). Real RPCs signed in through PostgREST's role. A booking of 10 gal
@@ -22,7 +22,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-fclo-${process.pid}-${Date.now().toStr
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270322110000_full_cancel_refuses_load_out.sql';
+const CANDIDATE = '20270407120000_full_cancel_refuses_load_out.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'full-cancel-load-out-reverse.sql');
 const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
 const RUN = Date.now().toString(36);

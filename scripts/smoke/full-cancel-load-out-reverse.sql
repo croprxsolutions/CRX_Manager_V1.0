@@ -1,5 +1,5 @@
--- Rollback text for 20270322110000_full_cancel_refuses_load_out.sql, shipped as its own reviewed migration if needed.
--- Re-emits _cancel_order_idem_impl_20260721 as 20270322100000 (A3) left it. Refuses unless this follow-up is installed.
+-- Rollback text for 20270407120000_full_cancel_refuses_load_out.sql, shipped as its own reviewed migration if needed.
+-- Re-emits _cancel_order_idem_impl_20260721 as 20270407110000 (A3) left it. Refuses unless this follow-up is installed.
 SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE full_cancel_load_out_reverse_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;

@@ -1,6 +1,6 @@
--- 20270322110000: a full cancel never cancels a load a driver has out (A3 follow-up, Taha 30 Nov).
+-- 20270407120000: a full cancel never cancels a load a driver has out (A3 follow-up, Taha 30 Nov).
 --
--- WHY: Cancel Remaining refuses while a load is Started (20270322100000, A3), but the full cancel of a confirmed order
+-- WHY: Cancel Remaining refuses while a load is Started (20270407110000, A3), but the full cancel of a confirmed order
 --   (nothing delivered yet) still went through _cancel_order_impl_20260714, which cancels every 'scheduled' OR
 --   'in_progress' delivery: a load on the truck was cancelled and its units released from stock and the booking.
 --
@@ -11,7 +11,7 @@
 --
 -- NOT CHANGED: Cancel Remaining, _cancel_order_impl_20260714 and every other body, grants, the screens.
 --
--- PINS: md5(replace(prosrc, chr(13), '')) of the A3 body before, of this body after. Apply after 20270322100000.
+-- PINS: md5(replace(prosrc, chr(13), '')) of the A3 body before, of this body after. Apply after 20270407110000.
 --
 -- ROLLBACK (its own reviewed migration): scripts/smoke/full-cancel-load-out-reverse.sql re-emits the A3 body.
 

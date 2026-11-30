@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createBelowCostReasonMemo,
   parseBelowCostApprovalError,
+  reasonBoundToShownList,
   stripBelowCostApprovalNote,
   withBelowCostReason,
 } from './belowCostApproval';
@@ -16,7 +17,7 @@ const detail = {
   unit_price_cents: 1050,
   locked_unit_cost_cents: 1225,
 };
-const parsed = { ...detail, zero_line_product_names: [], zero_lines: [], lines: [], more_count: 0, total_shortfall_cents: null };
+const parsed = { ...detail, zero_line_product_names: [], zero_lines: [], lines: [], more_count: 0, total_shortfall_cents: null, shown: null };
 
 describe('parseBelowCostApprovalError', () => {
   it.each([
@@ -90,6 +91,17 @@ describe('parseBelowCostApprovalError', () => {
     })).toEqual({ kind: 'reason', detail: null });
   });
 
+  it('keeps a 32-hex shown fingerprint and drops anything else (#2617)', () => {
+    const shown = '0123456789abcdef0123456789abcdef';
+    const parse = (value: unknown) => parseBelowCostApprovalError({
+      message: `BELOW_COST_REASON_REQUIRED:${JSON.stringify({ ...detail, shown: value })}`,
+    })?.detail?.shown;
+    expect(parse(shown)).toBe(shown);
+    expect(parse('ABC')).toBeNull();
+    expect(parse(`${shown}] x`)).toBeNull();
+    expect(parse(42)).toBeNull();
+  });
+
   it('returns null for unrelated errors', () => {
     expect(parseBelowCostApprovalError({ message: 'QUOTE_STALE_WRITE' })).toBeNull();
     expect(parseBelowCostApprovalError(null)).toBeNull();
@@ -114,6 +126,51 @@ describe('withBelowCostReason', () => {
   });
 });
 
+describe('reasonBoundToShownList (#2617)', () => {
+  it('ends the reason with the shown marker only when the refusal carried one', () => {
+    const shown = '0123456789abcdef0123456789abcdef';
+    expect(reasonBoundToShownList('competitor match', { ...parsed, shown })).toBe(`competitor match [shown:${shown}]`);
+    expect(reasonBoundToShownList('competitor match', parsed)).toBe('competitor match');
+    expect(reasonBoundToShownList('competitor match', null)).toBe('competitor match');
+  });
+});
+
+describe('order-note approval line (#2617, contract item 21)', () => {
+  it('replaces every older approval line, so the database reads only the fresh one', () => {
+    const notes = 'Deliver Tuesday\nBelow-cost approved: old unmarked reason\nGate code 12\n  Below-cost approved: older still';
+    const sent = withBelowCostReason('create_direct_order', { p_notes: notes }, 'new reason [shown:0123456789abcdef0123456789abcdef]');
+    // The fingerprint never goes into notes reps can read (Sol round 1): these two paths stay unbound.
+    expect(sent.p_notes).toBe('Deliver Tuesday\nGate code 12\nBelow-cost approved: new reason');
+    const lines = sent.p_notes.split('\n').filter((line) => line.trimStart().startsWith('Below-cost approved:'));
+    expect(lines).toHaveLength(1);
+  });
+
+  it('keeps the shown marker on every other transport', () => {
+    const marked = 'ok [shown:0123456789abcdef0123456789abcdef]';
+    expect(withBelowCostReason('create_rush_order', { p_items: [{ id: 'l1' }] }, marked).p_items)
+      .toEqual([{ id: 'l1', below_cost_reason: marked }]);
+  });
+
+  it('treats a lone carriage return as a line end, as PostgreSQL does', () => {
+    expect(stripBelowCostApprovalNote('Gate 12\rBelow-cost approved: stale\rCall first')).toBe('Gate 12\nCall first');
+    expect(withBelowCostReason('bulk_import_order', { p_notes: 'Gate 12\r\nBelow-cost approved: stale' }, 'fresh').p_notes)
+      .toBe('Gate 12\nBelow-cost approved: fresh');
+  });
+
+  it('drops an older approval line from the first send too, so it cannot approve before any prompt', () => {
+    expect(withBelowCostReason('bulk_import_order', { p_notes: 'Gate 12\nBelow-cost approved: stale' }, null).p_notes)
+      .toBe('Gate 12');
+    const untouched = { p_notes: 'Gate 12' };
+    expect(withBelowCostReason('create_direct_order', untouched, null)).toBe(untouched);
+    expect(withBelowCostReason('save_invoice', { p_items: [] }, null)).toEqual({ p_items: [] });
+  });
+
+  it('writes only the approval line when the notes held nothing else', () => {
+    expect(withBelowCostReason('bulk_import_order', { p_notes: 'Below-cost approved: stale' }, 'fresh').p_notes)
+      .toBe('Below-cost approved: fresh');
+  });
+});
+
 describe('createBelowCostReasonMemo', () => {
   it('resends the reason approved under a key, so a retry matches the committed request', () => {
     const reasonFor = createBelowCostReasonMemo();
@@ -130,6 +187,15 @@ describe('createBelowCostReasonMemo', () => {
     const reasonFor = createBelowCostReasonMemo();
     reasonFor('k1', 'Price match');
     expect(reasonFor('k2', null)).toBeNull();
+  });
+
+  it('forgets a key\'s reason once that approval was refused or abandoned (#2617)', () => {
+    const reasonFor = createBelowCostReasonMemo();
+    reasonFor('k1', 'Price match');
+    reasonFor('k2', 'Other');
+    reasonFor.forget('k1');
+    expect(reasonFor('k1', null)).toBeNull();
+    expect(reasonFor('k2', null)).toBe('Other');
   });
 
   it('a fresh reason replaces the earlier one for its key', () => {

@@ -2935,6 +2935,7 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 // names are present in the full snapshot, and the pending M4 functions are
 // explicitly retained in the staging schema overlay.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
+  'cancel_order_with_notice', // 20270317140000. Prune once generated types cover this RPC.
   'create_direct_order_with_credit_notice', // 20270315150000. The later New Order caller adds the generated types.
   'send_direct_order_credit_notice', // 20270315150000. Prune once generated types cover this RPC.
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
@@ -2961,6 +2962,9 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  // Audit 2026-11-30 on #2645 (local candidate 20270319120000): trigger function, never an RPC.
+  _quote_draws_bump_booking_version:
+    'AFTER ROW trigger on quote_product_draws: touches the open booking (updated_at, so its row_version moves) when a draw changes, inside the writer\'s own keyed transaction, so a replay of that writer touches nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   carry_last_size_document_reports:
     'membership update trigger (20270306170000): transfers reports inside the keyed move only, with API-role EXECUTE revoked',
   _process_brand_document_links:

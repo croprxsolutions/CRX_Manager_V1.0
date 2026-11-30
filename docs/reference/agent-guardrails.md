@@ -78,7 +78,8 @@
 > `.claude/hooks/sol-risk-lib.mjs` decides which PRs need Sol; the readable copy is
 > `docs/reference/sol-required-paths.md`. Dependency, deployment and guard-file changes land on green checks. Both merge guards ask it when no valid proof was found. It reads GitHub's
 > compare API for the PR's own changes, and any uncertainty means Sol is required. The module is in the Codex guard's
-> protected-file list.
+> protected-file list. Under `src/components/map/` the money word "credit" alone does not make a file money code
+> (`isMoneyPath`, Mason 2026-11-29, after #2703's `mapCredits.ts`); every other money word, listed path and the database still need Sol.
 >
 > **Sol carry-forward (Mason, 2026-10-21: "go with carry-forward").** A moved main no longer forces a full Sol
 > re-review. `node scripts/write-codex-push-proof.mjs --carry-forward` mints a carried proof

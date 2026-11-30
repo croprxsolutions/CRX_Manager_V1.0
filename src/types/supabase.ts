@@ -18894,6 +18894,7 @@ export type Database = {
           p_allocations?: Json
           p_check_number?: string
           p_customer_id: string
+          p_expected_open_invoices?: Json
           p_idempotency_key?: string
           p_notes?: string
           p_payment_date?: string
@@ -20703,6 +20704,10 @@ export type Database = {
           source_receiving_record_id: string
           unit: string
         }[]
+      }
+      get_month_end_unbilled: {
+        Args: { p_period_end: string; p_period_start: string }
+        Returns: Json
       }
       get_monthly_summary: {
         Args: { p_period_end: string; p_period_start: string }

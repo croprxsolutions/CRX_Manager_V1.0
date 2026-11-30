@@ -40,11 +40,16 @@ const chains = [...new Set(Object.values(specs).map((s) => s.chain).filter(Boole
 
 const PSQL = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
 const run = (sql) => docker(PSQL, { input: sql, allowFailure: true });
-// PASS only when psql stopped on an error and that first ERROR line is the chain's own pass marker.
-const outcome = (r) => {
+// PASS only when psql stopped on an error and that first ERROR line is this chain's own pass marker: it starts the
+// way one of the chain's own 'SMOKE_PASS_ROLLBACK…' literals does (a % in the literal stands for any text). The full
+// error is kept, so a later difference still counts.
+const ownMarkers = (chainText) => [...chainText.matchAll(/'(SMOKE_PASS_ROLLBACK(?:[^']|'')*)'/g)]
+  .map(([, lit]) => new RegExp(`^${lit.replaceAll("''", "'").replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('%', '.*')}`));
+const outcome = (r, chainText) => {
   const m = /^(?:psql:[^\n]*?)?ERROR:\s+([^\n]*)/m.exec(`${r.stderr}\n${r.stdout}`);
-  if (r.status !== 0 && m && m[1].startsWith('SMOKE_PASS_ROLLBACK')) return 'PASS';
-  return `FAIL ${m ? m[1].slice(0, 400) : '(no error: the chain did not raise)'}`;
+  const own = m && ownMarkers(chainText).some((re) => re.test(m[1]));
+  if (r.status !== 0 && own) return 'PASS';
+  return `FAIL ${m ? m[1] : '(no error: the chain did not raise)'}`;
 };
 // Fixture ids and random suffixes differ run to run; anything else in a failure must be the same before and after.
 const same = (t) => t.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>').replace(/\b[0-9a-f]{8}\b/g, '<hex>');
@@ -85,13 +90,13 @@ function runAll(withCandidate) {
   const out = {};
   for (const c of [...chains, CHEM_TRIM]) {
     const smoke = c === CHEM_TRIM ? chemTrim() : lf(path.join(SMOKE_DIR, c));
-    out[c] = outcome(run(withCandidate ? `BEGIN;\n${candidate}\n${smoke}\nROLLBACK;\n` : smoke));
+    out[c] = outcome(run(withCandidate ? `BEGIN;\n${candidate}\n${smoke}\nROLLBACK;\n` : smoke), smoke);
   }
   return out;
 }
 
 // --- A copy of the database (template) where the candidate is applied for real, for the backfill and the race ---
-const DB = 'orep_proof';
+const DB = `orep_proof_${process.pid}`;  // one per run, so two runs on one container never meet
 const PDB = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', DB, '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
 const runDb = (sql) => docker(PDB, { input: sql, allowFailure: true });
 const valDb = (sql) => { const r = docker([...PDB, '-A', '-t'], { input: sql }); return r.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) ?? ''; };
@@ -99,13 +104,13 @@ const asAdmin = `SELECT set_config('request.jwt.claims', '{"sub":"${USERS.admin}
   SELECT set_config('request.jwt.claim.sub', '${USERS.admin}', true);`;
 const tag = Date.now().toString(36);
 // A plain one-customer sale with one line and a confirmed delivery of 10 (committed), as the admin.
-const plainSale = (n, { salesman = null, quote = null, customer = CUSTOMERS[0] } = {}) => `
+const plainSale = (n, { salesman = null, quote = null, customer = CUSTOMERS[0], units = 10 } = {}) => `
   INSERT INTO orders (id, order_number, customer_id, order_date, status, salesman_id, quote_id)
     VALUES ('${id(n)}', 'OREP-${tag}-${n}', '${customer}', CURRENT_DATE, 'confirmed', ${salesman ? `'${salesman}'` : 'NULL'}, ${quote ? `'${quote}'` : 'NULL'});
   SELECT set_config('app.crx_below_cost_operation', 'create_direct_order', true);
   INSERT INTO order_items (id, order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit, total_units_needed,
       total_price, quantity_delivered, quantity_remaining)
-    VALUES ('${id(`${n}1`)}', '${id(n)}', '${PRODUCTS[0][0]}', '[OREP] line', 'Gal', 21, 20, 10, 210, 0, 10);
+    VALUES ('${id(`${n}1`)}', '${id(n)}', '${PRODUCTS[0][0]}', '[OREP] line', 'Gal', 21, 20, ${units}, ${21 * units}, 0, ${units});
   SELECT set_config('app.crx_below_cost_operation', '', true);
   INSERT INTO deliveries (id, delivery_number, order_id, customer_id, status, scheduled_date, created_by)
     VALUES ('${id(`${n}2`)}', 'OREP-${tag}-${n}', '${id(n)}', '${customer}', 'scheduled', CURRENT_DATE, '${USERS.admin}');
@@ -132,58 +137,118 @@ function backfill() {
     INSERT INTO orders (id, order_number, customer_id, order_date, status, program_notes)
       VALUES ('${id('e7')}', 'OREP-X-${tag}', '${CUSTOMERS[0]}', CURRENT_DATE, 'confirmed',
               'Taken over booking OREP-Q-${tag}-d6 (booking order OREP-B-${tag})');`);
+  // An old Bill Split sale (rep 1) whose main and payer drafts were both saved to rep 2 before this file.
+  commit('legacy bill split', `${plainSale('e8', { salesman: USERS.rep })}
+    INSERT INTO order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents, is_primary, sort_order)
+      VALUES ('${id('e8')}', '${CUSTOMERS[0]}', '[OREP] main', 50, 0, true, 1), ('${id('e8')}', '${CUSTOMERS[1]}', '[OREP] payer', 50, 0, false, 2);
+    ${complete('e8')}`);
+  for (const c of [CUSTOMERS[0], CUSTOMERS[1]]) commit('legacy bill split save', saveDraft(`(SELECT id FROM invoices WHERE order_id = '${id('e8')}' AND customer_id = '${c}' AND status = 'draft')`, REP2, `legacy-${c}`));
   const rep = (n) => valDb(`SELECT COALESCE(salesman_id::text, 'blank') FROM orders WHERE id = '${id(n)}';`);
   assert.deepEqual([rep('e1'), rep('e3'), rep('e4'), rep('e5'), rep('e7')], ['blank', 'blank', 'blank', 'blank', 'blank'], 'legacy rows as written');
   const applied = runDb(`BEGIN;\n${candidate}\nCOMMIT;\n`);
   assert.equal(applied.status, 0, `apply: ${applied.stderr}`);
   const draftRep = valDb(`SELECT COALESCE(salesman_id::text, 'blank') FROM invoices WHERE id = ${draftOf('e1')};`);
   // Checked after the race, so one run shows both.
+  const bsDraft = valDb(`SELECT COALESCE(salesman_id::text, 'blank') FROM invoices WHERE order_id = '${id('e8')}' AND customer_id = '${CUSTOMERS[0]}' AND status = 'draft';`);
+  const bsPayer = valDb(`SELECT COALESCE(salesman_id::text, 'blank') FROM invoices WHERE order_id = '${id('e8')}' AND customer_id = '${CUSTOMERS[1]}' AND status = 'draft';`);
+  const claimsLeft = valDb('SELECT count(*) FROM split_invoice_mutation_claims;');
   return () => {
-    assert.deepEqual({ open: rep('e1'), draft: draftRep, cancelled: rep('e3'), billed: rep('e4'), otherCustomer: rep('e5'), overdraw: rep('e7') },
-      { open: USERS.rep, draft: USERS.rep, cancelled: 'blank', billed: 'blank', otherCustomer: 'blank', overdraw: USERS.rep }, 'backfill');
-    console.log('[order-rep] backfill: an open sale + its draft and an over-draw take the rep; cancelled, billed and other-customer links stay blank');
+    assert.deepEqual({ open: rep('e1'), draft: draftRep, cancelled: rep('e3'), billed: rep('e4'), otherCustomer: rep('e5'), overdraw: rep('e7'),
+      billSplitMain: bsDraft, billSplitPayer: bsPayer, claimsLeft },
+      { open: USERS.rep, draft: USERS.rep, cancelled: 'blank', billed: 'blank', otherCustomer: 'blank', overdraw: USERS.rep,
+        billSplitMain: USERS.rep, billSplitPayer: REP2, claimsLeft: '0' }, 'backfill');
+    console.log('[order-rep] backfill: an open sale + its draft and an over-draw take the rep; an old Bill Split main draft takes the sale\'s rep (payer keeps its own, no claim left); cancelled, billed and other-customer links stay blank');
   };
 }
 
-// Two-session race (Sol HIGH, Taha 30 Nov): a rep change while a new draft is created and then saved.
+// save_invoice of one draft, as the invoice screen sends it, naming a rep.
+const saveDraft = (inv, salesman, key) => `SELECT save_invoice(
+    (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type, 'status', i.status,
+       'season', i.season, 'salesman_id', '${salesman}', 'invoice_date', i.invoice_date, 'payment_terms', i.payment_terms,
+       'header_notes', 'saved by the order rep proof', 'footer_notes', i.footer_notes) FROM invoices i WHERE i.id = ${inv}),
+    (SELECT jsonb_agg(jsonb_build_object('id', it.id, 'order_item_id', it.order_item_id, 'product_id', it.product_id,
+       'description', it.description, 'quantity', it.quantity, 'unit_price_cents', it.unit_price_cents,
+       'extended_cents', it.extended_cents, 'cost_cents', it.cost_cents, 'sort_order', it.sort_order, 'unit_size', it.unit_size,
+       'notes', it.notes, 'charge_type', it.charge_type, 'vendor', it.vendor) ORDER BY it.sort_order)
+       FROM invoice_items it WHERE it.invoice_id = ${inv}),
+    'orep-save-${tag}-${key}');`;
+
+// Two-session races (Sol HIGH, Taha 30 Nov, option a): the rep change locks only the sale and refuses open drafts.
 function session(sql, delayMs) {
   return new Promise((resolve) => setTimeout(() => {
+    const started = Date.now();
     const child = spawn('docker', PDB, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
-    child.on('close', (code) => resolve({ code, out }));
+    child.on('close', (code) => resolve({ code, out, ms: Date.now() - started }));
     child.stdin.end(sql);
   }, delayMs));
 }
+const setter = (n, rep, key) => `BEGIN;\n${asAdmin}\nSET LOCAL ROLE authenticated;\nSELECT set_order_salesman('${id(n)}', '${rep}', 'orep-race-${tag}-${key}');\nCOMMIT;\n`;
+const noDeadlock = (label, rs) => assert.deepEqual(rs.filter((r) => /deadlock detected/.test(r.out)).map((r) => r.out.trim()), [], `${label}: deadlock`);
+// ORDER_REP_PROOF_RACES=3: run only some races (e.g. to see an older candidate fail one).
+const RACES = (process.env.ORDER_REP_PROOF_RACES || '1,2,3').split(',');
 async function race() {
-  commit('race sale', plainSale('f1', { salesman: USERS.rep }));
-  // Test-only pause: the rep change waits 3 s right after it has locked the sale (its audit row), as a slow step would.
-  commit('race pause', `CREATE FUNCTION public.orep_pause() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN IF NEW.description = 'Sales rep set' AND NEW.entity_id = '${id('f1')}' THEN PERFORM pg_sleep(3); END IF; RETURN NEW; END $$;
-    CREATE TRIGGER orep_pause BEFORE INSERT ON public.financial_audit_log FOR EACH ROW EXECUTE FUNCTION public.orep_pause();`);
-  const save = `SELECT save_invoice(
-      (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type, 'status', i.status,
-         'season', i.season, 'salesman_id', '${USERS.rep}', 'invoice_date', i.invoice_date, 'payment_terms', i.payment_terms,
-         'header_notes', 'saved during a rep change', 'footer_notes', i.footer_notes) FROM invoices i WHERE i.id = ${draftOf('f1')}),
-      (SELECT jsonb_agg(jsonb_build_object('id', it.id, 'order_item_id', it.order_item_id, 'product_id', it.product_id,
-         'description', it.description, 'quantity', it.quantity, 'unit_price_cents', it.unit_price_cents,
-         'extended_cents', it.extended_cents, 'cost_cents', it.cost_cents, 'sort_order', it.sort_order, 'unit_size', it.unit_size,
-         'notes', it.notes, 'charge_type', it.charge_type, 'vendor', it.vendor) ORDER BY it.sort_order)
-         FROM invoice_items it WHERE it.invoice_id = ${draftOf('f1')}),
-      'orep-race-save-${tag}');`;
-  const [t1, t2, t3] = await Promise.all([
-    // T1 drafts the sale's invoice and holds it uncommitted for 2 s (the rep change can't see it yet).
+  if (RACES.includes('1')) await race1();
+  if (RACES.includes('2')) await race2();
+  if (RACES.includes('3')) await race3();
+  console.log(`[order-rep] races ${RACES.join(', ')}: a draft mid-creation makes the rep change wait and refuse; a rep change mid-way makes a new draft wait and carry the new rep; a two-invoice writer and a rep change don't deadlock`);
+}
+async function race1() {
+  // 1. A draft is being created (uncommitted, holding the sale) when the rep change starts: the change waits, then sees
+  //    the draft and refuses. Nothing moves.
+  commit('race 1 sale', plainSale('f1', { salesman: USERS.rep }));
+  const [d1, s1] = await Promise.all([
     session(`BEGIN;\n${asAdmin}\n${complete('f1')}\nSELECT pg_sleep(2);\nCOMMIT;\n`, 0),
-    // T2 changes the sale's rep: its invoice scan misses T1's draft, it waits for the sale, then pauses holding it.
-    session(`BEGIN;\n${asAdmin}\nSET LOCAL ROLE authenticated;\nSELECT set_order_salesman('${id('f1')}', '${REP2}', 'orep-race-set-${tag}');\nCOMMIT;\n`, 700),
-    // T3 saves the new draft while T2 holds the sale: it holds the draft and waits for the sale.
-    session(`BEGIN;\n${asAdmin}\n${save}\nCOMMIT;\n`, 3300),
+    session(setter('f1', REP2, '1'), 700),
+  ]);
+  noDeadlock('race 1', [d1, s1]);
+  assert.equal(d1.code, 0, `race 1 draft: ${d1.out}`);
+  assert.match(s1.out, /ORDER_REP_DRAFTS_OPEN/, `race 1: the rep change must refuse once the draft commits: ${s1.out}`);
+  assert.ok(s1.ms >= 1000, `race 1: the rep change must have waited for the draft (${s1.ms} ms)`);
+  assert.deepEqual([valDb(`SELECT salesman_id FROM orders WHERE id = '${id('f1')}';`), valDb(`SELECT salesman_id FROM invoices WHERE id = ${draftOf('f1')};`)],
+    [USERS.rep, USERS.rep], 'race 1: sale and draft keep the rep');
+}
+async function race2() {
+  // 2. The rep change holds the sale (paused 3 s on its audit row, test-only) when a delivery drafts the sale's invoice:
+  //    the draft waits, then carries the new rep.
+  commit('race 2 sale', plainSale('f2', { salesman: USERS.rep }));
+  commit('race pause', `CREATE FUNCTION public.orep_pause() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.description = 'Sales rep set' AND NEW.entity_id = '${id('f2')}' THEN PERFORM pg_sleep(3); END IF; RETURN NEW; END $$;
+    CREATE TRIGGER orep_pause BEFORE INSERT ON public.financial_audit_log FOR EACH ROW EXECUTE FUNCTION public.orep_pause();`);
+  const [s2, d2] = await Promise.all([
+    session(setter('f2', REP2, '2'), 0),
+    session(`BEGIN;\n${asAdmin}\n${complete('f2')}\nCOMMIT;\n`, 700),
   ]);
   commit('race pause off', 'DROP TRIGGER orep_pause ON public.financial_audit_log; DROP FUNCTION public.orep_pause();');
-  const errors = [['draft', t1], ['rep change', t2], ['save', t3]].filter(([, r]) => r.code !== 0).map(([k, r]) => `${k}: ${r.out.trim()}`);
-  assert.deepEqual(errors, [], 'no session may fail (a deadlock aborts one)');
-  const final = { sale: valDb(`SELECT salesman_id FROM orders WHERE id = '${id('f1')}';`), draft: valDb(`SELECT salesman_id FROM invoices WHERE id = ${draftOf('f1')};`) };
-  assert.deepEqual(final, { sale: REP2, draft: REP2 }, 'the saved draft must end on the new rep');
-  console.log('[order-rep] race: draft + rep change + save of the new draft: no deadlock, sale and draft both on the new rep');
+  noDeadlock('race 2', [s2, d2]);
+  assert.equal(s2.code, 0, `race 2 rep change: ${s2.out}`);
+  assert.equal(d2.code, 0, `race 2 draft: ${d2.out}`);
+  assert.ok(d2.ms >= 1500, `race 2: the draft must have waited for the rep change (${d2.ms} ms)`);
+  assert.equal(valDb(`SELECT salesman_id FROM invoices WHERE id = ${draftOf('f2')};`), REP2, 'race 2: the new draft carries the new rep');
+}
+async function race3() {
+  // 3. Round-2 Sol HIGH: a writer of two invoices of one sale (one posted, so it holds the sale, then the other) while
+  //    the rep change starts. The change waits for the sale, then refuses (billed); no deadlock.
+  commit('race 3 sale', `${plainSale('f3', { salesman: USERS.rep, units: 20 })}
+    INSERT INTO deliveries (id, delivery_number, order_id, customer_id, status, scheduled_date, created_by)
+      VALUES ('${id('f34')}', 'OREP-${tag}-f3b', '${id('f3')}', '${CUSTOMERS[0]}', 'scheduled', CURRENT_DATE, '${USERS.admin}');
+    INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
+      VALUES ('${id('f34')}', '${id('f31')}', '${PRODUCTS[0][0]}', 10, 'Gal');
+    SELECT confirm_delivery('${id('f34')}', '${USERS.admin}', 'orep-confirm-${tag}-f3b');
+    ${complete('f3')}
+    SELECT complete_delivery('${id('f34')}', 'No proof — recorded by office', '${USERS.admin}', NULL, NULL, NULL,
+      'orep-complete-${tag}-f3b', NULL, 'no_proof', 'Order rep proof');`);
+  const invA = `(SELECT id FROM invoices WHERE delivery_id = '${id('f32')}' AND status = 'draft')`;
+  const invB = `(SELECT id FROM invoices WHERE delivery_id = '${id('f34')}' AND status = 'draft')`;
+  const [g3, s3] = await Promise.all([
+    session(`BEGIN;\n${asAdmin}\nCREATE TEMP TABLE a ON COMMIT DROP AS SELECT ${invA} AS id;
+      SELECT post_invoice(${invB}, _invoice_post_version(${invB}), 'orep-race-post-${tag}');\nSELECT pg_sleep(2);
+      UPDATE invoices SET header_notes = 'written second' WHERE id = (SELECT id FROM a);\nCOMMIT;\n`, 0),
+    session(setter('f3', REP2, '3'), 700),
+  ]);
+  noDeadlock('race 3', [g3, s3]);
+  assert.equal(g3.code, 0, `race 3 writer: ${g3.out}`);
+  assert.match(s3.out, /ORDER_REP_BILLED|ORDER_REP_DRAFTS_OPEN/, `race 3: the rep change must refuse: ${s3.out}`);
 }
 
 try {
@@ -221,7 +286,8 @@ try {
   const before = runAll(false);
   const after = runAll(true);
   const rows = [...chains, CHEM_TRIM].map((c) => [c, before[c], after[c]]);
-  for (const [c, b, a] of rows) console.log(`${b === 'PASS' ? 'PASS' : 'FAIL'} -> ${a === 'PASS' ? 'PASS' : 'FAIL'}  ${c}${a === 'PASS' ? '' : `\n    after: ${a}`}${b === 'PASS' || b === a ? '' : `\n    before: ${b}`}`);
+  const cut = (t) => t.slice(0, 400);
+  for (const [c, b, a] of rows) console.log(`${b === 'PASS' ? 'PASS' : 'FAIL'} -> ${a === 'PASS' ? 'PASS' : 'FAIL'}  ${c}${a === 'PASS' ? '' : `\n    after: ${cut(a)}`}${b === 'PASS' || b === a ? '' : `\n    before: ${cut(b)}`}`);
   assert.notEqual(before[OWN_SMOKE], 'PASS', 'the candidate smoke must fail without the candidate');
   assert.equal(after[OWN_SMOKE], 'PASS', `the candidate smoke must pass with it: ${after[OWN_SMOKE]}`);
   const regressed = rows.filter(([, b, a]) => same(b) !== same(a) && a !== 'PASS');
@@ -232,9 +298,11 @@ try {
 
   // The file applied for real on a copy of this database: the backfill, then the two-session race.
   // A template copy needs no other session on the source: stop this throwaway container's pg_cron and pg_net workers
-  // first (CREATE DATABASE waits a few seconds for them to go; they start again on their own).
+  // first (CREATE DATABASE waits a few seconds for them to go; they start again on their own). Client sessions are left
+  // alone; if another run is connected, the copy fails rather than cutting it off.
   psql(`DROP DATABASE IF EXISTS ${DB};
-    SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'postgres' AND pid <> pg_backend_pid();
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+     WHERE datname = 'postgres' AND pid <> pg_backend_pid() AND backend_type <> 'client backend';
     CREATE DATABASE ${DB} TEMPLATE postgres OWNER postgres;`, { user: 'supabase_admin' });
   try {
     const checkBackfill = backfill();

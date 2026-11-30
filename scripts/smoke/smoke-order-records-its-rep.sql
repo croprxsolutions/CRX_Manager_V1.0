@@ -8,13 +8,15 @@
 --      sale; never the person converting (an admin's quote converted by a rep stays blank); the quote isn't changed
 --   C4 A sale linked to another customer's quote takes nothing from it
 --   R  A booking another rep rolls over (rollover_quote_to_season) keeps the original rep, and so does its sale
+--   R2 An admin's booking with no rep, rolled over and converted by a rep, stays blank (quote and sale)
 --   F  An over-draw's extra sale records the booking order's rep, not the rep drawing; a booking with no rep stays blank
 --   G  A Bill Split sale: the main customer's chemical-sale draft carries the sale's rep, and an admin saving it with
 --      another rep keeps the sale's (no refusal); a payer's draft moved to its own rep keeps it (save_invoice)
---   D  set_order_salesman: refused on a Bill Split sale with an open draft (ORDER_REP_SPLIT_LOCKED); an admin sets and
+--   D  set_order_salesman: refused on a Bill Split sale with an open draft (ORDER_REP_DRAFTS_OPEN); an admin sets and
 --      clears a rep (with audit entries); a rep is refused; a non-rep is refused; a replay repeats its answer; a
 --      cancelled sale is refused
---   H  A plain sale's draft carries the sale's rep, and follows when the admin changes it (drafts_updated = 1)
+--   H  A plain sale's draft carries the sale's rep; with the draft open the admin can't change or clear the rep
+--      (ORDER_REP_DRAFTS_OPEN, nothing moves); posted with the sale's rep; then the rep can't change (ORDER_REP_BILLED)
 --   E  The anonymous role can't call set_order_salesman
 --
 -- HOW TO RUN: execute this whole file as ONE statement (psql -c, or Supabase MCP execute_sql).
@@ -32,6 +34,7 @@ DECLARE
   v_product public.products%ROWTYPE;
   v_suffix text := substr(md5(random()::text), 1, 8);
   v_order uuid;
+  v_order_b uuid;
   v_quote uuid;
   v_line uuid;
   v_delivery uuid;
@@ -50,6 +53,7 @@ BEGIN
   SELECT id INTO v_payer2 FROM customers WHERE is_active = true AND id <> v_customer ORDER BY created_at, id LIMIT 1;
   SELECT * INTO v_product FROM products
    WHERE is_active = true AND current_cost > 0 AND current_cost = round(current_cost, 2)
+     AND lower(COALESCE(inventory_unit, unit_size)) = 'gal'
    ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL OR v_rep IS NULL OR v_rep2 IS NULL OR v_customer IS NULL OR v_payer2 IS NULL OR v_product.id IS NULL THEN
     RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin, two sales reps, two active customers and an active product with a cost';
@@ -93,6 +97,8 @@ BEGIN
       v_fails := v_fails || ' (B) an admin''s New Order returned no sale;';
     ELSIF (SELECT salesman_id FROM orders WHERE id = v_order) IS NOT NULL THEN
       v_fails := v_fails || ' (B) an admin''s New Order got a rep without one being chosen;';
+    ELSE
+      v_order_b := v_order;
     END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (B) an admin''s New Order failed: ' || SQLERRM || ';';
@@ -162,8 +168,7 @@ BEGIN
     v_res := rollover_quote_to_season(v_quote, COALESCE((SELECT season FROM quotes WHERE id = v_quote),
                                                          EXTRACT(YEAR FROM CURRENT_DATE)::int) + 1, v_rep2, 'smk-orep-r-' || v_suffix);
     RESET ROLE;
-    v_quote := (SELECT id FROM quotes WHERE created_by = v_rep2 AND customer_id = v_customer AND id <> v_quote
-                 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1);
+    v_quote := (v_res ->> 'quote_id')::uuid;
     IF v_quote IS NULL OR (SELECT salesman_id FROM quotes WHERE id = v_quote) IS DISTINCT FROM v_rep THEN
       v_fails := v_fails || ' (R) a quote rolled over by another rep did not keep the original rep;';
     ELSE
@@ -177,6 +182,34 @@ BEGIN
     END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (R) the rollover failed: ' || SQLERRM || ';';
+  END;
+  RESET ROLE;
+
+  -- R2: an admin's booking with no rep, rolled over by rep 2 and converted by rep 2: the new quote and the sale stay
+  --     blank, never the person rolling it over or converting it (Taha 30 Nov)
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  INSERT INTO quotes (quote_number, customer_id, created_by)
+    VALUES ('SMK-OREP-QR2-' || v_suffix, v_customer, v_admin) RETURNING id INTO v_quote;
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep2, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_rep2::text, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    v_res := rollover_quote_to_season(v_quote, COALESCE((SELECT season FROM quotes WHERE id = v_quote),
+                                                         EXTRACT(YEAR FROM CURRENT_DATE)::int) + 1, v_rep2, 'smk-orep-r2-' || v_suffix);
+    RESET ROLE;
+    v_quote := (v_res ->> 'quote_id')::uuid;
+    IF v_quote IS NULL OR (SELECT salesman_id FROM quotes WHERE id = v_quote) IS NOT NULL THEN
+      v_fails := v_fails || ' (R2) an admin''s booking rolled over by a rep was given a rep;';
+    ELSE
+      INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
+        VALUES ('SMK-OREP-R2-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed') RETURNING id INTO v_order;
+      IF (SELECT salesman_id FROM orders WHERE id = v_order) IS NOT NULL THEN
+        v_fails := v_fails || ' (R2) a sale from an admin''s rolled-over booking went to the rep who rolled it over;';
+      END IF;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (R2) the rollover failed: ' || SQLERRM || ';';
   END;
   RESET ROLE;
 
@@ -258,7 +291,7 @@ BEGIN
     v_fails := v_fails || ' (G) the main customer''s draft left the sale''s rep;';
   END IF;
 
-  -- D: a Bill Split sale with an open draft can't change its rep (its drafts can change only inside save_invoice)
+  -- D: a Bill Split sale with an open draft can't change its rep (Taha 30 Nov: finish or void the drafts first)
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   v_err := NULL;
@@ -269,7 +302,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
   END;
   RESET ROLE;
-  IF v_err IS NULL OR v_err NOT LIKE 'ORDER_REP_SPLIT_LOCKED%' THEN
+  IF v_err IS NULL OR v_err NOT LIKE 'ORDER_REP_DRAFTS_OPEN%' THEN
     v_fails := v_fails || ' (D) a Bill Split sale with a draft changed its rep: ' || COALESCE(v_err, 'it worked') || ';';
   END IF;
 
@@ -293,21 +326,48 @@ BEGIN
   IF v_inv1 IS NULL OR (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep THEN
     v_fails := v_fails || ' (H) a plain sale''s draft did not carry the sale''s rep;';
   END IF;
-  BEGIN
-    SET LOCAL ROLE authenticated;
-    v_res := set_order_salesman(v_order, v_rep2, 'smk-orep-h1-' || v_suffix);
+  -- the office can't change or clear the rep while the draft is open (Taha 30 Nov, option a), and nothing moves
+  FOREACH v_quote IN ARRAY ARRAY[v_rep2, NULL] LOOP
+    v_err := NULL;
+    BEGIN
+      SET LOCAL ROLE authenticated;
+      PERFORM set_order_salesman(v_order, v_quote, 'smk-orep-h1-' || COALESCE(v_quote::text, 'none') || '-' || v_suffix);
+      RESET ROLE;
+    EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+    END;
     RESET ROLE;
-    IF (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep2 OR (v_res ->> 'drafts_updated')::int IS DISTINCT FROM 1 THEN
-      v_fails := v_fails || format(' (H) the draft did not follow the sale''s new rep: %s;', v_res);
+    IF v_err IS NULL OR v_err NOT LIKE 'ORDER_REP_DRAFTS_OPEN%' THEN
+      v_fails := v_fails || format(' (H) a rep change to %s with a draft open was not refused: %s;', COALESCE(v_quote::text, 'no rep'), COALESCE(v_err, 'it worked'));
+    END IF;
+  END LOOP;
+  IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep
+     OR (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep THEN
+    v_fails := v_fails || ' (H) a refused rep change still moved the sale or its draft;';
+  END IF;
+  -- once billed, the rep can't change either
+  BEGIN
+    PERFORM post_invoice(v_inv1, _invoice_post_version(v_inv1), 'smk-orep-h-post-' || v_suffix);
+    IF (SELECT status FROM invoices WHERE id = v_inv1) <> 'posted' OR (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep THEN
+      v_fails := v_fails || ' (H) the draft was not posted with the sale''s rep;';
+    END IF;
+    v_err := NULL;
+    BEGIN
+      SET LOCAL ROLE authenticated;
+      PERFORM set_order_salesman(v_order, v_rep2, 'smk-orep-h2-' || v_suffix);
+      RESET ROLE;
+    EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+    END;
+    RESET ROLE;
+    IF v_err IS NULL OR v_err NOT LIKE 'ORDER_REP_BILLED%' THEN
+      v_fails := v_fails || ' (H) a billed sale changed its rep: ' || COALESCE(v_err, 'it worked') || ';';
     END IF;
   EXCEPTION WHEN OTHERS THEN
-    v_fails := v_fails || ' (H) changing a plain sale''s rep failed: ' || SQLERRM || ';';
+    v_fails := v_fails || ' (H) posting the plain sale''s draft failed: ' || SQLERRM || ';';
   END;
   RESET ROLE;
 
   -- D: the office sets and clears a sale's rep (B's blank sale)
-  SELECT id INTO v_order FROM orders WHERE order_name = '[SMOKE] order rep B' AND order_date = CURRENT_DATE
-   ORDER BY created_at DESC LIMIT 1;
+  v_order := v_order_b;
   UPDATE orders SET updated_at = now() - interval '1 day' WHERE id = v_order;
   BEGIN
     SET LOCAL ROLE authenticated;
@@ -382,8 +442,10 @@ BEGIN
   IF v_err IS NULL OR v_err NOT LIKE 'ORDER_REP_ADMIN_ONLY%' THEN
     v_fails := v_fails || ' (D) a rep could change a sale''s rep: ' || COALESCE(v_err, 'it worked') || ';';
   END IF;
-  -- a cancelled sale can't change its rep
+  -- a cancelled sale can't change its rep (fixture: cancelled directly, under the override cancel_order itself uses)
+  PERFORM set_config('app.admin_override', 'true', true);
   UPDATE orders SET status = 'cancelled' WHERE id = v_order;
+  PERFORM set_config('app.admin_override', 'false', true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   v_err := NULL;

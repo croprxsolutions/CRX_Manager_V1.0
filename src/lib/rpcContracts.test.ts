@@ -2986,6 +2986,9 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _sync_product_vendor_copy:
     "private product-copy synchronizer called by sync_product_vendor_from_links trigger; live catalog denies EXECUTE to anon, authenticated, and service_role",
 
+  // 20270125173000 (week 4 item 5, local candidate): trigger function, never an RPC.
+  _quote_rollover_rep_20270125:
+    'BEFORE INSERT row trigger on quotes: when rollover_quote_to_season\'s transaction-local marker names a source quote, records the new quote in quote_rollover_sources and fills a blank or inactive rep from the source; a retried rollover inserts a new quote, so nothing is written twice for one quote; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4a sales tax (local candidate 20270109100200): trigger function, never an RPC.
   _sales_tax_record_rate_20261231:
     'AFTER INSERT / UPDATE OF invoice_type row trigger on invoices: records a taxed sale\'s draft at the Settings rate once (ON CONFLICT DO NOTHING), and re-records only when a draft really switches type, so a replay writes nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',

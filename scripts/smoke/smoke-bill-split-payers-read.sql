@@ -180,7 +180,9 @@ BEGIN
            'unit_size', it.unit_size, 'notes', it.notes, 'charge_type', it.charge_type, 'vendor', it.vendor) ORDER BY it.sort_order)
     INTO v_items FROM invoice_items it WHERE it.invoice_id = v_inv2;
   PERFORM save_invoice(v_header, v_items, 'smk-bsp-norep-' || v_suffix);
-  IF (SELECT salesman_id FROM invoices WHERE id = v_inv2) IS NOT NULL THEN
+  IF NOT EXISTS (SELECT 1 FROM invoices WHERE id = v_inv2 AND deleted_at IS NULL AND status = 'draft') THEN
+    v_fails := v_fails || ' (G) payer 2''s draft is gone after the save;';
+  ELSIF (SELECT salesman_id FROM invoices WHERE id = v_inv2) IS NOT NULL THEN
     v_fails := v_fails || ' (G) payer 2''s draft still has a sales rep;';
   END IF;
   FOREACH v_plain IN ARRAY ARRAY[v_driver, v_rep2] LOOP

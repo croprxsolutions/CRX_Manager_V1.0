@@ -93,7 +93,7 @@
     "exceljs": "4.4.0",
     "jspdf": "^4.1.0",
     "jspdf-autotable": "^5.0.9",
-    "lucide-react": "^1.83.0",
+    "lucide-react": "^1.84.0",
     "maplibre-gl": "6.20.0",
     "pdfjs-dist": "^6.5.438",
     "proj4": "^2.23.0",

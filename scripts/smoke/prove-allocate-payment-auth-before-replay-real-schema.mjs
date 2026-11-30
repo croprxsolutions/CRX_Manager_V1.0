@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Real-schema proof for 20270323100000_allocate_payment_auth_before_replay.sql (Sol, M8 round 2, HIGH 1):
- * allocate_payment checks who is calling before it replays a saved receipt, and a legacy receipt replays only to the
- * user who recorded that payment.
+ * allocate_payment checks who is calling before it replays a saved receipt, never replays a receipt that did not record
+ * its request (a legacy one included), and lets a sales rep allocate only to invoices they can read.
  *
  * Builds the checked-in production schema baseline in a network-disabled Supabase PostgreSQL 17 container, replays
  * every post-baseline migration before the candidate (harness from the stale-invoice-list prover), runs every case

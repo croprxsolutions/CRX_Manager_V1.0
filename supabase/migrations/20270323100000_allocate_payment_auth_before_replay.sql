@@ -37,9 +37,10 @@ BEGIN
     RAISE EXCEPTION 'AUTH_BEFORE_REPLAY_PREFLIGHT: allocate_payment body or contract drift; re-review before applying';
   END IF;
   -- The allocation lookup mirrors this exact read rule (the one invoices policy for reads).
-  IF (SELECT string_agg(policyname || ':' || permissive || ':' || cmd || ':' || COALESCE(qual, ''), '|' ORDER BY policyname)
+  -- Roles too (Sol round 2): the rule must apply to the signed-in roles, not only have this expression.
+  IF (SELECT string_agg(policyname || ':' || permissive || ':' || cmd || ':' || roles::text || ':' || COALESCE(qual, ''), '|' ORDER BY policyname)
         FROM pg_policies WHERE schemaname = 'public' AND tablename = 'invoices' AND cmd IN ('SELECT', 'ALL'))
-     IS DISTINCT FROM 'invoices_select:PERMISSIVE:SELECT:(is_admin() OR (created_by = ( SELECT auth.uid() AS uid)) OR (salesman_id = ( SELECT auth.uid() AS uid)))' THEN
+     IS DISTINCT FROM 'invoices_select:PERMISSIVE:SELECT:{public}:(is_admin() OR (created_by = ( SELECT auth.uid() AS uid)) OR (salesman_id = ( SELECT auth.uid() AS uid)))' THEN
     RAISE EXCEPTION 'AUTH_BEFORE_REPLAY_PREFLIGHT: the invoices read policy is not the reviewed one; re-check which invoices a rep may pay';
   END IF;
 END;

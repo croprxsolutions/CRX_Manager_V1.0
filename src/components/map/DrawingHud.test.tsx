@@ -106,4 +106,13 @@ describe('DrawingHud', () => {
     fireEvent.click(screen.getByRole('button', { name: /start over/i }));
     expect(baseProps.onStartOver).toHaveBeenCalledTimes(1);
   });
+
+  it('offers "Undo last corner" only once a corner is placed', () => {
+    const onUndoCorner = vi.fn();
+    const { rerender } = render(<DrawingHud {...baseProps} isDrawing corners={0} onUndoCorner={onUndoCorner} />);
+    expect(screen.getByRole('button', { name: /undo last corner/i })).toBeDisabled();
+    rerender(<DrawingHud {...baseProps} isDrawing corners={2} onUndoCorner={onUndoCorner} />);
+    fireEvent.click(screen.getByRole('button', { name: /undo last corner/i }));
+    expect(onUndoCorner).toHaveBeenCalledTimes(1);
+  });
 });

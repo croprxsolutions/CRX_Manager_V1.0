@@ -1,4 +1,4 @@
-import { Pencil, Plus, Check, RotateCcw, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Check, RotateCcw, Trash2, Undo2 } from 'lucide-react';
 
 export interface DrawingHudProps {
   /** True while mapbox-gl-draw is in draw_polygon mode (the user is placing corners). */
@@ -21,6 +21,8 @@ export interface DrawingHudProps {
   onDone: () => void;
   /** Abandon ONLY the in-progress polygon and restart it (does not touch committed parts). */
   onStartOver: () => void;
+  /** Remove only the last committed corner of the in-progress polygon. */
+  onUndoCorner?: () => void;
   /** Shows the full-clear action only for a single boundary that has not been saved. */
   canRemoveSinglePart?: boolean;
   /** Clear the single unsaved boundary from both Mapbox Draw and the confirmed part list. */
@@ -48,6 +50,7 @@ export default function DrawingHud({
   onReplace,
   onDone,
   onStartOver,
+  onUndoCorner,
   canRemoveSinglePart = false,
   onRemoveSinglePart,
   disabled = false,
@@ -116,7 +119,7 @@ export default function DrawingHud({
         </div>
 
         {/* Live acreage + corner count */}
-        <div className="px-3 py-2.5 flex items-center justify-between gap-3">
+        <div className="px-3 py-2.5 flex items-center justify-between gap-3 max-[480px]:flex-wrap">
           <div>
             <p className="text-sm font-semibold text-nav-dark">
               {acres > 0 ? (
@@ -131,6 +134,18 @@ export default function DrawingHud({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {onUndoCorner && (
+              <button
+                type="button"
+                onClick={onUndoCorner}
+                disabled={disabled || corners === 0}
+                aria-label="Undo last corner"
+                title="Undo last corner"
+                className="flex items-center rounded-lg border border-gray-200 p-2 text-secondary hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onStartOver}

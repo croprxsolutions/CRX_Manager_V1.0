@@ -751,8 +751,9 @@ BEGIN
     PERFORM pg_temp.rtx_step(format('SELECT set_order_sales_tax(%L, true, %L)', v_order, 'smk-rtx-tax-s-' || v_suffix));
     v_invoice := pg_temp.rtx_deliver(v_admin, v_order, v_customer, 5, 's1-' || v_suffix);
     v_inv2 := pg_temp.rtx_deliver(v_admin, v_order, v_customer, 5, 's2-' || v_suffix);
-    -- fixture only: the rep sells the first lot; the draft stays the admin's
-    UPDATE invoices SET salesman_id = v_rep WHERE id = v_invoice;
+    -- fixture only: the rep made the first lot; the draft stays the admin's. (Since #2771, 20270323130000, a
+    -- main-customer invoice's salesman follows the sale's rep on every save and post, so the rep reads it as its creator.)
+    UPDATE invoices SET salesman_id = v_rep, created_by = v_rep WHERE id = v_invoice;
     UPDATE invoices SET salesman_id = v_admin, created_by = v_admin WHERE id = v_inv2;
     PERFORM pg_temp.rtx_step(format('SELECT post_invoice(%L, _invoice_post_version(%L), %L)', v_invoice, v_invoice, 'smk-rtx-post-s1-' || v_suffix));
     IF pg_temp.rtx_tax(ARRAY[v_invoice]) <= 0 OR pg_temp.rtx_tax(ARRAY[v_inv2]) <= 0 THEN RAISE EXCEPTION 'the lots are not taxed'; END IF;

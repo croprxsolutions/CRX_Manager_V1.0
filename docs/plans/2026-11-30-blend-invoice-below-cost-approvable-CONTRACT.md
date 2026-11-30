@@ -246,6 +246,9 @@ new screen on the old database is no worse than today, so neither half deadlocks
   `2026-11-30-blend-belowcost-2743-deferrals.md`.
 - Statement-by-statement apply detected after the replace: not a supported apply path (one transaction per file).
 - Two "changed" toasts on a mixed ticket; 200-row listing cap: accepted / settled #2617 design (re-check 3 and 4).
+- A $0 line repriced above cost mid-click while another line stays below cost: the remembered $0 list is refused
+  STALE and the admin starts a fresh click (accepted, re-check 1). The screen cannot tell "no $0 lines now" from a
+  list window that carries no $0 list, and nothing is billed. (Luna r2 MED, refuted.)
 
 ## Open business decisions
 

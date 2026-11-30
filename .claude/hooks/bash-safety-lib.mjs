@@ -252,10 +252,14 @@ function computedScriptAfterRuntime(segment, match) {
 // dropped first as the shell drops them (`--no-verify""`, `--no-ver""ify`).
 // One exception (2026-11-30 retro, Mason): inside a `grep` with no command
 // substitution, a single-quoted pattern that holds the text after other
-// characters is literal search text, never the flag, so it is set aside.
+// characters is literal search text, never the flag, so it is set aside. Only
+// for a one-line command with no `#`: the segment splitter does not know shell
+// comments, so a quote in one could fold later lines into the grep (Codex P1).
 const NO_VERIFY = "--no-verify";
 function usesNoVerify(text) {
+  const exemptable = !/[#\r\n]/.test(text);
   const kept = splitShellSegments(text).map((segment) => (
+    exemptable &&
     segmentHead(segment) === "grep" && !/\$\(|`|\$\{|[<>]\(/.test(segment)
       ? segment.replace(/'([^']*)'/g, (span, body) => (body.includes(NO_VERIFY) && !body.startsWith(NO_VERIFY) ? "''" : span))
       : segment

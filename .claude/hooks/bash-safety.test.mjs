@@ -126,6 +126,10 @@ for (const command of [
   "grep '--no-verify' f",
   'grep "a--no-verify" f; git commit --no-verify',
   "rg 'a--no-verify' docs",
+  // A comment's quote can fold later lines into the grep (Codex P1 on 8482d849e).
+  "grep 'x' f # it's\ngit commit --no-verify -m 'a--no-verify'",
+  "grep 'a--no-verify' f\ngit commit --no-verify",
+  "grep 'a--no-verify' f # note; git commit --no-verify",
   "npm install --no-verify-ssl",
 ]) ok(checkDangerousCommand(command), `--no-verify blocked: ${command}`);
 for (const command of [

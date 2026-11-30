@@ -4,8 +4,10 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import mapLibreCss from 'maplibre-gl/dist/maplibre-gl.css?inline';
 import drawCss from '@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css?inline';
 import mapboxLogoUrl from './mapbox-logo.svg?url';
+import { loadGoogleTile } from './googleTileSession';
 
 maplibregl.setWorkerUrl(workerUrl);
+maplibregl.addProtocol('crx-google-tile', (request, controller) => loadGoogleTile(request.url, controller.signal));
 
 type DrawClassNames = Record<
   'CANVAS' | 'CONTROL_BASE' | 'CONTROL_PREFIX' | 'CONTROL_GROUP' | 'ATTRIBUTION',
@@ -49,6 +51,7 @@ if (typeof document !== 'undefined' && !document.getElementById('crx-maplibre-st
     @media (max-width: 480px) {
       .crx-map-picture-notice { top: 140px; max-width: calc(100% - 20px); }
       .crx-field-setup-drawing .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib { margin-bottom: 180px !important; }
+      .crx-field-setup-drawing .crx-google-picture-credit { bottom: 180px; }
       .crx-field-setup-drawing .maplibregl-ctrl-top-right { top: 68px; }
     }`;
   document.head.append(style);

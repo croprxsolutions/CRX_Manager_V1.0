@@ -196,6 +196,30 @@ describe('initSentry', () => {
       }
     });
 
+    it('removes address search inputs and selected place IDs from HTTP spans', async () => {
+      const event = loaded();
+      event.spans[0].description = 'GET https://api.mapbox.com/geocoding/v5/mapbox.places/Synthetic%20Search.json?country=US';
+      event.spans.push({ ...event.spans[0], description: 'GET https://places.googleapis.com/v1/places/SyntheticPlaceId?sessionToken=synthetic' });
+      const { spans } = (await hooks()).beforeSendTransaction(event);
+      expect(spans.map(({ description }: { description: string }) => description)).toEqual([
+        'GET https://api.mapbox.com/geocoding/v5/mapbox.places/[redacted]',
+        'GET https://places.googleapis.com/v1/places/[redacted]',
+      ]);
+    });
+
+    it('removes imagery tile paths that could reveal a Follow Me viewport', async () => {
+      const event = loaded();
+      const [span] = event.spans;
+      const endpoints = [
+        'https://tile.googleapis.com/v1/2dtiles/',
+        'https://api.mapbox.com/styles/v1/mapbox/satellite-streets-v12/tiles/512/',
+        'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/',
+      ];
+      event.spans = endpoints.map((endpoint) => ({ ...span, description: `GET ${endpoint}16/31337/12345?session=synthetic` }));
+      const { spans } = (await hooks()).beforeSendTransaction(event);
+      expect(spans.map(({ description }: { description: string }) => description)).toEqual(endpoints.map((endpoint) => `GET ${endpoint}[redacted]`));
+    });
+
     it('keeps the trace header path-only and leaves live SDK objects alone', async () => {
       class Scope { label = 'kept'; }
       const scope = new Scope();

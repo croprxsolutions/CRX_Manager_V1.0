@@ -360,7 +360,7 @@ export default function QuickDeliveryModal({
     : products;
 
   const totalCents = items.reduce((sum, i) => sum + Math.round(i.price_cents * i.quantity), 0);
-  const showPricing = role === 'admin' || role === 'sales_rep';
+  const showPricing = role === 'admin' || role === 'sales_rep' || role === 'office';
 
   const resetForm = () => {
     selectedCustomerRef.current = null;

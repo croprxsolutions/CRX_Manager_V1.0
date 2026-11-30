@@ -12,7 +12,7 @@ const USDA_ATTRIBUTION = link(
 const MAPBOX_LOGO = `<a class="crx-mapbox-logo" href="https://www.mapbox.com/" target="_blank" rel="noopener noreferrer" title="Mapbox"><span class="crx-mapbox-logo-text">Mapbox</span></a>`;
 
 /** Credit HTML for the picture on screen; Satellite adds the Maxar imagery credit. */
-export function mapAttribution(picture: MapPicture): string {
+export function mapAttribution(picture: Exclude<MapPicture, 'google'>): string {
   if (picture === 'usda') return USDA_ATTRIBUTION;
   return [
     MAPBOX_LOGO,

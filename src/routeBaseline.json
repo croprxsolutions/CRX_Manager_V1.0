@@ -10,7 +10,8 @@
         "admin": "/ shows / (index)",
         "sales_rep": "/ shows / (index)",
         "applicator": "/ shows / (index)",
-        "driver": "/ shows / (index)"
+        "driver": "/ shows / (index)",
+        "office": "/ shows / (index)"
       }
     },
     "/*": {
@@ -27,7 +28,8 @@
         "admin": "/no-such-page shows /*",
         "sales_rep": "/no-such-page shows /*",
         "applicator": "/no-such-page shows /*",
-        "driver": "/no-such-page shows /*"
+        "driver": "/no-such-page shows /*",
+        "office": "/no-such-page shows /*"
       }
     },
     "/accounts-payable": {
@@ -43,7 +45,9 @@
         "applicator": "/ shows / (index)",
         "applicator, accounts-payable denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, accounts-payable denied": "/ shows / (index)"
+        "driver, accounts-payable denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, accounts-payable denied": "/ shows / (index)"
       }
     },
     "/accounts-payable/bills": {
@@ -59,7 +63,9 @@
         "applicator": "/ shows / (index)",
         "applicator, accounts-payable denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, accounts-payable denied": "/ shows / (index)"
+        "driver, accounts-payable denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, accounts-payable denied": "/ shows / (index)"
       }
     },
     "/accounts-payable/bills/:id": {
@@ -75,7 +81,9 @@
         "applicator": "/ shows / (index)",
         "applicator, accounts-payable denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, accounts-payable denied": "/ shows / (index)"
+        "driver, accounts-payable denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, accounts-payable denied": "/ shows / (index)"
       }
     },
     "/accounts-payable/bills/new": {
@@ -91,7 +99,9 @@
         "applicator": "/ shows / (index)",
         "applicator, accounts-payable denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, accounts-payable denied": "/ shows / (index)"
+        "driver, accounts-payable denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, accounts-payable denied": "/ shows / (index)"
       }
     },
     "/accounts-receivable": {
@@ -107,7 +117,9 @@
         "applicator": "/ shows / (index)",
         "applicator, accounts-receivable denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, accounts-receivable denied": "/ shows / (index)"
+        "driver, accounts-receivable denied": "/ shows / (index)",
+        "office": "/accounts-receivable shows /accounts-receivable",
+        "office, accounts-receivable denied": "/ shows / (index)"
       }
     },
     "/application-records": {
@@ -123,7 +135,9 @@
         "applicator": "/application-records shows /application-records",
         "applicator, application-records denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, application-records denied": "/ shows / (index)"
+        "driver, application-records denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, application-records denied": "/ shows / (index)"
       }
     },
     "/application-services": {
@@ -139,7 +153,9 @@
         "applicator": "/ shows / (index)",
         "applicator, application-services denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, application-services denied": "/ shows / (index)"
+        "driver, application-services denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, application-services denied": "/ shows / (index)"
       }
     },
     "/application-services/:id": {
@@ -155,7 +171,9 @@
         "applicator": "/ shows / (index)",
         "applicator, application-services denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, application-services denied": "/ shows / (index)"
+        "driver, application-services denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, application-services denied": "/ shows / (index)"
       }
     },
     "/ar-aging": {
@@ -171,7 +189,9 @@
         "applicator": "/ shows / (index)",
         "applicator, ar-aging denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, ar-aging denied": "/ shows / (index)"
+        "driver, ar-aging denied": "/ shows / (index)",
+        "office": "/ar-aging shows /ar-aging",
+        "office, ar-aging denied": "/ shows / (index)"
       }
     },
     "/blend-tickets": {
@@ -187,7 +207,9 @@
         "applicator": "/ shows / (index)",
         "applicator, blend-tickets denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, blend-tickets denied": "/ shows / (index)"
+        "driver, blend-tickets denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, blend-tickets denied": "/ shows / (index)"
       }
     },
     "/blend-tickets/:id": {
@@ -203,7 +225,9 @@
         "applicator": "/ shows / (index)",
         "applicator, blend-tickets denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, blend-tickets denied": "/ shows / (index)"
+        "driver, blend-tickets denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, blend-tickets denied": "/ shows / (index)"
       }
     },
     "/brand-vs-generic": {
@@ -219,7 +243,9 @@
         "applicator": "/ shows / (index)",
         "applicator, brand-vs-generic denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, brand-vs-generic denied": "/ shows / (index)"
+        "driver, brand-vs-generic denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, brand-vs-generic denied": "/ shows / (index)"
       }
     },
     "/call-lists": {
@@ -235,7 +261,9 @@
         "applicator": "/ shows / (index)",
         "applicator, call-lists denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, call-lists denied": "/ shows / (index)"
+        "driver, call-lists denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, call-lists denied": "/ shows / (index)"
       }
     },
     "/commission-payments": {
@@ -251,7 +279,9 @@
         "applicator": "/ shows / (index)",
         "applicator, commission-payments denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, commission-payments denied": "/ shows / (index)"
+        "driver, commission-payments denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, commission-payments denied": "/ shows / (index)"
       }
     },
     "/compliance": {
@@ -267,7 +297,9 @@
         "applicator": "/ shows / (index)",
         "applicator, compliance denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, compliance denied": "/ shows / (index)"
+        "driver, compliance denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, compliance denied": "/ shows / (index)"
       }
     },
     "/crop-programs": {
@@ -283,7 +315,9 @@
         "applicator": "/ shows / (index)",
         "applicator, crop-programs denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, crop-programs denied": "/ shows / (index)"
+        "driver, crop-programs denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, crop-programs denied": "/ shows / (index)"
       }
     },
     "/customer-transactions": {
@@ -299,7 +333,9 @@
         "applicator": "/ shows / (index)",
         "applicator, customer-transactions denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, customer-transactions denied": "/ shows / (index)"
+        "driver, customer-transactions denied": "/ shows / (index)",
+        "office": "/customer-transactions shows /customer-transactions",
+        "office, customer-transactions denied": "/ shows / (index)"
       }
     },
     "/customers": {
@@ -315,7 +351,9 @@
         "applicator": "/ shows / (index)",
         "applicator, customers denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, customers denied": "/ shows / (index)"
+        "driver, customers denied": "/ shows / (index)",
+        "office": "/customers shows /customers",
+        "office, customers denied": "/ shows / (index)"
       }
     },
     "/customers/:id": {
@@ -331,7 +369,9 @@
         "applicator": "/ shows / (index)",
         "applicator, customers denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, customers denied": "/ shows / (index)"
+        "driver, customers denied": "/ shows / (index)",
+        "office": "/customers/id-123 shows /customers/:id",
+        "office, customers denied": "/ shows / (index)"
       }
     },
     "/cycle-counts": {
@@ -347,7 +387,9 @@
         "applicator": "/ shows / (index)",
         "applicator, cycle-counts denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, cycle-counts denied": "/ shows / (index)"
+        "driver, cycle-counts denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, cycle-counts denied": "/ shows / (index)"
       }
     },
     "/dashboard": {
@@ -363,7 +405,9 @@
         "applicator": "/ shows / (index)",
         "applicator, dashboard denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, dashboard denied": "/ shows / (index)"
+        "driver, dashboard denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, dashboard denied": "/ shows / (index)"
       }
     },
     "/deliveries": {
@@ -379,7 +423,9 @@
         "applicator": "/ shows / (index)",
         "applicator, deliveries denied": "/ shows / (index)",
         "driver": "/deliveries shows /deliveries",
-        "driver, deliveries denied": "/ shows / (index)"
+        "driver, deliveries denied": "/ shows / (index)",
+        "office": "/deliveries shows /deliveries",
+        "office, deliveries denied": "/ shows / (index)"
       }
     },
     "/deliveries/:id": {
@@ -395,7 +441,9 @@
         "applicator": "/ shows / (index)",
         "applicator, deliveries denied": "/ shows / (index)",
         "driver": "/deliveries/id-123 shows /deliveries/:id",
-        "driver, deliveries denied": "/ shows / (index)"
+        "driver, deliveries denied": "/ shows / (index)",
+        "office": "/deliveries/id-123 shows /deliveries/:id",
+        "office, deliveries denied": "/ shows / (index)"
       }
     },
     "/deliveries/new": {
@@ -411,7 +459,9 @@
         "applicator": "/ shows / (index)",
         "applicator, deliveries denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, deliveries denied": "/ shows / (index)"
+        "driver, deliveries denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, deliveries denied": "/ shows / (index)"
       }
     },
     "/delivery-remainders": {
@@ -427,7 +477,9 @@
         "applicator": "/ shows / (index)",
         "applicator, delivery-remainders denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, delivery-remainders denied": "/ shows / (index)"
+        "driver, delivery-remainders denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, delivery-remainders denied": "/ shows / (index)"
       }
     },
     "/design-preview": {
@@ -443,7 +495,8 @@
         "admin": "/design-preview shows /design-preview",
         "sales_rep": "/design-preview shows /design-preview",
         "applicator": "/design-preview shows /design-preview",
-        "driver": "/design-preview shows /design-preview"
+        "driver": "/design-preview shows /design-preview",
+        "office": "/design-preview shows /design-preview"
       }
     },
     "/dispatch": {
@@ -459,7 +512,9 @@
         "applicator": "/dispatch shows /dispatch",
         "applicator, dispatch denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, dispatch denied": "/ shows / (index)"
+        "driver, dispatch denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, dispatch denied": "/ shows / (index)"
       }
     },
     "/epa-lookups": {
@@ -475,7 +530,9 @@
         "applicator": "/ shows / (index)",
         "applicator, epa-lookups denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, epa-lookups denied": "/ shows / (index)"
+        "driver, epa-lookups denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, epa-lookups denied": "/ shows / (index)"
       }
     },
     "/epa-registration-setup": {
@@ -491,7 +548,9 @@
         "applicator": "/ shows / (index)",
         "applicator, epa-registration-setup denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, epa-registration-setup denied": "/ shows / (index)"
+        "driver, epa-registration-setup denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, epa-registration-setup denied": "/ shows / (index)"
       }
     },
     "/field": {
@@ -507,7 +566,9 @@
         "applicator": "/field shows /field",
         "applicator, field denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field denied": "/ shows / (index)"
+        "driver, field denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field denied": "/ shows / (index)"
       }
     },
     "/field-invoices": {
@@ -523,7 +584,9 @@
         "applicator": "/ shows / (index)",
         "applicator, field-invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field-invoices denied": "/ shows / (index)"
+        "driver, field-invoices denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field-invoices denied": "/ shows / (index)"
       }
     },
     "/field-invoices/:id": {
@@ -542,7 +605,9 @@
         "applicator": "/ shows / (index)",
         "applicator, field-invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field-invoices denied": "/ shows / (index)"
+        "driver, field-invoices denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field-invoices denied": "/ shows / (index)"
       }
     },
     "/field-invoices/posted": {
@@ -562,7 +627,9 @@
         "applicator": "/ shows / (index)",
         "applicator, field-invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field-invoices denied": "/ shows / (index)"
+        "driver, field-invoices denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field-invoices denied": "/ shows / (index)"
       }
     },
     "/field-invoices/summary": {
@@ -582,7 +649,9 @@
         "applicator": "/ shows / (index)",
         "applicator, field-invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field-invoices denied": "/ shows / (index)"
+        "driver, field-invoices denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field-invoices denied": "/ shows / (index)"
       }
     },
     "/field-invoices/unbilled": {
@@ -602,7 +671,9 @@
         "applicator": "/ shows / (index)",
         "applicator, field-invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field-invoices denied": "/ shows / (index)"
+        "driver, field-invoices denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field-invoices denied": "/ shows / (index)"
       }
     },
     "/field-invoices/unposted": {
@@ -622,7 +693,9 @@
         "applicator": "/ shows / (index)",
         "applicator, field-invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field-invoices denied": "/ shows / (index)"
+        "driver, field-invoices denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field-invoices denied": "/ shows / (index)"
       }
     },
     "/field-profitability": {
@@ -638,7 +711,9 @@
         "applicator": "/ shows / (index)",
         "applicator, field-profitability denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field-profitability denied": "/ shows / (index)"
+        "driver, field-profitability denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field-profitability denied": "/ shows / (index)"
       }
     },
     "/fields": {
@@ -654,7 +729,9 @@
         "applicator": "/ shows / (index)",
         "applicator, fields denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, fields denied": "/ shows / (index)"
+        "driver, fields denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, fields denied": "/ shows / (index)"
       }
     },
     "/fields/:id": {
@@ -670,7 +747,9 @@
         "applicator": "/ shows / (index)",
         "applicator, fields denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, fields denied": "/ shows / (index)"
+        "driver, fields denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, fields denied": "/ shows / (index)"
       }
     },
     "/fields/:id/dashboard": {
@@ -686,7 +765,9 @@
         "applicator": "/ shows / (index)",
         "applicator, fields denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, fields denied": "/ shows / (index)"
+        "driver, fields denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, fields denied": "/ shows / (index)"
       }
     },
     "/financial-dashboard": {
@@ -702,7 +783,9 @@
         "applicator": "/ shows / (index)",
         "applicator, financial-dashboard denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, financial-dashboard denied": "/ shows / (index)"
+        "driver, financial-dashboard denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, financial-dashboard denied": "/ shows / (index)"
       }
     },
     "/forgot-password": {
@@ -715,7 +798,8 @@
         "admin": "/forgot-password shows /forgot-password",
         "sales_rep": "/forgot-password shows /forgot-password",
         "applicator": "/forgot-password shows /forgot-password",
-        "driver": "/forgot-password shows /forgot-password"
+        "driver": "/forgot-password shows /forgot-password",
+        "office": "/forgot-password shows /forgot-password"
       }
     },
     "/getting-started": {
@@ -731,7 +815,9 @@
         "applicator": "/getting-started shows /getting-started",
         "applicator, getting-started denied": "/ shows / (index)",
         "driver": "/getting-started shows /getting-started",
-        "driver, getting-started denied": "/ shows / (index)"
+        "driver, getting-started denied": "/ shows / (index)",
+        "office": "/getting-started shows /getting-started",
+        "office, getting-started denied": "/ shows / (index)"
       }
     },
     "/group-products": {
@@ -747,7 +833,9 @@
         "applicator": "/ shows / (index)",
         "applicator, group-products denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, group-products denied": "/ shows / (index)"
+        "driver, group-products denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, group-products denied": "/ shows / (index)"
       }
     },
     "/integrity": {
@@ -763,7 +851,9 @@
         "applicator": "/ shows / (index)",
         "applicator, integrity denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, integrity denied": "/ shows / (index)"
+        "driver, integrity denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, integrity denied": "/ shows / (index)"
       }
     },
     "/integrity-cleanup": {
@@ -783,7 +873,9 @@
         "applicator": "/ shows / (index)",
         "applicator, integrity denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, integrity denied": "/ shows / (index)"
+        "driver, integrity denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, integrity denied": "/ shows / (index)"
       }
     },
     "/integrity-report": {
@@ -803,7 +895,9 @@
         "applicator": "/ shows / (index)",
         "applicator, integrity denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, integrity denied": "/ shows / (index)"
+        "driver, integrity denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, integrity denied": "/ shows / (index)"
       }
     },
     "/inventory": {
@@ -819,7 +913,9 @@
         "applicator": "/ shows / (index)",
         "applicator, inventory denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, inventory denied": "/ shows / (index)"
+        "driver, inventory denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, inventory denied": "/ shows / (index)"
       }
     },
     "/invoices": {
@@ -835,7 +931,9 @@
         "applicator": "/ shows / (index)",
         "applicator, invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, invoices denied": "/ shows / (index)"
+        "driver, invoices denied": "/ shows / (index)",
+        "office": "/invoices shows /invoices",
+        "office, invoices denied": "/ shows / (index)"
       }
     },
     "/invoices/:id": {
@@ -854,7 +952,9 @@
         "applicator": "/ shows / (index)",
         "applicator, invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, invoices denied": "/ shows / (index)"
+        "driver, invoices denied": "/ shows / (index)",
+        "office": "/invoices/id-123 shows /invoices/:id",
+        "office, invoices denied": "/ shows / (index)"
       }
     },
     "/invoices/field-app/:id": {
@@ -870,7 +970,9 @@
         "applicator": "/ shows / (index)",
         "applicator, field-invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field-invoices denied": "/ shows / (index)"
+        "driver, field-invoices denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field-invoices denied": "/ shows / (index)"
       }
     },
     "/invoices/field-app/new": {
@@ -886,7 +988,9 @@
         "applicator": "/ shows / (index)",
         "applicator, field-invoices denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, field-invoices denied": "/ shows / (index)"
+        "driver, field-invoices denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, field-invoices denied": "/ shows / (index)"
       }
     },
     "/jobs": {
@@ -902,7 +1006,9 @@
         "applicator": "/jobs shows /jobs",
         "applicator, jobs denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, jobs denied": "/ shows / (index)"
+        "driver, jobs denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, jobs denied": "/ shows / (index)"
       }
     },
     "/jobs/:id": {
@@ -918,7 +1024,9 @@
         "applicator": "/jobs/id-123 shows /jobs/:id",
         "applicator, jobs denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, jobs denied": "/ shows / (index)"
+        "driver, jobs denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, jobs denied": "/ shows / (index)"
       }
     },
     "/label-data-quality": {
@@ -934,7 +1042,9 @@
         "applicator": "/ shows / (index)",
         "applicator, label-data-quality denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, label-data-quality denied": "/ shows / (index)"
+        "driver, label-data-quality denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, label-data-quality denied": "/ shows / (index)"
       }
     },
     "/label-review": {
@@ -950,7 +1060,9 @@
         "applicator": "/ shows / (index)",
         "applicator, label-review denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, label-review denied": "/ shows / (index)"
+        "driver, label-review denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, label-review denied": "/ shows / (index)"
       }
     },
     "/login": {
@@ -963,7 +1075,8 @@
         "admin": "/login shows /login",
         "sales_rep": "/login shows /login",
         "applicator": "/login shows /login",
-        "driver": "/login shows /login"
+        "driver": "/login shows /login",
+        "office": "/login shows /login"
       }
     },
     "/lot-trace": {
@@ -979,7 +1092,9 @@
         "applicator": "/ shows / (index)",
         "applicator, lot-trace denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, lot-trace denied": "/ shows / (index)"
+        "driver, lot-trace denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, lot-trace denied": "/ shows / (index)"
       }
     },
     "/month-end": {
@@ -995,7 +1110,9 @@
         "applicator": "/ shows / (index)",
         "applicator, month-end denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, month-end denied": "/ shows / (index)"
+        "driver, month-end denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, month-end denied": "/ shows / (index)"
       }
     },
     "/my-route": {
@@ -1011,7 +1128,9 @@
         "applicator": "/ shows / (index)",
         "applicator, my-route denied": "/ shows / (index)",
         "driver": "/my-route shows /my-route",
-        "driver, my-route denied": "/ shows / (index)"
+        "driver, my-route denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, my-route denied": "/ shows / (index)"
       }
     },
     "/my-route/:id": {
@@ -1027,7 +1146,9 @@
         "applicator": "/ shows / (index)",
         "applicator, my-route denied": "/ shows / (index)",
         "driver": "/my-route/id-123 shows /my-route/:id",
-        "driver, my-route denied": "/ shows / (index)"
+        "driver, my-route denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, my-route denied": "/ shows / (index)"
       }
     },
     "/notifications": {
@@ -1040,7 +1161,8 @@
         "admin": "/notifications shows /notifications",
         "sales_rep": "/notifications shows /notifications",
         "applicator": "/notifications shows /notifications",
-        "driver": "/notifications shows /notifications"
+        "driver": "/notifications shows /notifications",
+        "office": "/notifications shows /notifications"
       }
     },
     "/office-cockpit": {
@@ -1056,7 +1178,9 @@
         "applicator": "/ shows / (index)",
         "applicator, office-cockpit denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, office-cockpit denied": "/ shows / (index)"
+        "driver, office-cockpit denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, office-cockpit denied": "/ shows / (index)"
       }
     },
     "/offline-work-review": {
@@ -1072,7 +1196,9 @@
         "applicator": "/ shows / (index)",
         "applicator, offline-work-review denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, offline-work-review denied": "/ shows / (index)"
+        "driver, offline-work-review denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, offline-work-review denied": "/ shows / (index)"
       }
     },
     "/orders": {
@@ -1088,7 +1214,9 @@
         "applicator": "/ shows / (index)",
         "applicator, orders denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, orders denied": "/ shows / (index)"
+        "driver, orders denied": "/ shows / (index)",
+        "office": "/orders shows /orders",
+        "office, orders denied": "/ shows / (index)"
       }
     },
     "/orders/:id": {
@@ -1104,7 +1232,9 @@
         "applicator": "/ shows / (index)",
         "applicator, orders denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, orders denied": "/ shows / (index)"
+        "driver, orders denied": "/ shows / (index)",
+        "office": "/orders/id-123 shows /orders/:id",
+        "office, orders denied": "/ shows / (index)"
       }
     },
     "/orders/new": {
@@ -1120,7 +1250,9 @@
         "applicator": "/ shows / (index)",
         "applicator, orders denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, orders denied": "/ shows / (index)"
+        "driver, orders denied": "/ shows / (index)",
+        "office": "/orders/new shows /orders/new",
+        "office, orders denied": "/ shows / (index)"
       }
     },
     "/payment-history": {
@@ -1136,7 +1268,9 @@
         "applicator": "/ shows / (index)",
         "applicator, payment-history denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, payment-history denied": "/ shows / (index)"
+        "driver, payment-history denied": "/ shows / (index)",
+        "office": "/payment-history shows /payment-history",
+        "office, payment-history denied": "/ shows / (index)"
       }
     },
     "/payments": {
@@ -1152,7 +1286,9 @@
         "applicator": "/ shows / (index)",
         "applicator, payments denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, payments denied": "/ shows / (index)"
+        "driver, payments denied": "/ shows / (index)",
+        "office": "/payments shows /payments",
+        "office, payments denied": "/ shows / (index)"
       }
     },
     "/prepay": {
@@ -1168,7 +1304,9 @@
         "applicator": "/ shows / (index)",
         "applicator, prepay denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, prepay denied": "/ shows / (index)"
+        "driver, prepay denied": "/ shows / (index)",
+        "office": "/prepay shows /prepay",
+        "office, prepay denied": "/ shows / (index)"
       }
     },
     "/prepay-workspace": {
@@ -1188,7 +1326,9 @@
         "applicator": "/ shows / (index)",
         "applicator, prepay denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, prepay denied": "/ shows / (index)"
+        "driver, prepay denied": "/ shows / (index)",
+        "office": "/prepay-workspace shows /prepay-workspace",
+        "office, prepay denied": "/ shows / (index)"
       }
     },
     "/prepayments": {
@@ -1208,7 +1348,9 @@
         "applicator": "/ shows / (index)",
         "applicator, prepay denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, prepay denied": "/ shows / (index)"
+        "driver, prepay denied": "/ shows / (index)",
+        "office": "/prepayments shows /prepayments",
+        "office, prepay denied": "/ shows / (index)"
       }
     },
     "/products": {
@@ -1224,7 +1366,9 @@
         "applicator": "/ shows / (index)",
         "applicator, products denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, products denied": "/ shows / (index)"
+        "driver, products denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, products denied": "/ shows / (index)"
       }
     },
     "/products/:id": {
@@ -1240,7 +1384,9 @@
         "applicator": "/ shows / (index)",
         "applicator, products denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, products denied": "/ shows / (index)"
+        "driver, products denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, products denied": "/ shows / (index)"
       }
     },
     "/program-tracker": {
@@ -1256,7 +1402,9 @@
         "applicator": "/ shows / (index)",
         "applicator, program-tracker denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, program-tracker denied": "/ shows / (index)"
+        "driver, program-tracker denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, program-tracker denied": "/ shows / (index)"
       }
     },
     "/purchase-orders": {
@@ -1272,7 +1420,9 @@
         "applicator": "/ shows / (index)",
         "applicator, purchase-orders denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, purchase-orders denied": "/ shows / (index)"
+        "driver, purchase-orders denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, purchase-orders denied": "/ shows / (index)"
       }
     },
     "/purchase-orders/:id": {
@@ -1288,7 +1438,9 @@
         "applicator": "/ shows / (index)",
         "applicator, purchase-orders denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, purchase-orders denied": "/ shows / (index)"
+        "driver, purchase-orders denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, purchase-orders denied": "/ shows / (index)"
       }
     },
     "/purchase-orders/new": {
@@ -1304,7 +1456,9 @@
         "applicator": "/ shows / (index)",
         "applicator, purchase-orders denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, purchase-orders denied": "/ shows / (index)"
+        "driver, purchase-orders denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, purchase-orders denied": "/ shows / (index)"
       }
     },
     "/quotes": {
@@ -1320,7 +1474,9 @@
         "applicator": "/ shows / (index)",
         "applicator, quotes denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, quotes denied": "/ shows / (index)"
+        "driver, quotes denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, quotes denied": "/ shows / (index)"
       }
     },
     "/quotes/:id": {
@@ -1336,7 +1492,9 @@
         "applicator": "/ shows / (index)",
         "applicator, quotes denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, quotes denied": "/ shows / (index)"
+        "driver, quotes denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, quotes denied": "/ shows / (index)"
       }
     },
     "/quotes/new": {
@@ -1352,7 +1510,9 @@
         "applicator": "/ shows / (index)",
         "applicator, quotes denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, quotes denied": "/ shows / (index)"
+        "driver, quotes denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, quotes denied": "/ shows / (index)"
       }
     },
     "/rebates": {
@@ -1368,7 +1528,9 @@
         "applicator": "/ shows / (index)",
         "applicator, rebates denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, rebates denied": "/ shows / (index)"
+        "driver, rebates denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, rebates denied": "/ shows / (index)"
       }
     },
     "/receiving": {
@@ -1384,7 +1546,9 @@
         "applicator": "/ shows / (index)",
         "applicator, receiving denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, receiving denied": "/ shows / (index)"
+        "driver, receiving denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, receiving denied": "/ shows / (index)"
       }
     },
     "/receiving-hub": {
@@ -1404,7 +1568,9 @@
         "applicator": "/ shows / (index)",
         "applicator, receiving denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, receiving denied": "/ shows / (index)"
+        "driver, receiving denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, receiving denied": "/ shows / (index)"
       }
     },
     "/receiving/quick": {
@@ -1424,7 +1590,9 @@
         "applicator": "/ shows / (index)",
         "applicator, receiving denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, receiving denied": "/ shows / (index)"
+        "driver, receiving denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, receiving denied": "/ shows / (index)"
       }
     },
     "/recipes": {
@@ -1440,7 +1608,9 @@
         "applicator": "/ shows / (index)",
         "applicator, recipes denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, recipes denied": "/ shows / (index)"
+        "driver, recipes denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, recipes denied": "/ shows / (index)"
       }
     },
     "/reports": {
@@ -1456,7 +1626,9 @@
         "applicator": "/ shows / (index)",
         "applicator, reports denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, reports denied": "/ shows / (index)"
+        "driver, reports denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, reports denied": "/ shows / (index)"
       }
     },
     "/reset-password": {
@@ -1469,7 +1641,8 @@
         "admin": "/reset-password shows /reset-password",
         "sales_rep": "/reset-password shows /reset-password",
         "applicator": "/reset-password shows /reset-password",
-        "driver": "/reset-password shows /reset-password"
+        "driver": "/reset-password shows /reset-password",
+        "office": "/reset-password shows /reset-password"
       }
     },
     "/returns": {
@@ -1485,7 +1658,9 @@
         "applicator": "/ shows / (index)",
         "applicator, returns denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, returns denied": "/ shows / (index)"
+        "driver, returns denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, returns denied": "/ shows / (index)"
       }
     },
     "/sales-reports": {
@@ -1501,7 +1676,9 @@
         "applicator": "/ shows / (index)",
         "applicator, sales-reports denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, sales-reports denied": "/ shows / (index)"
+        "driver, sales-reports denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, sales-reports denied": "/ shows / (index)"
       }
     },
     "/settings": {
@@ -1514,7 +1691,8 @@
         "admin": "/settings shows /settings",
         "sales_rep": "/ shows / (index)",
         "applicator": "/ shows / (index)",
-        "driver": "/ shows / (index)"
+        "driver": "/ shows / (index)",
+        "office": "/ shows / (index)"
       }
     },
     "/split-billing/:id": {
@@ -1530,7 +1708,9 @@
         "applicator": "/ shows / (index)",
         "applicator, split-billing denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, split-billing denied": "/ shows / (index)"
+        "driver, split-billing denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, split-billing denied": "/ shows / (index)"
       }
     },
     "/split-billing/new": {
@@ -1546,7 +1726,9 @@
         "applicator": "/ shows / (index)",
         "applicator, split-billing denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, split-billing denied": "/ shows / (index)"
+        "driver, split-billing denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, split-billing denied": "/ shows / (index)"
       }
     },
     "/supplier-pricing": {
@@ -1562,7 +1744,9 @@
         "applicator": "/ shows / (index)",
         "applicator, supplier-pricing denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, supplier-pricing denied": "/ shows / (index)"
+        "driver, supplier-pricing denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, supplier-pricing denied": "/ shows / (index)"
       }
     },
     "/team-board": {
@@ -1575,7 +1759,8 @@
         "admin": "/team-board shows /team-board",
         "sales_rep": "/team-board shows /team-board",
         "applicator": "/team-board shows /team-board",
-        "driver": "/team-board shows /team-board"
+        "driver": "/team-board shows /team-board",
+        "office": "/team-board shows /team-board"
       }
     },
     "/to-ship": {
@@ -1591,7 +1776,9 @@
         "applicator": "/ shows / (index)",
         "applicator, to-ship denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, to-ship denied": "/ shows / (index)"
+        "driver, to-ship denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, to-ship denied": "/ shows / (index)"
       }
     },
     "/vehicles": {
@@ -1607,7 +1794,9 @@
         "applicator": "/ shows / (index)",
         "applicator, vehicles denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, vehicles denied": "/ shows / (index)"
+        "driver, vehicles denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, vehicles denied": "/ shows / (index)"
       }
     },
     "/vehicles/:id": {
@@ -1623,7 +1812,9 @@
         "applicator": "/ shows / (index)",
         "applicator, vehicles denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, vehicles denied": "/ shows / (index)"
+        "driver, vehicles denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, vehicles denied": "/ shows / (index)"
       }
     },
     "/vendors": {
@@ -1639,7 +1830,9 @@
         "applicator": "/ shows / (index)",
         "applicator, vendors denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, vendors denied": "/ shows / (index)"
+        "driver, vendors denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, vendors denied": "/ shows / (index)"
       }
     },
     "/watchdog": {
@@ -1655,7 +1848,9 @@
         "applicator": "/ shows / (index)",
         "applicator, watchdog denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, watchdog denied": "/ shows / (index)"
+        "driver, watchdog denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, watchdog denied": "/ shows / (index)"
       }
     }
   },
@@ -3724,6 +3919,268 @@
       "My Route -> /my-route",
       "Deliveries -> /deliveries",
       "Team Board -> /team-board"
+    ],
+    "office": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, split billing on": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, orders denied": [
+      "[Sell & Deliver]",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, deliveries denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, invoices denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, customers denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, payments denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, accounts-receivable denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, ar-aging denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, prepay denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, payment-history denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, getting-started denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board"
     ]
   },
   "permissions": {
@@ -3745,7 +4202,8 @@
         "category": "Sell & Deliver",
         "roles": [
           "admin",
-          "sales_rep"
+          "sales_rep",
+          "office"
         ]
       },
       {
@@ -3756,7 +4214,8 @@
         "roles": [
           "admin",
           "sales_rep",
-          "driver"
+          "driver",
+          "office"
         ]
       },
       {
@@ -3787,7 +4246,8 @@
         "category": "Sell & Deliver",
         "roles": [
           "admin",
-          "sales_rep"
+          "sales_rep",
+          "office"
         ]
       },
       {
@@ -3901,7 +4361,8 @@
         "category": "Customers & Fields",
         "roles": [
           "admin",
-          "sales_rep"
+          "sales_rep",
+          "office"
         ]
       },
       {
@@ -4018,7 +4479,8 @@
         "category": "Money",
         "roles": [
           "admin",
-          "sales_rep"
+          "sales_rep",
+          "office"
         ]
       },
       {
@@ -4027,7 +4489,8 @@
         "label": "Accounts Receivable",
         "category": "Money",
         "roles": [
-          "admin"
+          "admin",
+          "office"
         ]
       },
       {
@@ -4036,7 +4499,8 @@
         "label": "Aging & Statements",
         "category": "Money",
         "roles": [
-          "admin"
+          "admin",
+          "office"
         ]
       },
       {
@@ -4045,7 +4509,8 @@
         "label": "Prepayments",
         "category": "Money",
         "roles": [
-          "admin"
+          "admin",
+          "office"
         ]
       },
       {
@@ -4054,7 +4519,8 @@
         "label": "Customer Transactions",
         "category": "Money",
         "roles": [
-          "admin"
+          "admin",
+          "office"
         ]
       },
       {
@@ -4108,7 +4574,8 @@
         "label": "Payment History",
         "category": "Money",
         "roles": [
-          "admin"
+          "admin",
+          "office"
         ]
       },
       {
@@ -4291,7 +4758,8 @@
           "admin",
           "sales_rep",
           "driver",
-          "applicator"
+          "applicator",
+          "office"
         ]
       }
     ],
@@ -4447,6 +4915,27 @@
         ],
         "categories": [
           "Sell & Deliver",
+          "Setup & Admin"
+        ]
+      },
+      "office": {
+        "keys": [
+          "orders",
+          "deliveries",
+          "invoices",
+          "customers",
+          "payments",
+          "accounts-receivable",
+          "ar-aging",
+          "prepay",
+          "customer-transactions",
+          "payment-history",
+          "getting-started"
+        ],
+        "categories": [
+          "Sell & Deliver",
+          "Customers & Fields",
+          "Money",
           "Setup & Admin"
         ]
       }

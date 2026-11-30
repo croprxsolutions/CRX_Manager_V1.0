@@ -69,7 +69,7 @@ Read at `cb4dc7249` (origin/staging). Mason, 2026-11-30, in this session: "Yes, 
   checked before pricing). An in-scope rep who reaches a below-cost line gets `BELOW_COST_ADMIN_REQUIRED` with no cost.
   Only an active admin (`profiles.role = 'admin'` and `is_active`, read by the trigger) can approve. The screen sends only locators (ticket id, actor = `auth.uid()` checked) and the approval. Price, cost and
   quantity are derived by the server.
-- Files: new `supabase/migrations/20270322090000_blend_invoice_below_cost_lines_approvable.sql`, its migrations.d doc,
+- Files: new `supabase/migrations/20270324090000_blend_invoice_below_cost_lines_approvable.sql`, its migrations.d doc,
   changelog.d record, reverse script and real-schema prover; `src/pages/BlendTicketDetail.tsx`; local spec
   `scripts/local-app/e2e/blend-belowcost-2743.spec.ts`. On the Sol list (migration).
 
@@ -153,8 +153,9 @@ new screen on the old database is no worse than today, so neither half deadlocks
     or newlines alone count as absent; a marker wrapped in whitespace is marker-only; a real reason plus marker plus a
     newline is marked. A remembered non-empty `$0` list after the $0 product is repriced is refused STALE even when the
     marked reason matches the remaining lines.
-10b. One ticket product, two growers: one bills it at $0 inside a grower-share charge, the other at $8 against $10
-    (SQL prover). With an unmarked reason the $0 line is logged at once and the $8 line is listed, not logged.
+10b. One ticket product, two growers: one bills it at $0 from the job's sent quote, the other at $8 against $10
+    (SQL prover). (The included-in-a-grower-share $0 path makes no lines since per-acre pricing was retired,
+    20270224110000, so the prover cannot reach it; it shares the quoted line's reason rule.) With an unmarked reason the $0 line is logged at once and the $8 line is listed, not logged.
 11. Migration (SQL prover): the preflight pins the 20270314180000 body md5. The postflight pins the new body, owner,
     `SECURITY DEFINER`, `search_path`, signature and ACL. The reverse script restores the old body and refuses any other.
 
@@ -212,6 +213,26 @@ new screen on the old database is no worse than today, so neither half deadlocks
 - **Out of scope:** 6 (an admin's own SQL session forcing the deferred check immediate is not a supported caller).
 - **20 (screen memory lifetime):** the remembered list lives inside one click's action; walkthrough checks a cancel and a
   fresh click.
+
+## Sol round 1 (gpt-6.2-sol high, 2026-11-30, head 32c2bd9a8, CLEAN, 0 BLOCKER/HIGH, 5 MED, 5 LOW)
+
+- **Fixed:** MED 4 (preflight now also requires both below-cost triggers on `invoice_items` installed and enabled),
+  LOW 9 (prover reuses one key across a refusal and the approved retry; case 10b wording), LOW 10 (contract migration
+  name), MED 2 wording (the changelog now says a change that leaves a line below cost re-asks; a price raised to cost
+  saves with nothing to approve, proof case 4, by design).
+- **Deferred:** MED 1 (grower split swapped mid-window; shared #2617 fingerprint), MED 3 (draft re-save re-asks),
+  LOW 6 (one-cent log rounding): `docs/manual/known-issues.d/2026-11-30-blend-belowcost-2743-deferrals.md`.
+- **Refuted:** MED 5 (statement-by-statement apply): the apply gate runs each migration file in one transaction and
+  every migration of this family uses the same xid postflight; a split apply is not a supported path. LOW 7 (two
+  "changed" toasts on a mixed ticket): accepted above (re-check 3). LOW 8 (200-row cap): settled #2617 design (re-check
+  4); the window states the hidden count.
+
+## Settled for Luna
+
+- Grower split swapped mid-window, draft re-save re-asks, one-cent shortfall log rounding: deferred, known-issues.d
+  `2026-11-30-blend-belowcost-2743-deferrals.md`.
+- Statement-by-statement apply detected after the replace: not a supported apply path (one transaction per file).
+- Two "changed" toasts on a mixed ticket; 200-row listing cap: accepted / settled #2617 design (re-check 3 and 4).
 
 ## Open business decisions
 

@@ -344,11 +344,11 @@ function seed() {
 const ticket = (field, products, quoted = [], fee = false) => scalar(`SELECT kx.ticket('${field}', ARRAY[${products.map((x) => `'${x}'`).join(',')}]::uuid[], ARRAY[${quoted.map((x) => `'${x}'`).join(',')}]::uuid[], ${fee});`);
 // One attempt as the signed-in user, its commit-time checks forced, then rolled back unless keep. Returns
 // { ok, code, detail, state }.
-function attempt(t, reason, list, { uid = ADMIN, keep = false } = {}) {
+function attempt(t, reason, list, { uid = ADMIN, keep = false, key = null } = {}) {
   const listSql = list === undefined || list === null ? 'NULL' : typeof list === 'string' ? list : `'${JSON.stringify(list)}'::jsonb`;
   const sql = `SELECT set_config('request.jwt.claims', '{"sub":"${uid}","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;
-SELECT public.create_invoice_from_blend_ticket('${t}', '${uid}', 'bbc-' || gen_random_uuid(), ${q(reason)}, ${listSql});
+SELECT public.create_invoice_from_blend_ticket('${t}', '${uid}', ${key ? q(key) : `'bbc-' || gen_random_uuid()`}, ${q(reason)}, ${listSql});
 SET CONSTRAINTS ALL IMMEDIATE;
 SELECT kx.state('${t}');`;
   const r = docker([...psqlArgs(), '-A', '-t'], { allowFailure: true, input: `BEGIN;\n${sql}\n${keep ? 'COMMIT' : 'ROLLBACK'};\n` });
@@ -393,6 +393,10 @@ function main() {
   saved(attempt(tP, `Matching a competitor [shown:${d1.shown}]`, null), 'inv=1 lines=P:800/1000:10 approvals=Matching a competitor@800/1000:10:2000', 'case 1 approved (list NULL)');
   saved(attempt(tP, `Matching a competitor [shown:${d1.shown}]`, []), 'inv=1 lines=P:800/1000:10 approvals=Matching a competitor@800/1000:10:2000', 'case 1 approved (list [])');
   saved(attempt(tP, `Matching a competitor [shown:${d1.shown}]\n`, null), 'inv=1 lines=P:800/1000:10 approvals=Matching a competitor@800/1000:10:2000', 'case 1 approved (marker then a newline)');
+  // The screen keeps one key for the whole click (Sol r1 LOW 9): the refusal stores nothing, so the approved retry saves.
+  const sameKey = `bbc-same-key-${Date.now()}`;
+  refused(attempt(tP, null, null, { key: sameKey }), 'BELOW_COST_REASON_REQUIRED', 'case 1 same key, first click');
+  saved(attempt(tP, `Matching a competitor [shown:${d1.shown}]`, null, { key: sameKey }), 'inv=1 lines=P:800/1000:10 approvals=Matching a competitor@800/1000:10:2000', 'case 1 approved with the same key as the refusal');
 
   // 2. A sales rep in scope (the ticket has no salesperson) is told an admin is needed, with no cost.
   const d2 = refused(attempt(tP, null, null, { uid: REP }), 'BELOW_COST_ADMIN_REQUIRED', 'case 2 rep');

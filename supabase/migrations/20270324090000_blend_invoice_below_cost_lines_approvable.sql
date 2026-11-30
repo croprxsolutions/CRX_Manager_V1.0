@@ -52,6 +52,14 @@ BEGIN
            OR (p.proname = '_raise_below_cost_reason_list' AND md5(replace(p.prosrc, chr(13), '')) = '9dcc36b1431e905a8708a2d371bd7793'))) <> 2 THEN
     RAISE EXCEPTION 'BLEND_BELOW_COST_APPROVABLE_PREFLIGHT: the below-cost line triggers are not the 20270315073100 bodies; apply that file first';
   END IF;
+  -- Sol r1 MED 4: and both invoice-line triggers that run them must be installed and enabled.
+  IF (SELECT count(*) FROM pg_trigger t
+       WHERE t.tgrelid = 'public.invoice_items'::regclass AND t.tgenabled = 'O'
+         AND ((t.tgname = 'zz_crx_below_cost_invoice_items' AND t.tgfoid = 'public._enforce_below_cost_line()'::regprocedure)
+           OR (t.tgname = 'zzz_crx_below_cost_reason_list' AND t.tgfoid = 'public._raise_below_cost_reason_list()'::regprocedure
+               AND t.tgdeferrable AND t.tginitdeferred))) <> 2 THEN
+    RAISE EXCEPTION 'BLEND_BELOW_COST_APPROVABLE_PREFLIGHT: the below-cost triggers on invoice_items are missing or disabled';
+  END IF;
   PERFORM set_config('crx.bbca_xid', pg_current_xact_id()::text, true);
   PERFORM set_config('crx.bbca_acl', (SELECT coalesce(p.proacl::text, '-') || '/' || p.proowner::regrole::text FROM pg_proc p
     WHERE p.oid = to_regprocedure('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)')), true);

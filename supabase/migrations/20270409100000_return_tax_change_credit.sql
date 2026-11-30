@@ -1,5 +1,5 @@
 -- Written 2026-11-25. STATUS: NOT APPLIED (staging candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270315140000_return_tax_change_credit.md.
+-- docs/reference/migrations.d/20270409100000_return_tax_change_credit.md.
 -- Re-read the live ledger before applying.
 --
 -- WHY: a release #1990 follow-up (fix before the next release; Mason 20 Nov, Taha agreed):

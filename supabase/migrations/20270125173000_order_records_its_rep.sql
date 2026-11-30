@@ -19,11 +19,12 @@
 --   1b. A quote made by a season rollover carries its source quote's rep (Taha 30 Nov), so a booking another rep rolls
 --      over stays the original rep's; an admin's booking with no rep stays blank (quote_rollover_sources records it).
 --   2. The main customer's chemical-sale drafts follow the sale's rep (set on insert, on any save and when posted; no
---      refusal, so retypes and saves keep working). A Bill Split payer's draft (another customer) keeps its own rep.
---   3. set_order_salesman(order, rep, idempotency key): admin only; sets or clears a sale's rep (an active sales rep
+--      refusal, so retypes and saves keep working). A Bill Split payer's draft (another customer) keeps its own rep,
+--      and so does every draft of a field-split sale (Taha, 30 Nov).
+--   3. set_order_salesman(order, rep, expected row_version, idempotency key): admin only; sets or clears a sale's rep (an active sales rep
 --      or NULL), with an audit entry; only before the sale is billed (Taha, 18 Nov, option A), with no open draft
 --      invoice (Taha, 30 Nov, option a: ORDER_REP_DRAFTS_OPEN) and from the sale's current row_version (ORDER_REP_STALE);
---      refused for a cancelled or voided sale; replay-safe.
+--      refused for a cancelled or voided sale; replay-safe. It returns the sale's new row_version.
 --      It moves no draft.
 --   4. Existing open, unbilled sales from a quote or an over-draw get their rep as above; then every open main-customer
 --      draft on an open sale with a rep takes that rep, Bill Split drafts included (Taha, 30 Nov). Field-split sales and
@@ -64,6 +65,7 @@ BEGIN
      OR to_regprocedure('public.save_idempotency(text,text,jsonb)') IS NULL
      OR to_regclass('public.split_invoice_provenance') IS NULL
      OR to_regclass('public.split_invoice_mutation_claims') IS NULL
+     OR to_regprocedure('public._order_has_bill_split(uuid)') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'quotes_guard_rep_salesman_20261015'
                      AND tgrelid = 'public.quotes'::regclass) THEN
     RAISE EXCEPTION 'ORDER_REP_PREFLIGHT: the rep guard, quotes.salesman_id or the replay helpers are missing';
@@ -123,7 +125,8 @@ $function$;
 REVOKE ALL ON FUNCTION public._overdraw_booking_rep_20270125(text, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- A field-split sale (Taha 30 Nov: it and its drafts keep their own rep; the backfill leaves it alone): a line with a
--- field allocation, or a governed split invoice on a sale with no Bill Split card (order_shares).
+-- field allocation, or a governed split invoice on a sale that isn't a Bill Split (_order_has_bill_split, the rule
+-- save_invoice itself uses).
 CREATE FUNCTION public._order_is_field_split_20270125(p_order_id uuid)
  RETURNS boolean
  LANGUAGE sql
@@ -134,7 +137,7 @@ AS $function$
                   WHERE oi.order_id = p_order_id)
       OR (EXISTS (SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
                    WHERE i.order_id = p_order_id)
-          AND NOT EXISTS (SELECT 1 FROM order_shares s WHERE s.order_id = p_order_id))
+          AND NOT public._order_has_bill_split(p_order_id))
 $function$;
 
 REVOKE ALL ON FUNCTION public._order_is_field_split_20270125(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -232,6 +235,10 @@ BEGIN
      OR (TG_OP = 'UPDATE' AND (OLD.status IS DISTINCT FROM 'draft' OR NEW.status IN ('cancelled', 'voided'))) THEN
     RETURN NEW;
   END IF;
+  -- A field-split sale's drafts keep their own rep, when made and when saved (Taha, 30 Nov).
+  IF public._order_is_field_split_20270125(NEW.order_id) THEN
+    RETURN NEW;
+  END IF;
   -- A governed split draft (Bill Split) may change its rep only inside save_invoice (its identity guard), so outside
   -- that save it keeps its own.
   IF TG_OP = 'UPDATE' AND EXISTS (SELECT 1 FROM split_invoice_provenance sip WHERE sip.invoice_id = NEW.id)
@@ -297,12 +304,6 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ORDER_REP_NOT_FOUND: that sale doesn''t exist' USING ERRCODE = 'P0002';
   END IF;
-  -- The sale as the office saw it (Sol MED, Taha 30 Nov): any change to the sale since, another rep change included,
-  -- bumps orders.row_version, so a stale screen is refused instead of overwriting it.
-  IF v_order.row_version IS DISTINCT FROM p_expected_row_version THEN
-    RAISE EXCEPTION 'ORDER_REP_STALE: this sale changed since you opened it. Reload it, then change the rep'
-      USING ERRCODE = '40001';
-  END IF;
   IF v_order.status IN ('cancelled', 'voided') THEN
     RAISE EXCEPTION 'ORDER_REP_ORDER_CLOSED: a cancelled or voided sale can''t change its rep' USING ERRCODE = '22023';
   END IF;
@@ -324,6 +325,14 @@ BEGIN
        SELECT 1 FROM invoices i WHERE i.order_id = p_order_id AND i.deleted_at IS NULL AND i.status = 'draft') THEN
     RAISE EXCEPTION 'ORDER_REP_DRAFTS_OPEN: void this sale''s draft invoices first, then change the rep'
       USING ERRCODE = '55000';
+  END IF;
+  -- The sale as the office saw it (Sol MED, Taha 30 Nov): any change to the sale since, another rep change included,
+  -- bumps orders.row_version, so a stale screen is refused instead of overwriting it. Checked after the state checks,
+  -- so a closed, billed or drafted sale names that reason. A retry with the same key never gets here: the replay
+  -- helper takes an advisory lock on the key, so it waits for the first call and replays its receipt.
+  IF v_order.row_version IS DISTINCT FROM p_expected_row_version THEN
+    RAISE EXCEPTION 'ORDER_REP_STALE: this sale changed since you opened it. Reload it, then change the rep'
+      USING ERRCODE = '40001';
   END IF;
 
   IF v_order.salesman_id IS DISTINCT FROM p_salesman_id THEN
@@ -373,24 +382,18 @@ UPDATE orders o
 --     Bill Split ones too, take the sale's rep, so none is posted with another). A governed Bill Split draft's rep may
 --     change only under a save claim (its identity guard), so this file takes that claim for exactly those drafts, in
 --     its own transaction, and removes it after. Field-split sales and their drafts keep their own rep (Taha, 30 Nov),
---     and payers' drafts keep theirs.
+--     decided per invoice by save_invoice's own Bill Split test, and payers' drafts keep theirs.
+-- Per invoice: a plain draft on a sale that isn't a field split, or a Bill Split draft by save_invoice's own test (a
+-- governed draft with a delivery and a group, on a sale with a Bill Split). Every other governed draft keeps its rep.
 CREATE TEMP TABLE order_rep_drafts_tx ON COMMIT DROP AS
-SELECT i.id AS invoice_id, o.salesman_id, EXISTS (SELECT 1 FROM split_invoice_provenance sip WHERE sip.invoice_id = i.id) AS governed
+SELECT i.id AS invoice_id, o.salesman_id, (sip.invoice_id IS NOT NULL) AS governed
   FROM invoices i JOIN orders o ON o.id = i.order_id
+  LEFT JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
  WHERE o.salesman_id IS NOT NULL AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')
    AND i.customer_id = o.customer_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
    AND i.salesman_id IS DISTINCT FROM o.salesman_id
-   AND NOT public._order_is_field_split_20270125(o.id);
-
--- Only Bill Split drafts are claimed: a governed draft here is on a sale with a card (field-split sales are out above).
-DO $bill_split_only$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_temp.order_rep_drafts_tx d JOIN invoices i ON i.id = d.invoice_id
-              WHERE d.governed AND NOT EXISTS (SELECT 1 FROM order_shares s WHERE s.order_id = i.order_id)) THEN
-    RAISE EXCEPTION 'ORDER_REP_BACKFILL: a governed draft outside a Bill Split was selected';
-  END IF;
-END
-$bill_split_only$;
+   AND CASE WHEN sip.invoice_id IS NULL THEN NOT public._order_is_field_split_20270125(o.id)
+            ELSE i.delivery_id IS NOT NULL AND i.invoice_group_id IS NOT NULL AND public._order_has_bill_split(o.id) END;
 
 INSERT INTO split_invoice_mutation_claims (transaction_id, invoice_id, operation)
 SELECT pg_current_xact_id(), d.invoice_id, 'save_invoice' FROM pg_temp.order_rep_drafts_tx d WHERE d.governed;
@@ -434,10 +437,13 @@ BEGIN
                                      AND i.status NOT IN ('draft', 'cancelled', 'voided'))
                    AND NOT public._order_is_field_split_20270125(o.id))
      OR EXISTS (SELECT 1 FROM invoices i JOIN orders o ON o.id = i.order_id
+                  LEFT JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
                  WHERE o.salesman_id IS NOT NULL AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')
                    AND i.customer_id = o.customer_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft'
                    AND i.deleted_at IS NULL AND i.salesman_id IS DISTINCT FROM o.salesman_id
-                   AND NOT public._order_is_field_split_20270125(o.id))
+                   AND CASE WHEN sip.invoice_id IS NULL THEN NOT public._order_is_field_split_20270125(o.id)
+                            ELSE i.delivery_id IS NOT NULL AND i.invoice_group_id IS NOT NULL
+                                 AND public._order_has_bill_split(o.id) END)
      OR (SELECT proacl FROM pg_proc WHERE oid = 'public._order_is_field_split_20270125(uuid)'::regprocedure)
           IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[] THEN
     RAISE EXCEPTION 'ORDER_REP_POSTFLIGHT: a trigger, grant or backfill is not as written';

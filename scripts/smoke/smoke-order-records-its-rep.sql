@@ -12,6 +12,7 @@
 --   F  An over-draw's extra sale records the booking order's rep, not the rep drawing; a booking with no rep stays blank
 --   G  A Bill Split sale: the main customer's chemical-sale draft carries the sale's rep, and an admin saving it with
 --      another rep keeps the sale's (no refusal); a payer's draft moved to its own rep keeps it (save_invoice)
+--   FS A field-split sale's draft keeps its own rep when the admin saves it with another (Taha 30 Nov)
 --   D  set_order_salesman: refused on a Bill Split sale with an open draft (ORDER_REP_DRAFTS_OPEN); an admin sets and
 --      clears a rep (with audit entries); a rep is refused; a non-rep is refused; a replay repeats its answer; a
 --      cancelled sale is refused
@@ -36,6 +37,8 @@ DECLARE
   v_suffix text := substr(md5(random()::text), 1, 8);
   v_order uuid;
   v_order_b uuid;
+  v_order_fs uuid;
+  v_field uuid;
   v_ver bigint;
   v_quote uuid;
   v_line uuid;
@@ -293,6 +296,63 @@ BEGIN
     v_fails := v_fails || ' (G) the main customer''s draft left the sale''s rep;';
   END IF;
 
+  -- FS: a field-split sale (its field billed 100% to the main customer), drafted before it had a rep, then given rep 1:
+  --     its draft keeps its own rep when the admin saves it with rep 2 (Taha 30 Nov), unlike the Bill Split main draft
+  --     above. save_invoice refuses to edit a governed field-split draft at all (SPLIT_INVOICE_EDIT_REQUIRES_REISSUE),
+  --     which is fine: either way the rep doesn't move.
+  INSERT INTO orders (order_number, customer_id, order_date, status)
+    VALUES ('SMK-OREP-FS-' || v_suffix, v_customer, CURRENT_DATE, 'confirmed') RETURNING id INTO v_order_fs;
+  PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+  INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+    total_units_needed, total_price, quantity_delivered, quantity_remaining)
+    VALUES (v_order_fs, v_product.id, '[SMOKE] order rep FS', 'gal', v_product.current_cost + 1, v_product.current_cost,
+      10, (v_product.current_cost + 1) * 10, 0, 10) RETURNING id INTO v_line;
+  PERFORM set_config('app.crx_below_cost_operation', '', true);
+  INSERT INTO fields (customer_id, field_name, total_acres)
+    VALUES (v_customer, '[SMOKE] order rep field ' || v_suffix, 100) RETURNING id INTO v_field;
+  INSERT INTO field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES (v_field, v_customer, 100, true);
+  INSERT INTO order_item_field_allocations (order_item_id, field_id, acres) VALUES (v_line, v_field, 100);
+  INSERT INTO deliveries (delivery_number, order_id, customer_id, status, scheduled_date, created_by)
+    VALUES ('SMK-OREP-FS-' || v_suffix, v_order_fs, v_customer, 'scheduled', CURRENT_DATE, v_admin) RETURNING id INTO v_delivery;
+  INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
+    VALUES (v_delivery, v_line, v_product.id, 10, 'gal');
+  PERFORM confirm_delivery(v_delivery, v_admin, 'smk-orep-confirm-fs-' || v_suffix);
+  PERFORM complete_delivery(v_delivery, 'No proof — recorded by office', v_admin, NULL, NULL, NULL,
+    'smk-orep-complete-fs-' || v_suffix, NULL, 'no_proof', 'Rolled-back smoke; order rep FS');
+  IF NOT EXISTS (SELECT 1 FROM invoices WHERE order_id = v_order_fs AND status = 'draft' AND deleted_at IS NULL) THEN
+    PERFORM create_split_invoices_from_order(v_order_fs, v_admin, 'chemical_sale', 'smk-orep-fs-split-' || v_suffix);
+  END IF;
+  SELECT i.id INTO v_inv1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
+   WHERE i.order_id = v_order_fs AND i.customer_id = v_customer AND i.status = 'draft' AND i.deleted_at IS NULL;
+  IF v_inv1 IS NULL THEN
+    v_fails := v_fails || ' (FS) the field split drafted no governed invoice;';
+  ELSE
+    UPDATE orders SET salesman_id = v_rep WHERE id = v_order_fs;
+    v_err := COALESCE((SELECT salesman_id::text FROM invoices WHERE id = v_inv1), 'blank');
+    IF v_err = v_rep::text THEN
+      v_fails := v_fails || ' (FS) setup: the draft already carried rep 1;';
+    END IF;
+    SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type, 'status', i.status,
+             'season', i.season, 'salesman_id', v_rep2, 'invoice_date', i.invoice_date, 'payment_terms', i.payment_terms,
+             'header_notes', i.header_notes, 'footer_notes', i.footer_notes)
+      INTO v_header FROM invoices i WHERE i.id = v_inv1;
+    SELECT jsonb_agg(jsonb_build_object('id', it.id, 'order_item_id', it.order_item_id, 'product_id', it.product_id,
+             'description', it.description, 'quantity', it.quantity, 'unit_price_cents', it.unit_price_cents,
+             'extended_cents', it.extended_cents, 'cost_cents', it.cost_cents, 'sort_order', it.sort_order,
+             'unit_size', it.unit_size, 'notes', it.notes, 'charge_type', it.charge_type, 'vendor', it.vendor) ORDER BY it.sort_order)
+      INTO v_items FROM invoice_items it WHERE it.invoice_id = v_inv1;
+    BEGIN
+      PERFORM save_invoice(v_header, v_items, 'smk-orep-fs-save-' || v_suffix);
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'SPLIT_INVOICE_EDIT_REQUIRES_REISSUE%' THEN
+        v_fails := v_fails || ' (FS) saving the field-split draft failed: ' || SQLERRM || ';';
+      END IF;
+    END;
+    IF COALESCE((SELECT salesman_id::text FROM invoices WHERE id = v_inv1), 'blank') NOT IN (v_err, v_rep2::text) THEN
+      v_fails := v_fails || ' (FS) a field-split draft took the sale''s rep;';
+    END IF;
+  END IF;
+
   -- D: a Bill Split sale with an open draft can't change its rep (Taha 30 Nov: void the drafts first)
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
@@ -380,6 +440,10 @@ BEGIN
        OR (SELECT updated_at FROM orders WHERE id = v_order) < now() - interval '1 hour' THEN
       v_fails := v_fails || ' (D) the admin could not set the rep (or updated_at did not move);';
     END IF;
+    IF (v_res ->> 'row_version')::bigint IS DISTINCT FROM (SELECT row_version FROM orders WHERE id = v_order)
+       OR (v_res ->> 'row_version')::bigint <= v_ver THEN
+      v_fails := v_fails || format(' (D) the setter did not return the sale''s new row_version: %s;', v_res);
+    END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (D) setting the rep failed: ' || SQLERRM || ';';
   END;
@@ -388,7 +452,8 @@ BEGIN
     SET LOCAL ROLE authenticated;
     v_res := set_order_salesman(v_order, v_rep, v_ver, 'smk-orep-d1-' || v_suffix);
     RESET ROLE;
-    IF (v_res ->> 'changed')::boolean IS NOT TRUE THEN
+    IF (v_res ->> 'changed')::boolean IS NOT TRUE
+       OR (v_res ->> 'row_version')::bigint IS DISTINCT FROM (SELECT row_version FROM orders WHERE id = v_order) THEN
       v_fails := v_fails || ' (D) a replay did not repeat its first answer;';
     END IF;
   EXCEPTION WHEN OTHERS THEN

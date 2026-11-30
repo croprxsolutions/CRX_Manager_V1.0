@@ -4,9 +4,9 @@
  * first, and Bill the rest subtracts them; Mason 26 Nov, Taha 30 Nov Q1).
  *
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
- * the candidate (A2 included) and #2763 (read from staging while it is not in this tree), seeds
+ * the candidate (A2 included), then every later migration staging already has (#2763, M8) as X9 applies after them, seeds
  * invented users, two customers and a product, then:
- *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-12, 14-26) with its own words, none because its
+ *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-12, 14-27) with its own words, none because its
  *      fixture failed; the guards (8, 13) pass; A2's own chain passes; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing;
  *   3. APPLY (committed): POSTFLIGHT_OK;
@@ -20,14 +20,11 @@
  * Prints BILL_REST_MINUS_RETURNS_PROOF_PASS on success. UNDO_PATHS_CONTAINER=<name> names the container.
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { NAME, ROOT, USERS, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
 const CANDIDATE = '20270317200000_bill_rest_minus_returns.sql';
-const ROUNDING_SUFFIX = '_bill_rest_whole_order_rounding.sql';
-const ROUNDING_REF = 'mason/staging';
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
 const NEW_CHAIN = 'smoke-bill-rest-minus-returns.sql';
 const A2_CHAIN = 'smoke-return-credit-invoice-line.sql';
@@ -75,6 +72,7 @@ const RED = [
   ['25', /\(25\) a return 1 short of creditable lines was accepted/, 'Sol r3 #5: a return short of creditable lines closes at $0'],
   ['26', /\(26\) as a sales rep the view reads 4\.00 before the return and 4\.00 after/, 'Sol r3 #7: the rep reads the same rest as the office (red: no subtraction yet)'],
 ];
+RED.push(['27', /\(27\) Office reads 4\.00\/18720 and its Bill the rest of 1 for 4680 is refused: UNBILLED_SCOPE_CHANGED/, 'M8: Office bills the rest with the held units not subtracted']);
 const GUARDS = [['8', 'a split payer is credited on its own line'], ['13', 'a rep\'s picked return is held to the line\'s billed units']];
 // A2's chain under X9: two cases built "an all-unbilled return" by first returning units A2 credited from the posted
 // line; X9 takes those first returns off the unbilled units instead (Taha, 30 Nov Q1), so the later return is the one
@@ -84,21 +82,21 @@ const GUARDS = [['8', 'a split payer is credited on its own line'], ['13', 'a re
 // "billed after the return was made" fixture): Bill the rest now subtracts approved returns (Taha, 30 Nov, option c),
 // so it has nothing to bill there (UNBILLED_SCOPE_CHANGED: the screen's rest was taken), which is the point of option c
 // (Sol r1 H4/H5). Nothing else in A2's chain may differ.
-const NOTHING_TO_BILL = /^setup failed: UNBILLED_SCOPE_CHANGED: delivery SMK-A2-\d+b?-\w+'s billing changed since the screen read it \(nothing is left to bill now\)/;
+const NOTHING_TO_BILL = /^setup failed: UNBILLED_SCOPE_CHANGED: delivery (<order>|SMK-A2-\d+b?-\w+)'s billing changed since the screen read it \(nothing is left to bill now\)/;
 const X9_CHANGES_A2 = {
   // 18 (Sol r2 #6): a draft line in another unit now holds a return, as the view and the order cap count it billed
   18: /^a draft line in another unit held the return: RETURN_UNITS_ON_DRAFT: /,
   16: NOTHING_TO_BILL,
   23: NOTHING_TO_BILL,
   35: NOTHING_TO_BILL,
-  20: /^a return of only unbilled units is credited\/9360\/[0-9a-f-]{36}, want credited at \$0 with a note and no memo$/,
+  20: /^a return of only unbilled units is credited\/9360\/(<id>|[0-9a-f-]{36}), want credited at \$0 with a note and no memo$/,
   40: /^a deleted all-unbilled return got: closed: credited$/,
 };
 
 function seed() {
   seedUsers();
   // A second admin and rep, as A2's prover seeds them, so A2's chain has what it needs.
-  for (const [user, role] of [[pid('a5'), 'admin'], [pid('a6'), 'sales_rep']]) {
+  for (const [user, role] of [[pid('a5'), 'admin'], [pid('a6'), 'sales_rep'], [pid('a7'), 'office']]) {
     psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ('${user}', '${user}@example.invalid',
       '{"full_name":"[PROVER] ${role} 2","role":"${role}"}'::jsonb) ON CONFLICT (id) DO NOTHING;`);
   }
@@ -144,9 +142,27 @@ function expectBefore(phase) {
     assert.ok(!new RegExp(`\\(${label}\\) `).test(r.fail), `${phase}: guard ${label} (${what}) must already pass: ${r.fail}`);
     console.log(`[case] ${phase} ${label} guard passes (${what})`);
   }
-  const a2 = chain(A2_CHAIN);
-  assert.ok(a2.pass, `${phase}: A2's chain must pass: ${a2.fail}`);
-  console.log(`[case] ${phase} A2's chain passes`);
+  const a2 = a2Fragments(chain(A2_CHAIN));
+  if (a2Baseline === null) a2Baseline = a2;
+  assert.deepEqual(a2, a2Baseline, `${phase}: A2's chain must show what it showed before the candidate`);
+  console.log(`[case] ${phase} A2's chain: ${a2.size ? `fails only its staging baseline (${[...a2.keys()].join(', ')}; see note)` : 'passes'}`);
+}
+
+// A2's chain on staging after M8, M7 and the order rep (30 Nov) fails some of its own rep and closed-period fixtures
+// before X9 is applied (its fixtures give a rep only the invoice, not the order; closing a period now refuses unposted
+// invoices). Those are A2's (#2768) to adapt, not X9's: X9 is held to that baseline, plus its intended changes.
+let a2Baseline = null;
+const norm = (t) => t.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '<id>').replace(/SMK-A2-[\w-]+/g, '<order>').replace(/RMA-\d+-\d+/g, '<rma>')
+  .replace(/\d+ unposted invoice\(s\)/g, 'N unposted invoice(s)');  // the chain's own drafts so far (X9 refuses some)
+function a2Fragments(r) {
+  if (r.pass) return new Map();
+  const raw = r.fail.replace(/^SMOKE_FAIL:\s*/, '').replace(/;\s*$/, '').split(/;\s*(?=\(\d+b?\)\s)/).filter((e) => e.trim());
+  const entries = raw.map((e) => /^\((\d+b?)\)\s+(.*)$/.exec(e.trim()));
+  // (Sol r1 L18) every fragment is a numbered case: nothing unexpected is dropped
+  assert.ok(entries.every(Boolean), `A2's chain has a failure that names no case: ${r.fail}`);
+  const m = new Map();
+  for (const [, label, text] of entries) m.set(label, [...(m.get(label) ?? []), norm(text)].sort().join(' | '));
+  return m;
 }
 
 function covering(phase, required) {
@@ -163,22 +179,19 @@ function covering(phase, required) {
 
 /** A2's chain after X9: only the documented X9 changes, every one of them. */
 function expectA2ChainAfter() {
-  const r = chain(A2_CHAIN);
-  assert.ok(!r.pass, 'AFTER: A2\'s chain is expected to show the X9 changes');
-  // fragments are split only before the next numbered case: a refusal's own words may hold a semicolon
-  const raw = r.fail.replace(/^SMOKE_FAIL:\s*/, '').replace(/;\s*$/, '').split(/;\s*(?=\(\d+b?\)\s)/).filter((e) => e.trim());
-  const entries = raw.map((e) => /^\((\d+b?)\)\s+(.*)$/.exec(e.trim()));
-  // (Sol r1 L18) every fragment is a numbered case: nothing unexpected is dropped
-  assert.ok(entries.every(Boolean), `AFTER: A2's chain has a failure that names no case: ${r.fail}`);
+  const after = a2Fragments(chain(A2_CHAIN));
   const seen = new Set();
-  for (const [, label, text] of entries) {
+  for (const [label, text] of after) {
+    if (a2Baseline.get(label) === text) continue;  // its staging baseline, unchanged by X9
     const want = X9_CHANGES_A2[label];
     assert.ok(want, `AFTER: A2 case ${label} changed in a way X9 does not intend: ${text}`);
     assert.match(text, want, `AFTER: A2 case ${label}: ${text}`);
     seen.add(label);
   }
-  assert.deepEqual([...seen].sort(), Object.keys(X9_CHANGES_A2).sort(), `AFTER: A2's chain: expected exactly the X9 changes: ${r.fail}`);
-  console.log(`[case] 4b AFTER: A2's chain (cases 1-41) passes but for the ${seen.size} intended X9 changes (20, 40: an earlier return now takes the unbilled units; 16, 23, 35: Bill the rest no longer bills units a return holds; 18: a draft in another unit holds a return)`);
+  for (const label of a2Baseline.keys()) assert.ok(after.has(label), `AFTER: A2 case ${label} failed before X9 and passes after: check it`);
+  const expected = Object.keys(X9_CHANGES_A2).filter((l) => !a2Baseline.has(l)).sort();
+  assert.deepEqual([...seen].sort(), expected, `AFTER: A2's chain: expected exactly the X9 changes: ${[...after.entries()].join(' ; ')}`);
+  console.log(`[case] 4b AFTER: A2's chain shows its staging baseline plus exactly the intended X9 changes (${expected.join(', ')})`);
 }
 
 /** #2066's chain shows A2's intended changes; what it shows must not move under X9. Case words only (ids differ). */
@@ -193,20 +206,19 @@ const viewMd5 = () => scalar(`SELECT md5(pg_get_viewdef('public.delivery_billing
 
 async function main() {
   buildContainer({ stopBefore: CANDIDATE });
-  // #2763 first (merged to staging 30 Nov, restamped there; read from staging while this branch predates it), unless
-  // the replay already applied it.
-  if (/^948017ba81ca71028d29b7d0883ec8f8 /.test(viewMd5())) {
-    const local = readdirSync(path.join(ROOT, 'supabase', 'migrations')).find((f) => f.endsWith(ROUNDING_SUFFIX));
-    const name = local ?? execFileSync('git', ['-C', ROOT, 'ls-tree', '--name-only', ROUNDING_REF, 'supabase/migrations/'], { encoding: 'utf8' })
-      .split('\n').map((f) => path.basename(f)).find((f) => f.endsWith(ROUNDING_SUFFIX));
-    assert.ok(name, `#2763's migration is neither in this tree nor on ${ROUNDING_REF}`);
-    const sql = local ? lf(path.join(ROOT, 'supabase', 'migrations', local))
-      : execFileSync('git', ['-C', ROOT, 'show', `${ROUNDING_REF}:supabase/migrations/${name}`], { encoding: 'utf8' });
-    docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/rounding.sql'], { input: sql.replaceAll('\r\n', '\n') });
-    const r = psqlFile('/tmp/rounding.sql', ['-1']);
-    assert.equal(r.status, 0, `#2763 did not apply: ${r.stdout}\n${r.stderr}`);
-    console.log(`[prover] #2763 applied: ${name} from ${local ? 'this tree' : ROUNDING_REF}`);
+  // Every migration after the candidate's stamp that staging already has (#2763's view, M8's Create Invoice): X9 is
+  // restamped after them at merge, so they are applied first here too (the candidate is skipped by its ledger row).
+  // (applied file by file: the replay's ledger keys by stamp, and two migrations share 20270315140000 until #2066 is
+  // restamped at merge)
+  const later = readdirSync(path.join(ROOT, 'supabase', 'migrations')).filter((f) => f.endsWith('.sql') && f > CANDIDATE).sort();
+  for (const file of later) {
+    docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/later.sql'], { input: lf(path.join(ROOT, 'supabase', 'migrations', file)) });
+    const r = psqlFile('/tmp/later.sql', ['-1']);
+    assert.equal(r.status, 0, `${file} did not apply before the candidate: ${r.stdout}\n${r.stderr}`);
   }
+  assert.ok(later.some((f) => f.endsWith('_m8_office_role.sql')) && later.some((f) => f.endsWith('_bill_rest_whole_order_rounding.sql')),
+    'M8 and #2763 must be applied before the candidate');
+  console.log(`[prover] applied first, as staging has them: ${later.join(', ')}`);
   seed();
   // 1. BEFORE
   expectBefore('BEFORE');
@@ -283,7 +295,7 @@ async function main() {
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the X9 chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every X9 case passes (1-26): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; an approved return holds its units off Bill the rest (H4/H5: no rest bill at another rate, no draft to void); two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return; no bill from any path includes units a live or settled return holds; a cancel hands the freed units to the other return at once; a stale click gets UNBILLED_SCOPE_CHANGED; a deleted delivery is never invoiced; a hold is pinned to its delivery; a pick while units are unbilled, a line naming no order line for a product on two lines and a return short of creditable lines are refused (credit by hand); a sales rep reads the rest the office reads');
+  console.log('[case] 4a AFTER: every X9 case passes (1-27): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; an approved return holds its units off Bill the rest (H4/H5: no rest bill at another rate, no draft to void); two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return; no bill from any path includes units a live or settled return holds; a cancel hands the freed units to the other return at once; a stale click gets UNBILLED_SCOPE_CHANGED; a deleted delivery is never invoiced; a hold is pinned to its delivery; a pick while units are unbilled, a line naming no order line for a product on two lines and a return short of creditable lines are refused (credit by hand); a sales rep reads the rest the office reads; Office (M8) bills the rest with held units subtracted');
   expectA2ChainAfter();
   assert.equal(taxChainShape(), taxBefore, 'AFTER: #2066\'s chain changed under X9');
   console.log('[case] 4c AFTER: #2066\'s chain shows exactly what it showed before X9');

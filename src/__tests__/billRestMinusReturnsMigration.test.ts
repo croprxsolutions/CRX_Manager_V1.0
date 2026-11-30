@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 const MIGRATION = readFileSync('supabase/migrations/20270317200000_bill_rest_minus_returns.sql', 'utf8');
 const A2 = readFileSync('supabase/migrations/20270315170000_return_credit_invoice_line.sql', 'utf8');
-const A4 = readFileSync('supabase/migrations/20270311010000_unbilled_rest_and_delivery_price_carry_over.sql', 'utf8');
+const M8 = readFileSync('supabase/migrations/20270405130000_m8_office_role.sql', 'utf8');
 const CAP = readFileSync('supabase/migrations/20261029160000_cap_order_invoices_at_delivered.sql', 'utf8');
 
 function body(sql: string, name: string): string {
@@ -113,7 +113,7 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
         '             WHERE a.product_id = b.product_id) AS allowed_qty',
         "    RETURN format('Product billing totals %s units; completed deliveries allow %s. Refresh the invoice and bill only delivered goods.',",
       ]],
-      _create_invoice_for_unbilled_delivery_impl_20260718: [A4, [
+      _create_invoice_for_unbilled_delivery_impl_20260718: [M8, [
         '      oi.price_per_unit, oi.cost_per_unit, oi.product_name AS oi_product_name, p.product_name AS p_name',
       ]],
     };
@@ -127,6 +127,9 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
   it('a first invoice of a delivery leaves out units returned before they were billed (Sol r1 H1)', () => {
     const b = body(MIGRATION, '_create_invoice_for_unbilled_delivery_impl_20260718');
     expect(b).toContain('UNBILLED_ALL_RETURNED');
+    // built on M8's body: Office bills the rest too
+    expect(b).toContain('IF NOT public.is_billing_staff() THEN');
+    expect(MIGRATION).toContain("'c86386e01f586d4873b5c5de193a169d'");
     expect(b.indexOf('UNBILLED_ALL_RETURNED')).toBeLessThan(b.indexOf("next_invoice_number('chemical_sale')"));
     expect(b).toContain('sum(r.delivered_qty - r.billed_qty - r.unbilled_qty) AS returned');
   });
@@ -135,6 +138,9 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
     expect(MIGRATION).toContain('CREATE TABLE public.return_item_holds');
     expect(MIGRATION).toContain('ALTER TABLE public.return_item_holds ENABLE ROW LEVEL SECURITY');
     expect(MIGRATION).toContain('CREATE POLICY return_item_holds_select ON public.return_item_holds FOR SELECT TO authenticated');
+    // M8: Office cannot read returns, so a hold is read with its delivery alone, and a return that ends drops its holds
+    expect(MIGRATION).toContain('USING (EXISTS (SELECT 1 FROM public.deliveries d WHERE d.id = return_item_holds.delivery_id));');
+    expect(body(MIGRATION, '_return_frees_units_reprice_peers_20270317')).toContain('DELETE FROM public.return_item_holds h USING public.return_items ri');
     const store = body(MIGRATION, '_return_store_lot_allocation_20270315');
     expect(store.match(/RETURN_CREDIT_BY_HAND/g)).toHaveLength(3);
     expect(store).toContain('public._return_pin_holds_20270317(p_return_item_id');

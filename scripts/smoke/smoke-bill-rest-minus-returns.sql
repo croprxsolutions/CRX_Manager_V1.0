@@ -45,6 +45,7 @@
 --      refused, credit by hand: (23) a pick while units on no invoice are free, (24) a line naming no order line for a
 --      product on two order lines, (25) a return short of creditable lines after an older credit naming no line; (26) a
 --      sales rep reads the Bill the rest view as the office does.
+--  27  M8 (Office role, merged 30 Nov): Office bills the rest too, and the units a return holds are still subtracted.
 --
 -- Tax is written at commit (deferred triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
 -- HOW TO RUN: execute this whole file as ONE statement in a container (the prover does). It ALWAYS ends with an
@@ -903,7 +904,44 @@ BEGIN
     v_fails := v_fails || format(' (26) the rep''s read failed: %s;', SQLERRM);
   END;
 
+  -- 27 (M8): Office bills the rest too, and the units a return holds are still subtracted: 10/6 posted, 3 returned;
+  --    Office reads 1 left for $46.80 under its own row policies, and its Bill the rest drafts exactly that.
+  DECLARE
+    v_office uuid;
+    v_read text;
+  BEGIN
+    SELECT id INTO v_office FROM profiles WHERE role = 'office' AND is_active = true ORDER BY created_at LIMIT 1;
+    IF v_office IS NULL THEN RAISE EXCEPTION 'no active office user'; END IF;
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '27-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 3, '27-' || v_suffix);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_office, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_office::text, true);
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    SELECT coalesce(sum(unbilled_qty), 0)::numeric(12,2) || '/' || coalesce(sum(unbilled_cents), 0) INTO v_read
+      FROM delivery_billing_remainders WHERE delivery_id = pg_temp.x9_delivery_of(v_inv);
+    EXECUTE 'RESET ROLE';
+    BEGIN
+      v_r := create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_office, 'smk-x9-rest-27' || v_suffix,
+        'rest_delivery', 4680, 1);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      v_txt := 'drafted ' || (v_r->>'total_cents');
+    EXCEPTION WHEN OTHERS THEN
+      v_txt := 'refused: ' || split_part(SQLERRM, ':', 1);
+    END;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    IF (v_read, v_txt) IS DISTINCT FROM ('1.00/4680', 'drafted 4680') THEN
+      v_fails := v_fails || format(' (27) Office reads %s and its Bill the rest of 1 for 4680 is %s, want 1.00/4680 and drafted 4680;', v_read, v_txt);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    BEGIN EXECUTE 'RESET ROLE'; EXCEPTION WHEN OTHERS THEN NULL; END;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_fails := v_fails || format(' (27) setup failed: %s;', SQLERRM);
+  END;
+
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-26';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-27';
 END
 $smoke$;

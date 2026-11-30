@@ -1,6 +1,7 @@
 -- Written 2026-11-30. STATUS: NOT APPLIED (staging candidate). Apply status is tracked only in
 -- docs/reference/migrations.d/20270317200000_bill_rest_minus_returns.md.
--- Re-read the live ledger before applying. Applies after A2 (20270315170000_return_credit_invoice_line, #2768) and
+-- Re-read the live ledger before applying. Applies after M8 (20270405130000_m8_office_role: Create Invoice is rebuilt
+-- on its Office-access body), A2 (20270315170000_return_credit_invoice_line, #2768) and
 -- #2763 (20270319110000_bill_rest_whole_order_rounding, merged to staging 30 Nov; restamp X9 after it); ships with #2719
 -- and A2 (v0.2.2; Taha, 30 Nov Q2).
 --
@@ -28,7 +29,8 @@
 --   4. _create_return_intent_impl_20260812 (A2): a sales rep's limit is unchanged, what the posted lines billed covers
 --      this return and every other live return's units on no invoice.
 --   5. get_return_line_sources (A2): a last column, unbilled_first_qty, so the Returns preview prices as the server does.
---   6. _return_price_from_invoice_lines_20270315 (A2) and _create_invoice_for_unbilled_delivery_impl_20260718 (A4):
+--   6. _return_price_from_invoice_lines_20270315 (A2) and _create_invoice_for_unbilled_delivery_impl_20260718 (M8's
+--      body, is_billing_staff kept, so Office bills the rest too):
 --      Sol round 1, below.
 --   7. _order_invoice_overbilling (20261029160000), the order cap every invoice line and every post goes through: billed
 --      units plus the units live or settled returns hold stay within what was delivered (Sol r2 #2 #4 #6; Taha, one
@@ -88,15 +90,15 @@ BEGIN
      OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[] THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_PREFLIGHT: delivery_billing_remainders is not #2763''s view (#2763, 20270319110000_bill_rest_whole_order_rounding, must be applied first)';
   END IF;
-  -- The bodies re-emitted below, exactly as A2 (20270315170000), A4 (20270311010000) and the order cap (20261029160000)
-  -- left them.
+  -- The bodies re-emitted below, exactly as A2 (20270315170000), M8 (20270405130000: Create Invoice with Office access)
+  -- and the order cap (20261029160000) left them.
   SELECT string_agg(f.name, ', ') INTO v_bad
     FROM (VALUES
       ('public._return_store_lot_allocation_20270315(uuid,uuid)', 'f0e315c9b6ef753537cb73fa29293e8d', false, 1, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._create_return_intent_impl_20260812(jsonb,jsonb,text)', '12243b9e99278f14a9732a101e1e07e2', true, 2, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public.get_return_line_sources(uuid,uuid)', '719979267b8de23a4c7f4fb2a276cff0', true, 0, ARRAY['postgres=X/postgres', 'authenticated=X/postgres', 'service_role=X/postgres']::aclitem[]),
       ('public._return_price_from_invoice_lines_20270315(uuid,text)', '7f61c0ea517be681db00e3c330ffa1c9', false, 0, ARRAY['postgres=X/postgres']::aclitem[]),
-      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', '4fb7d15a9551b4f9ac77c89141704623', true, 5, ARRAY['postgres=X/postgres']::aclitem[]),
+      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', 'c86386e01f586d4873b5c5de193a169d', true, 5, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._order_invoice_overbilling(uuid)', '4774a4d7b67a0081a5490da16db33f0e', true, 0, ARRAY['postgres=X/postgres']::aclitem[])
     ) AS f(name, md5, secdef, ndef, acl)
    WHERE NOT EXISTS (
@@ -118,6 +120,7 @@ $preflight$;
 -- they came off (newest completed first), so no bill on one delivery can move a hold onto another.
 CREATE TABLE public.return_item_holds (
   return_item_id uuid NOT NULL REFERENCES public.return_items (id) ON DELETE CASCADE,
+  order_item_id uuid NOT NULL REFERENCES public.order_items (id),
   delivery_id uuid NOT NULL REFERENCES public.deliveries (id),
   quantity numeric(14,4) NOT NULL CHECK (quantity > 0 AND quantity < 'Infinity'),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -125,14 +128,14 @@ CREATE TABLE public.return_item_holds (
 );
 CREATE INDEX return_item_holds_delivery_idx ON public.return_item_holds (delivery_id);
 COMMENT ON TABLE public.return_item_holds IS
-  'X9 (Taha, 30 Nov): the units on no invoice a return took, pinned to the delivery they came off. While the return is live or settled (not rejected or cancelled) no bill may include them: delivery_billing_remainders and the order cap (_order_invoice_overbilling) subtract them. Written only by _return_pin_holds_20270317.';
+  'X9 (Taha, 30 Nov): the units on no invoice a return took, pinned to the delivery they came off. A row exists only while its return is live or settled: a return cancelled, rejected or deleted drops its rows. No bill may include them: delivery_billing_remainders and the order cap (_order_invoice_overbilling) subtract them. Written only by _return_pin_holds_20270317 and the cancel trigger.';
 ALTER TABLE public.return_item_holds ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.return_item_holds FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.return_item_holds TO authenticated, service_role;
--- Whoever may read the return line and the delivery may read the hold (return_items_select and deliveries_select decide).
+-- Whoever may read the delivery may read how many of its units a return holds (deliveries_select decides), so every
+-- reader of the Bill the rest view, Office included (M8; Office cannot read returns), sees the rest the server bills.
 CREATE POLICY return_item_holds_select ON public.return_item_holds FOR SELECT TO authenticated
-  USING (EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.id = return_item_holds.return_item_id)
-         AND EXISTS (SELECT 1 FROM public.deliveries d WHERE d.id = return_item_holds.delivery_id));
+  USING (EXISTS (SELECT 1 FROM public.deliveries d WHERE d.id = return_item_holds.delivery_id));
 
 -- 1. (X9) The units on no invoice a return takes first --------------------------------------------------------------
 -- A payer of a split sale, or a field owner, returns only what it was billed (Mason's #1010 rule; A2's v_share_only).
@@ -241,8 +244,8 @@ BEGIN
   IF v_ri.id IS NULL THEN RETURN 0; END IF;
   DELETE FROM public.return_item_holds WHERE return_item_id = p_return_item_id;
   IF COALESCE(p_qty, 0) > 0 THEN
-    INSERT INTO public.return_item_holds (return_item_id, delivery_id, quantity)
-    SELECT p_return_item_id, f.delivery_id, LEAST(f.free, p_qty - f.before)
+    INSERT INTO public.return_item_holds (return_item_id, order_item_id, delivery_id, quantity)
+    SELECT p_return_item_id, v_ri.order_item_id, f.delivery_id, LEAST(f.free, p_qty - f.before)
       FROM (
         SELECT g.delivery_id, g.free,
                COALESCE(sum(g.free) OVER (ORDER BY g.completed_at DESC, g.delivery_id DESC
@@ -326,12 +329,10 @@ WITH delivered AS (
 ), pinned AS (
   -- X9 (Mason 26 Nov; Taha 30 Nov): the units a live or settled return holds, each pinned to the delivery it came off
   -- (return_item_holds; Sol r3 #3), so no bill on one delivery can move a hold onto another
-  SELECT h.delivery_id, ri.order_item_id, sum(h.quantity) AS qty
+  -- (rows exist only while the return is live or settled; read under the delivery's own policy, Office included)
+  SELECT h.delivery_id, h.order_item_id, sum(h.quantity) AS qty
     FROM public.return_item_holds h
-    JOIN public.return_items ri ON ri.id = h.return_item_id
-    JOIN public.returns rr ON rr.id = ri.return_id
-   WHERE rr.deleted_at IS NULL AND rr.status NOT IN ('rejected', 'cancelled')
-   GROUP BY h.delivery_id, ri.order_item_id
+   GROUP BY h.delivery_id, h.order_item_id
 ), netted AS (
   SELECT b.*, LEAST(b.delivered_qty - b.billed_qty, COALESCE(p.qty, 0)) AS returned_qty
     FROM billed b
@@ -867,7 +868,7 @@ BEGIN
   IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'p_performed_by does not match authenticated user';
   END IF;
-  IF NOT is_admin() THEN RAISE EXCEPTION 'Admin access required to create an invoice for a delivery'; END IF;
+  IF NOT public.is_billing_staff() THEN RAISE EXCEPTION 'Admin access required to create an invoice for a delivery'; END IF;
   IF p_idempotency_key IS NOT NULL THEN
     v_existing := check_idempotency(p_idempotency_key, 'create_invoice_for_unbilled_delivery');
     IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
@@ -1247,6 +1248,9 @@ DECLARE
 BEGIN
   IF NEW.order_id IS NULL THEN RETURN NULL; END IF;
   PERFORM 1 FROM public.orders o WHERE o.id = NEW.order_id FOR UPDATE;
+  -- its holds go: a return that ends holds nothing (the Bill the rest view reads the holds alone)
+  DELETE FROM public.return_item_holds h USING public.return_items ri
+   WHERE ri.id = h.return_item_id AND ri.return_id = NEW.id;
   FOR v_line IN SELECT oi.id FROM public.order_items oi WHERE oi.order_id = NEW.order_id ORDER BY oi.id LOOP
     PERFORM pg_advisory_xact_lock(hashtextextended(v_line::text, 361));
   END LOOP;
@@ -1405,7 +1409,7 @@ BEGIN
   IF (SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod), ',' ORDER BY attnum)
         FROM pg_attribute WHERE attrelid = 'public.delivery_billing_remainders'::regclass AND attnum > 0 AND NOT attisdropped)
        IS DISTINCT FROM 'delivery_id:uuid,order_id:uuid,order_item_id:uuid,product_id:uuid,delivered_qty:numeric,billed_qty:numeric,unbilled_qty:numeric,line_billed_qty:numeric,unbilled_cents:bigint,order_rest_cents:bigint'
-     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM '0d7488be308e309294b20fa4c346e165'
+     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM 'b24f9b3518917effe3f6b69a3a0ec19b'
      OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[]
      OR has_table_privilege('anon', 'public.delivery_billing_remainders', 'SELECT')
      OR NOT has_table_privilege('authenticated', 'public.delivery_billing_remainders', 'SELECT')

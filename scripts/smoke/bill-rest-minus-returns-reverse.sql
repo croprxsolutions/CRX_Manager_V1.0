@@ -29,7 +29,7 @@ BEGIN
       ('public._create_return_intent_impl_20260812(jsonb,jsonb,text)', '116275cc4722c2b307b21c9d9cbca742', '{postgres=X/postgres}'),
       ('public.get_return_line_sources(uuid,uuid)', '75665e50df381c2bb2d35958f6ded3d2', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._return_price_from_invoice_lines_20270315(uuid,text)', 'd2c286233ce6913d7e8d85a7fc11e406', '{postgres=X/postgres}'),
-      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', 'aa1ea8ad3c97d4c938e886265b97f398', '{postgres=X/postgres}'),
+      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', '3c95afdd07d3e46946da748478a0af7c', '{postgres=X/postgres}'),
       ('public._order_invoice_overbilling(uuid)', '6445d5d70583f307465d2a30fee40c59', '{postgres=X/postgres}')
     ) AS f(name, md5, acl)
    -- (Sol r2 #16) and exactly X9's grants, so a later restriction is never undone
@@ -37,7 +37,7 @@ BEGIN
          IS DISTINCT FROM f.md5 || ' ' || f.acl;
   IF v_bad IS NOT NULL OR to_regprocedure('public._return_unbilled_first_20270317(uuid,uuid,uuid)') IS NULL
      OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass)) || ' ' || relacl::text
-           FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM '0d7488be308e309294b20fa4c346e165 {postgres=arwdDxtm/postgres,metabase_ro=r/postgres,authenticated=r/postgres,service_role=r/postgres}' THEN
+           FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM 'b24f9b3518917effe3f6b69a3a0ec19b {postgres=arwdDxtm/postgres,metabase_ro=r/postgres,authenticated=r/postgres,service_role=r/postgres}' THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_REVERSE_DRIFT: X9 is not installed as written (%)', coalesce(v_bad, 'view or helpers');
   END IF;
   IF EXISTS (
@@ -578,7 +578,7 @@ BEGIN
   IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'p_performed_by does not match authenticated user';
   END IF;
-  IF NOT is_admin() THEN RAISE EXCEPTION 'Admin access required to create an invoice for a delivery'; END IF;
+  IF NOT public.is_billing_staff() THEN RAISE EXCEPTION 'Admin access required to create an invoice for a delivery'; END IF;
   IF p_idempotency_key IS NOT NULL THEN
     v_existing := check_idempotency(p_idempotency_key, 'create_invoice_for_unbilled_delivery');
     IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;

@@ -134,8 +134,8 @@ export function useAddressSearch(googleKey: string | undefined, onSelect: (lng: 
   const restartForProvider = useEffectEvent(() => {
     const wasSearching = debounce.current !== undefined || pending.current !== undefined || (state !== null && typeof state === 'object');
     abandon();
-    setCredits([]);
     if (wasSearching) change(query);
+    else if (!query) setCredits([]);
   });
   useLayoutEffect(() => { restartForProvider(); }, [googleKey]);
 

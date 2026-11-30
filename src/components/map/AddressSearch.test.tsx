@@ -123,6 +123,9 @@ describe('AddressSearch', () => {
     fireEvent.click(await screen.findByRole('button', { name: mapboxResult.label }));
     expect(input()).toHaveValue(mapboxResult.label);
     expect(screen.getByRole('link', { name: '© Mapbox' })).toBeInTheDocument();
+    view.rerender(<MapPictureContext.Provider value="google"><AddressSearch onSelect={selected} /></MapPictureContext.Provider>);
+    expect(input()).toHaveValue(mapboxResult.label);
+    expect(screen.getByRole('link', { name: '© Mapbox' })).toBeInTheDocument();
   });
 
   it('restarts an explicitly submitted query in a fresh session after blur', async () => {

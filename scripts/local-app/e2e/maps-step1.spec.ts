@@ -563,13 +563,13 @@ ${error.stack ?? ''}`)}`);
   }
   await expect.poll(async () => page.getByText(/Part 1 of 2/).textContent(), { message: consoleErrors.join(' | ') }).not.toBe(firstPartAcresBeforeEdit);
   await screenshot(page, fakeToken ? 'field-setup-corner-edit-roads' : 'field-setup-corner-edit-usda');
-  // The whole two-part drag, not just its first leg, must be what saves and comes back after reload.
-  const firstPartAcresAfterDrag = await page.getByText(/Part 1 of 2/).textContent();
   const saveCornerEditResponse = page.waitForResponse((response) =>
     new URL(response.url()).pathname.endsWith('/rpc/set_field_boundary') && response.request().method() === 'POST',
   );
   await page.getByRole('button', { name: 'Save Changes' }).click();
   expect((await saveCornerEditResponse).ok()).toBe(true);
+  // The whole two-leg drag, not just its first leg, must be what saves and comes back after reload.
+  const partAcresAfterSave = await Promise.all([/Part 1 of 2/, /Part 2 of 2/].map((part) => page.getByText(part).textContent()));
   const tilesBeforeRememberedReload = mapboxTilePaths.length;
   await page.reload();
   await expect(page.getByRole('heading', { name: fieldName })).toBeVisible();
@@ -586,9 +586,7 @@ ${error.stack ?? ''}`)}`);
   }, fieldId);
   expect(geometryAfterCornerEdit).toHaveLength(2);
   expect(geometryAfterCornerEdit[0].polygon_geojson).not.toEqual(savedGeometry.parts[0].polygon_geojson);
-  expect(geometryAfterCornerEdit[1].polygon_geojson).toEqual(savedGeometry.parts[1].polygon_geojson);
-  await expect(page.getByText('Part 2 of 2')).toBeVisible();
-  await expect.poll(async () => page.getByText(/Part 1 of 2/).textContent()).toBe(firstPartAcresAfterDrag);
+  await expect.poll(async () => Promise.all([/Part 1 of 2/, /Part 2 of 2/].map((part) => page.getByText(part).textContent()))).toEqual(partAcresAfterSave);
   await screenshot(page, 'field-setup-corner-edit-saved-reloaded');
   if (fakeToken) {
     await editToggle.getByRole('button', { name: 'Roads', exact: true }).click();

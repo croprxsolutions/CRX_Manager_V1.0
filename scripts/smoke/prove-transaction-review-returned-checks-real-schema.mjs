@@ -371,6 +371,10 @@ function cases(label) {
   ok(`SELECT public.apply_prepay_to_invoice('${credit}', '${f.ids[1]}', 3000, '${ADMIN}', 'tx-apply-${label}')`);
   returnCheck(set);
   out.prepay = { review: review(f), close: reviewClose(f), owed: owed(f) };
+  // 2c. Then the invoice the prepay paid is soft-deleted: the review hides it and its Prepay Applied row, so the
+  // return puts back only the $100 that reached the listed invoice.
+  raw(`UPDATE public.invoices SET deleted_at = now() WHERE id = '${f.ids[1]}';`);
+  out.prepayDeleted = { close: reviewClose(f), owedListed: scalar(`SELECT sum(balance_cents) FROM public.invoices WHERE customer_id = '${f.c}' AND deleted_at IS NULL;`) };
 
   // 3. A window that ends before the return was recorded does not list it.
   out.beforeWindow = review(f, `${TODAY} - 60`, `${TODAY} - 1`);
@@ -405,11 +409,13 @@ function main() {
   assert.match(after.prepay.review, /,Returned Check:13000:0:18000$/);
   assert.equal(after.prepay.close, after.prepay.owed);
   assert.equal(after.prepay.owed, '18000');
+  assert.equal(after.prepayDeleted.close, '10000');
+  assert.equal(after.prepayDeleted.close, after.prepayDeleted.owedListed);
   assert.doesNotMatch(after.beforeWindow, /Returned Check/);
   console.log('[green] after: a "Returned Check" row puts back what the check paid; the closing balance equals what the invoices owe');
 
   // The same figure the customer statement shows (its closing running balance), for both farms.
-  for (const f of [{ c: id(`c${farmNo - 1}`) }, { c: id(`c${farmNo}`) }]) {
+  for (const f of [{ c: id(`c${farmNo - 2}`) }, { c: id(`c${farmNo - 1}`) }]) {
     const st = asAdmin(`SELECT s.running_balance FROM public.get_customer_statement('${f.c}', ${TODAY} - 60, ${TODAY} + 1)
       WITH ORDINALITY s ORDER BY s.ordinality DESC LIMIT 1`);
     assert.equal(st, reviewClose(f), 'the review and the statement close at the same balance');

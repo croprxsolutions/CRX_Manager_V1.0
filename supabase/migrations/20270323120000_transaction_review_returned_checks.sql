@@ -5,8 +5,9 @@
 --   invoice bounced, the review still showed a $0 running balance while A/R, the invoice and the customer statement
 --   showed $100 owed again. Now each returned check (money_reversals, kind returned_check) is a "Returned Check" row
 --   on the day it was recorded (entry_date, as the statement dates it), with a debit of what the check had paid on
---   invoices (cash and prepay: its invoice_payment and prepay_application lines), the same amount the statement puts
---   back. The original payment and prepay rows stay, as on the statement. Refunds paid outside CRX change no balance
+--   invoices (cash and prepay: its invoice_payment and prepay_application lines), each line counted only when the
+--   credit it reverses is listed in this review (a prepay line not when its invoice is deleted, as Prepay Applied
+--   rows are not). The original payment and prepay rows stay, as on the statement. Refunds paid outside CRX change no balance
 --   and are not listed (unchanged). Everything else is unchanged: admin only, same columns, same order and running
 --   balance rule, same grants.
 -- HOW: CREATE OR REPLACE of the body pinned by the preflight (20260721130355) with one more UNION ALL branch.
@@ -117,13 +118,18 @@ BEGIN
     UNION ALL
 
     -- M9: a returned (bounced) check puts back what it paid on invoices (cash and prepay) on the day it was
-    -- recorded, the amount the customer statement puts back; the original payment and prepay rows stay.
+    -- recorded; the original payment and prepay rows stay. Each line counts exactly when the credit it reverses is
+    -- listed here: a payment line always (payment allocations are listed whatever their invoice), a prepay line only
+    -- while its invoice is not deleted (as "Prepay Applied" rows are) (Sol round 2 on this PR).
     SELECT mr.entry_date,
            'Returned Check',
            COALESCE(mr.reference, 'RC-' || LEFT(mr.id::text, 8)),
-           'Returned check' || COALESCE(' — bank date ' || mr.occurred_on::text, ''),
+           'Returned check' || COALESCE(' — bank date ' || to_char(mr.occurred_on, 'YYYY-MM-DD'), ''),
            COALESCE((SELECT sum(l.amount_cents) FROM public.money_reversal_lines l
-                      WHERE l.reversal_id = mr.id AND l.line_kind IN ('invoice_payment', 'prepay_application')), 0)::bigint,
+                      JOIN public.invoices li ON li.id = l.invoice_id
+                      WHERE l.reversal_id = mr.id
+                        AND (l.line_kind = 'invoice_payment'
+                             OR (l.line_kind = 'prepay_application' AND li.deleted_at IS NULL))), 0)::bigint,
            0::bigint,
            mr.id
       FROM public.money_reversals mr
@@ -155,7 +161,7 @@ DO $postflight$
 DECLARE
   v_sig constant regprocedure := 'public.get_customer_transaction_review(uuid,date,date)'::regprocedure;
 BEGIN
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_sig) IS DISTINCT FROM 'bd4e972b99253a474f235f2809423d10'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_sig) IS DISTINCT FROM 'f994766a1ec9b303cb5dce6b7e3d7271'
      OR NOT (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = v_sig)
      OR (SELECT p.proconfig FROM pg_proc p WHERE p.oid = v_sig) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR has_function_privilege('anon', v_sig, 'EXECUTE')

@@ -40,7 +40,9 @@ const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const CANDIDATE = path.join(MIGRATIONS, '20270315160000_job_invoice_split_cents.sql');
 const PINNED = path.join(MIGRATIONS, '20270303100000_job_invoice_kept_epa.sql');
 const FOLLOW_UPS = [];
-const LATER_READ_ONLY = new Set([]);
+// Staging migrations that sort after the candidate and only read what this proof covers.
+// 20270315180000 (get_program_completion) calls _job_transfer_shares_20270207 read-only; it redefines none of it.
+const LATER_READ_ONLY = new Set(['20270315180000_confirmed_program_acres.sql']);
 const PARKED = new Set([
   '20260914100700_customer_document_bytes_server_only.sql',
   '20261015230000_staff_photo_storage_access.sql',

@@ -1316,11 +1316,11 @@ try {
   const batchVoidJobState = scalar(`SELECT status || ':' || COALESCE(invoice_id::text,'none') FROM public.jobs WHERE id='${C.batchBillingVoid}';`);
   const batchVoidedInvoiceStatus = scalar(`SELECT status FROM public.invoices WHERE id='${batchBillingInvoiceId}';`);
   recordCase('7b', 'S18 reviewed batch billing and invoice void',
-    'a field-reviewed batch job invoices through transfer_job_to_invoice; void_invoice succeeds without the review marker, voids the invoice, and restores the job to completed',
+    'a field-reviewed batch job invoices through transfer_job_to_invoice; void_invoice succeeds without the review marker, cancels the unposted invoice, and restores the job to completed',
     `invoice=${batchBillingInvoiceId}; bill=${batchBillingState}; void_marker=${batchVoidMarker}; job_after_void=${batchVoidJobState}; invoice_after_void=${batchVoidedInvoiceStatus}; transfer=${batchBilling.slice(0,100)}`,
     batchBilling.includes(batchBillingInvoiceId) && batchBillingState === 'invoiced:true'
       && batchVoidMarker === 'marker_unset' && batchVoidJobState === 'completed:none'
-      && batchVoidedInvoiceStatus === 'voided');
+      && batchVoidedInvoiceStatus === 'cancelled');
   const oldDirectInvoice = successful(attempt(USERS.admin,
     asUser(`SELECT public.create_invoice_from_blend_ticket('${C.directInvoiceOldTicket}'::uuid,'${USERS.admin}'::uuid,'field-r10-old-direct-invoice') INTO r;`) + ' v:=r::text;',
     { commit:true }), 'at-completion blend-ticket Direct Invoice');

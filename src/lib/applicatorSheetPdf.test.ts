@@ -301,21 +301,30 @@ describe('generateApplicatorSheetPdf directions links', () => {
     mockDoc.splitTextToSize.mockImplementation((text: string) => [text]);
   });
 
-  it('prints one directions link per mapped field in stop order and skips unmapped fields', async () => {
+  it.each([
+    { mapsOnly: false, hasHazards: true },
+    { mapsOnly: true, hasHazards: true },
+    { mapsOnly: true, hasHazards: false },
+  ])('prints saved directions even without images ($mapsOnly, $hasHazards)', async ({ mapsOnly, hasHazards }) => {
     await generateApplicatorSheetPdf(makeSheetData({
       fields: [
         { stop: 1, field_name: 'North 40', county: null, state: null, acres: 40, crop: null, pest: null, location: { lat: 39.15, lng: -89.05 } },
         { stop: 2, field_name: 'No Pin', county: null, state: null, acres: 10, crop: null, pest: null, location: null },
         { stop: 3, field_name: 'South 80', county: null, state: null, acres: 80, crop: null, pest: null, location: { lat: 39.2, lng: -89.1 } },
-      ],
-    }), 'original', null);
+      ].map((field) => hasHazards ? { ...field, hazards: { complete: true, markers: [] } } : field),
+    }), 'original', null, { mapsOnly });
     expect(mockDoc.textWithLink.mock.calls.map((call) => (call[3] as { url: string }).url)).toEqual([
       'https://www.google.com/maps/dir/?api=1&destination=39.150000,-89.050000',
       'https://www.google.com/maps/dir/?api=1&destination=39.200000,-89.100000',
     ]);
+    expect(mockDoc.textWithLink.mock.calls.every((call) => call[0] === 'Open field location in Google Maps')).toBe(true);
     const text = mockDoc.text.mock.calls.map((call) => call[0]).filter((value): value is string => typeof value === 'string');
-    expect(text.some((value) => value.startsWith('Stop 3 · South 80'))).toBe(true);
-    expect(text.some((value) => value.includes('No Pin ·'))).toBe(false);
+    expect(text.filter((value) => value.startsWith('Stop '))).toEqual([
+      'Stop 1 · North 40 · 39.150000, -89.050000  ',
+      'Stop 2 · No Pin  Directions unavailable',
+      'Stop 3 · South 80 · 39.200000, -89.100000  ',
+    ]);
+    expect(mockDoc.save).toHaveBeenCalledOnce();
   });
 
   it('shortens a long field name so the link stays on the page', async () => {
@@ -324,12 +333,12 @@ describe('generateApplicatorSheetPdf directions links', () => {
     await generateApplicatorSheetPdf(makeSheetData({
       fields: [{ stop: 1, field_name: longName, county: null, state: null, acres: 1, crop: null, pest: null, location: { lat: 1, lng: 2 } }],
     }), 'original', null);
-    const [, linkX] = mockDoc.textWithLink.mock.calls[0] as [string, number];
-    expect(linkX + 'Open directions'.length * 5).toBeLessThanOrEqual(612 - 40);
+    const [label, linkX] = mockDoc.textWithLink.mock.calls[0] as [string, number];
+    expect(linkX + label.length * 5).toBeLessThanOrEqual(612 - 40);
     mockDoc.getTextWidth.mockImplementation(() => 50);
   });
 
-  it('prints no directions block when no field has a map pin', async () => {
+  it('does not invent a directions link when no field has a saved location', async () => {
     await generateApplicatorSheetPdf(makeSheetData(), 'original', null);
     expect(mockDoc.textWithLink).not.toHaveBeenCalled();
   });
@@ -342,11 +351,73 @@ describe('map pages only print', () => {
     mockDoc.lastAutoTable = { finalY: 300 };
     mockDoc.splitTextToSize.mockImplementation((text: string) => [text]);
   });
+
+  it.each([false, true])('prints hidden hazards even without any map image (maps only: %s)', async (mapsOnly) => {
+    const { default: autoTable } = await import('jspdf-autotable');
+    const data = makeSheetData({
+      maps: { overview: null, overviewTooDetailed: true, perField: [], tooDetailedFields: ['detailed-field'] },
+      fieldMapPagesRequested: true,
+      overviewMapRequested: true,
+    });
+    const [field] = data.fields;
+    data.fields = [
+      { ...field, field_id: 'detailed-field', hazards: { complete: false, markers: [
+        { name: 'Washout', note: 'Stay west', pinIdentity: null, coordinates: null },
+        { name: 'Well', note: 'Check north', pinIdentity: 'well-pin', coordinates: { lat: 39.1, lng: -89.2 } },
+      ] } },
+      { ...field, stop: 2, field_name: 'South', hazards: { complete: true, markers: [] } },
+    ];
+
+    await generateApplicatorSheetPdf(data, 'original', null, { mapsOnly });
+
+    const table = vi.mocked(autoTable).mock.calls.map(([, options]) => options)
+      .find((options) => {
+        const header = options.head?.[0];
+        return Array.isArray(header) && header.some((cell: unknown) => cell === 'Field hazards');
+      });
+    expect(table?.body).toEqual([
+      ['1', 'North 40', 'Washout · Stay west · Pin could not be placed · Coordinates unavailable'],
+      ['1', 'North 40', 'Well · Check north · Lat: 39.100000, Lng: -89.200000'],
+      ['1', 'North 40', 'Obstacles could not be checked — confirm on site'],
+      ['1', 'North 40', 'No picture: field too detailed'],
+      ['2', 'South', 'None recorded'],
+      ['2', 'South', 'Map picture unavailable for this stop'],
+    ]);
+    expect(mockDoc.addImage).not.toHaveBeenCalled();
+    expect(mockDoc.text).toHaveBeenCalledWith('No overview picture: field boundaries too detailed', 40, expect.any(Number));
+    expect(mockDoc.save).toHaveBeenCalledOnce();
+  });
   const maps = {
     overview: 'data:image/png;base64,b3ZlcnZpZXc=',
     perField: [{ fieldId: 'field-1', sprayNumber: 1, fieldName: 'North 40', customerName: null, acres: 40,
       centroidLat: null, centroidLng: null, dataUrl: 'data:image/png;base64,ZmllbGQtMQ==' }],
   };
+
+  it.each([false, true])('matches the picture label to its hazard and warns about missing pins (maps only: %s)', async (mapsOnly) => {
+    const { default: autoTable } = await import('jspdf-autotable');
+    const data = makeSheetData({
+      overviewMapRequested: true,
+      fieldMapPagesRequested: true,
+      maps: { overview: null, perField: [{ ...maps.perField[0], hazardPins: [
+        { identity: JSON.stringify(['saved-hazard', -89, 39]), label: 'A' },
+        { identity: JSON.stringify(['well', -89.02, 39]), label: 'B' },
+      ] }] },
+    });
+    data.fields[0].field_id = 'field-1';
+    data.fields[0].hazards = { complete: true, markers: [
+      { name: 'Washout', note: 'Stay west', pinIdentity: JSON.stringify(['saved-hazard', -89.01, 39]), coordinates: { lat: 39, lng: -89.01 } },
+      { name: 'Well', note: 'Check north', pinIdentity: JSON.stringify(['well', -89.02, 39]), coordinates: { lat: 39, lng: -89.02 } },
+    ] };
+
+    await generateApplicatorSheetPdf(data, 'original', null, { mapsOnly });
+
+    expect(mockDoc.text).toHaveBeenCalledWith('Overview map picture unavailable', 40, expect.any(Number));
+    expect(autoTable).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ body: [
+      ['1', 'North 40', 'Washout · Stay west · No pin on this map · Lat: 39.000000, Lng: -89.010000'],
+      ['1', 'North 40', 'Pin B · Well · Check north'],
+    ] }));
+    expect(mockDoc.addImage).toHaveBeenCalled();
+  });
 
   it('prints only the map pages, no job order, and drops the blank first page', async () => {
     const { default: autoTable } = await import('jspdf-autotable');

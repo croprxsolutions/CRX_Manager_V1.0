@@ -51,7 +51,7 @@ describe('replay-binding batch 2 call sites keep the key on a receipt refusal', 
     ['src/components/integrity/IntegrityCleanupPanel.tsx', 'reconcile_negative_inventory'],
     ['src/pages/BlendTicketDetail.tsx', 'create_application_record_from_blend_ticket'],
     ['src/pages/NewOrder.tsx', 'create_rush_order'],
-    ['src/pages/NewOrder.tsx', 'create_direct_order'],
+    ['src/pages/NewOrder.tsx', 'create_direct_order_with_credit_notice'],
     ['src/pages/QuoteBuilder.tsx', 'create_planned_holds'],
     ['src/pages/QuoteBuilder.tsx', 'close_quote_as_applied'],
     ['src/pages/QuoteBuilder.tsx', 'close_quote_as_short'],
@@ -111,17 +111,18 @@ describe('replay-binding batch 2 call sites keep the key on a receipt refusal', 
   // sends, JSON-encoded by fingerprintIntentPayload. A delimiter join let two different forms keep one
   // key (Sol), and a field the RPC never sees must not retire a key whose attempt may have committed
   // (CodeRabbit). Scoping, not a reset on change, also keeps form A's key if the user edits away and back (KI-11).
-  const ORDER_INTENT: Array<[string, string, string, string]> = [
-    ['create_direct_order', 'directOrderArgs', 'directOrderScope', 'createOrderIdem'],
-    ['create_rush_order', 'rushOrderArgs', 'rushOrderScope', 'rushOrderIdem'],
+  // The direct order goes through its credit-notice wrapper; the key intent stays create_direct_order's.
+  const ORDER_INTENT: Array<[string, string, string, string, string]> = [
+    ['create_direct_order', 'directOrderArgs', 'directOrderScope', 'createOrderIdem', 'create_direct_order_with_credit_notice'],
+    ['create_rush_order', 'rushOrderArgs', 'rushOrderScope', 'rushOrderIdem', 'create_rush_order'],
   ];
-  for (const [rpc, args, scope, idem] of ORDER_INTENT) {
+  for (const [rpc, args, scope, idem, called] of ORDER_INTENT) {
     it(`NewOrder: ${rpc} sends exactly the arguments its key's intent hashes`, () => {
       const source = read('src/pages/NewOrder.tsx');
       expect(source).toContain(`const ${scope} = fingerprintIntentPayload(${args});`);
       expect(source).toContain(`${idem}.getKeyFor(${scope})`);
       expect(source).not.toMatch(new RegExp(`${idem}\\.(?:getKey|resetKey)\\(\\)`));
-      expect(source).toMatch(new RegExp(`supabase\\.rpc\\('${rpc}', withBelowCostReason\\('${rpc}', \\{\\s*\\.\\.\\.${args},\\s*p_performed_by: profile\\.id,\\s*p_idempotency_key: (\\w+),\\s*\\}, belowCostReasonFor\\(\\1, reason\\)\\)`));
+      expect(source).toMatch(new RegExp(`supabase\\.rpc\\('${called}', withBelowCostReason\\('${rpc}', \\{\\s*\\.\\.\\.${args},\\s*p_performed_by: profile\\.id,\\s*p_idempotency_key: (\\w+),\\s*\\}, belowCostReasonFor\\(\\1, reason\\)\\)`));
     });
   }
 

@@ -71,13 +71,16 @@ export async function warnIfSavedDirectOrderOverCreditLimit(
 
     if (!credit) {
       const { data, error } = await supabase.rpc('check_customer_credit_limit', { p_customer_id: customerId });
-      if (!error && data !== null) credit = assertRpcResult<CreditLimitCheck>(data, 'check_customer_credit_limit');
+      if (error) throw error;
+      credit = assertRpcResult<CreditLimitCheck | null>(data, 'check_customer_credit_limit');
     }
     if (credit?.exceeded) {
       const fmtUsd = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
       toast('warning', `Credit limit warning: ${credit.farm_name} outstanding AR ${fmtUsd(credit.outstanding_ar ?? 0)} exceeds limit ${fmtUsd(credit.credit_limit ?? 0)}`);
     }
-  } catch {
-    // Credit checks cannot turn a saved order into a failed save.
+  } catch (err) {
+    // A credit check never turns a saved order into a failed save, but must not look like "under the limit" either.
+    Sentry.captureException(err, { tags: { source: 'credit_limit', action: 'check_customer_credit_limit' } });
+    toast('warning', "Couldn't check this customer's credit limit. Check their balance before going ahead.");
   }
 }

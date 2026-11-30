@@ -696,7 +696,7 @@ export default function NewOrder() {
           throw error;
         }
 
-        const result = assertRpcResult<{ order_id: string; warnings?: string[]; notice_marker_failed?: boolean }>(data, 'create_direct_order');
+        const result = assertRpcResult<{ order_id: string; warnings?: string[]; notice_marker_failed?: boolean }>(data, 'create_direct_order_with_credit_notice');
         createOrderIdem.resetKeyFor(directOrderScope);
         const orderId = result.order_id;
 

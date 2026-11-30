@@ -3251,14 +3251,16 @@ export default function QuoteBuilder() {
 
   // Rule 8 (Mason, 2026-11-20): on Send or Revise, a section left Just quoting gets a reminder that
   // it won't reserve or buy stock. It never blocks: Continue runs the action.
-  const [levelReminder, setLevelReminder] = useState<{ verb: string; names: string[]; run: () => void } | null>(null);
+  // The reminder belongs to the booking it opened on: another booking closes it, and Continue checks it.
+  const [levelReminder, setLevelReminder] = useState<{ verb: string; names: string[]; run: () => void; quoteId: string } | null>(null);
   const withLevelReminder = (verb: string, run: () => void) => {
     const names = sections
       .filter((sec) => !sec.confidence && sec.items.some((item) => item.product_id))
       .map((sec) => sec.section_name || 'Untitled section');
     if (names.length === 0) run();
-    else setLevelReminder({ verb, names, run });
+    else setLevelReminder({ verb, names, run, quoteId: `${id ?? ''}|${quoteId ?? ''}` });
   };
+  useEffect(() => { setLevelReminder(null); }, [id, quoteId]);
 
   const handleReviseQuote = async () => {
     if (!quoteId) return;
@@ -6544,7 +6546,8 @@ export default function QuoteBuilder() {
                   })();
                 })}
                 loading={markingPresented}
-                disabled={status !== 'draft' && status !== 'revised'}
+                // One send at a time: an email in flight owns the quote's version (Sol r3 MED 5).
+                disabled={emailingGrower || (status !== 'draft' && status !== 'revised')}
                 className="min-h-11 flex-1 whitespace-nowrap md:min-h-10"
               >
                 {markingPresented ? 'Marking…' : 'Mark as presented'}
@@ -6771,7 +6774,11 @@ export default function QuoteBuilder() {
       <ConfirmModal
         open={levelReminder !== null}
         onClose={() => setLevelReminder(null)}
-        onConfirm={() => { const pending = levelReminder; setLevelReminder(null); pending?.run(); }}
+        onConfirm={() => {
+          const pending = levelReminder;
+          setLevelReminder(null);
+          if (pending && pending.quoteId === `${id ?? ''}|${quoteId ?? ''}`) pending.run();
+        }}
         title={`${levelReminder?.verb ?? 'Send'} with ${levelReminder?.names.length === 1 ? '1 section' : `${levelReminder?.names.length ?? 0} sections`} just quoting?`}
         message={`${levelReminder?.names.length === 1 ? "This section is just a quote and won't reserve or buy stock" : "These sections are just a quote and won't reserve or buy stock"}: ${levelReminder?.names.join(', ') ?? ''}. Set ${levelReminder?.names.length === 1 ? 'it' : 'them'} to Firm or Maybe first if the grower is counting on ${levelReminder?.names.length === 1 ? 'it' : 'them'}.`}
         confirmLabel={levelReminder?.verb ?? 'Continue'}

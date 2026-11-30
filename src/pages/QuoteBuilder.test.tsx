@@ -2545,6 +2545,64 @@ describe('QuoteBuilder', () => {
       expect(savedSection().confidence_reviewed).toBeUndefined();
     });
 
+    it('closes the reminder and does nothing when another booking opens before Continue (Sol r3 MED 4)', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const section = { ...fixture.section, confidence: null };
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      mockRpc.mockResolvedValue({ data: { version_number: 1, row_version: 9 }, error: null });
+      renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, 'quote-b');
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Mark as presented' }));
+      await screen.findByText(/This section is just a quote/);
+      fireEvent.click(screen.getByText('Jump to quote B'));
+      await waitFor(() => expect(screen.queryByText(/This section is just a quote/)).not.toBeInTheDocument());
+      expect(mockRpc.mock.calls.some(([name]) => name === 'create_quote_version')).toBe(false);
+    });
+
+    it('keeps Mark as presented off while an email send is in flight (Sol r3 MED 5)', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      // The email's version freeze never answers, so the send stays in flight.
+      mockRpc.mockImplementation((name: string) => (name === 'create_quote_version' ? new Promise(() => {}) : Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilder(fixture.quote.id);
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      const mark = await screen.findByRole('button', { name: 'Mark as presented' });
+      expect(mark).not.toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Email to grower' }));
+      await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'create_quote_version')).toBe(true));
+      expect(screen.getByRole('button', { name: 'Mark as presented' })).toBeDisabled();
+    });
+
+    it('drops an older holds read that answers after a newer one (Sol r3 HIGH 2)', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const section = { ...fixture.section, confidence: 'firm' };
+      let releaseFirst: (value: { data: unknown; error: unknown }) => void = () => {};
+      const firstRead = new Promise<{ data: unknown; error: unknown }>((resolve) => { releaseFirst = resolve; });
+      let holdReads = 0;
+      mockFrom.mockImplementation((table: string) => {
+        if (table === 'inventory_holds') {
+          holdReads += 1;
+          if (holdReads === 1) {
+            const chain = buildChain({ data: [], error: null });
+            chain.then = firstRead.then.bind(firstRead);
+            return chain;
+          }
+          return buildChain({ data: [{ product_id: fixture.item.product_id, quantity: 5, expires_at: null }], error: null });
+        }
+        return buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null });
+      });
+      mockRpc.mockResolvedValue({ data: null, error: null });
+      renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, 'quote-b');
+      await screen.findByText(/Held for this booking: 5/);
+      fireEvent.click(screen.getByText('Jump to quote B'));
+      await waitFor(() => expect(holdReads).toBeGreaterThanOrEqual(2));
+      await screen.findByText(/Held for this booking: 5/);
+      // The first booking's read answers last, with its own figure: it must not replace the current one.
+      await act(async () => { releaseFirst({ data: [{ product_id: fixture.item.product_id, quantity: 99, expires_at: null }], error: null }); });
+      expect(screen.queryByText(/Held for this booking: 99/)).not.toBeInTheDocument();
+      expect(screen.getByText(/Held for this booking: 5/)).toBeInTheDocument();
+    });
+
     it('sends without a reminder when every section has a level', async () => {
       const fixture = levelSetup({ confidence: 'maybe' });
       fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));

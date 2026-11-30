@@ -37,8 +37,9 @@ import {
   notifyLargeOrder,
   notifySavedDeliveryCompletion,
 } from './notificationTriggers';
-import { notifyAdmins } from './activityLogger';
+import { createNotification, notifyAdmins } from './activityLogger';
 
+const mockCreateNotification = vi.mocked(createNotification);
 const mockNotifyAdmins = vi.mocked(notifyAdmins);
 
 beforeEach(() => {

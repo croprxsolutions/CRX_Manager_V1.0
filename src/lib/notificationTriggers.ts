@@ -336,9 +336,9 @@ export async function notifySavedDeliveryCompletion(deliveryId: string, completi
     for (const attempt of [1, 2]) {
       let result: { status?: string };
       try {
-        const { data, error } = await supabase.rpc(operation, args);
+        const { data, error } = await supabase.rpc('notify_saved_delivery_completion', args);
         if (error) throw new Error(error.message);
-        result = assertRpcResult<{ status?: string }>(data, operation);
+        result = assertRpcResult<{ status?: string }>(data, 'notify_saved_delivery_completion');
       } catch (error) {
         if (attempt === 1 && isNetworkFailure(error)) continue;
         throw error;

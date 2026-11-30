@@ -49,7 +49,7 @@ describe('AddressSearch', () => {
     expect(press.defaultPrevented).toBe(true);
     fireEvent.click(suggestion);
     await waitFor(() => expect(selected).toHaveBeenCalledExactlyOnceWith(-93.5, 42.5));
-    expect(input()).toHaveFocus();
+    expect(input()).not.toHaveFocus();
     act(() => screen.getByRole('button', { name: 'Outside search' }).focus());
     expect(focusChanged).toHaveBeenLastCalledWith(false);
     const [[autocompleteUrl, autocomplete], [detailsUrl, details]] = request.mock.calls;

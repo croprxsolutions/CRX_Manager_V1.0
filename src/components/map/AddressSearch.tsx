@@ -13,7 +13,7 @@ const RESULTS_BUTTON = 'w-full text-left px-3 py-2 text-sm text-gray-700 hover:b
 // Safari can blur the input without focusing the pressed button before the click.
 const keepSearchFocused = (event: PointerEvent<HTMLButtonElement>) => { event.preventDefault(); };
 
-function SearchResults({ search, focusInput }: { search: ReturnType<typeof useAddressSearch>; focusInput: () => void }) {
+function SearchResults({ search }: { search: ReturnType<typeof useAddressSearch> }) {
   const { state, chooseGoogle, chooseMapbox } = search;
   if (!state) return null;
   const panel = (children: ReactNode) => (
@@ -23,13 +23,13 @@ function SearchResults({ search, focusInput }: { search: ReturnType<typeof useAd
   if (state === 'invalid-coordinates') return panel(<p role="status" className="px-3 py-2 text-sm text-red-700">Enter latitude from −90 to 90 and longitude from −180 to 180.</p>);
   if (!state.matches.length) return panel(<p role="status" className="px-3 py-2 text-sm text-gray-600">No matches found</p>);
   if (state.provider === 'mapbox') return panel(<>{state.matches.map((result) => (
-    <button key={`${result.label}-${result.center.join(',')}`} type="button" onPointerDown={keepSearchFocused} onClick={() => { focusInput(); chooseMapbox(result); }} className={RESULTS_BUTTON}>
+    <button key={`${result.label}-${result.center.join(',')}`} type="button" onPointerDown={keepSearchFocused} onClick={() => chooseMapbox(result)} className={RESULTS_BUTTON}>
       {result.label}
     </button>
   ))}<a className="block px-3 py-1.5 text-xs text-gray-700 underline" href="https://www.mapbox.com/about/maps/" target="_blank" rel="noopener noreferrer">© Mapbox</a></>);
   return panel(<>
     {state.matches.map((result) => (
-      <button key={result.placeId} type="button" onPointerDown={keepSearchFocused} onClick={() => { focusInput(); chooseGoogle(result); }} className={RESULTS_BUTTON}>
+      <button key={result.placeId} type="button" onPointerDown={keepSearchFocused} onClick={() => chooseGoogle(result)} className={RESULTS_BUTTON}>
         {result.label}
       </button>
     ))}
@@ -38,8 +38,11 @@ function SearchResults({ search, focusInput }: { search: ReturnType<typeof useAd
 }
 
 function AddressSearchInput({ onSelect, onFocusChange, googleKey }: AddressSearchProps & { googleKey?: string }) {
-  const search = useAddressSearch(googleKey, onSelect);
   const input = useRef<HTMLInputElement>(null);
+  const search = useAddressSearch(googleKey, (lng, lat) => {
+    input.current?.blur();
+    onSelect(lng, lat);
+  });
   const focusInput = () => input.current?.focus({ preventScroll: true });
   useLayoutEffect(() => () => onFocusChange?.(false), [onFocusChange]);
   return (
@@ -79,7 +82,7 @@ function AddressSearchInput({ onSelect, onFocusChange, googleKey }: AddressSearc
           </button>
         )}
       </div>
-      <SearchResults search={search} focusInput={focusInput} />
+      <SearchResults search={search} />
       {search.credits.length > 0 && (
         <ul aria-label="Place data credits" className="mt-1 bg-white px-2 py-1 text-xs text-gray-800">
           {search.credits.map(({ name, url }) => (

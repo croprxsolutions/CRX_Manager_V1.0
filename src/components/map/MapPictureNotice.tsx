@@ -14,7 +14,7 @@ export default function MapPictureNotice({ message, onRetry }: MapPictureNoticeP
     >
       {message}
       {onRetry && (
-        <button type="button" className="pointer-events-auto ms-2 min-h-6 rounded font-semibold underline" onClick={onRetry}>
+        <button type="button" className="pointer-events-auto ms-2 min-h-10 rounded px-2 font-semibold underline" onClick={onRetry}>
           Retry
         </button>
       )}

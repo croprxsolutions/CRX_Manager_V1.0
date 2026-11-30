@@ -111,6 +111,12 @@ describe('sanitizeError', () => {
     expect(invalid).toContain('could not be checked');
     expect(invalid).not.toContain('STALE_INVOICE_LIST');
   });
+  it('tells the editor a draft was posted after they opened it, never that it saved', () => {
+    const message = sanitizeError({ message: 'INVOICE_SAVE_NOT_DRAFT: this invoice is no longer a draft (it was posted, voided or cancelled after you opened it); nothing was saved. Reload it to see the current version' });
+    expect(message).toContain('Nothing was saved');
+    expect(message).toContain('Reload');
+    expect(message).not.toContain('INVOICE_SAVE_NOT_DRAFT');
+  });
   it('explains an UNKNOWN_STORAGE_LOCATION refusal without the raw token (KI-85)', () => {
     const message = sanitizeError({ message: 'UNKNOWN_STORAGE_LOCATION: stock can be received only into Main Warehouse until stock transfers between warehouses exist' });
     expect(message).toContain('only into Main Warehouse');

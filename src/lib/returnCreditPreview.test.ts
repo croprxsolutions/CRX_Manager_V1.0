@@ -4,7 +4,7 @@ import { billedRateLabel, previewReturnCredit, repReturnableQty, type ReturnLine
 const lot = (id: string, lotQty: number, lotCents: number, usedQty = 0, usedCents = 0): ReturnLineSource => ({
   order_item_id: 'oi-1', invoice_item_id: id, invoice_number: `INV-${id}`, posted_at: null,
   lot_qty: lotQty, lot_cents: lotCents, used_qty: usedQty, used_cents: usedCents, on_draft: false,
-  unlinked_qty: 0, unlinked_cents: 0,
+  unlinked_qty: 0, unlinked_cents: 0, unbilled_first_qty: 0,
 });
 const draft = (id: string, qty: number, cents: number): ReturnLineSource => ({ ...lot(id, qty, cents), on_draft: true });
 
@@ -64,6 +64,27 @@ describe('previewReturnCredit (A2: the same per-line rule as create_return)', ()
     const p = previewReturnCredit([{ ...lot('a', 3, 30000), ...old }], 2);
     expect(p.totalCents).toBe(15000);
     expect(p.parts.map((x) => x.qty)).toEqual([2]);
+  });
+});
+
+describe('previewReturnCredit (X9: a return comes off the units on no invoice first)', () => {
+  const off = (rows: ReturnLineSource[], qty: number) => rows.map((r) => ({ ...r, unbilled_first_qty: qty }));
+
+  it('10 delivered, 6 billed, 4 returned: the 4 are the unbilled ones, no credit (Taha, 30 Nov Q1)', () => {
+    const p = previewReturnCredit(off([lot('a', 6, 28080)], 4), 4);
+    expect(p).toEqual({ parts: [], draftQty: 0, unbilledQty: 4, totalCents: 0 });
+  });
+
+  it('return 5 when 4 are unbilled: 4 off unbilled, 1 credited from the billed line at its billed rate', () => {
+    const p = previewReturnCredit(off([lot('a', 6, 28080)], 4), 5);
+    expect(p.parts).toEqual([{ invoiceItemId: 'a', invoiceNumber: 'INV-a', qty: 1, cents: 4680, rateCents: 4680 }]);
+    expect([p.unbilledQty, p.totalCents]).toEqual([4, 4680]);
+  });
+
+  it('units off unbilled never wait on a draft; only units beyond them and the posted lines do', () => {
+    const p = previewReturnCredit(off([lot('a', 5, 23400), draft('d', 3, 14040)], 2), 9);
+    expect(p.parts.map((x) => x.qty)).toEqual([5]);
+    expect([p.unbilledQty, p.draftQty]).toEqual([2, 2]);
   });
 });
 

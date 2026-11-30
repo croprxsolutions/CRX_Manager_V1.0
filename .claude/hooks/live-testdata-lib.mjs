@@ -1449,15 +1449,24 @@ function maskQuotes(code) {
 }
 
 // Only what sits at parenthesis depth 0; anything nested (and the parens) becomes spaces.
+// Built from whole runs (one slice or one run of spaces each), not one character
+// at a time: findWrites calls this on long unterminated write floods, where
+// per-character concatenation spent seconds in garbage collection.
 function topLevel(s) {
-  let depth = 0, out = "";
+  const parts = [];
+  let depth = 0, runStart = 0, runKeep = true;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     if (ch === "(") depth++;
-    out += depth === 0 && ch !== ")" && ch !== "(" ? ch : " ";
+    const keep = depth === 0 && ch !== ")" && ch !== "(";
+    if (keep !== runKeep) {
+      parts.push(runKeep ? s.slice(runStart, i) : " ".repeat(i - runStart));
+      runStart = i; runKeep = keep;
+    }
     if (ch === ")") depth--;
   }
-  return out;
+  parts.push(runKeep ? s.slice(runStart) : " ".repeat(s.length - runStart));
+  return parts.join("");
 }
 
 // Where the write starting at `start` ends: its `;`, or the `)` closing the CTE it sits in.

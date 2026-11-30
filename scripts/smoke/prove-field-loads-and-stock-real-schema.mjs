@@ -63,11 +63,12 @@ const C = {
   liquid: u('b1'), liquid2: u('b2'), dryProduct: u('b3'), missing: u('b4'), directInvoiceProduct: u('b5'),
   j1: u('d1'), j2: u('d2'), short: u('d3'), vendorJob: u('d4'), vendor2Job: u('d5'),
   sub: u('d6'), carry1: u('d7'), carry2: u('d8'), carry3: u('d9'), batchDone: u('da'), old: u('db'), directOld: u('e6'),
+  batchScheduledComplete: u('d30'), batchScheduledInvoice: u('d31'), batchProgressInvoice: u('d32'), batchBillingVoid: u('d33'),
   raceJob: u('dc'), completionRace: u('dd'), dryJob: u('de'), noConversion: u('df'), warehouseJob: u('e0'),
   cancel: u('e1'), delete: u('e2'), blendBatch: u('e3'), blendOld: u('e4'),
   receivingRaceJob: u('d10'), lateJob: u('d11'), cancelRaceFirst: u('d12'), deleteRaceFirst: u('d13'), rainEndJob: u('d14'), sameRaceJob: u('d15'),
   line1: u('f1'), line2: u('f2'), lineShort: u('f3'), lineVendor: u('f4'), lineVendor2: u('f5'),
-  lineSub: u('f6'), lineCarry1: u('f7'), lineCarry2: u('f8'), lineCarry3: u('f9'), lineBatch: u('fa'),
+  lineSub: u('f6'), lineCarry1: u('f7'), lineCarry2: u('f8'), lineCarry3: u('f9'), lineBatch: u('fa'), lineBatchBillingVoid: u('115'),
   lineOld: u('fb'), lineRace1: u('fc'), lineRace2: u('fd'), lineDry: u('fe'), lineNoConversion: u('ff'),
   lineWarehouse: u('101'), lineCancel: u('102'), lineDelete: u('103'), lineBlendBatch: u('104'), lineBlendOld: u('105'),
   lineReceiveRace1: u('109'), lineReceiveRace2: u('10a'), lineRainEnd: u('10b'), lineSameRace1: u('10c'), lineSameRace2: u('10d'),
@@ -213,8 +214,12 @@ function setupFixtures({ usersSeeded = false } = {}) {
     ('${C.deleteRaceFirst}', 'FL21-024', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle}', 0, '${USERS.admin}'),
     ('${C.rainEndJob}', 'FL21-025', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle}', 0, '${USERS.admin}'),
      ('${C.sameRaceJob}', 'FL21-026', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle2}', 100, '${USERS.admin}'),
-     ('${C.deliveryLoadJob}', 'FL21-027', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle2}', 100, '${USERS.admin}'),
-     ('${C.rigRaceJob}', 'FL21-029', '${C.customer}', current_date, 'scheduled', '${USERS.applicator}', '${C.vehicle2}', 0, '${USERS.admin}');
+      ('${C.deliveryLoadJob}', 'FL21-027', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle2}', 100, '${USERS.admin}'),
+      ('${C.rigRaceJob}', 'FL21-029', '${C.customer}', current_date, 'scheduled', '${USERS.applicator}', '${C.vehicle2}', 0, '${USERS.admin}'),
+      ('${C.batchScheduledComplete}', 'FL21-030', '${C.customer}', current_date, 'scheduled', '${USERS.applicator}', '${C.vehicle}', 1, '${USERS.admin}'),
+      ('${C.batchScheduledInvoice}', 'FL21-031', '${C.customer}', current_date, 'scheduled', '${USERS.applicator}', '${C.vehicle}', 1, '${USERS.admin}'),
+      ('${C.batchProgressInvoice}', 'FL21-032', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle}', 1, '${USERS.admin}'),
+      ('${C.batchBillingVoid}', 'FL21-033', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle}', 1, '${USERS.admin}');
   UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, applicator_id, vehicle_id, total_acres, created_by) VALUES
     ('${C.old}', 'FL21-011', '${C.customer}', current_date, 'in_progress', '${USERS.applicator}', '${C.vehicle}', 29, '${USERS.admin}'),
@@ -250,7 +255,8 @@ function setupFixtures({ usersSeeded = false } = {}) {
     ('${C.lineSameRace1}', '${C.sameRaceJob}', '${C.liquid}', 2, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}'),
      ('${C.lineSameRace2}', '${C.sameRaceJob}', '${C.liquid2}', 3, 'gal', 1, 'gal', false, NULL, 2500, 5000, 1, '${MAIN}'),
      ('${C.deliveryLoadLine1}', '${C.deliveryLoadJob}', '${C.liquid}', 2, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}'),
-     ('${C.deliveryLoadLine2}', '${C.deliveryLoadJob}', '${C.liquid2}', 3, 'gal', 1, 'gal', false, NULL, 2500, 5000, 1, '${MAIN}');
+     ('${C.deliveryLoadLine2}', '${C.deliveryLoadJob}', '${C.liquid2}', 3, 'gal', 1, 'gal', false, NULL, 2500, 5000, 1, '${MAIN}'),
+     ('${C.lineBatchBillingVoid}', '${C.batchBillingVoid}', '${C.liquid}', 1, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}');
   INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit,
       customer_supplied, source_vendor_id, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
      VALUES ('${u('106')}', '${C.completionRace}', '${C.liquid}', 2, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}'),
@@ -1164,17 +1170,25 @@ try {
   const changeConsumedCarryDisposition = refused(attempt(USERS.applicator,
     `${refuse(`PERFORM ${callLeftover(C.carrySource, carrySource.current_revision_id, 200, 'to_tote', 'field-consumed-carry-disposition-6')}`)} v:=t;`),
     'change disposition after carry was taken', 'FIELD_LOAD_CARRY_ALREADY_TAKEN');
+  const carryConsumedOutOfScope = refused(attempt(USERS_EXTRA.applicator2,
+    `${refuse(`PERFORM ${callLeftover(C.carrySource, carrySource.current_revision_id, 100, 'carried', 'field-carry-consumed-out-of-scope-6')}`)} v:=t;`),
+    'out-of-scope applicator edits a consumed carry', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE');
   const carryOldLoad = refused(attempt(USERS.applicator,
     `${refuse(`PERFORM ${callLeftover(C.load1, firstRevision, 200, 'carried', 'field-carry-nonlast-6')}`)} v:=t;`),
     'mark a non-latest rig load as carried', 'FIELD_LOAD_CARRY_REQUIRES_LAST');
+  const carryOldLoadOutOfScope = refused(attempt(USERS_EXTRA.applicator2,
+    `${refuse(`PERFORM ${callLeftover(C.load1, firstRevision, 200, 'carried', 'field-carry-nonlast-out-of-scope-6')}`)} v:=t;`),
+    'out-of-scope applicator marks a non-latest rig load as carried', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE');
   recordCase('M5', 'consumed carry is immutable and only the rig latest load can carry',
-    'after a later load takes a carry, changing its gallons/disposition is refused; an older load cannot be marked carried',
-    `consumed_gallons=${changeConsumedCarryGallons}; consumed_disposition=${changeConsumedCarryDisposition}; nonlast=${carryOldLoad}`,
+    'after a later load takes a carry, changing its gallons/disposition is refused; an in-scope caller gets a carry-state or non-latest refusal, while an out-of-scope caller gets the scope refusal before either detail',
+    `consumed_gallons=${changeConsumedCarryGallons}; consumed_disposition=${changeConsumedCarryDisposition}; consumed_out_of_scope=${carryConsumedOutOfScope}; nonlast=${carryOldLoad}; nonlast_out_of_scope=${carryOldLoadOutOfScope}`,
     changeConsumedCarryGallons.includes('FIELD_LOAD_CARRY_ALREADY_TAKEN')
       && changeConsumedCarryDisposition.includes('FIELD_LOAD_CARRY_ALREADY_TAKEN')
-      && carryOldLoad.includes('FIELD_LOAD_CARRY_REQUIRES_LAST'));
+      && carryConsumedOutOfScope.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')
+      && carryOldLoad.includes('FIELD_LOAD_CARRY_REQUIRES_LAST')
+      && carryOldLoadOutOfScope.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE'));
 
-  // 7. Batch completion is reserved for field review; old-path completion remains unchanged.
+  // 7. Open batch jobs require field review; legacy completion remains unchanged.
   const batchCompletion = refused(attempt(USERS.admin, `${refuse(`PERFORM public.complete_job('${C.batchDone}', '{}'::jsonb, '${USERS.admin}'::uuid, 'field-batch-complete-7')`)} v:=t;`), 'batch completion', 'BATCH_JOB_COMPLETION_FORBIDDEN');
   const batchDirectCompletion = successful(attempt(USERS.admin, `BEGIN
       UPDATE public.jobs SET status='completed' WHERE id='${C.batchDone}';
@@ -1184,6 +1198,29 @@ try {
       v := t2 || '|' || t;
     END;`), 'batch direct status completion guard');
   const batchStatusAfterRefusal = scalar(`SELECT status FROM public.jobs WHERE id='${C.batchDone}';`);
+  const guardedTransitions = [
+    { jobId: C.batchScheduledComplete, from: 'scheduled', target: 'completed' },
+    { jobId: C.batchScheduledInvoice, from: 'scheduled', target: 'invoiced' },
+    { jobId: C.batchProgressInvoice, from: 'in_progress', target: 'invoiced' },
+  ];
+  const guardedTransitionRefusals = guardedTransitions.map(({ jobId, from, target }) =>
+    refused(attempt(USERS.admin,
+      `${refuse(`PERFORM set_config('app.admin_override','true',true); UPDATE public.jobs SET status='${target}' WHERE id='${jobId}'`)} v:=t;`),
+      `batch ${from} to ${target} without field review`, 'BATCH_JOB_COMPLETION_FORBIDDEN'));
+  const batchWrongMarker = refused(attempt(USERS.admin,
+    `${refuse(`PERFORM set_config('app.admin_override','true',true); PERFORM set_config('crx.field_review_close','${C.batchDone}',true); UPDATE public.jobs SET status='completed' WHERE id='${C.batchScheduledComplete}'`)} v:=t;`),
+    'batch close with another job’s marker', 'BATCH_JOB_COMPLETION_FORBIDDEN');
+  const guardedStatusesAfterRefusal = guardedTransitions.map(({ jobId }) =>
+    scalar(`SELECT status FROM public.jobs WHERE id='${jobId}';`)).join(':');
+  for (const { jobId, target } of guardedTransitions) {
+    psql(`BEGIN;
+      SELECT set_config('app.admin_override','true',true);
+      SELECT set_config('crx.field_review_close','${jobId}',true);
+      UPDATE public.jobs SET status='${target}' WHERE id='${jobId}';
+      COMMIT;`);
+  }
+  const guardedStatusesAfterMarker = guardedTransitions.map(({ jobId }) =>
+    scalar(`SELECT status FROM public.jobs WHERE id='${jobId}';`)).join(':');
   psql(`SELECT public._sync_job_holds('${C.batchDone}'::uuid,'${USERS.admin}'::uuid);
     SELECT public._sync_job_holds('${C.rainEndJob}'::uuid,'${USERS.admin}'::uuid);`);
   const batchHoldBefore = scalar(`SELECT count(*) FROM public.inventory_holds WHERE source_id='${C.batchDone}' AND hold_type='job' AND is_active;`);
@@ -1209,10 +1246,14 @@ try {
   const oldStock = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${MAIN}';`);
   const oldLedger = scalar(`SELECT count(*) FROM public.inventory_transactions WHERE job_id='${C.old}' AND transaction_type='job_applied';`);
   const oldLoad = refused(attempt(USERS.applicator, `${refuse(`PERFORM ${callConfirm({ load: u('298'), jobs: [C.old], inputs: [cInput(C.liquid, 1, {job_id:C.old,job_chemical_id:C.lineOld})], key:'field-old-load-refuse-7' })}`)} v:=t;`), 'old stock path load', 'FIELD_LOAD_JOB_NOT_OPEN_BATCH');
-  recordCase(7, 'S18 batch and at-completion lifecycle', 'batch complete_job and direct status completion refuse without the field-review marker and leave the job open; the marker permits close with no stock rows or deductions; its hold releases once; direct and RPC completion still work on at_completion jobs, with the RPC deducting the legacy line quantity of 2 and replaying; old path rejects a load',
-    `batch_rpc_refused=${batchCompletion.slice(0,90)}; batch_direct=${batchDirectCompletion}; status=${batchStatusAfterRefusal}->${batchStatusAfterMarker}; missing_rows=${batchMissingRows}; batch_ledger=${batchLedger}; batch_hold=${batchHoldBefore}->${batchHoldAfter}/${batchHoldAfterRetry}; rain_hold=${rainHoldBefore}->${rainHoldAfter}; direct_old=${directOldStatus}; old_stock=${oldStockBefore}->${oldStock}; old_ledger=${oldLedger}; old_replay=${oldCompletionReplay===oldCompletion}; old_load_refused=${oldLoad.slice(0,70)}; old_result=${oldCompletion.slice(0,70)}`,
-    batchDirectCompletion === 'P0001|BATCH_JOB_COMPLETION_FORBIDDEN: This job closes through field review, not here. Nothing was saved.'
+  recordCase(7, 'S18 batch and at-completion lifecycle', 'open batch transitions to completed or invoiced refuse without the matching review marker; matching markers allow both targets from scheduled and in_progress; reviewed completion releases its hold without taking stock; at_completion completion still behaves as before',
+    `batch_rpc_refused=${batchCompletion.slice(0,90)}; batch_direct=${batchDirectCompletion}; status=${batchStatusAfterRefusal}->${batchStatusAfterMarker}; guarded=${guardedStatusesAfterRefusal}->${guardedStatusesAfterMarker}; wrong_marker=${batchWrongMarker}; missing_rows=${batchMissingRows}; batch_ledger=${batchLedger}; batch_hold=${batchHoldBefore}->${batchHoldAfter}/${batchHoldAfterRetry}; rain_hold=${rainHoldBefore}->${rainHoldAfter}; direct_old=${directOldStatus}; old_stock=${oldStockBefore}->${oldStock}; old_ledger=${oldLedger}; old_replay=${oldCompletionReplay===oldCompletion}; old_load_refused=${oldLoad.slice(0,70)}; old_result=${oldCompletion.slice(0,70)}`,
+    batchDirectCompletion === 'P0001|BATCH_JOB_COMPLETION_FORBIDDEN: This batch job must close through field review before it can be completed or invoiced. Nothing was saved.'
       && batchStatusAfterRefusal === 'in_progress' && batchStatusAfterMarker === 'completed'
+      && guardedTransitionRefusals.every((x) => x.includes('BATCH_JOB_COMPLETION_FORBIDDEN'))
+      && batchWrongMarker.includes('BATCH_JOB_COMPLETION_FORBIDDEN')
+      && guardedStatusesAfterRefusal === 'scheduled:scheduled:in_progress'
+      && guardedStatusesAfterMarker === 'completed:invoiced:invoiced'
       && directOldStatus === 'at_completion:completed' && batchMissingRows === '0' && batchLedger === '0' && oldLedger === '1'
       && Number(oldStock) === Number(oldStockBefore) - 2 && oldLoad.includes('FIELD_LOAD_JOB_NOT_OPEN_BATCH')
       && batchHoldBefore !== '0' && batchHoldAfter === '0' && batchHoldAfterRetry === '0'
@@ -1252,6 +1293,28 @@ try {
     INSERT INTO public.blend_ticket_products(blend_ticket_id,product_id,product_name,quantity,unit,rate_per_acre,rate_per_acre_unit,sequence_order)
       VALUES ('${C.directInvoiceOldTicket}','${C.directInvoiceProduct}','[UNDO] Direct Invoice Proof',1,'Gal',1,'Gal/ac',0),
              ('${C.directInvoiceBatchTicket}','${C.directInvoiceProduct}','[UNDO] Direct Invoice Proof',1,'Gal',1,'Gal/ac',0);`);
+  psql(`INSERT INTO public.job_fields(job_id,field_id,acres_to_treat)
+    VALUES ('${C.batchBillingVoid}','${C.saveField}',1);`);
+  psql(`BEGIN;
+    SELECT set_config('crx.field_review_close','${C.batchBillingVoid}',true);
+    UPDATE public.jobs SET status='completed', completed_at=now() WHERE id='${C.batchBillingVoid}';
+    COMMIT;`);
+  const batchBilling = successful(attempt(USERS.admin,
+    `${asUser(`SELECT public.transfer_job_to_invoice('${C.batchBillingVoid}'::uuid,'${USERS.admin}'::uuid,'field-batch-bill-round15') INTO r;`)} v:=r::text;`,
+    { commit: true }), 'field-reviewed batch job billing');
+  const batchBillingInvoiceId = scalar(`SELECT invoice_id::text FROM public.jobs WHERE id='${C.batchBillingVoid}';`);
+  const batchBillingState = scalar(`SELECT status || ':' || (invoice_id IS NOT NULL)::text FROM public.jobs WHERE id='${C.batchBillingVoid}';`);
+  const batchVoidMarker = successful(attempt(USERS.admin,
+    `${asUser(`PERFORM public.void_invoice('${batchBillingInvoiceId}'::uuid,'Round 15 field batch void proof','field-batch-void-round15');`)} v:=CASE WHEN current_setting('crx.field_review_close',true) IS NULL THEN 'marker_unset' ELSE current_setting('crx.field_review_close',true) END;`,
+    { commit: true }), 'void invoiced batch job');
+  const batchVoidJobState = scalar(`SELECT status || ':' || COALESCE(invoice_id::text,'none') FROM public.jobs WHERE id='${C.batchBillingVoid}';`);
+  const batchVoidedInvoiceStatus = scalar(`SELECT status FROM public.invoices WHERE id='${batchBillingInvoiceId}';`);
+  recordCase('7b', 'S18 reviewed batch billing and invoice void',
+    'a field-reviewed batch job invoices through transfer_job_to_invoice; void_invoice succeeds without the review marker, voids the invoice, and restores the job to completed',
+    `invoice=${batchBillingInvoiceId}; bill=${batchBillingState}; void_marker=${batchVoidMarker}; job_after_void=${batchVoidJobState}; invoice_after_void=${batchVoidedInvoiceStatus}; transfer=${batchBilling.slice(0,100)}`,
+    batchBilling.includes(batchBillingInvoiceId) && batchBillingState === 'invoiced:true'
+      && batchVoidMarker === 'marker_unset' && batchVoidJobState === 'completed:none'
+      && batchVoidedInvoiceStatus === 'voided');
   const oldDirectInvoice = successful(attempt(USERS.admin,
     asUser(`SELECT public.create_invoice_from_blend_ticket('${C.directInvoiceOldTicket}'::uuid,'${USERS.admin}'::uuid,'field-r10-old-direct-invoice') INTO r;`) + ' v:=r::text;',
     { commit:true }), 'at-completion blend-ticket Direct Invoice');

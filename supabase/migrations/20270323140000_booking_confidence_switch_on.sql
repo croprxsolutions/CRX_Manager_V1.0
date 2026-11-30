@@ -1620,14 +1620,17 @@ BEGIN
                         WHERE h.is_active AND h.hold_type = 'crop_program'
                         GROUP BY 1, 2) a ON a.quote_id = b.quote_id AND a.product_id = b.product_id
            WHERE COALESCE(a.qty, 0) < b.qty) d;
-  -- The owner's approval of this exact list, recorded by its own migration (the table is made there).
+  -- The owner's approval of this exact list on THIS database (its system identifier), recorded by its
+  -- own migration (the table is made there). Only the newest approval for this database counts.
   IF v_count > 0 AND to_regclass('public.booking_confidence_switch_on_approval') IS NOT NULL THEN
-    EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.booking_confidence_switch_on_approval WHERE list_md5 = $1)'
+    EXECUTE 'SELECT COALESCE((SELECT a.list_md5 = $1 FROM public.booking_confidence_switch_on_approval a
+                               WHERE a.database_id = (SELECT system_identifier::text FROM pg_control_system())
+                               ORDER BY a.recorded_at DESC, a.list_md5 DESC LIMIT 1), false)'
       INTO v_approved USING v_md5;
   END IF;
   IF v_count > 0 AND NOT v_approved THEN
-    RAISE EXCEPTION 'HOLD_DROPS_NEED_APPROVAL: % booking hold(s) would drop (list md5 %). Run scripts/smoke/booking-confidence-hold-drops.sql (read only), get the owner''s "I approve" on that list, then add the approval migration from scripts/smoke/booking-confidence-drops-approval.template.sql with this md5, stamped before this file.',
-      v_count, v_md5;
+    RAISE EXCEPTION 'HOLD_DROPS_NEED_APPROVAL: % booking hold(s) would drop (list md5 %). Run scripts/smoke/booking-confidence-hold-drops.sql (read only), get the owner''s "I approve" on that list, then add the approval migration from scripts/smoke/booking-confidence-drops-approval.template.sql with this md5 and database id %, stamped before this file.',
+      v_count, v_md5, (SELECT system_identifier::text FROM pg_control_system());
   END IF;
   RAISE NOTICE 'BOOKING_CONFIDENCE: % booking hold(s) dropped (list md5 %)', v_count, v_md5;
 END;

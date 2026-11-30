@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270316150000_allocate_payment_stale_invoice_list.sql (contract
+ * Real-schema proof for 20270317170000_allocate_payment_stale_invoice_list.sql (contract
  * docs/plans/2026-11-29-apply-payment-stale-invoice-list-CONTRACT.md): Record Payments never posts a check against an
  * invoice list that changed after the clerk allocated it.
  *
@@ -28,7 +28,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270316150000_allocate_payment_stale_invoice_list.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270317170000_allocate_payment_stale_invoice_list.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([

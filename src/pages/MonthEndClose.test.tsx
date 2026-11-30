@@ -846,6 +846,19 @@ describe('MonthEndClose', () => {
       expect(roll()).toBeDisabled();
     });
 
+    it.each([
+      ['a number unit', { unit: 123 }],
+      ['an object farm name', { farm_name: { name: 'x' } }],
+      ['a string amount', { unbilled_cents: '100' }],
+    ])('a row with %s is handled as could-not-load, not a crash (Sol r3 #11)', async (_label, bad) => {
+      mockCleanCloseableSummary();
+      const row = { delivery_id: 'd1', delivery_number: 'D-1', farm_name: 'Farm', completed_on: '2026-06-10', delivered_qty: 10, unbilled_qty: 4, unit: 'Gal', unbilled_cents: 100, nothing_billed: false, ...bad };
+      mockUnbilled.mockImplementation(() => Promise.resolve({ data: { deliveries: [row], rush_orders: [] }, error: null }));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText(/Could not check for unbilled deliveries/)).toBeInTheDocument();
+    });
+
     it('could not load: never read as empty; the row stays open until an admin checks and ticks it', async () => {
       mockCleanCloseableSummary();
       mockUnbilled.mockImplementation(() => Promise.resolve({ data: null, error: { message: 'Permission denied: requires admin' } }));

@@ -1620,7 +1620,8 @@ BEGIN
                         WHERE h.is_active AND h.hold_type = 'crop_program'
                         GROUP BY 1, 2) a ON a.quote_id = b.quote_id AND a.product_id = b.product_id
            WHERE COALESCE(a.qty, 0) < b.qty) d;
-  RAISE NOTICE 'BOOKING_CONFIDENCE: % booking hold(s) dropped (list md5 %)', v_count, v_md5;
+  -- A WARNING, so a client that hides notices still shows the operator what to match (Sol MED).
+  RAISE WARNING 'BOOKING_CONFIDENCE: % booking hold(s) dropped (list md5 %)', v_count, v_md5;
 END;
 $drops$;
 

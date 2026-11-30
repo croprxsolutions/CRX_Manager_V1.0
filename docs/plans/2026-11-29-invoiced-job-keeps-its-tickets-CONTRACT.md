@@ -75,3 +75,7 @@ Unchanged. The trigger fires for every role and path, admins included (Mason dec
 - 25: a refused save saves no receipt. 27, 28, 29: #2679's own proofs; the server check stays authoritative, no screen pre-check.
 - 30: the message names both routes. 31: disproved (line 348). 32: proof 11. 35: three indexed lookups only when the job changes.
 - 36, 37: delivery corrected (restamp #2679 after this; rollback order). 38: proofs. 39: declined (see Smallest change). 40: settled by scope.
+
+## Settled for Luna
+- Refuted (Luna round 1, HIGH "a voided invoice is restored to live after the ticket moved"): an invoice can't come back to life. App users lost UPDATE on `invoices` (20260719093000), and no governed RPC moves a voided, cancelled or deleted invoice back to live (voided to draft is a forbidden transition). The prover's `revive` and `reviveDeleted` cases show the direct edit is refused (permission denied), even on a live invoice.
+- Accepted limit (Astra 19, 23 above): an undo racing a blend billing can deadlock; Postgres aborts one and the user retries. Nothing is saved twice.

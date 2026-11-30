@@ -296,6 +296,13 @@ function seed() {
     BEGIN EXECUTE q; RETURN 'ok';
     EXCEPTION WHEN OTHERS THEN RETURN split_part(SQLERRM, ':', 1);
     END $f$;
+    CREATE FUNCTION kx.inv_rows(p_job uuid) RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+      SELECT count(*) FILTER (WHERE job_id = p_job)::text || '+' || count(*) FILTER (WHERE id = (SELECT invoice_id FROM jobs WHERE id = p_job))::text FROM invoices $f$;
+    CREATE FUNCTION kx.rows(q text) RETURNS text LANGUAGE plpgsql AS $f$
+    DECLARE n bigint;
+    BEGIN EXECUTE q; GET DIAGNOSTICS n = ROW_COUNT; RETURN n::text || ' rows';
+    EXCEPTION WHEN OTHERS THEN RETURN split_part(SQLERRM, ':', 1);
+    END $f$;
     CREATE FUNCTION kx.job_of(p_ticket uuid) RETURNS uuid LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
       SELECT job_id FROM blend_tickets WHERE id = p_ticket $f$;
     -- An invoice only the job's own pointer names (no invoices.job_id backlink).
@@ -343,6 +350,8 @@ const S = {
   where: (tk) => `CASE kx.job_of((SELECT ${tk} FROM t)) WHEN (SELECT j FROM v) THEN 'J' WHEN (SELECT k FROM v) THEN 'K' ELSE 'none' END`,
 };
 const settle = (job, tk, how) => `kx.try(format('SELECT kx.settle(%L, %L, %L)', ${job ? '(SELECT j FROM v)' : 'NULL'}, ${tk ? `(SELECT ${tk} FROM t)` : 'NULL'}, '${how}'))`;
+// The signed-in admin edits job J's invoice directly (the only door a revival could use); prints rows changed or the refusal.
+const revive = (set) => `kx.rows(format('UPDATE public.invoices SET ${set.replace(/'/g, "''")} WHERE job_id = %L', (SELECT j FROM v)))`;
 // One rolled-back case: the steps run in order, each printing "name=result".
 function steps(list, uid = ADMIN, prefix = 'BEGIN;') {
   const sql = `${prefix}\n${as(uid)}\n${FIX}${list.map(([n, e]) => `SELECT '${n}=' || ${e};`).join('\n')}\nROLLBACK;\n`;
@@ -361,6 +370,13 @@ const CASES = {
   cancelled: [['jobinv', S.jobinv], ['cancel', settle(true, null, 'cancelled')], ['move', S.save('a', 'k')], ['a', S.where('a')]],
   deleted: [['jobinv', S.jobinv], ['delete', settle(true, null, 'deleted')], ['unlink', S.save('a', null)], ['a', S.where('a')]],
   siblingVoided: [['billB', S.bill('b')], ['void', settle(false, 'b', 'voided')], ['unlink', S.save('a', null)]],
+  // Luna A1 (refuted): a dead invoice can't come back to life, so a ticket moved after the void stays safe. App users
+  // lost UPDATE on invoices (20260719093000): the edit is refused even on a live invoice the admin can see (seen/control),
+  // and no governed RPC revives a voided, cancelled or deleted one. kx.rows prints the rows changed or the refusal.
+  revive: [['jobinv', S.jobinv], ['seen', "(SELECT count(*)::text FROM public.invoices WHERE job_id = (SELECT j FROM v)) || '/' || kx.inv_rows((SELECT j FROM v))"], ['control', revive('status = status')], ['void', settle(true, null, 'voided')], ['move', S.save('a', 'k')],
+    ['toDraft', revive("status = 'draft', posted_at = NULL")], ['toPosted', revive("status = 'posted'")], ['bill', S.bill('a')]],
+  reviveDeleted: [['jobinv', S.jobinv], ['delete', settle(true, null, 'deleted')], ['move', S.save('a', 'k')],
+    ['undelete', revive('deleted_at = NULL')]],
   noInvoice: [['unlink', S.save('a', null)], ['move', S.save('b', 'k')], ['a', S.where('a')], ['b', S.where('b')]],
   join: [['jobinv', S.jobinv], ['joinJ', S.save('u', 'j')], ['u', S.where('u')], ['joinK', S.save('u', 'k')], ['u2', S.where('u')],
     ['insertOnJ', 'kx.insert_on((SELECT j FROM v))'], ['insertOnK', 'kx.insert_on((SELECT k FROM v))']],
@@ -373,6 +389,8 @@ const EXPECT = {
   cancelled: 'jobinv=ok cancel=ok move=ok a=K',
   deleted: 'jobinv=ok delete=ok unlink=ok a=none',
   siblingVoided: 'billB=ok void=ok unlink=ok',
+  revive: 'jobinv=ok seen=1/1+1 control=permission denied for table invoices void=ok move=ok toDraft=permission denied for table invoices toPosted=permission denied for table invoices bill=ok',
+  reviveDeleted: 'jobinv=ok delete=ok move=ok undelete=permission denied for table invoices',
   noInvoice: 'unlink=ok move=ok a=none b=K',
   join: `jobinv=ok joinJ=${LOCKED} u=none joinK=ok u2=K insertOnJ=${LOCKED} insertOnK=ok`,
 };

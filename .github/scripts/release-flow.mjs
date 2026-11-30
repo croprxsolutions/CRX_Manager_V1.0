@@ -238,10 +238,11 @@ export function changelogMarkdown(g) {
 }
 
 // "None", "None (CI only).", "None on production.", "None yet (…).", "Nothing. Agent tooling only." and "N/A" all mean nothing
-// users see (an exact list, so "None for overdue invoices now." stays a real note).
+// users see. A bare "None"/"Nothing"/"N/A" followed by punctuation or a bracket is the author saying "nothing" and is
+// dropped whatever follows; after a space only the listed phrases drop, so "None for overdue invoices now." stays.
 const NOTHING = /^(?:none|nothing|n\/a|-)(?:[\s.,;:!—–-]*$|[.,;:!—–(]|\s+[—–(]|\s+-\s|\s+(?:on production|for users|visible(?: to users)?|here(?: yet)?|yet|in the app|user[- ]facing)(?:\s+yet)?[\s.!]*(?:\([^()]*\)[\s.!]*)?$)/i;
 // A heading, a rule or the PR's whole-line "🤖 Generated with [Claude Code](…)" footer ends the list.
-const SECTION_END = /^[ ]{0,3}(?:#|---|(?:🤖\s*)?generated with \[claude code\]\([^)\s]*\)\s*$)/i;
+const SECTION_END = /^[ ]{0,3}(?:#|---|\*\*\*|___|(?:🤖\s*)?generated with \[claude code\]\([^)\s]*\)\s*$)/i;
 // The dialog shows plain text, so "[text](url)" becomes "text".
 const plain = (s) => s.replace(/\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?\)/g, '$1');
 

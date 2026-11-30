@@ -85,7 +85,7 @@ for (const [name, width, height] of [['desktop-1440', 1440, 900], ['ipad-1180', 
     await expect(groups.nth(1).getByRole('radio', { name: 'Maybe' })).toBeChecked();
     await expect(groups.nth(2).getByRole('radio', { name: 'Just quoting' })).toBeChecked();
     await expect(page.getByText('Set at switch-on.')).toBeVisible();
-    await expect(page.getByText('Held: 400 Gal')).toBeVisible();
+    await expect(page.getByText('Held for this booking: 400 Gal')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     for (const group of await groups.all()) {
       const box = (await group.boundingBox())!;

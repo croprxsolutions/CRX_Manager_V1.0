@@ -154,6 +154,8 @@ interface LocalSection {
   confidence_set_at_switch_on?: boolean;
   /** The rep tapped Mark reviewed: the next save clears the switch-on tag. */
   confidence_reviewed?: boolean;
+  /** The level as loaded: the tag shows only while the level is still that one (a changed level clears it on save). */
+  confidence_loaded?: BookingConfidence | null;
   items: LocalItem[];
 }
 
@@ -1144,13 +1146,17 @@ export default function QuoteBuilder() {
     return () => { cancelled = true; };
   }, [isAdmin, isEditing, quoteId, savedLineIdByKey]);
 
+  // Only the newest read may set the display: an older one (another booking, or before a save) is dropped.
+  const plannedHoldsReadRef = useRef(0);
   const loadActivePlannedHolds = useCallback(async (targetQuoteId: string) => {
+    const read = ++plannedHoldsReadRef.current;
     const { data, error } = await supabase
       .from('inventory_holds')
       .select('product_id, quantity, expires_at')
       .eq('hold_type', 'crop_program')
       .eq('source_id', targetQuoteId)
       .eq('is_active', true);
+    if (read !== plannedHoldsReadRef.current) return;
     if (error) {
       setActivePlannedHolds([]);
       return;
@@ -1161,6 +1167,7 @@ export default function QuoteBuilder() {
   // Firm sections of a sent or revised booking hold stock (Planned or not), so every saved booking shows its holds.
   useEffect(() => {
     if (!quoteId) {
+      plannedHoldsReadRef.current += 1;
       setActivePlannedHolds([]);
       return;
     }
@@ -1546,6 +1553,7 @@ export default function QuoteBuilder() {
       timing: s.timing ?? null,
       confidence: s.confidence ?? null,
       confidence_set_at_switch_on: s.confidence_set_at_switch_on === true,
+      confidence_loaded: s.confidence ?? null,
       items: dbItems
         .filter((item) => item.section_id === s.id)
         .map((item) => {
@@ -2278,9 +2286,10 @@ export default function QuoteBuilder() {
     }));
   };
 
-  // A new level (or Mark reviewed) clears the section's "set at switch-on" tag on the next save.
+  // A new level clears the section's "set at switch-on" tag on save (the server does it); Mark reviewed
+  // clears it while keeping the level.
   const setSectionConfidence = (key: string, value: BookingConfidence | null) => {
-    setSections((prev) => prev.map((s) => (s._key === key ? { ...s, confidence: value, confidence_reviewed: true } : s)));
+    setSections((prev) => prev.map((s) => (s._key === key ? { ...s, confidence: value } : s)));
   };
   const markSectionConfidenceReviewed = (key: string) => {
     setSections((prev) => prev.map((s) => (s._key === key ? { ...s, confidence_reviewed: true } : s)));
@@ -3093,7 +3102,8 @@ export default function QuoteBuilder() {
         } else {
           // save_quote synchronizes the booking's holds (its Firm sections) in the same transaction.
           if (wasPlanned) setWasPlanned(false);
-          await loadActivePlannedHolds(result);
+          // Display only: the save is done, so it does not wait for this read.
+          void loadActivePlannedHolds(result);
         }
 
         if (!isEditing) {
@@ -5761,7 +5771,7 @@ export default function QuoteBuilder() {
                         })}
                       </div>
                       <p id={helpId} className={`mt-1 text-xs ${level.value === 'firm' && currentStatus === 'draft' ? 'text-amber-800' : 'text-secondary'}`}>{help}</p>
-                      {sec.confidence_set_at_switch_on && !sec.confidence_reviewed && (
+                      {sec.confidence_set_at_switch_on && !sec.confidence_reviewed && (sec.confidence ?? null) === (sec.confidence_loaded ?? null) && (
                         <div className="flex flex-wrap items-center gap-x-1 text-xs text-blue-800">
                           <span id={tagId}>Set at switch-on.</span>
                           <Button variant="ghost" size="sm" showChevron={false} disabled={locked}
@@ -5776,7 +5786,7 @@ export default function QuoteBuilder() {
                 })()}
                 {/* Holds have one row per quote item; this per-section view aggregates the quote's matching rows for each product. */}
                 {/* Only Firm sections hold stock, so only they show the booking's holds. */}
-                {quoteId && sec.confidence === 'firm' && activePlannedHolds.length > 0 && (
+                {!customerView && quoteId && sec.confidence === 'firm' && activePlannedHolds.length > 0 && (
                   <div className="sm:pt-7 flex flex-col items-start gap-0.5 text-xs text-secondary">
                     {Array.from(new Set(sec.items.map((item) => item.product_id).filter(Boolean))).map((productId) => {
                       const holds = activePlannedHolds.filter((candidate) => candidate.product_id === productId);
@@ -5790,7 +5800,7 @@ export default function QuoteBuilder() {
                       const isLapsed = earliestExpiry != null && earliestExpiry.slice(0, 10) <= localToday();
                       return (
                         <span key={productId}>
-                          Held: {heldQuantity}{unit ? ` ${unit}` : ''} &middot; {earliestExpiry ? (
+                          Held for this booking: {heldQuantity}{unit ? ` ${unit}` : ''} &middot; {earliestExpiry ? (
                             <>expires <span className={isLapsed ? 'text-red-600 font-medium' : undefined}>{parseLocalDate(earliestExpiry.slice(0, 10)).toLocaleDateString()}{isLapsed ? ' (lapsed)' : ''}</span></>
                           ) : 'no expiry (no needed-by date)'}
                         </span>

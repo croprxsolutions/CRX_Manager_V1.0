@@ -2488,7 +2488,7 @@ describe('QuoteBuilder', () => {
       expect(screen.getByText('Counts in the Maybe planning total on Purchasing. Never holds or buys.')).toBeInTheDocument();
       fireEvent.click(screen.getByText('Save draft'));
       await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(true));
-      expect(savedSection()).toMatchObject({ confidence: 'maybe', confidence_reviewed: true });
+      expect(savedSection()).toMatchObject({ confidence: 'maybe' });
     });
 
     it('saves Just quoting as blank', async () => {
@@ -2520,6 +2520,29 @@ describe('QuoteBuilder', () => {
       await screen.findByText(/This section is just a quote and won't reserve or buy stock/);
       fireEvent.click(screen.getAllByRole('button', { name: 'Mark as presented' }).at(-1)!);
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: fixture.quote.id })));
+    });
+
+    it('labels held stock as the booking’s (holds are per booking and product, not per section)', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const section = { ...fixture.section, confidence: 'firm' };
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : table === 'inventory_holds' ? [{ product_id: fixture.item.product_id, quantity: 7, expires_at: null }] : [], error: null }));
+      mockRpc.mockResolvedValue({ data: null, error: null });
+      renderQuoteBuilder(fixture.quote.id);
+      expect(await screen.findByText(/Held for this booking: 7/)).toBeInTheDocument();
+    });
+
+    it('keeps the switch-on tag when a level is changed and changed back (only Mark reviewed clears it)', async () => {
+      levelSetup({ confidence: 'firm', confidence_set_at_switch_on: true });
+      await screen.findByText('Set at switch-on.');
+      fireEvent.click(screen.getByRole('radio', { name: 'Maybe' }));
+      expect(screen.queryByText('Set at switch-on.')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('radio', { name: 'Firm' }));
+      expect(screen.getByText('Set at switch-on.')).toBeInTheDocument();
+      // An unrelated edit, so there is something to save.
+      fireEvent.change(screen.getByLabelText('Section name'), { target: { value: 'Products north' } });
+      fireEvent.click(screen.getByText('Save draft'));
+      await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(true));
+      expect(savedSection().confidence_reviewed).toBeUndefined();
     });
 
     it('sends without a reminder when every section has a level', async () => {

@@ -338,7 +338,7 @@ const META = `SELECT pg_get_userbyid(proowner) || '|' || proacl::text || '|' || 
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const asAdmin = (sql) => scalar(`BEGIN; ${AS(ADMIN)} ${sql}; ROLLBACK;`);
 // The review's rows (type:debit:credit:running), the statement's closing balance, and what the invoices still owe.
-const review = (f, from = `${TODAY} - 60`, to = `${TODAY} + 1`) => asAdmin(`SELECT string_agg(transaction_type || ':' || debit_cents || ':' || credit_cents || ':' || running_balance_cents, ',' ORDER BY ordinality)
+const review = (f, from = `${TODAY} - 60`, to = `${TODAY} + 1`) => asAdmin(`SELECT COALESCE(string_agg(transaction_type || ':' || debit_cents || ':' || credit_cents || ':' || running_balance_cents, ',' ORDER BY ordinality), '<none>')
   FROM public.get_customer_transaction_review('${f.c}', ${from}, ${to}) WITH ORDINALITY`);
 const reviewClose = (f) => (review(f).split(',').at(-1) ?? '').split(':').at(-1);
 const owed = (f) => scalar(`SELECT sum(balance_cents) FROM public.invoices WHERE customer_id = '${f.c}';`);
@@ -362,6 +362,15 @@ function cases(label) {
   set = JSON.parse(ok(pay({ f, total: 15000, allocs: [[f.ids[0], 10000], [f.ids[1], 5000]] }))).allocation_set_id;
   returnCheck(set);
   out.two = { close: reviewClose(f), owed: owed(f) };
+
+  // 2b. A $150 check: $100 to one invoice, $50 to prepay, of which $30 is then applied to a second invoice; $20 stays
+  // unused. The return puts back $130 (what reached invoices), not $150 and not $100.
+  f = farm([[10000], [8000]]);
+  set = JSON.parse(ok(pay({ f, total: 15000, allocs: [[f.ids[0], 10000]] }))).allocation_set_id;
+  const credit = scalar(`SELECT id FROM public.prepay_credits WHERE allocation_set_id = '${set}';`);
+  ok(`SELECT public.apply_prepay_to_invoice('${credit}', '${f.ids[1]}', 3000, '${ADMIN}', 'tx-apply-${label}')`);
+  returnCheck(set);
+  out.prepay = { review: review(f), close: reviewClose(f), owed: owed(f) };
 
   // 3. A window that ends before the return was recorded does not list it.
   out.beforeWindow = review(f, `${TODAY} - 60`, `${TODAY} - 1`);
@@ -393,6 +402,9 @@ function main() {
   assert.equal(after.one.close, after.one.owed);
   assert.equal(after.two.close, '18000');
   assert.equal(after.two.close, after.two.owed);
+  assert.match(after.prepay.review, /,Returned Check:13000:0:18000$/);
+  assert.equal(after.prepay.close, after.prepay.owed);
+  assert.equal(after.prepay.owed, '18000');
   assert.doesNotMatch(after.beforeWindow, /Returned Check/);
   console.log('[green] after: a "Returned Check" row puts back what the check paid; the closing balance equals what the invoices owe');
 
@@ -404,8 +416,8 @@ function main() {
   }
   console.log('[green] the review closes at the customer statement\'s balance');
 
-  // Who may call is unchanged: a sales rep and a driver are refused.
-  for (const uid of [REP, DRV]) {
+  // Who may call is unchanged: a sales rep, a driver and a deactivated admin are refused.
+  for (const uid of [REP, DRV, GONE]) {
     const r = probe(`SELECT * FROM public.get_customer_transaction_review('${id('c1')}', ${TODAY} - 60, ${TODAY} + 1);`, uid);
     assert.notEqual(r.status, 0, r.output);
   }

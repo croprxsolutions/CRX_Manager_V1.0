@@ -18,7 +18,9 @@
 --       load and its driver. Only 'scheduled' loads are still cancelled; the result lists them (cancelled_deliveries).
 --     - A credit memo is not a whole-order invoice (invoice_type IS DISTINCT FROM 'credit_memo'); any other active
 --       whole-order invoice still refuses ORDER_LEVEL_INVOICE_ACTIVE.
---     - A cancelled commission row is left exactly as it is; only pending rows are re-split on the delivered profit
+--     - A deleted order is not closed (ORDER_NOT_FOUND).
+--     - A cancelled commission row is left exactly as it is (one still on a live payout batch refuses, as a pending one
+--       does); only pending rows are re-split on the delivered profit
 --       (no pending row: nothing re-split). Paid (ORDER_COMMISSIONS_PAID_VOID_BATCH_FIRST) and batched
 --       (ORDER_HAS_BATCHED_COMMISSIONS) still refuse; pending rows that don't add to 100% still refuse
 --       (COMMISSION_SPLIT_INVALID), now in plain words.
@@ -37,9 +39,15 @@
 
 SET LOCAL lock_timeout = '5s';
 
+-- Dropped at the end of its own statement outside a transaction, so the checks below refuse an autocommit apply.
+CREATE TEMP TABLE cancel_remaining_a3_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
+
 DO $preflight$
 BEGIN
-  IF current_setting('lock_timeout') <> '5s' THEN
+  IF to_regclass('pg_temp.cancel_remaining_a3_tx') IS NULL THEN
+    RAISE EXCEPTION 'CANCEL_REMAINING_A3_PREFLIGHT: apply this file as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.cancel_remaining_a3_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'CANCEL_REMAINING_A3_PREFLIGHT: apply this file as one transaction';
   END IF;
   IF EXISTS (
@@ -228,9 +236,34 @@ BEGIN
     FROM public.orders
    WHERE id = p_order_id
    FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'ORDER_NOT_FOUND'; END IF;
+  -- A3: a deleted order is not closed (a detail tab kept open can still send it).
+  IF NOT FOUND OR v_order.deleted_at IS NOT NULL THEN RAISE EXCEPTION 'ORDER_NOT_FOUND'; END IF;
   IF v_order.status NOT IN ('confirmed', 'partially_fulfilled') THEN
     RAISE EXCEPTION 'ORDER_REMAINDER_CLOSE_STATUS_INVALID: %', v_order.status;
+  END IF;
+
+  -- A3 (Mason, 25 Nov): never cancel a load a driver already has out. A Started
+  -- (in_progress) load refuses the whole close before any write; the office
+  -- completes or cancels that load first. The caller (_cancel_order_idem_impl_20260721)
+  -- locks every delivery of the order before the order, so a driver cannot start
+  -- a load between this check and the cancel below. Checked first, so the office
+  -- hears about the truck before any other refusal.
+  SELECT string_agg(
+           COALESCE(d.delivery_number, 'without a number')
+             || COALESCE(' with ' || NULLIF(btrim(p.full_name), ''),
+                         CASE WHEN d.assigned_driver IS NOT NULL THEN ' with its assigned driver' ELSE '' END),
+           ', ' ORDER BY d.delivery_number, d.id),
+         count(*)
+    INTO v_loads_out, v_loads_out_count
+    FROM public.deliveries d
+    LEFT JOIN public.profiles p ON p.id = d.assigned_driver
+   WHERE d.order_id = p_order_id
+     AND d.deleted_at IS NULL
+     AND d.status = 'in_progress';
+  IF v_loads_out_count = 1 THEN
+    RAISE EXCEPTION 'ORDER_LOAD_OUT: delivery % is out. Complete it or cancel it, then Cancel Remaining', v_loads_out;
+  ELSIF v_loads_out_count > 1 THEN
+    RAISE EXCEPTION 'ORDER_LOAD_OUT: deliveries % are out. Complete or cancel them, then Cancel Remaining', v_loads_out;
   END IF;
 
   -- Lock/refuse the whole-order invoice immediately after the order and before
@@ -262,28 +295,6 @@ BEGIN
    WHERE order_id = p_order_id ORDER BY id FOR UPDATE;
   PERFORM 1 FROM public.deliveries
    WHERE order_id = p_order_id AND deleted_at IS NULL ORDER BY id FOR UPDATE;
-
-  -- A3 (Mason, 25 Nov): never cancel a load a driver already has out. A Started
-  -- (in_progress) load refuses the whole close before any write; the office
-  -- completes or cancels that load first. The deliveries are locked above (and by
-  -- the caller first), so a driver cannot start a load between this check and
-  -- the cancel below.
-  SELECT string_agg(
-           COALESCE(d.delivery_number, 'without a number')
-             || COALESCE(' with ' || NULLIF(btrim(p.full_name), ''), ''),
-           ', ' ORDER BY d.delivery_number, d.id),
-         count(*)
-    INTO v_loads_out, v_loads_out_count
-    FROM public.deliveries d
-    LEFT JOIN public.profiles p ON p.id = d.assigned_driver
-   WHERE d.order_id = p_order_id
-     AND d.deleted_at IS NULL
-     AND d.status = 'in_progress';
-  IF v_loads_out_count = 1 THEN
-    RAISE EXCEPTION 'ORDER_LOAD_OUT: delivery % is out. Complete it or cancel it, then Cancel Remaining', v_loads_out;
-  ELSIF v_loads_out_count > 1 THEN
-    RAISE EXCEPTION 'ORDER_LOAD_OUT: deliveries % are out. Complete or cancel them, then Cancel Remaining', v_loads_out;
-  END IF;
   PERFORM 1 FROM public.commissions
    WHERE order_id = p_order_id AND deleted_at IS NULL ORDER BY id FOR UPDATE;
 
@@ -357,7 +368,7 @@ BEGIN
       JOIN public.commission_payments cp ON cp.id = cpi.commission_payment_id
      WHERE c.order_id = p_order_id
        AND c.deleted_at IS NULL
-       AND c.status = 'pending'
+       AND c.status IN ('pending', 'cancelled')  -- A3: a cancelled row no longer refuses below; its live batch still does
        AND cp.status <> 'voided'
   ) THEN
     RAISE EXCEPTION 'ORDER_HAS_BATCHED_COMMISSIONS';
@@ -568,7 +579,8 @@ BEGIN
          AND split_percentage < 0
     )
   ) THEN
-    RAISE EXCEPTION 'COMMISSION_SPLIT_INVALID: the open commission shares on order % add up to %, not 100%%, or one is negative. Fix the commission split, then Cancel Remaining',
+    -- A3: plain words. Shares are NOT NULL and 0-100 by constraint, so only the total can be off.
+    RAISE EXCEPTION 'COMMISSION_SPLIT_INVALID: the open commission shares on order % add up to %, not 100%%. Fix the commission split, then Cancel Remaining',
       v_order.order_number, trim_scale(v_split_total) || '%';
   END IF;
 
@@ -661,11 +673,14 @@ REVOKE ALL ON FUNCTION public._close_undelivered_order_remainder_20260718(uuid, 
 
 DO $postflight$
 BEGIN
+  IF (SELECT transaction_id FROM pg_temp.cancel_remaining_a3_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'CANCEL_REMAINING_A3_POSTFLIGHT: apply this file as one transaction';
+  END IF;
   IF EXISTS (
     SELECT 1
       FROM (VALUES
         ('public._cancel_order_idem_impl_20260721(uuid,uuid,text)', '37bc26f8ad5d6025f9467abdb49a40a7'),
-        ('public._close_undelivered_order_remainder_20260718(uuid,uuid)', 'efec710c951d2c4832225fed52756333')
+        ('public._close_undelivered_order_remainder_20260718(uuid,uuid)', '349906f271b2083490fdf6e6ea337491')
       ) AS expected(signature, body_hash)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(expected.signature)
      WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash

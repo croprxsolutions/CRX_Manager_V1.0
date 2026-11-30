@@ -4,13 +4,18 @@
 -- which compares equal under the CR-stripped pins). Refuses unless the A3 bodies are the ones installed.
 SET LOCAL lock_timeout = '5s';
 
+CREATE TEMP TABLE cancel_remaining_a3_reverse_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
+
 DO $preflight$
 BEGIN
+  IF to_regclass('pg_temp.cancel_remaining_a3_reverse_tx') IS NULL THEN
+    RAISE EXCEPTION 'CANCEL_REMAINING_A3_REVERSE_DRIFT: apply this file as one transaction';
+  END IF;
   IF EXISTS (
     SELECT 1
       FROM (VALUES
         ('public._cancel_order_idem_impl_20260721(uuid,uuid,text)', '37bc26f8ad5d6025f9467abdb49a40a7'),
-        ('public._close_undelivered_order_remainder_20260718(uuid,uuid)', 'efec710c951d2c4832225fed52756333')
+        ('public._close_undelivered_order_remainder_20260718(uuid,uuid)', '349906f271b2083490fdf6e6ea337491')
       ) AS expected(signature, body_hash)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(expected.signature)
      WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash

@@ -24,7 +24,8 @@
  *
  * Run: node scripts/smoke/prove-cancel-remaining-a3-real-schema.mjs   (needs Docker)
  * Prints CANCEL_REMAINING_A3_PROOF_PASS on success. CRX_PROVER_REUSE=1 with UNDO_PATHS_CONTAINER=<a kept container
- * built without the candidate> skips the build (the container is left as found). CRX_A3_RED=1 runs the AFTER checks
+ * built without the candidate> skips the build; the function bodies are left as found, the committed fixtures (unique
+ * names per run) stay. CRX_A3_RED=1 runs the AFTER checks
  * without applying the candidate (the red run).
  */
 import assert from 'node:assert/strict';
@@ -58,7 +59,10 @@ function chain(name) {
   const r = docker(['exec', '-i', NAME, 'psql', '-U', SUPERUSER_CHAINS.has(name) ? 'supabase_admin' : 'postgres', '-d', 'postgres', '-X', '-q',
     '-v', 'ON_ERROR_STOP=1'], { input: `BEGIN;\n\\i ${file}\nROLLBACK;\n`, allowFailure: true });
   const out = `${r.stdout}\n${r.stderr}`;
-  const pass = /SMOKE_PASS_ROLLBACK/.test(out);
+  // A chain passes by printing SMOKE_PASS_ROLLBACK or by raising it to roll back; any other error is a failure.
+  const errors = [...out.matchAll(/ERROR:\s+([^\n]*)/g)].map((m) => m[1]);
+  const pass = /SMOKE_PASS_ROLLBACK/.test(out) && errors.every((e) => e.startsWith('SMOKE_PASS_ROLLBACK'))
+    && (r.status === 0 || errors.length > 0);
   return pass ? 'pass' : (/SMOKE_FAIL[^\n]*/.exec(out)?.[0] ?? /ERROR:[^\n]*/.exec(out)?.[0] ?? out.trim().slice(-300));
 }
 const runCovering = (phase) => Object.fromEntries(COVERING_CHAINS.map((n) => {
@@ -66,7 +70,7 @@ const runCovering = (phase) => Object.fromEntries(COVERING_CHAINS.map((n) => {
   console.log(`[a3] ${phase} chain ${n}: ${r}`);
   return [n, r];
 }));
-const installed = () => scalar(`SELECT md5(replace(prosrc, chr(13), '')) = 'efec710c951d2c4832225fed52756333' FROM pg_proc
+const installed = () => scalar(`SELECT md5(replace(prosrc, chr(13), '')) = '349906f271b2083490fdf6e6ea337491' FROM pg_proc
   WHERE oid = 'public._close_undelivered_order_remainder_20260718(uuid,uuid)'::regprocedure;`);
 
 function applyFile(file) {
@@ -165,6 +169,11 @@ function cancel(b, key, { caller = 'cancel_order', uid = ADMIN, setup = '' } = {
   return r.status === 0 ? { ok: true, result: json(r.stdout) } : { ok: false, error: err(r) };
 }
 
+/** A real (non-memo) whole-order invoice on the order, written past its creation guards. */
+const WHOLE_ORDER_INVOICE = (b) => `SET LOCAL session_replication_role = replica;
+  INSERT INTO public.invoices (customer_id, order_id, invoice_type, status, created_by) VALUES ('${customer}', '${b.order}', 'chemical_sale', 'draft', '${ADMIN}');
+  SET LOCAL session_replication_role = origin;`;
+
 /** Everything Cancel Remaining could write for the booking's order, as one comparable value. */
 const state = (b) => JSON.parse(scalar(`SELECT jsonb_build_object(
   'status', (SELECT status FROM public.orders WHERE id = '${b.order}'),
@@ -174,10 +183,12 @@ const state = (b) => JSON.parse(scalar(`SELECT jsonb_build_object(
   'available', (SELECT trim_scale(quantity_available) FROM public.inventory WHERE product_id = '${product}' AND location = 'Main Warehouse'),
   'drawn', (SELECT trim_scale(quantity_drawn) FROM public.quote_product_draws WHERE quote_id = '${b.q}'),
   'version', (SELECT row_version FROM public.quotes WHERE id = '${b.q}'),
-  'commissions', (SELECT jsonb_agg(to_jsonb(c) - 'updated_at' ORDER BY c.id) FROM public.commissions c WHERE c.order_id = '${b.order}' AND c.deleted_at IS NULL),
+  'commissions', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM public.commissions c WHERE c.order_id = '${b.order}' AND c.deleted_at IS NULL),
   'invoices', (SELECT jsonb_agg(jsonb_build_array(invoice_type, status, total_amount_cents) ORDER BY invoice_number) FROM public.invoices WHERE order_id = '${b.order}' AND deleted_at IS NULL),
   'returns', (SELECT jsonb_agg(jsonb_build_array(status, total_credit_cents) ORDER BY id) FROM public.returns WHERE order_id = '${b.order}' AND deleted_at IS NULL),
   'moves', (SELECT count(*) FROM public.inventory_transactions WHERE order_id = '${b.order}'),
+  'feed', (SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${b.order}'),
+  'notices', (SELECT count(*) FROM public.notifications WHERE related_entity_id = '${b.order}'),
   'total_profit', (SELECT total_profit FROM public.orders WHERE id = '${b.order}'))::text;`));
 const pending = (s) => (s.commissions ?? []).filter((c) => c.status === 'pending');
 const cancelledRows = (s) => (s.commissions ?? []).filter((c) => c.status === 'cancelled');
@@ -212,7 +223,8 @@ function runAll(phase) {
     startLoad(b, 3, `${t('loadout')}-2`);
     const s0 = state(b);
     const r = cancel(b, `a3-${t('loadout')}`);
-    out.loadout = { s0, r, s1: state(b) };
+    const withInvoice = cancel(b, `a3-${t('loadout')}-inv`, { setup: WHOLE_ORDER_INVOICE(b) });
+    out.loadout = { s0, r, withInvoice, s1: state(b) };
   }
   // cancelled: the only commission row is cancelled (as a void and re-bill or Fix Delivery leave it).
   {
@@ -248,8 +260,16 @@ function runAll(phase) {
     out.guards = {
       s0,
       paid: cancel(b, `a3-${t('guards')}-paid`, { setup: `UPDATE public.commissions SET status = 'paid' WHERE id = ${commission};` }),
-      invoice: cancel(b, `a3-${t('guards')}-inv`, { setup: `SET LOCAL session_replication_role = replica;
-        INSERT INTO public.invoices (customer_id, order_id, invoice_type, status, created_by) VALUES ('${customer}', '${b.order}', 'chemical_sale', 'draft', '${ADMIN}');
+      invoice: cancel(b, `a3-${t('guards')}-inv`, { setup: WHOLE_ORDER_INVOICE(b) }),
+      // A cancelled row still on a live payout batch (fixture written past the M16 payout switch).
+      batchedCancelled: cancel(b, `a3-${t('guards')}-batch`, { setup: `UPDATE public.commissions SET status = 'cancelled', cancelled_at = now() WHERE id = ${commission};
+        SET LOCAL session_replication_role = replica;
+        WITH p AS (INSERT INTO public.commission_payments (payment_number, recipient_id, status, created_by)
+          VALUES ('CP-A3-${t('guards')}', '${REP}', 'posted', '${ADMIN}') RETURNING id)
+        INSERT INTO public.commission_payment_items (commission_payment_id, commission_id, amount) SELECT p.id, ${commission}, 1 FROM p;
+        SET LOCAL session_replication_role = origin;` }),
+      deleted: cancel(b, `a3-${t('guards')}-del`, { setup: `SET LOCAL session_replication_role = replica;
+        UPDATE public.orders SET deleted_at = now() WHERE id = '${b.order}';
         SET LOCAL session_replication_role = origin;` }),
       rep: cancel(b, `a3-${t('guards')}-rep`, { uid: REP }),
       split: cancel(b, `a3-${t('guards')}-split`, { setup: `UPDATE public.commissions SET split_percentage = 60 WHERE id = ${commission};` }),
@@ -287,6 +307,7 @@ function show(label, r) {
   console.log(`[a3] ${label} mason: started load -> notice ${brief(r.mason.viaNotice)} | cancel_order ${brief(r.mason.viaCancel)}; after load 2 completes -> ${brief(r.mason.close)}`);
   for (const k of ['loadout', 'cancelled', 'replaced', 'received', 'open', 'full']) console.log(`[a3] ${label} ${k}: ${brief(r[k].r)}`);
   console.log(`[a3] ${label} guards: paid ${brief(r.guards.paid)} | invoice ${brief(r.guards.invoice)} | rep ${brief(r.guards.rep)} | split ${brief(r.guards.split)}`);
+  console.log(`[a3] ${label} guards: batched cancelled row ${brief(r.guards.batchedCancelled)} | deleted order ${brief(r.guards.deleted)} | load out + whole-order invoice ${brief(r.loadout.withInvoice)}`);
 }
 
 /** Pre-A3 behaviour (BEFORE and ROLLBACK). */
@@ -301,6 +322,7 @@ function assertBroken(r, when) {
   assert.match(r.replaced.r.error ?? '', /^ORDER_COMMISSION_STATE_UNSAFE/, `${when}: replaced row refuses`);
   assert.match(r.received.r.error ?? '', /^ORDER_HAS_RECEIVED_RETURN/, `${when}: received return refuses`);
   assert.match(r.guards.split.error ?? '', /^COMMISSION_SPLIT_INVALID: percentages must be nonnegative/, `${when}: old split text`);
+  assert.match(r.guards.batchedCancelled.error ?? '', /^ORDER_COMMISSION_STATE_UNSAFE/, `${when}: any non-pending row refused`);
   assertSame(r, when);
 }
 /** What every phase shares. */
@@ -358,7 +380,11 @@ function assertFixed(r) {
     'a scheduled (not Started) load is still cancelled, and the result names it');
   assert.deepEqual(r.replaced.s1.loads.map((l) => l[1]), ['completed', 'cancelled']);
   // Plain words for a split that doesn't add up.
-  assert.match(r.guards.split.error ?? '', new RegExp(`^COMMISSION_SPLIT_INVALID: the open commission shares on order \\S+ add up to 60%, not 100%, or one is negative\\. Fix the commission split, then Cancel Remaining$`));
+  assert.match(r.guards.split.error ?? '', /^COMMISSION_SPLIT_INVALID: the open commission shares on order \S+ add up to 60%, not 100%\. Fix the commission split, then Cancel Remaining$/);
+  // Sol r1: a cancelled row on a live payout batch still refuses; a deleted order is not closed; the truck comes first.
+  assert.match(r.guards.batchedCancelled.error ?? '', /^ORDER_HAS_BATCHED_COMMISSIONS/);
+  assert.match(r.guards.deleted.error ?? '', /^ORDER_NOT_FOUND/);
+  assert.match(r.loadout.withInvoice.error ?? '', /^ORDER_LOAD_OUT: delivery A3-after-loadout-/);
   // A received return not yet credited: closed, then the credit still issues.
   assert.equal(r.received.r.ok, true, `received: ${r.received.r.error}`);
   assert.equal(r.received.credit, 'issued');
@@ -396,6 +422,7 @@ try {
   show('AFTER', after);
   assertFixed(after);
   const chainsAfter = runCovering('AFTER');
+  assert.ok(Object.values(chainsBefore).includes('pass'), 'at least one covering chain must run in this container');
   for (const [n, r] of Object.entries(chainsAfter)) {
     // A chain that already fails without the candidate is reported, not blamed on it.
     if (chainsBefore[n] === 'pass') assert.equal(r, 'pass', `AFTER: ${n} passed before the candidate and fails after it`);

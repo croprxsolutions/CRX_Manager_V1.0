@@ -154,8 +154,11 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     let timer: ReturnType<typeof setTimeout>;
     const wait = () => {
       timer = setTimeout(() => {
+        const map = mapRef.current;
+        // Tiles reused from cache (e.g. Satellite -> USDA -> Satellite) send no new tile event.
+        const loaded = !!map?.getSource(MAPBOX_PICTURE_SOURCE_ID) && map.isSourceLoaded(MAPBOX_PICTURE_SOURCE_ID);
         if (document.hidden) wait();
-        else if (displayedRef.current === displayedPicture) fallbackToUsda();
+        else if (displayedRef.current === displayedPicture && !loaded) fallbackToUsda();
       }, 12_000);
     };
     wait();

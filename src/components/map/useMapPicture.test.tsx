@@ -20,6 +20,7 @@ function fakeMap(token: string) {
       getLayer: vi.fn((id: string) => id),
       getSource: vi.fn(() => source),
       isStyleLoaded: vi.fn(() => true),
+      isSourceLoaded: vi.fn(() => false),
       setLayoutProperty: vi.fn(),
       once: vi.fn(),
       on: vi.fn((event: string, handler: (data: unknown) => void) => {
@@ -107,6 +108,20 @@ describe('useMapPicture', () => {
       act(() => vi.advanceTimersByTime(1_000));
       expect(result.current.displayedPicture).toBe('usda');
       expect(result.current.notice).toBe('Mapbox picture unavailable — showing USDA');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps a Mapbox picture whose tiles came back from cache with no new tile event', () => {
+    vi.useFakeTimers();
+    try {
+      const { map } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      act(() => result.current.onMapLoad(map as never));
+      map.isSourceLoaded.mockReturnValue(true);
+      act(() => result.current.selectPicture('satellite'));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      expect(result.current.notice).toBeNull();
     } finally { vi.useRealTimers(); }
   });
 

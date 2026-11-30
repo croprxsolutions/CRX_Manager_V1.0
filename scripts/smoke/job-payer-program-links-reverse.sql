@@ -1,4 +1,16 @@
 -- Restore report behavior and freeze payer links for investigation.
+DO $reverse_preflight$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc
+    WHERE oid = to_regprocedure('public.get_program_completion(integer)')
+      AND md5(replace(prosrc, chr(13), '')) = 'e10ddd89d9e8e7a961cbd8d5ca38576d'
+  ) THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_REVERSE_REPORT_MISMATCH';
+  END IF;
+END;
+$reverse_preflight$;
+
 CREATE OR REPLACE FUNCTION public.get_program_completion(p_season integer DEFAULT NULL::integer)
 RETURNS jsonb
 LANGUAGE plpgsql

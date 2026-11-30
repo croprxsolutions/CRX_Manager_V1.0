@@ -38,6 +38,17 @@ CREATE POLICY job_payer_program_links_rpc_only ON public.job_payer_program_links
   FOR ALL TO authenticated USING (false) WITH CHECK (false);
 REVOKE ALL ON TABLE public.job_payer_program_links FROM PUBLIC, anon, authenticated;
 
+CREATE POLICY payer_program_activity_read ON public.activity_feed AS RESTRICTIVE FOR SELECT TO authenticated
+USING (related_entity_type IS DISTINCT FROM 'job_payer_program_link' OR EXISTS (
+  SELECT 1 FROM public.profiles p
+  WHERE p.id = (SELECT auth.uid()) AND p.is_active
+    AND (p.role = 'admin' OR (p.role = 'sales_rep'
+      AND NOT (COALESCE(p.denied_pages, ARRAY[]::text[]) && ARRAY['jobs', 'program-tracker'])))
+));
+
+CREATE POLICY payer_program_activity_server_write ON public.activity_feed AS RESTRICTIVE FOR INSERT TO authenticated
+WITH CHECK (related_entity_type IS DISTINCT FROM 'job_payer_program_link');
+
 CREATE FUNCTION public._require_job_payer_program_access()
 RETURNS void
 LANGUAGE plpgsql
@@ -56,13 +67,29 @@ BEGIN
 END;
 $function$;
 
+CREATE FUNCTION public._can_edit_job_payer_program_links(p_booking_id uuid, p_booking_section_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $function$
+  SELECT public.is_admin() OR NOT EXISTS (
+    SELECT 1 FROM public.quotes q
+    WHERE q.id IN (p_booking_id, (SELECT qs.quote_id FROM public.quote_sections qs WHERE qs.id = p_booking_section_id))
+      AND q.created_by IS DISTINCT FROM auth.uid()
+  )
+$function$;
+
 CREATE FUNCTION public._job_payer_program_options(p_job_id uuid)
 RETURNS TABLE (field_id uuid, payer_id uuid, quote_id uuid, section_id uuid, label text)
 LANGUAGE sql
 STABLE
 SET search_path = public, pg_temp
 AS $function$
-  SELECT s.field_id, s.customer_id, q.id, qs.id, q.quote_number || ' · ' || qs.section_name
+  SELECT s.field_id, s.customer_id, q.id, qs.id, format('%s · %s (section %s)',
+    q.quote_number, COALESCE(NULLIF(btrim(qs.section_name), ''), 'Unnamed plan'),
+    (SELECT count(*) FROM public.quote_sections prior
+      WHERE prior.quote_id = qs.quote_id AND (prior.sort_order, prior.id) <= (qs.sort_order, qs.id)))
   FROM public.jobs j
   LEFT JOIN public.quotes source ON source.id = j.quote_id
   JOIN public.job_field_shares s ON s.job_id = j.id
@@ -78,6 +105,7 @@ AS $function$
 $function$;
 
 REVOKE ALL ON FUNCTION public._require_job_payer_program_access() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._can_edit_job_payer_program_links(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._job_payer_program_options(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION public.get_job_payer_program_links(p_job_id uuid)
@@ -102,13 +130,14 @@ BEGIN
   )
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
     'field_id', k.field_id, 'field_name', f.field_name, 'payer_id', k.payer_id, 'payer_name', c.farm_name,
-    'section_id', l.section_id,
+    'section_id', l.section_id, 'can_edit', public._can_edit_job_payer_program_links(j.quote_id, j.quote_section_id),
     'options', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', o.section_id, 'label', o.label) ORDER BY o.label, o.section_id)
       FROM options o WHERE o.field_id = k.field_id AND o.payer_id = k.payer_id
         AND (o.section_id IS DISTINCT FROM l.section_id OR o.quote_id = l.quote_id)), '[]'::jsonb)
   ) ORDER BY f.field_name, c.farm_name, k.field_id, k.payer_id), '[]'::jsonb)
   INTO v_rows
   FROM keys k
+  JOIN public.jobs j ON j.id = p_job_id
   JOIN public.fields f ON f.id = k.field_id
   JOIN public.customers c ON c.id = k.payer_id
   LEFT JOIN public.job_payer_program_links l
@@ -133,6 +162,10 @@ DECLARE
   v_existing uuid;
   v_existing_quote_id uuid;
   v_quote_id uuid;
+  v_booking_id uuid;
+  v_booking_section_id uuid;
+  v_section_booking_id uuid;
+  v_locked_section_booking_id uuid;
   v_fingerprint text;
   v_replay jsonb;
   v_result jsonb;
@@ -156,12 +189,14 @@ BEGIN
     RETURN v_replay->'result';
   END IF;
 
-  PERFORM 1 FROM public.jobs j
+  SELECT j.quote_id, j.quote_section_id INTO v_booking_id, v_booking_section_id FROM public.jobs j
     WHERE j.id = p_job_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'
     FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_JOB_UNAVAILABLE';
   END IF;
+  PERFORM 1 FROM public.profiles WHERE id = v_actor FOR SHARE;
+  PERFORM public._require_job_payer_program_access();
   SELECT l.section_id, l.quote_id INTO v_existing, v_existing_quote_id FROM public.job_payer_program_links l
     WHERE l.job_id = p_job_id AND l.field_id = p_field_id AND l.payer_id = p_payer_id;
   IF v_existing IS DISTINCT FROM p_expected_section_id THEN
@@ -173,6 +208,28 @@ BEGIN
     FROM public._job_payer_program_options(p_job_id) o
     WHERE o.field_id = p_field_id AND o.payer_id = p_payer_id AND o.section_id = p_section_id;
     IF NOT FOUND OR (p_section_id = v_existing AND v_quote_id IS DISTINCT FROM v_existing_quote_id) THEN
+      RAISE EXCEPTION 'PAYER_PROGRAM_PLAN_UNAVAILABLE';
+    END IF;
+  END IF;
+
+  SELECT qs.quote_id INTO v_section_booking_id FROM public.quote_sections qs WHERE qs.id = v_booking_section_id;
+  -- Lock the booking and the selected plan before rechecking the actor and eligibility.
+  PERFORM 1 FROM public.quotes q WHERE q.id IN (v_booking_id, v_section_booking_id, v_quote_id)
+    ORDER BY q.id FOR SHARE;
+  SELECT qs.quote_id INTO v_locked_section_booking_id FROM public.quote_sections qs
+    WHERE qs.id = v_booking_section_id FOR SHARE;
+  IF v_locked_section_booking_id IS DISTINCT FROM v_section_booking_id THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_JOB_UNAVAILABLE';
+  END IF;
+  IF NOT public._can_edit_job_payer_program_links(v_booking_id, v_booking_section_id) THEN
+    RAISE EXCEPTION 'BOOKING_NOT_YOURS';
+  END IF;
+  IF p_section_id IS NOT NULL THEN
+    PERFORM 1 FROM public.quote_sections qs WHERE qs.id = p_section_id AND qs.quote_id = v_quote_id FOR SHARE;
+    IF NOT FOUND OR NOT EXISTS (
+      SELECT 1 FROM public._job_payer_program_options(p_job_id) o
+      WHERE o.field_id = p_field_id AND o.payer_id = p_payer_id AND o.section_id = p_section_id AND o.quote_id = v_quote_id
+    ) THEN
       RAISE EXCEPTION 'PAYER_PROGRAM_PLAN_UNAVAILABLE';
     END IF;
   END IF;
@@ -191,10 +248,15 @@ BEGIN
     INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
     SELECT 'updated', format('Paying farm program for %s changed from %s to %s', f.field_name,
       CASE WHEN v_existing IS NULL THEN 'no plan' ELSE concat_ws(' · ', old_quote.quote_number,
-        COALESCE(NULLIF(btrim(old_plan.section_name), ''), format('section %s', v_existing))) END,
+        CASE WHEN old_plan.id IS NULL THEN format('section %s', v_existing)
+          ELSE format('%s (section %s)', COALESCE(NULLIF(btrim(old_plan.section_name), ''), 'Unnamed plan'),
+            (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = old_plan.quote_id
+              AND (prior.sort_order, prior.id) <= (old_plan.sort_order, old_plan.id))) END) END,
       CASE WHEN p_section_id IS NULL THEN 'no plan' ELSE concat_ws(' · ', new_quote.quote_number,
-        COALESCE(NULLIF(btrim(new_plan.section_name), ''), format('section %s', p_section_id))) END),
-      v_actor, 'job', p_job_id, p_payer_id
+        format('%s (section %s)', COALESCE(NULLIF(btrim(new_plan.section_name), ''), 'Unnamed plan'),
+          (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = new_plan.quote_id
+            AND (prior.sort_order, prior.id) <= (new_plan.sort_order, new_plan.id)))) END),
+      v_actor, 'job_payer_program_link', p_job_id, p_payer_id
     FROM public.fields f
     LEFT JOIN public.quotes old_quote ON old_quote.id = v_existing_quote_id
     LEFT JOIN public.quote_sections old_plan ON old_plan.quote_id = old_quote.id AND old_plan.id = v_existing

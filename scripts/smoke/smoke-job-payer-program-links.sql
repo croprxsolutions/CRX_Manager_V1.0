@@ -4,6 +4,8 @@ DECLARE
   v_actor uuid;
   v_driver uuid := gen_random_uuid();
   v_rep uuid := gen_random_uuid();
+  v_booking_rep uuid := gen_random_uuid();
+  v_office uuid := gen_random_uuid();
   v_product uuid;
   v_pricing jsonb;
   v_owner uuid;
@@ -33,10 +35,14 @@ BEGIN
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_actor,'role','authenticated')::text, true);
   INSERT INTO auth.users (id, email) VALUES
     (v_driver, 'payer-smoke-driver-' || v_tag || '@example.invalid'),
-    (v_rep, 'payer-smoke-rep-' || v_tag || '@example.invalid');
+    (v_rep, 'payer-smoke-rep-' || v_tag || '@example.invalid'),
+    (v_booking_rep, 'payer-smoke-booking-rep-' || v_tag || '@example.invalid'),
+    (v_office, 'payer-smoke-office-' || v_tag || '@example.invalid');
   INSERT INTO public.profiles (id, email, full_name, role, is_active, denied_pages) VALUES
     (v_driver, 'payer-smoke-driver-' || v_tag || '@example.invalid', 'Smoke Driver', 'driver', true, '{}'),
-    (v_rep, 'payer-smoke-rep-' || v_tag || '@example.invalid', 'Smoke Rep', 'sales_rep', true, ARRAY['program-tracker'])
+    (v_rep, 'payer-smoke-rep-' || v_tag || '@example.invalid', 'Smoke Rep', 'sales_rep', true, ARRAY['program-tracker']),
+    (v_booking_rep, 'payer-smoke-booking-rep-' || v_tag || '@example.invalid', 'Smoke Booking Rep', 'sales_rep', true, '{}'),
+    (v_office, 'payer-smoke-office-' || v_tag || '@example.invalid', 'Smoke Office', 'office', true, '{}')
     ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, is_active = true, denied_pages = EXCLUDED.denied_pages;
   INSERT INTO public.products (product_name, unit_size, epa_registration, product_form, inventory_unit)
     VALUES ('QA program product ' || v_tag, 'Gal', '999999-99999', 'liquid', 'Gal') RETURNING id INTO v_product;
@@ -58,19 +64,19 @@ BEGIN
   INSERT INTO public.fields (customer_id, field_name, total_acres)
     VALUES (v_owner, 'QA unrelated field ' || v_tag, 10) RETURNING id INTO v_wrong_field;
   INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
-    VALUES ('SMOKE-LINK-OWNER-' || v_tag, v_owner, v_actor, true, v_season) RETURNING id INTO v_owner_quote;
+    VALUES ('SMOKE-LINK-OWNER-' || v_tag, v_owner, v_booking_rep, true, v_season) RETURNING id INTO v_owner_quote;
   INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
     VALUES ('SMOKE-LINK-PAYER-' || v_tag, v_payer, v_actor, true, v_season) RETURNING id INTO v_payer_quote;
   INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
     VALUES ('SMOKE-LINK-OTHER-SEASON-' || v_tag, v_payer, v_actor, true, v_season + 1) RETURNING id INTO v_wrong_season_quote;
   INSERT INTO public.quote_sections (quote_id, section_name, field_id)
     VALUES (v_owner_quote, 'Owner plan', v_field) RETURNING id INTO v_owner_section;
-  INSERT INTO public.quote_sections (quote_id, section_name)
-    VALUES (v_payer_quote, 'Explicit payer plan') RETURNING id INTO v_payer_section;
-  INSERT INTO public.quote_sections (quote_id, section_name)
-    VALUES (v_payer_quote, 'Unselected payer plan') RETURNING id INTO v_other_section;
-  INSERT INTO public.quote_sections (quote_id, section_name, field_id)
-    VALUES (v_payer_quote, 'Wrong field plan', v_wrong_field) RETURNING id INTO v_wrong_field_section;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
+    VALUES (v_payer_quote, 'Explicit payer plan', 0) RETURNING id INTO v_payer_section;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
+    VALUES (v_payer_quote, 'Unselected payer plan', 1) RETURNING id INTO v_other_section;
+  INSERT INTO public.quote_sections (quote_id, section_name, field_id, sort_order)
+    VALUES (v_payer_quote, 'Wrong field plan', v_wrong_field, 2) RETURNING id INTO v_wrong_field_section;
   INSERT INTO public.quote_sections (quote_id, section_name)
     VALUES (v_wrong_season_quote, 'Wrong season plan') RETURNING id INTO v_wrong_season_section;
   INSERT INTO public.quote_items (quote_id, section_id, product_id, acres, price_per_unit)
@@ -90,7 +96,7 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL browser role has direct link-table access';
   END IF;
   IF NOT public.get_job_payer_program_links(v_job) @>
-    jsonb_build_array(jsonb_build_object('payer_id',v_payer,'field_id',v_field,'section_id',NULL)) THEN
+    jsonb_build_array(jsonb_build_object('payer_id',v_payer,'field_id',v_field,'section_id',NULL,'can_edit',true)) THEN
     RAISE EXCEPTION 'SMOKE_FAIL saved payer plan options missing';
   END IF;
   FOREACH v_unavailable_section IN ARRAY ARRAY[v_owner_section,v_wrong_field_section,v_wrong_season_section] LOOP
@@ -131,8 +137,8 @@ BEGIN
 
   RESET ROLE;
   IF (SELECT count(*) FROM public.activity_feed
-      WHERE related_entity_type = 'job' AND related_entity_id = v_job AND customer_id = v_payer
-        AND description = format('Paying farm program for QA shared field %s changed from no plan to SMOKE-LINK-PAYER-%s · Explicit payer plan',
+      WHERE related_entity_type = 'job_payer_program_link' AND related_entity_id = v_job AND customer_id = v_payer
+        AND description = format('Paying farm program for QA shared field %s changed from no plan to SMOKE-LINK-PAYER-%s · Explicit payer plan (section 1)',
           v_tag, v_tag)) <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL audit did not record the field and plan once';
   END IF;
@@ -152,7 +158,7 @@ BEGIN
   )) THEN
     RAISE EXCEPTION 'SMOKE_FAIL linked work was omitted, counted twice, or credited to the wrong plan: %',v_report;
   END IF;
-  FOREACH v_denied_actor IN ARRAY ARRAY[v_driver,v_rep,NULL::uuid] LOOP
+  FOREACH v_denied_actor IN ARRAY ARRAY[v_driver,v_rep,v_office,NULL::uuid] LOOP
     PERFORM set_config('request.jwt.claim.sub', COALESCE(v_denied_actor::text, ''), true);
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_denied_actor,'role','authenticated')::text, true);
     BEGIN
@@ -166,8 +172,42 @@ BEGIN
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
   END LOOP;
+  RESET ROLE;
   PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_actor,'role','authenticated')::text, true);
+  UPDATE public.profiles SET denied_pages = '{}' WHERE id = v_rep;
+  INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+    VALUES ('updated','Ordinary job event',v_actor,'job',v_job,v_payer);
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_office::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_office,'role','authenticated')::text, true);
+  IF EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = v_job AND related_entity_type = 'job_payer_program_link')
+     OR NOT EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = v_job AND description = 'Ordinary job event') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL office activity visibility did not protect only payer-link events';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_rep,'role','authenticated')::text, true);
+  IF NOT (public.get_job_payer_program_links(v_job) @> jsonb_build_array(jsonb_build_object(
+      'field_id',v_field,'payer_id',v_payer,'section_id',v_payer_section,'can_edit',false))) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL another sales rep did not get a read-only link';
+  END IF;
+  BEGIN
+    PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_other_section,v_payer_section,'another-rep-' || v_tag);
+    RAISE EXCEPTION 'SMOKE_FAIL another sales rep changed the booking attribution';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'BOOKING_NOT_YOURS' THEN RAISE; END IF;
+  END;
+  BEGIN
+    INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id)
+      VALUES ('updated','Forged link audit',v_rep,'job_payer_program_link',v_job);
+    RAISE EXCEPTION 'SMOKE_FAIL browser role could forge a payer link activity event';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  PERFORM set_config('request.jwt.claim.sub', v_booking_rep::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_booking_rep,'role','authenticated')::text, true);
+  IF NOT EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = v_job AND related_entity_type = 'job_payer_program_link') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL the booking rep cannot see the protected link history';
+  END IF;
   v_result := public.set_job_payer_program_link(v_job,v_field,v_payer,v_other_section,v_payer_section,'switch-' || v_tag);
   IF NOT (v_result @> jsonb_build_object('success',true,'section_id',v_other_section)) OR
      NOT (public.get_program_completion(v_season) @> jsonb_build_array(
@@ -176,11 +216,13 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL switching linked plans did not move the credit';
   END IF;
   PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_payer_section,v_other_section,'switch-back-' || v_tag);
+  PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_actor,'role','authenticated')::text, true);
 
   RESET ROLE;
   IF (SELECT count(*) FROM public.activity_feed
-      WHERE related_entity_type = 'job' AND related_entity_id = v_job AND customer_id = v_payer
-        AND description = format('Paying farm program for QA shared field %s changed from SMOKE-LINK-PAYER-%s · Explicit payer plan to SMOKE-LINK-PAYER-%s · Unselected payer plan',
+      WHERE related_entity_type = 'job_payer_program_link' AND related_entity_id = v_job AND customer_id = v_payer
+        AND description = format('Paying farm program for QA shared field %s changed from SMOKE-LINK-PAYER-%s · Explicit payer plan (section 1) to SMOKE-LINK-PAYER-%s · Unselected payer plan (section 2)',
           v_tag, v_tag, v_tag)) <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL a plan switch did not record both plan names';
   END IF;
@@ -190,6 +232,17 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL a plan on a different field kept the payer credit';
   END IF;
   UPDATE public.quote_sections SET field_id = NULL WHERE id = v_payer_section;
+  BEGIN
+    UPDATE public.quote_sections SET section_name = 'Explicit payer plan' WHERE id = v_other_section;
+    IF (SELECT count(DISTINCT choice->>'label')
+        FROM jsonb_array_elements(public.get_job_payer_program_links(v_job)) link
+        CROSS JOIN LATERAL jsonb_array_elements(link->'options') choice
+        WHERE choice->>'id' IN (v_payer_section::text, v_other_section::text)) <> 2 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL two same-named sections cannot be distinguished';
+    END IF;
+    RAISE SQLSTATE 'PZ001' USING MESSAGE = 'Restore the other plan name for the remaining cases';
+  EXCEPTION WHEN SQLSTATE 'PZ001' THEN NULL;
+  END;
   BEGIN
     UPDATE public.quotes SET season = v_season WHERE id = v_wrong_season_quote;
     UPDATE public.quote_sections SET quote_id = v_wrong_season_quote WHERE id = v_payer_section;

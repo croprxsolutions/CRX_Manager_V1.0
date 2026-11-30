@@ -57,7 +57,7 @@ CREATE POLICY payer_program_link_events_internal ON public.job_payer_program_lin
   AS RESTRICTIVE FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
 REVOKE ALL ON TABLE public.job_payer_program_link_events FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE FUNCTION public._can_read_job_payer_programs()
+CREATE FUNCTION public._can_read_job_payer_programs(p_required_pages text[])
 RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -67,7 +67,7 @@ AS $function$
     SELECT 1 FROM public.profiles p
     WHERE p.id = auth.uid() AND p.is_active
       AND (p.role = 'admin' OR (p.role = 'sales_rep'
-        AND NOT (COALESCE(p.denied_pages, ARRAY[]::text[]) && ARRAY['jobs', 'program-tracker'])))
+      AND NOT (COALESCE(p.denied_pages, ARRAY[]::text[]) && p_required_pages)))
   )
 $function$;
 
@@ -78,7 +78,7 @@ STABLE
 SET search_path = public, pg_temp
 AS $function$
 BEGIN
-  IF NOT public._can_read_job_payer_programs() THEN
+  IF NOT public._can_read_job_payer_programs(ARRAY['jobs', 'program-tracker']) THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_ACCESS_DENIED' USING ERRCODE = 'insufficient_privilege';
   END IF;
 END;
@@ -121,7 +121,7 @@ AS $function$
     AND (qs.field_id IS NULL OR qs.field_id = s.field_id)
 $function$;
 
-REVOKE ALL ON FUNCTION public._can_read_job_payer_programs() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._can_read_job_payer_programs(text[]) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._require_job_payer_program_access() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._can_edit_job_payer_program_links(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._job_payer_program_options(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -426,7 +426,7 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
 
-  RETURN public._program_completion_rows(p_season, public._can_read_job_payer_programs());
+  RETURN public._program_completion_rows(p_season, public._can_read_job_payer_programs(ARRAY['program-tracker']));
 END;
 $function$;
 
@@ -437,10 +437,7 @@ STABLE SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_active
-      AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT ('office-cockpit' = ANY(COALESCE(p.denied_pages, ARRAY[]::text[])))))
-  ) THEN
+  IF NOT public._can_read_job_payer_programs(ARRAY['office-cockpit']) THEN
     RAISE EXCEPTION 'PROGRAM_SUMMARY_ACCESS_DENIED' USING ERRCODE = 'insufficient_privilege';
   END IF;
 

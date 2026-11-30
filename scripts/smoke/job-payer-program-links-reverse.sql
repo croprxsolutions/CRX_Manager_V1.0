@@ -4,7 +4,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc
     WHERE oid = to_regprocedure('public.get_program_completion(integer)')
-      AND md5(replace(prosrc, chr(13), '')) = '2d82cdc0fcb3284efe0bce3e6034d85e'
+      AND md5(replace(prosrc, chr(13), '')) = 'ef7b70f9062ad2b1550b66aa206cab9e'
   ) THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_REVERSE_REPORT_MISMATCH';
   END IF;

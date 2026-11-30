@@ -175,6 +175,26 @@ BEGIN
       OR public.get_program_progress_summary() IS DISTINCT FROM v_summary THEN
     RAISE EXCEPTION 'SMOKE_FAIL a rep without Tracker access received payer details or lost the Today aggregate';
   END IF;
+  BEGIN
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_actor,'role','authenticated')::text, true);
+    UPDATE public.profiles SET denied_pages = ARRAY['jobs'] WHERE id = v_rep;
+    SET LOCAL ROLE authenticated;
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_rep,'role','authenticated')::text, true);
+    IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+        'section_id',v_payer_section,'completed_acres',4))) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL Tracker access without Jobs lost payer plan totals';
+    END IF;
+    BEGIN
+      PERFORM public.get_job_payer_program_links(v_job);
+      RAISE EXCEPTION 'SMOKE_FAIL Tracker access without Jobs could read specific payer links';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    RAISE SQLSTATE 'PZ001' USING MESSAGE = 'Restore the rep access fixture';
+  EXCEPTION WHEN SQLSTATE 'PZ001' THEN NULL;
+  END;
   FOREACH v_denied_actor IN ARRAY ARRAY[v_driver,v_rep,v_office,NULL::uuid] LOOP
     PERFORM set_config('request.jwt.claim.sub', COALESCE(v_denied_actor::text, ''), true);
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_denied_actor,'role','authenticated')::text, true);

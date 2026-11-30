@@ -331,6 +331,8 @@ export default function DeliveryDetail() {
   const [loadAsDriver] = useState(isDriver);
   const isAdmin = role === 'admin';
   const isAdminOrRep = role === 'admin' || role === 'sales_rep';
+  // Billing staff (admin or office, M8) read every invoice, so they see what is left to bill and Bill the rest.
+  const canBill = isAdmin || role === 'office';
   const canEdit = isAdminOrRep && delivery?.status !== 'completed' && delivery?.status !== 'cancelled';
   // Only scheduled and in-progress deliveries cancel; a completed one is voided (admin-only).
   const canCancel = isAdminOrRep && (delivery?.status === 'scheduled' || delivery?.status === 'in_progress');
@@ -357,14 +359,14 @@ export default function DeliveryDetail() {
     activeInvoiceCoversDelivery(invoice, delivery.id, delivery.order_id)
     || (invoice.delivery_id === delivery.id && activeInvoiceCountsTowardBilling(invoice))
   );
-  // A4: an invoice bills fewer units than were delivered, so the rest is still to bill. Admins only: other roles may
+  // A4: an invoice bills fewer units than were delivered, so the rest is still to bill. Billing staff only: other roles may
   // not see every invoice (invoices RLS), so their remainder could count billed units as unbilled.
-  const shortBilled = isAdmin && hasActiveRelatedInvoice && billingRemainder !== null;
+  const shortBilled = canBill && hasActiveRelatedInvoice && billingRemainder !== null;
   const needsBilling = !hasActiveRelatedInvoice || shortBilled;
   // A whole-order invoice covers the order, so Bill the rest drafts every unbilled unit on the order.
   const wholeOrderInvoiced = relatedInvoices.some((invoice) => invoice.delivery_id === null && activeInvoiceCountsTowardBilling(invoice));
   // Re-read after every invoice load (a Create Invoice reloads them), only where the note can show.
-  const remainderDeliveryId = isAdmin && invoicesLoaded && delivery?.status === 'completed' && hasActiveRelatedInvoice ? delivery.id : null;
+  const remainderDeliveryId = canBill && invoicesLoaded && delivery?.status === 'completed' && hasActiveRelatedInvoice ? delivery.id : null;
   useEffect(() => {
     setBillingRemainder(null);
     setRemainderUnknown(false);
@@ -394,16 +396,16 @@ export default function DeliveryDetail() {
       cents: expectedScope === 'new' || !rest ? null : rest.unbilledCents, units: expectedScope === 'new' || !rest ? null : rest.unbilledQty });
     setCreateInvoiceConfirmOpen(true);
   };
-  // RPC is admin-only (finding #78's backfill twin); sales_reps bill jobs, not stray deliveries.
+  // RPC is admin or office (finding #78's backfill twin; M8); sales_reps bill jobs, not stray deliveries.
   // H5: also mirror the server's ORDER_NEEDS_SPLIT_BILLING refusal via the shared
   // predicate, so this surface and IntegrityCleanupPanel cannot drift apart.
-  const canCreateInvoice = isAdmin
+  const canCreateInvoice = canBill
     && delivery?.status === 'completed'
     && needsBilling
     && !orderNeedsSplitBilling
     && billedOutsideCrxReason === null;
   // Only worth explaining where the button would otherwise have been offered.
-  const splitBillingBlocksInvoice = isAdmin
+  const splitBillingBlocksInvoice = canBill
     && delivery?.status === 'completed'
     && needsBilling
     && orderNeedsSplitBilling
@@ -2737,7 +2739,7 @@ export default function DeliveryDetail() {
           loading={!invoicesLoaded}
           remainderUnknown={delivery.status === 'completed' && invoicesLoaded && remainderUnknown}
           unbilled={delivery.status === 'completed' && invoicesLoaded && needsBilling ? {
-            isAdmin,
+            isAdmin: canBill,
             rest: shortBilled && billingRemainder ? unbilledRemainderLabel(billingRemainder) : null,
             billedOutsideCrxReason,
             createInvoice: billSplitRest ? 'bill_split' : canCreateInvoice ? 'offer' : splitBillingBlocksInvoice ? 'split' : null,

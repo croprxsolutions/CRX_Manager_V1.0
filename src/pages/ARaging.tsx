@@ -980,7 +980,8 @@ export default function ARaging() {
         {[
           { key: 'aging' as TabKey, label: 'AR Aging' },
           { key: 'statement' as TabKey, label: 'Customer Statement' },
-          { key: 'season' as TabKey, label: 'Season Comparison' },
+          // Season Comparison has a Profit row: admins only (cost and margin are admin-only; Office sees billed amounts).
+          ...(profile?.role === 'admin' ? [{ key: 'season' as TabKey, label: 'Season Comparison' }] : []),
         ].map((t) => (
           <button
             key={t.key}

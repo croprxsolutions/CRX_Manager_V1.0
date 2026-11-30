@@ -12,7 +12,8 @@
 --   order line and product the rows telescope in completion order (allocation through the units unbilled up to and
 --   including this row, minus through the ones before it, from the line's billed units), so the rows of one order
 --   add up to exactly what rest_order drafts (same formula, _allocated_cumulative_cents inlined as unbilled_cents
---   is). Every row is the same sign as unbilled_cents, so GREATEST per row equals the server's GREATEST per line.
+--   is). The allocation only grows with quantity (for a line priced at or above zero), so no row is negative and
+--   GREATEST per row equals the server's GREATEST per line; a row may round to a cent more or less than unbilled_cents.
 --   The screens send the sum of order_rest_cents for a whole-order rest; a per-delivery rest (rest_delivery) keeps
 --   using unbilled_cents, which already matches the server row for row. Marked BILL_REST_ORDER_ROUNDING.
 --
@@ -124,6 +125,7 @@ BEGIN
      OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[]
      OR has_table_privilege('anon', 'public.delivery_billing_remainders', 'SELECT')
      OR NOT has_table_privilege('authenticated', 'public.delivery_billing_remainders', 'SELECT')
+     OR NOT has_table_privilege('service_role', 'public.delivery_billing_remainders', 'SELECT')
      OR has_table_privilege('authenticated', 'public.delivery_billing_remainders', 'INSERT, UPDATE, DELETE, TRUNCATE') THEN
     RAISE EXCEPTION 'BILL_REST_ROUNDING_POSTFLIGHT: delivery_billing_remainders is not the expected view, options or grants';
   END IF;

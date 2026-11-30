@@ -158,5 +158,7 @@ try {
   if (REUSE) assert.equal(run(reverse).status, 0, 'leave a reused container as found');
   console.log('BILL_REST_ROUNDING_PROOF_PASS');
 } finally {
+  // A failed run must not leave a kept container on the candidate.
+  if (REUSE && view().startsWith('7f5c5cc4fe83876a30fb37b8f0acb113 ')) run(reverse);
   if (!REUSE) removeContainer();
 }

@@ -86,7 +86,8 @@ BEGIN
   IF (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM '948017ba81ca71028d29b7d0883ec8f8'
      OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[]
      OR has_table_privilege('anon', 'public.delivery_billing_remainders', 'SELECT')
-     OR NOT has_table_privilege('authenticated', 'public.delivery_billing_remainders', 'SELECT') THEN
+     OR NOT has_table_privilege('authenticated', 'public.delivery_billing_remainders', 'SELECT')
+     OR NOT has_table_privilege('service_role', 'public.delivery_billing_remainders', 'SELECT') THEN
     RAISE EXCEPTION 'BILL_REST_ROUNDING_REVERSE_POSTFLIGHT: the 20270311010000 view is not back';
   END IF;
   RAISE NOTICE 'BILL_REST_ROUNDING_REVERSE_OK';

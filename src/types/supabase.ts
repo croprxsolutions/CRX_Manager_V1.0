@@ -18894,6 +18894,7 @@ export type Database = {
           p_allocations?: Json
           p_check_number?: string
           p_customer_id: string
+          p_expected_open_invoices?: Json
           p_idempotency_key?: string
           p_notes?: string
           p_payment_date?: string

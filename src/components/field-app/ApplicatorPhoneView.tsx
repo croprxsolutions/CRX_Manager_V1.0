@@ -67,7 +67,7 @@ function NoOpenFieldWork() {
 function JobList({ jobs, onOpenJob }: { jobs: ApplicatorPhoneJob[]; onOpenJob: (jobId: string) => void }) {
   return (
     <section className="overflow-hidden rounded-xl border border-gray-200 bg-white" aria-labelledby="jobs-heading">
-      <h2 id="jobs-heading" className="bg-cream-dark px-4 py-3 font-heading text-xl font-bold text-nav-dark">Today's jobs</h2>
+      <h2 id="jobs-heading" className="bg-cream-dark px-4 py-3 font-heading text-xl font-bold text-nav-dark">Open jobs</h2>
       <ul className="divide-y divide-gray-100">
         {jobs.map((job) => (
           <li key={job.id}>

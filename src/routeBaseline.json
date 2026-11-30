@@ -183,13 +183,15 @@
         "type": "lazy pages/ApplicatorPhone"
       },
       "access": {
-        "admin": "/ shows / (index)",
+        "admin": "/applicator-phone shows /applicator-phone",
         "sales_rep": "/ shows / (index)",
         "sales_rep, applicator-phone denied": "/ shows / (index)",
         "applicator": "/applicator-phone shows /applicator-phone",
         "applicator, applicator-phone denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
-        "driver, applicator-phone denied": "/ shows / (index)"
+        "driver, applicator-phone denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, applicator-phone denied": "/ shows / (index)"
       }
     },
     "/ar-aging": {

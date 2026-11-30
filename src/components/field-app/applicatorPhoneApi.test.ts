@@ -52,7 +52,7 @@ describe('applicatorPhoneApi', () => {
       }),
     };
     mocks.from.mockImplementation((table: keyof typeof builders) => builders[table]);
-    mocks.rpc.mockResolvedValue({ data: [{ customer_id: 'cust-1', farm_name: 'Acme Farm', account_number: 'A-1', is_primary: true }], error: null });
+    mocks.rpc.mockResolvedValue({ data: [{ job_id: 'job-1', customer_id: 'cust-1', farm_name: 'Acme Farm', account_number: 'A-1', is_primary: true }], error: null });
   });
 
   it('reads jobs through the crew view and gets grower names through the safe billed-customer RPC', async () => {
@@ -64,10 +64,11 @@ describe('applicatorPhoneApi', () => {
     expect(mocks.from).not.toHaveBeenCalledWith('job_fields');
     expect(mocks.from).not.toHaveBeenCalledWith('fields');
     expect(mocks.from).toHaveBeenCalledTimes(1);
-    expect(mocks.rpc).toHaveBeenCalledWith('get_job_billed_customers', { p_job_id: 'job-1' });
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    expect(mocks.rpc).toHaveBeenCalledWith('get_jobs_billed_customers', { p_job_ids: ['job-1'] });
     expect(mocks.assertRpcResult).toHaveBeenCalledWith(
-      [{ customer_id: 'cust-1', farm_name: 'Acme Farm', account_number: 'A-1', is_primary: true }],
-      'get_job_billed_customers',
+      [{ job_id: 'job-1', customer_id: 'cust-1', farm_name: 'Acme Farm', account_number: 'A-1', is_primary: true }],
+      'get_jobs_billed_customers',
     );
     expect(jobs[0]).toMatchObject({
       jobNumber: 'J-101',
@@ -75,6 +76,13 @@ describe('applicatorPhoneApi', () => {
       fields: null,
     });
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
+  });
+
+  it('still lists the jobs when the grower lookup fails', async () => {
+    mocks.rpc.mockResolvedValue({ data: null, error: new Error('dropped') });
+    const jobs = await loadApplicatorPhoneJobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ jobNumber: 'J-101', billedCustomerNames: [] });
   });
 
   it('fails closed for work-entry reads and writes while their RPC contract is unnamed', async () => {

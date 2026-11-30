@@ -257,7 +257,7 @@ export const APP_PAGES = [
   },
   {
     key: 'applicator-phone', label: 'Applicator Phone', category: 'Spray Fields', roles: ['admin', 'applicator'],
-    routes: [{ path: 'applicator-phone', element: <ApplicatorPhone />, roles: ['applicator'] }],
+    routes: [{ path: 'applicator-phone', element: <ApplicatorPhone /> }],
   },
 
   // Customers & Fields

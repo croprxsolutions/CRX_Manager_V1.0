@@ -1,5 +1,6 @@
 // shortcut: built ahead of the slice 2 database PRs; re-check names/types against the merged migrations and the regenerated registry before merge.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
+import { Sentry } from '../../lib/sentry';
 
 export interface ApplicatorPhoneField {
   jobFieldId: string;
@@ -103,6 +104,7 @@ interface CrewJobRow {
 }
 
 interface BilledCustomerRpcRow {
+  job_id: string | null;
   customer_id: string;
   farm_name: string | null;
   account_number: string | null;
@@ -147,11 +149,25 @@ function parseCrewJob(value: Record<string, unknown>): CrewJobRow | null {
   };
 }
 
-async function loadBilledCustomerNames(jobId: string): Promise<string[]> {
-  const { data, error } = await supabase.rpc('get_job_billed_customers', { p_job_id: jobId });
-  if (error) throw error;
-  const customers = assertRpcResult<BilledCustomerRpcRow[]>(data, 'get_job_billed_customers');
-  return [...new Set(customers.map((row) => row.farm_name?.trim()).filter((name): name is string => Boolean(name)))];
+// One batch call; it skips a job the caller can't view instead of raising (Taha, #2620 LOW 3).
+async function loadBilledCustomerNames(jobIds: string[]): Promise<Map<string, string[]>> {
+  const names = new Map<string, string[]>();
+  if (jobIds.length === 0) return names;
+  try {
+    const { data, error } = await supabase.rpc('get_jobs_billed_customers', { p_job_ids: jobIds });
+    if (error) throw error;
+    for (const row of assertRpcResult<BilledCustomerRpcRow[]>(data, 'get_jobs_billed_customers')) {
+      const name = row.farm_name?.trim();
+      if (!row.job_id || !name) continue;
+      const list = names.get(row.job_id) ?? [];
+      if (!list.includes(name)) list.push(name);
+      names.set(row.job_id, list);
+    }
+  } catch (err) {
+    // Non-fatal: the jobs still show, each with "Grower not available".
+    Sentry.captureException(err, { tags: { source: 'fetch', action: 'applicator_phone_billed_customers' } });
+  }
+  return names;
 }
 
 export async function loadApplicatorPhoneJobs(): Promise<ApplicatorPhoneJob[]> {
@@ -163,8 +179,9 @@ export async function loadApplicatorPhoneJobs(): Promise<ApplicatorPhoneJob[]> {
   if (error) throw error;
 
   const jobs = rowsFrom(data).map(parseCrewJob).filter((job): job is CrewJobRow => job !== null);
-  return Promise.all(jobs.map(async (job) => {
-    const billedCustomerNames = await loadBilledCustomerNames(job.id);
+  const namesByJob = await loadBilledCustomerNames(jobs.map((job) => job.id));
+  return jobs.map((job) => {
+    const billedCustomerNames = namesByJob.get(job.id) ?? [];
     return {
       id: job.id,
       jobNumber: job.job_number,
@@ -177,7 +194,7 @@ export async function loadApplicatorPhoneJobs(): Promise<ApplicatorPhoneJob[]> {
       billedCustomerNames,
       fields: null,
     };
-  }));
+  });
 }
 
 function pendingContract<T>(todo: string, action: string): Promise<T> {

@@ -16,3 +16,18 @@ None of these is live: the release switch `field_batch_stock_enabled` stays off 
 - **MED, slice 2.7 with Taha: `transfer_job_to_invoice` batch guard.** Batch jobs cannot reach completed in 2.1, so the transfer cannot run on them yet. 2.7 must route batch billing through field review together with Taha.
 - **MED, slices 2.5 and 2.7: field-review close must set the review marker** that the batch completion guard checks, or batch jobs can never close.
 - **LOW, at apply time: check live data.** Count live purchase orders whose text says "customer" and confirm the migration high-water mark before applying.
+
+Sol round 2 (2026-11-30, clean) notes, none blocking:
+
+- **MED: batch blend-ticket application records check the Jobs page, not the Blend Tickets page.** Needs an owner rule on which page gates it; slice 2.5.
+- **MED: reordering two lines of the same product can swap their saved costs** (what CRX paid, not the customer price).
+- **MED: count units ("Ea", "Unit") are not refused on load inputs;** no screen sends them today.
+- **MED: a brand-new product's first load can race an admin unit change in the same moment;** the unit-history guard closes it after the first movement.
+- **MED: the carried-mix concentration in the load summary uses fresh gallons only;** review display, stock is right (slice 2.5).
+- **MED: the mixer picker hides a carry whose job was invoiced, but confirm still takes it** (mixer screen).
+- **MED: two confirmations on one rig at the same instant can pick the wrong latest load for a carry.**
+- **MED: extra unplanned products do not raise the mix-differs flag;** they are still saved and drawn (slice 2.5 review checks).
+- **MED: a load line drawn from two warehouses cannot be corrected** (refused and rolled back).
+- **MED: adding the same product in an equivalent unit (fl oz after gal) is refused as a duplicate** (refused and rolled back).
+- **MED, at apply time: apply in a quiet window;** a job save during the apply can deadlock and one side retries, nothing half-commits.
+- **LOW: the stock ledger popup leaves the reference column blank for field-load rows** (office lane).

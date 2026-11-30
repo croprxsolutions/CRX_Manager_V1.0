@@ -6,7 +6,7 @@
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
  * the candidate (A2 included) and #2763 (read from staging while it is not in this tree), seeds
  * invented users, two customers and a product, then:
- *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-12, 14-21) with its own words, none because its
+ *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-12, 14-26) with its own words, none because its
  *      fixture failed; the guards (8, 13) pass; A2's own chain passes; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing;
  *   3. APPLY (committed): POSTFLIGHT_OK;
@@ -69,6 +69,11 @@ const RED = [
   ['19', /\(19\) right after the first return was cancelled the second is priced 9360 and 4\.00\/18720 is left to bill/, 'Sol r2 #3: a cancel leaves the freed units to Bill the rest'],
   ['20', /\(20\) the stale click drafted the 4 a return holds/, 'Sol r2 #10: a stale click is not told the scope changed'],
   ['21', /\(21\) a deleted delivery is refused with INVOICE_DELIVERY_LINEAGE_INVALID/, 'Sol r2 #11: a deleted delivery is refused only by the lineage trigger, after an invoice number is drawn'],
+  ['22', /\(22\) a draft of 4 more on D2 was accepted, moving the hold to D1/, 'Sol r3 #3: a bill on one delivery moves a hold onto another'],
+  ['23', /\(23\) a return picked from the posted line while 4 units are unbilled was accepted/, 'Sol r3 #2: a pick while unbilled units are free'],
+  ['24', /\(24\) a return beside a line naming no order line was accepted/, 'Sol r3 #4: a line naming no order line for a product on two order lines'],
+  ['25', /\(25\) a return 1 short of creditable lines was accepted/, 'Sol r3 #5: a return short of creditable lines closes at $0'],
+  ['26', /\(26\) as a sales rep the view reads 4\.00 before the return and 4\.00 after/, 'Sol r3 #7: the rep reads the same rest as the office (red: no subtraction yet)'],
 ];
 const GUARDS = [['8', 'a split payer is credited on its own line'], ['13', 'a rep\'s picked return is held to the line\'s billed units']];
 // A2's chain under X9: two cases built "an all-unbilled return" by first returning units A2 credited from the posted
@@ -218,16 +223,67 @@ async function main() {
   assert.equal(bodies(), oldBodies, 'AUTOCOMMIT: a function changed');
   assert.equal(viewMd5(), oldView, 'AUTOCOMMIT: the view changed');
   console.log('[case] 2 AUTOCOMMIT: run statement by statement, the file stops at its preflight and changes nothing');
+  // 2b. RECONCILE (Sol r3 #6): returns made under A2 hold units on no invoice without a pin. One whose units the sale has
+  // billed since stops the apply by name, changing nothing; once it is reviewed (cancelled) the apply runs, and pins the
+  // other (still unbilled) to its delivery.
+  const a2Era = (tag, billAfter) => {
+    psql(`BEGIN;\n${claims(USERS.admin)}
+      DO $s$
+      DECLARE v_order uuid; v_delivery uuid;
+      BEGIN
+        INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id)
+          VALUES ('${tag}', '${pid('c1')}', CURRENT_DATE, 'confirmed', '${USERS.admin}') RETURNING id INTO v_order;
+        PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+        INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+          total_units_needed, total_price, quantity_delivered, quantity_remaining)
+          VALUES (v_order, '${pid('f1')}', '[PROVER] X9 A2-era', 'gal', 46.80, 24, 10, 468.00, 0, 10);
+        PERFORM set_config('app.crx_below_cost_operation', '', true);
+        INSERT INTO deliveries (delivery_number, order_id, customer_id, status, scheduled_date, created_by)
+          VALUES ('${tag}', v_order, '${pid('c1')}', 'scheduled', CURRENT_DATE, '${USERS.admin}') RETURNING id INTO v_delivery;
+        INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
+          SELECT v_delivery, oi.id, oi.product_id, 10, 'gal' FROM order_items oi WHERE oi.order_id = v_order;
+        PERFORM confirm_delivery(v_delivery, '${USERS.admin}', '${tag}-confirm');
+        PERFORM complete_delivery(v_delivery, 'No proof — recorded by office', '${USERS.admin}', NULL, NULL, NULL,
+          '${tag}-complete', NULL, 'no_proof', 'Real-schema proof; X9 reconcile');
+        SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+        UPDATE invoices SET status = 'cancelled' WHERE order_id = v_order;  -- fixture only: its draft voided
+        PERFORM create_return(jsonb_build_object('customer_id', '${pid('c1')}', 'order_id', v_order, 'reason', 'damaged'),
+          (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 4, 'condition', 'unopened'))
+             FROM order_items oi WHERE oi.order_id = v_order), '${tag}-ret');
+        SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+        IF ${billAfter} THEN
+          PERFORM create_invoice_for_unbilled_delivery(v_delivery, '${USERS.admin}', '${tag}-new');
+          SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+        END IF;
+      END $s$;
+      COMMIT;`);
+    return scalar(`SELECT r.id || ' ' || r.return_number FROM returns r JOIN orders o ON o.id = r.order_id WHERE o.order_number = '${tag}';`).split(' ');
+  };
+  const [billedId, billedNumber] = a2Era('X9-A2ERA-BILLED', true);
+  const [heldA2Id] = a2Era('X9-A2ERA-HELD', false);
+  const stopped = psqlFile('/tmp/cand.sql', ['-1']);
+  assert.notEqual(stopped.status, 0, 'RECONCILE: the apply must stop on an A2-era return whose units were billed since');
+  assert.match(stopped.stderr, new RegExp(`BILL_REST_MINUS_RETURNS_RECONCILE: these returns hold units on no invoice that the sale has billed since: ${billedNumber}\\.`));
+  assert.equal(bodies(), oldBodies, 'RECONCILE: a stopped apply changed a function');
+  assert.equal(viewMd5(), oldView, 'RECONCILE: a stopped apply changed the view');
+  psql(`BEGIN;\n${claims(USERS.admin)}\nSELECT cancel_return('${billedId}', 'Real-schema proof: reviewed before X9', '${USERS.admin}', 'x9-reconcile-cancel');\nCOMMIT;`);
+  console.log(`[case] 2b RECONCILE: an A2-era return whose units were billed since stops the apply by name (${billedNumber}), changing nothing; once reviewed the apply runs`);
   // 3. APPLY
   const applied = psqlFile('/tmp/cand.sql', ['-1']);
   assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
   assert.match(applied.stderr, /BILL_REST_MINUS_RETURNS_POSTFLIGHT_OK/);
   assert.equal(viewMd5().split(' ')[1], oldView.split(' ')[1], 'APPLY: the view\'s grants changed');
+  assert.equal(scalar(`SELECT coalesce(sum(h.quantity), 0)::numeric(12,2) || '/' || (SELECT coalesce(sum(r.unbilled_qty), 0)::numeric(12,2)
+      FROM delivery_billing_remainders r JOIN returns rr ON rr.order_id = r.order_id WHERE rr.id = '${heldA2Id}')
+    FROM return_item_holds h JOIN return_items ri ON ri.id = h.return_item_id WHERE ri.return_id = '${heldA2Id}';`), '4.00/6.00',
+  'APPLY: the A2-era return of 4 unbilled units is pinned and Bill the rest offers the other 6');
+  psql(`BEGIN;\n${claims(USERS.admin)}\nSELECT cancel_return('${heldA2Id}', 'Real-schema proof: cleanup', '${USERS.admin}', 'x9-a2era-held-cancel');\nCOMMIT;`);
+  console.log('[case] 3b APPLY: an A2-era return of unbilled units is pinned at apply (4 held, Bill the rest offers 6)');
   console.log('[case] 3 APPLY: committed, POSTFLIGHT_OK, the view keeps its grants');
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the X9 chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every X9 case passes (1-21): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; an approved return holds its units off Bill the rest (H4/H5: no rest bill at another rate, no draft to void); two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return; no bill from any path includes units a live or settled return holds; a cancel hands the freed units to the other return at once; a stale click gets UNBILLED_SCOPE_CHANGED; a deleted delivery is never invoiced');
+  console.log('[case] 4a AFTER: every X9 case passes (1-26): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; an approved return holds its units off Bill the rest (H4/H5: no rest bill at another rate, no draft to void); two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return; no bill from any path includes units a live or settled return holds; a cancel hands the freed units to the other return at once; a stale click gets UNBILLED_SCOPE_CHANGED; a deleted delivery is never invoiced; a hold is pinned to its delivery; a pick while units are unbilled, a line naming no order line for a product on two lines and a return short of creditable lines are refused (credit by hand); a sales rep reads the rest the office reads');
   expectA2ChainAfter();
   assert.equal(taxChainShape(), taxBefore, 'AFTER: #2066\'s chain changed under X9');
   console.log('[case] 4c AFTER: #2066\'s chain shows exactly what it showed before X9');

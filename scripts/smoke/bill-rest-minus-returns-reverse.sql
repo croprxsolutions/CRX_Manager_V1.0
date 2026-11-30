@@ -25,19 +25,19 @@ BEGIN
   -- exactly X9's bodies (Sol r1 M14: never overwrite a later fix)
   SELECT string_agg(f.name, ', ') INTO v_bad
     FROM (VALUES
-      ('public._return_store_lot_allocation_20270315(uuid,uuid)', 'f79ea9e366e5607c889ce94451729a3b', '{postgres=X/postgres}'),
+      ('public._return_store_lot_allocation_20270315(uuid,uuid)', 'f8162560f63e9b2d13c8dfa071bf80fc', '{postgres=X/postgres}'),
       ('public._create_return_intent_impl_20260812(jsonb,jsonb,text)', '116275cc4722c2b307b21c9d9cbca742', '{postgres=X/postgres}'),
       ('public.get_return_line_sources(uuid,uuid)', '75665e50df381c2bb2d35958f6ded3d2', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._return_price_from_invoice_lines_20270315(uuid,text)', 'd2c286233ce6913d7e8d85a7fc11e406', '{postgres=X/postgres}'),
       ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', 'aa1ea8ad3c97d4c938e886265b97f398', '{postgres=X/postgres}'),
-      ('public._order_invoice_overbilling(uuid)', 'c251b808343f7dc0f2c320cd42c53550', '{postgres=X/postgres}')
+      ('public._order_invoice_overbilling(uuid)', '6445d5d70583f307465d2a30fee40c59', '{postgres=X/postgres}')
     ) AS f(name, md5, acl)
    -- (Sol r2 #16) and exactly X9's grants, so a later restriction is never undone
    WHERE (SELECT md5(replace(p.prosrc, chr(13), '')) || ' ' || coalesce(p.proacl::text, '') FROM pg_proc p WHERE p.oid = to_regprocedure(f.name))
          IS DISTINCT FROM f.md5 || ' ' || f.acl;
   IF v_bad IS NOT NULL OR to_regprocedure('public._return_unbilled_first_20270317(uuid,uuid,uuid)') IS NULL
      OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass)) || ' ' || relacl::text
-           FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM '9deeb2da762a84a82ade84a77b10e7ec {postgres=arwdDxtm/postgres,metabase_ro=r/postgres,authenticated=r/postgres,service_role=r/postgres}' THEN
+           FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM '0d7488be308e309294b20fa4c346e165 {postgres=arwdDxtm/postgres,metabase_ro=r/postgres,authenticated=r/postgres,service_role=r/postgres}' THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_REVERSE_DRIFT: X9 is not installed as written (%)', coalesce(v_bad, 'view or helpers');
   END IF;
   IF EXISTS (
@@ -958,9 +958,11 @@ REVOKE ALL ON FUNCTION public.get_return_line_sources(uuid, uuid) FROM PUBLIC, a
 GRANT EXECUTE ON FUNCTION public.get_return_line_sources(uuid, uuid) TO authenticated, service_role;
 COMMENT ON COLUMN public.delivery_billing_remainders.unbilled_qty IS NULL;
 DROP FUNCTION public._return_line_to_price_20270317(uuid);
+DROP FUNCTION public._return_pin_holds_20270317(uuid, numeric);
 DROP FUNCTION public._return_unbilled_first_20270317(uuid, uuid, uuid);
 DROP FUNCTION public._return_units_on_no_invoice_20270317(uuid, uuid, uuid);
 DROP FUNCTION public._return_share_only_20270317(uuid, uuid);
+DROP TABLE public.return_item_holds;
 
 DO $post$
 BEGIN

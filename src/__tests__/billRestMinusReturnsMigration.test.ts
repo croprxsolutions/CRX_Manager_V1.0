@@ -30,13 +30,13 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
     expect(MIGRATION).not.toMatch(/FUNCTION public\.create_invoice_for_unbilled_delivery\(/);
   });
 
-  it('the allocator takes the units on no invoice first, then A2\'s posted lines; a pick is unchanged', () => {
+  it('the allocator takes the units on no invoice first, then A2\'s posted lines; a pick then is refused', () => {
     const b = body(MIGRATION, '_return_store_lot_allocation_20270315');
     const first = b.indexOf('_return_unbilled_first_20270317(');
     const alloc = b.indexOf('_return_line_lot_allocation_20270315(');
     expect(first).toBeGreaterThan(0);
     expect(alloc).toBeGreaterThan(first);
-    expect(b).toContain('IF p_pick IS NULL THEN');
+    expect(b).toContain('IF p_pick IS NOT NULL AND v_unbilled_first > 0 THEN');
     expect(b).toContain('v_ri.quantity - v_unbilled_first, p_pick');
     expect(b).toContain('IF v_billed + v_unbilled_first < v_ri.quantity THEN');
   });
@@ -58,7 +58,7 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
     // a cancelled, rejected or deleted return re-prices the other open returns of its lines at once (Sol r2 #3)
     expect(MIGRATION).toContain('CREATE TRIGGER zz_return_frees_units_reprice_peers');
     expect(body(MIGRATION, '_return_frees_units_reprice_peers_20270317')).toContain('_return_price_from_invoice_lines_20270315(v_peer');
-    expect(v).toContain('ORDER BY b.completed_at DESC, b.delivery_id DESC');
+    expect(v).toContain('LEFT JOIN pinned p ON p.delivery_id = b.delivery_id');
     expect(body(MIGRATION, '_return_units_on_no_invoice_20270317')).toContain("rr.status NOT IN ('rejected', 'cancelled')");
   });
 
@@ -87,6 +87,7 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
         '       WHERE di.order_item_id = v_ri.order_item_id AND di.quantity > 0',
         '         -- (Sol r1 M12) only a draft line of this product in this unit can ever back the credit',
         "         AND di.product_id = oi.product_id AND di.unit_size IS NOT DISTINCT FROM coalesce(oi.unit_size, 'ea')",
+        '    -- Units on no invoice of this sale get no credit (Taha, 27 Nov): Bill the rest takes them off what is still owed (X9).',
       ]],
       get_return_line_sources: [A2, [
         '         CASE WHEN v_memos_hidden THEN 0 ELSE coalesce(n.cents, 0) END::bigint',
@@ -107,6 +108,7 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
         '  -- the whole line is priced again, oldest first, from live lines only.',
       ]],
       _order_invoice_overbilling: [CAP, [
+        'DECLARE v_bad record;',
         '             WHERE a.order_item_id = b.order_item_id AND a.product_id = b.product_id) AS allowed_qty',
         '             WHERE a.product_id = b.product_id) AS allowed_qty',
         "    RETURN format('Product billing totals %s units; completed deliveries allow %s. Refresh the invoice and bill only delivered goods.',",
@@ -129,8 +131,19 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
     expect(b).toContain('sum(r.delivered_qty - r.billed_qty - r.unbilled_qty) AS returned');
   });
 
+  it('after Sol r3: holds are pinned to their delivery, and the refused cases fail closed (Taha 30 Nov)', () => {
+    expect(MIGRATION).toContain('CREATE TABLE public.return_item_holds');
+    expect(MIGRATION).toContain('ALTER TABLE public.return_item_holds ENABLE ROW LEVEL SECURITY');
+    expect(MIGRATION).toContain('CREATE POLICY return_item_holds_select ON public.return_item_holds FOR SELECT TO authenticated');
+    const store = body(MIGRATION, '_return_store_lot_allocation_20270315');
+    expect(store.match(/RETURN_CREDIT_BY_HAND/g)).toHaveLength(3);
+    expect(store).toContain('public._return_pin_holds_20270317(p_return_item_id');
+    expect(body(MIGRATION, '_order_invoice_overbilling')).toContain('r.billed_qty + hp.qty > r.delivered_qty');
+    expect(MIGRATION).toContain('BILL_REST_MINUS_RETURNS_RECONCILE');
+  });
+
   it('the helpers are private: no Data API role may call them', () => {
-    for (const fn of ['_return_line_to_price_20270317(uuid)', '_return_share_only_20270317(uuid, uuid)', '_return_units_on_no_invoice_20270317(uuid, uuid, uuid)',
+    for (const fn of ['_return_pin_holds_20270317(uuid, numeric)', '_return_line_to_price_20270317(uuid)', '_return_share_only_20270317(uuid, uuid)', '_return_units_on_no_invoice_20270317(uuid, uuid, uuid)',
       '_return_unbilled_first_20270317(uuid, uuid, uuid)']) {
       expect(MIGRATION).toContain(`REVOKE ALL ON FUNCTION public.${fn} FROM PUBLIC, anon, authenticated, service_role;`);
     }

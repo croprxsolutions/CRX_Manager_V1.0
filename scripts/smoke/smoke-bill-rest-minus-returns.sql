@@ -41,6 +41,10 @@
 --      closed at $0 holds; (18) a draft line in another unit holds a return, and a posted line naming no order line refuses
 --      one; (19) cancelling the return that held the unbilled units hands them to the other at once; (20) a stale Bill the
 --      rest click whose rest a return took gets UNBILLED_SCOPE_CHANGED; (21) a deleted delivery is never invoiced.
+--  22-26  After Sol round 3 (Taha 30 Nov: fix 3 6 7, refuse 2 4 5): (22) a hold is pinned to the delivery it came off;
+--      refused, credit by hand: (23) a pick while units on no invoice are free, (24) a line naming no order line for a
+--      product on two order lines, (25) a return short of creditable lines after an older credit naming no line; (26) a
+--      sales rep reads the Bill the rest view as the office does.
 --
 -- Tax is written at commit (deferred triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
 -- HOW TO RUN: execute this whole file as ONE statement in a container (the prover does). It ALWAYS ends with an
@@ -176,6 +180,20 @@ BEGIN
       RETURN (SELECT r.status || '/' || coalesce(abs(i.total_amount_cents), r.total_credit_cents) || '/'
                      || CASE WHEN r.credit_invoice_id IS NULL THEN 'no memo' ELSE 'memo' END
                 FROM returns r LEFT JOIN invoices i ON i.id = r.credit_invoice_id WHERE r.id = p_ret);
+    END $b$;
+    -- fixture only: an approved return line as code before A2 wrote it (no invoice lines recorded)
+    CREATE FUNCTION pg_temp.x9_legacy_return(p_admin uuid, p_customer uuid, p_order uuid, p_qty numeric, p_unit_cents bigint)
+    RETURNS uuid LANGUAGE plpgsql AS $b$
+    DECLARE v_ret uuid;
+    BEGIN
+      INSERT INTO returns (return_number, customer_id, order_id, reason, requested_by, status, approved_by, approved_at)
+        VALUES (next_return_number(), p_customer, p_order, 'other', p_admin, 'approved', p_admin, now()) RETURNING id INTO v_ret;
+      INSERT INTO return_items (return_id, order_item_id, product_id, product_name, quantity, unit, unit_price_cents,
+          extended_cents, condition, restock, sort_order, priced_from)
+        SELECT v_ret, oi.id, oi.product_id, oi.product_name, p_qty, coalesce(oi.unit_size, 'ea'), p_unit_cents,
+               round(p_qty * p_unit_cents)::bigint, 'unopened', false, 0, 'unrecorded'
+          FROM order_items oi WHERE oi.order_id = p_order;
+      RETURN v_ret;
     END $b$;
     -- What one return line is priced at.
     CREATE FUNCTION pg_temp.x9_priced(p_ret uuid) RETURNS bigint LANGUAGE sql AS $b$
@@ -747,7 +765,145 @@ BEGIN
     v_fails := v_fails || format(' (21) setup failed: %s;', SQLERRM);
   END;
 
+  -- 22 (Sol r3 #3): a hold is pinned to the delivery it came off: D1 (5, its draft voided) and newer D2 (5, billed 1);
+  --    the 4 returned come off D2, and a draft of 4 more on D2 is refused though the order as a whole has room.
+  DECLARE
+    v_draft uuid;
+  BEGIN
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '22-' || v_suffix);
+    v_inv := pg_temp.x9_deliver(v_admin, v_order, v_customer, 5, '22a-' || v_suffix);
+    UPDATE invoices SET status = 'cancelled' WHERE id = v_inv;  -- fixture only: D1's draft voided
+    UPDATE deliveries SET completed_at = completed_at - interval '1 hour' WHERE id = pg_temp.x9_delivery_of(v_inv);  -- fixture only
+    v_inv_b := pg_temp.x9_deliver(v_admin, v_order, v_customer, 5, '22b-' || v_suffix);
+    PERFORM pg_temp.x9_short_bill(v_inv_b, 1, '22b-' || v_suffix);
+    PERFORM pg_temp.x9_post(v_inv_b, '22b-' || v_suffix);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '22-' || v_suffix);
+    BEGIN
+      INSERT INTO invoices (invoice_number, invoice_type, order_id, customer_id, delivery_id, status, invoice_date,
+          total_amount_cents, total_cost_cents, created_by)
+        VALUES (next_invoice_number('chemical_sale'), 'chemical_sale', v_order, v_customer, pg_temp.x9_delivery_of(v_inv_b),
+          'draft', CURRENT_DATE, 0, 0, v_admin) RETURNING id INTO v_draft;
+      INSERT INTO invoice_items (invoice_id, order_item_id, product_id, description, quantity, unit_price_cents,
+          extended_cents, cost_cents, unit_size)
+        SELECT v_draft, oi.id, oi.product_id, '[SMOKE] X9 D2 again', 4, 4680, 18720, round(oi.cost_per_unit * 100), 'gal'
+          FROM order_items oi WHERE oi.order_id = v_order;
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      v_fails := v_fails || format(' (22) a draft of 4 more on D2 was accepted, moving the hold to D1 (D1 now leaves %s to bill);',
+        pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)));
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'ORDER_INVOICE_EXCEEDS_DELIVERED%' THEN
+        v_fails := v_fails || format(' (22) the draft on D2 is refused with %s, want ORDER_INVOICE_EXCEEDS_DELIVERED;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (22) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 23 (Sol r3 #2; refused): a staff pick while units on no invoice are free for the line.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '23-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    BEGIN
+      v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 2, '23-' || v_suffix,
+        jsonb_build_object('source_invoice_item_id', pg_temp.x9_line(v_inv)));
+      v_fails := v_fails || format(' (23) a return picked from the posted line while 4 units are unbilled was accepted at %s cents;', pg_temp.x9_priced(v_ret));
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'RETURN_CREDIT_BY_HAND%' THEN
+        v_fails := v_fails || format(' (23) the picked return is refused with %s, want RETURN_CREDIT_BY_HAND;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (23) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 24 (Sol r3 #4; refused): an invoice line naming no order line, for a product the sale has on two order lines.
+  DECLARE
+    v_line_a uuid;
+  BEGIN
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 5, '24-' || v_suffix);
+    SELECT id INTO v_line_a FROM order_items WHERE order_id = v_order;
+    PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+    INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+        total_units_needed, total_price, quantity_delivered, quantity_remaining)
+      VALUES (v_order, v_product.id, '[SMOKE] X9 line B', 'gal', 46.80, v_product.current_cost, 5, 234.00, 0, 5);  -- fixture only
+    PERFORM set_config('app.crx_below_cost_operation', '', true);
+    v_inv := pg_temp.x9_deliver(v_admin, v_order, v_customer, 5, '24-' || v_suffix);
+    UPDATE invoice_items SET order_item_id = NULL  -- fixture only: line B's invoice line names no order line
+     WHERE invoice_id = v_inv AND order_item_id <> v_line_a AND product_id IS NOT NULL AND charge_type IS NULL;
+    PERFORM pg_temp.x9_post(v_inv, '24-' || v_suffix);
+    BEGIN
+      v_ret := (create_return(jsonb_build_object('customer_id', v_customer, 'order_id', v_order, 'reason', 'damaged'),
+        jsonb_build_array(jsonb_build_object('order_item_id', v_line_a, 'quantity', 2, 'condition', 'unopened')),
+        'smk-x9-ret-24' || v_suffix) ->> 'return_id')::uuid;
+      v_fails := v_fails || format(' (24) a return beside a line naming no order line was accepted at %s cents;', pg_temp.x9_priced(v_ret));
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'RETURN_CREDIT_BY_HAND%' THEN
+        v_fails := v_fails || format(' (24) the return is refused with %s, want RETURN_CREDIT_BY_HAND;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (24) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 25 (Sol r3 #5; refused): an older credit of 4 names no invoice line and has no return of this line behind it; a
+  --    return of 7 of the 10 billed is 1 short of creditable lines, and is refused rather than closed at $0.
+  BEGIN
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '25-' || v_suffix);
+    v_inv := pg_temp.x9_deliver(v_admin, v_order, v_customer, 10, '25-' || v_suffix);
+    v_ret := pg_temp.x9_legacy_return(v_admin, v_customer, v_order, 4, 4680);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '25a-' || v_suffix);
+    PERFORM pg_temp.x9_credit(v_admin, v_ret, '25a-' || v_suffix);
+    PERFORM pg_temp.x9_post(v_inv, '25-' || v_suffix);
+    UPDATE return_items SET order_item_id = NULL WHERE return_id = v_ret;  -- fixture only: a credit with no return row of the line
+    BEGIN
+      v_ret2 := pg_temp.x9_return(v_admin, v_customer, v_order, 7, '25b-' || v_suffix);
+      v_fails := v_fails || format(' (25) a return 1 short of creditable lines was accepted at %s cents;', pg_temp.x9_priced(v_ret2));
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'RETURN_CREDIT_BY_HAND%' THEN
+        v_fails := v_fails || format(' (25) the short return is refused with %s, want RETURN_CREDIT_BY_HAND;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (25) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 26 (Sol r3 #7): a sales rep reads the Bill the rest view under its own row policies and sees what the office sees:
+  --    4 left before the return, nothing once the 4 are back.
+  DECLARE
+    v_before text;
+    v_after text;
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '26-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    UPDATE orders SET salesman_id = v_rep WHERE id = v_order;  -- fixture only: the rep's own sale
+    UPDATE invoices SET salesman_id = v_rep WHERE order_id = v_order;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    SELECT coalesce(sum(unbilled_qty), 0)::numeric(12,2)::text INTO v_before FROM delivery_billing_remainders WHERE order_id = v_order;
+    EXECUTE 'RESET ROLE';
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '26-' || v_suffix);
+    PERFORM pg_temp.x9_receive(v_admin, v_ret, '26-' || v_suffix);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    SELECT coalesce(sum(unbilled_qty), 0)::numeric(12,2)::text INTO v_after FROM delivery_billing_remainders WHERE order_id = v_order;
+    EXECUTE 'RESET ROLE';
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    IF (v_before, v_after) IS DISTINCT FROM ('4.00', '0.00') THEN
+      v_fails := v_fails || format(' (26) as a sales rep the view reads %s before the return and %s after, want 4.00 and 0.00;', v_before, v_after);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    BEGIN EXECUTE 'RESET ROLE'; EXCEPTION WHEN OTHERS THEN NULL; END;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_fails := v_fails || format(' (26) the rep''s read failed: %s;', SQLERRM);
+  END;
+
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-21';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-26';
 END
 $smoke$;

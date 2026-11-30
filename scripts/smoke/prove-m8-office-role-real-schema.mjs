@@ -50,7 +50,8 @@ const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const IDS = {};
 const ref = (n) => { assert.ok(IDS[n], `fixture id ${n} not read`); return `'${IDS[n]}'::uuid`; };
 // The cost and what it gives away: cost per unit, profit per unit (987.00 - 431.79), and both for 2 units.
-const LEAKS = ['431.79', '43179', '555.21', '55521', '863.58', '86358', '1110.42', '111042'];
+// ... and the margin the fixture order line stores (56.25 %) and the tier margin the governed price gives (0.5625...).
+const LEAKS = ['431.79', '43179', '555.21', '55521', '863.58', '86358', '1110.42', '111042', '56.25', '0.5625'];
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const leaks = (text) => LEAKS.filter((x) => text.replace(UUID, '').includes(x));
 const ROLE_REFUSAL = /INSUFFICIENT_ROLE|NOT_AUTHORIZED|Permission denied|Access denied|Admin access required|admin|not authorized|requires|only active|role/i;
@@ -338,6 +339,10 @@ function main() {
     if (kind === 'read' && name !== 'inventory_position' && after[`${name}/office`] !== after[`${name}/admin`]) {
       failures.push(`${name}: office ${after[`${name}/office`].slice(0, 120)} vs admin ${after[`${name}/admin`].slice(0, 120)}`);
     }
+  }
+  // The stock read gives office the product's row, with no cost field in it.
+  if (!/"product_id": "7c7a0000-0000-4000-8000-00000000b8d1"/.test(after['inventory_position/office']) || /cost|margin|profit/i.test(after['inventory_position/office'])) {
+    failures.push(`inventory_position/office: ${after['inventory_position/office'].slice(0, 200)}`);
   }
   if (!/ status=posted$/.test(after['batch_post/office'])) failures.push(`batch_post/office: ${after['batch_post/office']}`);
   if (!/ status=posted$/.test(after['post/office'])) failures.push(`post/office: ${after['post/office']}`);

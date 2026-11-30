@@ -118,7 +118,7 @@ WITH target(signature, needs_authenticated_exec, read_pattern) AS (
     ('compute_application_service_fee(uuid,uuid,numeric,integer)', false,
      '(?:from|join)\s+(?:public\.)?customer_application_rates'),
     ('get_program_completion(integer)', true,
-     '(?:from|join)\s+(?:public\.)?quote_items')
+     '(?:from|join)\s+(?:public\.)?quote_items|\mpublic\._program_completion_rows\s*\(')
 ),
 -- No body check below runs against raw prosrc. Text that LOOKS like the guard but cannot execute --
 -- because it sits in a comment, or inside a string literal -- would otherwise satisfy every regex and

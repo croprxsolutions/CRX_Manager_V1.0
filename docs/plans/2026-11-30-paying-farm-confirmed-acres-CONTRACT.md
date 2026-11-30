@@ -23,7 +23,9 @@ The migration must verify that the installed report is the reviewed predecessor 
 
 - The migration replayed on the checkout-specific Docker database. The smoke proves a four-acre confirmation credits both intended plans, an unselected plan gets zero, an application with no field acres does not credit the payer, and a lost payer share or removed plan stops counting. It also tests exact replay, stale selection, permission refusal and unlinking. All records roll back.
 - The local browser at picker branch revision `9a188dc219958ddc343f76d68eaec2ccb8488af8` proved that the Job Detail picker can save, unlink, relink and survive a reload. Program Tracker showed four of ten acres in both intended rows and zero in the unselected row after navigating from Today. Recheck the updated permission behavior before shipping the picker.
-- The local reverse test restored the prior report fingerprint, froze writes to existing payer links, and rolled back the reversal. If reversing after a staging rollout, revert the picker before reversing the report and keep the link rows for investigation.
+- In two local database sessions, a save waiting on a job was refused after the rep lost page access. A save competing with a quote-section edit returned a retryable busy result while the edit was still in progress. Neither attempt persisted a payer link.
+- The existing report authorization check initially flagged the move to a private calculation. The updated check recognizes that exact call as a protected read and requires the authorization guard to run first. It returned zero violations against the migrated local database.
+- The local reverse test restored the prior report fingerprint, froze writes to existing payer links, and rolled back the reversal. If reversing after a staging rollout, revert both the picker and the Today summary caller before reversing the report. Keep the link rows and audit history for investigation.
 
 ## Settled for Luna
 
@@ -32,3 +34,4 @@ The migration must verify that the installed report is the reviewed predecessor 
 - The owner plan retains its existing booking status rules. A linked payer plan only moves into progress when it has confirmed field acres. Program Tracker access allows payer plan totals. Viewing job-specific links requires both Jobs and Program Tracker. Today requests a current-season average with no plan rows. The detailed RPC keeps the existing owner calculation for older Today clients that cannot see payer totals.
 - The ordinary quote-removal action sets `deleted_at`; the link becomes inactive. Privileged physical quote deletion removes the dependent link by design.
 - Current Quote Builder sends `section_ids_v1` with stable section IDs. A legacy browser tab or API client without that marker can replace a section's ID. Reload legacy tabs before editing linked plans. Replacing a section ID leaves the old link inactive for explicit correction.
+- The private audit-event table type declares `Relationships: []`. It has no foreign keys because audit snapshots must survive job or plan removal.

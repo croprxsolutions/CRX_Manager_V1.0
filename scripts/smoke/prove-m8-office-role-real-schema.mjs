@@ -39,6 +39,7 @@ const CANDIDATE = '20270321100000_m8_office_role.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'm8-office-role-reverse.sql'));
+const runAdmin = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: sql, allowFailure: true });
 const run = (sql, flags = []) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags], { input: sql, allowFailure: true });
 
 const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
@@ -374,6 +375,15 @@ function main() {
   assert.equal(run("ALTER FUNCTION public.is_billing_staff() SET work_mem = '64kB';").status, 0);
   assert.match(run(reverse, ['-1']).stderr, /M8_OFFICE_REVERSE: an M8 helper changed since M8/, 'reverse refuses a helper changed after M8');
   assert.equal(run('ALTER FUNCTION public.is_billing_staff() RESET work_mem;').status, 0);
+  // Red first (Sol delta round 3, HIGH 6 and 7): a pinned body given another owner, or a grant made WITH GRANT OPTION,
+  // after M8 stops the rollback too.
+  assert.equal(runAdmin(`DO $o$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'm8_probe_owner') THEN CREATE ROLE m8_probe_owner; END IF; END $o$;
+    GRANT CREATE ON SCHEMA public TO m8_probe_owner; ALTER FUNCTION public.get_ar_aging(date) OWNER TO m8_probe_owner;`).status, 0);
+  assert.match(run(reverse, ['-1']).stderr, /M8_OFFICE_REVERSE: not the M8 body/, 'reverse refuses a pinned body whose owner changed after M8');
+  assert.equal(runAdmin('ALTER FUNCTION public.get_ar_aging(date) OWNER TO postgres; REVOKE CREATE ON SCHEMA public FROM m8_probe_owner;').status, 0);
+  assert.equal(run('GRANT EXECUTE ON FUNCTION public.get_ar_aging(date) TO authenticated WITH GRANT OPTION;').status, 0);
+  assert.match(run(reverse, ['-1']).stderr, /M8_OFFICE_REVERSE: not the M8 body/, 'reverse refuses a grant made WITH GRANT OPTION after M8');
+  assert.equal(run('REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_ar_aging(date) FROM authenticated;').status, 0);
   // Grant order is not a change: the same EXECUTE grants re-issued in another order still match.
   assert.equal(run(`REVOKE ALL ON FUNCTION public.get_ar_aging(date) FROM authenticated, service_role;
     GRANT EXECUTE ON FUNCTION public.get_ar_aging(date) TO service_role; GRANT EXECUTE ON FUNCTION public.get_ar_aging(date) TO authenticated;`).status, 0);

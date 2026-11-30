@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270323110000_draft_save_refuses_posted_invoice.sql (Sol, M8 round 2, HIGH 2): a save of
+ * Real-schema proof for 20270406110000_draft_save_refuses_posted_invoice.sql (Sol, M8 round 2, HIGH 2): a save of
  * an invoice that was posted (or voided, or cancelled) after it was opened is refused, never reported as saved.
  *
  * Builds the checked-in production schema baseline in a network-disabled Supabase PostgreSQL 17 container, replays
@@ -25,7 +25,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270323110000_draft_save_refuses_posted_invoice.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270406110000_draft_save_refuses_posted_invoice.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([
@@ -387,6 +387,12 @@ async function cases(label) {
   raw(`UPDATE public.invoices SET status = 'unposted' WHERE id = '${d.inv}';`);
   out.unpostedSave = outcome(save({ ...d.header, status: 'unposted' }, [line(2500)]));
   out.unpostedRow = row(d.inv);
+  // 4b. Office (M8): saves a draft, and is refused on one posted after it was opened.
+  d = draft(OFFICE);
+  out.officeDraftSave = outcome(save(d.header, [line(2500)]), OFFICE);
+  out.officeDraftRow = row(d.inv);
+  post(d.inv);
+  out.officePostedSave = outcome(save(d.header, [line(3000)]), OFFICE);
   // 5. A sales rep's save of their own posted invoice is refused the same way.
   d = draft(REP);
   post(d.inv);
@@ -395,10 +401,17 @@ async function cases(label) {
   return { out, ids: d };
 }
 
+const OFFICE = id('a8');
+function seedOffice() {
+  psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
+    ('${OFFICE}', 'm8-office@example.invalid', '{"full_name":"[PROVER] Office","role":"office"}'::jsonb);`);
+  raw(`UPDATE public.profiles SET role = 'office', is_active = true WHERE id = '${OFFICE}';`);
+}
 let META_BEFORE;
 async function main() {
   buildContainer();
   seedUsers();
+  seedOffice();
   META_BEFORE = scalar(META);
 
   // Red: the current body reports a save of a posted invoice as saved.
@@ -425,6 +438,10 @@ async function main() {
   assert.match(after.raceSave, NOT_DRAFT);
   assert.match(after.raceRow, /^posted\|first\|1000\|1$/);
   assert.match(after.repPostedSave, NOT_DRAFT);
+  assert.match(after.officeDraftSave, /^saved:/, 'Office still saves a draft (M8)');
+  assert.match(after.officeDraftRow, /^draft\|edited\|2500\|1$/);
+  assert.match(after.officePostedSave, NOT_DRAFT);
+  assert.match(before.officePostedSave, /^saved:/, 'red: an Office save after the post reports saved today');
   console.log('[green] after: a save of a posted or voided invoice is refused (also when it waited for the post); nothing written, no receipt');
   // Unchanged: drafts and unposted invoices save, and a same-key retry replays, exactly as before.
   for (const k of ['draftRow', 'unpostedRow']) assert.equal(after[k], before[k], k);

@@ -8,8 +8,8 @@
 --   the row _save_invoice_scoped_impl locked FOR UPDATE, so a post that commits first is always seen, and one that
 --   comes after waits for the save. Drafts and unposted invoices save exactly as before; the two SQL callers
 --   (set_order_sales_tax, set_invoice_standing_discount) re-save drafts they have locked, so they never meet this.
--- HOW: the body is re-emitted from 20270318110000 (md5 pinned below); only the not-a-draft branch changes.
--- ROLLBACK: a new forward migration re-emitting the 20270318110000 body (md5 9024a890693a8b251e914f6705575292). No data
+-- HOW: the body is re-emitted from M8 (20270405130000, md5 pinned below; Office kept exactly as M8 has it); only the not-a-draft branch changes.
+-- ROLLBACK: a new forward migration re-emitting the M8 body (20270405130000, md5 452547bda131a21d3741cc12d6149617). No data
 --   changes.
 -- ============================================================================
 
@@ -22,19 +22,19 @@ BEGIN
   IF v_save IS NULL
      OR (SELECT count(*) FROM pg_proc o WHERE o.pronamespace = 'public'::regnamespace
             AND o.proname = '_save_invoice_lineage_unaware_impl_20260827') <> 1
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_save) IS DISTINCT FROM '9024a890693a8b251e914f6705575292'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_save) IS DISTINCT FROM '452547bda131a21d3741cc12d6149617'
      OR NOT COALESCE((SELECT p.prosecdef AND p.proowner = 'postgres'::regrole
                              AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
                              AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
                                          FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1)
                                  = ARRAY['postgres']
                         FROM pg_proc p WHERE p.oid = v_save), false) THEN
-    RAISE EXCEPTION 'DRAFT_SAVE_NOT_DRAFT_PREFLIGHT: the save body, owner, settings or grants are not the reviewed ones (20270318110000)';
+    RAISE EXCEPTION 'DRAFT_SAVE_NOT_DRAFT_PREFLIGHT: the save body, owner, settings or grants are not the reviewed ones (M8, 20270405130000)';
   END IF;
 END;
 $preflight$;
 
--- Re-emitted from 20270318110000; only the not-a-draft branch changes.
+-- Re-emitted from M8 (20270405130000); only the not-a-draft branch changes.
 CREATE OR REPLACE FUNCTION public._save_invoice_lineage_unaware_impl_20260827(p_invoice jsonb, p_items jsonb DEFAULT '[]'::jsonb, p_idempotency_key text DEFAULT NULL::text)
  RETURNS uuid
  LANGUAGE plpgsql
@@ -59,7 +59,7 @@ DECLARE
   v_job_line jsonb;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'Not authenticated'; END IF;
-  IF NOT (is_admin() OR is_sales_rep()) THEN
+  IF NOT (is_admin() OR is_sales_rep() OR public.is_office()) THEN
     RAISE EXCEPTION 'Not authorized: admin or sales role required to save invoices';
   END IF;
 
@@ -192,6 +192,10 @@ BEGIN
   END IF;
 
   v_is_field := (SELECT invoice_type FROM invoices WHERE id = v_invoice_id) = 'field_application';
+  -- M8: Office bills chemical sales and charges; a field application invoice is saved by an admin or sales rep.
+  IF v_is_field AND public.is_office() THEN
+    RAISE EXCEPTION 'OFFICE_FIELD_INVOICE_REFUSED: a field application invoice is saved by an admin or sales rep';
+  END IF;
 
   IF (SELECT invoice_type FROM invoices WHERE id = v_invoice_id) = 'field_application' THEN
     DECLARE v_share_n int; v_has_ovr boolean;
@@ -482,7 +486,7 @@ $function$
 DO $postflight$
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
-       WHERE p.oid = 'public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)'::regprocedure) IS DISTINCT FROM '06fe94ac9dae168e6e6a3506e8a4b987'
+       WHERE p.oid = 'public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)'::regprocedure) IS DISTINCT FROM '21347d1638dfaa77e1e9d3631f3f4dab'
      OR NOT COALESCE((SELECT p.prosecdef AND p.proowner = 'postgres'::regrole
                              AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
                              AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

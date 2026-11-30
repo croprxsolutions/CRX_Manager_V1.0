@@ -1540,6 +1540,11 @@ try {
   const relinkStockAfter = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${MAIN}';`);
   const batchRecordAfter = successful(attempt(USERS.admin, `${asUser(`SELECT to_jsonb(public.create_application_record_from_blend_ticket('${C.blendTicket2}'::uuid,'${USERS.admin}'::uuid,'field-blend-batch-after-8b')) INTO r;`)} v:=r::text;`, { commit: true }), 'batch blend record after load');
   const batchAfterFlag = scalar(`SELECT stock_deducted::text FROM public.application_records WHERE source_id='${C.blendTicket2}';`);
+  // Mason 2026-11-30 (Sol r4, "warn now"): the record still saves, and its activity says when no load has drawn the job's stock.
+  const noLoadWarnings = (ticket) => scalar(`SELECT count(*) FROM public.activity_feed WHERE event_type='application_record_created'
+    AND related_entity_id='${ticket}' AND strpos(description,'warning: no field load entered yet for this job')>0;`);
+  const warnBefore = noLoadWarnings(C.blendTicket1);
+  const warnAfter = noLoadWarnings(C.blendTicket2);
   const batchReverse = successful(attempt(USERS.admin, `${asUser(`SELECT public.reverse_application_record((SELECT id FROM public.application_records WHERE source_id='${C.blendTicket1}'),'field-blend-reverse-before-8a') INTO r;`)} v:=r::text;`, { commit: true }), 'batch blend reverse before load');
   const batchReplay = successful(attempt(USERS.admin, `${asUser(`SELECT public.reverse_application_record('${JSON.parse(batchReverse).application_record_id}'::uuid,'field-blend-reverse-before-8a') INTO r;`)} v:=r::text;`), 'batch blend reverse replay before load');
   const reverseOtherActor = refused(attempt(USERS_EXTRA.admin2,
@@ -1568,9 +1573,10 @@ try {
     relinkUpdateResult.code === 0 && relinkCreateResult.code === 0 && resultNotice(relinkUpdateResult).startsWith('ok|')
       && resultNotice(relinkCreateResult).startsWith('ok|') && relinkRecord.startsWith('false:')
       && relinkLedger === '0' && relinkStockAfter === relinkStockBefore);
-  recordCase(8, 'S19 batch and at-completion blend reversal', 'batch records created before and after a load deduct zero; keyed creation/reversal retries replay; the load alone deducts 3; old-path record deducts and its reversal restores 3',
-    `batch_flags=${batchStockFlag}/${batchAfterFlag}; before_create_replay=${batchRecordBeforeReplay===batchRecordBefore}; batch_stock=${beforeBlend}->${afterBatchLoad}->${afterBatchBlend}; load_revision=${batchLoad.current_revision_id}; second_reverse=${reverseNewKey.status}; batch_reverse_replays=${batchReplay===batchReverse}/${batchReverseAfterReplay===batchReverseAfter}; other_actor=${reverseOtherActor}; null_key=${reverseNullKey}; old=${beforeOldBlend}/${oldAfterDeduct}/${afterOldReverse}; old_create_replay=${oldRecordReplay===oldRecord}; old_reverse_replay=${oldReplay===oldReverse}`,
+  recordCase(8, 'S19 batch and at-completion blend reversal', 'batch records created before and after a load deduct zero (the one before a load saves with a no-load warning, the one after without); keyed creation/reversal retries replay; the load alone deducts 3; old-path record deducts and its reversal restores 3',
+    `batch_flags=${batchStockFlag}/${batchAfterFlag}; no_load_warning=${warnBefore}/${warnAfter}; before_create_replay=${batchRecordBeforeReplay===batchRecordBefore}; batch_stock=${beforeBlend}->${afterBatchLoad}->${afterBatchBlend}; load_revision=${batchLoad.current_revision_id}; second_reverse=${reverseNewKey.status}; batch_reverse_replays=${batchReplay===batchReverse}/${batchReverseAfterReplay===batchReverseAfter}; other_actor=${reverseOtherActor}; null_key=${reverseNullKey}; old=${beforeOldBlend}/${oldAfterDeduct}/${afterOldReverse}; old_create_replay=${oldRecordReplay===oldRecord}; old_reverse_replay=${oldReplay===oldReverse}`,
     batchStockFlag === 'false' && batchAfterFlag === 'false' && batchRecordBeforeReplay === batchRecordBefore
+      && warnBefore === '1' && warnAfter === '0'
       && Number(afterBatchLoad) === Number(beforeBlend) - 3 && afterBatchBlend === afterBatchLoad
       && Number(oldAfterDeduct) === Number(beforeOldBlend) - 3 && Number(afterOldReverse) === Number(beforeOldBlend)
       && batchReplay === batchReverse && reverseNewKey.status === 'already_reversed'

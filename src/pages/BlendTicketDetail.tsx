@@ -34,6 +34,7 @@ import { withBelowCostReason } from '../lib/belowCostApproval';
 import type { BlendTicket, BlendTicketProduct, BlendTicketImage, Product, Field, UnitConversion } from '../types';
 import JobSearchPicker from '../components/jobs/JobSearchPicker';
 import { jobSearchLabel } from '../lib/recordLabels';
+import { batchAppRecordLoadWarning } from '../lib/jobSourcedFrom';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import UnitSelect from '../components/blendtickets/UnitSelect';
 import { useTicketWeights } from '../components/blendtickets/useTicketWeights';
@@ -1022,7 +1023,9 @@ export function BlendTicketDetail() {
       // that the database trigger would reject.
       setHasApplicationRecord(true);
       logActivity({ event: 'application_record_created', description: `Application record created from blend ticket ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
-      toast('success', 'Application record created successfully');
+      const loadWarning = await batchAppRecordLoadWarning(ticket.job_id);
+      if (loadWarning) toast('warning', loadWarning);
+      else toast('success', 'Application record created successfully');
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_application_record_from_blend_ticket' } });
       toast('error', sanitizeError(err));

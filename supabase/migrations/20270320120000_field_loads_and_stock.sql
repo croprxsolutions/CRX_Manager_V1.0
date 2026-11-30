@@ -2245,7 +2245,10 @@ BEGIN
    WHERE btf.blend_ticket_id = p_blend_ticket_id ORDER BY btf.sort_order;
   INSERT INTO public.activity_feed(event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
   VALUES ('application_record_created',
-    'Application record ' || v_record_number || ' (' || v_record_id::text || ') created from blend ticket ' || v_ticket.ticket_number || ' (batch path; no inventory deducted)',
+    'Application record ' || v_record_number || ' (' || v_record_id::text || ') created from blend ticket ' || v_ticket.ticket_number || ' (batch path; no inventory deducted)'
+      -- Mason 2026-11-30 (Sol r4 HIGH, "warn now"): saved, but say when no load has taken this job's stock yet.
+      || CASE WHEN NOT EXISTS (SELECT 1 FROM public.field_load_jobs flj WHERE flj.job_id = v_job_id)
+              THEN '; warning: no field load entered yet for this job' ELSE '' END,
     v_actor, 'blend_ticket', p_blend_ticket_id, v_ticket.customer_id);
   PERFORM public.save_idempotency(p_idempotency_key, 'create_app_record_from_bt', to_jsonb(v_record_ids));
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'create_app_record_from_bt', v_fingerprint);

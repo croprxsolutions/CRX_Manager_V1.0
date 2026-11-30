@@ -4,6 +4,9 @@ const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
 vi.mock('./db', () => ({ supabaseUntyped: { from: mockFrom } }));
 
 import {
+  BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING,
+  BATCH_APP_RECORD_NO_LOAD_WARNING,
+  batchAppRecordLoadWarning,
   FIELD_SOURCED_FROM_DB_READY,
   TODO_CONFIRM_BATCH_CHEMICAL_SOURCE_INVALID_PREFIX,
   TODO_CONFIRM_BATCH_JOB_MUST_BE_BORN_OPEN_PREFIX,
@@ -161,5 +164,31 @@ describe('job sourced-from readiness', () => {
     await expect(loadSavedJobSourceVendors(['vendor-1'])).resolves.toEqual([
       { id: 'vendor-1', name: 'Old Supplier', inactive: true },
     ]);
+  });
+});
+
+describe('batch application-record load warning (Mason 2026-11-30, Sol r4)', () => {
+  function byTable(jobs: { data: unknown; error: unknown }, loads?: { data: unknown; error: unknown }) {
+    mockFrom.mockImplementation((table: string) => resultChain(table === 'jobs' ? jobs : loads ?? { data: [], error: null }));
+  }
+
+  it('warns when a batch job has no confirmed load yet', async () => {
+    byTable({ data: { stock_path: 'batch' }, error: null }, { data: [], error: null });
+    await expect(batchAppRecordLoadWarning('job-1')).resolves.toBe(BATCH_APP_RECORD_NO_LOAD_WARNING);
+  });
+
+  it('says nothing once a load exists, for at-completion jobs, or with no linked job', async () => {
+    byTable({ data: { stock_path: 'batch' }, error: null }, { data: [{ load_id: 'load-1' }], error: null });
+    await expect(batchAppRecordLoadWarning('job-1')).resolves.toBeNull();
+    byTable({ data: { stock_path: 'at_completion' }, error: null });
+    await expect(batchAppRecordLoadWarning('job-1')).resolves.toBeNull();
+    await expect(batchAppRecordLoadWarning(null)).resolves.toBeNull();
+  });
+
+  it('stays quiet before the migration and warns softly when the load read fails', async () => {
+    byTable({ data: null, error: { message: 'column stock_path does not exist' } });
+    await expect(batchAppRecordLoadWarning('job-1')).resolves.toBeNull();
+    byTable({ data: { stock_path: 'batch' }, error: null }, { data: null, error: { message: 'boom' } });
+    await expect(batchAppRecordLoadWarning('job-1')).resolves.toBe(BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING);
   });
 });

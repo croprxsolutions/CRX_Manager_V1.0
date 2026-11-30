@@ -393,13 +393,17 @@ async function main() {
   // Case 5: an older screen (reason only as a notes line, no new argument) saves as today, but the line is not saved.
   ok(committed(orderSql(orderArgs(ADMIN, 'c5', NOTE_LINE('old screen'))), ADMIN), 'case 5');
   assert.equal(reasons('c5'), 'old screen,old screen'); assert.equal(notesOf('c5'), 'Deliver Monday');
-  ok(committed(orderSql(orderArgs(ADMIN, 'c5b', '  Below-cost approved: only line\r\nCall first\r\n')), ADMIN), 'case 5b');
+  ok(committed(orderSql(orderArgs(ADMIN, 'c5b', 'Below-cost approved: only line\r\nCall first\r\n')), ADMIN), 'case 5b');
   assert.equal(reasons('c5b'), 'only line,only line'); assert.equal(notesOf('c5b'), 'Call first');
+  // The reason reader (20260812115237) reads only a line-start approval line; an indented one is not a reason, but it
+  // is still never saved.
+  ok(committed(orderSql({ ...orderArgs(ADMIN, 'c5e', 'Call first\n  Below-cost approved: indented'), p_items: ITEMS.slice(2) }), ADMIN), 'case 5e');
+  assert.equal(notesOf('c5e'), 'Call first'); assert.equal(reasons('c5e'), '-');
   ok(committed(orderSql(orderArgs(ADMIN, 'c5c', 'Below-cost approved: nothing else')), ADMIN), 'case 5c');
   assert.equal(notesOf('c5c'), '<null>');
   ok(committed(orderSql({ ...orderArgs(ADMIN, 'c5d', 'Plain note, below-cost approved: is not a line start'), p_items: ITEMS.slice(2) }), ADMIN), 'case 5d');
   assert.equal(notesOf('c5d'), 'Plain note, below-cost approved: is not a line start');
-  console.log('[case 5] older screen, reason as a notes line: saves, approvals "old screen"; saved notes "Deliver Monday" (line removed, also as the first line with CRLF, or the only line -> empty); other notes saved as typed');
+  console.log('[case 5] older screen, reason as a notes line: saves, approvals "old screen"; saved notes "Deliver Monday" (line removed, also as the first line with CRLF, indented, or the only line -> empty); other notes saved as typed');
 
   // Case 6: a marked notes line (older screen with the marker) is still bound to the list, and no [shown:] is saved.
   const c6 = refusedAtCommit(committed(orderSql(orderArgs(ADMIN, 'c6')), ADMIN));

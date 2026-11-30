@@ -16,6 +16,13 @@ BEGIN
     RAISE EXCEPTION 'JOB_TRANSFER_BELOW_COST_ROLLBACK_PREFLIGHT: the live bodies are not the ones 20270226150000 installed; nothing changed';
   END IF;
 END $rev$;
+-- 20270315180000 (confirmed program acres) made get_program_completion call the shares helper this script drops.
+DO $rev$
+BEGIN
+  IF strpos(coalesce((SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_program_completion(integer)')), ''), '_job_transfer_shares_20270207') > 0 THEN
+    RAISE EXCEPTION 'JOB_TRANSFER_BELOW_COST_ROLLBACK_PREFLIGHT: get_program_completion still calls _job_transfer_shares_20270207; first apply a reviewed forward migration restoring its 20260728182141 body; nothing changed';
+  END IF;
+END $rev$;
 CREATE OR REPLACE FUNCTION public._transfer_job_to_invoice_intent_impl_20260908(p_job_id uuid, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql

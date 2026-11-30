@@ -91,7 +91,9 @@ INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, stat
   ${inv(5, C.E, 5, 10000)},
   ${inv(6, C.N, 5, 5000)};
 SET session_replication_role = origin;`;
-  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1'], { input: sql, allowFailure: true });
+  // -1 wraps only -c/-f input in one transaction, so the seed goes through a file like apply().
+  docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/x8-seed.sql'], { input: sql });
+  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', '/tmp/x8-seed.sql'], { allowFailure: true });
   assert.equal(r.status, 0, `seed failed:\n${r.stderr}`);
 }
 

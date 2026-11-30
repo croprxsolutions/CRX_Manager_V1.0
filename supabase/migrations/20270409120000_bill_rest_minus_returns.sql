@@ -137,7 +137,8 @@ CREATE POLICY return_item_holds_select ON public.return_item_holds FOR SELECT TO
   USING (EXISTS (SELECT 1 FROM public.deliveries d WHERE d.id = return_item_holds.delivery_id));
 
 -- The units returns hold, as totals per delivery and order line, for the deliveries the caller may read: the same rule
--- as deliveries_select (billing staff, any sales rep, the assigned driver) and the service role. Office reads them
+-- as deliveries_select (billing staff, any sales rep, the assigned driver), the service role and a session with no API
+-- claims. Office reads them
 -- (M8; Office cannot read returns), so every reader of the Bill the rest view sees the rest the server bills.
 CREATE FUNCTION public._return_held_units_20270317()
  RETURNS TABLE(delivery_id uuid, order_item_id uuid, qty numeric)
@@ -152,6 +153,8 @@ AS $function$
    WHERE public.is_billing_staff() OR public.is_sales_rep()
       OR d.assigned_driver = (SELECT auth.uid())
       OR auth.role() = 'service_role'
+      -- a database session with no API claims (the owner, a scheduled job) reads them all, as it reads every table
+      OR coalesce(current_setting('request.jwt.claims', true), '') = ''
    GROUP BY h.delivery_id, h.order_item_id;
 $function$;
 REVOKE ALL ON FUNCTION public._return_held_units_20270317() FROM PUBLIC, anon;

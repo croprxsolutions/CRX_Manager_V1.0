@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270322100000_booking_confidence_switch_on (Mason's rules, 2026-11-20).
+ * Real-schema proof for 20270323140000_booking_confidence_switch_on (Mason's rules, 2026-11-20).
  * Builds the production baseline plus every replayable migration before the candidate (Docker, no
  * network), makes bookings through the screens' RPCs (save_quote, create_quote_version,
  * create_job_from_quote_section, draw_down_quote), then checks them before the candidate, after it
@@ -33,7 +33,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-bconf-${process.pid}-${Date.now().toSt
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270322100000_booking_confidence_switch_on.sql';
+const CANDIDATE = '20270323140000_booking_confidence_switch_on.sql';
 // BCONF_CANDIDATE_PATH: prove another copy of the file (a red run of an earlier text).
 const CANDIDATE_PATH = process.env.BCONF_CANDIDATE_PATH || path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-confidence-switch-on-reverse.sql');

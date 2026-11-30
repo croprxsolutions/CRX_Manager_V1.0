@@ -2965,7 +2965,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
-  // Booking confidence switch-on (local candidate 20270322100000): trigger functions, never RPCs.
+  // Booking confidence switch-on (local candidate 20270323140000): trigger functions, never RPCs.
   _sync_booking_holds_on_status:
     'AFTER UPDATE OF status row trigger on quotes moving into or out of sent/revised: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds), so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _sync_booking_holds_on_draw:

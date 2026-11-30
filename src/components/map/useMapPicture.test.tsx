@@ -45,6 +45,7 @@ describe('useMapPicture', () => {
       getBounds: () => ({ getNorth: () => 43, getSouth: () => 42, getEast: () => -92, getWest: () => -93 }),
       getZoom: vi.fn(() => 11),
       addSource: vi.fn<(id: string, options: { tiles: string[] }) => void>(),
+      removeSource: vi.fn(),
       addLayer: vi.fn(),
       setStyle: vi.fn(),
     };
@@ -122,6 +123,15 @@ describe('useMapPicture', () => {
     expect(fetchMock.mock.calls.filter(([url]) => url.pathname.endsWith('createSession'))).toHaveLength(1);
     expect(result.current.retryGoogle).toBeUndefined();
     expect(result.current.mapStyle).toBe(style);
+
+    act(() => { for (let index = 0; index < 3; index++) result.current.onError(event); });
+    expect(result.current.displayedPicture).toBe('usda');
+    act(() => result.current.selectPicture('satellite'));
+    positionedMap.getSource.mockReturnValueOnce(source);
+    act(() => result.current.selectPicture('google'));
+    expect(positionedMap.removeSource).toHaveBeenCalledWith(GOOGLE_PICTURE_SOURCE_ID);
+    await waitFor(() => expect(result.current.displayedPicture).toBe('google'));
+    expect(fetchMock.mock.calls.filter(([url]) => url.pathname.endsWith('createSession'))).toHaveLength(1);
   });
 
   it('keeps the browser preference when Google is configured', () => {

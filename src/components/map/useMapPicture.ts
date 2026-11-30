@@ -72,6 +72,12 @@ function isActiveMapboxError(event: MapPictureErrorEvent, picture: MapPicture | 
   return !url || url.startsWith(mapboxTileTemplate(picture, '').split('/tiles/')[0] + '/');
 }
 
+function isUsdaRequestFailure(error: MapPictureErrorEvent['error']): boolean {
+  // MapLibre reports transport errors as status 0 and suppresses aborted tile loads.
+  const status = error?.status ?? error?.statusCode;
+  return status === 0 || (status !== undefined && status >= 400 && status < 600);
+}
+
 function listenForViewportUpdates(map: MapLibreMap, update: () => void): () => void {
   // react-map-gl suppresses moveend when it commits camera props.
   map.on('moveend', update);
@@ -103,6 +109,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
   const usdaErrorsRef = useRef<number[]>([]);
   const choice = useRef(requestedPicture);
   const failedProviders = useRef(new Set<PictureProvider>());
+  const failedGoogleRaster = useRef(false);
   const fallbackNotice = useRef<string | null>(null);
   const googleIntent = useRef(googleAvailable && requestedPicture === 'google');
   const googleRequest = useRef<AbortController | undefined>(undefined);
@@ -120,6 +127,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
     if (failedProviders.current.has(failed)) return;
     stopWatching();
     failedProviders.current.add(failed);
+    if (failed === 'google') failedGoogleRaster.current = true;
     if (failed === 'google' && choice.current === 'google') setCanRetryGoogle(true);
     const next = nextMapPicture(choice.current, failedProviders.current, mapboxAvailable, googleAvailable);
     const loadsGoogle = next === 'google';
@@ -218,10 +226,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
   const onError = useCallback((event: MapPictureErrorEvent) => {
     if (event.sourceId === GOOGLE_PICTURE_SOURCE_ID) return onGoogleTileError(event.error);
     if (event.sourceId === 'crx-usda-picture') {
-      const status = event.error?.status ?? event.error?.statusCode;
-      // MapLibre reports transport errors as status 0 and suppresses aborted tile loads.
-      const requestFailed = status === 0 || (status !== undefined && status >= 400 && status < 600);
-      if (displayedRef.current !== 'usda' || (googleAvailable && !requestFailed)) return;
+      if (displayedRef.current !== 'usda' || (googleAvailable && !isUsdaRequestFailure(event.error))) return;
       if (recordRecentError(usdaErrorsRef.current)) {
         if (googleAvailable) failPicture('usda');
         else setNotice(USDA_UNAVAILABLE_NOTICE);
@@ -234,8 +239,9 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
 
   const selectPicture = useCallback((picture: MapPicture) => {
     if (printMode || (picture === 'google' ? !googleAvailable : picture !== 'usda' && !mapboxAvailable)) return;
-    if (picture === 'google' && failedProviders.current.has('google') && mapRef.current) {
+    if (picture === 'google' && failedGoogleRaster.current && mapRef.current) {
       // Drop this map's failed tile cache without invalidating the other maps' Google session.
+      failedGoogleRaster.current = false;
       watch.reset();
       removeGoogleRaster(mapRef.current);
     }

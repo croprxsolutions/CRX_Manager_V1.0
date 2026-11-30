@@ -53,6 +53,8 @@ const ref = (n) => { assert.ok(IDS[n], `fixture id ${n} not read`); return `'${I
 // ... and the margin the fixture order line stores (56.25 %) and the tier margin the governed price gives (0.5625...).
 const LEAKS = ['431.79', '43179', '555.21', '55521', '863.58', '86358', '1110.42', '111042', '56.25', '0.5625'];
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+// Any JSON field named for cost, margin or profit (whatever the value's spelling).
+const COST_KEY = /"[a-z_]*(cost|margin|profit)[a-z_]*"\s*:/i;
 const leaks = (text) => LEAKS.filter((x) => text.replace(UUID, '').includes(x));
 const ROLE_REFUSAL = /INSUFFICIENT_ROLE|NOT_AUTHORIZED|Permission denied|Access denied|Admin access required|admin|not authorized|requires|only active|role/i;
 
@@ -299,14 +301,15 @@ function main() {
   const bodiesAfter = bodies();
   const changed = Object.keys(bodiesAfter).filter((k) => bodiesBefore[k] !== bodiesAfter[k]).sort();
   const pinned = [...candidate.matchAll(/^\s+\('(public\.[^']+)', '[0-9a-f]{32}'\)/gm)].map((m) => m[1].replace(/^public\./, ''));
-  const expected = [...new Set(pinned)].concat(['is_billing_staff()', 'is_office()', 'require_admin_sales_rep_or_office()', 'require_billing_staff()']).sort();
+  const UNCHANGED_PIN = '_get_ar_aging_impl_20270316(date,uuid)';  // pinned, not replaced (the aging wrappers read it)
+  const expected = [...new Set(pinned)].filter((sig) => sig !== UNCHANGED_PIN).concat(['is_billing_staff()', 'is_office()', 'require_admin_sales_rep_or_office()', 'require_billing_staff()']).sort();
   assert.deepEqual(changed, expected, 'M8 changes exactly the pinned bodies and adds the four helpers');
-  assert.equal(new Set(pinned).size, 39, 'the preflight pins 39 bodies');
+  assert.equal(new Set(pinned).size, 40, 'the preflight pins 39 replaced bodies and one relied-on body');
   const repCost = new Set(scalar(`SELECT COALESCE(string_agg(DISTINCT proname, ',' ORDER BY proname), '') FROM pg_proc
     WHERE pronamespace = 'public'::regnamespace AND ${REP_COST}`).split(',').filter(Boolean));
   const repCostChanged = changed.map((sig) => sig.slice(0, sig.indexOf('('))).filter((n) => repCost.has(n));
   for (const f of repCostChanged) assert.ok(REVIEWED_REP_COST.has(f), `${f} mixes cost with a rep branch and now lets office in: review it`);
-  console.log(`[bodies] ${changed.length} changed (${new Set(pinned).size} re-created + 4 helpers); rep+cost bodies office now passes: ${repCostChanged.join(', ') || 'none'}`);
+  console.log(`[bodies] ${changed.length} changed (${new Set(pinned).size - 1} re-created + 4 helpers); rep+cost bodies office now passes: ${repCostChanged.join(', ') || 'none'}`);
   // Mason assigns the role in Settings (admin_update_profile, as the signed-in admin); nobody else can.
   assert.match(setRole(OFFICE, 'office', 'm8-self-role'), /^P0001\|Permission denied/, 'a driver cannot make themselves office');
   assert.match(setRole(ADMIN, 'office', 'm8-role', true), /^ok\|.*"success" ?: ?true/, 'the admin assigns the office role');
@@ -327,6 +330,8 @@ function main() {
     }
     // The prover's own stored_cost note (read as postgres) is not part of what office got back.
     const leaked = leaks(v.replace(/ stored_cost=\d+$/, ''));
+    const keyed = name === 'detailed_statement' ? v.replaceAll('"total_cost_cents"', '"total_billed_cents"') : v;
+    if (cls(v) === 'allowed' && COST_KEY.test(keyed)) failures.push(`${name}/office: a cost, margin or profit field: ${v.slice(0, 200)}`);
     if (leaked.length) failures.push(`${name}/office: shows cost or profit (${leaked.join(', ')}): ${v.slice(0, 200)}`);
   }
   // The group post's gate lets office through to the same answer an admin gets.
@@ -342,7 +347,8 @@ function main() {
     }
   }
   // The stock read gives office the product's row, with no cost field in it.
-  if (!/"product_id": "7c7a0000-0000-4000-8000-00000000b8d1"/.test(after['inventory_position/office']) || /cost|margin|profit/i.test(after['inventory_position/office'])) {
+  if (!after['customer_aging/office'].includes(C)) failures.push(`customer_aging/office has no row for the customer: ${after['customer_aging/office'].slice(0, 160)}`);
+  if (!new RegExp(`"product_id":\\s*"${P}"`).test(after['inventory_position/office']) || COST_KEY.test(after['inventory_position/office'])) {
     failures.push(`inventory_position/office: ${after['inventory_position/office'].slice(0, 200)}`);
   }
   if (!/ status=posted$/.test(after['batch_post/office'])) failures.push(`batch_post/office: ${after['batch_post/office']}`);
@@ -360,6 +366,17 @@ function main() {
   assert.match(run(reverse, ['-1']).stderr, /M8_OFFICE_REVERSE: a profile still has the office role/, 'reverse refuses while office is assigned');
   assert.match(run(reverse).stderr, /M8_OFFICE_REVERSE: run this file as one transaction/, 'autocommit reverse must refuse');
   assert.match(setRole(ADMIN, 'driver', 'm8-unrole', true), /^ok\|.*"success" ?: ?true/);
+  // Sol delta HIGH 4 (red first): a later change to a pinned body's security mode, or to an M8 helper, stops the
+  // rollback, so it never puts back an older definition over a newer one.
+  assert.equal(run('ALTER FUNCTION public.get_ar_aging(date) SECURITY INVOKER;').status, 0);
+  assert.match(run(reverse, ['-1']).stderr, /M8_OFFICE_REVERSE: not the M8 body/, 'reverse refuses a pinned body made SECURITY INVOKER after M8');
+  assert.equal(run('ALTER FUNCTION public.get_ar_aging(date) SECURITY DEFINER;').status, 0);
+  assert.equal(run("ALTER FUNCTION public.is_billing_staff() SET work_mem = '64kB';").status, 0);
+  assert.match(run(reverse, ['-1']).stderr, /M8_OFFICE_REVERSE: an M8 helper changed since M8/, 'reverse refuses a helper changed after M8');
+  assert.equal(run('ALTER FUNCTION public.is_billing_staff() RESET work_mem;').status, 0);
+  // Grant order is not a change: the same EXECUTE grants re-issued in another order still match.
+  assert.equal(run(`REVOKE ALL ON FUNCTION public.get_ar_aging(date) FROM authenticated, service_role;
+    GRANT EXECUTE ON FUNCTION public.get_ar_aging(date) TO service_role; GRANT EXECUTE ON FUNCTION public.get_ar_aging(date) TO authenticated;`).status, 0);
   const back = run(reverse, ['-1']);
   assert.equal(back.status, 0, `reverse must apply:\n${back.stderr}`);
   assert.match(setRole(ADMIN, 'office', 'm8-after-reverse'), /^ok\|.*"error" ?: ?"Invalid role/, 'after the reverse Settings refuses office again');

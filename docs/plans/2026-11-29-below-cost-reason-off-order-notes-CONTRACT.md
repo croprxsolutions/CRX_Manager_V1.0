@@ -137,6 +137,10 @@ Disproved or not a change of this PR (evidence):
   the reverse is for before PR 2 or after rolling it back.
 - 38: the prover commits each transaction (the deferred check fires at COMMIT) and reads the rows afterwards.
 
+## Settled for Luna
+
+- Deferred, not this PR: an unmarked reason (no ` [shown:]` marker, from the deployed screen or any older caller) still approves without binding to the shown list. Deliberate rollout settled in the #2617 contract (findings 24, 42, 43; Mason 2026-11-26): unmarked reasons keep working until the screen sends the marker (PR 2 of #2742); requiring the marker is #2691. This migration does not widen it: the same unmarked reason was accepted before it.
+
 ## Open business decisions
 
 None blocking. Follow-up for Mason (not needed for this PR): older orders saved before this change may still carry an

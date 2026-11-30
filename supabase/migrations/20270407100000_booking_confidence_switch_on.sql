@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270323140000_booking_confidence_switch_on
+-- 20270407100000_booking_confidence_switch_on
 -- Booking confidence switch-on: Firm / Maybe / Just quoting (Mason's rules, 2026-11-20,
 -- docs/plans/2026-11-20-booking-confidence-rules.md; plan approved by Taha 2026-11-30).
 -- STATUS: NOT APPLIED. Main restamps at merge time.

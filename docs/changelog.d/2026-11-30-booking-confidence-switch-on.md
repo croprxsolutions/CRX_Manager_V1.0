@@ -1,6 +1,6 @@
 ## 2026-11-30 - Booking confidence switch-on: Firm / Maybe / Just quoting (Mason's rules, 2026-11-20)
 
-- Migration `20270323140000_booking_confidence_switch_on.sql` (local candidate, not applied; main restamps at merge).
+- Migration `20270407100000_booking_confidence_switch_on.sql` (local candidate, not applied; main restamps at merge).
 - Levels: a booking section is Firm, Maybe or blank (shown as Just quoting). Likely is gone: existing Likely sections become Maybe (logged). The save refuses any other level (`CONFIDENCE_INVALID`).
 - One-time switch-on (rule 7): a blank section of a sent or revised booking that still owes something becomes Firm if the booking has the Planned switch on, else Maybe, tagged "set at switch-on" (`quote_sections.confidence_set_at_switch_on`). Drafts, levels already chosen and fully drawn sections stay as they are.
 - Holds follow Firm (D3, C2): only the Firm sections of a sent or revised booking hold booked minus drawn. A draft holds nothing until it is sent; Maybe and Just quoting never hold. The Planned switch no longer decides holds (spray jobs still need it). A job draw comes off its own section; other draws come off Maybe and blank lines first, latest-needed first (rule 9, the order `get_purchasing_plan` uses). Holds re-sync on every save, on Send / Revise / back to draft, on delete or restore, and on every booking draw. Only booking holds (`crop_program`) are rebuilt or released by this path.

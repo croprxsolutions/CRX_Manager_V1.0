@@ -1,11 +1,11 @@
 /**
- * Contract for 20270315170000_return_credit_invoice_line (A2). The behaviour is proven on the real schema by
+ * Contract for 20270409110000_return_credit_invoice_line (A2). The behaviour is proven on the real schema by
  * scripts/smoke/prove-return-credit-invoice-line-real-schema.mjs; this pins the shape the proof relies on.
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-const MIGRATION = readFileSync('supabase/migrations/20270315170000_return_credit_invoice_line.sql', 'utf8');
+const MIGRATION = readFileSync('supabase/migrations/20270409110000_return_credit_invoice_line.sql', 'utf8');
 
 function body(name: string): string {
   const start = MIGRATION.indexOf(`FUNCTION public.${name}(`);
@@ -14,7 +14,7 @@ function body(name: string): string {
   return MIGRATION.slice(open, MIGRATION.indexOf('$function$;', open + 13));
 }
 
-describe('20270315170000 a return credits the exact posted invoice line', () => {
+describe('20270409110000 a return credits the exact posted invoice line', () => {
   it('runs as one transaction, needs #2066 first, and pins the four bodies it re-emits', () => {
     expect(MIGRATION).toContain('RETURN_CREDIT_INVOICE_LINE_NOT_IN_TRANSACTION');
     expect(MIGRATION).toContain('must be applied first');

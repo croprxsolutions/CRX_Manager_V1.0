@@ -1,6 +1,6 @@
 -- Written 2026-11-27. STATUS: NOT APPLIED (staging candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270315170000_return_credit_invoice_line.md.
--- Re-read the live ledger before applying. Applies after #2066 (20270315140000_return_tax_change_credit) and ships
+-- docs/reference/migrations.d/20270409110000_return_credit_invoice_line.md.
+-- Re-read the live ledger before applying. Applies after #2066 (20270409100000_return_tax_change_credit) and ships
 -- with it (v0.2.2).
 --
 -- WHY (A2; Mason, 25 Nov, decision log 2026-11-25-taha-review-a2-return-credit-from-invoice-line): a return credited
@@ -89,7 +89,7 @@ BEGIN
   IF to_regprocedure('public._return_order_price_lot_price(uuid,uuid,uuid,uuid,numeric)') IS NULL
      OR NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
                      AND table_name = 'return_items' AND column_name = 'priced_from') THEN
-    RAISE EXCEPTION 'RETURN_CREDIT_INVOICE_LINE_PREFLIGHT: #2066 (20270315140000_return_tax_change_credit) must be applied first';
+    RAISE EXCEPTION 'RETURN_CREDIT_INVOICE_LINE_PREFLIGHT: #2066 (20270409100000_return_tax_change_credit) must be applied first';
   END IF;
   -- The four SECURITY DEFINER functions re-emitted below, exactly as #2066 (and staging) left them.
   SELECT string_agg(f.name, ', ') INTO v_bad

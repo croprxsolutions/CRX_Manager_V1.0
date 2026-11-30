@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270315170000_return_credit_invoice_line.sql: A2 (a return credits the exact posted invoice
+ * Real-schema proof for 20270409110000_return_credit_invoice_line.sql: A2 (a return credits the exact posted invoice
  * line it reverses) and decision 17 (a damaged line doesn't go back to stock by default).
  *
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
@@ -25,7 +25,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { NAME, ROOT, USERS, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270315170000_return_credit_invoice_line.sql';
+const CANDIDATE = '20270409110000_return_credit_invoice_line.sql';
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
 const NEW_CHAIN = 'smoke-return-credit-invoice-line.sql';
 const TAX_CHAIN = 'smoke-return-tax-change.sql';

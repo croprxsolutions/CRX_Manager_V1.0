@@ -192,6 +192,13 @@ describe('fetchPreviousApplications', () => {
   });
 
   it('does not fetch maps when the print options exclude map pages', async () => {
+    mockFrom.mockReturnValueOnce({
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({
+          abortSignal: vi.fn().mockResolvedValue({ data: [], count: 0, error: null }),
+        }),
+      }),
+    });
     const data: ApplicatorSheetData = {
       job_number: 'JOB-2026-001',
       customers: [],

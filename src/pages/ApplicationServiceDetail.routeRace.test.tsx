@@ -377,7 +377,7 @@ describe('ApplicationServiceDetail route changes', () => {
     expect(screen.getByText('Farm A')).toBeTruthy();
   });
 
-  it('reports a rejected overrides read and leaves the detail page without an editable form', async () => {
+  it('reports a rejected overrides read on the card and keeps the service editable', async () => {
     const serviceReads = new Map([
       ['service-a', deferred<{ data: ServiceRow; error: null }>()],
     ]);
@@ -402,13 +402,15 @@ describe('ApplicationServiceDetail route changes', () => {
       overrideReads.get('service-a')?.reject(new Error('override read failed'));
     });
 
-    await waitFor(() => expect(router.state.location.pathname).toBe('/application-services'));
-    expect(screen.queryByLabelText(/Service Name/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+    expect(await screen.findByText("Couldn't load customer overrides — reload to try again.")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    expect(router.state.location.pathname).toBe('/application-services/service-a');
+    expect(screen.getByLabelText(/Service Name/)).toHaveValue('Service A');
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeTruthy();
     expect(mocks.captureException).toHaveBeenCalledWith(expect.any(Error), {
-      extra: { context: 'load_application_service_detail', serviceId: 'service-a' },
+      extra: { context: 'load_application_service_overrides', serviceId: 'service-a' },
     });
-    expect(mocks.toast).toHaveBeenCalledWith('error', 'Failed to load application service');
+    expect(mocks.toast).not.toHaveBeenCalledWith('error', 'Failed to load application service');
   });
 
   it('ignores late service and override reads and saves the current service values', async () => {
@@ -467,7 +469,7 @@ describe('ApplicationServiceDetail route changes', () => {
     expect(screen.getByLabelText(/Service Name/)).toHaveValue('Service B');
     expect(screen.getByText('Farm B')).toBeTruthy();
     expect(screen.queryByText('Farm A')).toBeNull();
-    expect(mocks.loadBilling).not.toHaveBeenCalledWith('service-a');
+    expect(mocks.loadBilling).not.toHaveBeenCalledWith('service-a', true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({
@@ -479,9 +481,41 @@ describe('ApplicationServiceDetail route changes', () => {
       p_cost_per_acre_cents: 800,
       p_service_id: 'service-b',
     }, {
-      billsCustomer: false,
-      outsideVendorId: 'vendor-b',
-      clearOutsideVendor: false,
+      billsCustomer: null, outsideVendorId: null, clearOutsideVendor: false,
     }, 'retry-key-service-b', true));
+  });
+
+  it('asks before leaving with an unsaved customer override draft', async () => {
+    const serviceReads = new Map([
+      ['service-a', deferred<{ data: ServiceRow; error: null }>()],
+    ]);
+    const overrideReads = new Map([
+      ['service-a', deferred<{ data: Array<{ id: string; customer: { farm_name: string }; rate_per_acre_cents: number; season: number }>; error: null }>()],
+    ]);
+    mocks.from.mockImplementation((table: string) => routeOverrides(table, serviceReads, overrideReads));
+    mocks.loadBilling.mockResolvedValue({
+      available: true,
+      billsCustomer: true,
+      outsideVendorId: '',
+      existingVendor: null,
+      activeVendors: [],
+    });
+    mocks.rpc.mockResolvedValue({ data: [{ service_id: 'service-a', cost_per_acre_cents: '800' }], error: null });
+
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    const { router } = renderDetail(<ApplicationServiceDetail />);
+    await act(async () => {
+      serviceReads.get('service-a')?.resolve({ data: routeRow('service-a', 'Service A', 1500, true, 1), error: null });
+      overrideReads.get('service-a')?.resolve({ data: [], error: null });
+    });
+
+    await screen.findByLabelText(/Service Name/);
+    fireEvent.change(screen.getByPlaceholderText('Optional note'), { target: { value: 'Draft override' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to application services' }));
+
+    expect(await screen.findByText('The changes you made on this page will be lost.')).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/application-services/service-a');
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByPlaceholderText('Optional note')).toHaveValue('Draft override');
   });
 });

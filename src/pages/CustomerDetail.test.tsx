@@ -558,6 +558,58 @@ describe('CustomerDetail stale whole-record save', () => {
     expect(screen.queryByText('Outstanding')).not.toBeInTheDocument();
   });
 
+  describe('a sales rep (X8: own customers by commission split)', () => {
+    afterEach(() => { mockProfile.current = { id: 'admin-1', role: 'admin', full_name: 'Admin' }; });
+
+    function repFinancials(reply: { data: unknown; error: unknown }) {
+      mockProfile.current = { id: 'rep-1', role: 'sales_rep', full_name: 'Rep One' };
+      mockFrom.mockImplementation((table: string) => {
+        if (table === 'customers') return customerQuery(() => original);
+        return query({ data: [], error: null });
+      });
+      mockRpc.mockImplementation((name: string) => {
+        if (name === 'get_customer_ar_aging') return Promise.resolve(reply);
+        if (name === 'get_ar_aging') return { eq: () => Promise.resolve({ data: null, error: { message: 'Permission denied: requires admin role' } }) };
+        return Promise.resolve({ data: [], error: null });
+      });
+    }
+
+    it("sees an own customer's balance and aging, not the load error", async () => {
+      repFinancials({ data: [{ customer_id: 'customer-1', farm_name: 'Original Farm', current_amount: 1000, days_30: 250, days_60: 0, days_90: 0, over_90: 0, total_outstanding: 1250, prepay_balance_cents: 0, open_credit_cents: 0, unavailable_reason: null }], error: null });
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('$1,250.00')).toBeInTheDocument();
+      expect(screen.getByText('Aging')).toBeInTheDocument();
+      expect(screen.queryByText('Financials could not be loaded. Reload the page to try again.')).not.toBeInTheDocument();
+      expect(mockRpc).toHaveBeenCalledWith('get_customer_ar_aging', { p_customer_id: 'customer-1' });
+      expect(mockRpc).not.toHaveBeenCalledWith('get_ar_aging', expect.anything());
+    });
+
+    it("on another rep's customer says the balance is not shown, not the load error and not $0", async () => {
+      repFinancials({ data: null, error: { message: 'CUSTOMER_SCOPE_DENIED', code: 'P0001' } });
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Not shown')).toBeInTheDocument();
+      expect(screen.getByText("Shown to the reps on this customer's commission split and to admins")).toBeInTheDocument();
+      expect(screen.queryByText('Financials could not be loaded. Reload the page to try again.')).not.toBeInTheDocument();
+      expect(screen.getByText('Outstanding').parentElement?.textContent).not.toContain('$');
+      expect(screen.queryByText('Credit Utilization')).not.toBeInTheDocument();
+    });
+
+    it('still says the financials could not be loaded when the read fails for another reason', async () => {
+      repFinancials({ data: null, error: { message: 'boom' } });
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Financials could not be loaded. Reload the page to try again.')).toBeInTheDocument();
+    });
+  });
+
   it('reloads the financials tab when the route switches customers without remounting the page', async () => {
     // The financials tab caches its fetch in a ref. CustomerDetail is not
     // remounted when only :id changes, so before this guard existed the tab

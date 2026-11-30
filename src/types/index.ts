@@ -863,11 +863,14 @@ export interface QuoteSection {
   /** 20270127110000; absent before that migration. */
   timing?: BookingTiming | null;
   confidence?: BookingConfidence | null;
+  /** True while the level is the one the one-time switch-on set (until a rep changes or reviews it). */
+  confidence_set_at_switch_on?: boolean;
 }
 
 /** A booking section's timing and confidence picks (quote_sections CHECKs, 20270127110000). */
 export type BookingTiming = 'pre_plant' | 'in_season' | 'late_summer';
-export type BookingConfidence = 'firm' | 'likely' | 'maybe';
+/** NULL = Just quoting (counts nothing). Firm buys and holds once sent; Maybe is a planning total only. */
+export type BookingConfidence = 'firm' | 'maybe';
 
 /** The last price charged to a customer for one product (get_last_charged_prices, To-Do 0.3). */
 export interface LastChargedPrice {

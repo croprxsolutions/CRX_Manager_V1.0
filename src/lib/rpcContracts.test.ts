@@ -2953,6 +2953,9 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   // (20270126110000 renamed it, so no generated type carries it yet); keyed by complete_delivery's p_idempotency_key.
   // Prune once the generated types carry it.
   '_complete_delivery_authorized_impl_20270122',
+  // 20270323130000 (week 4 item 5, local candidate): admin-only setter of a sale's rep; check_idempotency_intent,
+  // save_idempotency and the replay receipt. Prune once the generated types carry it.
+  'set_order_salesman',
 ]);
 
 /**
@@ -2970,6 +2973,14 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private helper (20270317200000, X9): API-role EXECUTE is revoked; pins a return line\'s held units only inside the keyed create_return, receive_return and issue_return_credit (and the cancel trigger), under their line locks',
   _return_frees_units_reprice_peers_20270317:
     'returns update trigger (20270317200000, X9): API-role EXECUTE is revoked; re-prices the other open returns of a line only inside the keyed cancel_return and reject_return (or a return deleted), under the order and line locks',
+  // Booking confidence switch-on (local candidate 20270323140000): trigger functions, never RPCs.
+  _sync_booking_holds_on_status:
+    'AFTER UPDATE OF status row trigger on quotes moving into or out of sent/revised: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds), so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+  _sync_booking_holds_on_draw:
+    'AFTER INSERT/UPDATE/DELETE row trigger on quote_product_draws: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds) inside the keyed draw, cancel or void, so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+  // Audit 2026-11-30 on #2645 (local candidate 20270319120000): trigger function, never an RPC.
+  _quote_draws_bump_booking_version:
+    'AFTER ROW trigger on quote_product_draws: touches the open booking (updated_at, so its row_version moves) when a draw changes, inside the writer\'s own keyed transaction, so a replay of that writer touches nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   carry_last_size_document_reports:
     'membership update trigger (20270306170000): transfers reports inside the keyed move only, with API-role EXECUTE revoked',
   _process_brand_document_links:
@@ -2992,6 +3003,9 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _sync_product_vendor_copy:
     "private product-copy synchronizer called by sync_product_vendor_from_links trigger; live catalog denies EXECUTE to anon, authenticated, and service_role",
 
+  // 20270323130000 (week 4 item 5, local candidate): trigger function, never an RPC.
+  _quote_rollover_rep_20270125:
+    'BEFORE INSERT row trigger on quotes: when rollover_quote_to_season\'s transaction-local marker names a source quote, records the new quote in quote_rollover_sources and fills a blank or inactive rep from the source; a retried rollover inserts a new quote, so nothing is written twice for one quote; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4a sales tax (local candidate 20270109100200): trigger function, never an RPC.
   _sales_tax_record_rate_20261231:
     'AFTER INSERT / UPDATE OF invoice_type row trigger on invoices: records a taxed sale\'s draft at the Settings rate once (ON CONFLICT DO NOTHING), and re-records only when a draft really switches type, so a replay writes nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',

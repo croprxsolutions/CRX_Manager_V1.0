@@ -43,6 +43,10 @@ export interface CRXMapProps {
 const DEFAULT_CENTER: [number, number] = [-89.0, 40.0];
 const DEFAULT_ZOOM = 7;
 
+function resolveBoundsOptions({ padding = 60, maxZoom = 16 }: NonNullable<CRXMapProps['boundsOptions']> = {}) {
+  return { padding, maxZoom };
+}
+
 export default function CRXMap({
   center = DEFAULT_CENTER,
   zoom = DEFAULT_ZOOM,
@@ -67,8 +71,7 @@ export default function CRXMap({
     latitude: center[1],
     zoom,
   });
-  const padding = boundsOptions?.padding ?? 60;
-  const maxZoom = boundsOptions?.maxZoom ?? 16;
+  const { padding, maxZoom } = resolveBoundsOptions(boundsOptions);
   const mapPicture = useMapPicture({ token: MAPBOX_TOKEN, googleToken: import.meta.env.VITE_GOOGLE_MAP_TILES_KEY, baseLayer, printMode });
   const attachPictureMap = mapPicture.onMapLoad;
   const handlePictureError = mapPicture.onError;

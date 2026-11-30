@@ -55,6 +55,14 @@ function recordRecentError(times: number[]): boolean {
   return recent.length >= 3;
 }
 
+function readGoogleViewport(map: MapLibreMap, key: string, session: GoogleTileSession) {
+  const box = map.getBounds();
+  const zoom = Math.round(map.getZoom() + Math.log2(512 / session.tileSize));
+  return getGoogleTileViewport(key, session, Math.min(22, Math.max(0, zoom)), {
+    north: box.getNorth(), south: box.getSouth(), east: box.getEast(), west: box.getWest(),
+  });
+}
+
 export function useMapPicture({ token, googleToken, baseLayer = 'satellite', printMode = false }: UseMapPictureOptions): UseMapPictureResult {
   const mapboxToken = token || undefined;
   const mapboxAvailable = !!mapboxToken;
@@ -123,13 +131,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
     try {
       let session = await getGoogleTileSession(googleToken, rejected);
       if (!isCurrent()) return;
-      const viewportFor = (current: GoogleTileSession) => {
-        const box = map.getBounds();
-        const zoom = Math.round(map.getZoom() + Math.log2(512 / current.tileSize));
-        return getGoogleTileViewport(googleToken, current, Math.min(22, Math.max(0, zoom)), {
-          north: box.getNorth(), south: box.getSouth(), east: box.getEast(), west: box.getWest(),
-        });
-      };
+      const viewportFor = (current: GoogleTileSession) => readGoogleViewport(map, googleToken, current);
       const viewport = await viewportFor(session).catch(async (error: unknown) => {
         if (!(error instanceof GoogleTileRequestError) || !isCurrent()) throw error;
         if (error.expired && !renewedGoogle.current) {

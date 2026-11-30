@@ -24,7 +24,8 @@ BEGIN
                  WHERE table_schema = 'public' AND table_name = 'vendors' AND column_name = 'is_customer_source')
      OR to_regprocedure('public.confirm_field_load(uuid,uuid,text,numeric,numeric,numeric,text,uuid[],jsonb,text)') IS NOT NULL
      OR to_regprocedure('public.get_new_job_stock_path()') IS NOT NULL
-     OR to_regprocedure('public.get_field_vendor_names(uuid[])') IS NOT NULL THEN
+     OR to_regprocedure('public.get_field_vendor_names(uuid[])') IS NOT NULL
+     OR to_regprocedure('public._cost_step2_job_chemicals(uuid,jsonb,text)') IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_LOADS_PREFLIGHT: slice 2.1 objects already exist';
   END IF;
 
@@ -2412,7 +2413,8 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._job_edit_version(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE OR REPLACE FUNCTION public._cost_step2_job_chemicals(p_job_id uuid, p_chemicals jsonb)
+DROP FUNCTION IF EXISTS public._cost_step2_job_chemicals(uuid,jsonb);
+CREATE OR REPLACE FUNCTION public._cost_step2_job_chemicals(p_job_id uuid, p_chemicals jsonb, p_stock_path text)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -2435,11 +2437,7 @@ DECLARE
   v_factor numeric;
 BEGIN
   IF jsonb_typeof(p_chemicals) IS DISTINCT FROM 'array' THEN RETURN p_chemicals; END IF;
-  IF p_job_id IS NULL THEN
-    v_batch := public._field_batch_stock_path() = 'batch';
-  ELSE
-    SELECT j.stock_path = 'batch' INTO v_batch FROM public.jobs j WHERE j.id = p_job_id;
-  END IF;
+  v_batch := COALESCE(p_stock_path = 'batch', false);
   FOR v_chem IN SELECT e.value FROM jsonb_array_elements(p_chemicals) WITH ORDINALITY AS e(value, ord) ORDER BY e.ord
   LOOP
     IF jsonb_typeof(v_chem) IS DISTINCT FROM 'object' THEN v_out := v_out || jsonb_build_array(v_chem); CONTINUE; END IF;
@@ -2487,7 +2485,7 @@ BEGIN
   RETURN v_out;
 END;
 $function$;
-REVOKE ALL ON FUNCTION public._cost_step2_job_chemicals(uuid,jsonb) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._cost_step2_job_chemicals(uuid,jsonb,text) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public._save_job_cost_step2_batch_impl(
   p_job_id uuid, p_job_payload jsonb, p_fields jsonb, p_chemicals jsonb,
@@ -3880,7 +3878,7 @@ BEGIN
       v_result := public._save_job_cost_step2_batch_impl(p_job_id, p_job_payload, p_fields, v_chemicals, p_performed_by, p_idempotency_key);
     ELSE
       v_result := public._save_job_cost_step2_batch_impl(p_job_id, p_job_payload, p_fields,
-        public._cost_step2_job_chemicals(p_job_id, v_chemicals), p_performed_by, p_idempotency_key);
+        public._cost_step2_job_chemicals(p_job_id, v_chemicals, v_stock_path), p_performed_by, p_idempotency_key);
     END IF;
     IF p_job_id IS NOT NULL THEN
       DELETE FROM public._field_batch_vendor_reuse_scope
@@ -3890,7 +3888,7 @@ BEGIN
     v_result := public._save_job_cost_step2_impl(p_job_id, p_job_payload, p_fields, v_chemicals, p_performed_by, p_idempotency_key);
   ELSE
     v_result := public._save_job_cost_step2_impl(p_job_id, p_job_payload, p_fields,
-      public._cost_step2_job_chemicals(p_job_id, v_chemicals), p_performed_by, p_idempotency_key);
+      public._cost_step2_job_chemicals(p_job_id, v_chemicals, v_stock_path), p_performed_by, p_idempotency_key);
   END IF;
   IF v_completed AND EXISTS (
        (SELECT product_id, quantity, unit, customer_supplied, source_vendor_id FROM jsonb_to_recordset(v_before)
@@ -4057,6 +4055,20 @@ BEGIN
        IS DISTINCT FROM '4c4dc8fb15794c7dcc6e2fe81e9cd6ec' THEN
     RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: batch save implementation differs from its literal reviewed body';
   END IF;
+  IF (SELECT count(*) FROM pg_proc p
+       WHERE p.pronamespace = 'public'::regnamespace AND p.proname = '_cost_step2_job_chemicals') IS DISTINCT FROM 1
+     OR to_regprocedure('public._cost_step2_job_chemicals(uuid,jsonb)') IS NOT NULL
+     OR to_regprocedure('public._cost_step2_job_chemicals(uuid,jsonb,text)') IS NULL THEN
+    RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: cost helper must have exactly one stock-path-aware overload';
+  END IF;
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
+       WHERE p.oid = 'public._cost_step2_job_chemicals(uuid,jsonb,text)'::regprocedure)
+       IS DISTINCT FROM 'b49d29cba52d5625bf26945e996b831d'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
+          WHERE p.oid = 'public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)'::regprocedure)
+       IS DISTINCT FROM '99e4c69b930256bcc2207439d878f4b7' THEN
+    RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: save_job or its cost helper differs from the resolved stock-path implementation';
+  END IF;
   IF EXISTS (SELECT 1 FROM (VALUES
       ('public.confirm_field_load(uuid,uuid,text,numeric,numeric,numeric,text,uuid[],jsonb,text)'),
       ('public.add_to_field_load(uuid,uuid,jsonb,text)'),
@@ -4128,7 +4140,7 @@ BEGIN
       ('public._refuse_batch_job_completion_without_field_review()'),
       ('public._job_edit_version(uuid)'),
       ('public._save_job_cost_step2_batch_impl(uuid,jsonb,jsonb,jsonb,uuid,text)'),
-      ('public._cost_step2_job_chemicals(uuid,jsonb)')) AS h(signature)
+      ('public._cost_step2_job_chemicals(uuid,jsonb,text)')) AS h(signature)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(h.signature)
    WHERE p.oid IS NULL OR NOT p.prosecdef OR p.proowner <> 'postgres'::regrole
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

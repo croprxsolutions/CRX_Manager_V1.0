@@ -16350,7 +16350,7 @@ export type Database = {
         Returns: Json
       }
       _cost_step2_job_chemicals: {
-        Args: { p_chemicals: Json; p_job_id: string }
+        Args: { p_chemicals: Json; p_job_id: string; p_stock_path: string }
         Returns: Json
       }
       _cost_step2_product_cost_cents: {

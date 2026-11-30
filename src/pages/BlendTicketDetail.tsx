@@ -879,20 +879,20 @@ export function BlendTicketDetail() {
         // (BELOW_COST_APPROVAL_STALE) instead of billing lines the admin never saw.
         // #2743: a ticket with $0 lines and other below-cost lines asks again with a list of every line, which
         // carries no $0 list, so later retries in this click keep sending the $0 lines the first window approved.
-        let approvedZeroLines: NonNullable<Parameters<Parameters<typeof runWithBelowCostApproval>[0]>[1]>['zero_lines'] = [];
-        const { data, error } = await runWithBelowCostApproval((reason, detail) => {
+        type ApprovalDetail = Parameters<Parameters<typeof runWithBelowCostApproval>[0]>[1];
+        let approvedZeroLines: NonNullable<ApprovalDetail>['zero_lines'] = [];
+        const zeroLinesToSend = (detail: ApprovalDetail) => {
           if (detail?.zero_lines?.length) approvedZeroLines = detail.zero_lines;
-          return supabase.rpc('create_invoice_from_blend_ticket', withBelowCostReason('create_invoice_from_blend_ticket', {
-            p_blend_ticket_id: ticket.id,
-            p_created_by: profile.id,
-            p_idempotency_key: key,
-            ...(reason ? {
-              p_approved_zero_lines: approvedZeroLines.map(({ line_id, product_id, kind, cost_cents, basis }) => ({
-                line_id, product_id, kind, cost_cents, basis,
-              })),
-            } : {}),
-          }, reason));
-        });
+          return approvedZeroLines.map(({ line_id, product_id, kind, cost_cents, basis }) => ({
+            line_id, product_id, kind, cost_cents, basis,
+          }));
+        };
+        const { data, error } = await runWithBelowCostApproval((reason, detail) => supabase.rpc('create_invoice_from_blend_ticket', withBelowCostReason('create_invoice_from_blend_ticket', {
+          p_blend_ticket_id: ticket.id,
+          p_created_by: profile.id,
+          p_idempotency_key: key,
+          ...(reason ? { p_approved_zero_lines: zeroLinesToSend(detail) } : {}),
+        }, reason)));
         if (error) {
           // U6 #91a: the ticket's job already has a live invoice — billing the ticket
           // too would double-charge. Give a plain-English reason instead of the raw token.

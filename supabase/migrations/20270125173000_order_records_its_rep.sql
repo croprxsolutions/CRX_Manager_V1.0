@@ -21,18 +21,20 @@
 --   2. The main customer's chemical-sale drafts follow the sale's rep (set on insert, on any save and when posted; no
 --      refusal, so retypes and saves keep working). A Bill Split payer's draft (another customer) keeps its own rep.
 --   3. set_order_salesman(order, rep, idempotency key): admin only; sets or clears a sale's rep (an active sales rep
---      or NULL), with an audit entry; only before the sale is billed (Taha, 18 Nov, option A) and with no open draft
---      invoice (Taha, 30 Nov, option a: ORDER_REP_DRAFTS_OPEN); refused for a cancelled or voided sale; replay-safe.
+--      or NULL), with an audit entry; only before the sale is billed (Taha, 18 Nov, option A), with no open draft
+--      invoice (Taha, 30 Nov, option a: ORDER_REP_DRAFTS_OPEN) and from the sale's current row_version (ORDER_REP_STALE);
+--      refused for a cancelled or voided sale; replay-safe.
 --      It moves no draft.
 --   4. Existing open, unbilled sales from a quote or an over-draw get their rep as above; then every open main-customer
---      draft on an open sale with a rep takes that rep, Bill Split drafts included (Taha, 30 Nov). Existing quotes are
---      not changed.
+--      draft on an open sale with a rep takes that rep, Bill Split drafts included (Taha, 30 Nov). Field-split sales and
+--      their drafts keep their own rep. Existing quotes are not changed.
 --
 -- NOT CHANGED: other quotes, commission (orders.commission_split), the guards, posted invoices, every creator's body.
 --
 -- ROLLBACK (its own reviewed migration): drop the three triggers (z_orders_fill_salesman_20270125,
 -- z_quotes_rollover_rep_20270125, a0_invoices_fill_salesman_20270125), their three functions, the two helpers
--- (_quote_rep_20270125, _overdraw_booking_rep_20270125), set_order_salesman and the table quote_rollover_sources. The backfilled reps stay (they are what the quote or booking already said).
+-- (_quote_rep_20270125, _overdraw_booking_rep_20270125, _order_is_field_split_20270125), set_order_salesman and the
+-- table quote_rollover_sources. The backfilled reps stay (they are what the quote or booking already said).
 
 SET LOCAL lock_timeout = '5s';
 
@@ -119,6 +121,23 @@ AS $function$
 $function$;
 
 REVOKE ALL ON FUNCTION public._overdraw_booking_rep_20270125(text, uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- A field-split sale (Taha 30 Nov: it and its drafts keep their own rep; the backfill leaves it alone): a line with a
+-- field allocation, or a governed split invoice on a sale with no Bill Split card (order_shares).
+CREATE FUNCTION public._order_is_field_split_20270125(p_order_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  SELECT EXISTS (SELECT 1 FROM order_item_field_allocations a JOIN order_items oi ON oi.id = a.order_item_id
+                  WHERE oi.order_id = p_order_id)
+      OR (EXISTS (SELECT 1 FROM invoices i JOIN split_invoice_provenance sip ON sip.invoice_id = i.id
+                   WHERE i.order_id = p_order_id)
+          AND NOT EXISTS (SELECT 1 FROM order_shares s WHERE s.order_id = p_order_id))
+$function$;
+
+REVOKE ALL ON FUNCTION public._order_is_field_split_20270125(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- 1. Fill a blank rep on every new sale --------------------------------------------------------------------------
 CREATE FUNCTION public._order_fill_salesman_20270125()
@@ -245,7 +264,8 @@ CREATE TRIGGER a0_invoices_fill_salesman_20270125
   FOR EACH ROW EXECUTE FUNCTION public._invoice_fill_salesman_20270125();
 
 -- 3. The office sets or changes a sale's rep -----------------------------------------------------------------------
-CREATE FUNCTION public.set_order_salesman(p_order_id uuid, p_salesman_id uuid, p_idempotency_key text DEFAULT NULL)
+CREATE FUNCTION public.set_order_salesman(p_order_id uuid, p_salesman_id uuid, p_expected_row_version bigint,
+                                          p_idempotency_key text DEFAULT NULL)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -262,7 +282,8 @@ BEGIN
     RAISE EXCEPTION 'ORDER_REP_ADMIN_ONLY: only an admin can change a sale''s rep' USING ERRCODE = '42501';
   END IF;
 
-  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object('order_id', p_order_id, 'salesman_id', p_salesman_id));
+  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object('order_id', p_order_id, 'salesman_id', p_salesman_id,
+                                                                          'expected_row_version', p_expected_row_version));
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'set_order_salesman', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL THEN
     RETURN v_replay -> 'result';
@@ -275,6 +296,12 @@ BEGIN
   SELECT * INTO v_order FROM orders WHERE id = p_order_id AND deleted_at IS NULL FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ORDER_REP_NOT_FOUND: that sale doesn''t exist' USING ERRCODE = 'P0002';
+  END IF;
+  -- The sale as the office saw it (Sol MED, Taha 30 Nov): any change to the sale since, another rep change included,
+  -- bumps orders.row_version, so a stale screen is refused instead of overwriting it.
+  IF v_order.row_version IS DISTINCT FROM p_expected_row_version THEN
+    RAISE EXCEPTION 'ORDER_REP_STALE: this sale changed since you opened it. Reload it, then change the rep'
+      USING ERRCODE = '40001';
   END IF;
   IF v_order.status IN ('cancelled', 'voided') THEN
     RAISE EXCEPTION 'ORDER_REP_ORDER_CLOSED: a cancelled or voided sale can''t change its rep' USING ERRCODE = '22023';
@@ -291,11 +318,11 @@ BEGIN
     RAISE EXCEPTION 'ORDER_REP_BILLED: this sale is already billed, so its rep can''t change. Void and reissue its invoices to change it'
       USING ERRCODE = '55000';
   END IF;
-  -- Only with no open draft (Taha, 30 Nov, option a): a draft carries the rep it was made with, so the office finishes
-  -- or voids the drafts first. Nothing here moves a draft.
+  -- Only with no open draft (Taha, 30 Nov, option a): a draft carries the rep it was made with, so the office voids
+  -- the drafts first (posting one bills the sale, which refuses too). Nothing here moves a draft.
   IF v_order.salesman_id IS DISTINCT FROM p_salesman_id AND EXISTS (
        SELECT 1 FROM invoices i WHERE i.order_id = p_order_id AND i.deleted_at IS NULL AND i.status = 'draft') THEN
-    RAISE EXCEPTION 'ORDER_REP_DRAFTS_OPEN: finish or void this sale''s draft invoices first, then change the rep'
+    RAISE EXCEPTION 'ORDER_REP_DRAFTS_OPEN: void this sale''s draft invoices first, then change the rep'
       USING ERRCODE = '55000';
   END IF;
 
@@ -309,45 +336,61 @@ BEGIN
   END IF;
 
   v_result := jsonb_build_object('order_id', p_order_id, 'salesman_id', p_salesman_id,
-                                 'changed', v_order.salesman_id IS DISTINCT FROM p_salesman_id);
+                                 'changed', v_order.salesman_id IS DISTINCT FROM p_salesman_id,
+                                 'row_version', (SELECT row_version FROM orders WHERE id = p_order_id));
   PERFORM public.save_idempotency(p_idempotency_key, 'set_order_salesman', v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'set_order_salesman', v_fingerprint);
   RETURN v_result;
 END
 $function$;
 
-REVOKE ALL ON FUNCTION public.set_order_salesman(uuid, uuid, text) FROM PUBLIC, anon, service_role;
-GRANT EXECUTE ON FUNCTION public.set_order_salesman(uuid, uuid, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.set_order_salesman(uuid, uuid, bigint, text) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.set_order_salesman(uuid, uuid, bigint, text) TO authenticated, service_role;
 
 -- 4. Existing data (Q3) ---------------------------------------------------------------------------------------------
--- 4a. Open, unbilled sales from a quote get the quote's rep. Cancelled, voided and billed sales stay as they are.
+-- 4a. Open, unbilled sales from a quote get the quote's rep. Cancelled, voided, billed and field-split sales stay as
+--     they are.
 UPDATE orders o
    SET salesman_id = public._quote_rep_20270125(o.quote_id, o.customer_id), updated_at = now()
  WHERE o.salesman_id IS NULL AND o.quote_id IS NOT NULL AND o.deleted_at IS NULL
    AND o.status NOT IN ('cancelled', 'voided')
    AND public._quote_rep_20270125(o.quote_id, o.customer_id) IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.deleted_at IS NULL
-                     AND i.status NOT IN ('draft', 'cancelled', 'voided'));
+                     AND i.status NOT IN ('draft', 'cancelled', 'voided'))
+   AND NOT public._order_is_field_split_20270125(o.id);
 
--- 4b. Open, unbilled over-draw extra sales get their booking order's rep.
+-- 4b. Open, unbilled over-draw extra sales get their booking order's rep (field-split sales stay as they are).
 UPDATE orders o
    SET salesman_id = public._overdraw_booking_rep_20270125(o.program_notes, o.customer_id), updated_at = now()
  WHERE o.salesman_id IS NULL AND o.quote_id IS NULL AND o.deleted_at IS NULL
    AND o.status NOT IN ('cancelled', 'voided')
    AND public._overdraw_booking_rep_20270125(o.program_notes, o.customer_id) IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.deleted_at IS NULL
-                     AND i.status NOT IN ('draft', 'cancelled', 'voided'));
+                     AND i.status NOT IN ('draft', 'cancelled', 'voided'))
+   AND NOT public._order_is_field_split_20270125(o.id);
 
 -- 4c. Every open draft of the main customer on an open sale with a rep carries that rep (Taha, 30 Nov: old drafts,
---     Bill Split ones too, take the sale's rep, so none is posted with another). A governed split (Bill Split) draft's
---     rep may change only under a save claim (its identity guard), so this file takes that claim for exactly those
---     drafts, in its own transaction, and removes it after. Payers' drafts keep their own rep.
+--     Bill Split ones too, take the sale's rep, so none is posted with another). A governed Bill Split draft's rep may
+--     change only under a save claim (its identity guard), so this file takes that claim for exactly those drafts, in
+--     its own transaction, and removes it after. Field-split sales and their drafts keep their own rep (Taha, 30 Nov),
+--     and payers' drafts keep theirs.
 CREATE TEMP TABLE order_rep_drafts_tx ON COMMIT DROP AS
 SELECT i.id AS invoice_id, o.salesman_id, EXISTS (SELECT 1 FROM split_invoice_provenance sip WHERE sip.invoice_id = i.id) AS governed
   FROM invoices i JOIN orders o ON o.id = i.order_id
  WHERE o.salesman_id IS NOT NULL AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')
    AND i.customer_id = o.customer_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft' AND i.deleted_at IS NULL
-   AND i.salesman_id IS DISTINCT FROM o.salesman_id;
+   AND i.salesman_id IS DISTINCT FROM o.salesman_id
+   AND NOT public._order_is_field_split_20270125(o.id);
+
+-- Only Bill Split drafts are claimed: a governed draft here is on a sale with a card (field-split sales are out above).
+DO $bill_split_only$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_temp.order_rep_drafts_tx d JOIN invoices i ON i.id = d.invoice_id
+              WHERE d.governed AND NOT EXISTS (SELECT 1 FROM order_shares s WHERE s.order_id = i.order_id)) THEN
+    RAISE EXCEPTION 'ORDER_REP_BACKFILL: a governed draft outside a Bill Split was selected';
+  END IF;
+END
+$bill_split_only$;
 
 INSERT INTO split_invoice_mutation_claims (transaction_id, invoice_id, operation)
 SELECT pg_current_xact_id(), d.invoice_id, 'save_invoice' FROM pg_temp.order_rep_drafts_tx d WHERE d.governed;
@@ -376,9 +419,9 @@ BEGIN
           IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
      OR (SELECT proacl FROM pg_proc WHERE oid = 'public._quote_rep_20270125(uuid,uuid)'::regprocedure)
           IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[]
-     OR (SELECT proacl FROM pg_proc WHERE oid = 'public.set_order_salesman(uuid,uuid,text)'::regprocedure)
+     OR (SELECT proacl FROM pg_proc WHERE oid = 'public.set_order_salesman(uuid,uuid,bigint,text)'::regprocedure)
           IS DISTINCT FROM ARRAY['postgres=X/postgres', 'authenticated=X/postgres', 'service_role=X/postgres']::aclitem[]
-     OR has_function_privilege('anon', 'public.set_order_salesman(uuid,uuid,text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.set_order_salesman(uuid,uuid,bigint,text)', 'EXECUTE')
      OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.quote_rollover_sources'::regclass)
      OR has_table_privilege('authenticated', 'public.quote_rollover_sources', 'SELECT')
      OR EXISTS (SELECT 1 FROM split_invoice_mutation_claims c WHERE c.transaction_id = pg_current_xact_id())
@@ -388,11 +431,15 @@ BEGIN
                    AND (public._quote_rep_20270125(o.quote_id, o.customer_id) IS NOT NULL
                         OR (o.quote_id IS NULL AND public._overdraw_booking_rep_20270125(o.program_notes, o.customer_id) IS NOT NULL))
                    AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.deleted_at IS NULL
-                                     AND i.status NOT IN ('draft', 'cancelled', 'voided')))
+                                     AND i.status NOT IN ('draft', 'cancelled', 'voided'))
+                   AND NOT public._order_is_field_split_20270125(o.id))
      OR EXISTS (SELECT 1 FROM invoices i JOIN orders o ON o.id = i.order_id
                  WHERE o.salesman_id IS NOT NULL AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')
                    AND i.customer_id = o.customer_id AND i.invoice_type = 'chemical_sale' AND i.status = 'draft'
-                   AND i.deleted_at IS NULL AND i.salesman_id IS DISTINCT FROM o.salesman_id) THEN
+                   AND i.deleted_at IS NULL AND i.salesman_id IS DISTINCT FROM o.salesman_id
+                   AND NOT public._order_is_field_split_20270125(o.id))
+     OR (SELECT proacl FROM pg_proc WHERE oid = 'public._order_is_field_split_20270125(uuid)'::regprocedure)
+          IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[] THEN
     RAISE EXCEPTION 'ORDER_REP_POSTFLIGHT: a trigger, grant or backfill is not as written';
   END IF;
 END

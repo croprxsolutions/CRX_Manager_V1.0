@@ -17,6 +17,7 @@
 --      cancelled sale is refused
 --   H  A plain sale's draft carries the sale's rep; with the draft open the admin can't change or clear the rep
 --      (ORDER_REP_DRAFTS_OPEN, nothing moves); posted with the sale's rep; then the rep can't change (ORDER_REP_BILLED)
+--   D  also: a screen with an old row_version is refused (ORDER_REP_STALE), so two admins can't overwrite each other
 --   E  The anonymous role can't call set_order_salesman
 --
 -- HOW TO RUN: execute this whole file as ONE statement (psql -c, or Supabase MCP execute_sql).
@@ -35,6 +36,7 @@ DECLARE
   v_suffix text := substr(md5(random()::text), 1, 8);
   v_order uuid;
   v_order_b uuid;
+  v_ver bigint;
   v_quote uuid;
   v_line uuid;
   v_delivery uuid;
@@ -58,7 +60,7 @@ BEGIN
   IF v_admin IS NULL OR v_rep IS NULL OR v_rep2 IS NULL OR v_customer IS NULL OR v_payer2 IS NULL OR v_product.id IS NULL THEN
     RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin, two sales reps, two active customers and an active product with a cost';
   END IF;
-  IF to_regprocedure('public.set_order_salesman(uuid,uuid,text)') IS NULL THEN
+  IF to_regprocedure('public.set_order_salesman(uuid,uuid,bigint,text)') IS NULL THEN
     RAISE EXCEPTION 'SMOKE_FAIL order rep: set_order_salesman is missing (20270125173000 not applied)';
   END IF;
 
@@ -291,13 +293,13 @@ BEGIN
     v_fails := v_fails || ' (G) the main customer''s draft left the sale''s rep;';
   END IF;
 
-  -- D: a Bill Split sale with an open draft can't change its rep (Taha 30 Nov: finish or void the drafts first)
+  -- D: a Bill Split sale with an open draft can't change its rep (Taha 30 Nov: void the drafts first)
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   v_err := NULL;
   BEGIN
     SET LOCAL ROLE authenticated;
-    PERFORM set_order_salesman(v_order, v_rep2, 'smk-orep-d0-' || v_suffix);
+    PERFORM set_order_salesman(v_order, v_rep2, (SELECT row_version FROM orders WHERE id = v_order), 'smk-orep-d0-' || v_suffix);
     RESET ROLE;
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
   END;
@@ -331,7 +333,7 @@ BEGIN
     v_err := NULL;
     BEGIN
       SET LOCAL ROLE authenticated;
-      PERFORM set_order_salesman(v_order, v_quote, 'smk-orep-h1-' || COALESCE(v_quote::text, 'none') || '-' || v_suffix);
+      PERFORM set_order_salesman(v_order, v_quote, (SELECT row_version FROM orders WHERE id = v_order), 'smk-orep-h1-' || COALESCE(v_quote::text, 'none') || '-' || v_suffix);
       RESET ROLE;
     EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
     END;
@@ -353,7 +355,7 @@ BEGIN
     v_err := NULL;
     BEGIN
       SET LOCAL ROLE authenticated;
-      PERFORM set_order_salesman(v_order, v_rep2, 'smk-orep-h2-' || v_suffix);
+      PERFORM set_order_salesman(v_order, v_rep2, (SELECT row_version FROM orders WHERE id = v_order), 'smk-orep-h2-' || v_suffix);
       RESET ROLE;
     EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
     END;
@@ -369,9 +371,10 @@ BEGIN
   -- D: the office sets and clears a sale's rep (B's blank sale)
   v_order := v_order_b;
   UPDATE orders SET updated_at = now() - interval '1 day' WHERE id = v_order;
+  v_ver := (SELECT row_version FROM orders WHERE id = v_order);
   BEGIN
     SET LOCAL ROLE authenticated;
-    v_res := set_order_salesman(v_order, v_rep, 'smk-orep-d1-' || v_suffix);
+    v_res := set_order_salesman(v_order, v_rep, v_ver, 'smk-orep-d1-' || v_suffix);
     RESET ROLE;
     IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep OR (v_res ->> 'changed')::boolean IS NOT TRUE
        OR (SELECT updated_at FROM orders WHERE id = v_order) < now() - interval '1 hour' THEN
@@ -383,7 +386,7 @@ BEGIN
   RESET ROLE;
   BEGIN  -- the same key and request again repeats the answer
     SET LOCAL ROLE authenticated;
-    v_res := set_order_salesman(v_order, v_rep, 'smk-orep-d1-' || v_suffix);
+    v_res := set_order_salesman(v_order, v_rep, v_ver, 'smk-orep-d1-' || v_suffix);
     RESET ROLE;
     IF (v_res ->> 'changed')::boolean IS NOT TRUE THEN
       v_fails := v_fails || ' (D) a replay did not repeat its first answer;';
@@ -395,7 +398,7 @@ BEGIN
   v_err := NULL;
   BEGIN  -- the same key with another rep is refused, not replayed
     SET LOCAL ROLE authenticated;
-    PERFORM set_order_salesman(v_order, v_rep2, 'smk-orep-d1-' || v_suffix);
+    PERFORM set_order_salesman(v_order, v_rep2, v_ver, 'smk-orep-d1-' || v_suffix);
     RESET ROLE;
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
   END;
@@ -404,9 +407,20 @@ BEGIN
     v_fails := v_fails || ' (D) the same key with another rep was not refused: ' || COALESCE(v_err, 'it worked') || ';';
   END IF;
   v_err := NULL;
+  BEGIN  -- a screen opened before that change (the old row_version) is refused, not applied (Taha 30 Nov)
+    SET LOCAL ROLE authenticated;
+    PERFORM set_order_salesman(v_order, v_rep2, v_ver, 'smk-orep-dstale-' || v_suffix);
+    RESET ROLE;
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  RESET ROLE;
+  IF v_err IS NULL OR v_err NOT LIKE 'ORDER_REP_STALE%' OR (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep THEN
+    v_fails := v_fails || ' (D) a stale screen overwrote the rep: ' || COALESCE(v_err, 'it worked') || ';';
+  END IF;
+  v_err := NULL;
   BEGIN  -- an admin isn't a sales rep
     SET LOCAL ROLE authenticated;
-    PERFORM set_order_salesman(v_order, v_admin, 'smk-orep-d2-' || v_suffix);
+    PERFORM set_order_salesman(v_order, v_admin, (SELECT row_version FROM orders WHERE id = v_order), 'smk-orep-d2-' || v_suffix);
     RESET ROLE;
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
   END;
@@ -416,7 +430,7 @@ BEGIN
   END IF;
   BEGIN
     SET LOCAL ROLE authenticated;
-    v_res := set_order_salesman(v_order, NULL, 'smk-orep-d3-' || v_suffix);
+    v_res := set_order_salesman(v_order, NULL, (SELECT row_version FROM orders WHERE id = v_order), 'smk-orep-d3-' || v_suffix);
     RESET ROLE;
     IF (SELECT salesman_id FROM orders WHERE id = v_order) IS NOT NULL THEN
       v_fails := v_fails || ' (D) clearing the rep did not clear it;';
@@ -434,7 +448,7 @@ BEGIN
   v_err := NULL;
   BEGIN
     SET LOCAL ROLE authenticated;
-    PERFORM set_order_salesman(v_order, v_rep, 'smk-orep-d4-' || v_suffix);
+    PERFORM set_order_salesman(v_order, v_rep, (SELECT row_version FROM orders WHERE id = v_order), 'smk-orep-d4-' || v_suffix);
     RESET ROLE;
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
   END;
@@ -451,7 +465,7 @@ BEGIN
   v_err := NULL;
   BEGIN
     SET LOCAL ROLE authenticated;
-    PERFORM set_order_salesman(v_order, v_rep, 'smk-orep-d5-' || v_suffix);
+    PERFORM set_order_salesman(v_order, v_rep, (SELECT row_version FROM orders WHERE id = v_order), 'smk-orep-d5-' || v_suffix);
     RESET ROLE;
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
   END;
@@ -461,7 +475,7 @@ BEGIN
   END IF;
 
   -- E
-  IF has_function_privilege('anon', 'public.set_order_salesman(uuid,uuid,text)', 'EXECUTE') THEN
+  IF has_function_privilege('anon', 'public.set_order_salesman(uuid,uuid,bigint,text)', 'EXECUTE') THEN
     v_fails := v_fails || ' (E) the anonymous role can call set_order_salesman;';
   END IF;
 

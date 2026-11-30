@@ -538,8 +538,11 @@ describe('sanitizeError', () => {
     expect(sanitizeError("ORDER_REP_BILLED: this sale is already billed, so its rep can't change")).toBe(
       "Nothing was changed. This sale is already billed, so its rep can't change. Void and reissue its invoices to change it",
     );
-    expect(sanitizeError("ORDER_REP_DRAFTS_OPEN: finish or void this sale's draft invoices first, then change the rep")).toBe(
-      "Nothing was changed. Finish or void this sale's draft invoices first, then change the rep",
+    expect(sanitizeError("ORDER_REP_DRAFTS_OPEN: void this sale's draft invoices first, then change the rep")).toBe(
+      "Nothing was changed. Void this sale's draft invoices first, then change the rep",
+    );
+    expect(sanitizeError('ORDER_REP_STALE: this sale changed since you opened it. Reload it, then change the rep')).toBe(
+      'Nothing was changed. This sale changed since you opened it. Reload it, then change the rep',
     );
     expect(sanitizeError("ORDER_REP_NOT_FOUND: that sale doesn't exist")).toBe(
       'Nothing was changed. That sale no longer exists. Refresh the page',

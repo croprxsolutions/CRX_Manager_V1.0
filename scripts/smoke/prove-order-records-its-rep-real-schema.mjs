@@ -99,6 +99,9 @@ function runAll(withCandidate) {
 const DB = `orep_proof_${process.pid}`;  // one per run, so two runs on one container never meet
 const PDB = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', DB, '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
 const runDb = (sql) => docker(PDB, { input: sql, allowFailure: true });
+// Legacy rows written with triggers off (supabase_admin, replica mode), for shapes no RPC writes in one step here.
+const rawDb = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', DB, '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
+  { input: `SET session_replication_role = replica;\n${sql}\nSET session_replication_role = origin;\n` });
 const valDb = (sql) => { const r = docker([...PDB, '-A', '-t'], { input: sql }); return r.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) ?? ''; };
 const asAdmin = `SELECT set_config('request.jwt.claims', '{"sub":"${USERS.admin}","role":"authenticated"}', true);
   SELECT set_config('request.jwt.claim.sub', '${USERS.admin}', true);`;
@@ -143,6 +146,17 @@ function backfill() {
       VALUES ('${id('e8')}', '${CUSTOMERS[0]}', '[OREP] main', 50, 0, true, 1), ('${id('e8')}', '${CUSTOMERS[1]}', '[OREP] payer', 50, 0, false, 2);
     ${complete('e8')}`);
   for (const c of [CUSTOMERS[0], CUSTOMERS[1]]) commit('legacy bill split save', saveDraft(`(SELECT id FROM invoices WHERE order_id = '${id('e8')}' AND customer_id = '${c}' AND status = 'draft')`, REP2, `legacy-${c}`));
+  // Field-split sales keep their own rep (Taha 30 Nov). e9: a sale (rep 1) whose governed main draft (a split
+  // record, no Bill Split card) was saved to rep 2 before this file. e10: a blank sale from rep 1's quote with a field
+  // allocation on its line.
+  commit('legacy field split draft', `${plainSale('e9', { salesman: USERS.rep })} ${complete('e9')}`);
+  commit('legacy field split draft save', saveDraft(draftOf('e9'), REP2, 'legacy-e9'));
+  rawDb(`INSERT INTO public.split_invoice_provenance (invoice_id, order_id, invoice_group_id, customer_id, invoice_type, season,
+      total_amount_cents, content_claim, created_by)
+    SELECT i.id, i.order_id, gen_random_uuid(), i.customer_id, i.invoice_type, i.season, i.total_amount_cents, '{}'::jsonb, '${USERS.admin}'
+      FROM public.invoices i WHERE i.id = ${draftOf('e9')};`);
+  commit('legacy field split quote', `${Q('da', USERS.rep)} ${plainSale('ea', { quote: id('da') })}`);
+  rawDb(`INSERT INTO public.order_item_field_allocations (order_item_id, field_id, acres) VALUES ('${id('ea1')}', gen_random_uuid(), 1);`);
   const rep = (n) => valDb(`SELECT COALESCE(salesman_id::text, 'blank') FROM orders WHERE id = '${id(n)}';`);
   assert.deepEqual([rep('e1'), rep('e3'), rep('e4'), rep('e5'), rep('e7')], ['blank', 'blank', 'blank', 'blank', 'blank'], 'legacy rows as written');
   const applied = runDb(`BEGIN;\n${candidate}\nCOMMIT;\n`);
@@ -152,12 +166,13 @@ function backfill() {
   const bsDraft = valDb(`SELECT COALESCE(salesman_id::text, 'blank') FROM invoices WHERE order_id = '${id('e8')}' AND customer_id = '${CUSTOMERS[0]}' AND status = 'draft';`);
   const bsPayer = valDb(`SELECT COALESCE(salesman_id::text, 'blank') FROM invoices WHERE order_id = '${id('e8')}' AND customer_id = '${CUSTOMERS[1]}' AND status = 'draft';`);
   const claimsLeft = valDb('SELECT count(*) FROM split_invoice_mutation_claims;');
+  const fieldDraft = valDb(`SELECT COALESCE(salesman_id::text, 'blank') FROM invoices WHERE id = ${draftOf('e9')};`);
   return () => {
     assert.deepEqual({ open: rep('e1'), draft: draftRep, cancelled: rep('e3'), billed: rep('e4'), otherCustomer: rep('e5'), overdraw: rep('e7'),
-      billSplitMain: bsDraft, billSplitPayer: bsPayer, claimsLeft },
+      billSplitMain: bsDraft, billSplitPayer: bsPayer, claimsLeft, fieldSplitDraft: fieldDraft, fieldSplitSale: rep('ea') },
       { open: USERS.rep, draft: USERS.rep, cancelled: 'blank', billed: 'blank', otherCustomer: 'blank', overdraw: USERS.rep,
-        billSplitMain: USERS.rep, billSplitPayer: REP2, claimsLeft: '0' }, 'backfill');
-    console.log('[order-rep] backfill: an open sale + its draft and an over-draw take the rep; an old Bill Split main draft takes the sale\'s rep (payer keeps its own, no claim left); cancelled, billed and other-customer links stay blank');
+        billSplitMain: USERS.rep, billSplitPayer: REP2, claimsLeft: '0', fieldSplitDraft: REP2, fieldSplitSale: 'blank' }, 'backfill');
+    console.log('[order-rep] backfill: an open sale + its draft and an over-draw take the rep; an old Bill Split main draft takes the sale\'s rep (payer keeps its own, no claim left); field-split sales and drafts keep theirs; cancelled, billed and other-customer links stay blank');
   };
 }
 
@@ -183,7 +198,7 @@ function session(sql, delayMs) {
     child.stdin.end(sql);
   }, delayMs));
 }
-const setter = (n, rep, key) => `BEGIN;\n${asAdmin}\nSET LOCAL ROLE authenticated;\nSELECT set_order_salesman('${id(n)}', '${rep}', 'orep-race-${tag}-${key}');\nCOMMIT;\n`;
+const setter = (n, rep, key) => `BEGIN;\n${asAdmin}\nSET LOCAL ROLE authenticated;\nSELECT set_order_salesman('${id(n)}', '${rep}', (SELECT row_version FROM orders WHERE id = '${id(n)}'), 'orep-race-${tag}-${key}');\nCOMMIT;\n`;
 const noDeadlock = (label, rs) => assert.deepEqual(rs.filter((r) => /deadlock detected/.test(r.out)).map((r) => r.out.trim()), [], `${label}: deadlock`);
 // ORDER_REP_PROOF_RACES=3: run only some races (e.g. to see an older candidate fail one).
 const RACES = (process.env.ORDER_REP_PROOF_RACES || '1,2,3').split(',');
@@ -203,7 +218,8 @@ async function race1() {
   ]);
   noDeadlock('race 1', [d1, s1]);
   assert.equal(d1.code, 0, `race 1 draft: ${d1.out}`);
-  assert.match(s1.out, /ORDER_REP_DRAFTS_OPEN/, `race 1: the rep change must refuse once the draft commits: ${s1.out}`);
+  // The delivery also bumps the sale's row_version, so the change may refuse as stale: either way it waited and refused.
+  assert.match(s1.out, /ORDER_REP_DRAFTS_OPEN|ORDER_REP_STALE/, `race 1: the rep change must refuse once the draft commits: ${s1.out}`);
   assert.ok(s1.ms >= 1000, `race 1: the rep change must have waited for the draft (${s1.ms} ms)`);
   assert.deepEqual([valDb(`SELECT salesman_id FROM orders WHERE id = '${id('f1')}';`), valDb(`SELECT salesman_id FROM invoices WHERE id = ${draftOf('f1')};`)],
     [USERS.rep, USERS.rep], 'race 1: sale and draft keep the rep');
@@ -248,7 +264,7 @@ async function race3() {
   ]);
   noDeadlock('race 3', [g3, s3]);
   assert.equal(g3.code, 0, `race 3 writer: ${g3.out}`);
-  assert.match(s3.out, /ORDER_REP_BILLED|ORDER_REP_DRAFTS_OPEN/, `race 3: the rep change must refuse: ${s3.out}`);
+  assert.match(s3.out, /ORDER_REP_BILLED|ORDER_REP_DRAFTS_OPEN|ORDER_REP_STALE/, `race 3: the rep change must refuse: ${s3.out}`);
 }
 
 try {
@@ -260,7 +276,7 @@ try {
     replay();
     psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name = '${CANDIDATE.slice(0, -4)}';`);
   }
-  assert.equal(docker([...PSQL, '-A', '-t'], { input: "SELECT to_regprocedure('public.set_order_salesman(uuid,uuid,text)') IS NULL;" }).stdout.trim(), 't',
+  assert.equal(docker([...PSQL, '-A', '-t'], { input: "SELECT to_regprocedure('public.set_order_salesman(uuid,uuid,bigint,text)') IS NULL;" }).stdout.trim(), 't',
     'the container must not have the candidate applied');
   seedAll();
   // The over-draw note the trigger reads is draw-down's own wording: pin it to the function that writes it.

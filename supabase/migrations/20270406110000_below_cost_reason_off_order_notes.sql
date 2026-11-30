@@ -40,9 +40,9 @@ BEGIN
       ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text)', 'd25d23f21688183e10a7d080a118fec9'),
       ('public.bulk_import_order(text,uuid,text,numeric,numeric,numeric,numeric,date,jsonb,text,text)', '5a081346f8d902fb2c54b5fb5ad0cd2a'),
       ('public._create_direct_order_replay_impl_20261015(uuid,date,text,text,jsonb,uuid,text,text)', 'f18495ee041dafa152e736ce93c0452f'),
-      ('public._create_direct_order_below_cost_impl_20260810(uuid,date,text,text,jsonb,uuid,text,text)', 'c761f4c46dc12ea07efd74af5b2ada54'),
+      ('public._create_direct_order_below_cost_impl_20260810(uuid,date,text,text,jsonb,uuid,text,text)', '7562734e7e06eb38271fe3eb8eb9996d'),
       ('public._bulk_import_order_below_cost_impl_20260810(text,uuid,text,numeric,numeric,numeric,numeric,date,jsonb,text,text)', 'b878d0927ad5b6fea5732cb317bce187'),
-      ('public._begin_below_cost_money_write(text,uuid,jsonb)', '309a01b18f3cd94dbc0146b031978a13'),
+      ('public._begin_below_cost_money_write(text,uuid,jsonb)', '57ec2deaa62c31d32905c6ed9d533748'),
       ('public.check_idempotency_intent(text,text,uuid,text)', 'edc73be809069669e8441eba7acf443d')
     ) AS expected(signature, body_hash)
     LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)

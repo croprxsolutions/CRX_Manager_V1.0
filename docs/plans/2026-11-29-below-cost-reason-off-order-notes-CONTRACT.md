@@ -140,6 +140,8 @@ Disproved or not a change of this PR (evidence):
 ## Settled for Luna
 
 - Deferred, not this PR: an unmarked reason (no ` [shown:]` marker, from the deployed screen or any older caller) still approves without binding to the shown list. Deliberate rollout settled in the #2617 contract (findings 24, 42, 43; Mason 2026-11-26): unmarked reasons keep working until the screen sends the marker (PR 2 of #2742); requiring the marker is #2691. This migration does not widen it: the same unmarked reason was accepted before it.
+- Refuted (Luna MED, round 3): a direct order first sent by the older screen, response lost, then retried by the new screen under the same key with cleaned notes. A retry key lives only in the open tab's memory; the new screen needs a reload, which starts a fresh key, so the same key never crosses screen versions (Astra 26). Even if it did, the intent refusal carries the committed order and NewOrder opens it (`getCommittedOrderIdFromMismatch`); nothing is duplicated.
+- Refuted (Luna LOW, rounds 2-3): removing an approval line also trims whitespace around the remaining notes. Deliberate: it matches the screen's own `stripBelowCostApprovalNote` (which trims), applies only when an approval line was present, and changes no visible note text.
 
 ## Open business decisions
 

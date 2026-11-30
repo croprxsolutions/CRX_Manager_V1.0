@@ -1,4 +1,4 @@
--- Reverse of supabase/migrations/20270330110000_below_cost_reason_off_order_notes.sql (#2742).
+-- Reverse of supabase/migrations/20270406110000_below_cost_reason_off_order_notes.sql (#2742).
 -- Roll back the screen that sends p_below_cost_reason FIRST: after this, a call naming p_below_cost_reason fails
 -- (no such function) instead of saving. Re-creates the three old functions with their old bodies and grants:
 -- create_direct_order from 20261016140000, bulk_import_order from 20260812115237, the credit-notice wrapper from

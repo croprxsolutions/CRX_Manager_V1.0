@@ -12,6 +12,22 @@ import { MARKER_REQUEST_TIMEOUT_MS, readFieldMarkers } from './fieldMarkerData';
 import { fieldObstacleName, fieldObstaclePinIdentity, isFieldObstaclePoint } from './fieldObstacles';
 import type { FieldObstacle } from '../types';
 
+export const INCOMPLETE_PRINT_FIELDS = 'Could not verify every saved field and its route order. Refresh the job before printing.';
+const UNAVAILABLE_PRINT_FIELDS = 'Could not read the saved fields. Try printing again.';
+
+class ApplicatorPrintFieldsError extends Error {
+  constructor(readonly reason: 'changed' | 'unavailable') {
+    super(reason === 'changed' ? INCOMPLETE_PRINT_FIELDS : UNAVAILABLE_PRINT_FIELDS);
+  }
+}
+
+export function describeApplicatorPrintFailure(error: unknown, fallback: string, mode: 'single' | 'batch' = 'single') {
+  if (!(error instanceof ApplicatorPrintFieldsError)) return { message: fallback, report: true };
+  const report = error.reason === 'unavailable';
+  const batchReason = report ? 'saved fields could not be read' : 'could not verify saved fields';
+  return { message: mode === 'batch' ? `${fallback} (${batchReason})` : error.message, report };
+}
+
 interface ApplicationRecordJoin {
   application_date: string;
   product_data: unknown;
@@ -264,44 +280,69 @@ async function readPrintFieldMarkers(id: string, jobSignal: AbortSignal) {
   }
 }
 
-async function readSheetHazards(fields: ApplicatorSheetData['fields']) {
+type HazardSnapshot = { complete: boolean; markers: FieldObstacle[] };
+
+async function readSavedFieldHazards(id: string, signal: AbortSignal): Promise<HazardSnapshot | undefined> {
+  try {
+    const snapshot = await readPrintFieldMarkers(id, signal);
+    if (signal.aborted || !snapshot?.available || !Array.isArray(snapshot.markers)) return;
+    const markers = new Map(snapshot.markers.filter((marker) => marker?.field_id === id && typeof marker.id === 'string')
+      .map((marker) => [marker.id, marker] as const));
+    return {
+      complete: snapshot.count === markers.size && snapshot.markers.length === markers.size,
+      markers: [...markers.values()],
+    };
+  } catch {
+    // This field remains unavailable while the other saved stops can print.
+  }
+}
+
+function readSheetHazards(fields: ApplicatorSheetData['fields']) {
   const ids = [...new Set(fields.flatMap(({ field_id }) => field_id ? [field_id] : []))];
-  const results = new Map<string, { complete: boolean; markers: FieldObstacle[] }>();
+  const readers = ids.map((id) => {
+    let finish!: (snapshot: HazardSnapshot | undefined) => void;
+    const promise = new Promise<HazardSnapshot | undefined>((resolve) => { finish = resolve; });
+    return { id, promise, finish };
+  });
+  const results = new Map(readers.map(({ id, promise }) => [id, promise] as const));
   if (ids.length === 0) return results;
 
   const request = new AbortController();
   let next = 0;
   async function readNextFields() {
-    while (!request.signal.aborted && next < ids.length) {
-      const id = ids[next++];
-      try {
-        const snapshot = await readPrintFieldMarkers(id, request.signal);
-        if (request.signal.aborted) return;
-        if (!snapshot?.available || !Array.isArray(snapshot.markers)) continue;
-        const markers = new Map(snapshot.markers.filter((marker) => marker?.field_id === id && typeof marker.id === 'string')
-          .map((marker) => [marker.id, marker] as const));
-        results.set(id, {
-          complete: snapshot.count === markers.size && snapshot.markers.length === markers.size,
-          markers: [...markers.values()],
-        });
-      } catch {
-        // Keep this field unavailable while allowing the other saved stops to print.
-      }
+    while (!request.signal.aborted && next < readers.length) {
+      const { id, finish } = readers[next++];
+      finish(await readSavedFieldHazards(id, request.signal));
     }
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const cutoff = new Promise<void>((resolve) => {
-    timer = setTimeout(() => {
-      request.abort();
-      resolve();
-    }, MARKER_REQUEST_TIMEOUT_MS);
-  });
-  try {
-    await Promise.race([Promise.all(Array.from({ length: Math.min(ids.length, 3) }, readNextFields)), cutoff]);
-    return results;
-  } finally {
+  const timer = setTimeout(() => request.abort(), MARKER_REQUEST_TIMEOUT_MS);
+  void Promise.all(Array.from({ length: Math.min(readers.length, 3) }, readNextFields)).finally(() => {
     clearTimeout(timer);
+    readers.forEach(({ finish }) => finish(undefined));
+  });
+  return results;
+}
+
+async function verifySavedPrintFields(jobId: string, fields: ApplicatorSheetData['fields']): Promise<void> {
+  const { data: saved, count, error } = await supabase.from('job_fields')
+    .select('field_id,sort_order', { count: 'exact' })
+    .eq('job_id', jobId)
+    .abortSignal(AbortSignal.timeout(MARKER_REQUEST_TIMEOUT_MS));
+  if (error || !saved || count === null) throw new ApplicatorPrintFieldsError('unavailable');
+  const fieldIds = new Set(fields.map(({ field_id }) => field_id));
+  if (count !== fields.length || saved.length !== count || fieldIds.size !== count
+    || saved.some(({ field_id }) => !field_id || !fieldIds.has(field_id))) {
+    throw new ApplicatorPrintFieldsError('changed');
+  }
+  const savedOrder = new Map(saved.map(({ field_id, sort_order }) => [field_id, sort_order ?? 0] as const));
+  if (savedOrder.size !== count) throw new ApplicatorPrintFieldsError('changed');
+  // Tied values (including quote-created jobs) have no saved order within the tie.
+  let previousOrder = -Infinity;
+  for (const { field_id } of fields) {
+    const order = savedOrder.get(field_id ?? '') ?? 0;
+    if (order < previousOrder) throw new ApplicatorPrintFieldsError('changed');
+    previousOrder = order;
   }
 }
 
@@ -312,6 +353,7 @@ export async function prepareApplicatorSheetPrintData(
   options: ApplicatorPrintOptions,
   office = true,
 ): Promise<ApplicatorSheetData> {
+  await verifySavedPrintFields(jobId, data.fields);
   const mapOptions = mapImageOptions(options.mapPages);
   const hazardSnapshot = readSheetHazards(data.fields);
   const [maps, previousApplications, billingSplits, locations, safety, hazards] = await Promise.all([
@@ -326,19 +368,23 @@ export async function prepareApplicatorSheetPrintData(
       : Promise.resolve([]),
     fetchJobFieldLocations(jobId),
     options.includeSafetySheet ? sheetSafety(data.products) : Promise.resolve(undefined),
-    hazardSnapshot,
+    Promise.all(data.fields.map(({ field_id }) => field_id ? hazardSnapshot.get(field_id) : undefined)),
   ]);
-  const fields = data.fields.map((field) => {
-    const snapshot = field.field_id ? hazards.get(field.field_id) : undefined;
+  const fields = data.fields.map((field, index) => {
+    const snapshot = hazards[index];
     return {
       ...field,
       location: field.field_id ? locations.get(field.field_id) ?? null : null,
       hazards: snapshot ? {
         complete: snapshot.complete,
-        markers: snapshot.markers.map((marker) => ({
-          name: fieldObstacleName(marker), note: marker.label?.trim() || null,
-          pinIdentity: isFieldObstaclePoint(marker.point_geojson) ? fieldObstaclePinIdentity(marker.id, marker.point_geojson) : null,
-        })),
+        markers: snapshot.markers.map((marker) => {
+          const point = isFieldObstaclePoint(marker.point_geojson) ? marker.point_geojson : null;
+          return {
+            name: fieldObstacleName(marker), note: marker.label?.trim() || null,
+            pinIdentity: point ? fieldObstaclePinIdentity(marker.id, point) : null,
+            coordinates: point ? { lat: point.coordinates[1], lng: point.coordinates[0] } : null,
+          };
+        }),
       } : hazardsUnavailable,
     };
   });

@@ -1,14 +1,15 @@
 import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
-import Map, { AttributionControl, NavigationControl, type MapRef } from 'react-map-gl/maplibre';
+import Map, { NavigationControl, type MapRef } from 'react-map-gl/maplibre';
 import type { MapLibreEvent } from 'maplibre-gl';
 import './maplibreSetup';
 import { Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
 import LayerToggle from './LayerToggle';
 import LocateMe from './LocateMe';
+import MapPictureAttribution from './MapPictureAttribution';
+import { MapPictureContext } from './MapPictureContext';
 import MapPictureNotice from './MapPictureNotice';
 import { type MapPicture } from './mapPreferences';
 import { useMapPicture } from './useMapPicture';
-import { mapAttribution } from './mapCredits';
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN as string | undefined;
 
@@ -17,10 +18,16 @@ export type BaseLayerType = MapPicture;
 export interface CRXMapProps {
   center?: [number, number];
   zoom?: number;
+  /** An explicit camera move from a user action such as choosing a search result. */
+  cameraTarget?: { center: [number, number]; zoom: number } | null;
   baseLayer?: BaseLayerType;
   interactive?: boolean;
   showLayerToggle?: boolean;
   showLocateMe?: boolean;
+  /** Shows Follow me beside Locate me. Only screens that pause it for their own map tools opt in. */
+  showFollowMe?: boolean;
+  /** Pauses Follow me while another map task (drawing, measuring, pin placement) is active. */
+  followMePaused?: boolean;
   printMode?: boolean;
   bounds?: [number, number, number, number] | null; // [minLng, minLat, maxLng, maxLat]
   boundsOptions?: { padding?: number; maxZoom?: number };
@@ -36,15 +43,22 @@ export interface CRXMapProps {
 const DEFAULT_CENTER: [number, number] = [-89.0, 40.0];
 const DEFAULT_ZOOM = 7;
 
+function resolveBoundsOptions({ padding = 60, maxZoom = 16 }: NonNullable<CRXMapProps['boundsOptions']> = {}) {
+  return { padding, maxZoom };
+}
+
 export default function CRXMap({
   center = DEFAULT_CENTER,
   zoom = DEFAULT_ZOOM,
+  cameraTarget,
   baseLayer = 'satellite',
   interactive = true,
   showLayerToggle = false,
   showLocateMe = false,
+  showFollowMe = false,
+  followMePaused = false,
   bounds = null,
-  boundsOptions = { padding: 60, maxZoom: 16 },
+  boundsOptions,
   printMode = false,
   className = 'h-[500px] w-full',
   children,
@@ -57,7 +71,8 @@ export default function CRXMap({
     latitude: center[1],
     zoom,
   });
-  const mapPicture = useMapPicture({ token: MAPBOX_TOKEN, baseLayer, printMode });
+  const { padding, maxZoom } = resolveBoundsOptions(boundsOptions);
+  const mapPicture = useMapPicture({ token: MAPBOX_TOKEN, googleToken: import.meta.env.VITE_GOOGLE_MAP_TILES_KEY, baseLayer, printMode });
   const attachPictureMap = mapPicture.onMapLoad;
   const handlePictureError = mapPicture.onError;
 
@@ -66,6 +81,9 @@ export default function CRXMap({
     mapRef.current = ref;
     if (ref) attachPictureMap(ref.getMap());
   }, [attachPictureMap]);
+  useEffect(() => {
+    if (cameraTarget) mapRef.current?.getMap().jumpTo(cameraTarget, { crxSearchMove: true });
+  }, [cameraTarget]);
 
   // Map load lifecycle: show a spinner until the first load, and a retryable error state if
   // the map never loads. Transient tile/network errors AFTER a successful load are ignored.
@@ -83,11 +101,11 @@ export default function CRXMap({
       if (bounds) {
         evt.target.fitBounds(
           [[bounds[0], bounds[1]], [bounds[2], bounds[3]]],
-          { padding: boundsOptions?.padding ?? 60, maxZoom: boundsOptions?.maxZoom ?? 16 }
+          { padding, maxZoom }
         );
       }
     },
-    [onMapLoad, bounds, boundsOptions, attachPictureMap]
+    [onMapLoad, bounds, padding, maxZoom, attachPictureMap]
   );
 
   const handleError = useCallback((evt?: { sourceId?: string; tile?: unknown; error?: { status?: number; statusCode?: number } }) => {
@@ -118,9 +136,9 @@ export default function CRXMap({
     if (!bounds || !mapRef.current) return;
     mapRef.current.fitBounds(
       [[bounds[0], bounds[1]], [bounds[2], bounds[3]]],
-      { padding: boundsOptions?.padding ?? 60, maxZoom: boundsOptions?.maxZoom ?? 16 }
+      { padding, maxZoom }
     );
-  }, [bounds, boundsOptions]);
+  }, [bounds, padding, maxZoom]);
 
   const handleLocate = useCallback((longitude: number, latitude: number) => {
     setViewState((prev) => ({ ...prev, longitude, latitude, zoom: 15 }));
@@ -146,24 +164,20 @@ export default function CRXMap({
         onLoad={handleLoad}
         onError={handleError as unknown as (e: unknown) => void}
       >
-        <AttributionControl
-          key={mapPicture.displayedPicture}
-          position="bottom-right"
-          compact={false}
-          customAttribution={mapAttribution(mapPicture.displayedPicture)}
-        />
+        <MapPictureAttribution picture={mapPicture.displayedPicture} googleCredit={mapPicture.googleCredit} />
         {interactive && <NavigationControl position="top-right" />}
-        {showLocateMe && <LocateMe onLocate={handleLocate} />}
-        {children}
+        {showLocateMe && <LocateMe onLocate={handleLocate} showFollow={showFollowMe} paused={followMePaused} />}
+        <MapPictureContext.Provider value={mapPicture.displayedPicture}>{children}</MapPictureContext.Provider>
       </Map>
       {showLayerToggle && !printMode && (
         <LayerToggle
           activeLayer={mapPicture.displayedPicture}
           mapboxAvailable={mapPicture.mapboxAvailable}
+          googleAvailable={mapPicture.googleAvailable}
           onChange={mapPicture.selectPicture}
         />
       )}
-      <MapPictureNotice message={mapPicture.notice} />
+      <MapPictureNotice message={mapPicture.notice} onRetry={mapPicture.retryGoogle} />
       {mapStatus === 'loading' && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-gray-100/80 pointer-events-none">
           <div className="flex items-center gap-2 text-sm text-secondary">

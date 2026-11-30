@@ -2726,15 +2726,26 @@ not json
     asked.push(...names);
     return [{ name, statements: [sql] }, { name: oldName, statements: [`${sql}-- edited\n`] }];
   };
-  assert.deepEqual(findAppliedHistory(repo, base, head, { readLedger: ledger }), [{ name, sha256: sha }], "applied history: a purely added file matches");
+  assert.deepEqual(findAppliedHistory(repo, base, head, { target: GUARDED_BASE, readLedger: ledger }), [{ name, sha256: sha }], "applied history: a purely added file matches");
   assert.deepEqual(asked, [name], "applied history: only added migration names are looked up live");
-  assert.deepEqual(findAppliedHistory(repo, base, head, { readLedger: () => null }), [], "applied history: a failed live read gives none");
+  assert.deepEqual(findAppliedHistory(repo, base, head, { target: GUARDED_BASE, readLedger: () => null }), [], "applied history: a failed live read gives none");
+  // A staging review (or one with no pinned target) never reads the live ledger: full review, no production lookup.
+  const stagingAsked = [];
+  const stagingLedger = (names) => { stagingAsked.push(names); return [{ name, statements: [sql] }]; };
+  assert.deepEqual(findAppliedHistory(repo, base, head, { target: STAGING_BASE, readLedger: stagingLedger }), [], "applied history: a staging review treats an added migration as new");
+  assert.deepEqual(findAppliedHistory(repo, base, head, { readLedger: stagingLedger }), [], "applied history: no pinned target means no ledger read");
+  assert.deepEqual(stagingAsked, [], "applied history: staging never calls the live ledger reader");
+  assert.match(
+    readFileSync(fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url)), "utf8"),
+    /findAppliedHistory\(root, baseBefore, headBefore, \{ target \}\)/,
+    "applied history: the Sol run passes its pinned target, so main-bound reviews keep applied history",
+  );
 
   // Any edited or deleted migration (a rename is a delete plus an add) means no applied history at all.
   writeFileSync(migPath(oldName), `${sql}-- edited\n`);
   git("add", ".");
   commit("edit an existing migration");
-  assert.deepEqual(findAppliedHistory(repo, base, revParse(), { readLedger: ledger }), [], "applied history: an edited migration voids it, even when live has its new text");
+  assert.deepEqual(findAppliedHistory(repo, base, revParse(), { target: GUARDED_BASE, readLedger: ledger }), [], "applied history: an edited migration voids it, even when live has its new text");
   git("reset", "-q", "--hard", head);
   const renamed = "20261101100001_old_fix_renamed";
   git("mv", `supabase/migrations/${oldName}.sql`, `supabase/migrations/${renamed}.sql`);
@@ -2742,7 +2753,7 @@ not json
   git("add", ".");
   commit("rename and edit");
   assert.deepEqual(
-    findAppliedHistory(repo, base, revParse(), { readLedger: () => [{ name, statements: [sql] }, { name: renamed, statements: [`${sql}-- edited\n`] }] }),
+    findAppliedHistory(repo, base, revParse(), { target: GUARDED_BASE, readLedger: () => [{ name, statements: [sql] }, { name: renamed, statements: [`${sql}-- edited\n`] }] }),
     [],
     "applied history: a renamed and edited migration is not history even when live has it under the new name",
   );
@@ -2754,7 +2765,7 @@ not json
   git("add", ".");
   commit("invalid utf8");
   assert.deepEqual(
-    findAppliedHistory(repo, base, revParse(), { readLedger: () => [{ name, statements: [sql] }, { name: badName, statements: ["select 1; -- �\n"] }] }),
+    findAppliedHistory(repo, base, revParse(), { target: GUARDED_BASE, readLedger: () => [{ name, statements: [sql] }, { name: badName, statements: ["select 1; -- �\n"] }] }),
     [{ name, sha256: sha }],
     "applied history: an invalid UTF-8 file is not history; the valid one still is",
   );

@@ -17,6 +17,7 @@ const base: BelowCostApprovalDetail = {
   lines: [],
   more_count: 0,
   total_shortfall_cents: null,
+  shown: null,
 };
 
 function renderWith(detail: BelowCostApprovalDetail) {

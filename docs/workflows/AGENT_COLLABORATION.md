@@ -29,6 +29,7 @@ Pick the worker's model and effort from `docs/reference/claude-model-tuning.md` 
 ## Worktree and Writer Rules
 
 - Use exactly one writer per checkout. Concurrent writers require separate current-main worktrees and disjoint file ownership.
+- Every Codex brief must say "Work ONLY in <worktree path>; never create another worktree or clone." (2026-11-29: a brief saying only "base on current staging" left a branch uncommitted in a second worktree.)
 - Preserve unrelated changes and active worktrees. Never clean up, reset, move, or delete another agent’s work.
 - Keep dependent database, API, UI, and test work sequential until the coordinator fixes the shared interface.
 - A worker does not merge, deploy, apply a live migration, mutate live data, or widen scope independently. The coordinator applies the authority and hard gates in `AGENTS.md`.

@@ -102,6 +102,11 @@ export interface DeliveryBillingRemainder {
   unbilledQty: number;
   /** What Create Invoice would draft for those units. */
   unbilledCents: number;
+  /**
+   * These units' share of billing the order's whole rest (a whole-order invoice, rest_order). The rows of one order
+   * add up to what the server drafts; unbilledCents rounds per delivery and can be a cent off (audit 2026-11-30, #2666).
+   */
+  orderRestCents: number;
 }
 
 /**
@@ -116,7 +121,7 @@ export async function fetchDeliveryBillingRemainders(deliveryIds: string[]) {
     for (let from = 0; ;) {
       const { data, error } = await supabaseUntyped
         .from('delivery_billing_remainders')
-        .select('delivery_id, order_item_id, product_id, delivered_qty, unbilled_qty, unbilled_cents')
+        .select('delivery_id, order_item_id, product_id, delivered_qty, unbilled_qty, unbilled_cents, order_rest_cents')
         .in('delivery_id', idChunk)
         .gt('unbilled_qty', 0)
         .order('delivery_id', { ascending: true })
@@ -125,13 +130,14 @@ export async function fetchDeliveryBillingRemainders(deliveryIds: string[]) {
         .range(from, from + INVOICE_COVERAGE_PAGE_SIZE - 1);
       if (error) return { data: null, error };
       if (!data) return { data: null, error: { message: PAGE_RETURNED_NO_LIST } };
-      const page = data as Array<{ delivery_id: string; delivered_qty: number; unbilled_qty: number; unbilled_cents: number }>;
+      const page = data as Array<{ delivery_id: string; delivered_qty: number; unbilled_qty: number; unbilled_cents: number; order_rest_cents: number }>;
       if (page.length === 0) break;
       for (const row of page) {
-        const sum = remainders.get(row.delivery_id) ?? { deliveredQty: 0, unbilledQty: 0, unbilledCents: 0 };
+        const sum = remainders.get(row.delivery_id) ?? { deliveredQty: 0, unbilledQty: 0, unbilledCents: 0, orderRestCents: 0 };
         sum.deliveredQty += Number(row.delivered_qty);
         sum.unbilledQty += Number(row.unbilled_qty);
         sum.unbilledCents += Number(row.unbilled_cents);
+        sum.orderRestCents += Number(row.order_rest_cents);
         remainders.set(row.delivery_id, sum);
       }
       from += page.length;
@@ -140,22 +146,26 @@ export async function fetchDeliveryBillingRemainders(deliveryIds: string[]) {
   return { data: remainders, error: null };
 }
 
-/** A4: everything an order's whole-order invoice leaves unbilled, over all its completed deliveries; null on a failed read. */
+/**
+ * A4: everything an order's whole-order invoice leaves unbilled, over all its completed deliveries; null on a failed
+ * read. Its cents are the order's rest priced as the server drafts it (order_rest_cents), not the per-delivery sum.
+ */
 export async function fetchOrderBillingRemainder(orderId: string): Promise<DeliveryBillingRemainder | null> {
   const { data, error } = await supabaseUntyped
     .from('delivery_billing_remainders')
-    .select('delivered_qty, unbilled_qty, unbilled_cents')
+    .select('delivered_qty, unbilled_qty, order_rest_cents')
     .eq('order_id', orderId)
     .gt('unbilled_qty', 0);
   if (error || !data) return null;
-  return (data as Array<{ delivered_qty: number; unbilled_qty: number; unbilled_cents: number }>).reduce(
+  const rest = (data as Array<{ delivered_qty: number; unbilled_qty: number; order_rest_cents: number }>).reduce(
     (sum, row) => ({
       deliveredQty: sum.deliveredQty + Number(row.delivered_qty),
       unbilledQty: sum.unbilledQty + Number(row.unbilled_qty),
-      unbilledCents: sum.unbilledCents + Number(row.unbilled_cents),
+      orderRestCents: sum.orderRestCents + Number(row.order_rest_cents),
     }),
-    { deliveredQty: 0, unbilledQty: 0, unbilledCents: 0 },
+    { deliveredQty: 0, unbilledQty: 0, orderRestCents: 0 },
   );
+  return { ...rest, unbilledCents: rest.orderRestCents };
 }
 
 const qty = (n: number) => String(Number(n.toFixed(4)));

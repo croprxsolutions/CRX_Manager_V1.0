@@ -1,11 +1,13 @@
 import { useState, useCallback, useRef, type ReactNode } from 'react';
-import Map, { AttributionControl, NavigationControl, type MapRef } from 'react-map-gl/maplibre';
+import Map, { NavigationControl, type MapRef } from 'react-map-gl/maplibre';
 import type { MapLibreEvent, Map as MapLibreMap } from 'maplibre-gl';
 import './maplibreSetup';
+import LayerToggle from './LayerToggle';
+import MapPictureAttribution from './MapPictureAttribution';
 import MapPictureNotice from './MapPictureNotice';
 import { MapContainerContext } from './MapContainerContext';
+import { MapPictureContext } from './MapPictureContext';
 import { useMapPicture } from './useMapPicture';
-import { mapAttribution } from './mapCredits';
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN as string | undefined;
 const DEFAULT_CENTER: [number, number] = [-89.0, 40.0]; // Central Illinois
@@ -28,7 +30,7 @@ export default function MapContainer({
   interactive = true,
   onMapLoad,
 }: MapContainerProps) {
-  const mapPicture = useMapPicture({ token: MAPBOX_TOKEN });
+  const mapPicture = useMapPicture({ token: MAPBOX_TOKEN, googleToken: import.meta.env.VITE_GOOGLE_MAP_TILES_KEY });
   const attachPictureMap = mapPicture.onMapLoad;
   const handlePictureError = mapPicture.onError;
   const [viewState, setViewState] = useState({
@@ -70,18 +72,17 @@ export default function MapContainer({
         onLoad={handleLoad}
         onError={handleError as unknown as (e: unknown) => void}
       >
-        <AttributionControl
-          key={mapPicture.displayedPicture}
-          position="bottom-right"
-          compact={false}
-          customAttribution={mapAttribution(mapPicture.displayedPicture)}
-        />
+        <MapPictureAttribution picture={mapPicture.displayedPicture} googleCredit={mapPicture.googleCredit} />
         {interactive && <NavigationControl position="top-right" />}
         <MapContainerContext.Provider value={mapInstance}>
-          {children}
+          <MapPictureContext.Provider value={mapPicture.displayedPicture}>
+            {children}
+          </MapPictureContext.Provider>
         </MapContainerContext.Provider>
       </Map>
-      <MapPictureNotice message={mapPicture.notice} />
+      {interactive && mapPicture.googleAvailable && <LayerToggle activeLayer={mapPicture.displayedPicture} mapboxAvailable={mapPicture.mapboxAvailable}
+        googleAvailable={mapPicture.googleAvailable} onChange={mapPicture.selectPicture} />}
+      <MapPictureNotice message={mapPicture.notice} onRetry={interactive ? mapPicture.retryGoogle : undefined} />
     </div>
   );
 }

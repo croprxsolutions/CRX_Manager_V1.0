@@ -23,7 +23,7 @@ import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
-import { prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
+import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
 import {
   buildApplicatorSheetData,
@@ -1400,8 +1400,11 @@ export default function JobDetail() {
       if (profile) logActivity({ event: 'applicator_sheet_printed', description: `${SHEET_FORMAT_LABELS[format]} generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
       setPrintOptionsOpen(false);
     } catch (err) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'applicator_sheet_pdf' } });
-      toast('error', 'Failed to generate field sheet');
+      const failure = describeApplicatorPrintFailure(err, 'Failed to generate field sheet');
+      if (failure.report) {
+        Sentry.captureException(toSentryError(err), { extra: { context: 'applicator_sheet_pdf' } });
+      }
+      toast('error', failure.message);
     }
     setGeneratingSheet(null);
   };
@@ -1419,10 +1422,13 @@ export default function JobDetail() {
       else toast('error', 'Could not load the job — try again before printing its maps.');
     } catch (err) {
       if (err instanceof Error && err.message === NO_MAP_PAGES_MESSAGE) {
-        toast('error', NO_MAP_PAGES_MESSAGE);
+        toast('error', err.message);
       } else {
-        Sentry.captureException(toSentryError(err), { extra: { context: 'applicator_map_pages_pdf' } });
-        toast('error', 'Failed to print the field maps');
+        const failure = describeApplicatorPrintFailure(err, 'Failed to print the field maps');
+        if (failure.report) {
+          Sentry.captureException(toSentryError(err), { extra: { context: 'applicator_map_pages_pdf' } });
+        }
+        toast('error', failure.message);
       }
     }
     setGeneratingSheet(null);

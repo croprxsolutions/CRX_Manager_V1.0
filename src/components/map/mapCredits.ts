@@ -17,7 +17,7 @@ export function feedbackHref(lng: number, lat: number, zoom: number): string {
 }
 
 /** Credit HTML for the picture on screen; Satellite adds the Maxar imagery credit. */
-export function mapAttribution(picture: MapPicture): string {
+export function mapAttribution(picture: Exclude<MapPicture, 'google'>): string {
   if (picture === 'usda') return USDA_ATTRIBUTION;
   return [
     MAPBOX_LOGO,

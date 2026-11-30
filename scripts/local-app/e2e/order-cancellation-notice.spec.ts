@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import { localSql } from './local-db';
 
 test('Order Detail recovers a lost cancellation response without another alert', async ({ page }) => {
+  test.setTimeout(120_000); // a cold local reload after the retry can outlast the 30s default
   const email = process.env.LOCAL_TEST_EMAIL!;
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${email.replaceAll("'", "''")}' AND role = 'admin';`);
   expect(actor).toMatch(/^[0-9a-f-]{36}$/i);

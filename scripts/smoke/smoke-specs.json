@@ -20,6 +20,14 @@
       "description": "Confirmed program acreage on a migrated database. Saved passes, field and quote-season attribution, excluded ticket-only and removed plans, unchanged invoice cents, and office role boundaries. Invented records roll back.",
       "covers": ["get_program_completion"]
     },
+    "split_staging_fixture_stock": {
+      "chain": "smoke-staging-fixture-stock-split.sql",
+      "container_only": true,
+      "container_prover": "prove-staging-fixture-stock-split-real-schema.mjs",
+      "description": "Disposable staging-scope proof for the synthetic Product Setup split. Preserves 100 gallons, verifies exact replay, refuses stale and unauthorized requests, and rolls back the invented rows.",
+      "area": ["inventory", "idempotency", "security"],
+      "covers": ["preview_staging_fixture_stock_split", "split_staging_fixture_stock"]
+    },
     "get_deliveries_page": {
       "chain": "smoke-goal4-deliveries-page.sql",
       "container_prover": "prove-deliveries-page-real-schema.mjs",

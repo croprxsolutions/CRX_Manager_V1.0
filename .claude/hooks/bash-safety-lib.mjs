@@ -248,6 +248,21 @@ function computedScriptAfterRuntime(segment, match) {
   return false;
 }
 
+// The skip-hooks flag anywhere in the command, with quotes and backslashes
+// dropped first as the shell drops them (`--no-verify""`, `--no-ver""ify`).
+// One exception (2026-11-30 retro, Mason): inside a `grep` with no command
+// substitution, a single-quoted pattern that holds the text after other
+// characters is literal search text, never the flag, so it is set aside.
+const NO_VERIFY = "--no-verify";
+function usesNoVerify(text) {
+  const kept = splitShellSegments(text).map((segment) => (
+    segmentHead(segment) === "grep" && !/\$\(|`|\$\{|[<>]\(/.test(segment)
+      ? segment.replace(/'([^']*)'/g, (span, body) => (body.includes(NO_VERIFY) && !body.startsWith(NO_VERIFY) ? "''" : span))
+      : segment
+  )).join("\n");
+  return /--no-verify\b/.test(kept.replace(/["'\\]/g, ""));
+}
+
 // Ordered [pattern, reason] checks. First match wins. Verbatim from the
 // original bash-safety.mjs inline table (2026-07 extraction), plus one addition
 // marked below.
@@ -280,11 +295,7 @@ export const DANGEROUS_CMD_CHECKS = [
   [/\bgit\b[^\r\n;&|]*\bswitch\b[^\r\n;&|]*\s(?:--discard-changes\b|--force\b|-[A-Za-z]*f[A-Za-z]*\b)/, "Blocked force switch. It throws away local modifications. Use `git stash` first, then a plain `git switch <branch>`."],
   [/\bgit\b[^\r\n;&|]*\brestore\b[^\r\n;&|]*\s(?:--\s+)?\.\s*(?:$|[;&|<>]|2>)/, "Blocked discard-all. Use targeted `git restore <file>`."],
   [/\bgit\b[^\r\n;&|]*\bclean\b[^\r\n;&|]*\s(?:--force\b|-[A-Za-z]*[fdx][A-Za-z]*\b)/, "Blocked `git clean -f`. Permanently deletes untracked files. Review with `git clean -n` first."],
-  // Only the flag as its own word (or `=value`): a search pattern that merely
-  // contains the text is not using it (2026-11-30 retro). Quotes and backslashes
-  // are dropped first, because the shell drops them too (`--no-verify""`,
-  // `--no-ver""ify`, `$'--no-verify'`, `--no-verif\y`).
-  [{ test: (text) => /(?:^|[\s;&|(`$])--no-verify(?=[\s=;&|)`]|$)/.test(text.replace(/["'\\]/g, "")) }, "Blocked `--no-verify`. Pre-commit hooks prevent bugs — fix the underlying issue."],
+  [{ test: usesNoVerify }, "Blocked `--no-verify`. Pre-commit hooks prevent bugs — fix the underlying issue."],
   [/\brm\s+-[A-Za-z]*r[A-Za-z]*f?[A-Za-z]*\s+(?:\.\.?\s*(?:$|;|&|\|)|\.\.?\/(?:src|supabase|docs)(?:\b|\/)|\/?(?:src|supabase|docs)(?:\b|\/))/, "Blocked recursive deletion of project source/migrations/docs."],
   // Long/split option spellings of the same recursive delete — `rm --recursive
   // --force src`, `rm -r --force src` (Codex P1 round 4, PR #352). A lookahead

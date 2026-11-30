@@ -6,7 +6,7 @@
   this customer's commission split and to admins".
 - "Own customer" is Mason's commission rule (Slack, 28 Nov): the rep is on the customer's commission split in customer
   setup. A customer with no split or an empty one belongs to no rep.
-- Migration `20270316130000_rep_own_customer_ar_aging` adds `get_customer_ar_aging(p_customer_id)`. `get_ar_aging` keeps the
+- Migration `20270320110000_rep_own_customer_ar_aging` adds `get_customer_ar_aging(p_customer_id)`. `get_ar_aging` keeps the
   same admin gate, grants and rows; its body now runs through a shared owner-only implementation.
 - Admins are unchanged: the page still calls `get_ar_aging` for them.
 - Not changed, on purpose (Mason, Slack 29 Nov: keep them open to every customer, as set on 13 Oct): reps can still

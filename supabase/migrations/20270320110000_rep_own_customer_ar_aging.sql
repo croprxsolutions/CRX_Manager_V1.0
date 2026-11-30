@@ -1,6 +1,6 @@
--- 20270316130000_rep_own_customer_ar_aging.sql
+-- 20270320110000_rep_own_customer_ar_aging.sql
 -- Written 2026-11-28. STATUS: NOT APPLIED (local candidate).
--- Record: docs/reference/migrations.d/20270316130000_rep_own_customer_ar_aging.md
+-- Record: docs/reference/migrations.d/20270320110000_rep_own_customer_ar_aging.md
 --
 -- WHAT: a sales rep sees the balance and aging of their OWN customers on the customer's Financials
 --   tab (Mason, Slack 27 Nov: "Reps should see the balance and prepay for their own customers only").

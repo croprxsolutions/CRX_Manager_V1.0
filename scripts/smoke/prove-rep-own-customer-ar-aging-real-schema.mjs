@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270316130000_rep_own_customer_ar_aging.sql (X8): a sales rep reads the aging of
+ * Real-schema proof for 20270320110000_rep_own_customer_ar_aging.sql (X8): a sales rep reads the aging of
  * their OWN customers (the rep is a recipient in customers.default_commission_split, Mason 28 Nov), an
  * admin reads any customer, and get_ar_aging stays exactly the admin report it was.
  *
@@ -32,7 +32,7 @@ import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, psql, scalar, attempt, asUser, refuse, USERS, ROOT, NAME, docker, id } from './undo-paths/harness.mjs';
 
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = '20270316130000_rep_own_customer_ar_aging.sql';
+const CANDIDATE = '20270320110000_rep_own_customer_ar_aging.sql';
 const PRIOR = '20261208100000_ki18_batch3_aging_ranges_and_chicago_default.sql';
 const PIN = 'd8cee7b2fd320100a86d74880d81ef4c';
 const reuse = process.env.X8_PROOF_REUSE === '1';

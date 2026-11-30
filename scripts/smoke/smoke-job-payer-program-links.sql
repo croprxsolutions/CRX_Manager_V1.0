@@ -2,19 +2,26 @@
 DO $smoke$
 DECLARE
   v_actor uuid;
-  v_driver uuid;
+  v_driver uuid := gen_random_uuid();
+  v_rep uuid := gen_random_uuid();
   v_product uuid;
   v_pricing jsonb;
   v_owner uuid;
   v_payer uuid;
   v_field uuid;
+  v_wrong_field uuid;
   v_job uuid;
   v_record uuid;
   v_owner_quote uuid;
   v_payer_quote uuid;
+  v_wrong_season_quote uuid;
   v_owner_section uuid;
   v_payer_section uuid;
   v_other_section uuid;
+  v_wrong_field_section uuid;
+  v_wrong_season_section uuid;
+  v_unavailable_section uuid;
+  v_denied_actor uuid;
   v_result jsonb;
   v_report jsonb;
   v_tag text := substr(gen_random_uuid()::text, 1, 8);
@@ -22,9 +29,15 @@ DECLARE
   v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
 BEGIN
   SELECT id INTO STRICT v_actor FROM public.profiles WHERE is_active AND role = 'admin' ORDER BY id LIMIT 1;
-  SELECT id INTO v_driver FROM public.profiles WHERE is_active AND role = 'driver' ORDER BY id LIMIT 1;
   PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_actor,'role','authenticated')::text, true);
+  INSERT INTO auth.users (id, email) VALUES
+    (v_driver, 'payer-smoke-driver-' || v_tag || '@example.invalid'),
+    (v_rep, 'payer-smoke-rep-' || v_tag || '@example.invalid');
+  INSERT INTO public.profiles (id, email, full_name, role, is_active, denied_pages) VALUES
+    (v_driver, 'payer-smoke-driver-' || v_tag || '@example.invalid', 'Smoke Driver', 'driver', true, '{}'),
+    (v_rep, 'payer-smoke-rep-' || v_tag || '@example.invalid', 'Smoke Rep', 'sales_rep', true, ARRAY['program-tracker'])
+    ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, is_active = true, denied_pages = EXCLUDED.denied_pages;
   INSERT INTO public.products (product_name, unit_size, epa_registration, product_form, inventory_unit)
     VALUES ('QA program product ' || v_tag, 'Gal', '999999-99999', 'liquid', 'Gal') RETURNING id INTO v_product;
   v_pricing := public.preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object(
@@ -42,16 +55,24 @@ BEGIN
   INSERT INTO public.customers (farm_name) VALUES ('QA payer ' || v_tag) RETURNING id INTO v_payer;
   INSERT INTO public.fields (customer_id, field_name, total_acres)
     VALUES (v_owner, 'QA shared field ' || v_tag, 10) RETURNING id INTO v_field;
+  INSERT INTO public.fields (customer_id, field_name, total_acres)
+    VALUES (v_owner, 'QA unrelated field ' || v_tag, 10) RETURNING id INTO v_wrong_field;
   INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
     VALUES ('SMOKE-LINK-OWNER-' || v_tag, v_owner, v_actor, true, v_season) RETURNING id INTO v_owner_quote;
   INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
     VALUES ('SMOKE-LINK-PAYER-' || v_tag, v_payer, v_actor, true, v_season) RETURNING id INTO v_payer_quote;
+  INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
+    VALUES ('SMOKE-LINK-OTHER-SEASON-' || v_tag, v_payer, v_actor, true, v_season + 1) RETURNING id INTO v_wrong_season_quote;
   INSERT INTO public.quote_sections (quote_id, section_name, field_id)
     VALUES (v_owner_quote, 'Owner plan', v_field) RETURNING id INTO v_owner_section;
   INSERT INTO public.quote_sections (quote_id, section_name)
     VALUES (v_payer_quote, 'Explicit payer plan') RETURNING id INTO v_payer_section;
   INSERT INTO public.quote_sections (quote_id, section_name)
     VALUES (v_payer_quote, 'Unselected payer plan') RETURNING id INTO v_other_section;
+  INSERT INTO public.quote_sections (quote_id, section_name, field_id)
+    VALUES (v_payer_quote, 'Wrong field plan', v_wrong_field) RETURNING id INTO v_wrong_field_section;
+  INSERT INTO public.quote_sections (quote_id, section_name)
+    VALUES (v_wrong_season_quote, 'Wrong season plan') RETURNING id INTO v_wrong_season_section;
   INSERT INTO public.quote_items (quote_id, section_id, product_id, acres, price_per_unit)
     VALUES (v_owner_quote,v_owner_section,v_product,10,1),
       (v_payer_quote,v_payer_section,v_product,10,1),
@@ -69,16 +90,30 @@ BEGIN
     jsonb_build_array(jsonb_build_object('payer_id',v_payer,'field_id',v_field,'section_id',NULL)) THEN
     RAISE EXCEPTION 'SMOKE_FAIL saved payer plan options missing';
   END IF;
+  FOREACH v_unavailable_section IN ARRAY ARRAY[v_owner_section,v_wrong_field_section,v_wrong_season_section] LOOP
+    BEGIN
+      PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_unavailable_section,NULL,'wrong-' || v_tag);
+      RAISE EXCEPTION 'SMOKE_FAIL unrelated plan accepted';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'PAYER_PROGRAM_PLAN_UNAVAILABLE' THEN RAISE; END IF;
+    END;
+  END LOOP;
   BEGIN
-    PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_owner_section,NULL,'wrong-' || v_tag);
-    RAISE EXCEPTION 'SMOKE_FAIL unrelated plan accepted';
+    PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_payer_section,NULL,E'bad\tkey');
+    RAISE EXCEPTION 'SMOKE_FAIL nonprinting replay key accepted';
   EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM <> 'PAYER_PROGRAM_PLAN_UNAVAILABLE' THEN RAISE; END IF;
+    IF SQLERRM <> 'IDEMPOTENCY_KEY_REQUIRED' THEN RAISE; END IF;
   END;
   v_result := public.set_job_payer_program_link(v_job,v_field,v_payer,v_payer_section,NULL,'link-' || v_tag);
   IF v_result IS DISTINCT FROM public.set_job_payer_program_link(v_job,v_field,v_payer,v_payer_section,NULL,'link-' || v_tag) THEN
     RAISE EXCEPTION 'SMOKE_FAIL same request did not replay exactly';
   END IF;
+  BEGIN
+    PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_other_section,v_payer_section,'link-' || v_tag);
+    RAISE EXCEPTION 'SMOKE_FAIL replay key accepted a different request';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    IF SQLERRM <> 'IDEMPOTENCY_INTENT_MISMATCH' THEN RAISE; END IF;
+  END;
   BEGIN
     PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_other_section,NULL,'stale-' || v_tag);
     RAISE EXCEPTION 'SMOKE_FAIL stale selection replaced a link';
@@ -114,17 +149,59 @@ BEGIN
   )) THEN
     RAISE EXCEPTION 'SMOKE_FAIL linked work was omitted, counted twice, or credited to the wrong plan: %',v_report;
   END IF;
-  IF v_driver IS NOT NULL THEN
-    PERFORM set_config('request.jwt.claim.sub', v_driver::text, true);
+  FOREACH v_denied_actor IN ARRAY ARRAY[v_driver,v_rep] LOOP
+    PERFORM set_config('request.jwt.claim.sub', v_denied_actor::text, true);
     BEGIN
       PERFORM public.get_job_payer_program_links(v_job);
-      RAISE EXCEPTION 'SMOKE_FAIL driver could read payer programs';
+      RAISE EXCEPTION 'SMOKE_FAIL denied user could read payer programs';
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
-    PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
-  END IF;
+    BEGIN
+      PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,NULL,v_payer_section,'denied-' || v_tag);
+      RAISE EXCEPTION 'SMOKE_FAIL denied user could write payer programs';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+  END LOOP;
+  PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
 
   RESET ROLE;
+  DELETE FROM public.quote_sections WHERE id = v_payer_section;
+  IF NOT (public.get_job_payer_program_links(v_job) @> jsonb_build_array(jsonb_build_object(
+      'field_id',v_field,'payer_id',v_payer,'section_id',v_payer_section))) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL removing a section silently cleared the saved link';
+  END IF;
+  IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+      'section_id',v_other_section,'completed_acres',0))) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL the saved link moved to a different section';
+  END IF;
+  INSERT INTO public.quote_sections (id, quote_id, section_name)
+    VALUES (v_payer_section, v_payer_quote, 'Re-saved payer plan');
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, acres, price_per_unit)
+    VALUES (v_payer_quote,v_payer_section,v_product,10,1);
+  IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+      'section_id',v_payer_section,'completed_acres',4))) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL re-saving the same section stopped its credit';
+  END IF;
+  BEGIN
+    UPDATE public.jobs SET customer_id = v_payer, quote_id = v_payer_quote, quote_section_id = v_other_section
+      WHERE id = v_job;
+    RAISE EXCEPTION 'SMOKE_FAIL a booked job could be reassigned to a different customer and booking';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'BOOKING_HAS_JOB:%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    UPDATE public.jobs SET status = 'cancelled' WHERE id = v_job;
+    IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+        'section_id',v_payer_section,'completed_acres',0))) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL a cancelled job kept the payer credit';
+    END IF;
+    IF NOT (public.set_job_payer_program_link(v_job,v_field,v_payer,v_payer_section,NULL,'link-' || v_tag)
+        @> jsonb_build_object('success',true,'section_id',v_payer_section)) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL changing job status broke a successful replay';
+    END IF;
+    RAISE SQLSTATE 'PZ001' USING MESSAGE = 'Roll back cancellation for the remaining cases';
+  EXCEPTION WHEN SQLSTATE 'PZ001' THEN NULL;
+  END;
   UPDATE public.quotes SET deleted_at = now() WHERE id = v_payer_quote;
   SET LOCAL ROLE authenticated;
   IF EXISTS (SELECT 1 FROM jsonb_array_elements(public.get_program_completion(v_season)) AS rows(item)

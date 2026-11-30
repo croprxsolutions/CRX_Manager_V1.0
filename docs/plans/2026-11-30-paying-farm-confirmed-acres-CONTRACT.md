@@ -1,6 +1,6 @@
 # Confirmed application acres for paying farms
 
-Staging base: c1ba223ee8e4c471712963bb33151544e2ef2931.
+Staging base: 619b0a4f12d8a3112aa0eb655384e94a12b4b071.
 
 ## Outcome
 

@@ -136,15 +136,23 @@ DECLARE
   v_result jsonb;
 BEGIN
   PERFORM public._require_job_payer_program_access();
-  IF NULLIF(btrim(p_idempotency_key), '') IS NULL THEN
+  IF p_idempotency_key IS NULL
+     OR p_idempotency_key !~ '[^[:space:]]'
+     OR p_idempotency_key COLLATE "C" ~ '[^!-~]' THEN
     RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
   END IF;
 
-  v_fingerprint := md5(jsonb_build_array(
+  v_fingerprint := encode(extensions.digest(convert_to(jsonb_build_array(
     p_job_id, p_field_id, p_payer_id, p_section_id, p_expected_section_id
-  )::text);
+  )::text, 'UTF8'), 'sha256'), 'hex');
   -- Claim the replay key before taking the job lock, matching the save wrappers.
   v_replay := public.check_idempotency_intent(p_idempotency_key, v_operation, v_actor, v_fingerprint);
+  IF v_replay IS NOT NULL THEN
+    IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN
+      RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
+    END IF;
+    RETURN v_replay->'result';
+  END IF;
 
   PERFORM 1 FROM public.jobs j
     WHERE j.id = p_job_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'
@@ -152,10 +160,6 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_JOB_UNAVAILABLE';
   END IF;
-  IF v_replay IS NOT NULL THEN
-    RETURN v_replay->'result';
-  END IF;
-
   SELECT l.section_id INTO v_existing FROM public.job_payer_program_links l
     WHERE l.job_id = p_job_id AND l.field_id = p_field_id AND l.payer_id = p_payer_id;
   IF v_existing IS DISTINCT FROM p_expected_section_id THEN
@@ -195,6 +199,7 @@ BEGIN
   UPDATE public.idempotency_keys
     SET request_actor_id = v_actor, request_fingerprint = v_fingerprint
     WHERE idempotency_key = p_idempotency_key AND operation = v_operation;
+  IF NOT FOUND THEN RAISE EXCEPTION 'IDEMPOTENCY_RECEIPT_MISSING'; END IF;
   RETURN v_result;
 END;
 $function$;

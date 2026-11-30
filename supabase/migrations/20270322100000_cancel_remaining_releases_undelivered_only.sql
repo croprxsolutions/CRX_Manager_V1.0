@@ -242,30 +242,6 @@ BEGIN
     RAISE EXCEPTION 'ORDER_REMAINDER_CLOSE_STATUS_INVALID: %', v_order.status;
   END IF;
 
-  -- A3 (Mason, 25 Nov): never cancel a load a driver already has out. A Started
-  -- (in_progress) load refuses the whole close before any write; the office
-  -- completes or cancels that load first. The caller (_cancel_order_idem_impl_20260721)
-  -- locks every delivery of the order before the order, so a driver cannot start
-  -- a load between this check and the cancel below. Checked first, so the office
-  -- hears about the truck before any other refusal.
-  SELECT string_agg(
-           COALESCE(d.delivery_number, 'without a number')
-             || COALESCE(' with ' || NULLIF(btrim(p.full_name), ''),
-                         CASE WHEN d.assigned_driver IS NOT NULL THEN ' with its assigned driver' ELSE '' END),
-           ', ' ORDER BY d.delivery_number, d.id),
-         count(*)
-    INTO v_loads_out, v_loads_out_count
-    FROM public.deliveries d
-    LEFT JOIN public.profiles p ON p.id = d.assigned_driver
-   WHERE d.order_id = p_order_id
-     AND d.deleted_at IS NULL
-     AND d.status = 'in_progress';
-  IF v_loads_out_count = 1 THEN
-    RAISE EXCEPTION 'ORDER_LOAD_OUT: delivery % is out. Complete it or cancel it, then Cancel Remaining', v_loads_out;
-  ELSIF v_loads_out_count > 1 THEN
-    RAISE EXCEPTION 'ORDER_LOAD_OUT: deliveries % are out. Complete or cancel them, then Cancel Remaining', v_loads_out;
-  END IF;
-
   -- Lock/refuse the whole-order invoice immediately after the order and before
   -- commissions. void_invoice owns invoice -> commission; matching that order
   -- here prevents a close-vs-void deadlock while still serializing creation via
@@ -295,6 +271,29 @@ BEGIN
    WHERE order_id = p_order_id ORDER BY id FOR UPDATE;
   PERFORM 1 FROM public.deliveries
    WHERE order_id = p_order_id AND deleted_at IS NULL ORDER BY id FOR UPDATE;
+
+  -- A3 (Mason, 25 Nov): never cancel a load a driver already has out. A Started
+  -- (in_progress) load refuses the whole close before any write; the office
+  -- completes or cancels that load first. Checked after the lock pass just above
+  -- (which also covers a load scheduled while this waited for the order), so a
+  -- driver cannot start a load between this check and the cancel below.
+  SELECT string_agg(
+           COALESCE(d.delivery_number, 'without a number')
+             || COALESCE(' with ' || NULLIF(btrim(p.full_name), ''),
+                         CASE WHEN d.assigned_driver IS NOT NULL THEN ' with its assigned driver' ELSE '' END),
+           ', ' ORDER BY d.delivery_number, d.id),
+         count(*)
+    INTO v_loads_out, v_loads_out_count
+    FROM public.deliveries d
+    LEFT JOIN public.profiles p ON p.id = d.assigned_driver
+   WHERE d.order_id = p_order_id
+     AND d.deleted_at IS NULL
+     AND d.status = 'in_progress';
+  IF v_loads_out_count = 1 THEN
+    RAISE EXCEPTION 'ORDER_LOAD_OUT: delivery % is out. Complete it or cancel it, then Cancel Remaining', v_loads_out;
+  ELSIF v_loads_out_count > 1 THEN
+    RAISE EXCEPTION 'ORDER_LOAD_OUT: deliveries % are out. Complete or cancel them, then Cancel Remaining', v_loads_out;
+  END IF;
   PERFORM 1 FROM public.commissions
    WHERE order_id = p_order_id AND deleted_at IS NULL ORDER BY id FOR UPDATE;
 
@@ -367,8 +366,8 @@ BEGIN
       JOIN public.commission_payment_items cpi ON cpi.commission_id = c.id
       JOIN public.commission_payments cp ON cp.id = cpi.commission_payment_id
      WHERE c.order_id = p_order_id
-       AND c.deleted_at IS NULL
-       AND c.status IN ('pending', 'cancelled')  -- A3: a cancelled row no longer refuses below; its live batch still does
+       -- A3: a cancelled (or deleted) row no longer refuses below; its live batch still does
+       AND (c.status IN ('pending', 'cancelled') OR c.deleted_at IS NOT NULL)
        AND cp.status <> 'voided'
   ) THEN
     RAISE EXCEPTION 'ORDER_HAS_BATCHED_COMMISSIONS';
@@ -680,7 +679,7 @@ BEGIN
     SELECT 1
       FROM (VALUES
         ('public._cancel_order_idem_impl_20260721(uuid,uuid,text)', '37bc26f8ad5d6025f9467abdb49a40a7'),
-        ('public._close_undelivered_order_remainder_20260718(uuid,uuid)', '349906f271b2083490fdf6e6ea337491')
+        ('public._close_undelivered_order_remainder_20260718(uuid,uuid)', 'ee679591bf2babd1b5da62c09f95f100')
       ) AS expected(signature, body_hash)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(expected.signature)
      WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash

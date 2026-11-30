@@ -15,7 +15,7 @@ BEGIN
     SELECT 1
       FROM (VALUES
         ('public._cancel_order_idem_impl_20260721(uuid,uuid,text)', '37bc26f8ad5d6025f9467abdb49a40a7'),
-        ('public._close_undelivered_order_remainder_20260718(uuid,uuid)', '349906f271b2083490fdf6e6ea337491')
+        ('public._close_undelivered_order_remainder_20260718(uuid,uuid)', 'ee679591bf2babd1b5da62c09f95f100')
       ) AS expected(signature, body_hash)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(expected.signature)
      WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash

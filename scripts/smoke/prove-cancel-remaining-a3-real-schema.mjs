@@ -51,6 +51,8 @@ const COVERING_CHAINS = [
   'smoke-draw-ledger-reversal.sql', 'smoke-return-credit-chain.sql', 'smoke-allocated-line-cents.sql',
   'smoke-cancel-return-chain.sql', 'smoke-booking-close-guard.sql',
 ];
+const RUNNABLE_CHAINS = ['smoke-money-lifecycle-idempotency-required.sql', 'smoke-cancel-order-with-notice.sql',
+  'smoke-forbid-restore-cancelled-order.sql', 'smoke-booking-close-guard.sql'];
 // The money-lifecycle chain rebuilds legacy history only as a superuser, which the image's postgres role is not.
 const SUPERUSER_CHAINS = new Set(['smoke-govern-invoice-order-money-lifecycle.sql']);
 function chain(name) {
@@ -70,7 +72,7 @@ const runCovering = (phase) => Object.fromEntries(COVERING_CHAINS.map((n) => {
   console.log(`[a3] ${phase} chain ${n}: ${r}`);
   return [n, r];
 }));
-const installed = () => scalar(`SELECT md5(replace(prosrc, chr(13), '')) = '349906f271b2083490fdf6e6ea337491' FROM pg_proc
+const installed = () => scalar(`SELECT md5(replace(prosrc, chr(13), '')) = 'ee679591bf2babd1b5da62c09f95f100' FROM pg_proc
   WHERE oid = 'public._close_undelivered_order_remainder_20260718(uuid,uuid)'::regprocedure;`);
 
 function applyFile(file) {
@@ -381,10 +383,10 @@ function assertFixed(r) {
   assert.deepEqual(r.replaced.s1.loads.map((l) => l[1]), ['completed', 'cancelled']);
   // Plain words for a split that doesn't add up.
   assert.match(r.guards.split.error ?? '', /^COMMISSION_SPLIT_INVALID: the open commission shares on order \S+ add up to 60%, not 100%\. Fix the commission split, then Cancel Remaining$/);
-  // Sol r1: a cancelled row on a live payout batch still refuses; a deleted order is not closed; the truck comes first.
+  // Sol r1: a cancelled row on a live payout batch still refuses; a deleted order is not closed.
   assert.match(r.guards.batchedCancelled.error ?? '', /^ORDER_HAS_BATCHED_COMMISSIONS/);
   assert.match(r.guards.deleted.error ?? '', /^ORDER_NOT_FOUND/);
-  assert.match(r.loadout.withInvoice.error ?? '', /^ORDER_LOAD_OUT: delivery A3-after-loadout-/);
+  assert.match(r.loadout.withInvoice.error ?? '', /^ORDER_LEVEL_INVOICE_ACTIVE/, 'the invoice refusal still comes first (Sol r2: the load check runs after every load is locked)');
   // A received return not yet credited: closed, then the credit still issues.
   assert.equal(r.received.r.ok, true, `received: ${r.received.r.error}`);
   assert.equal(r.received.credit, 'issued');
@@ -422,7 +424,8 @@ try {
   show('AFTER', after);
   assertFixed(after);
   const chainsAfter = runCovering('AFTER');
-  assert.ok(Object.values(chainsBefore).includes('pass'), 'at least one covering chain must run in this container');
+  // These run in this container today; the others stop in their own setup on staging as it is (reported, not blamed).
+  for (const n of RUNNABLE_CHAINS) assert.equal(chainsBefore[n], 'pass', `BEFORE: ${n} should run in this container`);
   for (const [n, r] of Object.entries(chainsAfter)) {
     // A chain that already fails without the candidate is reported, not blamed on it.
     if (chainsBefore[n] === 'pass') assert.equal(r, 'pass', `AFTER: ${n} passed before the candidate and fails after it`);

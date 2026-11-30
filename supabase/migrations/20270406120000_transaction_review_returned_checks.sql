@@ -8,10 +8,10 @@
 --   invoices (cash and prepay: its invoice_payment and prepay_application lines), each line counted only when the
 --   credit it reverses is listed in this review (a payment line not when its payment is inactive, as Payment rows are
 --   not; a prepay line not when its invoice is deleted, as Prepay Applied rows are not). The original payment and prepay rows stay, as on the statement. Refunds paid outside CRX change no balance
---   and are not listed (unchanged). Everything else is unchanged: admin only, same columns, same order and running
+--   and are not listed (unchanged). Everything else is unchanged: admin or Office (M8's gate, kept), same columns, same order and running
 --   balance rule, same grants.
--- HOW: CREATE OR REPLACE of the body pinned by the preflight (20260721130355) with one more UNION ALL branch.
--- ROLLBACK: a new forward migration re-emitting the 20260721130355 body (md5 ffb9f119d87cfc34f6690e484ad32366). No
+-- HOW: CREATE OR REPLACE of the body pinned by the preflight (M8, 20270405130000) with one more UNION ALL branch.
+-- ROLLBACK: a new forward migration re-emitting M8's body (20270405130000, md5 e16a5c2ddb53ca5eedfc6ed2065723da). No
 --   data changes.
 -- ============================================================================
 
@@ -21,33 +21,21 @@ DO $preflight$
 BEGIN
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'get_customer_transaction_review') <> 1
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
-          WHERE p.oid = 'public.get_customer_transaction_review(uuid,date,date)'::regprocedure) IS DISTINCT FROM 'ffb9f119d87cfc34f6690e484ad32366'
+          WHERE p.oid = 'public.get_customer_transaction_review(uuid,date,date)'::regprocedure) IS DISTINCT FROM 'e16a5c2ddb53ca5eedfc6ed2065723da'
      OR to_regclass('public.money_reversals') IS NULL OR to_regclass('public.money_reversal_lines') IS NULL THEN
-    RAISE EXCEPTION 'TRANSACTION_REVIEW_RETURNED_CHECKS_PREFLIGHT: the review body is not the reviewed one (20260721130355) or M9 is missing';
+    RAISE EXCEPTION 'TRANSACTION_REVIEW_RETURNED_CHECKS_PREFLIGHT: the review body is not the reviewed one (M8, 20270405130000) or M9 is missing';
   END IF;
 END;
 $preflight$;
 
-CREATE OR REPLACE FUNCTION public.get_customer_transaction_review(
-  p_customer_id uuid,
-  p_start_date date,
-  p_end_date date
-)
-RETURNS TABLE(
-  transaction_date date,
-  transaction_type text,
-  reference_number text,
-  description text,
-  debit_cents bigint,
-  credit_cents bigint,
-  running_balance_cents bigint
-)
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
+CREATE OR REPLACE FUNCTION public.get_customer_transaction_review(p_customer_id uuid, p_start_date date, p_end_date date)
+ RETURNS TABLE(transaction_date date, transaction_type text, reference_number text, description text, debit_cents bigint, credit_cents bigint, running_balance_cents bigint)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
-  PERFORM public.require_admin();
+  PERFORM public.require_billing_staff();
   RETURN QUERY
   WITH all_transactions AS (
     SELECT i.invoice_date AS tx_date,
@@ -163,7 +151,7 @@ DO $postflight$
 DECLARE
   v_sig constant regprocedure := 'public.get_customer_transaction_review(uuid,date,date)'::regprocedure;
 BEGIN
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_sig) IS DISTINCT FROM '29ec49b8ddff69df80b2e67942241f51'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_sig) IS DISTINCT FROM 'f207b7b6ae5d1e0548c85b7113d39233'
      OR NOT (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = v_sig)
      OR (SELECT p.proconfig FROM pg_proc p WHERE p.oid = v_sig) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR has_function_privilege('anon', v_sig, 'EXECUTE')

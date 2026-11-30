@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270323120000_transaction_review_returned_checks.sql (Sol, M8 round 2, HIGH 4): Customer
+ * Real-schema proof for 20270406120000_transaction_review_returned_checks.sql (Sol, M8 round 2, HIGH 4): Customer
  * Transaction Review lists a returned (bounced) check, so its running balance matches the invoices and the statement.
  *
  * Builds the checked-in production schema baseline in a network-disabled Supabase PostgreSQL 17 container, replays
@@ -25,7 +25,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270323120000_transaction_review_returned_checks.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270406120000_transaction_review_returned_checks.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([
@@ -390,10 +390,17 @@ function cases(label) {
   return out;
 }
 
+const OFFICE = id('a8');
+function seedOffice() {
+  psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
+    ('${OFFICE}', 'm8-office@example.invalid', '{"full_name":"[PROVER] Office","role":"office"}'::jsonb);`);
+  raw(`UPDATE public.profiles SET role = 'office', is_active = true WHERE id = '${OFFICE}';`);
+}
 let META_BEFORE;
 function main() {
   buildContainer();
   seedUsers();
+  seedOffice();
   META_BEFORE = scalar(META);
 
   // Red: the review leaves the return out, so it shows the debt paid while the invoices owe it again.
@@ -432,6 +439,12 @@ function main() {
   }
   console.log('[green] the review closes at the customer statement\'s balance');
 
+  // Office (M8) reads the review and sees the returned check.
+  const officeRows = scalar(`BEGIN; ${AS(OFFICE)} SELECT COALESCE(string_agg(transaction_type || ':' || debit_cents, ',' ORDER BY ordinality), '<none>')
+    FROM public.get_customer_transaction_review('${id(`c${farmNo - 3}`)}', ${TODAY} - 60, ${TODAY} + 1) WITH ORDINALITY; ROLLBACK;`);
+  assert.match(officeRows, /Returned Check:10000$/, 'Office sees the returned check (M8 access kept)');
+  console.log('[green] Office reads the review with the Returned Check row');
+
   // Who may call is unchanged: a sales rep, a driver and a deactivated admin are refused.
   for (const uid of [REP, DRV, GONE]) {
     const r = probe(`SELECT * FROM public.get_customer_transaction_review('${id('c1')}', ${TODAY} - 60, ${TODAY} + 1);`, uid);
@@ -439,7 +452,7 @@ function main() {
   }
   assert.equal(scalar(META), META_BEFORE);
   assert.equal(scalar(`SELECT has_function_privilege('anon', '${SIG}', 'EXECUTE');`), 'f');
-  console.log(`[meta] admin only as before; owner, grants, security and settings unchanged (${META_BEFORE})`);
+  console.log(`[meta] admin or Office (M8) as before; owner, grants, security and settings unchanged (${META_BEFORE})`);
   const again = apply('candidate.sql');
   assert.notEqual(again.status, 0);
   assert.match(again.output, /TRANSACTION_REVIEW_RETURNED_CHECKS_PREFLIGHT/);

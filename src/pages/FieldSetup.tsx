@@ -1650,7 +1650,7 @@ function FieldSetupPage() {
                 disabled={!!editor.draft || adoptCsbMode || measuring}
                 onDrawingStateChange={setIsBoundaryDrawing}
               />
-              <FieldObstacleLayer obstacles={obstaclesForMap} interactive={!editor.placing && !adoptCsbMode && !isBoundaryDrawing} />
+              <FieldObstacleLayer obstacles={obstaclesForMap} interactive={!editor.placing && !adoptCsbMode && !isBoundaryDrawing && !measuring} />
             </CRXMap>
             {adoptCsbMode && (
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">

@@ -172,6 +172,8 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     // A check's number is saved as its check number; the duplicate check matched it against reference 1234.
     expect(rpcCalls()[0][1]).toMatchObject({ p_customer_id: 'cust-1', p_total_cents: 50000, p_check_number: '#1234', p_payment_method: 'check' });
     expect(rpcCalls()[0][1].p_reference_number).toBeUndefined();
+    // A farm with no open invoices still sends its (empty) list, so an invoice posted meanwhile refuses the save.
+    expect(rpcCalls()[0][1].p_expected_open_invoices).toEqual([]);
   });
 
   describe('while the duplicate check is running', () => {
@@ -663,7 +665,7 @@ describe('Record Payments: faster entry', () => {
       const calls = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
       await waitFor(() => expect(calls()).toHaveLength(1));
       expect(calls()[0][1]).toMatchObject({ p_customer_id: 'cust-2', p_total_cents: 8000 });
-      expect(JSON.stringify(calls()[0][1])).not.toContain('"i1"');
+      expect(calls()[0][1].p_allocations).toEqual([]);
     });
 
     it('ignores a late prepay balance for the first customer once the second is chosen', async () => {
@@ -993,6 +995,8 @@ describe('Record Payments: payment date and check number', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Record payment/ }));
     await waitFor(() => expect(rpcCalls()).toHaveLength(1));
     expect(rpcCalls()[0][1]).toMatchObject({ p_payment_date: '2026-11-23' });
+    // The list captured at Apply is what the confirmed save sends.
+    expect(rpcCalls()[0][1].p_expected_open_invoices).toEqual([{ invoice_id: 'i1', balance_cents: 50000 }]);
   });
 
   it('a retry after a lost reply still reaches the save when the month has since been closed', async () => {
@@ -1030,6 +1034,39 @@ describe('Record Payments: payment date and check number', () => {
     expect(screen.getByText(/Kept from the last check: 3 days before today/)).toBeInTheDocument();
     await act(async () => { await router.navigate('/elsewhere'); });
     expect(await screen.findByText('Somewhere else')).toBeInTheDocument();
+  });
+
+  it('sends the open invoices the check was allocated against', async () => {
+    await fillPayment();
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(1));
+    expect(rpcCalls()[0][1].p_expected_open_invoices).toEqual([{ invoice_id: 'i1', balance_cents: 50000 }]);
+  });
+
+  it('a list that changed since allocating: nothing saved, a plain warning, amounts cleared, check kept, fresh list', async () => {
+    mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { code: 'P0001', message: "STALE_INVOICE_LIST: this customer's open invoices changed after the payment was allocated; nothing was saved" } }));
+    await fillPayment('777');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$500.00');
+    // Someone else paid part of INV-1 meanwhile: the reload shows the new balance.
+    mockFrom.mockImplementation((table: string) => buildChain(
+      table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: [{ ...openInvoice, balance_cents: 20000 }], error: null, count: 1 } as { data: unknown; error: unknown }
+          : { data: [], error: null },
+    ));
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/open invoices changed since you allocated/)));
+    await waitFor(() => expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$0.00'));
+    expect(await screen.findByText('$200.00')).toBeInTheDocument();
+    expect((screen.getByLabelText('Check Amount') as HTMLInputElement).value).toBe('500.00');
+    expect((screen.getByLabelText('Check #') as HTMLInputElement).value).toBe('777');
+    expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
+
+    // Allocating again sends the fresh list.
+    mockRpc.mockImplementation(() => Promise.resolve(saved));
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1].p_expected_open_invoices).toEqual([{ invoice_id: 'i1', balance_cents: 20000 }]);
   });
 });
 

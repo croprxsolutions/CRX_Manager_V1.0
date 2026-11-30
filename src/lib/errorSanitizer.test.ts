@@ -103,6 +103,14 @@ describe('sanitizeError', () => {
     expect(applied).toContain('applied to an invoice');
     expect(applied).not.toContain('PREPAY_CHECK_APPLIED');
   });
+  it('tells the clerk a payment met a changed invoice list, and keeps the malformed case apart', () => {
+    const stale = sanitizeError({ message: "STALE_INVOICE_LIST: this customer's open invoices changed after the payment was allocated; nothing was saved" });
+    expect(stale).toContain('allocate it again');
+    expect(stale).not.toContain('STALE_INVOICE_LIST');
+    const invalid = sanitizeError({ message: 'STALE_INVOICE_LIST_INVALID: the invoice list sent is not a list' });
+    expect(invalid).toContain('could not be checked');
+    expect(invalid).not.toContain('STALE_INVOICE_LIST');
+  });
   it('explains an UNKNOWN_STORAGE_LOCATION refusal without the raw token (KI-85)', () => {
     const message = sanitizeError({ message: 'UNKNOWN_STORAGE_LOCATION: stock can be received only into Main Warehouse until stock transfers between warehouses exist' });
     expect(message).toContain('only into Main Warehouse');

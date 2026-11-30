@@ -44,6 +44,8 @@ for (const p of [
   ".claude/hooks/migration-landing-gate-lib.mjs", // reads Mason's override for the live apply (Sol r2)
   // Only the mapCredits file stem is excused (Luna LOWs, rounds 1 and 2).
   "src/components/map/creditMemo.ts", "src/components/map/mapCreditMemo.ts", "src/components/map/mapCreditsLedger.ts",
+  "src/components/map/mapCredits.v2/index.tsx", // Sol MED: exact paths only
+
 ]) ok(isTahaLanePath(p), `${p} is Taha's`);
 for (const p of [
   "src/pages/FieldApplicationInvoice.tsx", "src/components/field-invoices/Row.tsx", "src/pages/FieldInvoices.tsx",
@@ -238,7 +240,7 @@ for (const fn of ["create_direct_order", "_create_rush_order_below_cost_impl_202
   "_guard_below_cost_approval_immutable", "_raise_below_cost_reason_list"]) {
   ok(isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `redefining ${fn} is Taha's`);
 }
-for (const fn of ["complete_job", "job_transfer_below_cost_whole_line", "save_field_app_invoice", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {
+for (const fn of ["complete_job", "job_transfer_below_cost_whole_line", "guard_below_cost_job_transfer","save_field_app_invoice", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {
   ok(!isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `${fn} stays out of his list`);
 }
 // Advisory Sol on #2382: ONLY after a comma, and function prefixes end at a name boundary.

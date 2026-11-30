@@ -263,10 +263,10 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   _batch_cancel_deliveries_replay_impl_20261015: ['batch_cancel_deliveries'],
   // Direct EXECUTE is revoked. Replay-binding batch 1 renamed the live admin_update_profile body to this name
   // (ALTER FUNCTION ... RENAME TO), so it kept the public operation literal, which the wrapper binds. M8
-  // (20270320100000) re-emits it only to accept the office role; changing the literal would orphan receipts.
+  // (20270321100000) re-emits it only to accept the office role; changing the literal would orphan receipts.
   _admin_update_profile_replay_impl_20261015: ['admin_update_profile'],
   // Same shape: each body was renamed behind its public wrapper (ALTER FUNCTION ... RENAME TO), keeping the
-  // wrapper's operation literal, and M8 (20270320100000) re-emits it only to add the office role.
+  // wrapper's operation literal, and M8 (20270321100000) re-emits it only to add the office role.
   _create_direct_order_below_cost_impl_20260810: ['create_direct_order'],
   _create_prepay_check_splits_replay_impl_20261015: ['create_prepay_check_splits'],
   _post_invoice_customer_scope_impl: ['post_invoice'],

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270320100000_m8_office_role.sql (M8: the Office role for billing staff; billing scenarios
+ * Real-schema proof for 20270321100000_m8_office_role.sql (M8: the Office role for billing staff; billing scenarios
  * B18 and B19). Written first: on staging's schema the office role does not exist (the role list and Settings refuse
  * it), which this script asserts before applying M8.
  *
@@ -35,7 +35,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, seed, attempt, asUser, signIn, id, USERS, ROOT, NAME, docker, psql, scalar } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270320100000_m8_office_role.sql';
+const CANDIDATE = '20270321100000_m8_office_role.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'm8-office-role-reverse.sql'));
@@ -167,6 +167,7 @@ const CASES = [
   ['ar_aging', 'read', (a) => as(a, `public.get_ar_aging(${TODAY})`)],
   ['detailed_statement', 'read', (a) => as(a, `public.get_detailed_statement_data('${C}', ${TODAY}, 'detailed')`)],
   ['transaction_review', 'read', (a) => asRows(a, `SELECT * FROM public.get_customer_transaction_review('${C}', ${START}, ${TODAY})`)],
+  ['customer_aging', 'read', (a) => as(a, `public.get_customer_ar_aging('${C}')`)],
   ['customer_summary', 'read', (a) => as(a, `public.get_customer_summary('${C}')`)],
   ['credit_exposure', 'read', (a) => as(a, `public.customer_credit_exposure('${C}')`)],
   ['credit_limit', 'read', (a) => as(a, `public.check_customer_credit_limit('${C}')`)],
@@ -294,13 +295,13 @@ function main() {
   const applied = run(candidate, ['-1']);
   assert.equal(applied.status, 0, `M8 must apply:\n${applied.stderr}`);
   assert.match(run(candidate, ['-1']).stderr, /M8_OFFICE_PREFLIGHT: not the reviewed body/, 'a second apply must refuse');
-  // Exactly the 38 reviewed bodies changed and four helpers were added; nothing else moved.
+  // Exactly the 39 reviewed bodies changed and four helpers were added; nothing else moved.
   const bodiesAfter = bodies();
   const changed = Object.keys(bodiesAfter).filter((k) => bodiesBefore[k] !== bodiesAfter[k]).sort();
   const pinned = [...candidate.matchAll(/^\s+\('(public\.[^']+)', '[0-9a-f]{32}'\)/gm)].map((m) => m[1].replace(/^public\./, ''));
   const expected = [...new Set(pinned)].concat(['is_billing_staff()', 'is_office()', 'require_admin_sales_rep_or_office()', 'require_billing_staff()']).sort();
   assert.deepEqual(changed, expected, 'M8 changes exactly the pinned bodies and adds the four helpers');
-  assert.equal(new Set(pinned).size, 38, 'the preflight pins 38 bodies');
+  assert.equal(new Set(pinned).size, 39, 'the preflight pins 39 bodies');
   const repCost = new Set(scalar(`SELECT COALESCE(string_agg(DISTINCT proname, ',' ORDER BY proname), '') FROM pg_proc
     WHERE pronamespace = 'public'::regnamespace AND ${REP_COST}`).split(',').filter(Boolean));
   const repCostChanged = changed.map((sig) => sig.slice(0, sig.indexOf('('))).filter((n) => repCost.has(n));

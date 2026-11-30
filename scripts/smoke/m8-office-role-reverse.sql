@@ -1,5 +1,5 @@
--- Reverse of 20270320100000_m8_office_role.sql (M8, the Office role). Run as its own reviewed migration only.
--- Restores the 38 function bodies and 25 row rules M8 changed (byte-identical, md5 pinned), drops is_office(),
+-- Reverse of 20270321100000_m8_office_role.sql (M8, the Office role). Run as its own reviewed migration only.
+-- Restores the 39 function bodies and 25 row rules M8 changed (byte-identical, md5 pinned), drops is_office(),
 -- is_billing_staff(), require_billing_staff() and require_admin_sales_rep_or_office(), and takes 'office' out of
 -- profiles_role_check. Refuses while any profile has the office role: give that user another role first, so nobody
 -- is left with a role the database no longer knows. Proven by scripts/smoke/prove-m8-office-role-real-schema.mjs.
@@ -49,9 +49,10 @@ BEGIN
       ('public.batch_apply_prepayments(jsonb,uuid,text)', 'c19db9da6c75e89f321787b6e28f32ff'),
       ('public._batch_apply_prepayments_replay_impl_20261015(jsonb,uuid,text)', '8f9ae93b8b65feb24060d5bf9d7d1084'),
       ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint)', 'cc2fc7434b799337556af5b7df49ab69'),
-      ('public.get_ar_aging(date)', '985e529fd08371577992148f58dfd14a'),
+      ('public.get_ar_aging(date)', '97a0d9bf0fa94a7a87802ca17da2daab'),
       ('public.get_customer_transaction_review(uuid,date,date)', 'f87ae95628cddecb0355e0466bdb1b72'),
       ('public.get_detailed_statement_data(uuid,date,text)', '9c2ede8613bfdae8c5d5cceff0235863'),
+      ('public.get_customer_ar_aging(uuid)', 'de068bbe66b46467b3a893c8d9432b25'),
       ('public.get_customer_statement(uuid,date,date)', 'da23110f08e7728ef199a41c2a848273'),
       ('public._get_customer_statement_scoped_impl(uuid,date,date)', '34acd3ac6d90a7709a46095379916f7c'),
       ('public.get_customer_summary(uuid)', '2c7d0b4d21d721a1a8bed11525ef6c90'),
@@ -3593,138 +3594,12 @@ CREATE OR REPLACE FUNCTION public.get_ar_aging(p_as_of_date date DEFAULT ((now()
  STABLE SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
 AS $function$
-DECLARE
-  v_customer_id uuid;
-  v_code text;
-  v_posted bigint;
-  v_unavailable_ids uuid[] := ARRAY[]::uuid[];
-  v_unavailable_codes text[] := ARRAY[]::text[];
 BEGIN
   PERFORM public.require_admin();
   IF p_as_of_date IS NULL THEN
     RAISE EXCEPTION 'INVALID_HISTORICAL_REPORT_INPUT';
   END IF;
-
-  FOR v_customer_id IN
-    SELECT DISTINCT i.customer_id
-      FROM public.invoices i
-     WHERE i.invoice_date <= p_as_of_date
-  LOOP
-    BEGIN
-      -- Reads the posting state of every invoice the report reads for this customer, here, so an
-      -- unreadable posting history flags only this customer instead of failing the report.
-      SELECT count(*) FILTER (WHERE public.statement_invoice_was_posted_as_of(i.id, i.posted_at, p_as_of_date))
-        INTO v_posted
-        FROM public.invoices i
-       WHERE i.customer_id = v_customer_id
-         AND i.invoice_date <= p_as_of_date;
-      IF v_posted > 0 THEN
-        PERFORM public.assert_customer_balance_reconstructable_as_of(v_customer_id, p_as_of_date);
-      END IF;
-    EXCEPTION WHEN raise_exception THEN
-      v_code := split_part(SQLERRM, ':', 1);
-      -- Only the four reconstruction refusals become a flag; any other error still fails the report.
-      IF v_code NOT IN ('HISTORICAL_VOID_RECONSTRUCTION_UNAVAILABLE',
-                        'HISTORICAL_UNPOST_RECONSTRUCTION_UNAVAILABLE',
-                        'HISTORICAL_BALANCE_RECONSTRUCTION_UNAVAILABLE',
-                        'HISTORICAL_POSTING_RECONSTRUCTION_UNAVAILABLE') THEN
-        RAISE;
-      END IF;
-      v_unavailable_ids := v_unavailable_ids || v_customer_id;
-      v_unavailable_codes := v_unavailable_codes || v_code;
-    END;
-  END LOOP;
-
-  RETURN QUERY
-  WITH eligible_invoices AS (
-    SELECT
-      i.id,
-      i.customer_id,
-      COALESCE(i.due_date, i.invoice_date)::date AS aging_date,
-      (
-        i.balance_cents
-        + i.credit_applied_cents
-        - credit_at_cutoff.applied_cents
-      )::bigint AS statement_balance_cents
-    FROM public.invoices i
-    CROSS JOIN LATERAL (
-      SELECT COALESCE(sum(cma.amount_cents), 0)::bigint AS applied_cents
-        FROM public.credit_memo_applications cma
-       WHERE cma.target_invoice_id = i.id
-         AND (cma.applied_at AT TIME ZONE 'America/Chicago')::date <= p_as_of_date
-         AND (
-           cma.reversed_at IS NULL
-           OR (cma.reversed_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date
-         )
-    ) credit_at_cutoff
-    WHERE i.invoice_type <> 'credit_memo'
-      AND i.invoice_date <= p_as_of_date
-      -- CASE fixes the order (a plain AND has none): the helper reads only invoices the loop
-      -- already read, never one dated after the cutoff or a flagged customer's.
-      AND CASE WHEN i.invoice_date > p_as_of_date OR i.customer_id = ANY (v_unavailable_ids) THEN false
-               ELSE public.statement_invoice_was_posted_as_of(i.id, i.posted_at, p_as_of_date) END
-      AND (i.voided_at IS NULL OR (i.voided_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
-      AND (i.deleted_at IS NULL OR (i.deleted_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
-      AND i.customer_id <> ALL (v_unavailable_ids)
-  ),
-  open_credits AS (
-    SELECT
-      ci.customer_id,
-      COALESCE(sum(
-        greatest(
-          -ci.total_amount_cents - COALESCE((
-            SELECT sum(cma.amount_cents)
-              FROM public.credit_memo_applications cma
-             WHERE cma.credit_memo_id = ci.id
-               AND (cma.applied_at AT TIME ZONE 'America/Chicago')::date <= p_as_of_date
-               AND (
-                 cma.reversed_at IS NULL
-                 OR (cma.reversed_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date
-               )
-          ), 0),
-          0::bigint
-        )
-      ), 0)::bigint AS credit_cents
-    FROM public.invoices ci
-    WHERE ci.invoice_type = 'credit_memo'
-      AND ci.invoice_date <= p_as_of_date
-      AND CASE WHEN ci.invoice_date > p_as_of_date OR ci.customer_id = ANY (v_unavailable_ids) THEN false
-               ELSE public.statement_invoice_was_posted_as_of(ci.id, ci.posted_at, p_as_of_date) END
-      AND (ci.voided_at IS NULL OR (ci.voided_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
-      AND (ci.deleted_at IS NULL OR (ci.deleted_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
-    GROUP BY ci.customer_id
-  )
-  SELECT
-    c.id,
-    c.farm_name,
-    (COALESCE(sum(CASE WHEN p_as_of_date - ei.aging_date <= 29 THEN ei.statement_balance_cents ELSE 0 END), 0)::numeric / 100.0),
-    (COALESCE(sum(CASE WHEN p_as_of_date - ei.aging_date BETWEEN 30 AND 59 THEN ei.statement_balance_cents ELSE 0 END), 0)::numeric / 100.0),
-    (COALESCE(sum(CASE WHEN p_as_of_date - ei.aging_date BETWEEN 60 AND 89 THEN ei.statement_balance_cents ELSE 0 END), 0)::numeric / 100.0),
-    (COALESCE(sum(CASE WHEN p_as_of_date - ei.aging_date BETWEEN 90 AND 119 THEN ei.statement_balance_cents ELSE 0 END), 0)::numeric / 100.0),
-    (COALESCE(sum(CASE WHEN p_as_of_date - ei.aging_date >= 120 THEN ei.statement_balance_cents ELSE 0 END), 0)::numeric / 100.0),
-    (COALESCE(sum(ei.statement_balance_cents), 0)::numeric / 100.0),
-    c.prepay_balance_cents,
-    COALESCE(oc.credit_cents, 0)::bigint,
-    NULL::text
-  FROM public.customers c
-  JOIN eligible_invoices ei
-    ON ei.customer_id = c.id
-   AND ei.statement_balance_cents > 0
-  LEFT JOIN open_credits oc ON oc.customer_id = c.id
-  GROUP BY c.id, c.farm_name, c.prepay_balance_cents, oc.credit_cents
-  HAVING sum(ei.statement_balance_cents) > 0
-  ORDER BY sum(ei.statement_balance_cents) DESC;
-
-  -- Customers whose balance cannot be rebuilt as of this date: listed, with no amounts.
-  RETURN QUERY
-  SELECT
-    c.id, c.farm_name,
-    NULL::numeric, NULL::numeric, NULL::numeric, NULL::numeric, NULL::numeric, NULL::numeric,
-    NULL::bigint, NULL::bigint,
-    u.code
-  FROM unnest(v_unavailable_ids, v_unavailable_codes) AS u(id, code)
-  JOIN public.customers c ON c.id = u.id
-  ORDER BY c.farm_name, c.id;
+  RETURN QUERY SELECT * FROM public._get_ar_aging_impl_20270316(p_as_of_date, NULL::uuid);
 END;
 $function$;
 
@@ -4106,6 +3981,46 @@ BEGIN
     'as_of_date', p_as_of_date,
     'mode', p_mode
   );
+END;
+$function$;
+
+-- public.get_customer_ar_aging(uuid)
+CREATE OR REPLACE FUNCTION public.get_customer_ar_aging(p_customer_id uuid)
+ RETURNS TABLE(customer_id uuid, farm_name text, current_amount numeric, days_30 numeric, days_60 numeric, days_90 numeric, over_90 numeric, total_outstanding numeric, prepay_balance_cents bigint, open_credit_cents bigint, unavailable_reason text)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_role text;
+BEGIN
+  IF v_actor IS NULL THEN
+    RAISE EXCEPTION 'AUTH_REQUIRED';
+  END IF;
+  SELECT p.role INTO v_role FROM public.profiles p WHERE p.id = v_actor AND p.is_active = true;
+  IF v_role IS DISTINCT FROM 'admin' AND v_role IS DISTINCT FROM 'sales_rep' THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+  END IF;
+  IF p_customer_id IS NULL THEN
+    RAISE EXCEPTION 'INVALID_HISTORICAL_REPORT_INPUT';
+  END IF;
+  -- A rep's own customer: the rep is a recipient in the customer's commission split (Mason, 28 Nov).
+  -- Every stored split element carries recipient_user_id (20260722174029 backfilled and stamps it).
+  IF v_role = 'sales_rep' AND NOT EXISTS (
+    SELECT 1
+      FROM public.customers c
+     CROSS JOIN LATERAL jsonb_array_elements(
+             CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                  THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS s(elem)
+     WHERE c.id = p_customer_id
+       AND jsonb_typeof(s.elem) = 'object'
+       AND lower(btrim(s.elem ->> 'recipient_user_id')) = v_actor::text
+  ) THEN
+    RAISE EXCEPTION 'CUSTOMER_SCOPE_DENIED';
+  END IF;
+  RETURN QUERY SELECT * FROM public._get_ar_aging_impl_20270316(
+    (now() AT TIME ZONE 'America/Chicago')::date, p_customer_id);
 END;
 $function$;
 
@@ -4963,9 +4878,10 @@ BEGIN
       ('public.batch_apply_prepayments(jsonb,uuid,text)', '38d475b75881ce1a112b1a878200dd21'),
       ('public._batch_apply_prepayments_replay_impl_20261015(jsonb,uuid,text)', '3ea84b521697fba3f39fa3680ebdadff'),
       ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint)', '9f715b7c469be00feb68a917f6158c5a'),
-      ('public.get_ar_aging(date)', '9e5cb5782325ab1b75e3fd1f15399ec0'),
+      ('public.get_ar_aging(date)', '665af186e6be05ad8bfcc9de4afc3589'),
       ('public.get_customer_transaction_review(uuid,date,date)', 'a03f97b9283e50b95aa9831c819b3306'),
       ('public.get_detailed_statement_data(uuid,date,text)', '39bff03a5887f66b43ad35679c538263'),
+      ('public.get_customer_ar_aging(uuid)', '38f8b37b526c99ab591b26d3436d7f2a'),
       ('public.get_customer_statement(uuid,date,date)', '3b5f003421359beb0a068005c99fb020'),
       ('public._get_customer_statement_scoped_impl(uuid,date,date)', '9a6e367dee96382a0b6d78ebb02f615d'),
       ('public.get_customer_summary(uuid)', '0e4c09c5f8befef272f8b31a005a952f'),

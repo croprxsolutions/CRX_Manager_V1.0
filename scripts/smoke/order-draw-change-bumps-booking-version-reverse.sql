@@ -8,7 +8,8 @@ DO $preflight$
 BEGIN
   IF to_regprocedure('public._quote_draws_bump_booking_version()') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.quote_product_draws'::regclass
-                     AND tgname = 'quote_draws_bump_booking_version') THEN
+                     AND tgname = 'quote_draws_bump_booking_version'
+                     AND tgfoid = to_regprocedure('public._quote_draws_bump_booking_version()')) THEN
     RAISE EXCEPTION 'ORDER_DRAW_VERSION_REVERSE_DRIFT: the 20270317110000 trigger is not installed';
   END IF;
 END
@@ -19,7 +20,8 @@ DROP FUNCTION public._quote_draws_bump_booking_version();
 
 DO $postflight$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.quote_product_draws'::regclass AND NOT tgisinternal)
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.quote_product_draws'::regclass
+              AND tgname = 'quote_draws_bump_booking_version')
      OR to_regprocedure('public._quote_draws_bump_booking_version()') IS NOT NULL THEN
     RAISE EXCEPTION 'ORDER_DRAW_VERSION_REVERSE_POSTFLIGHT: the trigger or its function is still there';
   END IF;

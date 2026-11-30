@@ -140,6 +140,7 @@ function assertControl(r, when) {
     `${when}: another rep's draw must still refuse the stale screen`);
 }
 
+let appliedHere = false;  // reverse in `finally` only what this run installed
 try {
   if (!REUSE) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
   assert.equal(installed(), 'f', 'the database must start without the candidate');
@@ -151,6 +152,7 @@ try {
 
   const applied = applyFile(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
   assert.equal(applied.status, 0, applied.output);
+  appliedHere = true;
   assert.match(applied.output, /ORDER_DRAW_VERSION_POSTFLIGHT_OK/);
   const again = applyFile(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
   assert.notEqual(again.status, 0);
@@ -175,6 +177,7 @@ try {
   const reversed = applyFile(REVERSE);
   assert.equal(reversed.status, 0, reversed.output);
   assert.match(reversed.output, /ORDER_DRAW_VERSION_REVERSE_OK/);
+  appliedHere = false;
   assert.equal(installed(), 'f');
   assert.match(applyFile(REVERSE).output, /ORDER_DRAW_VERSION_REVERSE_DRIFT/, 'the reverse refuses when the candidate is not installed');
   assertBroken(runAll('rollback'), 'ROLLBACK');
@@ -182,6 +185,9 @@ try {
   console.log('ORDER_DRAW_BOOKING_VERSION_PROOF_PASS');
 } finally {
   // A failed run must not leave a kept container on the candidate.
-  if (REUSE && installed() === 't') applyFile(REVERSE);
+  if (REUSE && appliedHere) {
+    const undo = applyFile(REVERSE);
+    if (undo.status !== 0) console.error(`[odv] cleanup could not reverse the candidate:\n${undo.output}`);
+  }
   if (!REUSE) removeContainer();
 }

@@ -10,7 +10,8 @@
 --   opens Partial Order and asks for 50 with the extra at today's price; an admin cancels the 30; the stale send went
 --   through as 50 at $8 instead of QUOTE_STALE_WRITE.
 --
--- CHANGE: one AFTER ROW trigger on quote_product_draws (insert, delete, or a change of quantity_drawn or quote_id)
+-- CHANGE: one AFTER ROW trigger on quote_product_draws (insert, delete, or a change of quantity_drawn, product_id or
+--   quote_id)
 --   touches the booking (UPDATE quotes SET updated_at = now(), the same touch a Partial Order makes) while it can be
 --   drawn ('sent' or 'revised', not deleted). Every writer, today's six and any later one, goes through it, so the
 --   rule is fixed once where the ledger is written instead of in each body. No new lock: every writer already holds
@@ -41,7 +42,8 @@ BEGIN
      -- ... and its function still moves the version (the 20260730235031 body)
      OR (SELECT md5(replace(b.prosrc, chr(13), '')) FROM pg_proc b
           WHERE b.oid = to_regprocedure('public.bump_record_row_version()')) IS DISTINCT FROM 'd6f6ccb221314070e69fd7d4890f31f8'
-     -- the ledger has no direct writer: row security on, SELECT the only policy
+     -- the API roles cannot write the ledger directly (row security on, SELECT the only policy); its writers are the
+     -- SECURITY DEFINER bodies above. TRUNCATE fires no row trigger and is no app path.
      OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.quote_product_draws'::regclass)
      OR (SELECT string_agg(polcmd::text, ',') FROM pg_policy WHERE polrelid = 'public.quote_product_draws'::regclass) IS DISTINCT FROM 'r' THEN
     RAISE EXCEPTION 'ORDER_DRAW_VERSION_PREFLIGHT: quote_product_draws already has a trigger (or this migration already ran), quotes_bump_row_version or its 20260730235031 body is missing, or quote_product_draws is directly writable';
@@ -56,6 +58,7 @@ CREATE FUNCTION public._quote_draws_bump_booking_version()
 AS $function$
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.quote_id IS NOT DISTINCT FROM OLD.quote_id
+     AND NEW.product_id IS NOT DISTINCT FROM OLD.product_id
      AND NEW.quantity_drawn IS NOT DISTINCT FROM OLD.quantity_drawn THEN
     RETURN NULL;
   END IF;
@@ -73,7 +76,7 @@ COMMENT ON FUNCTION public._quote_draws_bump_booking_version() IS
   'Audit 2026-11-30 (#2645): a change to a booking''s order draws touches the open booking, so quotes.row_version moves and a stale Partial Order is refused (QUOTE_STALE_WRITE).';
 
 CREATE TRIGGER quote_draws_bump_booking_version
-  AFTER INSERT OR DELETE OR UPDATE OF quantity_drawn, quote_id ON public.quote_product_draws
+  AFTER INSERT OR DELETE OR UPDATE OF quantity_drawn, product_id, quote_id ON public.quote_product_draws
   FOR EACH ROW EXECUTE FUNCTION public._quote_draws_bump_booking_version();
 
 DO $postflight$

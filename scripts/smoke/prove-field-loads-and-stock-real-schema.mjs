@@ -16,7 +16,7 @@ import {
   seedUsers, USERS,
 } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270319130000_field_loads_and_stock.sql';
+const CANDIDATE = '20270320120000_field_loads_and_stock.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = process.env.FIELD_LOADS_PROOF_DIR || 'C:\\CRX_wt\\field-db-proof\\2.1';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);

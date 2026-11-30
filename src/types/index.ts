@@ -3943,7 +3943,7 @@ export interface ApplicationRecord {
   notes: string | null;
   season: number | null;
   invoice_id: string | null;
-  /** Whether the source operation actually deducted inventory (20270319130000). */
+  /** Whether the source operation actually deducted inventory (20270320120000). */
   stock_deducted: boolean;
   created_by: string | null;
   created_at: string;

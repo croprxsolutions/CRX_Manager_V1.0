@@ -1,6 +1,6 @@
 ## 2026-11-29 — Field loads and stock (slice 2.1): follow-ups left for later slices
 
-**Severity:** LOW–MED. **Area:** field application loads and stock (`20270319130000_field_loads_and_stock.sql`). **Status:** OPEN.
+**Severity:** LOW–MED. **Area:** field application loads and stock (`20270320120000_field_loads_and_stock.sql`). **Status:** OPEN.
 **Owner:** field application lanes (2.2, 2.5, 2.7, office lane); items marked Taha need him. **Tracked:** the slice 2.1 PR, "Follow-ups" section.
 
 None of these is live: the release switch `field_batch_stock_enabled` stays off in production, and batch jobs cannot be created until it is on.
@@ -31,3 +31,13 @@ Sol round 2 (2026-11-30, clean) notes, none blocking:
 - **MED: adding the same product in an equivalent unit (fl oz after gal) is refused as a duplicate** (refused and rolled back).
 - **MED, at apply time: apply in a quiet window;** a job save during the apply can deadlock and one side retries, nothing half-commits.
 - **LOW: the stock ledger popup leaves the reference column blank for field-load rows** (office lane).
+
+New in Sol round 3 (2026-11-30, clean), none blocking:
+
+- **MED: a correction sent without its line ID can pick the wrong earlier line** when the same product has a CRX line and a Customer line at different rates and warehouses, so stock can be credited to the wrong source. The field screens should always send the line ID; the database should refuse the ambiguous case (slice 2.2 or the mixer screen).
+- **MED: a correction sent without its line ID drops the recipe-line link** on the new revision (same fix as above).
+- **MED: adding product to a load after its leftover was carried into the next load changes the next load's mix readout** (review display; stock is right).
+- **MED: a confirmation waiting for the rig lock does not recheck that the applicator is still active** when it resumes.
+- **MED, office lane: the Customer vendor can be added to a product in Product Master** and become its preferred supplier while batch mode is off.
+- **MED, at release: the frontend needs this migration applied first** (it reads `stock_path` and the new chemical columns). The release flow already applies migrations before the code merges.
+- **LOW: `Job.stock_path` is required in the type, but the crew read leaves it out.**

@@ -50,7 +50,7 @@ const CANDIDATE = '20270410100000_order_edit_keeps_booked_cost.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'order-edit-keeps-cost-reverse.sql');
 const OWN_CHAIN = 'smoke-order-edit-keeps-cost.sql';
 const OLD_BODY = '0efb1da15a45b26a0d7f11b879744833';
-const NEW_BODY = '08d7269feadcd4c60882dd17aa3818e1';
+const NEW_BODY = 'bc8714f940e9411f3fd421ee8eb4e538';
 const { admin: ADMIN, rep: REP } = USERS;
 const RUN = Date.now().toString(36);
 const SECOND_ADMIN = '7c7a0000-0000-4000-8000-0000000000a6';
@@ -193,6 +193,7 @@ function runAll(phase) {
   const b = Object.fromEntries(['mason', 'edited', 'swap', 'fake', 'drop', 'deliver', 'cancel', 'zero', 'nocost']
     .map((k) => [k, booking(t(k))]));
   b.untouched = booking(t('untouched'), 40);
+  b.zerorep = booking(t('zerorep'), 40);
   const out = { converted: line(b.mason.herb) };
   setCost(P.herb, '41.47', t('rise'));
 
@@ -259,8 +260,12 @@ function runAll(phase) {
     psql(`BEGIN; SET LOCAL session_replication_role = replica;
       UPDATE public.order_items SET cost_per_unit = 0, cost_at_time_cents = NULL WHERE id = '${b.zero.herb}'; COMMIT;`);
     const zero = edit(ADMIN, b.zero, t('zero'), setLine(b.zero.adj, { total_units_needed: 25 }));
+    // Sol r2: an old zero-cost line at $40.00 (today $41.47) is judged once its cost is filled, even saved back unchanged.
+    psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.order_items SET cost_per_unit = 0, cost_at_time_cents = NULL WHERE id = '${b.zerorep.herb}'; COMMIT;`);
+    const zeroRep = edit(REP, b.zerorep, t('zerorep'), setLine(b.zerorep.adj, { total_units_needed: 25 }));
     out.guards = { priced: priced.status === 0 ? 'priced' : err(priced), rush: line(rushLine),
-      cancel: cancel.status === 0 ? 'closed' : err(cancel), cancelled: line(b.cancel.herb), zero, zeroLine: line(b.zero.herb),
+      cancel: cancel.status === 0 ? 'closed' : err(cancel), cancelled: line(b.cancel.herb), zero, zeroLine: line(b.zero.herb), zeroRep,
       closedOrder: scalar(`SELECT status || '/' || (SELECT trim_scale(sum(quantity_remaining)) FROM public.order_items WHERE order_id = '${b.cancel.order}')
         FROM public.orders WHERE id = '${b.cancel.order}';`) };
   }
@@ -287,7 +292,7 @@ function show(label, r) {
   console.log(`[a1] ${label} 10 no catalog cost: ${e(r.nocost.r)}; Herbicide $${r.nocost.herb.cost}`);
   console.log(`[a1] ${label} 7 deliver: ${e(r.deliver.r)}; invoice cost ${r.deliver.invoiced}; re-save ${r.deliver.resave} -> ${r.deliver.resaved}`);
   console.log(`[a1] ${label} 8 commission: $${r.mason.after.commission} (was $${r.mason.before.commission})`);
-  console.log(`[a1] ${label} 9 guards: price_order ${r.guards.priced} at $${r.guards.rush.cost}; Cancel Remaining ${r.guards.cancel}, Herbicide $${r.guards.cancelled.cost}; zero-cost line ${e(r.guards.zero)} -> $${r.guards.zeroLine.cost}`);
+  console.log(`[a1] ${label} 9 guards: price_order ${r.guards.priced} at $${r.guards.rush.cost}; Cancel Remaining ${r.guards.cancel}, Herbicide $${r.guards.cancelled.cost}; zero-cost line ${e(r.guards.zero)} -> $${r.guards.zeroLine.cost}; zero-cost $40.00 line (rep) ${e(r.guards.zeroRep)}`);
 }
 
 /** What every phase shares (new lines, swaps, price_order, bookkeeping, the rep's refusal). */
@@ -306,6 +311,7 @@ function assertSame(r, when) {
   assert.equal(r.deliver.resaved, r.deliver.invoiced, `${when}: a note-only re-save keeps the invoiced cost`);
   assert.deepEqual([r.guards.priced, r.guards.rush.cost, r.guards.rush.cents], ['priced', '41.47', 4147], `${when}: price_order takes today's cost (Q2)`);
   assert.deepEqual([r.guards.cancel, r.guards.cancelled.cost, r.guards.cancelled.cents], ['closed', '36.47', 3647], `${when}: Cancel Remaining keeps the cost`);
+  assert.match(r.guards.zeroRep.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: an old zero-cost line filled with today's cost is judged`);
   assert.equal(r.guards.closedOrder, 'fulfilled/0', `${when}: Cancel Remaining closed the order with nothing remaining`);
   assert.deepEqual([r.mason.after.commission_amount, r.mason.after.commission], [r.mason.after.total_profit, r.mason.after.total_profit],
     `${when}: the pending commission (rep 100%) is paid on the order profit`);

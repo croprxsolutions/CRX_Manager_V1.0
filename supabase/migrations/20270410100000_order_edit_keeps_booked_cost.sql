@@ -17,15 +17,16 @@
 --      fails on a product whose catalog cost is unusable. A kept cost that is missing, zero or not whole cents (old
 --      data, a rush line before pricing) takes today's cost. An INSERT (a new line) or a changed product (a swap) takes
 --      today's locked cost, as before.
---   2. Judging (Taha, Q1): a kept line is judged against its kept cost. A line saved back unchanged (same product, same
---      price, no more quantity) is not re-judged, the rule order-linked invoice lines got in #13 (20261106140000).
+--   2. Judging (Taha, Q1): a kept line is judged against its kept cost. A kept line saved back unchanged (same product,
+--      same price, no more quantity) is not re-judged, the rule order-linked invoice lines got in #13 (20261106140000).
+--      A line whose missing cost was just filled with today's cost is judged, as before.
 --
 -- NOT CHANGED: price_order (rush pricing takes today's cost, Q2), create_direct_order, bulk_import_order, quotes,
 --   invoices, bookkeeping writes with no operation (delivery, Cancel Remaining), the approval and refusal shapes, cost
 --   shown only to admins, grants, triggers. No backfill of lines already re-costed (Q3).
 --
 -- PINS: preflight pins the 20270315073100 body (0efb1da15a45b26a0d7f11b879744833), its header and its EXECUTE grantees;
---   postflight pins this body (08d7269feadcd4c60882dd17aa3818e1), its header and the unchanged grants. md5 over the CR-stripped
+--   postflight pins this body (bc8714f940e9411f3fd421ee8eb4e538), its header and the unchanged grants. md5 over the CR-stripped
 --   source. Preflight also pins the trigger's timing, events and columns, and takes an advisory lock so two applies
 --   (or this and its reverse) never interleave. Mason's open #2798 also pins 0efb1da...: if A1 lands first, #2798
 --   re-pins to this body.
@@ -365,12 +366,11 @@ BEGIN
         THEN round(((NEW.price_per_unit - NEW.cost_per_unit) / NEW.price_per_unit) * 100, 2)
       ELSE 0
     END;
-    -- A1 (Taha, 2026-11-30, Q1): a line saved back unchanged (same product, same price, no more quantity) is not
-    -- re-judged, as an order-linked invoice line saved back unchanged is not (#13). Like the other exempt writes, it
-    -- keeps any note of this row. A kept line whose price drops or whose quantity rises is judged against its kept cost.
-    IF v_operation = 'update_order_items'
-       AND TG_OP = 'UPDATE'
-       AND NEW.product_id IS NOT DISTINCT FROM OLD.product_id
+    -- A1 (Taha, 2026-11-30, Q1): a kept line saved back unchanged (same product, same price, no more quantity, its
+    -- booked cost kept) is not re-judged, as an order-linked invoice line saved back unchanged is not (#13). Like the
+    -- other exempt writes, it keeps any note of this row. A kept line whose price drops or whose quantity rises is
+    -- judged against its kept cost; a line whose missing cost was just filled with today's is judged as before.
+    IF v_kept_cents IS NOT NULL
        AND NEW.price_per_unit IS NOT DISTINCT FROM OLD.price_per_unit
        AND COALESCE(NEW.total_units_needed, 0) <= COALESCE(OLD.total_units_needed, 0) THEN
       RETURN NEW;
@@ -528,7 +528,7 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.oid = 'public._enforce_below_cost_line()'::regprocedure
-         AND md5(replace(p.prosrc, chr(13), '')) = '08d7269feadcd4c60882dd17aa3818e1'
+         AND md5(replace(p.prosrc, chr(13), '')) = 'bc8714f940e9411f3fd421ee8eb4e538'
          AND p.proowner = 'postgres'::regrole AND p.prosecdef
          AND p.provolatile = 'v' AND p.proparallel = 'u' AND NOT p.proisstrict AND NOT p.proleakproof AND NOT p.proretset
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]) <> 1 THEN

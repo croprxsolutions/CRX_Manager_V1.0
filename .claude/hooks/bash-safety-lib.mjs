@@ -262,7 +262,9 @@ const PLAIN_OUTSIDE_QUOTES = /^[A-Za-z0-9_ \t./:=,+@~|;&>*-]*$/;
 function usesNoVerify(text) {
   const exemptable = PLAIN_OUTSIDE_QUOTES.test(text.replace(/'[^']*'/g, ""));
   const kept = splitShellSegments(text).map((segment) => (
-    exemptable && segmentHead(segment) === "grep"
+    // plainReaderSegment: the same span reads as literal in PowerShell and
+    // cmd.exe too, which share this check (Codex P1 on 2df3c8663).
+    exemptable && segmentHead(segment) === "grep" && plainReaderSegment(segment)
       ? segment.replace(/'([^']*)'/g, (span, body) => (body.includes(NO_VERIFY) && !body.startsWith(NO_VERIFY) ? "''" : span))
       : segment
   )).join("\n");

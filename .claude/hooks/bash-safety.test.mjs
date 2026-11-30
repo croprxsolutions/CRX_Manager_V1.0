@@ -136,9 +136,14 @@ for (const command of [
   "grep it\\'s f; git commit --no-verify; echo 'a--no-verify'",
   "grep 'a--no-verify' $(git commit --no-verify)",
   "npm install --no-verify-ssl",
+  // Spans PowerShell or cmd.exe read differently (Codex P1 on 2df3c8663): a
+  // smart quote is a quote to PowerShell; cmd.exe does not quote with `'`.
+  "grep ‘a’ f; git commit --no-verify; echo 'a--no-verify'",
+  "grep 'a & git commit --no-verify & x--no-verify' f",
+  `grep -o '"command":"x--no-verify' t.jsonl`,
 ]) ok(checkDangerousCommand(command), `--no-verify blocked: ${command}`);
 for (const command of [
-  `cd /c/x; cat note.md; grep -o '"command":"[^"]\\{0,200\\}--no-verify[^"]\\{0,120\\}' t.jsonl | head -3`,
+  "cd /c/x; cat note.md; grep -o 'command.{0,200}x--no-verify.{0,120}' t.jsonl | head -3",
   "grep -rln 'never-use--no-verify-here' docs | head",
 ]) ok(!checkDangerousCommand(command), `--no-verify in a grep pattern allowed: ${command}`);
 ok(checkDangerousCommand("rm -rf src"), "rm -rf src blocked");

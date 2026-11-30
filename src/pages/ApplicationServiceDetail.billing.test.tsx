@@ -200,7 +200,6 @@ describe('ApplicationServiceDetail billing fields', () => {
     ));
     const saveCall = mocks.rpc.mock.calls.find((call) => call[0] === 'admin_save_application_service');
     expect(saveCall?.[1]).toEqual(expect.objectContaining({ p_bills_customer: null }));
-    expect(saveCall?.[1]).not.toHaveProperty('p_outside_vendor_id');
-    expect(saveCall?.[1]).not.toHaveProperty('p_clear_outside_vendor');
+    expect(saveCall?.[1]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: false });
   });
 });

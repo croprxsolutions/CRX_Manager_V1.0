@@ -403,6 +403,7 @@ describe('ApplicationServiceDetail route changes', () => {
     });
 
     expect(await screen.findByText("Couldn't load customer overrides — reload to try again.")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
     expect(router.state.location.pathname).toBe('/application-services/service-a');
     expect(screen.getByLabelText(/Service Name/)).toHaveValue('Service A');
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeTruthy();
@@ -480,7 +481,7 @@ describe('ApplicationServiceDetail route changes', () => {
       p_cost_per_acre_cents: 800,
       p_service_id: 'service-b',
     }, {
-      billsCustomer: null,
+      billsCustomer: null, outsideVendorId: null, clearOutsideVendor: false,
     }, 'retry-key-service-b', true));
   });
 

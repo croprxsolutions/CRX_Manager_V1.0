@@ -12415,54 +12415,9 @@ export type Database = {
           },
         ]
       }
-      quote_section_confidence_changes: {
-        Row: {
-          changed_at: string
-          changed_by: string | null
-          from_level: string | null
-          id: number
-          quote_id: string
-          section_id: string
-          section_name: string
-          source: string
-          to_level: string | null
-        }
-        Insert: {
-          changed_at?: string
-          changed_by?: string | null
-          from_level?: string | null
-          id?: never
-          quote_id: string
-          section_id: string
-          section_name: string
-          source: string
-          to_level?: string | null
-        }
-        Update: {
-          changed_at?: string
-          changed_by?: string | null
-          from_level?: string | null
-          id?: never
-          quote_id?: string
-          section_id?: string
-          section_name?: string
-          source?: string
-          to_level?: string | null
-        }
-        Relationships: [
-          {
-            foreignKeyName: "quote_section_confidence_changes_quote_id_fkey"
-            columns: ["quote_id"]
-            isOneToOne: false
-            referencedRelation: "quotes"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       quote_sections: {
         Row: {
           confidence: string | null
-          confidence_set_at_switch_on: boolean
           field_id: string | null
           id: string
           needed_by_date: string | null
@@ -12475,7 +12430,6 @@ export type Database = {
         }
         Insert: {
           confidence?: string | null
-          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null
@@ -12488,7 +12442,6 @@ export type Database = {
         }
         Update: {
           confidence?: string | null
-          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null

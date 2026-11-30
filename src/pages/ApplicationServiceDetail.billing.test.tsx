@@ -157,7 +157,11 @@ describe('ApplicationServiceDetail billing fields', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
       'admin_save_application_service',
-      expect.objectContaining({ p_outside_vendor_id: 'vendor-B', p_clear_outside_vendor: false }),
+      expect.objectContaining({
+        p_bills_customer: null,
+        p_outside_vendor_id: 'vendor-B',
+        p_clear_outside_vendor: false,
+      }),
     ));
 
     fireEvent.change(outsideCompany, { target: { value: '' } });
@@ -171,5 +175,31 @@ describe('ApplicationServiceDetail billing fields', () => {
       p_clear_outside_vendor: true,
       p_idempotency_key: 'retry-key-1',
     }));
+  });
+
+  it('keeps billing settings when saving an unrelated service edit', async () => {
+    mocks.billingReadResult = {
+      data: [{
+        id: 'service-1',
+        bills_customer: true,
+        outside_vendor_id: 'vendor-B',
+        outside_vendor: { name: 'Company B' },
+      }],
+      error: null,
+    };
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    render(<ApplicationServiceDetail />, { wrapper });
+
+    await screen.findByLabelText('CRX bills the customer for this service');
+    fireEvent.change(screen.getByLabelText(/Service Name/), { target: { value: 'Y-Drop Nitrogen Updated' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
+      'admin_save_application_service',
+      expect.objectContaining({ p_name: 'Y-Drop Nitrogen Updated' }),
+    ));
+    const saveCall = mocks.rpc.mock.calls.find((call) => call[0] === 'admin_save_application_service');
+    expect(saveCall?.[1]).toEqual(expect.objectContaining({ p_bills_customer: null }));
+    expect(saveCall?.[1]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: false });
   });
 });

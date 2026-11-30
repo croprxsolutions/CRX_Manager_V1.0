@@ -435,6 +435,9 @@ export function isMoneyPath(path) {
   const p = raw.toLowerCase();
   if (/^supabase\/(?:migrations|functions)\//.test(p)) return true;
   if (!p.startsWith("src/")) return false;
+  // Map drawing code is not money code by a word in its name (mapCredits.ts is the copyright line; Mason, 2026-11-29).
+  // Only the word match: SOL_REQUIRED_PATHS and every other check still apply to these files.
+  if (p.startsWith("src/components/map/")) return false;
   const words = pathWords(raw);
   return MONEY_PATH_WORDS.some((stem) => words.some((word) => word.startsWith(stem)));
 }

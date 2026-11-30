@@ -21,6 +21,8 @@ for (const name of [
   "src/pages/Jobs.tsx", "src/pages/Fields.tsx",
   // Tests and specs with a money word in their name (Mason 2026-11-07).
   "src/__tests__/return-credit-remediation-guards.test.ts", "src/lib/invoiceMath.test.ts", "src/lib/priceRules.spec.tsx", "src/lib/__tests__/creditLimit.ts",
+  // Map files are not money code by a word in their name (Mason 2026-11-29, after #2703's map copyright line).
+  "src/components/map/mapCredits.ts", "SRC\\Components\\Map\\MapCredits.tsx", "src/components/map/fieldCostLayer.ts",
 ]) {
   check(`${name} does not need Sol`, () => assert.equal(solRiskPathProblem(name), null));
 }
@@ -32,6 +34,8 @@ for (const name of [
   "src/components/auth/LoginPage.test.tsx", "src/components/receiving/__tests__/ReceiveForm.test.tsx", "src/lib/invoiceTestHelpers.ts", "src/lib/testInvoice.ts",
   // The locked agent-safety lines and their check (Mason, 2026-11-25); AGENTS.md itself stays off the list.
   "scripts/agent-guidance-locks.json", "scripts/check-agent-guidance.mjs",
+  // Outside src/components/map/ a money word still counts (Mason 2026-11-29).
+  "src/components/statements/StatementPrintDialog.tsx", "src/components/statements/creditX.ts", "src/lib/mapCredits.ts", "src/components/mapping/creditMap.ts",
 ]) {
   check(`${name} needs Sol`, () => assert.ok(solRiskPathProblem(name)));
 }

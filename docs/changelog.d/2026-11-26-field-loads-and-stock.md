@@ -5,3 +5,5 @@ Adds the database foundation for batch-path field loads while leaving the releas
 The crew readers expose only mixing fields and follow explicit role and job-scope checks. Office users can also use the open-job picker. Cancel and soft-delete are refused for any job linked to a load, including a load corrected to zero.
 
 The migration ships through staging first; it is not applied to production by this change. Keep `field_batch_stock_enabled` false until the field screens and office close are ready. Once a batch job exists, turning the switch off stops new batch jobs but does not make this migration safe to reverse.
+
+Round 14 makes the costing helper use the stock path already resolved by `save_job`, including the original job path recovered for a new-job idempotency retry. A batch Customer-source line therefore remains zero cost after the switch is turned off, while outside-vendor costing stays on the normal CRX path. The old private helper overload is dropped; the migration checks that exactly one stock-path-aware overload remains.

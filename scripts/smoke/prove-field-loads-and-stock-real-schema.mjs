@@ -678,6 +678,77 @@ try {
       && saveSummary.includes(`${C.vendorId}=false=2500`) && saveSummary.includes('CRX=false=2500')
       && nullSaveKey.includes('IDEMPOTENCY_KEY_REQUIRED'));
 
+  const r14CustomerSourceId = scalar(`SELECT id::text FROM public.vendors WHERE is_customer_source IS TRUE;`);
+  assert.match(r14CustomerSourceId, /^[0-9a-f-]{36}$/i, 'Customer source vendor must exist');
+  const r14Payload = { ...sourceJobPayload, notes: '[UNDO] R14 sales-rep retry across switch-off' };
+  const r14Chemicals = [
+    { product_id: C.directInvoiceProduct, quantity: 1, unit: 'Gal', rate_per_acre: 0.1, rate_unit: 'Gal',
+      cost_per_unit_cents: 0, price_per_unit_cents: 0, source_vendor_id: r14CustomerSourceId,
+      sort_order: 0, driver: 'rate' },
+    { product_id: C.directInvoiceProduct, quantity: 1, unit: 'Gal', rate_per_acre: 0.1, rate_unit: 'Gal',
+      cost_per_unit_cents: 3000, price_per_unit_cents: 5000, source_vendor_id: C.vendorId,
+      sort_order: 1, driver: 'rate' },
+  ];
+  const r14Key = 'field-r14-customer-vendor-retry-off';
+  assert.equal(scalar(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`), 'true',
+    'R14 batch retry must start with the release switch on');
+  const r14First = JSON.parse(successful(saveJobAttempt(USERS.rep, null, r14Payload,
+    sourceFields, r14Chemicals, r14Key, true), 'R14 sales-rep batch save'));
+  const r14VersionBefore = successful(attempt(USERS.rep,
+    `${asUser(`SELECT public.job_edit_version('${r14First.job_id}'::uuid) INTO r;`)} v:=r::text;`), 'R14 batch edit version before retry');
+  psql(`UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';`);
+  let r14RetryRaw;
+  try {
+    r14RetryRaw = saveJobAttempt(USERS.rep, null, r14Payload, sourceFields, r14Chemicals, r14Key);
+  } finally {
+    psql(`UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';`);
+  }
+  const r14Retry = r14RetryRaw.startsWith('ok|') ? JSON.parse(r14RetryRaw.slice(3)) : null;
+  const r14VersionAfter = successful(attempt(USERS.rep,
+    `${asUser(`SELECT public.job_edit_version('${r14First.job_id}'::uuid) INTO r;`)} v:=r::text;`), 'R14 batch edit version after retry');
+  const r14Stored = scalar(`SELECT j.stock_path || ':' || j.total_cost_cents::text || ':' || j.total_price_cents::text || ':' ||
+      string_agg(v.name || '=' || jc.customer_supplied::text || '=' || jc.cost_per_unit_cents::text || '=' || jc.price_per_unit_cents::text,
+        '|' ORDER BY jc.sort_order)
+    FROM public.jobs j JOIN public.job_chemicals jc ON jc.job_id=j.id
+    JOIN public.vendors v ON v.id=jc.source_vendor_id
+    WHERE j.id='${r14First.job_id}' GROUP BY j.id;`);
+  const r14Jobs = scalar(`SELECT count(*) FROM public.jobs WHERE notes='${r14Payload.notes}';`);
+  const r14Receipts = scalar(`SELECT count(*) FROM public.idempotency_keys
+    WHERE operation='save_job' AND idempotency_key='${r14Key}';`);
+  recordCase('R14', 'sales-rep batch save retry keeps its resolved stock path after switch-off',
+    'same keyed request replays one batch job with unchanged edit version; Customer stays 0/0 and the outside-vendor line stays 3000/5000 cents; switch is restored on',
+    `first=${r14First.job_id}; retry=${r14Retry?.job_id ?? r14RetryRaw}; replayed=${r14Retry?.replayed ?? false}; jobs=${r14Jobs}; receipts=${r14Receipts}; version_same=${r14VersionBefore === r14VersionAfter}; stored=${r14Stored}; switch=${scalar(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`)}`,
+    r14Retry?.job_id === r14First.job_id && r14Retry.replayed === true && r14Jobs === '1' && r14Receipts === '1'
+      && r14VersionBefore === r14VersionAfter && r14Stored === 'batch:3000:5000:Customer=true=0=0|[UNDO] Field Proof Supplier=false=3000=5000'
+      && scalar(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`) === 'true');
+
+  const r14bPayload = { ...sourceJobPayload, notes: '[UNDO] R14 sales-rep retry across switch-on' };
+  const r14bChemicals = [{ product_id: C.directInvoiceProduct, quantity: 1, unit: 'Gal', rate_per_acre: 0.1, rate_unit: 'Gal',
+    cost_per_unit_cents: 3000, price_per_unit_cents: 5000, sort_order: 0, driver: 'rate' }];
+  const r14bKey = 'field-r14-at-completion-retry-on';
+  psql(`UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';`);
+  let r14bFirst;
+  let r14bRetryRaw;
+  try {
+    r14bFirst = JSON.parse(successful(saveJobAttempt(USERS.rep, null, r14bPayload,
+      sourceFields, r14bChemicals, r14bKey, true), 'R14b sales-rep at-completion save'));
+    psql(`UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';`);
+    r14bRetryRaw = saveJobAttempt(USERS.rep, null, r14bPayload, sourceFields, r14bChemicals, r14bKey);
+  } finally {
+    psql(`UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';`);
+  }
+  const r14bRetry = r14bRetryRaw.startsWith('ok|') ? JSON.parse(r14bRetryRaw.slice(3)) : null;
+  const r14bCount = scalar(`SELECT count(*) FROM public.jobs WHERE notes='${r14bPayload.notes}';`);
+  const r14bStored = scalar(`SELECT j.stock_path || ':' || j.total_cost_cents::text || ':' || j.total_price_cents::text || ':' ||
+      jc.customer_supplied::text || ':' || jc.cost_per_unit_cents::text || ':' || jc.price_per_unit_cents::text
+    FROM public.jobs j JOIN public.job_chemicals jc ON jc.job_id=j.id WHERE j.id='${r14bFirst.job_id}';`);
+  recordCase('R14b', 'sales-rep at-completion retry keeps its resolved stock path after switch-on',
+    'same keyed request replays one at-completion job with its original priced line; switch remains on',
+    `first=${r14bFirst.job_id}; retry=${r14bRetry?.job_id ?? r14bRetryRaw}; replayed=${r14bRetry?.replayed ?? false}; jobs=${r14bCount}; stored=${r14bStored}; switch=${scalar(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`)}`,
+    r14bRetry?.job_id === r14bFirst.job_id && r14bRetry.replayed === true && r14bCount === '1'
+      && r14bStored === 'at_completion:3000:5000:false:3000:5000'
+      && scalar(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`) === 'true');
+
   const f1ExistingVersion = JSON.parse(successful(attempt(USERS.admin,
     `${asUser(`SELECT public.job_edit_version('${saveJobId}'::uuid) INTO r;`)} v:=r::text;`), 'F1 existing batch edit version'));
   const f1ExistingLine = { ...sourceChemicals[1], customer_supplied: true };

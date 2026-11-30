@@ -123,6 +123,8 @@ const callLeftover = (load, revision, amount, disposition, key) =>
   `public.record_field_load_leftover('${load}'::uuid, '${revision}'::uuid, ${amount}, ${q(disposition)}, ${key === null ? 'NULL' : q(key)})`;
 // Any active applicator is in scope while a load has an open batch job; closing them (rolled back) leaves only assigned crew in scope.
 const closeLoadJobs = (load) => `PERFORM set_config('app.admin_override','true',true); FOR u IN SELECT job_id FROM public.field_load_jobs WHERE load_id='${load}' LOOP PERFORM set_config('crx.field_review_close',u::text,true); UPDATE public.jobs SET status='completed' WHERE id=u; END LOOP;`;
+// Direct table writes are revoked for authenticated; trigger guards are probed as the owner.
+const refuseAsOwner = (stmt) => `BEGIN ${stmt}; t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;`;
 const asUser = (stmt) => `SET LOCAL ROLE authenticated; ${stmt} RESET ROLE;`;
 
 function say(line) { OUT.push(line); console.log(line); }
@@ -1207,10 +1209,10 @@ try {
   ];
   const guardedTransitionRefusals = guardedTransitions.map(({ jobId, from, target }) =>
     refused(attempt(USERS.admin,
-      `${refuse(`PERFORM set_config('app.admin_override','true',true); UPDATE public.jobs SET status='${target}' WHERE id='${jobId}'`)} v:=t;`),
+      `${refuseAsOwner(`PERFORM set_config('app.admin_override','true',true); UPDATE public.jobs SET status='${target}' WHERE id='${jobId}'`)} v:=t;`),
       `batch ${from} to ${target} without field review`, 'BATCH_JOB_COMPLETION_FORBIDDEN'));
   const batchWrongMarker = refused(attempt(USERS.admin,
-    `${refuse(`PERFORM set_config('app.admin_override','true',true); PERFORM set_config('crx.field_review_close','${C.batchDone}',true); UPDATE public.jobs SET status='completed' WHERE id='${C.batchScheduledComplete}'`)} v:=t;`),
+    `${refuseAsOwner(`PERFORM set_config('app.admin_override','true',true); PERFORM set_config('crx.field_review_close','${C.batchDone}',true); UPDATE public.jobs SET status='completed' WHERE id='${C.batchScheduledComplete}'`)} v:=t;`),
     'batch close with another job’s marker', 'BATCH_JOB_COMPLETION_FORBIDDEN');
   const guardedStatusesAfterRefusal = guardedTransitions.map(({ jobId }) =>
     scalar(`SELECT status FROM public.jobs WHERE id='${jobId}';`)).join(':');

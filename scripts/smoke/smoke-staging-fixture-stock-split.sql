@@ -1,0 +1,239 @@
+-- Disposable migrated database only. The final sentinel rolls back every fake row.
+DO $smoke$
+DECLARE
+  v_admin uuid;
+  v_rep uuid;
+  v_claims jsonb;
+  v_tag text := substring(replace(gen_random_uuid()::text, '-', '') FROM 1 FOR 8);
+  v_vendor text := 'Invented Atomic Split Vendor ' || v_tag;
+  v_product jsonb;
+  v_source uuid;
+  v_target uuid;
+  v_other_target uuid;
+  v_other_tag text := (CASE WHEN left(v_tag, 1) = 'a' THEN 'b' ELSE 'a' END) || substr(v_tag, 2);
+  v_parent uuid;
+  v_source_parent uuid;
+  v_po uuid;
+  v_line uuid;
+  v_receipt uuid;
+  v_derecho_receipt uuid;
+  v_name text;
+  v_kind text;
+  v_fixture record;
+  v_mismatch record;
+  v_preview jsonb;
+  v_done jsonb;
+BEGIN
+  SELECT id INTO STRICT v_admin FROM public.profiles WHERE role = 'admin' AND is_active LIMIT 1;
+  SELECT id INTO STRICT v_rep FROM public.profiles WHERE role = 'sales_rep' AND is_active LIMIT 1;
+  v_claims := jsonb_build_object('sub',v_admin,'role','authenticated','iss','https://fsnjredpmakbmhwowjjt.supabase.co/auth/v1');
+
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', (v_claims - 'iss')::text, true);
+  BEGIN
+    PERFORM public.preview_staging_fixture_stock_split(NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: missing issuer accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_WRONG_ISSUER' THEN RAISE; END IF;
+  END;
+
+  PERFORM set_config('request.jwt.claims', (v_claims || '{"iss":"https://other.invalid/auth/v1"}')::text, true);
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(NULL,NULL,NULL,NULL,NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: wrong issuer reached split';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_WRONG_ISSUER' THEN RAISE; END IF;
+  END;
+
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+  PERFORM set_config('request.jwt.claims', (v_claims || jsonb_build_object('sub',v_rep))::text, true);
+  BEGIN
+    PERFORM public.preview_staging_fixture_stock_split(NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: sales rep reached preview';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_ADMIN_REQUIRED' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(NULL,NULL,NULL,NULL,NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: sales rep reached split';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_ADMIN_REQUIRED' THEN RAISE; END IF;
+  END;
+
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', v_claims::text, true);
+
+  FOREACH v_kind IN ARRAY ARRAY['Shared','Player'] LOOP
+    v_name := 'Fake Gen Blazer ' || v_kind || ' ' || v_tag;
+    v_product := public.create_product_with_parent(
+      jsonb_build_object('name',v_name,'product_form','liquid','category','Herbicide'),
+      jsonb_build_object('product_name',v_name || ' 5 gal','sku','MIXED-' || v_kind || '-' || v_tag,
+        'inventory_unit','Gal','container_size',5,'container_unit','Gal','container_type','Jug'),
+      v_tag || '-product-' || v_kind);
+    v_parent := (v_product->>'parent_id')::uuid;
+    v_target := (v_product->>'product_id')::uuid;
+    PERFORM public.upsert_parent_brand(v_parent,v_target,'Player',NULL,'Invented Manufacturer',true,NULL,NULL,
+      p_idempotency_key=>v_tag || '-brand-' || v_kind);
+    IF v_kind = 'Shared' THEN
+      v_source := v_target;
+      v_source_parent := v_parent;
+    END IF;
+  END LOOP;
+
+  FOR v_fixture IN SELECT * FROM (VALUES ('PLAYER',60),('DERECHO',40)) AS lots(brand, gallons) LOOP
+    v_po := (public.save_purchase_order(NULL,
+      jsonb_build_object('vendor',v_vendor,'status','draft'),
+      jsonb_build_array(jsonb_build_object('product_id',v_source,'product_name','Fake Gen Blazer Shared ' || v_tag || ' 5 gal',
+        'quantity_ordered',v_fixture.gallons,'unit_cost_cents',1000,'unit_size','Gal')),
+      v_admin,v_tag || '-order-' || v_fixture.brand)->>'po_id')::uuid;
+    PERFORM public.submit_purchase_order(v_po,v_admin,v_tag || '-submit-' || v_fixture.brand);
+    SELECT id INTO STRICT v_line FROM public.purchase_order_items WHERE purchase_order_id = v_po;
+    PERFORM public.receive_po_items_with_excess_notice(jsonb_build_array(jsonb_build_object(
+      'po_item_id',v_line,'quantity',v_fixture.gallons,'storage_location','Main Warehouse','condition','good',
+      'lot_number','FAKE-' || v_fixture.brand || '-' || v_tag)),v_admin,v_tag || '-receive-' || v_fixture.brand,false);
+    IF v_fixture.brand = 'PLAYER' THEN
+      SELECT id INTO STRICT v_receipt FROM public.receiving_records WHERE purchase_order_id = v_po;
+    ELSE
+      SELECT id INTO STRICT v_derecho_receipt FROM public.receiving_records WHERE purchase_order_id = v_po;
+    END IF;
+  END LOOP;
+
+  IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: source without Derecho brand offered for split';
+  END IF;
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-split');
+    RAISE EXCEPTION 'SMOKE_FAIL: source without Derecho brand split';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_BRAND_MISMATCH' THEN RAISE; END IF;
+  END;
+  PERFORM public.upsert_parent_brand(v_source_parent,v_source,'Derecho',NULL,'Invented Manufacturer',true,NULL,NULL,
+    p_idempotency_key=>v_tag || '-brand-Derecho');
+  v_name := 'Fake Gen Blazer Player ' || v_other_tag;
+  v_product := public.create_product_with_parent(
+    jsonb_build_object('name',v_name,'product_form','liquid','category','Herbicide'),
+    jsonb_build_object('product_name',v_name || ' 5 gal','sku','MIXED-Player-' || v_other_tag,
+      'inventory_unit','Gal','container_size',5,'container_unit','Gal','container_type','Jug'),
+    v_tag || '-other-fixture');
+  v_other_target := (v_product->>'product_id')::uuid;
+  FOR v_mismatch IN SELECT * FROM (VALUES (v_derecho_receipt,v_target), (v_receipt,v_source),
+      (v_receipt,v_other_target), (gen_random_uuid(),v_target)) AS test(receipt_id,target_id) LOOP
+    BEGIN
+      PERFORM public.split_staging_fixture_stock(v_source,v_mismatch.receipt_id,v_mismatch.target_id,100,v_tag || '-split');
+      RAISE EXCEPTION 'SMOKE_FAIL: mismatched receipt or target accepted';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'STAGING_SPLIT_UNSUPPORTED_FIXTURE' THEN RAISE; END IF;
+    END;
+  END LOOP;
+  RESET ROLE;
+  UPDATE public.products SET sku = 'MIXED-Wrong-' || v_tag WHERE id = v_target;
+  SET LOCAL ROLE authenticated;
+  IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: wrong SKU offered for split';
+  END IF;
+  RESET ROLE;
+  UPDATE public.products SET sku = 'MIXED-Player-' || v_tag WHERE id = v_target;
+  SELECT po_item_id INTO STRICT v_line FROM public.receiving_records WHERE id = v_receipt;
+  UPDATE public.purchase_order_items SET quantity_ordered = 61 WHERE id = v_line;
+  SET LOCAL ROLE authenticated;
+  IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: mismatched purchase-order quantity offered for split';
+  END IF;
+  RESET ROLE;
+  UPDATE public.purchase_order_items SET quantity_ordered = 60 WHERE id = v_line;
+  RESET ROLE;
+  UPDATE public.products SET container_size = 10 WHERE id = v_target;
+  SET LOCAL ROLE authenticated;
+  IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: wrong package size offered for split';
+  END IF;
+  RESET ROLE;
+  UPDATE public.products SET container_size = 5 WHERE id = v_target;
+  UPDATE public.products SET container_type = 'Drum' WHERE id IN (v_source, v_target);
+  SET LOCAL ROLE authenticated;
+  IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: matching drums offered for split';
+  END IF;
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-split');
+    RAISE EXCEPTION 'SMOKE_FAIL: matching drums accepted for split';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_UNSUPPORTED_FIXTURE' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  UPDATE public.products SET container_type = 'Jug' WHERE id IN (v_source, v_target);
+  SET LOCAL ROLE authenticated;
+  v_preview := public.preview_staging_fixture_stock_split(v_source);
+  IF v_preview->>'state' IS DISTINCT FROM 'ready' OR v_preview->>'receipt_id' IS DISTINCT FROM v_receipt::text
+     OR v_preview->>'target_id' IS DISTINCT FROM v_target::text OR (v_preview->>'shared_before')::numeric IS DISTINCT FROM 100 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: unexpected preview %', v_preview;
+  END IF;
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: missing key accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_REQUEST_KEY_REQUIRED' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  UPDATE public.inventory SET quantity_prebooked = 1 WHERE product_id = v_source;
+  SET LOCAL ROLE authenticated;
+  IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: committed stock offered for split';
+  END IF;
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-split');
+    RAISE EXCEPTION 'SMOKE_FAIL: committed stock split';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_STOCK_NOT_UNCOMMITTED' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  UPDATE public.inventory SET quantity_prebooked = 0 WHERE product_id = v_source;
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,99,v_tag || '-split');
+    RAISE EXCEPTION 'SMOKE_FAIL: stale quantity accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_PREVIEW_STALE' THEN RAISE; END IF;
+  END;
+  v_done := public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-split');
+  IF v_done->>'state' IS DISTINCT FROM 'completed'
+     OR public.split_staging_fixture_stock(v_source,v_receipt,v_target,100.0,v_tag || '-split') IS DISTINCT FROM v_done
+     OR public.preview_staging_fixture_stock_split(v_source) IS DISTINCT FROM v_done
+     OR (SELECT quantity_available FROM public.inventory WHERE product_id = v_source) IS DISTINCT FROM 40
+     OR (SELECT quantity_available FROM public.inventory WHERE product_id = v_target) IS DISTINCT FROM 60 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: stock or completed replay differed';
+  END IF;
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-other-split');
+    RAISE EXCEPTION 'SMOKE_FAIL: changed retry key accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_CONFLICTING_RETRY' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  UPDATE public.profiles SET role = 'admin', is_active = false WHERE id = v_rep;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+  PERFORM set_config('request.jwt.claims', (v_claims || jsonb_build_object('sub',v_rep))::text, true);
+  BEGIN
+    PERFORM public.preview_staging_fixture_stock_split(v_source);
+    RAISE EXCEPTION 'SMOKE_FAIL: inactive admin reached preview';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_ADMIN_REQUIRED' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', v_claims::text, true);
+  UPDATE public.profiles SET is_active = true WHERE id = v_rep;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+  PERFORM set_config('request.jwt.claims', (v_claims || jsonb_build_object('sub',v_rep))::text, true);
+  BEGIN
+    PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-split');
+    RAISE EXCEPTION 'SMOKE_FAIL: another admin replayed the split';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'STAGING_SPLIT_CONFLICTING_RETRY' THEN RAISE; END IF;
+  END;
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
+END
+$smoke$;

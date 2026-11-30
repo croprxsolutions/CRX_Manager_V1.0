@@ -2931,9 +2931,8 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
   return pending;
 }
 
-// No live or staging RPC currently needs this pre-generated-type bucket: live
-// names are present in the full snapshot, and the pending M4 functions are
-// explicitly retained in the staging schema overlay.
+// Pending migration-only RPCs keep explicit idempotency coverage until generated
+// client types or the schema overlay carry them.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'cancel_order_with_notice', // 20270317140000. Prune once generated types cover this RPC.
   'create_direct_order_with_credit_notice', // 20270315150000. The later New Order caller adds the generated types.
@@ -2941,6 +2940,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
   'notify_saved_delivery_completion', // 20270315140000. Prune once generated types cover this RPC.
+  'split_staging_fixture_stock', // 20270317150000. Staging-only; delegates the bound key to the PO writers.
   // 20270119160000 (USE-2, local candidate): admin and sales-rep adjuvant list writer; replays through
   // _product_parent_replay and saves its receipt. Prune once the generated types carry it.
   'set_registration_adjuvants',

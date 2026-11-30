@@ -85,9 +85,10 @@ describe('Google hybrid tile sessions', () => {
     await expect(getGoogleTileSession('synthetic-invalid')).rejects.toMatchObject({ status: 200 });
   });
 
+  const world = { north: 90, south: -90, west: -180, east: 180 };
   it('gets live credit for the supplied viewport and classifies an expired metadata session', async () => {
     const session = { generation: 1, token: 'viewport-session', expiresAt: now + 600_000, tileSize: 256 };
-    fetchMock.mockResolvedValueOnce(Response.json({ copyright: 'Synthetic imagery credit', maxZoomRects: [{ maxZoom: 22 }, { maxZoom: 17 }] }));
+    fetchMock.mockResolvedValueOnce(Response.json({ copyright: 'Synthetic imagery credit', maxZoomRects: [{ ...world, maxZoom: 17 }] }));
     expect(await getGoogleTileViewport('synthetic-credit', session, 12, bounds)).toEqual({ credit: 'Synthetic imagery credit', maxZoom: 17 });
     const [request] = fetchMock.mock.calls[0];
     const url = new URL(String(request));
@@ -101,7 +102,6 @@ describe('Google hybrid tile sessions', () => {
     });
   });
 
-  const world = { north: 90, south: -90, west: -180, east: 180 };
   it.each([
     [bounds, [{ ...world, maxZoom: 9 }, { ...world, maxZoom: 19 }], 19],
     [bounds, [{ ...world, maxZoom: 9 }, { ...bounds, maxZoom: 21 }], 21],
@@ -114,13 +114,23 @@ describe('Google hybrid tile sessions', () => {
   });
 
   it.each([
+    { maxZoomRects: undefined },
+    { maxZoomRects: [{ ...bounds, east: -92.5, maxZoom: 21 }] },
+    { maxZoomRects: [{ ...world, north: 91, maxZoom: 21 }] },
+  ])('rejects coverage metadata without one valid full-viewport rectangle (%#)', async ({ maxZoomRects }) => {
+    const session = { generation: 1, token: 'viewport-session', expiresAt: now + 600_000, tileSize: 256 };
+    fetchMock.mockResolvedValueOnce(Response.json({ copyright: 'Synthetic imagery credit', maxZoomRects }));
+    await expect(getGoogleTileViewport('synthetic-credit', session, 12, bounds)).rejects.toMatchObject({ status: 200 });
+  });
+
+  it.each([
     [{ ...bounds, west: 170, east: 190 }, '170', '-170'],
     [{ ...bounds, west: -190, east: -170 }, '170', '-170'],
     [{ ...bounds, west: 170, east: 180 }, '170', '180'],
     [{ north: 90, south: -90, west: -200, east: 200 }, '-180', '180'],
   ] as const)('requests valid Google credit bounds for a wrapped viewport', async (viewport, west, east) => {
     const session = { generation: 1, token: 'viewport-session', expiresAt: now + 600_000, tileSize: 256 };
-    fetchMock.mockResolvedValueOnce(Response.json({ copyright: 'Synthetic imagery credit' }));
+    fetchMock.mockResolvedValueOnce(Response.json({ copyright: 'Synthetic imagery credit', maxZoomRects: [{ ...world, maxZoom: 19 }] }));
     await getGoogleTileViewport('synthetic-credit', session, 12, viewport);
     const { searchParams } = new URL(String(fetchMock.mock.calls[0][0]));
     expect(searchParams.get('west')).toBe(west);

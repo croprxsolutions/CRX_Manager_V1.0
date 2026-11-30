@@ -35,7 +35,7 @@ describe('useMapPicture', () => {
     const token = 'synthetic-mapbox';
     const fetchMock = vi.fn((url: URL, _init?: RequestInit) => Promise.resolve(url.pathname.endsWith('createSession')
       ? Response.json({ session: 'opaque-for-google', expiry: String(Math.floor(Date.now() / 1000) + 600), tileWidth: 256, tileHeight: 256 })
-      : Response.json({ copyright: 'Viewport credit' })));
+      : Response.json({ copyright: 'Viewport credit', maxZoomRects: [{ north: 90, south: -90, east: 180, west: -180, maxZoom: 19 }] })));
     vi.stubGlobal('fetch', fetchMock);
     const { map, source } = fakeMap(token);
     const positionedMap = {

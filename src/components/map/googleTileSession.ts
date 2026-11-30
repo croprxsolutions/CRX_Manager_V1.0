@@ -32,7 +32,7 @@ function longitudeSpan(west: number, east: number): number {
 
 function coversViewport(rect: GoogleZoomRect, viewport: GoogleTileBounds): boolean {
   const { north, south, west, east } = rect;
-  if (typeof north !== 'number' || typeof south !== 'number' || !(north >= viewport.north && south <= viewport.south)
+  if (typeof north !== 'number' || typeof south !== 'number' || !(north >= viewport.north && north <= 90 && south <= viewport.south && south >= -90)
     || typeof west !== 'number' || typeof east !== 'number' || !(west >= -180 && west <= 180 && east >= -180 && east <= 180)) return false;
   const width = longitudeSpan(west, east);
   const offset = (viewport.west - west + 360) % 360;
@@ -40,17 +40,17 @@ function coversViewport(rect: GoogleZoomRect, viewport: GoogleTileBounds): boole
 }
 
 function viewportMaxZoom(rects: unknown, viewport: GoogleTileBounds): number {
-  if (!Array.isArray(rects)) return 22;
-  let lowest = 22;
+  if (!Array.isArray(rects)) throw new GoogleTileRequestError(200);
   let fullCoverage = -1;
   for (const rect of rects as (GoogleZoomRect | null)[]) {
     const zoom = rect?.maxZoom;
-    if (typeof zoom !== 'number' || !Number.isInteger(zoom) || zoom < 0) continue;
-    lowest = Math.min(lowest, zoom);
-    if (rect && coversViewport(rect, viewport)) fullCoverage = Math.max(fullCoverage, zoom);
+    if (rect && typeof zoom === 'number' && Number.isInteger(zoom) && zoom >= 0 && coversViewport(rect, viewport)) {
+      fullCoverage = Math.max(fullCoverage, zoom);
+    }
   }
-  // Overlapping rectangles can advertise different ceilings for the same area.
-  return fullCoverage < 0 ? lowest : Math.min(fullCoverage, 22);
+  // A partial rectangle cannot establish a safe zoom limit for the whole view.
+  if (fullCoverage < 0) throw new GoogleTileRequestError(200);
+  return Math.min(fullCoverage, 22);
 }
 
 export class GoogleTileRequestError extends Error {

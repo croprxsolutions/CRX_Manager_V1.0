@@ -38,10 +38,14 @@
 --                      _check_credit_limit, _get_inventory_position_cost_impl_20261019 (the wrapper strips cost for
 --                      anyone not admin), get_bill_split_payers (invoice PDF)
 --      Housekeeping:   _admin_update_profile_replay_impl_20261015 (accepts the role), retire_uncertain_request
--- 4. 25 SELECT row rules add "or an active office user" (invoices and their lines, shares, allocations, payments,
---    prepays, credit memos, write-offs, returned-check reversals, accounting periods, statement email log,
---    customers and contacts, orders and their lines and shares, deliveries and their lines, remainders and
---    outside-billed marks, stock). No write rule changes: Office writes only through the functions above.
+-- 4. 25 SELECT row rules let an active office user read: where a rule has one admin branch, office joins that branch,
+--    so every other condition beside it (a live parent, deleted_at) still applies; a rule with no is_admin() call
+--    gains an office branch beside it. Tables: invoices and their lines, shares and allocations, payments, prepays,
+--    credit memos, write-offs, returned-check reversals, accounting periods, customers and contacts, orders and
+--    their lines and shares, deliveries and their lines, remainders and outside-billed marks, stock; and the email
+--    log for statement emails only (Aging's "last emailed"; other emails' bodies stay closed). No write rule changes.
+-- 5. Office bills chemical sales and charges: a field application invoice is saved and posted by an admin or rep
+--    (OFFICE_FIELD_INVOICE_REFUSED in the draft writer and the poster every post path reaches).
 --
 -- STILL REFUSED FOR OFFICE (unchanged, proved by scripts/smoke/prove-m8-office-role-real-schema.mjs)
 -- void_invoice, void_invoice_group, batch_void_invoices, delete_invoices, void_payment, apply_write_off,
@@ -49,7 +53,8 @@
 -- reopen_accounting_period, get_monthly_summary, generate_batch_statements, edit_prepay_credit, delete_prepay_credit,
 -- unpost_invoice, unpost_invoice_group, issue_return_credit, record_outside_refund, record_returned_check,
 -- create_commission_payment, create_vendor_bill, get_admin_cost_fields, get_season_comparison (Profit row),
--- create_rush_order, admin_update_profile; a save to a posted invoice; a below-cost line (no cost in the message).
+-- create_rush_order, admin_update_profile; a save to a posted invoice (a no-op); a below-cost line (no cost in the
+-- message); a quick delivery's draft posted before the delivery is completed; a delivery billed outside CRX.
 --
 -- ROLLBACK (its own reviewed migration): scripts/smoke/m8-office-role-reverse.sql restores every body and row rule
 -- byte-identical (md5 pinned both ways), drops the helpers and the role. It refuses while any profile still has the
@@ -123,32 +128,33 @@ BEGIN
   -- Every row rule this file widens reads as reviewed (md5 of pg_policies.qual).
   SELECT string_agg(s.tbl || '.' || s.pol, ', ') INTO v_bad
     FROM (VALUES
-      ('invoices', 'invoices_select', '8f7255820d611cebebe15a6fc3bc3fdb'),
-      ('invoice_items', 'invoice_items_select', 'e56368bdb83c6ba9f39a8ef056122405'),
-      ('invoice_shares', 'invoice_shares_select', '2f6619cf7ed811307de7e48fb77fe34f'),
-      ('invoice_line_allocations', 'invoice_line_alloc_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('payments', 'payments_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('allocation_sets', 'allocation_sets_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('prepay_credits', 'prepay_credits_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('prepay_applications', 'prepay_applications_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('credit_memo_applications', 'credit_memo_apps_select', '53457e523f7801c5d3f4d9b79423ceb1'),
-      ('write_offs', 'write_offs_select_admin', 'ae1e12c826bf5fb1a70f5fe2221cc67d'),
-      ('money_reversals', 'money_reversals_admin_read', '5533b5b0c6cb6bc41c771c2f6a2c8f37'),
-      ('money_reversal_lines', 'money_reversal_lines_admin_read', '5533b5b0c6cb6bc41c771c2f6a2c8f37'),
-      ('accounting_periods', 'accounting_periods_select_admin', 'ae1e12c826bf5fb1a70f5fe2221cc67d'),
-      ('email_log', 'email_log_admin_select', 'd35c1eb4bd93215b164f00d812f6aae9'),
-      ('customers', 'customers_select', '5d5e87e84b269d7b5b79dbb11fe4ff8c'),
-      ('customer_contacts', 'customer_contacts_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('orders', 'orders_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('order_items', 'oitems_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('order_shares', 'order_shares_select', '4400bb232ae9a667f1a4ad98da844eb5'),
-      ('order_item_shares', 'order_item_shares_select', 'ec5daf337360dda878eeb2156bcc2882'),
-      ('deliveries', 'del_select', '012ed49d7f9681ffa4b8e9803232bb50'),
-      ('delivery_items', 'del_items_select', 'cc09d56171aedad0680dcf6d296bed3f'),
-      ('delivery_external_billings', 'delivery_external_billings_office_select', '466a3791a1874c9cba20ac690f330c7b'),
-      ('delivery_remainders', 'del_rem_select', '180712bb2ce06bff43490fe3e44898d7'),
-      ('inventory', 'inventory_select', 'ec04f179cdf4101e0b6c27df77b209ba')) AS s(tbl, pol, md5)
-   WHERE (SELECT md5(qual) FROM pg_policies WHERE schemaname = 'public' AND tablename = s.tbl AND policyname = s.pol AND cmd = 'SELECT')
+      ('invoices', 'invoices_select', '3d3a34949dfbd7acea0a84bfb4bc2f7b'),
+      ('invoice_items', 'invoice_items_select', 'c90daa0887dcea025faec3293e37bb55'),
+      ('invoice_shares', 'invoice_shares_select', '365eb7ed5eda0bed212ce5875d2e4b65'),
+      ('invoice_line_allocations', 'invoice_line_alloc_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('payments', 'payments_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('allocation_sets', 'allocation_sets_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('prepay_credits', 'prepay_credits_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('prepay_applications', 'prepay_applications_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('credit_memo_applications', 'credit_memo_apps_select', '571b4f70f65fd2ca355e470da4b47149'),
+      ('write_offs', 'write_offs_select_admin', '66fd10aacad168456e99f62fd17b4500'),
+      ('money_reversals', 'money_reversals_admin_read', '33279551d963ae8d98dd3648b7eb94ab'),
+      ('money_reversal_lines', 'money_reversal_lines_admin_read', '33279551d963ae8d98dd3648b7eb94ab'),
+      ('accounting_periods', 'accounting_periods_select_admin', '66fd10aacad168456e99f62fd17b4500'),
+      ('email_log', 'email_log_admin_select', 'a461f61f0f822dfa72c118e7dc02079d'),
+      ('customers', 'customers_select', '66f81cc6ce0a0f1a8d1a19f236316ca1'),
+      ('customer_contacts', 'customer_contacts_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('orders', 'orders_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('order_items', 'oitems_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('order_shares', 'order_shares_select', 'e219658b821dc8e7dafe62b347931244'),
+      ('order_item_shares', 'order_item_shares_select', '292c937036a271ff39b9ac0d77a8959b'),
+      ('deliveries', 'del_select', '9d2efbefb033e71e25985668ababe732'),
+      ('delivery_items', 'del_items_select', 'ce62faa68a8cc49c782a29ca550f40e5'),
+      ('delivery_external_billings', 'delivery_external_billings_office_select', '234566e217ac8b2a4f557d3ed52efe8a'),
+      ('delivery_remainders', 'del_rem_select', '1cd7cce00b70c1a6f4b191249ea8bae1'),
+      ('inventory', 'inventory_select', '69eed422c1d434f4a595b5d2eed3a91a')) AS s(tbl, pol, md5)
+   WHERE (SELECT md5(qual || '|' || array_to_string(roles, ',') || '|' || permissive) FROM pg_policies
+           WHERE schemaname = 'public' AND tablename = s.tbl AND policyname = s.pol AND cmd = 'SELECT')
          IS DISTINCT FROM s.md5;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'M8_OFFICE_PREFLIGHT: row rule not as reviewed: %', v_bad;
@@ -1447,6 +1453,10 @@ BEGIN
   END IF;
 
   v_is_field := (SELECT invoice_type FROM invoices WHERE id = v_invoice_id) = 'field_application';
+  -- M8: Office bills chemical sales and charges; a field application invoice is saved by an admin or sales rep.
+  IF v_is_field AND public.is_office() THEN
+    RAISE EXCEPTION 'OFFICE_FIELD_INVOICE_REFUSED: a field application invoice is saved by an admin or sales rep';
+  END IF;
 
   IF (SELECT invoice_type FROM invoices WHERE id = v_invoice_id) = 'field_application' THEN
     DECLARE v_share_n int; v_has_ovr boolean;
@@ -2391,6 +2401,10 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Invoice not found: %', p_invoice_id; END IF;
   PERFORM check_period_open(v_inv.invoice_date);
   IF v_inv.status NOT IN ('draft', 'unposted') THEN RAISE EXCEPTION 'Cannot post invoice with status: %', v_inv.status; END IF;
+  -- M8: Office bills chemical sales and charges; a field application invoice is posted by an admin or sales rep.
+  IF v_inv.invoice_type = 'field_application' AND public.is_office() THEN
+    RAISE EXCEPTION 'OFFICE_FIELD_INVOICE_REFUSED: a field application invoice is posted by an admin or sales rep';
+  END IF;
   -- PRICING_INCOMPLETE gate (sell-side #2): never post an invoice for a still-
   -- unpriced rush order. Cleared by price_order (v2). Dormant until v1b.
   IF v_inv.pricing_pending THEN RAISE EXCEPTION 'PRICING_INCOMPLETE'; END IF;
@@ -4996,78 +5010,78 @@ BEGIN
 END;
 $function$;
 
-ALTER POLICY invoices_select ON public.invoices USING (((is_admin() OR (created_by = ( SELECT auth.uid() AS uid)) OR (salesman_id = ( SELECT auth.uid() AS uid)))) OR public.is_office());
+ALTER POLICY invoices_select ON public.invoices USING (((is_admin() OR public.is_office()) OR (created_by = ( SELECT auth.uid() AS uid)) OR (salesman_id = ( SELECT auth.uid() AS uid))));
 
-ALTER POLICY invoice_items_select ON public.invoice_items USING (((EXISTS ( SELECT 1
+ALTER POLICY invoice_items_select ON public.invoice_items USING ((EXISTS ( SELECT 1
    FROM invoices
-  WHERE ((invoices.id = invoice_items.invoice_id) AND (is_admin() OR (invoices.created_by = ( SELECT auth.uid() AS uid)) OR (invoices.salesman_id = ( SELECT auth.uid() AS uid))))))) OR public.is_office());
+  WHERE ((invoices.id = invoice_items.invoice_id) AND ((is_admin() OR public.is_office()) OR (invoices.created_by = ( SELECT auth.uid() AS uid)) OR (invoices.salesman_id = ( SELECT auth.uid() AS uid)))))));
 
-ALTER POLICY invoice_shares_select ON public.invoice_shares USING (((EXISTS ( SELECT 1
+ALTER POLICY invoice_shares_select ON public.invoice_shares USING ((EXISTS ( SELECT 1
    FROM invoices i
-  WHERE ((i.id = invoice_shares.invoice_id) AND (i.deleted_at IS NULL) AND (is_admin() OR (i.created_by = ( SELECT auth.uid() AS uid)) OR (i.salesman_id = ( SELECT auth.uid() AS uid))))))) OR public.is_office());
+  WHERE ((i.id = invoice_shares.invoice_id) AND (i.deleted_at IS NULL) AND ((is_admin() OR public.is_office()) OR (i.created_by = ( SELECT auth.uid() AS uid)) OR (i.salesman_id = ( SELECT auth.uid() AS uid)))))));
 
-ALTER POLICY invoice_line_alloc_select ON public.invoice_line_allocations USING (((is_admin() OR is_sales_rep())) OR public.is_office());
+ALTER POLICY invoice_line_alloc_select ON public.invoice_line_allocations USING (((is_admin() OR public.is_office()) OR is_sales_rep()));
 
-ALTER POLICY payments_select ON public.payments USING (((is_admin() OR is_sales_rep())) OR public.is_office());
+ALTER POLICY payments_select ON public.payments USING (((is_admin() OR public.is_office()) OR is_sales_rep()));
 
-ALTER POLICY allocation_sets_select ON public.allocation_sets USING (((is_admin() OR is_sales_rep())) OR public.is_office());
+ALTER POLICY allocation_sets_select ON public.allocation_sets USING (((is_admin() OR public.is_office()) OR is_sales_rep()));
 
-ALTER POLICY prepay_credits_select ON public.prepay_credits USING (((is_admin() OR is_sales_rep())) OR public.is_office());
+ALTER POLICY prepay_credits_select ON public.prepay_credits USING (((is_admin() OR public.is_office()) OR is_sales_rep()));
 
-ALTER POLICY prepay_applications_select ON public.prepay_applications USING (((is_admin() OR is_sales_rep())) OR public.is_office());
+ALTER POLICY prepay_applications_select ON public.prepay_applications USING (((is_admin() OR public.is_office()) OR is_sales_rep()));
 
-ALTER POLICY credit_memo_apps_select ON public.credit_memo_applications USING (((EXISTS ( SELECT 1
+ALTER POLICY credit_memo_apps_select ON public.credit_memo_applications USING ((((EXISTS ( SELECT 1
    FROM profiles
-  WHERE ((profiles.id = auth.uid()) AND (profiles.is_active = true) AND (profiles.role = ANY (ARRAY['admin'::text, 'sales_rep'::text])))))) OR public.is_office());
+  WHERE ((profiles.id = auth.uid()) AND (profiles.is_active = true) AND (profiles.role = ANY (ARRAY['admin'::text, 'sales_rep'::text])))))) OR public.is_office()));
 
-ALTER POLICY write_offs_select_admin ON public.write_offs USING (((( SELECT profiles.role
+ALTER POLICY write_offs_select_admin ON public.write_offs USING ((((( SELECT profiles.role
    FROM profiles
-  WHERE ((profiles.id = ( SELECT auth.uid() AS uid)) AND (profiles.is_active = true))) = 'admin'::text)) OR public.is_office());
+  WHERE ((profiles.id = ( SELECT auth.uid() AS uid)) AND (profiles.is_active = true))) = 'admin'::text)) OR public.is_office()));
 
-ALTER POLICY money_reversals_admin_read ON public.money_reversals USING ((is_admin()) OR public.is_office());
+ALTER POLICY money_reversals_admin_read ON public.money_reversals USING ((is_admin() OR public.is_office()));
 
-ALTER POLICY money_reversal_lines_admin_read ON public.money_reversal_lines USING ((is_admin()) OR public.is_office());
+ALTER POLICY money_reversal_lines_admin_read ON public.money_reversal_lines USING ((is_admin() OR public.is_office()));
 
-ALTER POLICY accounting_periods_select_admin ON public.accounting_periods USING (((( SELECT profiles.role
+ALTER POLICY accounting_periods_select_admin ON public.accounting_periods USING ((((( SELECT profiles.role
    FROM profiles
-  WHERE ((profiles.id = ( SELECT auth.uid() AS uid)) AND (profiles.is_active = true))) = 'admin'::text)) OR public.is_office());
+  WHERE ((profiles.id = ( SELECT auth.uid() AS uid)) AND (profiles.is_active = true))) = 'admin'::text)) OR public.is_office()));
 
-ALTER POLICY email_log_admin_select ON public.email_log USING (((EXISTS ( SELECT 1
+ALTER POLICY email_log_admin_select ON public.email_log USING ((((EXISTS ( SELECT 1
    FROM profiles
-  WHERE ((profiles.id = ( SELECT auth.uid() AS uid)) AND (profiles.role = 'admin'::text) AND (profiles.is_active = true))))) OR public.is_office());
+  WHERE ((profiles.id = ( SELECT auth.uid() AS uid)) AND (profiles.role = 'admin'::text) AND (profiles.is_active = true))))) OR (public.is_office() AND email_type = 'statement')));
 
-ALTER POLICY customers_select ON public.customers USING (((is_admin() OR is_sales_rep() OR (is_applicator() AND (EXISTS ( SELECT 1
+ALTER POLICY customers_select ON public.customers USING (((is_admin() OR public.is_office()) OR is_sales_rep() OR (is_applicator() AND (EXISTS ( SELECT 1
    FROM jobs_crew j
-  WHERE ((j.customer_id = customers.id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)) AND (j.job_date >= (CURRENT_DATE - '7 days'::interval)))))))) OR public.is_office());
+  WHERE ((j.customer_id = customers.id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)) AND (j.job_date >= (CURRENT_DATE - '7 days'::interval))))))));
 
-ALTER POLICY customer_contacts_select ON public.customer_contacts USING (((is_admin() OR is_sales_rep())) OR public.is_office());
+ALTER POLICY customer_contacts_select ON public.customer_contacts USING (((is_admin() OR public.is_office()) OR is_sales_rep()));
 
-ALTER POLICY orders_select ON public.orders USING (((is_admin() OR is_sales_rep())) OR public.is_office());
+ALTER POLICY orders_select ON public.orders USING (((is_admin() OR public.is_office()) OR is_sales_rep()));
 
-ALTER POLICY oitems_select ON public.order_items USING (((is_admin() OR is_sales_rep())) OR public.is_office());
+ALTER POLICY oitems_select ON public.order_items USING (((is_admin() OR public.is_office()) OR is_sales_rep()));
 
-ALTER POLICY order_shares_select ON public.order_shares USING (((EXISTS ( SELECT 1
+ALTER POLICY order_shares_select ON public.order_shares USING ((EXISTS ( SELECT 1
    FROM orders o
-  WHERE ((o.id = order_shares.order_id) AND (o.deleted_at IS NULL) AND (is_admin() OR is_sales_rep()))))) OR public.is_office());
+  WHERE ((o.id = order_shares.order_id) AND (o.deleted_at IS NULL) AND ((is_admin() OR public.is_office()) OR is_sales_rep())))));
 
-ALTER POLICY order_item_shares_select ON public.order_item_shares USING (((EXISTS ( SELECT 1
+ALTER POLICY order_item_shares_select ON public.order_item_shares USING ((EXISTS ( SELECT 1
    FROM (order_items oi
      JOIN orders o ON ((o.id = oi.order_id)))
-  WHERE ((oi.id = order_item_shares.order_item_id) AND (o.deleted_at IS NULL) AND (is_admin() OR is_sales_rep()))))) OR public.is_office());
+  WHERE ((oi.id = order_item_shares.order_item_id) AND (o.deleted_at IS NULL) AND ((is_admin() OR public.is_office()) OR is_sales_rep())))));
 
-ALTER POLICY del_select ON public.deliveries USING (((( SELECT is_admin() AS is_admin) OR ( SELECT is_sales_rep() AS is_sales_rep) OR (assigned_driver = ( SELECT auth.uid() AS uid)))) OR public.is_office());
+ALTER POLICY del_select ON public.deliveries USING ((( SELECT (is_admin() OR public.is_office()) AS is_admin) OR ( SELECT is_sales_rep() AS is_sales_rep) OR (assigned_driver = ( SELECT auth.uid() AS uid))));
 
-ALTER POLICY del_items_select ON public.delivery_items USING (((( SELECT is_admin() AS is_admin) OR ( SELECT is_sales_rep() AS is_sales_rep) OR (EXISTS ( SELECT 1
+ALTER POLICY del_items_select ON public.delivery_items USING ((( SELECT (is_admin() OR public.is_office()) AS is_admin) OR ( SELECT is_sales_rep() AS is_sales_rep) OR (EXISTS ( SELECT 1
    FROM deliveries d
-  WHERE ((d.id = delivery_items.delivery_id) AND (d.assigned_driver = ( SELECT auth.uid() AS uid))))))) OR public.is_office());
+  WHERE ((d.id = delivery_items.delivery_id) AND (d.assigned_driver = ( SELECT auth.uid() AS uid)))))));
 
-ALTER POLICY delivery_external_billings_office_select ON public.delivery_external_billings USING (((( SELECT is_admin() AS is_admin) OR ( SELECT is_sales_rep() AS is_sales_rep))) OR public.is_office());
+ALTER POLICY delivery_external_billings_office_select ON public.delivery_external_billings USING ((( SELECT (is_admin() OR public.is_office()) AS is_admin) OR ( SELECT is_sales_rep() AS is_sales_rep)));
 
-ALTER POLICY del_rem_select ON public.delivery_remainders USING (((is_admin() OR is_sales_rep() OR (EXISTS ( SELECT 1
+ALTER POLICY del_rem_select ON public.delivery_remainders USING (((is_admin() OR public.is_office()) OR is_sales_rep() OR (EXISTS ( SELECT 1
    FROM deliveries d
-  WHERE ((d.id = delivery_remainders.original_delivery_id) AND (d.assigned_driver = ( SELECT auth.uid() AS uid))))))) OR public.is_office());
+  WHERE ((d.id = delivery_remainders.original_delivery_id) AND (d.assigned_driver = ( SELECT auth.uid() AS uid)))))));
 
-ALTER POLICY inventory_select ON public.inventory USING (((is_admin() OR is_sales_rep() OR is_driver())) OR public.is_office());
+ALTER POLICY inventory_select ON public.inventory USING (((is_admin() OR public.is_office()) OR is_sales_rep() OR is_driver()));
 
 DO $postflight$
 DECLARE
@@ -5083,14 +5097,14 @@ BEGIN
       ('public.next_invoice_number(text)', '1084d169860004a20a5c004d94e8a23c'),
       ('public._save_invoice_below_cost_impl_20260810(jsonb,jsonb,text)', '20b57576eb82593bf6f67e91b1df6d69'),
       ('public._save_invoice_split_provenance_impl_20260719(jsonb,jsonb,text)', '098c373faba41d163cd9167ebe7eaace'),
-      ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', 'b951cf3705b4a100740c75e402c2bcb9'),
+      ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '452547bda131a21d3741cc12d6149617'),
       ('public._create_invoice_for_unbilled_delivery_idem_impl_20260721(uuid,uuid,text,text,bigint,numeric)', '7d71b26c3bf8fe1ab52f5527f90e2d5e'),
       ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', 'c86386e01f586d4873b5c5de193a169d'),
       ('public.post_invoice(uuid,text,text)', 'ad0864faad11208a140b0c0815e9ec37'),
       ('public._post_invoice_idem_impl_20260721(uuid,text)', 'a18122500d1cdf55eea8f06eac9058d2'),
       ('public._post_invoice_public_impl_20260718(uuid,text)', '627918e9cb7f0626fd4190610caaf8dc'),
       ('public._post_invoice_customer_scope_impl(uuid,text)', 'b91b77e8bbe9aeee3459639cb57752c8'),
-      ('public._post_invoice_impl_20260714(uuid,text)', 'c36e3c20f5b2590d7b33b88b3649c10a'),
+      ('public._post_invoice_impl_20260714(uuid,text)', 'bc670a1b5bf86b508a7dda669493781c'),
       ('public.generate_rup_sales_records(uuid,text)', '41a539799eb7c8881d0b892c280d550e'),
       ('public.batch_post_invoices(jsonb,text)', 'e8cb7e966cca8f1c63d1e375d88d6736'),
       ('public.post_invoice_group(uuid,uuid,jsonb,text)', '1612e7322dd0f067c32d2828f75e367b'),
@@ -5122,6 +5136,10 @@ BEGIN
    WHERE has_function_privilege('anon', h, 'EXECUTE') OR NOT has_function_privilege('authenticated', h, 'EXECUTE');
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'M8_OFFICE_POSTFLIGHT: helper grants wrong: %', v_bad;
+  END IF;
+  IF has_function_privilege('authenticated', 'public._get_inventory_position_cost_impl_20261019()', 'EXECUTE')
+     OR has_function_privilege('anon', 'public._get_inventory_position_cost_impl_20261019()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'M8_OFFICE_POSTFLIGHT: the raw inventory cost body is callable by an API role';
   END IF;
   -- Cost stays admin-only at the column level: the API role still reads no cost, margin or profit column.
   SELECT string_agg(c.table_name || '.' || c.column_name, ', ') INTO v_bad

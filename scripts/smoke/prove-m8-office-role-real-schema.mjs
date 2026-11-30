@@ -44,7 +44,7 @@ const run = (sql, flags = []) => docker(['exec', '-i', NAME, 'psql', '-U', 'post
 const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
 const OFFICE = id('a5');
 const C = id('b8c1'); const P = id('b8d1'); const IP = id('b8e1'); const ORD = id('b8f1'); const OI = id('b8f2'); const DEL = id('b8f3');
-const ORD2 = id('b8f4'); const OI2 = id('b8f5'); const DEL2 = id('b8f6');
+const ORD2 = id('b8f4'); const OI2 = id('b8f5'); const DEL2 = id('b8f6'); const FD = id('b8e2');
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 // Ids an RPC chose for a fixture, read once after the seed (the signed-in role cannot read the proof schema).
 const IDS = {};
@@ -67,6 +67,10 @@ function seedAll() {
         created_by, salesman_id, posted_by, posted_at)
       VALUES ('${IP}', 'M8-POSTED', '${C}', 'misc_charge', 'posted', ${TODAY} - 5, ${TODAY} + 30, 98700, '${ADMIN}', '${REP}', '${ADMIN}', now())
       ON CONFLICT DO NOTHING;
+    INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, total_amount_cents, created_by, salesman_id)
+      VALUES ('${FD}', 'M8-FIELD', '${C}', 'field_application', 'draft', ${TODAY}, 5000, '${ADMIN}', '${REP}') ON CONFLICT DO NOTHING;
+    INSERT INTO public.accounting_periods (period_start, period_end, status)
+      SELECT DATE '2025-01-01', DATE '2025-01-31', 'open' WHERE NOT EXISTS (SELECT 1 FROM public.accounting_periods WHERE period_end = DATE '2025-01-31');
     COMMIT;`, { user: 'supabase_admin' });
   seed('m8', `DO $price$ DECLARE v jsonb; BEGIN
       v := public.preview_product_pricing_changes('product_page', NULL,
@@ -131,10 +135,13 @@ const complete = `UPDATE public.deliveries SET status = 'in_progress' WHERE id =
   ${asUser(`u := public.save_invoice(jsonb_build_object('id', u, 'customer_id', '${C}', 'invoice_type', 'chemical_sale'), r3, 'm8-short');`)}`;
 const START = `${TODAY} - 120`;
 
-// [name, kind ('can' | 'cannot' | 'read'), body(actor), expected after M8 for office]
+// [name, kind, body(actor)]: 'can' and 'read' office allowed; 'cannot' refused by a role check; 'rule' refused by the
+// business rule in RULES; 'gate' office gets the admin's answer.
 const CASES = [
   // B18
-  ['new_order', 'can', (a) => as(a, `public.create_direct_order('${C}', ${TODAY}, '[M8] new order', NULL, ${ITEM()}, '${a}', ${key(a, 'order')})`)],
+  ['new_order', 'can', (a) => `${as(a, `public.create_direct_order('${C}', ${TODAY}, '[M8] new order', NULL, ${ITEM()}, '${a}', ${key(a, 'order')})`)}
+    IF v LIKE 'allowed %' THEN v := v || ' stored_cost=' || (SELECT round(cost_per_unit * 100)::bigint FROM public.order_items
+      WHERE order_id = (substr(v, 9)::jsonb ->> 'order_id')::uuid); END IF;`],
   ['quick_delivery', 'can', (a) => as(a, `public.create_quick_delivery('${C}', jsonb_build_array(jsonb_build_object('product_id', '${P}', 'quantity', 1)),
     '${a === DRIVER ? DRIVER : DRIVER}', ${TODAY}, '[M8] quick', '${a}', ${key(a, 'quick')})`)],
   ['draft', 'can', (a) => `${as(a, `public.save_invoice(jsonb_build_object('customer_id', '${C}', 'invoice_type', 'chemical_sale', 'order_id', '${ORD2}', 'salesman_id', '${REP}'),
@@ -169,7 +176,7 @@ const CASES = [
     (SELECT count(*) FROM public.allocation_sets WHERE customer_id = '${C}'), (SELECT count(*) FROM public.prepay_credits WHERE customer_id = '${C}'),
     (SELECT count(*) FROM public.orders WHERE customer_id = '${C}'), (SELECT count(*) FROM public.order_items WHERE order_id = '${ORD}'),
     (SELECT count(*) FROM public.deliveries WHERE customer_id = '${C}'), (SELECT count(*) FROM public.customers WHERE id = '${C}'),
-    (SELECT count(*) FROM public.inventory WHERE product_id = '${P}'), (SELECT count(*) > 0 FROM public.accounting_periods) OR true))`)],
+    (SELECT count(*) FROM public.inventory WHERE product_id = '${P}'), (SELECT count(*) FROM public.accounting_periods)))`)],
   // B19
   ['edit_posted', 'cannot', (a) => `${as(a, `public.save_invoice(jsonb_build_object('id', '${IP}', 'customer_id', '${C}', 'invoice_type', 'misc_charge'),
     jsonb_build_array(jsonb_build_object('description', '[M8] added', 'quantity', 1, 'unit_price_cents', 100, 'extended_cents', 100, 'charge_type', 'other')), ${key(a, 'editp')})`)}
@@ -178,6 +185,22 @@ const CASES = [
        AND (SELECT total_amount_cents FROM public.invoices WHERE id = '${IP}') = 98700 THEN
       v := 'refused no-op: the posted invoice is unchanged';
     END IF;`],
+  // Office bills chemical sales and charges only: a field application invoice is saved and posted by an admin or rep.
+  ['field_save', 'rule', (a) => as(a, `public.save_invoice(jsonb_build_object('id', '${FD}', 'customer_id', '${C}', 'invoice_type', 'field_application'), '[]'::jsonb, ${key(a, 'fsave')})`)],
+  ['field_post', 'rule', (a) => `t := ${ver(`'${FD}'::uuid`)}; ${as(a, `public.post_invoice('${FD}', t, ${key(a, 'fpost')})`)}`],
+  // A quick delivery's draft cannot be posted before the delivery is completed (Sol r1: held for office too).
+  ['quick_post_early', 'rule', (a) => `${signIn(a)} BEGIN ${asUser(`r := public.create_quick_delivery('${C}', jsonb_build_array(jsonb_build_object('product_id', '${P}', 'quantity', 2)),
+      '${DRIVER}', ${TODAY}, '[M8] early', '${a}', ${key(a, 'qearly')});`)} EXCEPTION WHEN OTHERS THEN r := NULL; END;
+    IF r IS NULL THEN v := 'refused setup'; ELSE
+      t := ${ver(`(r->>'invoice_id')::uuid`)}; ${as(a, `public.post_invoice((r->>'invoice_id')::uuid, t, ${key(a, 'qpost')})`)}
+    END IF;`],
+  // A delivery marked billed outside CRX is never invoiced again (Sol r1: held for office too).
+  ['billed_outside', 'rule', (a) => `${setupAdmin(`UPDATE public.deliveries SET status = 'in_progress' WHERE id = '${DEL}';
+    ${asUser(`r := public.complete_delivery(p_delivery_id => '${DEL}', p_signed_by => 'No proof — recorded by office', p_performed_by => '${ADMIN}',
+      p_quantities => NULL, p_idempotency_key => 'm8-complete-out', p_evidence => 'no_proof', p_evidence_ref => '[M8] fixture');`)}
+    UPDATE public.invoices SET status = 'cancelled' WHERE delivery_id = '${DEL}';
+    INSERT INTO public.delivery_external_billings (delivery_id, reason, recorded_by) VALUES ('${DEL}', '[M8] billed in Chem Man', '${ADMIN}');`)}
+    ${as(a, `public.create_invoice_for_unbilled_delivery('${DEL}', '${a}', ${key(a, 'out')}, 'new')`)}`],
   ['void_invoice', 'cannot', (a) => as(a, `public.void_invoice('${IP}', 'm8', ${key(a, 'void')})`)],
   ['batch_void', 'cannot', (a) => as(a, `public.batch_void_invoices(ARRAY['${IP}'::uuid], 'm8', '${a}', ${key(a, 'bvoid')})`)],
   ['delete_drafts', 'cannot', (a) => as(a, `public.delete_invoices(ARRAY[${ref('draft')}], '${a}', ${key(a, 'del')})`)],
@@ -213,6 +236,9 @@ const CASES = [
 ];
 // What office gets after M8: every 'can' and 'read' allowed, every 'cannot' refused.
 const OFFICE_ALLOWED = new Set(CASES.filter(([, k]) => k === 'can' || k === 'read').map(([n]) => n));
+// What a business-rule refusal must say for office.
+const RULES = { field_save: /OFFICE_FIELD_INVOICE_REFUSED/, field_post: /OFFICE_FIELD_INVOICE_REFUSED/,
+  quick_post_early: /DELIVERY_INVOICE_EXCEEDS_DELIVERED/, billed_outside: /DELIVERY_BILLED_OUTSIDE_CRX/ };
 const ROLE_REFUSAL_GATE = /INSUFFICIENT_ROLE|Not authorized|Permission denied/i;
 
 function probeAll(label, actors) {
@@ -291,6 +317,7 @@ function main() {
   for (const [k, v] of Object.entries(classes(before))) if (cls(after[k]) !== v) failures.push(`${k}: ${v} before, ${cls(after[k])} after (${after[k].slice(0, 120)})`);
   for (const [name, kind] of CASES) {
     const v = after[`${name}/office`];
+    if (kind === 'rule' && !RULES[name].test(v)) failures.push(`${name}/office: expected ${RULES[name]}, got ${v.slice(0, 160)}`);
     if (kind !== 'gate' && OFFICE_ALLOWED.has(name) !== (cls(v) === 'allowed')) failures.push(`${name}/office: expected ${OFFICE_ALLOWED.has(name) ? 'allowed' : 'refused'}, got ${v.slice(0, 160)}`);
     if (kind === 'cannot' && cls(v) === 'refused' && !/^refused (at commit )?.*/.test(v)) failures.push(`${name}/office: odd refusal ${v}`);
     if (kind === 'cannot' && !name.startsWith('cost_columns') && name !== 'edit_posted' && name !== 'below_cost_order' && !ROLE_REFUSAL.test(v)) {
@@ -306,6 +333,15 @@ function main() {
   }
   // Office reads every billing row an admin reads.
   if (after['rows/office'] !== after['rows/admin']) failures.push(`rows: office ${after['rows/office']} vs admin ${after['rows/admin']}`);
+  // Office reads exactly what an admin reads (same rows, same figures), except the stock read, which strips cost.
+  for (const [name, kind] of CASES) {
+    if (kind === 'read' && name !== 'inventory_position' && after[`${name}/office`] !== after[`${name}/admin`]) {
+      failures.push(`${name}: office ${after[`${name}/office`].slice(0, 120)} vs admin ${after[`${name}/admin`].slice(0, 120)}`);
+    }
+  }
+  if (!/ status=posted$/.test(after['batch_post/office'])) failures.push(`batch_post/office: ${after['batch_post/office']}`);
+  if (!/ status=posted$/.test(after['post/office'])) failures.push(`post/office: ${after['post/office']}`);
+  if (!/stored_cost=43179$/.test(after['new_order/office'])) failures.push(`new_order/office stored cost: ${after['new_order/office']}`);
   // Office's draft stores the server's cost, never the 1 cent it sent.
   if (!/stored_cost=43179$/.test(after['draft/office'])) failures.push(`draft/office stored cost: ${after['draft/office']}`);
   // A below-cost line needs an admin, as for a rep (Q2), without the cost in the message.

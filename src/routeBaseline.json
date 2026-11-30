@@ -816,7 +816,7 @@
         "applicator, getting-started denied": "/ shows / (index)",
         "driver": "/getting-started shows /getting-started",
         "driver, getting-started denied": "/ shows / (index)",
-        "office": "/ shows / (index)",
+        "office": "/getting-started shows /getting-started",
         "office, getting-started denied": "/ shows / (index)"
       }
     },
@@ -1162,7 +1162,7 @@
         "sales_rep": "/notifications shows /notifications",
         "applicator": "/notifications shows /notifications",
         "driver": "/notifications shows /notifications",
-        "office": "/ shows / (index)"
+        "office": "/notifications shows /notifications"
       }
     },
     "/office-cockpit": {
@@ -1760,7 +1760,7 @@
         "sales_rep": "/team-board shows /team-board",
         "applicator": "/team-board shows /team-board",
         "driver": "/team-board shows /team-board",
-        "office": "/ shows / (index)"
+        "office": "/team-board shows /team-board"
       }
     },
     "/to-ship": {
@@ -3933,10 +3933,15 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, split billing on": [
       "[Sell & Deliver]",
@@ -3951,10 +3956,15 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, orders denied": [
       "[Sell & Deliver]",
@@ -3968,10 +3978,15 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, deliveries denied": [
       "[Sell & Deliver]",
@@ -3985,10 +4000,15 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, invoices denied": [
       "[Sell & Deliver]",
@@ -4002,10 +4022,15 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, customers denied": [
       "[Sell & Deliver]",
@@ -4018,9 +4043,14 @@
       "Accounts Receivable -> /accounts-receivable",
       "Aging & Statements -> /ar-aging",
       "Payment History -> /payment-history",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
-      "button Expand Billing navigation"
+      "button Expand Billing navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, payments denied": [
       "[Sell & Deliver]",
@@ -4034,10 +4064,15 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, accounts-receivable denied": [
       "[Sell & Deliver]",
@@ -4051,10 +4086,15 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, ar-aging denied": [
       "[Sell & Deliver]",
@@ -4068,10 +4108,15 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, prepay denied": [
       "[Sell & Deliver]",
@@ -4085,10 +4130,15 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
     ],
     "office, payment-history denied": [
       "[Sell & Deliver]",
@@ -4102,10 +4152,35 @@
       "Aging & Statements -> /ar-aging",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
-      "button Expand Customers & Fields navigation"
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, getting-started denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "Team Board -> /team-board"
     ]
   },
   "permissions": {
@@ -4683,7 +4758,8 @@
           "admin",
           "sales_rep",
           "driver",
-          "applicator"
+          "applicator",
+          "office"
         ]
       }
     ],
@@ -4853,12 +4929,14 @@
           "ar-aging",
           "prepay",
           "customer-transactions",
-          "payment-history"
+          "payment-history",
+          "getting-started"
         ],
         "categories": [
           "Sell & Deliver",
           "Customers & Fields",
-          "Money"
+          "Money",
+          "Setup & Admin"
         ]
       }
     }

@@ -32,14 +32,14 @@ BEGIN
       ('public.next_invoice_number(text)', '1084d169860004a20a5c004d94e8a23c'),
       ('public._save_invoice_below_cost_impl_20260810(jsonb,jsonb,text)', '20b57576eb82593bf6f67e91b1df6d69'),
       ('public._save_invoice_split_provenance_impl_20260719(jsonb,jsonb,text)', '098c373faba41d163cd9167ebe7eaace'),
-      ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', 'b951cf3705b4a100740c75e402c2bcb9'),
+      ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '452547bda131a21d3741cc12d6149617'),
       ('public._create_invoice_for_unbilled_delivery_idem_impl_20260721(uuid,uuid,text,text,bigint,numeric)', '7d71b26c3bf8fe1ab52f5527f90e2d5e'),
       ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', 'c86386e01f586d4873b5c5de193a169d'),
       ('public.post_invoice(uuid,text,text)', 'ad0864faad11208a140b0c0815e9ec37'),
       ('public._post_invoice_idem_impl_20260721(uuid,text)', 'a18122500d1cdf55eea8f06eac9058d2'),
       ('public._post_invoice_public_impl_20260718(uuid,text)', '627918e9cb7f0626fd4190610caaf8dc'),
       ('public._post_invoice_customer_scope_impl(uuid,text)', 'b91b77e8bbe9aeee3459639cb57752c8'),
-      ('public._post_invoice_impl_20260714(uuid,text)', 'c36e3c20f5b2590d7b33b88b3649c10a'),
+      ('public._post_invoice_impl_20260714(uuid,text)', 'bc670a1b5bf86b508a7dda669493781c'),
       ('public.generate_rup_sales_records(uuid,text)', '41a539799eb7c8881d0b892c280d550e'),
       ('public.batch_post_invoices(jsonb,text)', 'e8cb7e966cca8f1c63d1e375d88d6736'),
       ('public.post_invoice_group(uuid,uuid,jsonb,text)', '1612e7322dd0f067c32d2828f75e367b'),
@@ -65,6 +65,38 @@ BEGIN
    WHERE (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure(s.sig)) IS DISTINCT FROM s.md5;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'M8_OFFICE_REVERSE: not the M8 body (changed since M8): %', v_bad;
+  END IF;
+  SELECT string_agg(s.tbl || '.' || s.pol, ', ') INTO v_bad
+    FROM (VALUES
+      ('invoices', 'invoices_select', '3d3a34949dfbd7acea0a84bfb4bc2f7b'),
+      ('invoice_items', 'invoice_items_select', 'c90daa0887dcea025faec3293e37bb55'),
+      ('invoice_shares', 'invoice_shares_select', '365eb7ed5eda0bed212ce5875d2e4b65'),
+      ('invoice_line_allocations', 'invoice_line_alloc_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('payments', 'payments_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('allocation_sets', 'allocation_sets_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('prepay_credits', 'prepay_credits_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('prepay_applications', 'prepay_applications_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('credit_memo_applications', 'credit_memo_apps_select', '571b4f70f65fd2ca355e470da4b47149'),
+      ('write_offs', 'write_offs_select_admin', '66fd10aacad168456e99f62fd17b4500'),
+      ('money_reversals', 'money_reversals_admin_read', '33279551d963ae8d98dd3648b7eb94ab'),
+      ('money_reversal_lines', 'money_reversal_lines_admin_read', '33279551d963ae8d98dd3648b7eb94ab'),
+      ('accounting_periods', 'accounting_periods_select_admin', '66fd10aacad168456e99f62fd17b4500'),
+      ('email_log', 'email_log_admin_select', 'a461f61f0f822dfa72c118e7dc02079d'),
+      ('customers', 'customers_select', '66f81cc6ce0a0f1a8d1a19f236316ca1'),
+      ('customer_contacts', 'customer_contacts_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('orders', 'orders_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('order_items', 'oitems_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('order_shares', 'order_shares_select', 'e219658b821dc8e7dafe62b347931244'),
+      ('order_item_shares', 'order_item_shares_select', '292c937036a271ff39b9ac0d77a8959b'),
+      ('deliveries', 'del_select', '9d2efbefb033e71e25985668ababe732'),
+      ('delivery_items', 'del_items_select', 'ce62faa68a8cc49c782a29ca550f40e5'),
+      ('delivery_external_billings', 'delivery_external_billings_office_select', '234566e217ac8b2a4f557d3ed52efe8a'),
+      ('delivery_remainders', 'del_rem_select', '1cd7cce00b70c1a6f4b191249ea8bae1'),
+      ('inventory', 'inventory_select', '69eed422c1d434f4a595b5d2eed3a91a')) AS s(tbl, pol, md5)
+   WHERE NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = s.tbl AND policyname = s.pol
+                        AND cmd = 'SELECT' AND qual LIKE '%is_office()%');
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'M8_OFFICE_REVERSE: row rule changed since M8 (no office branch): %', v_bad;
   END IF;
 END;
 $preflight$;
@@ -4946,32 +4978,33 @@ BEGIN
   END IF;
   SELECT string_agg(s.tbl || '.' || s.pol, ', ') INTO v_bad
     FROM (VALUES
-      ('invoices', 'invoices_select', '8f7255820d611cebebe15a6fc3bc3fdb'),
-      ('invoice_items', 'invoice_items_select', 'e56368bdb83c6ba9f39a8ef056122405'),
-      ('invoice_shares', 'invoice_shares_select', '2f6619cf7ed811307de7e48fb77fe34f'),
-      ('invoice_line_allocations', 'invoice_line_alloc_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('payments', 'payments_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('allocation_sets', 'allocation_sets_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('prepay_credits', 'prepay_credits_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('prepay_applications', 'prepay_applications_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('credit_memo_applications', 'credit_memo_apps_select', '53457e523f7801c5d3f4d9b79423ceb1'),
-      ('write_offs', 'write_offs_select_admin', 'ae1e12c826bf5fb1a70f5fe2221cc67d'),
-      ('money_reversals', 'money_reversals_admin_read', '5533b5b0c6cb6bc41c771c2f6a2c8f37'),
-      ('money_reversal_lines', 'money_reversal_lines_admin_read', '5533b5b0c6cb6bc41c771c2f6a2c8f37'),
-      ('accounting_periods', 'accounting_periods_select_admin', 'ae1e12c826bf5fb1a70f5fe2221cc67d'),
-      ('email_log', 'email_log_admin_select', 'd35c1eb4bd93215b164f00d812f6aae9'),
-      ('customers', 'customers_select', '5d5e87e84b269d7b5b79dbb11fe4ff8c'),
-      ('customer_contacts', 'customer_contacts_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('orders', 'orders_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('order_items', 'oitems_select', '7a5f946029d745ee6c3e932d5d5eff9b'),
-      ('order_shares', 'order_shares_select', '4400bb232ae9a667f1a4ad98da844eb5'),
-      ('order_item_shares', 'order_item_shares_select', 'ec5daf337360dda878eeb2156bcc2882'),
-      ('deliveries', 'del_select', '012ed49d7f9681ffa4b8e9803232bb50'),
-      ('delivery_items', 'del_items_select', 'cc09d56171aedad0680dcf6d296bed3f'),
-      ('delivery_external_billings', 'delivery_external_billings_office_select', '466a3791a1874c9cba20ac690f330c7b'),
-      ('delivery_remainders', 'del_rem_select', '180712bb2ce06bff43490fe3e44898d7'),
-      ('inventory', 'inventory_select', 'ec04f179cdf4101e0b6c27df77b209ba')) AS s(tbl, pol, md5)
-   WHERE (SELECT md5(qual) FROM pg_policies WHERE schemaname = 'public' AND tablename = s.tbl AND policyname = s.pol AND cmd = 'SELECT')
+      ('invoices', 'invoices_select', '3d3a34949dfbd7acea0a84bfb4bc2f7b'),
+      ('invoice_items', 'invoice_items_select', 'c90daa0887dcea025faec3293e37bb55'),
+      ('invoice_shares', 'invoice_shares_select', '365eb7ed5eda0bed212ce5875d2e4b65'),
+      ('invoice_line_allocations', 'invoice_line_alloc_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('payments', 'payments_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('allocation_sets', 'allocation_sets_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('prepay_credits', 'prepay_credits_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('prepay_applications', 'prepay_applications_select', '208881c4ac64dd4efb472f15ff189db7'),
+      ('credit_memo_applications', 'credit_memo_apps_select', '571b4f70f65fd2ca355e470da4b47149'),
+      ('write_offs', 'write_offs_select_admin', '66fd10aacad168456e99f62fd17b4500'),
+      ('money_reversals', 'money_reversals_admin_read', '33279551d963ae8d98dd3648b7eb94ab'),
+      ('money_reversal_lines', 'money_reversal_lines_admin_read', '33279551d963ae8d98dd3648b7eb94ab'),
+      ('accounting_periods', 'accounting_periods_select_admin', '66fd10aacad168456e99f62fd17b4500'),
+      ('email_log', 'email_log_admin_select', 'a461f61f0f822dfa72c118e7dc02079d'),
+      ('customers', 'customers_select', '66f81cc6ce0a0f1a8d1a19f236316ca1'),
+      ('customer_contacts', 'customer_contacts_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('orders', 'orders_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('order_items', 'oitems_select', '5a1b4bfb85eb19114a1751e32ce3e54f'),
+      ('order_shares', 'order_shares_select', 'e219658b821dc8e7dafe62b347931244'),
+      ('order_item_shares', 'order_item_shares_select', '292c937036a271ff39b9ac0d77a8959b'),
+      ('deliveries', 'del_select', '9d2efbefb033e71e25985668ababe732'),
+      ('delivery_items', 'del_items_select', 'ce62faa68a8cc49c782a29ca550f40e5'),
+      ('delivery_external_billings', 'delivery_external_billings_office_select', '234566e217ac8b2a4f557d3ed52efe8a'),
+      ('delivery_remainders', 'del_rem_select', '1cd7cce00b70c1a6f4b191249ea8bae1'),
+      ('inventory', 'inventory_select', '69eed422c1d434f4a595b5d2eed3a91a')) AS s(tbl, pol, md5)
+   WHERE (SELECT md5(qual || '|' || array_to_string(roles, ',') || '|' || permissive) FROM pg_policies
+           WHERE schemaname = 'public' AND tablename = s.tbl AND policyname = s.pol AND cmd = 'SELECT')
          IS DISTINCT FROM s.md5;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'M8_OFFICE_REVERSE: row rule not restored: %', v_bad;

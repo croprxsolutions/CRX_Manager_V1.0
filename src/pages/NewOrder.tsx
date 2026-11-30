@@ -138,6 +138,10 @@ export default function NewOrder() {
   useEffect(() => {
     if (isFieldStaff) setPriceLater(true);
   }, [isFieldStaff]);
+  // A restored draft or a role change never leaves Office in rush mode with the toggle hidden.
+  useEffect(() => {
+    if (!canPriceLater && priceLater) setPriceLater(false);
+  }, [canPriceLater, priceLater]);
   // B1 (deep-dive H1): RUP point-of-sale warning — same pattern as QuoteBuilder
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
 

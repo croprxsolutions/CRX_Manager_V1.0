@@ -125,14 +125,15 @@ const ADMIN_ONLY_CUSTOMER_EMAIL_TYPES = new Set(["ar_reminder"]);
 //   admin     -> all types in ALL_EMAIL_TYPES (incl. purchase_order)
 //   sales_rep -> the customer types except ar_reminder
 //   driver    -> only delivery_completed
-//   office    -> invoice, statement, order_confirmed, delivery_completed
+//   office    -> statement, order_confirmed, delivery_completed
 const EMAIL_TYPES_BY_ROLE: Record<string, Set<string>> = {
   admin: ALL_EMAIL_TYPES,
   sales_rep: new Set([...CUSTOMER_EMAIL_TYPES].filter((t) => !ADMIN_ONLY_CUSTOMER_EMAIL_TYPES.has(t))),
   driver: new Set(["delivery_completed"]),
-  // Office (billing staff, M8; Mason 2026-11-05): invoices and statements, and the order and delivery notices of
-  // the sales she enters. No collection reminders, quotes, job notices or purchase orders.
-  office: new Set(["invoice", "statement", "order_confirmed", "delivery_completed"]),
+  // Office (billing staff, M8; Mason 2026-11-05: print or email statements), plus the order and delivery notices
+  // of the sales she enters. No invoice emails (the screens keep them admin-only), collection reminders, quotes, job
+  // notices or purchase orders.
+  office: new Set(["statement", "order_confirmed", "delivery_completed"]),
 };
 
 // Attachment limits

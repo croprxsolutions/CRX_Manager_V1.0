@@ -475,17 +475,17 @@ export const APP_PAGES = [
     routes: [{ path: 'vendors', element: <Vendors /> }],
   },
   {
-    key: 'getting-started', label: 'Getting Started', category: 'Setup & Admin', roles: ['admin', 'sales_rep', 'driver', 'applicator'],
+    key: 'getting-started', label: 'Getting Started', category: 'Setup & Admin', roles: ['admin', 'sales_rep', 'driver', 'applicator', 'office'],
     routes: [{ path: 'getting-started', element: <GettingStarted /> }],
   },
 
   // No permission entry: open to every listed role, never on a deny list.
   {
-    key: 'team-board', roles: ['admin', 'sales_rep', 'applicator', 'driver'],
+    key: 'team-board', roles: ['admin', 'sales_rep', 'applicator', 'driver', 'office'],
     routes: [{ path: 'team-board', element: <TeamBoard /> }],
   },
   {
-    key: 'notifications', roles: ['admin', 'sales_rep', 'applicator', 'driver'],
+    key: 'notifications', roles: ['admin', 'sales_rep', 'applicator', 'driver', 'office'],
     routes: [{ path: 'notifications', element: <Notifications /> }],
   },
   {

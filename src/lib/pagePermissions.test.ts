@@ -309,7 +309,7 @@ describe('office role (M8)', () => {
   it('opens exactly the billing pages: sales entry, deliveries, invoices, customers, payments, prepays and A/R', () => {
     const officePages = PAGE_PERMISSIONS.filter((p) => p.roles.includes('office')).map((p) => p.key).sort();
     expect(officePages).toEqual([
-      'accounts-receivable', 'ar-aging', 'customer-transactions', 'customers', 'deliveries', 'invoices', 'orders',
+      'accounts-receivable', 'ar-aging', 'customer-transactions', 'customers', 'deliveries', 'getting-started', 'invoices', 'orders',
       'payment-history', 'payments', 'prepay',
     ]);
   });

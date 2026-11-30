@@ -148,3 +148,7 @@ None left (Mason answered A on 2026-11-26).
 ## Luna round 8 (2026-11-27, head 135c41116)
 - MED (fixed): Undo Filing reset the screen-wide filing key even after the admin moved to another ticket whose filing was pending; it now resets it only while the same ticket is on screen (test asserts no reset after a move).
 - LOW (fixed): the on-screen ticket marker now updates in a layout effect, in the same commit as the route change, so a late reply cannot see the previous ticket as current.
+
+## Settled for Luna
+- Refuted (Luna, #2679 r12 pre-Sol, HIGH "the STABLE live-invoice helper reads a snapshot from before the job-row wait, so a ticket can leave a job whose invoice just committed"): the helper is called from a VOLATILE plpgsql statement that takes a fresh READ COMMITTED snapshot after the wait. The `20270317190000` prover race case (job invoice holds the job, the ticket save queues, the invoice commits) ends `save=BLEND_TICKET_INVOICED_JOB_LINK_LOCKED a=J`, also on this branch at head c1f00eb01 plus the Luna fixes.
+- Accepted limit (Taha LOW 2 at c5f1f8dc4; Astra 19, 23 in the invoiced-job contract): Undo Filing (job, then ticket) racing Create Invoice on the same ticket (ticket, then job) can deadlock; Postgres aborts one, nothing half-saved, the user retries.

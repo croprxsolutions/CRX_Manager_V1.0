@@ -543,6 +543,27 @@ describe('sanitizeError', () => {
     expect(sanitizeError("BILLING_M4_OFF: sales tax isn't switched on yet; it turns on with commission")).toBe(
       "Nothing was changed. Sales tax and standing discounts aren't switched on yet; they turn on with commission",
     );
+    expect(sanitizeError("ORDER_REP_ADMIN_ONLY: only an admin can change a sale's rep")).toBe(
+      "Nothing was changed. Only an admin can change a sale's rep",
+    );
+    expect(sanitizeError('ORDER_REP_NOT_A_REP: pick an active sales rep, or no rep')).toBe(
+      'Nothing was changed. Pick an active sales rep, or no rep',
+    );
+    expect(sanitizeError("ORDER_REP_BILLED: this sale is already billed, so its rep can't change")).toBe(
+      "Nothing was changed. This sale is already billed, so its rep can't change. Void and reissue its invoices to change it",
+    );
+    expect(sanitizeError("ORDER_REP_DRAFTS_OPEN: void this sale's draft invoices first, then change the rep")).toBe(
+      "Nothing was changed. Void this sale's draft invoices first, then change the rep",
+    );
+    expect(sanitizeError('ORDER_REP_STALE: this sale changed since you opened it. Reload it, then change the rep')).toBe(
+      'Nothing was changed. This sale changed since you opened it. Reload it, then change the rep',
+    );
+    expect(sanitizeError("ORDER_REP_NOT_FOUND: that sale doesn't exist")).toBe(
+      'Nothing was changed. That sale no longer exists. Refresh the page',
+    );
+    expect(sanitizeError("ORDER_REP_ORDER_CLOSED: a cancelled or voided sale can't change its rep")).toBe(
+      "Nothing was changed. A cancelled or voided sale can't change its rep",
+    );
     expect(sanitizeError("BILL_SPLIT_SLIVER_LOCKED: this payer's draft has a product line with no quantity")).toBe(
       "Nothing was saved. This payer's draft has a product line with no quantity, so it can't be edited. Post it as drafted, or void the group",
     );

@@ -7,6 +7,19 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "get_load_out_snapshot": {
+      "chain": "smoke-load-out-snapshot.sql",
+      "area": ["inventory", "security"],
+      "description": "REQUIRES 20270316140000. Read-only Load-Out smoke under the authenticated role. Checks grants and Page Access, refuses read committed, and checks snapshot shape, open demand and cost exclusion under repeatable read.",
+      "covers": ["get_load_out_snapshot"]
+    },
+    "get_program_completion": {
+      "chain": "smoke-confirmed-program-acres.sql",
+      "psql_only": true,
+      "area": ["regression", "security"],
+      "description": "Confirmed program acreage on a migrated database. Saved passes, field and quote-season attribution, excluded ticket-only and removed plans, unchanged invoice cents, and office role boundaries. Invented records roll back.",
+      "covers": ["get_program_completion"]
+    },
     "get_deliveries_page": {
       "chain": "smoke-goal4-deliveries-page.sql",
       "container_prover": "prove-deliveries-page-real-schema.mjs",
@@ -872,6 +885,14 @@
         "inventory",
         "lifecycle"
       ]
+    },
+    "cancel_order_with_notice": {
+      "chain": "smoke-cancel-order-with-notice.sql",
+      "container_only": true,
+      "container_prover": "prove-cancel-order-with-notice-local.mjs",
+      "description": "CONTAINER ONLY: checked order cancellation, role and actor refusal, recipients, exact and expired retries, legacy cancellation, and notice failure isolation.",
+      "covers": ["cancel_order_with_notice"],
+      "area": ["lifecycle", "idempotency", "security"]
     },
     "receive_po_items_with_excess_notice": {
       "chain": "smoke-receiving-excess-notice.sql",

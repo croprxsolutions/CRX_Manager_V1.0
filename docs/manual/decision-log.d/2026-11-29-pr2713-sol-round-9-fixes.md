@@ -1,0 +1,5 @@
+## 2026-11-29 — #2713: a customer change flags acres; the acres question names each line
+
+**Decision (Mason, 2026-11-29, in chat: "Yes, fix and run 10", for #2713):** after Sol round 9 found two HIGHs, the third round in a row with a new HIGH in the auto-filled-acres check, Mason chose to fix both and run Sol round 10, the last he allowed. Changing a quote's customer flags every line with acres for the rep to check, with or without a field, and never rewrites them. The "Check the auto-filled acres" question lists each flagged line as product name and acres, so the rep sees what they approve even from the preview.
+**Why:** a confirmed copy could carry the old customer's acres into a new grower's quote unchecked, and the question could be answered without seeing which acres it covered.
+**What this forbids/implies:** if Sol round 10 finds another HIGH in this check, the fallback is to stop copying acres from the line above and keep only the fill from the section's field; that needs Mason's decision.

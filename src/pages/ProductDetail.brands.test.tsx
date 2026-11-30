@@ -248,6 +248,12 @@ vi.mock('../lib/epaProposals', async (importOriginal) => ({
 
 import ProductDetail from './ProductDetail';
 
+// The page only matches a late brand save to its group once its own parent has loaded.
+async function parentLoaded() {
+  await waitFor(() => expect(H.getParent).toHaveBeenLastCalledWith(H.routeId));
+  await act(async () => { await H.getParent.mock.results.at(-1)!.value; });
+}
+
 /** The category stays read-only until the page knows the product has no parent. */
 const parentChecked = () => waitFor(() => expect(screen.getByLabelText('Category')).toBeEnabled());
 
@@ -364,6 +370,7 @@ describe('ProductDetail brands section', () => {
     render(<ProductDetail />);
     await screen.findByTestId('brands-section');
     const chemistry = await screen.findByTestId('chemistry-weight-revision');
+    await parentLoaded();
     expect(chemistry).toHaveTextContent('0');
     const props = H.brandSection.mock.lastCall?.[0] as { onWeightReviewChange: (parentId: string | undefined) => void };
     await act(async () => props.onWeightReviewChange('parent-1'));
@@ -388,6 +395,7 @@ describe('ProductDetail brands section', () => {
     H.parent = { id: parentId, name: 'Current group', generic_epa_registration: null, sizes: [{ product_id: 'product-2' }] };
     view.rerender(<ProductDetail key={H.routeId} />);
     const chemistry = await screen.findByTestId('chemistry-weight-revision');
+    await parentLoaded();
     expect(chemistry).toHaveTextContent('0');
 
     await act(async () => previous.onWeightReviewChange('parent-1'));
@@ -407,6 +415,7 @@ describe('ProductDetail brands section', () => {
     H.parent = { id: 'parent-1', name: 'Shared group', generic_epa_registration: null, sizes: [{ product_id: 'product-2' }] };
     view.rerender(<ProductDetail key={H.routeId} />);
     const chemistry = await screen.findByTestId('chemistry-weight-revision');
+    await parentLoaded();
 
     await act(async () => previous.onWeightReviewChange('parent-1'));
 

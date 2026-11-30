@@ -39,6 +39,30 @@ describe('useMapPicture', () => {
     expect(result.current.displayedPicture).toBe('usda');
   });
 
+  it('keeps Satellite through patchy-signal errors once a tile has arrived', () => {
+    const { map, deliverTile } = fakeMap('pk.test');
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => deliverTile());
+    act(() => { for (let i = 0; i < 3; i++) result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 0 } }); });
+    expect(result.current.displayedPicture).toBe('satellite');
+    act(() => { for (let i = 0; i < 3; i++) result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } }); });
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('waits while the tab is hidden instead of falling back', () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      hidden.mockReturnValue(false);
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { hidden.mockRestore(); vi.useRealTimers(); }
+  });
+
   it('falls back when the initial map never loads', () => {
     vi.useFakeTimers();
     try {

@@ -58,6 +58,8 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
   const usdaErrorsRef = useRef<number[]>([]);
   const mapboxFailedRef = useRef(false);
   const usdaFailedRef = useRef(false);
+  // Once the Mapbox picture on screen has delivered a tile, a no-status error is patchy signal, not a dead host.
+  const mapboxTileSeenRef = useRef(false);
   // Ends the wait for the Mapbox picture now on screen; a map created later wires it on first sight.
   const pictureSettledRef = useRef<(event: { sourceId?: string; tile?: unknown }) => void>(() => {});
   const fallbackToUsda = useCallback(() => {
@@ -113,6 +115,8 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     if (!isMapboxTileError(event)) return;
     // Any 3 Mapbox errors inside a rolling 10 s window, before or after load, while Mapbox is shown.
     if (displayedRef.current === 'usda') return;
+    const status = event.error?.status ?? event.error?.statusCode;
+    if (mapboxTileSeenRef.current && (status == null || status === 0)) return;
     // A late error from a Mapbox style the user already switched away from does not count.
     const url = event.error?.url;
     if (url && !url.startsWith(mapboxTileTemplate(displayedRef.current, '').split('/tiles/')[0] + '/')) return;
@@ -142,14 +146,23 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
 
   // Each Mapbox picture must deliver a tile within 12 s, at first load or after a switch; tiles
   // that hang without an error then fall back to USDA instead of staying blank. Panning does not
-  // count against it: any arriving Mapbox tile ends the wait.
+  // count against it: any arriving Mapbox tile ends the wait. A hidden tab loads no tiles, so the
+  // wait restarts until the tab is shown.
   useEffect(() => {
+    mapboxTileSeenRef.current = false;
     if (displayedPicture === 'usda') return;
-    const timer = setTimeout(() => {
-      if (displayedRef.current === displayedPicture) fallbackToUsda();
-    }, 12_000);
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => {
+      timer = setTimeout(() => {
+        if (document.hidden) wait();
+        else if (displayedRef.current === displayedPicture) fallbackToUsda();
+      }, 12_000);
+    };
+    wait();
     pictureSettledRef.current = (event) => {
-      if (event.sourceId === MAPBOX_PICTURE_SOURCE_ID && event.tile) clearTimeout(timer);
+      if (event.sourceId !== MAPBOX_PICTURE_SOURCE_ID || !event.tile) return;
+      mapboxTileSeenRef.current = true;
+      clearTimeout(timer);
     };
     return () => {
       clearTimeout(timer);

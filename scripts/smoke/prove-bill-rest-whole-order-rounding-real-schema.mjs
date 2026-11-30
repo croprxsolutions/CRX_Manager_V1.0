@@ -122,6 +122,7 @@ const AFTER = {
   even: BEFORE.even,
 };
 
+let appliedHere = false;  // reverse in `finally` only what this run installed
 try {
   if (!REUSE) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
   seedAll();
@@ -134,6 +135,7 @@ try {
 
   const once = run(candidate);
   assert.equal(once.status, 0, `${once.stdout}${once.stderr}`);
+  appliedHere = true;
   assert.match(once.stderr, /BILL_REST_ROUNDING_POSTFLIGHT_OK/);
   assert.match(run(candidate).stderr, /BILL_REST_ROUNDING_PREFLIGHT/, 'a second apply must be refused');
   const newView = view();
@@ -149,16 +151,21 @@ try {
   const back = run(reverse);
   assert.equal(back.status, 0, `${back.stdout}${back.stderr}`);
   assert.match(back.stderr, /BILL_REST_ROUNDING_REVERSE_OK/);
+  appliedHere = false;
   assert.equal(view(), oldView, 'the reverse restores the 20270311010000 view and its grants');
   assert.match(run(reverse).stderr, /BILL_REST_ROUNDING_REVERSE_DRIFT/, 'the reverse refuses when the candidate is not installed');
   assert.deepEqual(probeAll('ROLLBACK', 'unbilled_cents'), BEFORE);
   const again = run(candidate);
   assert.match(again.stderr, /BILL_REST_ROUNDING_POSTFLIGHT_OK/, 'the candidate re-applies after the reverse');
+  appliedHere = true;
   assert.equal(view(), newView);
-  if (REUSE) assert.equal(run(reverse).status, 0, 'leave a reused container as found');
+  if (REUSE) { assert.equal(run(reverse).status, 0, 'leave a reused container as found'); appliedHere = false; }
   console.log('BILL_REST_ROUNDING_PROOF_PASS');
 } finally {
   // A failed run must not leave a kept container on the candidate.
-  if (REUSE && view().startsWith('7f5c5cc4fe83876a30fb37b8f0acb113 ')) run(reverse);
+  if (REUSE && appliedHere) {
+    const undo = run(reverse);
+    if (undo.status !== 0) console.error(`[brr] cleanup could not reverse the candidate:\n${undo.stdout}${undo.stderr}`);
+  }
   if (!REUSE) removeContainer();
 }

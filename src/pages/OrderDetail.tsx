@@ -903,7 +903,7 @@ export default function OrderDetail() {
             return;
           }
 
-          // A remainder close finishes as fulfilled, so do not write or notify a
+          // A remainder close finishes as fulfilled, so do not write a
           // second, false "cancelled" client event. Keep the activity entry
           // for a true whole cancellation below.
           if (result.mode === 'remainder_closed') {

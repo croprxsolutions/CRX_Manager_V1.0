@@ -57,8 +57,12 @@ describe('useMapPicture', () => {
       const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
       act(() => vi.advanceTimersByTime(60_000));
       expect(result.current.displayedPicture).toBe('satellite');
+      act(() => vi.advanceTimersByTime(11_000));
       hidden.mockReturnValue(false);
-      act(() => vi.advanceTimersByTime(12_000));
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      act(() => vi.advanceTimersByTime(11_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      act(() => vi.advanceTimersByTime(1_000));
       expect(result.current.displayedPicture).toBe('usda');
     } finally { hidden.mockRestore(); vi.useRealTimers(); }
   });

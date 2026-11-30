@@ -147,7 +147,7 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
   // Each Mapbox picture must deliver a tile within 12 s, at first load or after a switch; tiles
   // that hang without an error then fall back to USDA instead of staying blank. Panning does not
   // count against it: any arriving Mapbox tile ends the wait. A hidden tab loads no tiles, so the
-  // wait restarts until the tab is shown.
+  // wait keeps restarting while hidden and starts a full 12 s again when the tab is shown.
   useEffect(() => {
     mapboxTileSeenRef.current = false;
     if (displayedPicture === 'usda') return;
@@ -159,6 +159,12 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
       }, 12_000);
     };
     wait();
+    const onVisible = () => {
+      if (document.hidden || mapboxTileSeenRef.current) return;
+      clearTimeout(timer);
+      wait();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     pictureSettledRef.current = (event) => {
       if (event.sourceId !== MAPBOX_PICTURE_SOURCE_ID || !event.tile) return;
       mapboxTileSeenRef.current = true;
@@ -166,6 +172,7 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     };
     return () => {
       clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
       pictureSettledRef.current = () => {};
     };
   }, [displayedPicture, fallbackToUsda]);

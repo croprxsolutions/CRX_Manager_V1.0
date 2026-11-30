@@ -1,4 +1,4 @@
--- Rollback for 20270314150000_job_ticket_stock_count_once.sql, BEFORE the first posting under it only.
+-- Rollback for 20270405130000_job_ticket_stock_count_once.sql, BEFORE the first posting under it only.
 -- After any job_applied row carries application_record_id (every posting under the new bodies), fix forward instead.
 -- Restores the three previous bodies and the number generator, and drops the group helpers and the number-retiring
 -- trigger. The two ledger columns, their index and the (empty) retired-numbers table stay (harmless when unused).

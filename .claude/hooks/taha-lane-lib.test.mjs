@@ -51,6 +51,7 @@ for (const p of [
   "src/lib/fieldAppNewInvoiceAddress.ts", "src/pages/FieldStop.billing.test.tsx", "src/pages/FieldAppSplitInvoiceEditor.tsx",
   "src/components/field-invoices/UnbilledApplicationsPanel.tsx", "src/pages/VendorBillDetail.tsx",
   "supabase/migrations/20261022021000_order_invoice_refuses_field_split.sql",
+  "src/components/map/mapCredits.ts", "src/components/map/mapCredits.test.ts",
 ]) ok(!isTahaLanePath(p), `${p} is not Taha's`);
 
 // Supplier quotes are Mason's purchasing lane (Taha, 2026-11-25, after #2524's supplier_quote_unit_floor).
@@ -230,10 +231,12 @@ for (const fn of ["create_direct_order", "_create_rush_order_below_cost_impl_202
   // Taha's review of #2408, LOW 1 and LOW 2; the year-end summaries stay (Taha's review of #2639, HIGH 2).
   "check_period_open", "preview_finance_charges", "get_customer_year_end_summary", "get_batch_year_end_summaries",
   "get_sales_summary_report", "get_sales_detail_report", "get_gross_sales_report", "get_profitability_report",
-  "financial_dashboard_summary", "bump_order_edit_version", "prevent_oifa_edit_after_post", "guard_order_reopen_inactive_product"]) {
+  "financial_dashboard_summary", "bump_order_edit_version", "prevent_oifa_edit_after_post", "guard_order_reopen_inactive_product",
+  "_below_cost_reason_from_json", "_below_cost_reason_from_text", "_begin_below_cost_money_write", "_enforce_below_cost_line",
+  "_guard_below_cost_approval_immutable", "_raise_below_cost_reason_list"]) {
   ok(isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `redefining ${fn} is Taha's`);
 }
-for (const fn of ["complete_job", "save_field_app_invoice", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {
+for (const fn of ["complete_job", "job_transfer_below_cost_whole_line", "save_field_app_invoice", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {
   ok(!isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `${fn} stays out of his list`);
 }
 // Advisory Sol on #2382: ONLY after a comma, and function prefixes end at a name boundary.

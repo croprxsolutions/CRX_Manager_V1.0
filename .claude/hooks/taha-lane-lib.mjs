@@ -133,7 +133,8 @@ export function isTahaLanePath(name) {
   if (BLOCK_FILES_RE.test(file)) return true;
   if (!/^(?:src|supabase)\//i.test(file)) return false;
   if (LANE_FILE_PREFIXES.some((p) => file.startsWith(p))) return true;
-  return isLaneName(file);
+  // Map files: "credit" is the map's copyright line (mapCredits.ts), not money (Taha, 2026-11-30; as in sol-required-paths).
+  return isLaneName(file.startsWith("src/components/map/") ? file.replace(/credits?/gi, "") : file);
 }
 
 function isFieldBillingName(name) {
@@ -174,6 +175,8 @@ const TAHA_LANE_FUNCTIONS_RE = new RegExp("^_?(?:complete_delivery|start_and_com
   "|check_period_open|preview_finance_charges|get_customer_year_end_summary|get_batch_year_end_summaries" +
   "|get_sales_summary_report|get_sales_detail_report|get_gross_sales_report|get_profitability_report|financial_dashboard_summary" +
   "|bump_order_edit_version|prevent_oifa_edit_after_post|guard_order_reopen_inactive_product" +
+  // The shared below-cost sign-off helpers on chemical sales (Taha, 2026-11-30, after #2777).
+  "|(?:begin_|enforce_|guard_|raise_)?below_cost" +
   ")(?=_|$)|^_?get_ar_|accounting_period|credit_memo", "i");
 const isLaneFunction = (name) => TAHA_LANE_FUNCTIONS_RE.test(name) || isLaneName(name);
 

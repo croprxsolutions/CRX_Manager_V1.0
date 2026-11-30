@@ -2941,7 +2941,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
   'notify_saved_delivery_completion', // 20270315140000. Prune once generated types cover this RPC.
-  // 20270317180000 (field loads candidate): keyed writers are not in generated live types yet.
+  // 20270318130000 (field loads candidate): keyed writers are not in generated live types yet.
   // Prune each entry once the generated types cover its current signature.
   'confirm_field_load',
   'add_to_field_load',
@@ -2970,7 +2970,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
-  // 20270317180000 field-load helpers: private writes run only under keyed public load RPCs;
+  // 20270318130000 field-load helpers: private writes run only under keyed public load RPCs;
   // each helper's API-role EXECUTE is revoked in the candidate migration.
   _field_load_create_revision:
     'private field-load revision writer called only inside keyed load mutation RPCs; every API-role EXECUTE is revoked',

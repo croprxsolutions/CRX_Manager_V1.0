@@ -19,10 +19,10 @@ None of these is live: the release switch `field_batch_stock_enabled` stays off 
 
 Sol round 2 (2026-11-30, clean) notes, none blocking:
 
-- **MED: batch blend-ticket application records check the Jobs page, not the Blend Tickets page.** Needs an owner rule on which page gates it; slice 2.5.
-- **MED: reordering two lines of the same product can swap their saved costs** (what CRX paid, not the customer price).
+- **MED, slice 2.5: batch blend-ticket application records check the Jobs page only.** Mason's rule (2026-11-30): require BOTH the Jobs and Blend Tickets pages.
+- **MED, own follow-up PR (Mason 2026-11-30): reordering two lines of the same product can swap their saved costs** (what CRX paid, not the customer price).
 - **MED: count units ("Ea", "Unit") are not refused on load inputs;** no screen sends them today.
-- **MED: a brand-new product's first load can race an admin unit change in the same moment;** the unit-history guard closes it after the first movement.
+- **SKIPPED by Mason (2026-11-30): a brand-new product's first load can race an admin unit change in the same moment;** the unit-history guard closes it after the first movement.
 - **MED: the carried-mix concentration in the load summary uses fresh gallons only;** review display, stock is right (slice 2.5).
 - **MED: the mixer picker hides a carry whose job was invoiced, but confirm still takes it** (mixer screen).
 - **MED: two confirmations on one rig at the same instant can pick the wrong latest load for a carry.**
@@ -41,3 +41,5 @@ New in Sol round 3 (2026-11-30, clean), none blocking:
 - **MED, office lane: the Customer vendor can be added to a product in Product Master** and become its preferred supplier while batch mode is off.
 - **MED, at release: the frontend needs this migration applied first** (it reads `stock_path` and the new chemical columns). The release flow already applies migrations before the code merges.
 - **LOW: `Job.stock_path` is required in the type, but the crew read leaves it out.**
+
+Mason, 2026-11-30, on the Sol round 2 notes: also skipped the archived-vendor reuse note (per-job rule, settled at Luna r2). The apply-in-a-quiet-window note stays in the PR's release steps. A batch blend-ticket record filed before any load now warns (decision-log 2026-11-30-pr2769).

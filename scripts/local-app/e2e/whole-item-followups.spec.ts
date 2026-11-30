@@ -69,6 +69,10 @@ COMMIT;`);
   asAdmin(`SELECT public.complete_delivery(p_delivery_id => ${ID('delivery')}, p_signed_by => 'No proof — recorded by office',
     p_performed_by => '${admin}', p_quantities => jsonb_build_object(${ID('line')}::text, 2), p_idempotency_key => 'wif-done-${RUN}',
     p_evidence => 'no_proof', p_evidence_ref => '[WIF] whole item')`);
+  // A2 (20270409110000): units on a draft invoice cannot come back, so post the delivery's draft (invented rows only).
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+UPDATE public.invoices SET status = 'posted', posted_at = now() WHERE order_id = ${ID('order')} AND status IN ('draft', 'unposted');
+COMMIT;`);
   asAdmin(`SELECT public.create_cycle_count(p_warehouse => 'Main Warehouse', p_performed_by => '${admin}'::uuid, p_idempotency_key => 'wif-cc-${RUN}')`);
   cycleCountNumber = localSql(`SELECT cc.count_number FROM public.cycle_count_items i JOIN public.cycle_counts cc ON cc.id = i.cycle_count_id
     WHERE i.product_id = ${ID('product')}`);

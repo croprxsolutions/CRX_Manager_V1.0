@@ -56,12 +56,12 @@ function recordRecentError(times: number[]): boolean {
   return recent.length >= 3;
 }
 
-function readGoogleViewport(map: MapLibreMap, key: string, session: GoogleTileSession) {
+function readGoogleViewport(map: MapLibreMap, key: string, session: GoogleTileSession, timeoutMs?: number) {
   const box = map.getBounds();
   const zoom = Math.round(map.getZoom() + Math.log2(512 / session.tileSize));
   return getGoogleTileViewport(key, session, Math.min(22, Math.max(0, zoom)), {
     north: box.getNorth(), south: box.getSouth(), east: box.getEast(), west: box.getWest(),
-  });
+  }, timeoutMs);
 }
 
 function isActiveMapboxError(event: MapPictureErrorEvent, picture: MapPicture | null) {
@@ -147,8 +147,8 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
           session = await getGoogleTileSession(googleToken, session);
           return isCurrent() ? viewportFor(session) : null;
         }
-        // Retry a transient server rejection once. Fresh viewport credit is still required.
-        if (displayedRef.current === 'google' && error.status !== null && error.status >= 500) return viewportFor(session);
+        // Bound a dropped-connection retry. Fresh viewport credit is still required.
+        if (displayedRef.current === 'google' && (error.status === null || error.status >= 500)) return readGoogleViewport(map, googleToken, session, 1_000);
         throw error;
       });
       if (!isCurrent() || !viewport) return;

@@ -62,6 +62,11 @@ describe('useMapPicture', () => {
     act(() => settledCamera?.({ sourceId: '', tile: { state: 'loaded' } }));
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url.searchParams.get('zoom') === '17')).toHaveLength(2));
     expect(result.current.displayedPicture).toBe('google');
+    positionedMap.getZoom.mockReturnValue(17);
+    fetchMock.mockRejectedValueOnce(new TypeError('Synthetic connection loss'));
+    act(() => settledCamera?.({ sourceId: '', tile: { state: 'loaded' } }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url.searchParams.get('zoom') === '18')).toHaveLength(2));
+    expect(result.current.displayedPicture).toBe('google');
     expect(positionedMap.addLayer).toHaveBeenCalledWith(expect.objectContaining({ source: GOOGLE_PICTURE_SOURCE_ID }), USDA_PICTURE_LAYER_ID);
     const [id, { tiles }] = positionedMap.addSource.mock.calls[0];
     expect(id).toBe(GOOGLE_PICTURE_SOURCE_ID);

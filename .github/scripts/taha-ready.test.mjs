@@ -104,20 +104,56 @@ test('ping text escapes PR titles and names the short head', () => {
 });
 
 // ── Hotfixes into main (Mason, 2026-11-25) ─────────────────────────────────────────────────────
-import { cutAtSentence, githubOwned, isMainHotfix } from './taha-ready.mjs';
+import { cutAtSentence, failedLatestRunId, githubOwned, isMainHotfix, onlyBackportReason } from './taha-ready.mjs';
 
 const hotfix = (o) => pr({ baseRefName: 'main', headRefName: 'hotfix/q', ...o });
 const gateWaiting = () => [...green(), { name: 'Release flow guard (main)', bucket: 'fail' }, { name: 'release-gate', bucket: 'pending' }];
 
 test('a hotfix into main is asked for even while the guard and release-gate wait on Taha; other checks still count', () => {
+  const wantsLabel = { ...ok, checks: gateWaiting, backport: () => true };
   assert.equal(isMainHotfix(hotfix()), true);
   assert.equal(isMainHotfix(pr({ baseRefName: 'staging', headRefName: 'hotfix/q' })), false);
   assert.equal(isMainHotfix(pr({ baseRefName: 'main', headRefName: 'release/next' })), false);
-  assert.equal(decide(hotfix(), { ...ok, checks: gateWaiting }).act, true);
-  assert.equal(decide(hotfix(), { ...ok, checks: () => [...gateWaiting(), { name: 'CI', bucket: 'fail' }] }).act, false);
+  assert.equal(decide(hotfix(), wantsLabel).act, true);
+  assert.equal(decide(hotfix(), { ...wantsLabel, checks: () => [...gateWaiting(), { name: 'CI', bucket: 'fail' }] }).act, false);
   // Not a hotfix: the guard still blocks.
-  assert.equal(decide(pr({ baseRefName: 'main', headRefName: 'release/next' }), { ...ok, checks: gateWaiting }).act, false);
-  assert.equal(P(labelled({ ...T, baseRefName: 'main', headRefName: 'hotfix/q' }), [], { ...ok, checks: gateWaiting }), true);
+  assert.equal(decide(pr({ baseRefName: 'main', headRefName: 'release/next' }), wantsLabel).act, false);
+  assert.equal(P(labelled({ ...T, baseRefName: 'main', headRefName: 'hotfix/q' }), [], wantsLabel), true);
+});
+
+test('a hotfix whose guard is red for any other reason is held: no label, ping or reminder (Taha, 2026-11-25)', () => {
+  const otherReason = { ...ok, checks: gateWaiting, backport: () => false };
+  assert.match(decide(hotfix(), otherReason).why, /Release flow guard \(main\): fail/);
+  assert.equal(decide(hotfix(), { ...ok, checks: gateWaiting }).act, false, 'no backport() answer: held');
+  assert.equal(P(labelled({ ...T, baseRefName: 'main', headRefName: 'hotfix/q' }), [], otherReason), false);
+  // Green guard: backport() is never asked (it costs GitHub calls).
+  assert.equal(decide(hotfix(), { ...ok, checks: () => [...green(), { name: 'Release flow guard (main)', bucket: 'pass' }], backport: never }).act, true);
+});
+
+test("the guard's reason is read from its failure annotations: only the hotfix-backport ask counts (as on #2573)", () => {
+  const exit = { annotation_level: 'failure', message: 'Process completed with exit code 1.' };
+  const label = { annotation_level: 'failure', message: "This hotfix carries work staging has that main hasn't released (commit 99d9872f3). Cut hotfix/<name> from main with only the fix; a deliberate backport needs Taha's hotfix-backport label, added after the latest push." };
+  const behind = { annotation_level: 'failure', message: 'This branch is missing commits that are on main. Merge main into it (merge commit), then push.' };
+  assert.equal(onlyBackportReason([exit, label]), true);
+  assert.equal(onlyBackportReason([label, { annotation_level: 'notice', message: 'Release flow not switched on yet' }]), true);
+  assert.equal(onlyBackportReason([exit, behind]), false);
+  assert.equal(onlyBackportReason([exit, label, behind]), false);
+  assert.equal(onlyBackportReason([exit]), false, 'no reason given: held');
+  // The bad-name error quotes the branch, which can contain the label's text (Taha on #2663, LOW 1).
+  const badName = { annotation_level: 'failure', message: "Only release/next (the weekly release) and hotfix/<name> branches may open a PR into main; 'hotfix/fix/hotfix-backport-note' should target staging." };
+  assert.equal(onlyBackportReason([exit, badName]), false);
+  assert.equal(onlyBackportReason([]), false);
+  assert.equal(onlyBackportReason(null), false);
+});
+
+test("only the guard's newest run on the head counts, whatever order GitHub lists them in (Taha on #2663)", () => {
+  const run = (id, conclusion, status = 'completed') => ({ id, status, conclusion });
+  // #2573's head: older runs failed, the newest passed.
+  assert.equal(failedLatestRunId([run(139465093828, 'failure'), run(139502621931, 'success'), run(139491508402, 'failure')]), null);
+  assert.equal(failedLatestRunId([run(139502621931, 'failure'), run(139491508402, 'success')]), 139502621931);
+  assert.equal(failedLatestRunId([run(2, null, 'in_progress'), run(1, 'failure')]), null, 'a newer run still going: no stale reason');
+  assert.equal(failedLatestRunId([]), null);
+  assert.equal(failedLatestRunId(null), null);
 });
 
 test('a hotfix waits while the guard is still running: it may yet ask for the label (Codex on #2589)', () => {
@@ -152,7 +188,7 @@ test('the ping asks for the hotfix-backport label only on a hotfix whose guard w
 test('an approved hotfix whose guard still wants the label gets one label-only ping (as on #2573)', () => {
   const approved = hotfix({ reviews: [{ author: { login: 'TahaKhanAbdalli' }, state: 'APPROVED', commit: { oid: HEAD } }] });
   const lazy = { checks: never, sol: never, asked: never };
-  const gate = { ...lazy, carried: () => true }; // the merge gate accepts his Approve of this head
+  const gate = { ...lazy, checks: gateWaiting, carried: () => true }; // the merge gate accepts his Approve of this head
   assert.equal(needsPing(approved, [], { ...lazy, carried: () => false, backport: () => true }).ping, false, 'retargeted since his Approve: no label-only ping');
   const p = needsPing(approved, [], { ...gate, backport: () => true });
   assert.equal(p.ping, true);
@@ -160,12 +196,16 @@ test('an approved hotfix whose guard still wants the label gets one label-only p
   assert.doesNotMatch(pingText(approved, null, p), /Approve/);
   assert.equal(needsPing(approved, [bot(HEAD)], { ...gate, backport: () => true }).ping, false);
   assert.equal(needsPing(approved, [], { ...gate, backport: () => false }).ping, false);
+  // Other required checks red: held, or his label is wasted by the fix push (Taha on #2663, LOW 2).
+  const red = needsPing(approved, [], { ...gate, checks: () => [...gateWaiting(), { name: 'CI', bucket: 'fail' }], backport: () => true });
+  assert.equal(red.ping, false);
+  assert.match(red.why, /CI: fail/);
   // Approved on an older head, or not a hotfix: the normal rules apply.
   assert.equal(needsPing(hotfix({ reviews: [{ author: { login: 'TahaKhanAbdalli' }, state: 'APPROVED', commit: { oid: NEW } }] }), [], { ...lazy, backport: () => true }).ping, false);
   assert.equal(needsPing(pr({ reviews: approved.reviews }), [], { ...lazy, backport: never }).ping, false);
   // An older-head Approve the merge gate carries over (#2605) still gets the label-only ping after a push.
   const carriedOver = hotfix({ reviews: [{ author: { login: 'TahaKhanAbdalli' }, state: 'APPROVED', commit: { oid: NEW } }] });
-  const c = needsPing(carriedOver, [], { ...lazy, carried: () => true, backport: () => true });
+  const c = needsPing(carriedOver, [], { ...gate, backport: () => true });
   assert.equal(c.ping, true);
   assert.equal(c.labelOnly, true);
 });
@@ -226,6 +266,8 @@ test('reminder: once per head, 24 h after the first ping, while Taha has not dec
   const day = T0 + 24 * 3600e3;
   assert.equal(needsReminder(waiting, pingedAt, day, { checks: green }).remind, true);
   assert.equal(needsReminder(waiting, pingedAt, day - 1, { checks: green }).remind, false, 'under 24 h');
+  assert.equal(needsReminder(waiting, pingedAt, day, { checks: green, lane: () => ({ files: ['.claude/hooks/merge-guard-launcher.mjs'] }) }).remind, false, 'wiring-only: no reminder');
+  assert.equal(needsReminder(waiting, pingedAt, day, { checks: green, lane: () => ({ files: ['.claude/hooks/merge-guard-launcher.mjs', 'src/pages/Quotes.tsx'] }) }).remind, true, 'wiring plus a lane file: reminded');
   assert.equal(needsReminder(waiting, [], day, { checks: green }).remind, false, 'never pinged');
   assert.equal(needsReminder(waiting, [bot(`x ${pingMarker(NEW)}`)], day, { checks: green }).remind, false, 'pinged for another head only');
   assert.equal(needsReminder(waiting, [...pingedAt, bot(`y ${remindMarker(HEAD)}`)], day, { checks: green }).remind, false, 'already reminded');
@@ -234,6 +276,11 @@ test('reminder: once per head, 24 h after the first ping, while Taha has not dec
   assert.equal(needsReminder({ ...waiting, reviews: [rv('COMMENTED')] }, pingedAt, day, { checks: green }).remind, true, 'a comment still waits on his decision');
   assert.equal(needsReminder(waiting, pingedAt, day, { checks: () => [{ name: 'CI', bucket: 'fail' }] }).remind, false, 'checks red');
   assert.equal(needsReminder(waiting, [{ ...pingedAt[0], author: { login: 'someone' } }], day, { checks: green }).remind, false, "a person's copy of the marker doesn't count");
+  // A hotfix: a red guard holds the reminder unless its only reason is the hotfix-backport label (Taha on #2663, LOW 3).
+  const hot = { ...waiting, baseRefName: 'main', headRefName: 'hotfix/q' };
+  const gate = () => [...green(), { name: 'Release flow guard (main)', bucket: 'fail' }, { name: 'release-gate', bucket: 'pending' }];
+  assert.equal(needsReminder(hot, pingedAt, day, { checks: gate, backport: () => false }).remind, false, 'guard red for another reason');
+  assert.equal(needsReminder(hot, pingedAt, day, { checks: gate, backport: () => true }).remind, true, 'guard waits only on the label');
 });
 
 test('topics: only from the fixed list, at most 3, model noise ignored', () => {
@@ -292,6 +339,36 @@ test("strangers' fork PRs are never labelled or pinged", () => {
   assert.equal(needsPing({ ...fork, labels: [{ name: 'ready-for-taha' }] }, [], { checks: green, sol: noSol, asked: () => [] }).ping, false);
 });
 
+// Mason, 2026-11-26: PRs that change only the lane block's launchers and settings need Mason's code, not Taha's review.
+test('back-merges of main into staging are judged like any PR (Taha, #2639 LOW 4)', () => {
+  assert.equal(decide(pr({ headRefName: 'main', baseRefName: 'staging' }), ok).act, true, 'main needs no review, so a back-merge can carry a hotfix Taha never saw');
+  assert.equal(P(labelled({ ...T, headRefName: 'main', baseRefName: 'staging' }), []), true, 'a labelled back-merge is pinged');
+});
+
+test('a PR that only changes the lane block launchers is not sent to Taha', () => {
+  const wiring = () => ({ files: ['.claude/hooks/merge-guard-launcher.mjs', '.claude/settings.json'], reason: "it changes Taha's areas" });
+  const d = decide(pr(), { ...ok, lane: wiring, sol: never });
+  assert.equal(d.act, false);
+  assert.match(d.why, /Mason's code/);
+  const lib = () => ({ files: ['.claude/hooks/taha-lane-lib.mjs', '.claude/hooks/pr-merge-guard.mjs'], reason: "it changes Taha's areas" });
+  assert.equal(decide(pr(), { ...ok, lane: lib }).act, true, 'a change to the lane definition goes to Taha (#2639 MED 2)');
+  const mixed = () => ({ files: ['.claude/hooks/merge-guard-launcher.mjs', 'src/pages/Quotes.tsx'], reason: "it changes Taha's areas" });
+  assert.equal(decide(pr(), { ...ok, lane: mixed }).act, true, 'wiring plus a lane file still goes to Taha');
+  for (const guard of ['.claude/hooks/pr-merge-guard.mjs', '.codex/hooks/production-action-guard.mjs']) {
+    assert.equal(decide(pr(), { ...ok, lane: () => ({ files: [guard], reason: "it changes Taha's areas" }) }).act, true, `${guard} calls his lane gate, so it goes to Taha (delta at a9143eb27, MED 2)`);
+    assert.equal(P(labelled(T), [], { ...ok, lane: () => ({ files: [guard], reason: "it changes Taha's areas" }) }), true, `${guard} pings him`);
+  }
+});
+
+test('a hand-labelled wiring-only PR is not pinged either (advisory Sol on PR 2, MED 11)', () => {
+  const wiring = () => ({ files: ['.claude/hooks/merge-guard-launcher.mjs'], reason: "it changes Taha's areas" });
+  assert.equal(P(labelled(T), [], { ...ok, lane: wiring }), false, 'only the lane block launchers');
+  const lib = () => ({ files: ['.claude/hooks/taha-lane-lib.mjs'], reason: "it changes Taha's areas" });
+  assert.equal(P(labelled(T), [], { ...ok, lane: lib }), true, 'the lane definition still pings');
+  const mixed = () => ({ files: ['.claude/hooks/merge-guard-launcher.mjs', 'src/pages/Quotes.tsx'], reason: "it changes Taha's areas" });
+  assert.equal(P(labelled(T), [], { ...ok, lane: mixed }), true, 'wiring plus a lane file still pings');
+});
+
 import { backportList, BRING_CAP, FILE_CAP } from './taha-ready.mjs';
 
 test('a backport ping lists what the hotfix brings to live: PRs, bare commits, merges, then files (Taha, 2026-11-26)', () => {
@@ -324,4 +401,19 @@ test('the backport list is capped, counts unlisted commits, and says so when Git
   assert.equal(list.at(-2), '• …and 5 more');
   assert.equal(list.at(-1), `Files changed (15): ${files.slice(0, FILE_CAP).map((f) => `\`${f}\``).join(', ')} and 5 more`);
   assert.match(backportList(null), /Could not read what this brings to live/);
+});
+
+import { laneFor } from './taha-ready.mjs';
+test('a hotfix into main that changes lane wiring and .github/ keeps both lists (Codex bot on #2639)', () => {
+  const hotfix = { baseRefName: 'main', headRefName: 'hotfix/x' };
+  const files = [{ filename: '.claude/hooks/pr-merge-guard.mjs' }, { filename: '.github/workflows/ci.yml' }];
+  const lane = laneFor(hotfix, files);
+  assert.deepEqual(lane.files, ['.claude/hooks/pr-merge-guard.mjs', '.github/workflows/ci.yml']);
+  assert.equal(decide(pr({ baseRefName: 'main', headRefName: 'hotfix/x' }), { ...ok, lane: () => lane }).act, true, 'not skipped as wiring-only');
+  assert.deepEqual(laneFor({ baseRefName: 'staging', headRefName: 'f' }, files).files, ['.claude/hooks/pr-merge-guard.mjs'], 'into staging only the lane list');
+});
+
+test('a PR that changes the live-apply gate library still goes to Taha (advisory Sol on #2639, MED 18)', () => {
+  const gate = () => ({ files: ['.claude/hooks/migration-landing-gate-lib.mjs'], reason: "it changes Taha's areas" });
+  assert.equal(decide(pr(), { ...ok, lane: gate }).act, true);
 });

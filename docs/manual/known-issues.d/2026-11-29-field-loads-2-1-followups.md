@@ -53,3 +53,9 @@ New in Sol round 5 (2026-11-30, clean), none blocking:
 - **MED, slice 2.2: a first load leaves a scheduled job as scheduled** (it should move to in progress).
 - **MED: load reads check the job's own invoice but not an invoice linked through its blend ticket,** and a changed retry checks its receipt before rechecking load access.
 - **LOW: the migration's two file-wide review exemption markers cover every function in the file;** narrow them when the file is next edited.
+
+## Taha review of a46ae0e (2026-11-30)
+
+- **Fixed here (MED 1):** `complete_job` now takes the PO/stock advisory lock before its hold-sync trigger locks stock rows, so a booking completion cannot deadlock with PO receiving or a batch load. Proof case `T1-receive-vs-booking-completion` forces the overlap 10 times.
+- **Open before the switch turns on (MED 2, switch-on only):** after a load, a batch job's `job` hold and the purchasing plan still count the full planned demand while on-hand has already dropped, so the plan can re-buy what was loaded until field review closes the job (2.5/2.7). Needs either load-aware holds and demand, or Mason's explicit acceptance. Does not affect production while `field_batch_stock_enabled` is off.
+- **Stamp (LOW 3):** below staging's newest; merge-time restamp per ship.md 4b.

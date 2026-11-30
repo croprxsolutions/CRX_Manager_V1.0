@@ -1932,6 +1932,56 @@ try {
     r8ReceiveLoadObservedOverlaps === 50 && r8ReceiveLoadDeadlocks === 0 && r8ReceiveLoadFailures === 0
       && r8ReceiveCounts.includes(`${C.liquid}:60`) && r8ReceiveCounts.includes(`${C.liquid2}:60`));
 
+  // Taha review (a46ae0e) MED: a booking completion pauses after its hold-sync trigger has locked stock
+  // rows (trigger names sort trg_release… < trg_s… < trg_zz…), then PO receiving starts. complete_job must
+  // already hold the PO/stock lock, so receiving waits on that advisory lock instead of deadlocking.
+  const tahaProduct = scalar(`SELECT jc.product_id::text FROM public.job_chemicals jc
+    WHERE jc.job_id='${quoteSibling.job_id}' AND jc.quantity > 0 AND jc.customer_supplied IS NOT TRUE ORDER BY jc.product_id LIMIT 1;`);
+  const tahaPoItem = u('7f9');
+  psql(`INSERT INTO public.purchase_order_items(id,purchase_order_id,product_id,quantity_ordered,quantity_received,unit_cost,unit_size)
+      VALUES ('${tahaPoItem}','${C.poRace}','${tahaProduct}',1000,0,1,'gal');
+    CREATE FUNCTION public._field_loads_proof_pause_taha_complete() RETURNS trigger
+      LANGUAGE plpgsql SET search_path=public,pg_temp AS $proof$
+      BEGIN
+        IF current_setting('application_name',true) LIKE 'field-taha-complete-%' THEN PERFORM pg_sleep(4); END IF;
+        RETURN NULL;
+      END
+      $proof$;
+    CREATE TRIGGER trg_s_field_loads_proof_pause_taha AFTER UPDATE OF status ON public.jobs
+      FOR EACH ROW EXECUTE FUNCTION public._field_loads_proof_pause_taha_complete();`);
+  let tahaDeadlocks = 0; let tahaFailures = 0; let tahaOverlaps = 0;
+  for (let i = 1; i <= 10; i += 1) {
+    psql(`BEGIN;
+        SET LOCAL session_replication_role=replica;
+        UPDATE public.jobs SET status='in_progress', completed_at=NULL WHERE id='${quoteSibling.job_id}';
+        COMMIT;
+        SELECT public._sync_job_holds('${quoteSibling.job_id}'::uuid,'${USERS.admin}'::uuid);
+        INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,quantity_on_order)
+          VALUES ('${tahaProduct}','${MAIN}',50,0,0) ON CONFLICT (product_id,location) DO UPDATE SET quantity_available=50;`);
+    const completeApp = `field-taha-complete-${i}`;
+    const completionPromise = startSql(prepareConcurrentSql(USERS.admin,
+      `v := public.complete_job('${quoteSibling.job_id}'::uuid,'{}'::jsonb,'${USERS.admin}'::uuid,'field-taha-complete-${i}');`,
+      `TAHA-COMPLETE-${i}`, 'authenticated', completeApp, 0));
+    const completionPaused = await waitForDatabaseSleep(completeApp, 8000);
+    const receivePayload = q(JSON.stringify([{po_item_id:tahaPoItem,quantity:1,condition:'good'}]));
+    const receivePromise = startSql(prepareConcurrentSql(USERS.admin,
+      `v := public.receive_po_items(${receivePayload}::jsonb,'${USERS.admin}'::uuid,'field-taha-receive-${i}',false);`,
+      `TAHA-RECEIVE-${i}`, 'authenticated', `field-taha-receive-${i}`, 0));
+    if (completionPaused && await waitForDatabaseAdvisoryLock(`field-taha-receive-${i}`)) tahaOverlaps += 1;
+    const [completion, receipt] = await Promise.all([completionPromise, receivePromise]);
+    const completionText = resultNotice(completion); const receiptText = resultNotice(receipt);
+    if (/deadlock detected/i.test(`${completionText} ${receiptText}`)) tahaDeadlocks += 1;
+    if (completion.code !== 0 || receipt.code !== 0 || !completionText.startsWith('ok|') || !receiptText.startsWith('ok|')) tahaFailures += 1;
+    say(`TAHA_RECEIVE_COMPLETE ${i}/10 completion=${completionText.slice(0,80)}; receipt=${receiptText.slice(0,80)}; overlaps=${tahaOverlaps}`);
+  }
+  psql(`DROP TRIGGER trg_s_field_loads_proof_pause_taha ON public.jobs;
+    DROP FUNCTION public._field_loads_proof_pause_taha_complete();`);
+  const tahaReceived = scalar(`SELECT quantity_received::text FROM public.purchase_order_items WHERE id='${tahaPoItem}';`);
+  recordCase('T1-receive-vs-booking-completion', 'PO receiving against a paused booking completion waits instead of deadlocking',
+    'in 10 forced overlaps the completion holds stock rows and the PO lock while paused; receiving waits on the advisory lock; both commit with zero deadlocks',
+    `product=${tahaProduct}; overlaps=${tahaOverlaps}/10; deadlocks=${tahaDeadlocks}; failures=${tahaFailures}; po_received=${tahaReceived}`,
+    tahaOverlaps === 10 && tahaDeadlocks === 0 && tahaFailures === 0 && tahaReceived === '10');
+
   // 10. Each load input uses its chosen warehouse, and a correction credits that same location.
   const whFirst = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${WAREHOUSE_NAME}';`);
   const mainBeforeWh = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${MAIN}';`);

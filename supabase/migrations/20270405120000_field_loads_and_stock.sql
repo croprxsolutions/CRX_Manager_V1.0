@@ -2108,6 +2108,9 @@ BEGIN
       RAISE EXCEPTION 'BATCH_JOB_COMPLETION_FORBIDDEN: batch jobs close through field review';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtext('next_application_record_number'));
+    -- Taha review (a46ae0e) MED: take the PO/stock lock before the hold-sync trigger locks any stock
+    -- row, so receiving (73492009, then rows) and loads cannot invert against this completion.
+    PERFORM pg_advisory_xact_lock(73492009);
   END IF;
   PERFORM set_config('crx.complete_job_rpc', p_job_id::text, true);
   v_result := public._complete_job_replay_impl_20261015(p_job_id, p_applied_info, p_performed_by, p_idempotency_key);

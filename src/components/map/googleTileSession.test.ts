@@ -101,6 +101,18 @@ describe('Google hybrid tile sessions', () => {
     });
   });
 
+  const world = { north: 90, south: -90, west: -180, east: 180 };
+  it.each([
+    [bounds, [{ ...world, maxZoom: 9 }, { ...world, maxZoom: 19 }], 19],
+    [bounds, [{ ...world, maxZoom: 9 }, { ...bounds, maxZoom: 21 }], 21],
+    [bounds, [{ ...world, maxZoom: 9 }, { ...bounds, east: -92.5, maxZoom: 21 }], 9],
+    [{ ...bounds, west: 175, east: 185 }, [{ ...world, maxZoom: 9 }, { ...bounds, west: 170, east: -170, maxZoom: 20 }], 20],
+  ] as const)('uses the sharpest imagery available across the whole viewport (%#)', async (viewport, maxZoomRects, maxZoom) => {
+    const session = { generation: 1, token: 'viewport-session', expiresAt: now + 600_000, tileSize: 256 };
+    fetchMock.mockResolvedValueOnce(Response.json({ copyright: 'Synthetic imagery credit', maxZoomRects }));
+    await expect(getGoogleTileViewport('synthetic-credit', session, 12, viewport)).resolves.toMatchObject({ maxZoom });
+  });
+
   it.each([
     [{ ...bounds, west: 170, east: 190 }, '170', '-170'],
     [{ ...bounds, west: -190, east: -170 }, '170', '-170'],

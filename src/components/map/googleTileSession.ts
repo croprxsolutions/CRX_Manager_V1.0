@@ -24,6 +24,35 @@ interface GoogleTileBounds {
   west: number;
 }
 
+type GoogleZoomRect = Partial<GoogleTileBounds> & { maxZoom?: unknown };
+
+function longitudeSpan(west: number, east: number): number {
+  return east >= west ? east - west : east - west + 360;
+}
+
+function coversViewport(rect: GoogleZoomRect, viewport: GoogleTileBounds): boolean {
+  const { north, south, west, east } = rect;
+  if (typeof north !== 'number' || typeof south !== 'number' || !(north >= viewport.north && south <= viewport.south)
+    || typeof west !== 'number' || typeof east !== 'number' || !(west >= -180 && west <= 180 && east >= -180 && east <= 180)) return false;
+  const width = longitudeSpan(west, east);
+  const offset = (viewport.west - west + 360) % 360;
+  return width === 360 || offset + longitudeSpan(viewport.west, viewport.east) <= width;
+}
+
+function viewportMaxZoom(rects: unknown, viewport: GoogleTileBounds): number {
+  if (!Array.isArray(rects)) return 22;
+  let lowest = 22;
+  let fullCoverage = -1;
+  for (const rect of rects as (GoogleZoomRect | null)[]) {
+    const zoom = rect?.maxZoom;
+    if (typeof zoom !== 'number' || !Number.isInteger(zoom) || zoom < 0) continue;
+    lowest = Math.min(lowest, zoom);
+    if (rect && coversViewport(rect, viewport)) fullCoverage = Math.max(fullCoverage, zoom);
+  }
+  // Overlapping rectangles can advertise different ceilings for the same area.
+  return fullCoverage < 0 ? lowest : Math.min(fullCoverage, 22);
+}
+
 export class GoogleTileRequestError extends Error {
   constructor(readonly status: number | null, readonly expired = false, readonly generation?: number) {
     super('Google map imagery is unavailable');
@@ -161,18 +190,13 @@ export async function getGoogleTileViewport(
   const west = coversWorld ? -180 : longitude(bounds.west);
   const wrappedEast = longitude(bounds.east);
   const east = coversWorld || (wrappedEast === -180 && west > -180) ? 180 : wrappedEast;
+  const viewport = { north: latitude(bounds.north), south: latitude(bounds.south), east, west };
   const url = new URL('/tile/v1/viewport', TILE_ORIGIN);
   url.search = new URLSearchParams({
-    key, session: session.token, zoom: String(zoom), north: String(latitude(bounds.north)), south: String(latitude(bounds.south)),
+    key, session: session.token, zoom: String(zoom), north: String(viewport.north), south: String(viewport.south),
     east: String(east), west: String(west),
   }).toString();
   const { copyright, maxZoomRects } = await loadJson(url, { signal: options?.signal }, options?.timeoutMs);
   if (typeof copyright !== 'string' || !copyright.trim()) throw new GoogleTileRequestError(200);
-  // Google returns rectangles overlapping the viewport. Use the lowest advertised ceiling so
-  // MapLibre can overzoom the picture without requesting tiles missing from any of those areas.
-  const maxZoom = Array.isArray(maxZoomRects) ? maxZoomRects.reduce((lowest: number, rect: { maxZoom?: unknown } | null) => {
-    const value = rect?.maxZoom;
-    return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? Math.min(lowest, value) : lowest;
-  }, 22) : 22;
-  return { credit: copyright, maxZoom };
+  return { credit: copyright, maxZoom: viewportMaxZoom(maxZoomRects, viewport) };
 }

@@ -1,4 +1,4 @@
--- 20270315170000: field loads are the only stock-taking event for batch-path jobs.
+-- 20270316160000: field loads are the only stock-taking event for batch-path jobs.
 -- Contract: docs/plans/field-application/CONTRACT-batch-stock.md, including D1-D5 and R1-R12.
 -- ROLLBACK: stop creating batch jobs by setting the switch to false. Once a batch job exists,
 -- reverting the migration is unsupported because it would restore completion-time deductions.
@@ -213,7 +213,7 @@ COMMENT ON COLUMN public.job_chemicals.customer_supplied IS
   'On at_completion jobs this remains the free grower-supplied tick. On batch jobs it is derived from the source vendor and is true only for the protected Customer vendor.';
 
 COMMENT ON COLUMN public.jobs.stock_path IS
-  'Immutable stock treatment chosen at job insert from field_batch_stock_enabled: at_completion or batch (20270315170000).';
+  'Immutable stock treatment chosen at job insert from field_batch_stock_enabled: at_completion or batch (20270316160000).';
 COMMENT ON COLUMN public.job_chemicals.source_vendor_id IS
   'Source label for a field product; on batch jobs NULL means CRX stock, the protected Customer vendor means customer-supplied, and any other vendor is a normal CRX sale.';
 
@@ -471,7 +471,7 @@ ALTER VIEW public.job_chemicals_crew OWNER TO postgres;
 REVOKE ALL ON public.job_chemicals_crew FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.job_chemicals_crew TO authenticated, service_role;
 COMMENT ON VIEW public.job_chemicals_crew IS
-  'Crew read path: job_chemicals without price_per_unit_cents or cost_per_unit_cents; source_vendor_id is included and source_label uses the current vendor name (20270315170000).';
+  'Crew read path: job_chemicals without price_per_unit_cents or cost_per_unit_cents; source_vendor_id is included and source_label uses the current vendor name (20270316160000).';
 
 CREATE TABLE public.field_loads (
   id uuid PRIMARY KEY,

@@ -51,13 +51,14 @@ s2 AS (
   SELECT s1.*, GREATEST(COALESCE(dt.total, 0) - SUM(s1.qty - s1.rem1) OVER (PARTITION BY s1.quote_id, s1.product_id), 0) AS pool
     FROM s1 LEFT JOIN dt ON dt.quote_id = s1.quote_id AND dt.product_id = s1.product_id
 ),
--- The switch-on: owed is judged without levels, as the migration does.
+-- The switch-on: owed is judged in the holds' draw order with the levels before it (Maybe and blank first).
 owed AS (
   SELECT DISTINCT u.section_id
     FROM (SELECT s2.section_id,
                  s2.rem1 - LEAST(s2.rem1, GREATEST(0, s2.pool
                    - (SUM(s2.rem1) OVER (PARTITION BY s2.quote_id, s2.product_id
-                                         ORDER BY s2.needed_by_date DESC NULLS LAST, s2.s_sort DESC, s2.i_sort DESC, s2.item_id DESC
+                                         ORDER BY (s2.lvl0 IS NOT DISTINCT FROM 'firm'), s2.needed_by_date DESC NULLS LAST, s2.s_sort DESC,
+                                                  s2.i_sort DESC, s2.item_id DESC
                                          ROWS UNBOUNDED PRECEDING) - s2.rem1))) AS remaining
             FROM s2) u
    WHERE u.remaining > 0

@@ -417,6 +417,8 @@ function makeQuoteFixture(status: 'draft' | 'sent' | 'revised' | 'accepted' = 'd
     id: 'section-1',
     quote_id: quote.id,
     section_name: 'Products',
+    // A level, so Send and Revise skip the Just-quoting reminder unless a test asks for it.
+    confidence: 'maybe',
     sort_order: 0,
     section_notes: null,
     section_header_notes: null,
@@ -2185,7 +2187,7 @@ describe('QuoteBuilder', () => {
     const quote = { id: 'quote-stale', quote_number: 'Q-stale', customer_id: 'customer-1', customer: QUOTE_FIXTURE_CUSTOMER, tier: 1, valid_days: 30, header_notes: 'Original header', footer_notes: '', status: 'draft', is_planned: false, commission_split: { splits: [] }, row_version: 7, created_at: RECENT_QUOTE_CREATED_AT };
     const reloadedQuote = { ...quote, header_notes: 'Newer header', row_version: 8 };
     const product = { id: 'product-1', product_name: 'Product', is_active: true, current_cost: 6, tier1_price: 10, unit_size: 'gal', inventory_unit: 'gal' };
-    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
+    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
     const item = { id: 'item-1', quote_id: quote.id, section_id: section.id, product_id: product.id, sort_order: 0, product, calc_mode: 'units_direct', total_units_needed: 2, price_per_unit: 10, price_override: null, current_cost: 6, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null, price_per_acre: null, acres: null, unit_size: 'gal', profit: 8, total_price: 20, net_margin: 40, notes: null, price_unit: null };
     let quoteReads = 0;
     mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? (++quoteReads <= 2 ? quote : reloadedQuote) : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [product] : [], error: null }));
@@ -2342,8 +2344,8 @@ describe('QuoteBuilder', () => {
     renderQuoteBuilder(quote.id);
     const timing = await screen.findByLabelText('Timing') as HTMLSelectElement;
     await waitFor(() => expect(timing.value).toBe('pre_plant'));
-    expect((screen.getByLabelText('Confidence') as HTMLSelectElement).value).toBe('firm');
-    fireEvent.change(screen.getByLabelText('Confidence'), { target: { value: 'maybe' } });
+    expect(screen.getByRole('radio', { name: 'Firm' })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: 'Maybe' }));
     fireEvent.click(screen.getByText('Save draft'));
     await waitFor(() => expect(saves).toBe(1));
     expect(sentSection(0)).toMatchObject({ timing: 'pre_plant', confidence: 'maybe', needed_by_date: null });
@@ -2437,7 +2439,7 @@ describe('QuoteBuilder', () => {
     expect(sent).toMatchObject({ timing: 'in_season', needed_by_date: null });
   });
 
-  it('shows another rep’s booking’s timing and confidence read-only', async () => {
+  it('lets another rep change a revised booking’s level (Revise, rule 6) but keeps its timing read-only', async () => {
     const fixture = makeQuoteFixture('revised', 7);
     const quote = { ...fixture.quote, is_planned: true, created_by: 'other-rep' };
     const section = { ...fixture.section, timing: 'in_season', confidence: 'maybe' };
@@ -2449,12 +2451,84 @@ describe('QuoteBuilder', () => {
       const timing = await screen.findByLabelText('Timing') as HTMLSelectElement;
       await waitFor(() => expect(timing.value).toBe('in_season'));
       expect(timing).toBeDisabled();
-      expect(screen.getByLabelText('Confidence')).toBeDisabled();
-      // The price-only path refuses a planning change, so the date is read-only too.
+      expect(screen.getByRole('radio', { name: 'Maybe' })).toBeChecked();
+      expect(screen.getByRole('radio', { name: 'Firm' })).not.toBeDisabled();
+      // The price-only path refuses a timing change, so the date is read-only too.
       for (const seg of screen.getAllByRole('spinbutton', { name: /Needed by/ })) expect(seg).toHaveAttribute('aria-disabled', 'true');
     } finally {
       authState.role = 'admin';
     }
+  });
+
+  describe('booking levels (Firm / Maybe / Just quoting, Mason 2026-11-20)', () => {
+    const levelSetup = (sectionOverrides: Record<string, unknown>, status: 'draft' | 'sent' | 'revised' = 'draft') => {
+      const fixture = makeQuoteFixture(status, 7);
+      const section = { ...fixture.section, ...sectionOverrides };
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'save_quote'
+        ? { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }
+        : { data: { version_number: 1, row_version: 9 }, error: null }));
+      renderQuoteBuilder(fixture.quote.id);
+      return fixture;
+    };
+    const savedSection = () => (mockRpc.mock.calls.find(([name]) => name === 'save_quote')![1] as {
+      p_sections: Array<Record<string, unknown>>;
+    }).p_sections[0];
+
+    it('offers Firm, Maybe and Just quoting (no Likely), badges the section and saves the pick', async () => {
+      levelSetup({ confidence: null });
+      const justQuoting = await screen.findByRole('radio', { name: 'Just quoting' });
+      expect(justQuoting).toBeChecked();
+      expect(screen.queryByRole('radio', { name: 'Likely' })).not.toBeInTheDocument();
+      expect(screen.getByText('Price only. Nothing is held or bought.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('radio', { name: 'Firm' }));
+      // A Firm draft holds nothing until it is sent (C2).
+      expect(screen.getByText('Holds stock once this booking is sent. Nothing is held while it is a draft.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('radio', { name: 'Maybe' }));
+      expect(screen.getByText('Counts in the Maybe planning total on Purchasing. Never holds or buys.')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Save draft'));
+      await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(true));
+      expect(savedSection()).toMatchObject({ confidence: 'maybe', confidence_reviewed: true });
+    });
+
+    it('saves Just quoting as blank', async () => {
+      levelSetup({ confidence: 'firm' });
+      fireEvent.click(await screen.findByRole('radio', { name: 'Just quoting' }));
+      fireEvent.click(screen.getByText('Save draft'));
+      await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(true));
+      expect(savedSection()).toMatchObject({ confidence: null });
+    });
+
+    it('shows "Set at switch-on" until Mark reviewed, which sends confidence_reviewed and keeps the level', async () => {
+      levelSetup({ confidence: 'firm', confidence_set_at_switch_on: true });
+      expect(await screen.findByText('Set at switch-on.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Mark reviewed/ }));
+      expect(screen.queryByText('Set at switch-on.')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByText('Save draft'));
+      await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(true));
+      expect(savedSection()).toMatchObject({ confidence: 'firm', confidence_reviewed: true });
+    });
+
+    it('reminds, never blocks, on Mark as presented with a section just quoting', async () => {
+      const fixture = levelSetup({ confidence: null });
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Mark as presented' }));
+      expect(await screen.findByText(/This section is just a quote and won't reserve or buy stock: Products/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+      expect(mockRpc.mock.calls.some(([name]) => name === 'create_quote_version')).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Mark as presented' }));
+      await screen.findByText(/This section is just a quote and won't reserve or buy stock/);
+      fireEvent.click(screen.getAllByRole('button', { name: 'Mark as presented' }).at(-1)!);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: fixture.quote.id })));
+    });
+
+    it('sends without a reminder when every section has a level', async () => {
+      const fixture = levelSetup({ confidence: 'maybe' });
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Mark as presented' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: fixture.quote.id })));
+      expect(screen.queryByText(/just a quote and won't reserve/)).not.toBeInTheDocument();
+    });
   });
 
   it('stops naming a line as its saved line once it is switched to another product, even if switched back', async () => {
@@ -2840,7 +2914,7 @@ describe('QuoteBuilder', () => {
   it('does not let a decline-originated recovery reload release the save_quote key', async () => {
     const quote = { id: 'quote-decline-key', quote_number: 'Q-decline-key', customer_id: 'customer-1', customer: QUOTE_FIXTURE_CUSTOMER, tier: 1, valid_days: 30, header_notes: 'Local note', footer_notes: '', status: 'sent', is_planned: false, commission_split: { splits: [] }, row_version: 7, created_at: RECENT_QUOTE_CREATED_AT };
     const product = { id: 'product-1', product_name: 'Product', is_active: true, current_cost: 6, tier1_price: 10, unit_size: 'gal', inventory_unit: 'gal' };
-    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
+    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
     const item = { id: 'item-1', quote_id: quote.id, section_id: section.id, product_id: product.id, sort_order: 0, product, calc_mode: 'units_direct', total_units_needed: 2, price_per_unit: 10, price_override: null, current_cost: 6, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null, price_per_acre: null, acres: null, unit_size: 'gal', profit: 8, total_price: 20, net_margin: 40, notes: null, price_unit: null };
     mockFrom.mockImplementation((table: string) => {
       if (table === 'quotes') {
@@ -3234,7 +3308,7 @@ describe('QuoteBuilder', () => {
   it('keeps a committed direct decline visible and opens recovery when its returned version jumps from 7 to 9', async () => {
     const quote = { id: 'quote-direct-jump', quote_number: 'Q-direct-jump', customer_id: 'customer-1', customer: QUOTE_FIXTURE_CUSTOMER, tier: 1, valid_days: 30, header_notes: 'Keep this local note', footer_notes: '', status: 'sent', is_planned: false, commission_split: { splits: [] }, row_version: 7, created_at: RECENT_QUOTE_CREATED_AT };
     const product = { id: 'product-1', product_name: 'Product', is_active: true, current_cost: 6, tier1_price: 10, unit_size: 'gal', inventory_unit: 'gal' };
-    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
+    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
     const item = { id: 'item-1', quote_id: quote.id, section_id: section.id, product_id: product.id, sort_order: 0, product, calc_mode: 'units_direct', total_units_needed: 2, price_per_unit: 10, price_override: null, current_cost: 6, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null, price_per_acre: null, acres: null, unit_size: 'gal', profit: 8, total_price: 20, net_margin: 40, notes: null, price_unit: null };
     mockFrom.mockImplementation((table: string) => {
       if (table === 'quotes') {
@@ -3262,7 +3336,7 @@ describe('QuoteBuilder', () => {
   it('keeps the conflict dialog and every local quote edit when Reload cannot read sections', async () => {
     const quote = { id: 'quote-partial', quote_number: 'Q-partial', customer_id: 'customer-1', customer: QUOTE_FIXTURE_CUSTOMER, tier: 1, valid_days: 30, header_notes: 'Original header', footer_notes: '', status: 'draft', is_planned: false, commission_split: { splits: [] }, row_version: 7, created_at: RECENT_QUOTE_CREATED_AT };
     const product = { id: 'product-1', product_name: 'Product', is_active: true, current_cost: 6, tier1_price: 10, unit_size: 'gal', inventory_unit: 'gal' };
-    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
+    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
     const item = { id: 'item-1', quote_id: quote.id, section_id: section.id, product_id: product.id, sort_order: 0, product, calc_mode: 'units_direct', total_units_needed: 2, price_per_unit: 10, price_override: null, current_cost: 6, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null, price_per_acre: null, acres: null, unit_size: 'gal', profit: 8, total_price: 20, net_margin: 40, notes: null, price_unit: null };
     let sectionReads = 0;
     mockFrom.mockImplementation((table: string) => {
@@ -3286,7 +3360,7 @@ describe('QuoteBuilder', () => {
     const quote = { id: 'quote-unstable-reload', quote_number: 'Q-unstable', customer_id: 'customer-1', customer: QUOTE_FIXTURE_CUSTOMER, tier: 1, valid_days: 30, header_notes: 'Original header', footer_notes: '', status: 'draft', is_planned: false, commission_split: { splits: [] }, row_version: 7, created_at: RECENT_QUOTE_CREATED_AT };
     const changedQuote = { ...quote, header_notes: 'Other writer header', row_version: 8 };
     const product = { id: 'product-1', product_name: 'Product', is_active: true, current_cost: 6, tier1_price: 10, unit_size: 'gal', inventory_unit: 'gal' };
-    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
+    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
     const item = { id: 'item-1', quote_id: quote.id, section_id: section.id, product_id: product.id, sort_order: 0, product, calc_mode: 'units_direct', total_units_needed: 2, price_per_unit: 10, price_override: null, current_cost: 6, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null, price_per_acre: null, acres: null, unit_size: 'gal', profit: 8, total_price: 20, net_margin: 40, notes: null, price_unit: null };
     let quoteReads = 0;
     mockFrom.mockImplementation((table: string) => {
@@ -3310,7 +3384,7 @@ describe('QuoteBuilder', () => {
   it('uses the reread token after reopening before the next revise/save', async () => {
     const quote = { id: 'quote-reopen', quote_number: 'Q-reopen', customer_id: 'customer-1', customer: QUOTE_FIXTURE_CUSTOMER, tier: 1, valid_days: 30, header_notes: '', footer_notes: '', status: 'accepted', is_planned: false, commission_split: { splits: [] }, row_version: 7, created_at: RECENT_QUOTE_CREATED_AT };
     const product = { id: 'product-1', product_name: 'Product', is_active: true, current_cost: 6, tier1_price: 10, unit_size: 'gal', inventory_unit: 'gal' };
-    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
+    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
     const item = { id: 'item-1', quote_id: quote.id, section_id: section.id, product_id: product.id, sort_order: 0, product, calc_mode: 'units_direct', total_units_needed: 2, price_per_unit: 10, price_override: null, current_cost: 6, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null, price_per_acre: null, acres: null, unit_size: 'gal', profit: 8, total_price: 20, net_margin: 40, notes: null, price_unit: null };
     let quoteReads = 0;
     mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? (++quoteReads <= 2 ? quote : { row_version: 8 }) : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [product] : [], error: null }));
@@ -3332,7 +3406,7 @@ describe('QuoteBuilder', () => {
   it('fails closed instead of adopting a jumped post-reopen token', async () => {
     const quote = { id: 'quote-jumped-token', quote_number: 'Q-jumped', customer_id: 'customer-1', customer: QUOTE_FIXTURE_CUSTOMER, tier: 1, valid_days: 30, header_notes: '', footer_notes: '', status: 'accepted', is_planned: false, commission_split: { splits: [] }, row_version: 7, created_at: RECENT_QUOTE_CREATED_AT };
     const product = { id: 'product-1', product_name: 'Product', is_active: true, current_cost: 6, tier1_price: 10, unit_size: 'gal', inventory_unit: 'gal' };
-    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
+    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
     const item = { id: 'item-1', quote_id: quote.id, section_id: section.id, product_id: product.id, sort_order: 0, product, calc_mode: 'units_direct', total_units_needed: 2, price_per_unit: 10, price_override: null, current_cost: 6, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null, price_per_acre: null, acres: null, unit_size: 'gal', profit: 8, total_price: 20, net_margin: 40, notes: null, price_unit: null };
     let quoteReads = 0;
     mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? (++quoteReads <= 2 ? quote : { row_version: 9 }) : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [product] : [], error: null }));
@@ -3378,7 +3452,7 @@ describe('QuoteBuilder', () => {
   it('uses the reread token after freezing a quote before the next revise/save', async () => {
     const quote = { id: 'quote-freeze', quote_number: 'Q-freeze', customer_id: 'customer-1', customer: QUOTE_FIXTURE_CUSTOMER, tier: 1, valid_days: 30, header_notes: '', footer_notes: '', status: 'draft', is_planned: false, commission_split: { splits: [] }, row_version: 7, created_at: RECENT_QUOTE_CREATED_AT };
     const product = { id: 'product-1', product_name: 'Product', is_active: true, current_cost: 6, tier1_price: 10, unit_size: 'gal', inventory_unit: 'gal' };
-    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
+    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
     const item = { id: 'item-1', quote_id: quote.id, section_id: section.id, product_id: product.id, sort_order: 0, product, calc_mode: 'units_direct', total_units_needed: 2, price_per_unit: 10, price_override: null, current_cost: 6, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null, price_per_acre: null, acres: null, unit_size: 'gal', profit: 8, total_price: 20, net_margin: 40, notes: null, price_unit: null };
     let quoteReads = 0;
     let quoteSaves = 0;
@@ -3404,7 +3478,7 @@ describe('QuoteBuilder', () => {
   it('locks the form while Mark as presented is still recording the version (Sol #1980 r5)', async () => {
     const quote = { id: 'quote-present-lock', quote_number: 'Q-lock', customer_id: 'customer-1', customer: QUOTE_FIXTURE_CUSTOMER, tier: 1, valid_days: 30, header_notes: '', footer_notes: '', status: 'draft', is_planned: false, commission_split: { splits: [] }, row_version: 7, created_at: RECENT_QUOTE_CREATED_AT };
     const product = { id: 'product-1', product_name: 'Product', is_active: true, current_cost: 6, tier1_price: 10, unit_size: 'gal', inventory_unit: 'gal' };
-    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
+    const section = { id: 'section-1', quote_id: quote.id, section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null };
     const item = { id: 'item-1', quote_id: quote.id, section_id: section.id, product_id: product.id, sort_order: 0, product, calc_mode: 'units_direct', total_units_needed: 2, price_per_unit: 10, price_override: null, current_cost: 6, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null, price_per_acre: null, acres: null, unit_size: 'gal', profit: 8, total_price: 20, net_margin: 40, notes: null, price_unit: null };
     let finishVersion: (value: unknown) => void = () => {};
     mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [product] : [], error: null }));
@@ -3943,7 +4017,7 @@ describe('QuoteBuilder', () => {
             expires_at: null, header_notes: null, footer_notes: null, is_planned: false, commission_split: null,
           },
           sections: [{
-            section_name: 'Products', sort_order: 0, section_notes: null, section_header_notes: null,
+            section_name: 'Products', confidence: 'maybe', sort_order: 0, section_notes: null, section_header_notes: null,
             needed_by_date: null,
             items: [{
               quote_item_id: 'item-1', price_override: null, product_id: 'product-1', product_name: 'Product',

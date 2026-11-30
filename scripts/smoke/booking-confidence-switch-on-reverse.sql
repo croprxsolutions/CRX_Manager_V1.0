@@ -24,9 +24,9 @@ BEGIN
   END IF;
   IF EXISTS (
     SELECT 1 FROM (VALUES
-        ('public._sync_planned_holds(uuid,uuid)', 'd5daa9e0be802a45da37a0b4f77f4e19'),
+        ('public._sync_planned_holds(uuid,uuid)', 'a47aa62b2f323f7f53ad7acb7400484d'),
         ('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)', 'b61ac9f4375651c66c2133ba34a22976'),
-        ('public.save_quote(uuid,jsonb,jsonb,uuid,text)', '2a5e99fb3344c26652f0701909a2f5e5'),
+        ('public.save_quote(uuid,jsonb,jsonb,uuid,text)', '6a8698c3d7f0463547356d49a77bf2cd'),
         ('public.run_data_integrity_sweep()', 'f334392b0ead2c5c6da4a2853ca7f7ea')
       ) AS pin(sig, body_md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
@@ -1373,7 +1373,7 @@ $function$
 
 ;
 
-DROP FUNCTION public._booking_line_remaining(uuid, boolean);
+DROP FUNCTION public._booking_line_remaining(uuid);
 DROP TABLE public.quote_section_confidence_changes;
 ALTER TABLE public.quote_sections DROP COLUMN confidence_set_at_switch_on;
 

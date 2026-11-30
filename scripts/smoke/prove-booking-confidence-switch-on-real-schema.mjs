@@ -34,7 +34,8 @@ const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS,
   await import('./undo-paths/harness.mjs');
 
 const CANDIDATE = '20270322100000_booking_confidence_switch_on.sql';
-const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
+// BCONF_CANDIDATE_PATH: prove another copy of the file (a red run of an earlier text).
+const CANDIDATE_PATH = process.env.BCONF_CANDIDATE_PATH || path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-confidence-switch-on-reverse.sql');
 const DROPS = path.join(ROOT, 'scripts', 'smoke', 'booking-confidence-hold-drops.sql');
 const OLD_MD5 = {
@@ -180,15 +181,20 @@ try {
     likely: book('likely', { planned: false, sections: A('likely') }),
     likelyDraft: book('likely-draft', { state: 'draft', sections: A('likely') }),
     job: book('job', { sections: [{ name: 'A', needed: '2027-06-01', qty: 100 }, { name: 'B', conf: 'maybe', needed: '2027-05-01', qty: 50 }] }),
+    // An early blank line and a later Firm one; an order took 100. Rule 9 takes it off the blank line first.
+    drawOrder: book('draw-order', { planned: false, sections: [{ name: 'A', needed: '2027-05-01', qty: 100 },
+      { name: 'B', conf: 'firm', needed: '2027-06-01', qty: 100 }] }),
   };
   // Fully drawn: an order took all 100 (the booking ledger records no section).
   psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${F.drawn}', '${product}', 100);
     SELECT public._sync_planned_holds('${F.drawn}', '${REP}');`);
+  psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${F.drawOrder}', '${product}', 100);
+    SELECT public._sync_planned_holds('${F.drawOrder}', '${REP}');`);
   // A spray job from section A takes its 100; B (Maybe, needed earlier) is untouched.
   must(rpc(ADMIN, `public.create_job_from_quote_section('${F.job}', '${section(F.job, 'A')}', '${ADMIN}', '${key('job')}')`), 'schedule job');
   const ids = Object.values(F);
   const expectBefore = { sentPlanned: '100', sentUnplanned: '0', revisedPlanned: '100', draftPlanned: '100', keptMaybe: '100',
-    keptFirm: '100', drawn: '0', likely: '0', likelyDraft: '100', job: '50' };
+    keptFirm: '100', drawn: '0', likely: '0', likelyDraft: '100', job: '50', drawOrder: '0' };
   for (const [k, v] of Object.entries(expectBefore)) assert.equal(holds(F[k]), v, `BEFORE ${k} booking hold`);
   assert.equal(holds(F.job, 'job'), '100', 'BEFORE the job holds its own 100');
   // Today a draft Planned booking holds, Maybe holds, and Likely is accepted; another rep cannot change a level.
@@ -234,6 +240,8 @@ try {
   for (const [k, v] of Object.entries(expectLevels)) assert.equal(level(F[k], 'A'), v, `AFTER ${k} level|tag`);
   // The job drew all of A, so A owes nothing and stays blank (the job holds its own 100).
   assert.deepEqual([level(F.job, 'A'), level(F.job, 'B')], ['|false', 'maybe|false']);
+  // Switch-on judges what is owed in the holds' own draw order: the order's 100 came off blank A, so A stays blank.
+  assert.deepEqual([level(F.drawOrder, 'A'), level(F.drawOrder, 'B')], ['|false', 'firm|false']);
   assert.equal(logRows(F.sentPlanned), 'A:->firm:switch_on:system');
   assert.equal(logRows(F.sentUnplanned), 'A:->maybe:switch_on:system');
   assert.equal(logRows(F.likely), 'A:likely>maybe:likely_to_maybe:system');
@@ -248,7 +256,7 @@ try {
 
   // Holds follow Firm.
   const expectAfter = { sentPlanned: '100', sentUnplanned: '0', revisedPlanned: '100', draftPlanned: '0', keptMaybe: '0',
-    keptFirm: '100', drawn: '0', likely: '0', likelyDraft: '0', job: '0' };
+    keptFirm: '100', drawn: '0', likely: '0', likelyDraft: '0', job: '0', drawOrder: '100' };
   for (const [k, v] of Object.entries(expectAfter)) assert.equal(holds(F[k]), v, `AFTER ${k} booking hold`);
   assert.equal(holds(F.job, 'job'), '100', 'AFTER the job still holds its own 100 (A is drawn by it; B is Maybe)');
   const after = holdMap(ids);
@@ -276,6 +284,10 @@ try {
   assert.equal(logRows(F.sentPlanned), 'A:->firm:switch_on:system');
   assert.equal(holds(F.sentPlanned), '100');
 
+  // Another rep cannot clear the switch-on tag without Revise.
+  const tagNoRevise = resave(REP2, F.sentUnplanned, { change: { A: { confidence_reviewed: true } } });
+  assert.ok(!tagNoRevise.ok && /CONFIDENCE_VIA_REVISE/.test(tagNoRevise.out), tagNoRevise.out);
+  assert.deepEqual([level(F.sentUnplanned, 'A'), status(F.sentUnplanned)], ['maybe|true', 'sent']);
   // Q1: any rep may change a level via Revise, logged as that rep; nothing else, and not on a draft.
   must(resave(REP2, F.sentUnplanned, { status: 'revised', change: { A: { confidence: 'firm' } } }), "another rep's level change");
   assert.equal(levelOnly(F.sentUnplanned, 'A'), 'firm');

@@ -863,6 +863,8 @@ export interface QuoteSection {
   /** 20270127110000; absent before that migration. */
   timing?: BookingTiming | null;
   confidence?: BookingConfidence | null;
+  /** True while the level is the one the one-time switch-on set (until a rep changes or reviews it). */
+  confidence_set_at_switch_on?: boolean;
 }
 
 /** A booking section's timing and confidence picks (quote_sections CHECKs, 20270127110000). */

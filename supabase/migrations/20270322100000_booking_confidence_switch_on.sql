@@ -54,7 +54,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'quote_sections'
               AND column_name = 'confidence_set_at_switch_on')
      OR to_regclass('public.quote_section_confidence_changes') IS NOT NULL
-     OR to_regprocedure('public._booking_line_remaining(uuid,boolean)') IS NOT NULL THEN
+     OR to_regprocedure('public._booking_line_remaining(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'BOOKING_CONFIDENCE_PREFLIGHT: the switch-on has already run here';
   END IF;
   IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conrelid = 'public.quote_sections'::regclass
@@ -144,9 +144,9 @@ COMMENT ON COLUMN public.quote_sections.confidence IS
 
 -- 4a. What is still owed on each line of one booking, after its draws. A job draw comes off its own
 -- section's lines first (in line order). Every other draw (order draws, which record no section,
--- and job draws beyond their section) comes off the latest-needed lines first, undated last; with
--- p_by_level, Maybe and blank lines before Firm ones (rule 9), as get_purchasing_plan orders them.
-CREATE FUNCTION public._booking_line_remaining(p_quote_id uuid, p_by_level boolean)
+-- and job draws beyond their section) comes off the latest-needed lines first, undated last,
+-- Maybe and blank lines before Firm ones (rule 9), as get_purchasing_plan orders them.
+CREATE FUNCTION public._booking_line_remaining(p_quote_id uuid)
 RETURNS TABLE (item_id uuid, section_id uuid, product_id uuid, needed_by_date date, booked numeric, remaining numeric)
 LANGUAGE sql STABLE
 SET search_path TO 'public', 'pg_temp'
@@ -154,7 +154,7 @@ AS $function$
   WITH li AS (
     SELECT qi.id AS item_id, qi.section_id, qi.product_id, qs.needed_by_date,
            COALESCE(qs.sort_order, 0) AS s_sort, COALESCE(qi.sort_order, 0) AS i_sort,
-           qi.total_units_needed AS qty, (p_by_level AND qs.confidence IS NOT DISTINCT FROM 'firm') AS firm
+           qi.total_units_needed AS qty, (qs.confidence IS NOT DISTINCT FROM 'firm') AS firm
       FROM quote_items qi
       JOIN quote_sections qs ON qs.id = qi.section_id
      WHERE qi.quote_id = p_quote_id AND qi.product_id IS NOT NULL AND qi.total_units_needed > 0
@@ -192,14 +192,16 @@ AS $function$
                                  ROWS UNBOUNDED PRECEDING) - s2.rem1)))
     FROM s2;
 $function$;
-REVOKE ALL ON FUNCTION public._booking_line_remaining(uuid, boolean) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public._booking_line_remaining(uuid, boolean) TO service_role;
+REVOKE ALL ON FUNCTION public._booking_line_remaining(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public._booking_line_remaining(uuid) TO service_role;
 
--- 3. The one-time switch-on (rule 7), logged and tagged.
+-- 3. The one-time switch-on (rule 7), logged and tagged. What is still owed is judged in the holds'
+-- own draw order (Maybe and blank lines before Firm ones), so a section the draws already covered
+-- stays blank instead of being tagged with nothing owed.
 WITH owed AS (
   SELECT DISTINCT r.section_id, q.is_planned
     FROM public.quotes q
-    CROSS JOIN LATERAL public._booking_line_remaining(q.id, false) r
+    CROSS JOIN LATERAL public._booking_line_remaining(q.id) r
    WHERE q.deleted_at IS NULL AND q.status IN ('sent', 'revised') AND r.remaining > 0
 ), marked AS (
   UPDATE public.quote_sections s
@@ -257,7 +259,7 @@ BEGIN
   -- Booked minus drawn per Firm line (draw order in _booking_line_remaining).
   FOR v_line IN
     SELECT r.product_id, r.needed_by_date, r.remaining
-      FROM _booking_line_remaining(p_quote_id, true) r
+      FROM _booking_line_remaining(p_quote_id) r
       JOIN quote_sections qs ON qs.id = r.section_id
      WHERE qs.confidence = 'firm' AND r.remaining > 0
      ORDER BY r.needed_by_date NULLS LAST, qs.sort_order, r.item_id
@@ -1328,6 +1330,13 @@ DECLARE
   v_new_status text;
   v_before jsonb;
   v_after jsonb;
+  v_levels_before jsonb;
+  v_levels_after jsonb;
+  -- Each section's level and switch-on tag (Mason, 2026-11-20 rule 6: another rep changes them only via Revise).
+  c_levels CONSTANT text := $lv$
+    SELECT COALESCE(jsonb_object_agg(s.id::text, jsonb_build_array(s.confidence, s.confidence_set_at_switch_on)), '{}'::jsonb)
+      FROM public.quote_sections s WHERE s.quote_id = $1
+  $lv$;
   -- The quote, its sections and their lines, without the columns a price change moves.
   c_snapshot CONSTANT text := $snap$
     SELECT jsonb_build_object(
@@ -1368,6 +1377,7 @@ BEGIN
     IF v_old_status IN ('sent', 'revised') THEN
       v_price_only := true;
       EXECUTE c_snapshot INTO v_before USING p_quote_id;
+      EXECUTE c_levels INTO v_levels_before USING p_quote_id;
       PERFORM set_config('crx.price_only_quote_save', p_quote_id::text, true);
     END IF;
   END IF;
@@ -1380,15 +1390,14 @@ BEGIN
     PERFORM set_config('crx.price_only_quote_save', '', true);
     SELECT status INTO v_new_status FROM quotes WHERE id = p_quote_id;
     EXECUTE c_snapshot INTO v_after USING p_quote_id;
+    EXECUTE c_levels INTO v_levels_after USING p_quote_id;
     IF v_after IS DISTINCT FROM v_before
        OR NOT (v_new_status = v_old_status OR (v_old_status = 'sent' AND v_new_status = 'revised')) THEN
       RAISE EXCEPTION 'QUOTE_PRICE_ONLY_FOR_OTHER_REPS: only the booking''s rep or an admin can change anything other than prices and Firm / Maybe / Just quoting'
         USING ERRCODE = 'P0001';
     END IF;
     -- Another rep changes a level only by revising the booking (rule 6).
-    IF v_new_status IS DISTINCT FROM 'revised' AND EXISTS (
-         SELECT 1 FROM quote_section_confidence_changes
-          WHERE quote_id = p_quote_id AND source = 'save' AND changed_at = now()) THEN
+    IF v_new_status IS DISTINCT FROM 'revised' AND v_levels_after IS DISTINCT FROM v_levels_before THEN
       RAISE EXCEPTION 'CONFIDENCE_VIA_REVISE: another rep changes Firm / Maybe / Just quoting only by revising the booking'
         USING ERRCODE = 'P0001';
     END IF;
@@ -1623,7 +1632,7 @@ BEGIN
   END IF;
   IF EXISTS (
     SELECT 1 FROM (VALUES
-        ('public._sync_planned_holds(uuid,uuid)', ARRAY['postgres', 'service_role'], '_booking_line_remaining(p_quote_id, true)'),
+        ('public._sync_planned_holds(uuid,uuid)', ARRAY['postgres', 'service_role'], '_booking_line_remaining(p_quote_id)'),
         ('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)', ARRAY['postgres'], 'INSERT INTO quote_section_confidence_changes'),
         ('public.save_quote(uuid,jsonb,jsonb,uuid,text)', ARRAY['authenticated', 'postgres', 'service_role'], '''confidence'', ''confidence_set_at_switch_on'''),
         ('public.run_data_integrity_sweep()', ARRAY['postgres', 'service_role'], 'only a sent or revised booking holds'),
@@ -1639,9 +1648,9 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'POSTFLIGHT: a function lost its change, owner, mode, search_path or grants';
   END IF;
-  IF has_function_privilege('authenticated', 'public._booking_line_remaining(uuid,boolean)', 'EXECUTE')
+  IF has_function_privilege('authenticated', 'public._booking_line_remaining(uuid)', 'EXECUTE')
      OR has_table_privilege('authenticated', 'public.quote_sections', 'INSERT,UPDATE,DELETE')
-     OR has_function_privilege('anon', 'public._booking_line_remaining(uuid,boolean)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public._booking_line_remaining(uuid)', 'EXECUTE')
      OR has_table_privilege('authenticated', 'public.quote_section_confidence_changes', 'INSERT,UPDATE,DELETE')
      OR has_table_privilege('anon', 'public.quote_section_confidence_changes', 'SELECT') THEN
     RAISE EXCEPTION 'POSTFLIGHT: the helper, the sections or the level log is open to signed-in or anonymous writers';

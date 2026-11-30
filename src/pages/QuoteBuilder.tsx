@@ -150,6 +150,10 @@ interface LocalSection {
   field_id: string | null;
   timing?: BookingTiming | null;
   confidence?: BookingConfidence | null;
+  /** Set by the one-time switch-on (Mason, 2026-11-20 rule 7) until a rep changes or reviews the level. */
+  confidence_set_at_switch_on?: boolean;
+  /** The rep tapped Mark reviewed: the next save clears the switch-on tag. */
+  confidence_reviewed?: boolean;
   items: LocalItem[];
 }
 
@@ -158,11 +162,16 @@ const TIMING_OPTIONS = [
   { value: 'in_season', label: 'In season' },
   { value: 'late_summer', label: 'Late summer' },
 ];
-// Likely is gone (Mason, 2026-11-20); the save refuses it. The picker's new look waits for design OK.
-const CONFIDENCE_OPTIONS = [
-  { value: 'firm', label: 'Firm' },
-  { value: 'maybe', label: 'Maybe' },
+// Booking levels (Mason, 2026-11-20): Firm, Maybe, or blank shown as Just quoting. Likely is gone.
+const CONFIDENCE_LEVELS: { value: BookingConfidence | null; label: string; help: string }[] = [
+  { value: 'firm', label: 'Firm', help: 'Buys and holds stock for this grower.' },
+  { value: 'maybe', label: 'Maybe', help: 'Counts in the Maybe planning total on Purchasing. Never holds or buys.' },
+  { value: null, label: 'Just quoting', help: 'Price only. Nothing is held or bought.' },
 ];
+const FIRM_DRAFT_HELP = 'Holds stock once this booking is sent. Nothing is held while it is a draft.';
+const confidenceLevel = (value: BookingConfidence | null | undefined) =>
+  CONFIDENCE_LEVELS.find((level) => level.value === (value ?? null)) ?? CONFIDENCE_LEVELS[2];
+const CONFIDENCE_BADGE: Record<string, 'success' | 'warning' | 'default'> = { firm: 'success', maybe: 'warning', quote: 'default' };
 
 type CalcMode = 'rate_acres' | 'units_direct';
 
@@ -1149,13 +1158,14 @@ export default function QuoteBuilder() {
     setActivePlannedHolds((data || []) as ActivePlannedHold[]);
   }, []);
 
+  // Firm sections of a sent or revised booking hold stock (Planned or not), so every saved booking shows its holds.
   useEffect(() => {
-    if (!isPlanned || !quoteId) {
+    if (!quoteId) {
       setActivePlannedHolds([]);
       return;
     }
     void loadActivePlannedHolds(quoteId);
-  }, [isPlanned, quoteId, loadActivePlannedHolds]);
+  }, [quoteId, status, loadActivePlannedHolds]);
 
   const loadQuoteEmailStatus = useCallback(async (targetQuoteNumber: string) => {
     // send-email records this quote reference as its attachment_name, not resource_id.
@@ -1535,6 +1545,7 @@ export default function QuoteBuilder() {
       field_id: s.field_id || null,
       timing: s.timing ?? null,
       confidence: s.confidence ?? null,
+      confidence_set_at_switch_on: s.confidence_set_at_switch_on === true,
       items: dbItems
         .filter((item) => item.section_id === s.id)
         .map((item) => {
@@ -2267,6 +2278,14 @@ export default function QuoteBuilder() {
     }));
   };
 
+  // A new level (or Mark reviewed) clears the section's "set at switch-on" tag on the next save.
+  const setSectionConfidence = (key: string, value: BookingConfidence | null) => {
+    setSections((prev) => prev.map((s) => (s._key === key ? { ...s, confidence: value, confidence_reviewed: true } : s)));
+  };
+  const markSectionConfidenceReviewed = (key: string) => {
+    setSections((prev) => prev.map((s) => (s._key === key ? { ...s, confidence_reviewed: true } : s)));
+  };
+
   const updateSectionField = (key: string, field: keyof LocalSection, value: string | null) => {
     setSections((prev) =>
       prev.map((s) => (s._key === key ? { ...s, [field]: value } : s))
@@ -2720,6 +2739,7 @@ export default function QuoteBuilder() {
       field_id: sec.field_id || null,
       timing: sec.timing ?? null,
       confidence: sec.confidence ?? null,
+      ...(sec.confidence_reviewed ? { confidence_reviewed: true } : {}),
       items: sec.items
         .filter((item) => item.product_id)
         .map((item) => {
@@ -3070,11 +3090,10 @@ export default function QuoteBuilder() {
             Sentry.captureException(holdErr, { tags: { source: 'mutation', action: 'create_planned_holds' } });
             toast('error', `The quote was saved, but its inventory holds could not be confirmed: ${sanitizeError(holdErr)}`);
           }
-        } else if (!isPlanned && wasPlanned) {
-          // save_quote synchronizes planned holds in the same database transaction;
-          // no second client-side table mutation or not-yet-live RPC is needed.
-          setWasPlanned(false);
-          setActivePlannedHolds([]);
+        } else {
+          // save_quote synchronizes the booking's holds (its Firm sections) in the same transaction.
+          if (wasPlanned) setWasPlanned(false);
+          await loadActivePlannedHolds(result);
         }
 
         if (!isEditing) {
@@ -3218,6 +3237,17 @@ export default function QuoteBuilder() {
       successMessage: 'PDF downloaded',
       sentryTag: 'download_quote_pdf',
     });
+  };
+
+  // Rule 8 (Mason, 2026-11-20): on Send or Revise, a section left Just quoting gets a reminder that
+  // it won't reserve or buy stock. It never blocks: Continue runs the action.
+  const [levelReminder, setLevelReminder] = useState<{ verb: string; names: string[]; run: () => void } | null>(null);
+  const withLevelReminder = (verb: string, run: () => void) => {
+    const names = sections
+      .filter((sec) => !sec.confidence && sec.items.some((item) => item.product_id))
+      .map((sec) => sec.section_name || 'Untitled section');
+    if (names.length === 0) run();
+    else setLevelReminder({ verb, names, run });
   };
 
   const handleReviseQuote = async () => {
@@ -4713,7 +4743,7 @@ export default function QuoteBuilder() {
       onAction: () => { setRevertReason(''); setShowRevertModal(true); }, disabled: reverting,
     }] : []),
     // The phone top bar has no room for secondaries, so they join the menu there.
-    ...(isPhone && showRevise ? [{ id: 'revise', label: revising ? 'Revising…' : 'Revise quote', icon: <Pencil className="w-4 h-4" />, onAction: handleReviseQuote, disabled: revising }] : []),
+    ...(isPhone && showRevise ? [{ id: 'revise', label: revising ? 'Revising…' : 'Revise quote', icon: <Pencil className="w-4 h-4" />, onAction: () => withLevelReminder('Revise', () => { void handleReviseQuote(); }), disabled: revising }] : []),
     ...(isPhone && showCreateOrder && primary !== 'createOrder' ? createOrderItems.map((item) => ({ ...item, group: 'Draw from booking' })) : []),
     ...(canCloseApplied ? [{
       id: 'close-applied', label: 'Close as applied (we applied the product)', icon: <CheckCircle className="w-4 h-4" />, group: 'Close this booking',
@@ -4920,7 +4950,7 @@ export default function QuoteBuilder() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {showRevise && (
-                <Button variant="secondary" icon={<Pencil className="w-4 h-4" />} onClick={handleReviseQuote} loading={revising} className={tall}>
+                <Button variant="secondary" icon={<Pencil className="w-4 h-4" />} onClick={() => withLevelReminder('Revise', () => { void handleReviseQuote(); })} loading={revising} className={tall}>
                   Revise quote
                 </Button>
               )}
@@ -5140,12 +5170,12 @@ export default function QuoteBuilder() {
           <div className="flex items-start justify-between gap-3 self-start rounded-lg border border-gray-200 px-3.5 py-1">
             <Switch
               label="Planned program"
-              description="Holds product for a grower who hasn't committed yet."
+              description="Needed to schedule spray jobs. Stock is held by Firm sections."
               isSelected={isPlanned}
               onChange={setIsPlanned}
               isDisabled={formLocked || (!canEdit && isEditing)}
             />
-            <HelpTip text="Mark as Planned if the customer intends to buy but hasn't committed yet. This reserves inventory with a hold so it's not sold to someone else. Set the Needed By date so you can forecast when product will move." className="mt-2" />
+            <HelpTip text="Turn on to schedule spray jobs from this booking. It no longer holds stock: Firm sections of a sent booking do. Set the Needed By date so you can forecast when product will move." className="mt-2" />
           </div>
           <label className="flex flex-col gap-1 text-sm font-medium text-secondary">
             Note at the top of the quote
@@ -5608,6 +5638,15 @@ export default function QuoteBuilder() {
                 className="min-w-0 flex-1 md:flex-none md:w-56 h-11 md:h-10 -ml-1.5 px-1.5 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                 placeholder="Section name"
               />
+              {/* The section's level, so a long booking can be scanned collapsed. Internal: hidden in Customer view. */}
+              {/* On a phone the badge gets its own row under the name, so the name keeps its width. */}
+              {!customerView && (
+                <div className="max-md:order-[9998] max-md:w-full max-md:pl-11">
+                  <Badge variant={CONFIDENCE_BADGE[sec.confidence ?? 'quote']} dot normalCase>
+                    {confidenceLevel(sec.confidence).label}
+                  </Badge>
+                </div>
+              )}
               <div className="order-last md:order-none w-full md:w-auto flex flex-wrap items-center gap-2">
                 <div className="flex w-full sm:w-auto items-center gap-2">
                   <span className="text-xs text-secondary whitespace-nowrap">Field</span>
@@ -5669,9 +5708,9 @@ export default function QuoteBuilder() {
                   Job {sectionJobs[sec.id].job_number} was scheduled from this section. Its products, quantities, prices, needed-by date and field stay as booked; a new name or notes here does not change the job, so change those on the job too.
                 </p>
               )}
-              {/* Planning picks feed the purchasing plan on every booking; only a Planned booking holds stock. */}
-              <div className="order-last w-full flex flex-wrap items-start gap-x-6 gap-y-1">
-                <div className="w-full sm:w-52">
+              {/* Planning picks feed the purchasing plan on every booking; Firm sections of a sent booking hold stock. */}
+              <div className="order-last w-full flex flex-wrap items-start gap-x-3 sm:gap-x-6 gap-y-2">
+                <div className="min-w-0 flex-1 basis-36 sm:flex-none sm:w-52">
                   <div className="mb-1 flex items-center gap-1 text-sm font-medium text-secondary">
                     Needed by
                     <HelpTip text="When the customer needs the product, not when the quote expires. Used for inventory forecasting and delivery scheduling." />
@@ -5683,7 +5722,7 @@ export default function QuoteBuilder() {
                     disabled={planningLocked || Boolean(sec.id && sectionJobs[sec.id] && sectionJobs[sec.id].status !== 'cancelled')}
                   />
                 </div>
-                <div className="w-full sm:w-40">
+                <div className="min-w-0 flex-1 basis-36 sm:flex-none sm:w-40">
                   <Select
                     id={`section-timing-${sec._key}`}
                     label="Timing"
@@ -5695,22 +5734,50 @@ export default function QuoteBuilder() {
                   />
                 </div>
                 {/* Internal rating: hidden in Customer view, like costs. */}
-                {!customerView && (
-                  <div className="w-full sm:w-40">
-                    <Select
-                      id={`section-confidence-${sec._key}`}
-                      label="Confidence"
-                      placeholder="Not set"
-                      options={CONFIDENCE_OPTIONS}
-                      value={sec.confidence ?? ''}
-                      onChange={(e) => updateSectionField(sec._key, 'confidence', e.target.value || null)}
-                      disabled={planningLocked}
-                    />
-                  </div>
-                )}
+                {!customerView && (() => {
+                  const level = confidenceLevel(sec.confidence);
+                  const help = level.value === 'firm' && currentStatus === 'draft' ? FIRM_DRAFT_HELP : level.help;
+                  const labelId = `section-confidence-label-${sec._key}`;
+                  const helpId = `section-confidence-help-${sec._key}`;
+                  const tagId = `section-confidence-tag-${sec._key}`;
+                  // Another rep may change a level once the booking is revised (Mason, 2026-11-20 rule 6).
+                  const locked = editLocked;
+                  return (
+                    <div className="w-full sm:w-auto sm:flex-1 sm:basis-72 sm:max-w-[360px]">
+                      <span id={labelId} className="mb-1 block text-sm font-medium text-secondary">Confidence</span>
+                      <div role="radiogroup" aria-labelledby={labelId} aria-describedby={helpId}
+                        className={`grid grid-cols-[1fr_1fr_1.3fr] rounded-lg border border-gray-400 bg-white ${locked ? 'opacity-60' : ''}`}>
+                        {CONFIDENCE_LEVELS.map((option) => {
+                          const checked = (sec.confidence ?? null) === option.value;
+                          return (
+                            <label key={option.label}
+                              className={`relative flex min-h-11 md:min-h-10 items-center justify-center whitespace-nowrap px-2 text-sm first:rounded-l-[7px] last:rounded-r-[7px] [&:not(:first-child)]:border-l [&:not(:first-child)]:border-gray-400 has-[:focus-visible]:z-[1] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-nav-dark ${checked ? 'bg-crx-green-light font-semibold text-crx-green shadow-[inset_0_0_0_2px_var(--color-crx-green)]' : 'font-medium text-nav-dark'} ${locked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                              <input type="radio" name={`section-confidence-${sec._key}`} className="absolute opacity-0 pointer-events-none"
+                                checked={checked} disabled={locked}
+                                onChange={() => setSectionConfidence(sec._key, option.value)} />
+                              <span>{option.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <p id={helpId} className={`mt-1 text-xs ${level.value === 'firm' && currentStatus === 'draft' ? 'text-amber-800' : 'text-secondary'}`}>{help}</p>
+                      {sec.confidence_set_at_switch_on && !sec.confidence_reviewed && (
+                        <div className="flex flex-wrap items-center gap-x-1 text-xs text-blue-800">
+                          <span id={tagId}>Set at switch-on.</span>
+                          <Button variant="ghost" size="sm" showChevron={false} disabled={locked}
+                            aria-describedby={tagId} aria-label={`Mark reviewed: ${sec.section_name || 'section'}`}
+                            onClick={() => markSectionConfidenceReviewed(sec._key)} className="min-h-11 md:min-h-10 text-xs">
+                            Mark reviewed
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {/* Holds have one row per quote item; this per-section view aggregates the quote's matching rows for each product. */}
-                {isPlanned && quoteId && activePlannedHolds.length > 0 && (
-                  <div className="sm:pt-8 flex flex-col items-start gap-0.5 text-xs text-secondary">
+                {/* Only Firm sections hold stock, so only they show the booking's holds. */}
+                {quoteId && sec.confidence === 'firm' && activePlannedHolds.length > 0 && (
+                  <div className="sm:pt-7 flex flex-col items-start gap-0.5 text-xs text-secondary">
                     {Array.from(new Set(sec.items.map((item) => item.product_id).filter(Boolean))).map((productId) => {
                       const holds = activePlannedHolds.filter((candidate) => candidate.product_id === productId);
                       if (holds.length === 0) return null;
@@ -6447,7 +6514,7 @@ export default function QuoteBuilder() {
             <Button
               variant={previewNeedsSave ? 'secondary' : 'primary'}
               icon={<Send className="w-4 h-4" />}
-              onClick={handleEmailToGrower}
+              onClick={() => withLevelReminder('Email', () => { void handleEmailToGrower(); })}
               loading={emailingGrower}
               disabled={emailBlockedReason !== null}
               aria-describedby={emailBlockedReason ? 'quote-email-blocked-reason' : undefined}
@@ -6460,10 +6527,12 @@ export default function QuoteBuilder() {
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={async () => {
-                  setMarkingPresented(true);
-                  try { await handleMarkPresented(); } finally { setMarkingPresented(false); }
-                }}
+                onClick={() => withLevelReminder('Mark as presented', () => {
+                  void (async () => {
+                    setMarkingPresented(true);
+                    try { await handleMarkPresented(); } finally { setMarkingPresented(false); }
+                  })();
+                })}
                 loading={markingPresented}
                 disabled={status !== 'draft' && status !== 'revised'}
                 className="min-h-11 flex-1 whitespace-nowrap md:min-h-10"
@@ -6687,6 +6756,18 @@ export default function QuoteBuilder() {
         variant="info"
         icon={ShoppingCart}
         loading={bookingAsOrder || converting}
+      />
+
+      <ConfirmModal
+        open={levelReminder !== null}
+        onClose={() => setLevelReminder(null)}
+        onConfirm={() => { const pending = levelReminder; setLevelReminder(null); pending?.run(); }}
+        title={`${levelReminder?.verb ?? 'Send'} with ${levelReminder?.names.length === 1 ? '1 section' : `${levelReminder?.names.length ?? 0} sections`} just quoting?`}
+        message={`${levelReminder?.names.length === 1 ? "This section is just a quote and won't reserve or buy stock" : "These sections are just a quote and won't reserve or buy stock"}: ${levelReminder?.names.join(', ') ?? ''}. Set ${levelReminder?.names.length === 1 ? 'it' : 'them'} to Firm or Maybe first if the grower is counting on ${levelReminder?.names.length === 1 ? 'it' : 'them'}.`}
+        confirmLabel={levelReminder?.verb ?? 'Continue'}
+        cancelLabel="Go back"
+        variant="warning"
+        icon={AlertTriangle}
       />
 
       <ConfirmModal

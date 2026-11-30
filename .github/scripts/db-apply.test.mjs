@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { stagingLiquidDensityMigration } from './db-apply.mjs';
+import { stagingLiquidDensityMigration, stagingStockSplitMigration } from './db-apply.mjs';
 import { planMigrations, dollarTag, wrapperSql, isNoTransaction, stampProblems, refuseTarget, urlRef, fileProblems, sqlSkeleton, ledgerDrift, schemaDiff, applyUserProblem, realStamp, planRestamps, restampPairs, restampSql, unmatchedRestamps, migrationChanges, renameTargetProblem, oneShotListProblems, oneShotStops, ONE_SHOT_STOPS } from './db-apply.mjs';
 
 const f = (stems) => stems.map((s) => `${s}.sql`);
@@ -79,6 +79,38 @@ test('only the verified staging transaction for the activation sets context befo
   assert.throws(() => stagingLiquidDensityMigration([stem, restamped], () => text), /more than one/);
   assert.throws(() => stagingLiquidDensityMigration([stem], () => '-- crx: no-transaction'), /must run in its ledger transaction/);
   assert.throws(() => stagingLiquidDensityMigration([stem], () => text, new Set([stem])), /must run in its ledger transaction/);
+});
+
+test('only the named stock split uses its verified staging marker and checks its functions before recording', () => {
+  const stem = '20270315200000_staging_fixture_stock_split';
+  const restamped = '20270315210000_staging_fixture_stock_split';
+  const text = 'SELECT 1;\n';
+  const targetRef = 'fsnjredpmakbmhwowjjt';
+  const marker = "SET LOCAL crx.product_setup_split_staging_project = 'fsnjredpmakbmhwowjjt';";
+  const args = { stem, text, run: true, sha: 'a'.repeat(64), targetRef, tag: '$file$' };
+  for (const name of [stem, restamped]) {
+    const sql = wrapperSql({ ...args, stem: name });
+    const check = sql.indexOf('STAGING_STOCK_SPLIT_INSTALL_INCOMPLETE');
+    assert.ok(sql.includes(`\n${marker}\n${text}`));
+    assert.ok(check > sql.indexOf(text) && check < sql.indexOf('INSERT INTO supabase_migrations'));
+    assert.ok(!sql.includes('crx.liquid_weight_staging_project'));
+    assert.deepEqual(stagingStockSplitMigration([name], () => text), {
+      stem: name,
+      replayContext: `SELECT set_config('crx.apply_tx', txid_current()::text, true); ${marker}`,
+    });
+  }
+  for (const overrides of [
+    { run: false }, { stem: stem + '_extra' }, { stem: '20270312233100_enable_liquid_density_review' },
+    { targetRef: undefined }, { targetRef: 'rhyzpcqhnizqbxphqdkr' }, { targetRef: 'local' },
+  ]) {
+    const sql = wrapperSql({ ...args, ...overrides });
+    assert.ok(!sql.includes(marker));
+    assert.ok(!sql.includes('STAGING_STOCK_SPLIT_INSTALL_INCOMPLETE'));
+  }
+  assert.equal(stagingStockSplitMigration([stem + '_extra'], () => text), null);
+  assert.throws(() => stagingStockSplitMigration([stem, restamped], () => text), /more than one/);
+  assert.throws(() => stagingStockSplitMigration([stem], () => '-- crx: no-transaction'), /must run in its ledger transaction/);
+  assert.throws(() => stagingStockSplitMigration([stem], () => text, new Set([stem])), /must run in its ledger transaction/);
 });
 
 test('fileProblems: UTF-8 only, no BOM, no own transaction control, no psql backslash commands', () => {

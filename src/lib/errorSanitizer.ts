@@ -73,6 +73,11 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was changed. This request was cleared after it got stuck. Check the record, then enter it again as a new request if it is still needed'],
   [/^IDEMPOTENCY_(?:RESULT_INVALID|RECEIPT_MISSING)\b/,
    'Nothing was changed now: the outcome of this request could not be confirmed. Refresh the page before trying again'],
+  // allocate_payment (20270316150000): the whole payment rolled back.
+  [/^STALE_INVOICE_LIST:/, "Nothing was saved. This customer's open invoices changed since the payment was allocated. Reload the invoices and allocate it again"],
+  [/^STALE_INVOICE_LIST_INVALID\b/, 'Nothing was saved. The invoice list could not be checked. Reload the page and enter the payment again'],
+  // save_invoice (20270408120000): the invoice was posted, voided or cancelled after it was opened.
+  [/^INVOICE_SAVE_NOT_DRAFT\b/, 'Nothing was saved. This invoice was posted or changed by someone else after you opened it. Reload it to see the current version'],
   // Delivery edit "Unassigned" (20270225170000, 20270226163000): the whole edit rolled back.
   [/^DRIVER_CHANGED\b/, 'Nothing was saved. The driver was changed since you opened this form. The page now shows the current driver; edit again if needed'],
   [/^DRIVER_CLEAR_STARTED\b/, 'Nothing was saved. This delivery has started, so it cannot be unassigned. The page now shows it; pick another driver if needed'],
@@ -192,6 +197,20 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    "Nothing was changed. This draft can't be edited (it's part of a field split, or a Bill Split payer's draft with a product line that has no quantity), so its discount can't change. Void the group and redraft it"],
   [/^BILLING_M4_OFF\b/,
    "Nothing was changed. Sales tax and standing discounts aren't switched on yet; they turn on with commission"],
+  [/^ORDER_REP_ADMIN_ONLY\b/,
+   "Nothing was changed. Only an admin can change a sale's rep"],
+  [/^ORDER_REP_NOT_A_REP\b/,
+   'Nothing was changed. Pick an active sales rep, or no rep'],
+  [/^ORDER_REP_BILLED\b/,
+   "Nothing was changed. This sale is already billed, so its rep can't change. Void and reissue its invoices to change it"],
+  [/^ORDER_REP_DRAFTS_OPEN\b/,
+   "Nothing was changed. Void this sale's draft invoices first, then change the rep"],
+  [/^ORDER_REP_STALE\b/,
+   'Nothing was changed. This sale changed since you opened it. Reload it, then change the rep'],
+  [/^ORDER_REP_NOT_FOUND\b/,
+   "Nothing was changed. That sale no longer exists. Refresh the page"],
+  [/^ORDER_REP_ORDER_CLOSED\b/,
+   "Nothing was changed. A cancelled or voided sale can't change its rep"],
   [/^BILL_SPLIT_SLIVER_LOCKED\b/,
    "Nothing was saved. This payer's draft has a product line with no quantity, so it can't be edited. Post it as drafted, or void the group"],
   [/^BILL_SPLIT_CUSTOMER_INACTIVE\b/,
@@ -578,6 +597,13 @@ export function sanitizeError(error: unknown): string {
   // 20270224100000): the server sentence says what is wrong.
   const deliveryLineRule = message.match(/^(?:DELIVERY_LINE_NOT_ON_ORDER|DELIVERY_LINE_PRODUCT_MISMATCH|DELIVERY_LINE_UNIT_MISMATCH|DELIVERY_LINE_DUPLICATE|DELIVERY_ORDER_LOCKED|DELIVERY_OVER_ORDER|ORDER_LINE_BELOW_DELIVERIES|ORDER_LINE_QUANTITY_NOT_FINITE|ORDER_LINE_CHECK_ISOLATION):\s*(.+)$/s);
   if (deliveryLineRule) return `Nothing was saved. ${deliveryLineRule[1].trim()}`;
+  // Cancel Remaining (A3, 20270407110000): a Started load, or open commission shares that don't add to 100%. The server
+  // sentence names the load and its driver (or the order) and says what to do, so it is kept.
+  const cancelRemaining = message.match(/^(?:ORDER_LOAD_OUT|COMMISSION_SPLIT_INVALID): ((?:delivery|deliveries|the open commission shares on order) .+)$/s);
+  if (cancelRemaining) {
+    const sentence = cancelRemaining[1].trim();
+    return `Nothing was changed. ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+  }
   // New Delivery's older cross-load check (20260518010000): its text carries a raw line id, so say it in words.
   const overActive = message.match(/^ITEM_OVER_REMAINING_INCL_ACTIVE:.*? has (\S+) units on other active deliveries; only (\S+) available/s);
   if (overActive) {

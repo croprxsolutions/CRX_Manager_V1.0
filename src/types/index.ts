@@ -3,7 +3,8 @@ import type { Database, Json } from './supabase';
 // Canonical generated row shape for the append-only financial audit ledger.
 export type FinancialAuditLog = Database['public']['Tables']['financial_audit_log']['Row'];
 
-export type UserRole = 'admin' | 'sales_rep' | 'driver' | 'applicator';
+// office: billing staff (M8). Bills and takes payments for every customer; never sees cost or margin.
+export type UserRole = 'admin' | 'sales_rep' | 'driver' | 'applicator' | 'office';
 export type ProductForm = 'liquid' | 'dry' | 'seed' | 'each';
 export type SalesSheetFormat = 'pdf' | 'csv';
 export type ContainerType = 'Jug' | 'Drum' | 'Pallet' | 'Mini-Bulk' | 'Shuttle' | 'Bag' | 'Tote' | 'Ea' | 'Jar';
@@ -863,11 +864,14 @@ export interface QuoteSection {
   /** 20270127110000; absent before that migration. */
   timing?: BookingTiming | null;
   confidence?: BookingConfidence | null;
+  /** True while the level is the one the one-time switch-on set (until a rep changes or reviews it). */
+  confidence_set_at_switch_on?: boolean;
 }
 
 /** A booking section's timing and confidence picks (quote_sections CHECKs, 20270127110000). */
 export type BookingTiming = 'pre_plant' | 'in_season' | 'late_summer';
-export type BookingConfidence = 'firm' | 'likely' | 'maybe';
+/** NULL = Just quoting (counts nothing). Firm buys and holds once sent; Maybe is a planning total only. */
+export type BookingConfidence = 'firm' | 'maybe';
 
 /** The last price charged to a customer for one product (get_last_charged_prices, To-Do 0.3). */
 export interface LastChargedPrice {
@@ -4678,6 +4682,8 @@ export interface InventoryCostRow {
   sku: string | null;
   category: string | null;
   vendor: string | null;
+  /** Stock location of this row; null for an active product with no stock record. */
+  location: string | null;
   quantity_available: number;
   quantity_prebooked: number;
   net_available: number;
@@ -5388,6 +5394,11 @@ export interface BelowCostApprovalDetail {
   more_count: number;
   /** The whole save's shortfall in cents, listed lines and the rest; null when not sent. */
   total_shortfall_cents: number | null;
+  /**
+   * Fingerprint (32 lowercase hex) of the below-cost list this refusal showed (#2617); null when
+   * not sent (an older database, or blend's $0-line prompt). The approved retry sends it back.
+   */
+  shown: string | null;
 }
 
 export interface BelowCostLine {

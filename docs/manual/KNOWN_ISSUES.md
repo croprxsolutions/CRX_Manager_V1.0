@@ -1,6 +1,6 @@
 # Known Issues — what is open today
 
-**Last verified:** 2026-11-25 for the live ledger only (latest live row `20261124070916`); KI-30 EPA numbers 2026-11-09; other evidence retains its stated dates. Triage 2026-11-22: see changelog.d.
+**Last verified:** 2026-11-30 for the live ledger only (latest live row `20261128193152`); KI-30 EPA numbers 2026-11-09; other evidence retains its stated dates. Triage 2026-11-22: see changelog.d.
 
 **WP-PM-3 local candidate source review: 2026-11-02.** WP-PM-3 (`20261103100000_product_active_guard`) was applied live 2026-11-02; KI-89–KI-91 closed 2026-11-08 and KI-92 closed 2026-11-10 (see the closed list).
 
@@ -353,7 +353,7 @@ with visible quantity, saved units, stock and invoice reconciled.
 |---|---|---|---|---|---|
 | #2018 | LOW | On staging, not live | Drivers saw an empty Available deliveries card; the card now loads open deliveries through get_available_deliveries_for_driver (#2165, on staging). Issue closed. | Agent (unassigned) | R-16 |
 | #2097 | MED | Check first | Stock held for a grower could release early. The expiry job does skip quotes with quantity_drawn > 0, so the described gap was not reproduced. | Taha (to 2026-12-15) | W2-45 |
-| #2065 | MED | Mason decision | Closing short releases holds and purchasing demand; needs Mason's rule (booking's rep or admin only). Guard currently blocks reps only when a live job exists. | Mason decision | D-01 |
+| #2065 | MED | Fix in review | Closing short releases holds and purchasing demand. Mason's rule (2026-11-21): only the booking's rep or an admin closes it short (or as applied). Migration `20270317180000` (not on staging yet) adds that rule, and also refuses closing as applied while a spray job is scheduled or in progress (release #1990 Sol r54 HIGH 2). | Taha (to 2026-12-15) | D-01 |
 | #1960 | LOW | Check first | An old retried save may not get section ids back. | Taha (to 2026-12-15) | W3-50 |
 
 ---

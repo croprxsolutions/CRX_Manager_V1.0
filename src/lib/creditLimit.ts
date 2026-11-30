@@ -1,5 +1,5 @@
 import { assertRpcResult, supabase } from './db';
-import { notifyCreditLimitExceeded } from './notificationTriggers';
+import { logNotificationFailure, notifyCreditLimitExceeded } from './notificationTriggers';
 import { Sentry } from './sentry';
 
 interface CreditLimitCheck {
@@ -35,5 +35,49 @@ export async function warnIfOverCreditLimit(
     toast('warning', `Credit limit warning: ${cl.farm_name} outstanding AR ${fmtUsd(cl.outstanding_ar ?? 0)} exceeds limit ${fmtUsd(cl.credit_limit ?? 0)}`);
     // notifyCreditLimitExceeded catches its own errors, so this cannot reject into the caller.
     void notifyCreditLimitExceeded(cl.farm_name ?? 'Unknown', cl.outstanding_ar ?? 0, cl.credit_limit ?? 0, customerId);
+  }
+}
+
+export async function warnIfSavedDirectOrderOverCreditLimit(
+  customerId: string | null | undefined,
+  orderKey: string,
+  markerFailed: boolean | undefined,
+  toast: (variant: 'warning', message: string) => void,
+): Promise<void> {
+  if (!customerId) return;
+  const reportFailure = (error: unknown) => {
+    void logNotificationFailure('credit_limit_exceeded', error, 'customer', customerId);
+  };
+
+  try {
+    let credit: CreditLimitCheck | null = null;
+    if (!markerFailed) {
+      const sendNotice = async () => {
+        const result = await supabase.rpc('send_direct_order_credit_notice', { p_idempotency_key: orderKey });
+        return result;
+      };
+      let notice = await sendNotice();
+      // PostgREST leaves the code empty if the transport did not return a response.
+      if (notice.error?.code === '') notice = await sendNotice();
+      if (notice.error) reportFailure(notice.error);
+      if (!notice.error && notice.data !== null) {
+        const checked = assertRpcResult<CreditLimitCheck & { notice_failed?: boolean }>(notice.data, 'send_direct_order_credit_notice');
+        credit = checked;
+        if (checked.notice_failed) reportFailure(new Error('Saved order credit notice could not be sent'));
+      }
+    } else {
+      reportFailure(new Error('Order saved without credit notice authority'));
+    }
+
+    if (!credit) {
+      const { data, error } = await supabase.rpc('check_customer_credit_limit', { p_customer_id: customerId });
+      if (!error && data !== null) credit = assertRpcResult<CreditLimitCheck>(data, 'check_customer_credit_limit');
+    }
+    if (credit?.exceeded) {
+      const fmtUsd = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
+      toast('warning', `Credit limit warning: ${credit.farm_name} outstanding AR ${fmtUsd(credit.outstanding_ar ?? 0)} exceeds limit ${fmtUsd(credit.credit_limit ?? 0)}`);
+    }
+  } catch {
+    // Credit checks cannot turn a saved order into a failed save.
   }
 }

@@ -253,14 +253,16 @@ function computedScriptAfterRuntime(segment, match) {
 // One exception (2026-11-30 retro, Mason): inside a `grep` with no command
 // substitution, a single-quoted pattern that holds the text after other
 // characters is literal search text, never the flag, so it is set aside. Only
-// for a one-line command with no `#`: the segment splitter does not know shell
-// comments, so a quote in one could fold later lines into the grep (Codex P1).
+// when everything outside single quotes is plain text (one line; no `$ " \ #`,
+// backtick or bracket): then the quote boundaries have one reading, and a
+// comment, `$'…'` or escaped quote cannot fold another command into the grep
+// (Codex P1 x2 on PR #2803).
 const NO_VERIFY = "--no-verify";
+const PLAIN_OUTSIDE_QUOTES = /^[A-Za-z0-9_ \t./:=,+@~|;&>*-]*$/;
 function usesNoVerify(text) {
-  const exemptable = !/[#\r\n]/.test(text);
+  const exemptable = PLAIN_OUTSIDE_QUOTES.test(text.replace(/'[^']*'/g, ""));
   const kept = splitShellSegments(text).map((segment) => (
-    exemptable &&
-    segmentHead(segment) === "grep" && !/\$\(|`|\$\{|[<>]\(/.test(segment)
+    exemptable && segmentHead(segment) === "grep"
       ? segment.replace(/'([^']*)'/g, (span, body) => (body.includes(NO_VERIFY) && !body.startsWith(NO_VERIFY) ? "''" : span))
       : segment
   )).join("\n");

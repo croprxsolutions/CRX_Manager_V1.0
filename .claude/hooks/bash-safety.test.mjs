@@ -130,6 +130,11 @@ for (const command of [
   "grep 'x' f # it's\ngit commit --no-verify -m 'a--no-verify'",
   "grep 'a--no-verify' f\ngit commit --no-verify",
   "grep 'a--no-verify' f # note; git commit --no-verify",
+  // Quoting the splitter could misread (Codex P1 on f7924c28d).
+  "grep $'it\\'s' f; git commit --no-verify -m 'a--no-verify'",
+  "grep \"it's\" f; git commit --no-verify; echo 'a--no-verify'",
+  "grep it\\'s f; git commit --no-verify; echo 'a--no-verify'",
+  "grep 'a--no-verify' $(git commit --no-verify)",
   "npm install --no-verify-ssl",
 ]) ok(checkDangerousCommand(command), `--no-verify blocked: ${command}`);
 for (const command of [

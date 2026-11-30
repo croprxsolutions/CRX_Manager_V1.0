@@ -21,6 +21,9 @@ DECLARE
   v_kind text;
   v_fixture record;
   v_mismatch record;
+  v_restriction text;
+  v_customer uuid;
+  v_overflow text := 'Invented Split Overflow ' || v_tag;
   v_preview jsonb;
   v_done jsonb;
 BEGIN
@@ -142,7 +145,6 @@ BEGIN
   END IF;
   RESET ROLE;
   UPDATE public.purchase_order_items SET quantity_ordered = 60 WHERE id = v_line;
-  RESET ROLE;
   UPDATE public.products SET container_size = 10 WHERE id = v_target;
   SET LOCAL ROLE authenticated;
   IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
@@ -175,21 +177,53 @@ BEGIN
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM <> 'STAGING_SPLIT_REQUEST_KEY_REQUIRED' THEN RAISE; END IF;
   END;
-  RESET ROLE;
-  UPDATE public.inventory SET quantity_prebooked = 1 WHERE product_id = v_source;
-  SET LOCAL ROLE authenticated;
-  IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: committed stock offered for split';
-  END IF;
-  BEGIN
-    PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-split');
-    RAISE EXCEPTION 'SMOKE_FAIL: committed stock split';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM <> 'STAGING_SPLIT_STOCK_NOT_UNCOMMITTED' THEN RAISE; END IF;
-  END;
-  RESET ROLE;
-  UPDATE public.inventory SET quantity_prebooked = 0 WHERE product_id = v_source;
-  SET LOCAL ROLE authenticated;
+  -- Each nested transaction restores the valid fixture before the next case.
+  FOREACH v_restriction IN ARRAY ARRAY['prebooked', 'on order', 'stocked destination', 'active hold',
+      'prior movement', 'overflow warehouse', 'extra receipt', 'missing Derecho lot'] LOOP
+    BEGIN
+      RESET ROLE;
+      CASE v_restriction
+        WHEN 'prebooked' THEN
+          UPDATE public.inventory SET quantity_prebooked = 1 WHERE product_id = v_source;
+        WHEN 'on order' THEN
+          UPDATE public.inventory SET quantity_on_order = 1 WHERE product_id = v_source;
+        WHEN 'stocked destination' THEN
+          INSERT INTO public.inventory (product_id,location,quantity_available) VALUES (v_target,'Main Warehouse',1);
+        WHEN 'active hold' THEN
+          INSERT INTO public.customers (farm_name) VALUES ('Invented Split Customer ' || v_tag) RETURNING id INTO v_customer;
+          INSERT INTO public.inventory_holds (product_id,customer_id,quantity,hold_type,source_id,created_by,is_active)
+            VALUES (v_source,v_customer,1,'job',v_receipt,v_admin,true);
+        WHEN 'prior movement' THEN
+          INSERT INTO public.inventory_transactions (product_id,transaction_type,quantity,to_location,notes,performed_by)
+            VALUES (v_source,'adjusted',1,'Main Warehouse','Synthetic movement check',v_admin);
+        WHEN 'overflow warehouse' THEN
+          INSERT INTO public.warehouses (name,is_active) VALUES (v_overflow,true);
+          INSERT INTO public.inventory (product_id,location,quantity_available) VALUES (v_target,v_overflow,0);
+        WHEN 'extra receipt' THEN
+          INSERT INTO public.receiving_records (purchase_order_id,po_item_id,product_id,quantity_received,received_by,lot_number)
+            SELECT purchase_order_id,po_item_id,v_source,1,v_admin,'FAKE-EXTRA-' || v_tag
+            FROM public.receiving_records WHERE id = v_derecho_receipt;
+        WHEN 'missing Derecho lot' THEN
+          UPDATE public.receiving_records SET lot_number = 'FAKE-UNMATCHED-' || v_tag WHERE id = v_derecho_receipt;
+      END CASE;
+      SET LOCAL ROLE authenticated;
+      IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: % offered for split', v_restriction;
+      END IF;
+      BEGIN
+        PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,
+          (SELECT quantity_available FROM public.inventory WHERE product_id = v_source AND location = 'Main Warehouse'),
+          v_tag || '-split');
+        RAISE EXCEPTION 'SMOKE_FAIL: % accepted for split', v_restriction;
+      EXCEPTION WHEN raise_exception OR no_data_found THEN
+        IF v_restriction = 'missing Derecho lot' AND SQLSTATE = 'P0002' THEN NULL;
+        ELSIF SQLERRM <> 'STAGING_SPLIT_STOCK_NOT_UNCOMMITTED' THEN RAISE;
+        END IF;
+      END;
+      RAISE SQLSTATE 'P5601' USING MESSAGE = 'Rollback stock-eligibility smoke case';
+    EXCEPTION WHEN SQLSTATE 'P5601' THEN NULL;
+    END;
+  END LOOP;
   BEGIN
     PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,99,v_tag || '-split');
     RAISE EXCEPTION 'SMOKE_FAIL: stale quantity accepted';

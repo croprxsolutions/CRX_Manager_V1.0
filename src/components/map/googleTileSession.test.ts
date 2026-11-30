@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getGoogleTileViewport, getGoogleTileSession, googleTileTemplate, loadGoogleTile } from './googleTileSession';
+import { getGoogleTileViewport, getGoogleTileSession, googleTileTemplate, loadGoogleTile, snapToTileGrid } from './googleTileSession';
 
 const now = 1_800_000_000_000;
 const bounds = { north: 43, south: 42, east: -92, west: -93 };
+// The tile-grid box Google is told about for `bounds` at zoom 12.
+const aligned = snapToTileGrid(bounds, 12);
 
 function sessionReply(session: string, expiry = now + 600_000) {
   return Response.json({ session, expiry: String(expiry / 1000), tileWidth: 256, tileHeight: 256 });
@@ -94,7 +96,7 @@ describe('Google hybrid tile sessions', () => {
     const url = new URL(String(request));
     expect(url.origin + url.pathname).toBe('https://tile.googleapis.com/tile/v1/viewport');
     expect(Object.fromEntries(url.searchParams)).toEqual({
-      key: 'synthetic-credit', session: 'viewport-session', zoom: '12', north: '43', south: '42', east: '-92', west: '-93',
+      key: 'synthetic-credit', session: 'viewport-session', zoom: '12', north: String(aligned.north), south: String(aligned.south), east: String(aligned.east), west: String(aligned.west),
     });
     fetchMock.mockResolvedValueOnce(Response.json({ error: { errors: [{ reason: 'expired' }] } }, { status: 400 }));
     await expect(getGoogleTileViewport('synthetic-credit', session, 12, bounds)).rejects.toMatchObject({
@@ -104,9 +106,9 @@ describe('Google hybrid tile sessions', () => {
 
   it.each([
     [bounds, [{ ...world, maxZoom: 9 }, { ...world, maxZoom: 19 }], 19],
-    [bounds, [{ ...world, maxZoom: 9 }, { ...bounds, maxZoom: 21 }], 21],
-    [bounds, [{ ...world, maxZoom: 9 }, { ...bounds, east: -92.5, maxZoom: 21 }], 9],
-    [{ ...bounds, west: 175, east: 185 }, [{ ...world, maxZoom: 9 }, { ...bounds, west: 170, east: -170, maxZoom: 20 }], 20],
+    [bounds, [{ ...world, maxZoom: 9 }, { ...aligned, maxZoom: 21 }], 21],
+    [bounds, [{ ...world, maxZoom: 9 }, { ...aligned, east: -92.5, maxZoom: 21 }], 9],
+    [{ ...bounds, west: 175, east: 185 }, [{ ...world, maxZoom: 9 }, { ...aligned, west: 170, east: -170, maxZoom: 20 }], 20],
   ] as const)('uses the sharpest imagery available across the whole viewport (%#)', async (viewport, maxZoomRects, maxZoom) => {
     const session = { generation: 1, token: 'viewport-session', expiresAt: now + 600_000, tileSize: 256 };
     fetchMock.mockResolvedValueOnce(Response.json({ copyright: 'Synthetic imagery credit', maxZoomRects }));
@@ -133,10 +135,29 @@ describe('Google hybrid tile sessions', () => {
     fetchMock.mockResolvedValueOnce(Response.json({ copyright: 'Synthetic imagery credit', maxZoomRects: [{ ...world, maxZoom: 19 }] }));
     await getGoogleTileViewport('synthetic-credit', session, 12, viewport);
     const { searchParams } = new URL(String(fetchMock.mock.calls[0][0]));
-    expect(searchParams.get('west')).toBe(west);
-    expect(searchParams.get('east')).toBe(east);
+    // Edges snap outward to the zoom-12 tile grid (~0.09 degrees wide).
+    expect(Number(searchParams.get('west'))).toBeCloseTo(Number(west), 1);
+    expect(Number(searchParams.get('east'))).toBeCloseTo(Number(east), 1);
     expect(Number(searchParams.get('north'))).toBeLessThan(90);
     expect(Number(searchParams.get('south'))).toBeGreaterThan(-90);
+  });
+
+  it('sends Google tile-aligned edges that do not reveal the exact map centre (Follow Me GPS fix)', async () => {
+    const session = { generation: 1, token: 'viewport-session', expiresAt: now + 600_000, tileSize: 256 };
+    const view = (lat: number, lng: number) => ({ north: lat + 0.004, south: lat - 0.004, east: lng + 0.006, west: lng - 0.006 });
+    const sent: string[] = [];
+    for (const [lat, lng] of [[42.5012, -92.5031], [42.5019, -92.5022]]) {
+      fetchMock.mockResolvedValueOnce(Response.json({ copyright: 'Synthetic imagery credit', maxZoomRects: [{ ...world, maxZoom: 19 }] }));
+      await getGoogleTileViewport('synthetic-credit', session, 15, view(lat, lng));
+      sent.push(new URL(String(fetchMock.mock.calls.at(-1)![0])).search);
+    }
+    expect(sent[0]).toBe(sent[1]);
+    const snapped = snapToTileGrid(view(42.5012, -92.5031), 15);
+    const exact = view(42.5012, -92.5031);
+    expect(snapped.north).toBeGreaterThanOrEqual(exact.north);
+    expect(snapped.south).toBeLessThanOrEqual(exact.south);
+    expect(snapped.west).toBeLessThanOrEqual(exact.west);
+    expect(snapped.east).toBeGreaterThanOrEqual(exact.east);
   });
 
   it('keeps credentials out of map sources and only sends them to the fixed tile origin', async () => {

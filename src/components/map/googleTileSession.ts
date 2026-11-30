@@ -180,10 +180,32 @@ export async function loadGoogleTile(templateUrl: string, signal: AbortSignal) {
   };
 }
 
+const MERCATOR_MAX_LATITUDE = 85.0511287798;
+
+/** Rounds bounds outward to the Web Mercator tile grid at this zoom, so Google learns no more than the tiles it serves. */
+export function snapToTileGrid(bounds: GoogleTileBounds, zoom: number): GoogleTileBounds {
+  const tiles = 2 ** zoom;
+  const tileX = (lng: number) => ((lng + 180) / 360) * tiles;
+  const lngOf = (x: number) => (x / tiles) * 360 - 180;
+  const tileY = (lat: number) => {
+    const rad = (Math.max(-MERCATOR_MAX_LATITUDE, Math.min(MERCATOR_MAX_LATITUDE, lat)) * Math.PI) / 180;
+    return ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * tiles;
+  };
+  const latOf = (y: number) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / tiles))) * 180) / Math.PI;
+  return {
+    west: lngOf(Math.floor(tileX(bounds.west))),
+    east: lngOf(Math.ceil(tileX(bounds.east))),
+    north: latOf(Math.max(0, Math.floor(tileY(bounds.north)))),
+    south: latOf(Math.min(tiles, Math.ceil(tileY(bounds.south)))),
+  };
+}
+
 export async function getGoogleTileViewport(
-  key: string, session: GoogleTileSession, zoom: number, bounds: GoogleTileBounds,
+  key: string, session: GoogleTileSession, zoom: number, exactBounds: GoogleTileBounds,
   options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<GoogleTileViewport> {
+  // Exact map edges would reveal the Follow Me GPS fix (map centre); tile-aligned edges reveal only the tiles already requested.
+  const bounds = snapToTileGrid(exactBounds, zoom);
   const longitude = (value: number) => ((value + 180) % 360 + 360) % 360 - 180;
   const latitude = (value: number) => Math.max(-89.999999, Math.min(89.999999, value));
   const coversWorld = bounds.east - bounds.west >= 360;

@@ -2966,6 +2966,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private helper (20270315170000, A2): API-role EXECUTE is revoked; writes a return line\'s invoice-line parts only inside the keyed create_return, receive_return and issue_return_credit',
   _return_price_from_invoice_lines_20270315:
     'private helper (20270315170000, A2): API-role EXECUTE is revoked; re-prices an older order-price line only inside the keyed receive_return and issue_return_credit, under their line locks',
+  _return_frees_units_reprice_peers_20270317:
+    'returns update trigger (20270317200000, X9): API-role EXECUTE is revoked; re-prices the other open returns of a line only inside the keyed cancel_return and reject_return (or a return deleted), under the order and line locks',
   carry_last_size_document_reports:
     'membership update trigger (20270306170000): transfers reports inside the keyed move only, with API-role EXECUTE revoked',
   _process_brand_document_links:

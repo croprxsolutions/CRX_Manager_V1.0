@@ -9,14 +9,14 @@
 --   the 4 against the billed 6 (oldest posted lot first) and Bill the rest still offers the 4, so a grower who follows
 --   Mason's rule is billed 6, credited 4 and pays for 2 of the 6 he kept.
 --
--- WHAT (Taha, 30 Nov: Q1 a return comes off the unbilled units first; Q4 approved or later returns count, decided after
---   Sol r1 so Bill the rest never offers units a return holds):
+-- WHAT (Taha, 30 Nov: Q1 a return comes off the unbilled units first; after Sol r1 and r2, no bill anywhere may include
+--   units a live or settled return holds):
 --   1. _return_unbilled_first_20270317: per order line, the units delivered and on no live invoice, less the units on
 --      no invoice every other live return already holds. A return takes these first; they get no lot and no credit.
 --      None for a split payer (it returns only what it was billed, Mason's #1010 rule) or for a caller who cannot read
 --      every live invoice of the sale (Sol r1 M13 on A2: never learn whether a hidden invoice bills them).
---   2. delivery_billing_remainders: the units of approved, received or credited returns that were on no invoice come
---      off the order line's deliveries, newest completed first, each capped at its own unbilled units; the cents telescope as
+--   2. delivery_billing_remainders: the units a live or settled return took off the units on no invoice come off the
+--      order line's deliveries, newest completed first, each capped at its own unbilled units; the cents telescope as
 --      before (unbilled_cents and #2763's order_rest_cents), from the units billed. Every reader follows with no change:
 --      Unbilled, the dashboard counts, Office Cockpit, Integrity Cleanup, Delivery Detail, and
 --      create_invoice_for_unbilled_delivery, whose scope check (units and cents the screen showed) binds the new figures
@@ -30,6 +30,16 @@
 --   5. get_return_line_sources (A2): a last column, unbilled_first_qty, so the Returns preview prices as the server does.
 --   6. _return_price_from_invoice_lines_20270315 (A2) and _create_invoice_for_unbilled_delivery_impl_20260718 (A4):
 --      Sol round 1, below.
+--   7. _order_invoice_overbilling (20261029160000), the order cap every invoice line and every post goes through: billed
+--      units plus the units live or settled returns hold stay within what was delivered (Sol r2 #2 #4 #6; Taha, one
+--      mechanism). A cancelled, rejected or deleted return re-prices the other open returns of its lines at once
+--      (zz_return_frees_units_reprice_peers; Sol r2 #3).
+-- SOL ROUND 2 (30 Nov; Taha: one mechanism): the order cap above; the draft wait counts a draft line of the product in
+--   any unit, and units billed on a posted line naming no order line, or in another unit, are refused
+--   (RETURN_UNITS_ON_UNLINKED_LINE), never closed at $0 (#6); a stale Bill the rest click whose rest a return took gets
+--   UNBILLED_SCOPE_CHANGED (#10); a deleted delivery is never invoiced, DELIVERY_DELETED (#11); the reverse pins grants
+--   (#16). KNOWN LIMITS (Taha): a staff pick is kept only while no unbilled units are free (#5); Bill the rest binds the
+--   units and cents shown, not the lines (#7, A4's design).
 --
 -- NOT CHANGED: every money amount already stored, every credit already issued, the view's columns (names, types,
 --   order), its security_invoker and grants, Create Invoice's wrappers and every other body. Each re-emitted body is
@@ -41,7 +51,7 @@
 --   units an earlier, cancelled return held (H3; A2's _return_price_from_invoice_lines_20270315 re-emitted, a staff pick
 --   included); a product-only draft line holds a return as Bill the rest counts it (H6); the reverse is refused while
 --   a live return holds units that were on no invoice, and outside one transaction, and pins X9's bodies (H7, #14, #15).
---   H4, H5 (Taha, 30 Nov, option c): Bill the rest subtracts approved returns too, so the units a return holds are never
+--   H4, H5 (Taha, 30 Nov, option c; widened after Sol r2): Bill the rest subtracts every live return, so the units a return holds are never
 --   billed meanwhile through it (no credit at another invoice's rate, no credit against a draft voided later). A staff
 --   pick is priced again at receipt while units on no invoice are free; a return whose units went onto a draft waits.
 --
@@ -71,14 +81,16 @@ BEGIN
      OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[] THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_PREFLIGHT: delivery_billing_remainders is not #2763''s view (#2763, 20270319110000_bill_rest_whole_order_rounding, must be applied first)';
   END IF;
-  -- The bodies re-emitted below, exactly as A2 (20270315170000) and A4 (20270311010000) left them.
+  -- The bodies re-emitted below, exactly as A2 (20270315170000), A4 (20270311010000) and the order cap (20261029160000)
+  -- left them.
   SELECT string_agg(f.name, ', ') INTO v_bad
     FROM (VALUES
       ('public._return_store_lot_allocation_20270315(uuid,uuid)', 'f0e315c9b6ef753537cb73fa29293e8d', false, 1, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._create_return_intent_impl_20260812(jsonb,jsonb,text)', '12243b9e99278f14a9732a101e1e07e2', true, 2, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public.get_return_line_sources(uuid,uuid)', '719979267b8de23a4c7f4fb2a276cff0', true, 0, ARRAY['postgres=X/postgres', 'authenticated=X/postgres', 'service_role=X/postgres']::aclitem[]),
       ('public._return_price_from_invoice_lines_20270315(uuid,text)', '7f61c0ea517be681db00e3c330ffa1c9', false, 0, ARRAY['postgres=X/postgres']::aclitem[]),
-      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', '4fb7d15a9551b4f9ac77c89141704623', true, 5, ARRAY['postgres=X/postgres']::aclitem[])
+      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', '4fb7d15a9551b4f9ac77c89141704623', true, 5, ARRAY['postgres=X/postgres']::aclitem[]),
+      ('public._order_invoice_overbilling(uuid)', '4774a4d7b67a0081a5490da16db33f0e', true, 0, ARRAY['postgres=X/postgres']::aclitem[])
     ) AS f(name, md5, secdef, ndef, acl)
    WHERE NOT EXISTS (
      SELECT 1 FROM pg_proc p
@@ -112,9 +124,9 @@ AS $function$
 $function$;
 
 -- The units of every live return of one order line (not rejected or cancelled; p_exclude_return_id aside) that came
--- off its units on no invoice: a line priced from invoice lines with fewer recorded parts than units. The view counts
--- the same for approved, received or credited returns (Taha, 30 Nov: Q4 approved or later, so Bill the rest never offers
--- units a return holds).
+-- off its units on no invoice: a line priced from invoice lines with fewer recorded parts than units. The one count of
+-- the units a live or settled return holds (Taha, 30 Nov): the order cap (_order_invoice_overbilling) keeps every bill
+-- off them, and delivery_billing_remainders counts the same.
 CREATE FUNCTION public._return_units_on_no_invoice_20270317(p_order_id uuid, p_order_item_id uuid, p_exclude_return_id uuid)
  RETURNS numeric
  LANGUAGE sql
@@ -243,8 +255,8 @@ WITH delivered AS (
          sum(s.b1 + s.b2 + s.b3 + s.b4) OVER (PARTITION BY s.order_item_id) AS line_billed_qty
     FROM step4 s
 ), returned AS (
-  -- X9 (Mason 26 Nov; Taha 30 Nov Q1, Q4 as decided after Sol r1: approved or later): units of approved, received or
-  -- credited returns that came off the line's units on no
+  -- X9 (Mason 26 Nov; Taha 30 Nov Q1, and after Sol r2: a live or settled return holds its units): units of every
+  -- return not rejected or cancelled that came off the line's units on no
   -- invoice (a line priced from invoice lines with fewer recorded parts than units; _return_units_on_no_invoice_20270317
   -- counts the same for every live return)
   SELECT rr.order_id, ri.order_item_id,
@@ -252,7 +264,7 @@ WITH delivered AS (
                                                WHERE src.return_item_id = ri.id), 0), 0)) AS qty
     FROM public.return_items ri
     JOIN public.returns rr ON rr.id = ri.return_id
-   WHERE rr.deleted_at IS NULL AND rr.status IN ('approved', 'received', 'credited')
+   WHERE rr.deleted_at IS NULL AND rr.status NOT IN ('rejected', 'cancelled')
      AND ri.priced_from = 'invoice_lines' AND ri.order_item_id IS NOT NULL AND rr.order_id IS NOT NULL
    GROUP BY rr.order_id, ri.order_item_id
 ), netted AS (
@@ -296,11 +308,11 @@ SELECT c.delivery_id, c.order_id, c.order_item_id, c.product_id, c.delivered_qty
                    (c.line_billed_qty + c.order_unbilled_through - c.rest_qty, -1)) v(qty, sign)
   ) y;
 COMMENT ON VIEW public.delivery_billing_remainders IS
-  'A4: per completed delivery, order line and product, units delivered, billed (product lines on active non-credit invoices) and not billed, with the cents billing the rest would add (unbilled_cents: this delivery''s rest alone; order_rest_cents: its share of the order''s whole rest, so an order''s rows add up to what Bill the rest drafts on a whole-order invoice). X9: units of approved, received or credited returns that were on no invoice are not billed (unbilled_qty = delivered - billed - those). Read under the reader''s own row policies (security_invoker).';
+  'A4: per completed delivery, order line and product, units delivered, billed (product lines on active non-credit invoices) and not billed, with the cents billing the rest would add (unbilled_cents: this delivery''s rest alone; order_rest_cents: its share of the order''s whole rest, so an order''s rows add up to what Bill the rest drafts on a whole-order invoice). X9: units a live or settled return took off the units on no invoice are not billed (unbilled_qty = delivered - billed - those). Read under the reader''s own row policies (security_invoker).';
 COMMENT ON COLUMN public.delivery_billing_remainders.order_rest_cents IS
   'Audit 2026-11-30 (#2666): this row''s share of billing the order''s whole rest; the rows of one order add up to the cents create_invoice_for_unbilled_delivery drafts for rest_order.';
 COMMENT ON COLUMN public.delivery_billing_remainders.unbilled_qty IS
-  'X9 (Mason 26 Nov; Taha 30 Nov): delivered less billed less the units of approved, received or credited returns that were on no invoice (newest completed delivery first). Bill the rest bills exactly these.';
+  'X9 (Mason 26 Nov; Taha 30 Nov): delivered less billed less the units a live or settled return took off the units on no invoice (newest completed delivery first). Bill the rest bills exactly these.';
 
 -- 3. (X9) A return takes the units on no invoice first ------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public._return_store_lot_allocation_20270315(p_return_item_id uuid, p_pick uuid DEFAULT NULL)
@@ -373,12 +385,26 @@ BEGIN
         -- (X9; Sol r1 H6) or a draft line naming no order line, by product, as delivery_billing_remainders counts it
        WHERE (di.order_item_id = v_ri.order_item_id OR (di.order_item_id IS NULL AND di.charge_type IS NULL))
          AND di.quantity > 0
-         -- (Sol r1 M12) only a draft line of this product in this unit can ever back the credit
-         AND di.product_id = oi.product_id AND di.unit_size IS NOT DISTINCT FROM coalesce(oi.unit_size, 'ea')
+         -- (X9; Sol r2 #6) a draft line of this product in any unit, as delivery_billing_remainders and the order cap count
+         -- it billed (one in another unit can never back the credit: correct it, then post it)
+         AND di.product_id = oi.product_id
          AND i.order_id = v_ri.order_id AND i.customer_id = v_ri.customer_id
          AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL AND i.status IN ('draft', 'unposted')
     ) THEN
       RAISE EXCEPTION 'RETURN_UNITS_ON_DRAFT: some returned units are still on a draft invoice of this sale; post that invoice first';
+    END IF;
+    -- (X9; Sol r2 #6) Units billed on a posted line this return cannot credit (one naming no order line, or in another
+    -- unit) are not on no invoice: refuse, never close them at $0 while they stay billed.
+    IF EXISTS (
+      SELECT 1 FROM public.invoice_items pl JOIN public.invoices i ON i.id = pl.invoice_id
+        JOIN public.order_items oi ON oi.id = v_ri.order_item_id
+       WHERE (pl.order_item_id = v_ri.order_item_id OR (pl.order_item_id IS NULL AND pl.charge_type IS NULL))
+         AND pl.quantity > 0 AND pl.product_id = oi.product_id
+         AND (pl.order_item_id IS NULL OR pl.unit_size IS DISTINCT FROM coalesce(oi.unit_size, 'ea'))
+         AND i.order_id = v_ri.order_id AND i.customer_id = v_ri.customer_id
+         AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL AND i.status IN ('posted', 'overdue', 'paid')
+    ) THEN
+      RAISE EXCEPTION 'RETURN_UNITS_ON_UNLINKED_LINE: some returned units are billed on an invoice line that names no order line, or in another unit; correct that line first';
     END IF;
     -- Units on no invoice of this sale get no credit (Taha, 27 Nov): Bill the rest takes them off what is still owed (X9).
   END IF;
@@ -773,6 +799,11 @@ BEGIN
     RAISE EXCEPTION 'Delivery is not completed (current status: %). Only completed deliveries can be invoiced retroactively.', v_delivery.status;
   END IF;
   IF v_delivery.order_id IS NULL THEN RAISE EXCEPTION 'Delivery has no order_id — cannot auto-invoice an orphan delivery'; END IF;
+  -- (X9; Sol r2 #11) a deleted delivery is never invoiced (delivery_billing_remainders leaves it out too)
+  IF v_delivery.deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'DELIVERY_DELETED: delivery % is deleted; restore it before invoicing', v_delivery.delivery_number
+      USING ERRCODE = 'check_violation';
+  END IF;
   PERFORM 1 FROM orders WHERE id = v_delivery.order_id FOR UPDATE;
 
   -- CODE-RABBIT FIX: child allocation inserts take a KEY SHARE lock on their
@@ -804,6 +835,11 @@ BEGIN
     -- Unbilled; this bills exactly that rest on a new draft (delivery_billing_remainders).
     IF NOT EXISTS (SELECT 1 FROM public.delivery_billing_remainders r
                     WHERE r.delivery_id = p_delivery_id AND r.unbilled_qty > 0) THEN
+      -- (X9; Sol r2 #10) a screen that showed a rest (a return took it since) is told the billing changed
+      IF p_expected_scope IN ('rest_delivery', 'rest_order') THEN
+        RAISE EXCEPTION 'UNBILLED_SCOPE_CHANGED: delivery %''s billing changed since the screen read it (nothing is left to bill now); reload the delivery and check again', v_delivery.delivery_number
+          USING ERRCODE = 'check_violation';
+      END IF;
       RAISE EXCEPTION 'This delivery already has an active invoice (or an order-level invoice covers the whole order) — nothing to backfill. Find and review the existing invoice instead.';
     END IF;
     IF public._order_has_bill_split(v_delivery.order_id) THEN
@@ -1000,6 +1036,133 @@ BEGIN
 END;
 $function$;
 
+-- 4e. (X9; Taha 30 Nov, Sol r2 #2 #4 #6) The order cap every bill goes through: no bill includes units a return holds
+CREATE OR REPLACE FUNCTION public._order_invoice_overbilling(p_order_id uuid)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE v_bad record;
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM public.invoice_items ii JOIN public.invoices i ON i.id = ii.invoice_id
+     WHERE i.order_id = p_order_id AND i.invoice_type <> 'credit_memo'
+       AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled')
+       AND ((ii.product_id IS NULL AND ii.charge_type IS NULL)
+         OR (ii.product_id IS NOT NULL AND (ii.quantity IS NULL OR ii.quantity < 0))
+         OR (ii.order_item_id IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM public.order_items oi WHERE oi.id = ii.order_item_id
+             AND oi.order_id = p_order_id AND oi.product_id IS NOT DISTINCT FROM ii.product_id)))
+  ) THEN
+    RETURN 'LINE_INVALID: sale lines need a matching product and nonnegative quantity; non-product lines need a charge type.';
+  END IF;
+  -- The existing overlap guard enforces one billing shape per order. Match its
+  -- document precision: delivery invoices store each row; order splits store a full line.
+  WITH invoice_mode AS (
+    SELECT EXISTS (
+      SELECT 1 FROM public.invoices i WHERE i.order_id = p_order_id AND i.delivery_id IS NOT NULL
+        AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL
+        AND i.status NOT IN ('voided', 'cancelled')
+    ) AS per_delivery
+  ), allowed AS (
+    SELECT di.order_item_id, di.product_id,
+           CASE WHEN (SELECT per_delivery FROM invoice_mode)
+             THEN sum(round(coalesce(di.quantity_delivered, 0), 4))
+             ELSE round(sum(coalesce(di.quantity_delivered, 0)), 4) END AS qty
+      FROM public.delivery_items di
+      JOIN public.deliveries d ON d.id = di.delivery_id
+     WHERE d.order_id = p_order_id AND d.status = 'completed' AND d.deleted_at IS NULL
+     GROUP BY di.order_item_id, di.product_id
+  ), billed AS (
+      SELECT ii.order_item_id, ii.product_id, ii.quantity AS quantity
+      FROM public.invoice_items ii
+      JOIN public.invoices i ON i.id = ii.invoice_id
+      LEFT JOIN public.deliveries d ON d.id = i.delivery_id
+     WHERE i.order_id = p_order_id AND i.invoice_type <> 'credit_memo'
+       AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled')
+       AND NOT (i.status = 'draft' AND coalesce(d.is_quick_delivery, false)
+                AND d.deleted_at IS NULL
+                AND (d.status IN ('scheduled', 'in_progress')
+                  OR (d.status = 'completed' AND public._delivery_invoice_overbilling(i.id) IS NOT NULL)))
+       AND ii.product_id IS NOT NULL
+  ), held AS (
+    -- (X9; Taha 30 Nov) units a live or settled return took off the order's units on no invoice: no bill, from any
+    -- path (the invoice editor, Bill the rest, a first invoice, a split), may include them
+    SELECT oi.id AS order_item_id, oi.product_id,
+           public._return_units_on_no_invoice_20270317(p_order_id, oi.id, NULL) AS qty
+      FROM public.order_items oi WHERE oi.order_id = p_order_id
+  ), over_line AS (
+    SELECT b.product_id, sum(b.quantity) AS billed_qty,
+           (SELECT coalesce(sum(a.qty), 0) FROM allowed a
+             WHERE a.order_item_id = b.order_item_id AND a.product_id = b.product_id)
+           - (SELECT coalesce(sum(h.qty), 0) FROM held h  -- (X9)
+               WHERE h.order_item_id = b.order_item_id AND h.product_id = b.product_id) AS allowed_qty
+      FROM billed b WHERE b.order_item_id IS NOT NULL
+     GROUP BY b.order_item_id, b.product_id
+  ), over_product AS (
+    SELECT b.product_id, sum(b.quantity) AS billed_qty,
+           (SELECT coalesce(sum(a.qty), 0) FROM allowed a
+             WHERE a.product_id = b.product_id)
+           - (SELECT coalesce(sum(h.qty), 0) FROM held h WHERE h.product_id = b.product_id) AS allowed_qty  -- (X9)
+      FROM billed b GROUP BY b.product_id
+  )
+  SELECT * INTO v_bad FROM (
+    SELECT * FROM over_line UNION ALL SELECT * FROM over_product
+  ) quantities WHERE billed_qty > allowed_qty
+  ORDER BY product_id LIMIT 1;  -- Split generation conserves source quantities to four places.
+  IF FOUND THEN
+    RETURN format('Product billing totals %s units; completed deliveries, less units returned before they were billed, allow %s. Refresh the invoice and bill only delivered goods that were not returned.',
+                  v_bad.billed_qty, v_bad.allowed_qty);
+  END IF;
+  RETURN NULL;
+END;
+$function$;
+ALTER FUNCTION public._order_invoice_overbilling(uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._order_invoice_overbilling(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- 4d. (X9; Sol r2 #3) A return that ends without taking its units (cancelled, rejected or deleted) frees the units on no
+-- invoice it held: the other open returns of those order lines are priced again at once, in the same transaction and
+-- under the order row and per-line locks receive and credit take, so they take the freed units first and Bill the rest
+-- never offers units a live return should hold.
+CREATE FUNCTION public._return_frees_units_reprice_peers_20270317()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_line uuid;
+  v_peer uuid;
+BEGIN
+  IF NEW.order_id IS NULL THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.orders o WHERE o.id = NEW.order_id FOR UPDATE;
+  FOR v_line IN SELECT oi.id FROM public.order_items oi WHERE oi.order_id = NEW.order_id ORDER BY oi.id LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended(v_line::text, 361));
+  END LOOP;
+  FOR v_peer IN
+    SELECT DISTINCT r.id
+      FROM public.returns r
+      JOIN public.return_items ri ON ri.return_id = r.id
+     WHERE r.order_id = NEW.order_id AND r.id <> NEW.id
+       AND r.deleted_at IS NULL AND r.status IN ('requested', 'approved', 'received') AND r.credit_invoice_id IS NULL
+       AND ri.order_item_id IN (SELECT x.order_item_id FROM public.return_items x WHERE x.return_id = NEW.id)
+       AND ri.priced_from = 'invoice_lines'
+       AND public._return_line_to_price_20270317(ri.id)
+     ORDER BY r.id
+  LOOP
+    -- the audit row names the re-price (return_approved: an open return's price, before receipt or credit)
+    PERFORM public._return_price_from_invoice_lines_20270315(v_peer, 'return_approved');
+  END LOOP;
+  RETURN NULL;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._return_frees_units_reprice_peers_20270317() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER zz_return_frees_units_reprice_peers
+  AFTER UPDATE OF status, deleted_at ON public.returns
+  FOR EACH ROW
+  WHEN ((NEW.status IN ('cancelled', 'rejected') AND OLD.status NOT IN ('cancelled', 'rejected'))
+        OR (NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL))
+  EXECUTE FUNCTION public._return_frees_units_reprice_peers_20270317();
+
 -- 5. (X9) The Returns preview reads the units a return takes first (a new column, so the function is re-created) --
 DROP FUNCTION public.get_return_line_sources(uuid, uuid);
 CREATE FUNCTION public.get_return_line_sources(p_order_id uuid, p_customer_id uuid)
@@ -1104,7 +1267,7 @@ BEGIN
   IF (SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod), ',' ORDER BY attnum)
         FROM pg_attribute WHERE attrelid = 'public.delivery_billing_remainders'::regclass AND attnum > 0 AND NOT attisdropped)
        IS DISTINCT FROM 'delivery_id:uuid,order_id:uuid,order_item_id:uuid,product_id:uuid,delivered_qty:numeric,billed_qty:numeric,unbilled_qty:numeric,line_billed_qty:numeric,unbilled_cents:bigint,order_rest_cents:bigint'
-     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM '2d9941ec4cee460dab616cb512385fa0'
+     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM '9deeb2da762a84a82ade84a77b10e7ec'
      OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[]
      OR has_table_privilege('anon', 'public.delivery_billing_remainders', 'SELECT')
      OR NOT has_table_privilege('authenticated', 'public.delivery_billing_remainders', 'SELECT')
@@ -1120,6 +1283,8 @@ BEGIN
       ('public._return_price_from_invoice_lines_20270315(uuid,text)', false, 0, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', true, 5, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._return_line_to_price_20270317(uuid)', false, 0, ARRAY['postgres=X/postgres']::aclitem[]),
+      ('public._order_invoice_overbilling(uuid)', true, 0, ARRAY['postgres=X/postgres']::aclitem[]),
+      ('public._return_frees_units_reprice_peers_20270317()', true, 0, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._return_share_only_20270317(uuid,uuid)', false, 0, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._return_units_on_no_invoice_20270317(uuid,uuid,uuid)', false, 0, ARRAY['postgres=X/postgres']::aclitem[]),
       ('public._return_unbilled_first_20270317(uuid,uuid,uuid)', false, 0, ARRAY['postgres=X/postgres']::aclitem[])
@@ -1135,6 +1300,16 @@ BEGIN
         AND p.pronargdefaults = f.ndef);
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_POSTFLIGHT: not as written: %', v_bad;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zz_return_frees_units_reprice_peers'
+                  AND tgrelid = 'public.returns'::regclass AND NOT tgisinternal AND tgenabled = 'O') THEN
+    RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_POSTFLIGHT: the peer re-price trigger is missing';
+  END IF;
+  -- every order already within the cap (no return holds units yet when this ships with A2)
+  IF EXISTS (SELECT 1 FROM public.invoices i WHERE i.order_id IS NOT NULL AND i.invoice_type <> 'credit_memo'
+              AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled')
+              AND public._order_invoice_overbilling(i.order_id) IS NOT NULL) THEN
+    RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_POSTFLIGHT: an order bills units a return holds; review it first';
   END IF;
   RAISE NOTICE 'BILL_REST_MINUS_RETURNS_POSTFLIGHT_OK: % return line(s) hold units that were on no invoice',
     (SELECT count(*) FROM public.return_items ri JOIN public.returns rr ON rr.id = ri.return_id

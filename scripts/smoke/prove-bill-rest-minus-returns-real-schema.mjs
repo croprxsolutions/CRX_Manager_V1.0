@@ -6,7 +6,7 @@
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
  * the candidate (A2 included) and #2763 (read from staging while it is not in this tree), seeds
  * invented users, two customers and a product, then:
- *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-12, 14, 15) with its own words, none because its
+ *   1. BEFORE: smoke-bill-rest-minus-returns.sql fails each X9 case (1-7, 9-12, 14-21) with its own words, none because its
  *      fixture failed; the guards (8, 13) pass; A2's own chain passes; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing;
  *   3. APPLY (committed): POSTFLIGHT_OK;
@@ -41,6 +41,7 @@ const FUNCTIONS = [
   'public.get_return_line_sources(uuid,uuid)',
   'public._return_price_from_invoice_lines_20270315(uuid,text)',
   'public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)',
+  'public._order_invoice_overbilling(uuid)',
 ];
 const pid = (s) => `7e900000-0000-4000-8000-${String(s).padStart(12, '0')}`;
 const lf = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
@@ -62,6 +63,12 @@ const RED = [
   ['12', /\(12\) with 4 of 10 returned before any invoice the return closed credited\/0\/no memo and Create Invoice drafted 46800/, 'a first invoice bills returned units'],
   ['14', /\(14\) after the first return was cancelled the second closed credited\/18720\/memo/, 'a cancelled hold leaves the other return on billed units'],
   ['15', /\(15\) a return of 10 with 4 on a product-only draft was accepted/, 'a product-only draft does not hold the return'],
+  ['16', /\(16\) a draft billed the 4 units a live return holds/, 'Sol r2 #2: a bill can include units a live return holds'],
+  ['17', /\(17\) a draft billed the 4 units a settled \$0 return holds/, 'Sol r2 #4: a bill can include units a settled return holds'],
+  ['18', /\(18\) a return of 10 with 4 on a draft other-unit line was accepted.*\(18\) a return of 10 with 4 on a posted product-only line was accepted/, 'Sol r2 #6: lines the allocator cannot credit are closed at $0'],
+  ['19', /\(19\) right after the first return was cancelled the second is priced 9360 and 4\.00\/18720 is left to bill/, 'Sol r2 #3: a cancel leaves the freed units to Bill the rest'],
+  ['20', /\(20\) the stale click drafted the 4 a return holds/, 'Sol r2 #10: a stale click is not told the scope changed'],
+  ['21', /\(21\) a deleted delivery is refused with INVOICE_DELIVERY_LINEAGE_INVALID/, 'Sol r2 #11: a deleted delivery is refused only by the lineage trigger, after an invoice number is drawn'],
 ];
 const GUARDS = [['8', 'a split payer is credited on its own line'], ['13', 'a rep\'s picked return is held to the line\'s billed units']];
 // A2's chain under X9: two cases built "an all-unbilled return" by first returning units A2 credited from the posted
@@ -70,9 +77,12 @@ const GUARDS = [['8', 'a split payer is credited on its own line'], ['13', 'a re
 // all either way). 40's deleted fixture (a state no RPC leaves) now holds billed units and takes A2's credit path for
 // billed units, unchanged by X9. 16, 23 and 35 bill, through Bill the rest, the units an approved return holds (A2's
 // "billed after the return was made" fixture): Bill the rest now subtracts approved returns (Taha, 30 Nov, option c),
-// so it has nothing to bill there, which is the point of option c (Sol r1 H4/H5). Nothing else in A2's chain may differ.
-const NOTHING_TO_BILL = /^setup failed: This delivery already has an active invoice \(or an order-level invoice covers the whole order\) — nothing to backfill\./;
+// so it has nothing to bill there (UNBILLED_SCOPE_CHANGED: the screen's rest was taken), which is the point of option c
+// (Sol r1 H4/H5). Nothing else in A2's chain may differ.
+const NOTHING_TO_BILL = /^setup failed: UNBILLED_SCOPE_CHANGED: delivery SMK-A2-\d+b?-\w+'s billing changed since the screen read it \(nothing is left to bill now\)/;
 const X9_CHANGES_A2 = {
+  // 18 (Sol r2 #6): a draft line in another unit now holds a return, as the view and the order cap count it billed
+  18: /^a draft line in another unit held the return: RETURN_UNITS_ON_DRAFT: /,
   16: NOTHING_TO_BILL,
   23: NOTHING_TO_BILL,
   35: NOTHING_TO_BILL,
@@ -150,7 +160,8 @@ function covering(phase, required) {
 function expectA2ChainAfter() {
   const r = chain(A2_CHAIN);
   assert.ok(!r.pass, 'AFTER: A2\'s chain is expected to show the X9 changes');
-  const raw = r.fail.replace(/^SMOKE_FAIL:\s*/, '').split(/;\s*/).filter((e) => e.trim());
+  // fragments are split only before the next numbered case: a refusal's own words may hold a semicolon
+  const raw = r.fail.replace(/^SMOKE_FAIL:\s*/, '').replace(/;\s*$/, '').split(/;\s*(?=\(\d+b?\)\s)/).filter((e) => e.trim());
   const entries = raw.map((e) => /^\((\d+b?)\)\s+(.*)$/.exec(e.trim()));
   // (Sol r1 L18) every fragment is a numbered case: nothing unexpected is dropped
   assert.ok(entries.every(Boolean), `AFTER: A2's chain has a failure that names no case: ${r.fail}`);
@@ -162,7 +173,7 @@ function expectA2ChainAfter() {
     seen.add(label);
   }
   assert.deepEqual([...seen].sort(), Object.keys(X9_CHANGES_A2).sort(), `AFTER: A2's chain: expected exactly the X9 changes: ${r.fail}`);
-  console.log(`[case] 4b AFTER: A2's chain (cases 1-41) passes but for the ${seen.size} intended X9 changes (20, 40: an earlier return now takes the unbilled units; 16, 23, 35: Bill the rest no longer bills units an approved return holds)`);
+  console.log(`[case] 4b AFTER: A2's chain (cases 1-41) passes but for the ${seen.size} intended X9 changes (20, 40: an earlier return now takes the unbilled units; 16, 23, 35: Bill the rest no longer bills units a return holds; 18: a draft in another unit holds a return)`);
 }
 
 /** #2066's chain shows A2's intended changes; what it shows must not move under X9. Case words only (ids differ). */
@@ -216,7 +227,7 @@ async function main() {
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the X9 chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every X9 case passes (1-15): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; an approved return holds its units off Bill the rest (H4/H5: no rest bill at another rate, no draft to void); two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return');
+  console.log('[case] 4a AFTER: every X9 case passes (1-21): 10/6/4 returns $0 and leaves nothing to bill; 5 and 6 credit 1 and 2 from the posted line; returns come off the newest delivery first; a stale Bill the rest is refused and the new rest drafts; an approved return holds its units off Bill the rest (H4/H5: no rest bill at another rate, no draft to void); two returns never take the same units; a cancel gives them back; a split payer is unchanged; #2763\'s order_rest_cents agree; a rep\'s limit holds, with a pick too; the preview reads the units taken first; a first invoice leaves out returned units; a cancelled hold frees the units for another return; a product-only draft holds a return; no bill from any path includes units a live or settled return holds; a cancel hands the freed units to the other return at once; a stale click gets UNBILLED_SCOPE_CHANGED; a deleted delivery is never invoiced');
   expectA2ChainAfter();
   assert.equal(taxChainShape(), taxBefore, 'AFTER: #2066\'s chain changed under X9');
   console.log('[case] 4c AFTER: #2066\'s chain shows exactly what it showed before X9');
@@ -281,6 +292,7 @@ async function main() {
   assert.equal(bodies(), oldBodies, 'ROLLBACK: the A2 bodies are not restored byte for byte');
   assert.equal(viewMd5(), oldView, 'ROLLBACK: #2763\'s view and grants are not restored');
   assert.equal(scalar(`SELECT count(*) FROM pg_proc WHERE proname LIKE '%_20270317' AND pronamespace = 'public'::regnamespace AND proname LIKE '_return_%';`), '0', 'ROLLBACK: an X9 helper is left');
+  assert.equal(scalar(`SELECT count(*) FROM pg_trigger WHERE tgname = 'zz_return_frees_units_reprice_peers';`), '0', 'ROLLBACK: the X9 trigger is left');
   assert.match(psqlFile('/tmp/rev.sql', ['-1']).stderr, /BILL_REST_MINUS_RETURNS_REVERSE_DRIFT/, 'a second reverse must be refused');
   expectBefore('ROLLBACK');
   assert.equal(taxChainShape(), taxBefore, 'ROLLBACK: #2066\'s chain differs');

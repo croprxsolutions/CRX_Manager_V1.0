@@ -36,6 +36,11 @@
 --      and an all-returned delivery has nothing to bill; (13) guard: a rep's picked return is held to the whole line's
 --      billed units; (14) when the return that held the unbilled units is cancelled, another takes them at receipt;
 --      (15) units on a draft line naming no order line wait, as Bill the rest counts them billed.
+--  16-21  Sol round 2 (30 Nov; Taha: one rule, no bill anywhere may include units a live or settled return holds, kept by
+--      the order cap): (16) a draft of the units a live return holds is refused; (17) so is one of the units a return
+--      closed at $0 holds; (18) a draft line in another unit holds a return, and a posted line naming no order line refuses
+--      one; (19) cancelling the return that held the unbilled units hands them to the other at once; (20) a stale Bill the
+--      rest click whose rest a return took gets UNBILLED_SCOPE_CHANGED; (21) a deleted delivery is never invoiced.
 --
 -- Tax is written at commit (deferred triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
 -- HOW TO RUN: execute this whole file as ONE statement in a container (the prover does). It ALWAYS ends with an
@@ -226,8 +231,8 @@ BEGIN
         'rest_delivery', 18720, 4);
       v_fails := v_fails || ' (1) Bill the rest billed the 4 returned units;';
     EXCEPTION WHEN OTHERS THEN
-      IF SQLERRM NOT LIKE 'This delivery already has an active invoice%' THEN
-        v_fails := v_fails || format(' (1) Bill the rest is refused with %s, want nothing to backfill;', SQLERRM);
+      IF SQLERRM NOT LIKE 'UNBILLED_SCOPE_CHANGED%' THEN
+        v_fails := v_fails || format(' (1) Bill the rest is refused with %s, want UNBILLED_SCOPE_CHANGED;', SQLERRM);
       END IF;
     END;
     IF pg_temp.x9_billed(v_order) IS DISTINCT FROM '28080/6.00' THEN
@@ -343,8 +348,8 @@ BEGIN
         SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
         v_fails := v_fails || format(' (5) Bill the rest drafted the 4 units an approved return holds (%s cents);', v_txt);
       EXCEPTION WHEN OTHERS THEN
-        IF SQLERRM NOT LIKE 'This delivery already has an active invoice%' THEN
-          v_fails := v_fails || format(' (5) Bill the rest of the held units is refused with %s, want nothing to backfill;', SQLERRM);
+        IF SQLERRM NOT LIKE 'UNBILLED_SCOPE_CHANGED%' THEN
+          v_fails := v_fails || format(' (5) Bill the rest of the held units is refused with %s, want UNBILLED_SCOPE_CHANGED;', SQLERRM);
         END IF;
       END;
     END LOOP;
@@ -617,7 +622,132 @@ BEGIN
     v_fails := v_fails || format(' (15) setup failed: %s;', SQLERRM);
   END;
 
+  -- 16-19 (Sol r2; Taha 30 Nov: no bill anywhere may include units a live or settled return holds, one rule in the
+  --    order cap): a held unit put on any bill is refused there, whatever the path.
+  DECLARE
+    v_draft uuid;
+    v_settle boolean;
+  BEGIN
+    FOREACH v_settle IN ARRAY ARRAY[false, true] LOOP
+      -- 16 (#2): an approved return holds the 4; 17 (#4): the return closed credited at $0 still holds them
+      v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '16' || v_settle::int || '-' || v_suffix);
+      v_order := pg_temp.x9_order_of(v_inv);
+      v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '16' || v_settle::int || '-' || v_suffix);
+      IF v_settle THEN
+        PERFORM pg_temp.x9_receive(v_admin, v_ret, '17-' || v_suffix);
+        PERFORM pg_temp.x9_credit(v_admin, v_ret, '17-' || v_suffix);
+      END IF;
+      BEGIN
+        -- the invoice editor's own write: a new draft line billing the 4 again (as save_invoice and Bill the rest insert)
+        INSERT INTO invoices (invoice_number, invoice_type, order_id, customer_id, delivery_id, status, invoice_date,
+            total_amount_cents, total_cost_cents, created_by)
+          VALUES (next_invoice_number('chemical_sale'), 'chemical_sale', v_order, v_customer, pg_temp.x9_delivery_of(v_inv),
+            'draft', CURRENT_DATE, 0, 0, v_admin) RETURNING id INTO v_draft;
+        INSERT INTO invoice_items (invoice_id, order_item_id, product_id, description, quantity, unit_price_cents,
+            extended_cents, cost_cents, unit_size)
+          SELECT v_draft, oi.id, oi.product_id, '[SMOKE] X9 held units', 4, 4680, 18720, round(oi.cost_per_unit * 100), 'gal'
+            FROM order_items oi WHERE oi.order_id = v_order;
+        SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+        v_fails := v_fails || format(' (%s) a draft billed the 4 units a %s return holds;', CASE WHEN v_settle THEN '17' ELSE '16' END,
+          CASE WHEN v_settle THEN 'settled $0' ELSE 'live' END);
+      EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM NOT LIKE 'ORDER_INVOICE_EXCEEDS_DELIVERED%' THEN
+          v_fails := v_fails || format(' (%s) the draft of held units is refused with %s, want ORDER_INVOICE_EXCEEDS_DELIVERED;',
+            CASE WHEN v_settle THEN '17' ELSE '16' END, SQLERRM);
+        END IF;
+      END;
+    END LOOP;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (16) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 18 (#6): a draft line of the product in another unit holds a return as the view and the cap count it billed; a
+  --    posted line naming no order line refuses one rather than close its units at $0.
+  DECLARE
+    v_posted boolean;
+  BEGIN
+    FOREACH v_posted IN ARRAY ARRAY[false, true] LOOP
+      v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '18' || v_posted::int || '-' || v_suffix);
+      v_inv := pg_temp.x9_deliver(v_admin, v_order, v_customer, 6, '18a' || v_posted::int || '-' || v_suffix);
+      PERFORM pg_temp.x9_post(v_inv, '18a' || v_posted::int || '-' || v_suffix);
+      v_inv_b := pg_temp.x9_deliver(v_admin, v_order, v_customer, 4, '18b' || v_posted::int || '-' || v_suffix);
+      UPDATE invoice_items SET order_item_id = NULL,  -- fixture only: a legacy product-only line
+             unit_size = CASE WHEN v_posted THEN unit_size ELSE 'ea' END  -- (the draft one in another unit)
+       WHERE invoice_id = v_inv_b AND product_id IS NOT NULL AND charge_type IS NULL;
+      IF v_posted THEN PERFORM pg_temp.x9_post(v_inv_b, '18b' || v_posted::int || '-' || v_suffix); END IF;
+      BEGIN
+        v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 10, '18' || v_posted::int || '-' || v_suffix);
+        v_fails := v_fails || format(' (18) a return of 10 with 4 on a %s line was accepted at %s cents;',
+          CASE WHEN v_posted THEN 'posted product-only' ELSE 'draft other-unit' END, pg_temp.x9_priced(v_ret));
+      EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM NOT LIKE (CASE WHEN v_posted THEN 'RETURN_UNITS_ON_UNLINKED_LINE%' ELSE 'RETURN_UNITS_ON_DRAFT%' END) THEN
+          v_fails := v_fails || format(' (18) the return of 10 with 4 on a %s line is refused with %s;',
+            CASE WHEN v_posted THEN 'posted product-only' ELSE 'draft other-unit' END, SQLERRM);
+        END IF;
+      END;
+    END LOOP;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (18) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 19 (#3): the return holding the unbilled units is cancelled before the other is received: the other takes them at
+  --    once, so Bill the rest has nothing to offer meanwhile.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '19-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '19a-' || v_suffix);
+    v_ret2 := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '19b-' || v_suffix);
+    PERFORM cancel_return(v_ret, 'Rolled-back smoke: X9 cancel', v_admin, 'smk-x9-cancel-19' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    IF pg_temp.x9_priced(v_ret2) IS DISTINCT FROM 0 OR pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)) IS DISTINCT FROM '0.00/0' THEN
+      v_fails := v_fails || format(' (19) right after the first return was cancelled the second is priced %s and %s is left to bill, want 0 and 0.00/0;',
+        pg_temp.x9_priced(v_ret2), pg_temp.x9_rest(pg_temp.x9_delivery_of(v_inv)));
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (19) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 20 (#10): the screen read 4 for $187.20; a return of all 4 is approved before the click: UNBILLED_SCOPE_CHANGED.
+  BEGIN
+    v_inv := pg_temp.x9_short_sale(v_admin, v_product.id, v_product.current_cost, v_customer, 6, '20-' || v_suffix);
+    v_order := pg_temp.x9_order_of(v_inv);
+    v_ret := pg_temp.x9_return(v_admin, v_customer, v_order, 4, '20-' || v_suffix);
+    BEGIN
+      PERFORM create_invoice_for_unbilled_delivery(pg_temp.x9_delivery_of(v_inv), v_admin, 'smk-x9-rest-20' || v_suffix,
+        'rest_delivery', 18720, 4);
+      v_fails := v_fails || ' (20) the stale click drafted the 4 a return holds;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'UNBILLED_SCOPE_CHANGED%' THEN
+        v_fails := v_fails || format(' (20) the stale click is refused with %s, want UNBILLED_SCOPE_CHANGED;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (20) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 21 (#11): a deleted completed delivery is never invoiced.
+  BEGIN
+    v_order := pg_temp.x9_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 10, '21-' || v_suffix);
+    v_inv := pg_temp.x9_deliver(v_admin, v_order, v_customer, 10, '21-' || v_suffix);
+    v_line := pg_temp.x9_delivery_of(v_inv);
+    UPDATE invoices SET status = 'cancelled' WHERE id = v_inv;  -- fixture only: its draft voided
+    -- fixture only: a completed delivery soft-deleted (no RPC leaves one; its guard is bypassed for this one write)
+    ALTER TABLE deliveries DISABLE TRIGGER zz_delivery_void_needs_invoice_void;
+    UPDATE deliveries SET deleted_at = now() WHERE id = v_line;
+    ALTER TABLE deliveries ENABLE TRIGGER zz_delivery_void_needs_invoice_void;
+    BEGIN
+      PERFORM create_invoice_for_unbilled_delivery(v_line, v_admin, 'smk-x9-new-21' || v_suffix);
+      v_fails := v_fails || ' (21) Create Invoice drafted a deleted delivery;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'DELIVERY_DELETED%' THEN
+        v_fails := v_fails || format(' (21) a deleted delivery is refused with %s, want DELIVERY_DELETED;', SQLERRM);
+      END IF;
+    END;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (21) setup failed: %s;', SQLERRM);
+  END;
+
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-15';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: X9 bill the rest minus returns, cases 1-21';
 END
 $smoke$;

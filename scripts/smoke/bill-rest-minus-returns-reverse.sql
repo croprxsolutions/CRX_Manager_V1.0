@@ -1,6 +1,7 @@
 -- REVERSE of 20270317200000_bill_rest_minus_returns.sql (X9). Its own reviewed migration if ever needed; proved by
 -- scripts/smoke/prove-bill-rest-minus-returns-real-schema.mjs (the bodies and the view come back byte for byte).
--- Re-emits #2763's view, the four A2 bodies and A4's Create Invoice body exactly, then drops the four X9 helpers.
+-- Re-emits #2763's view, the four A2 bodies, A4's Create Invoice body and the order cap exactly, then drops the X9
+-- trigger and helpers.
 -- Refused while any live return holds units that were on no invoice (Sol r1 H7): once reversed, Bill the rest would
 -- offer those units again and A2 would credit them from the billed lines. Settle those first (bill or credit by hand).
 -- Run as one transaction (psql -1).
@@ -24,15 +25,19 @@ BEGIN
   -- exactly X9's bodies (Sol r1 M14: never overwrite a later fix)
   SELECT string_agg(f.name, ', ') INTO v_bad
     FROM (VALUES
-      ('public._return_store_lot_allocation_20270315(uuid,uuid)', '417457d7f221e366039f73c8a0ed05f4'),
-      ('public._create_return_intent_impl_20260812(jsonb,jsonb,text)', '116275cc4722c2b307b21c9d9cbca742'),
-      ('public.get_return_line_sources(uuid,uuid)', '75665e50df381c2bb2d35958f6ded3d2'),
-      ('public._return_price_from_invoice_lines_20270315(uuid,text)', 'd2c286233ce6913d7e8d85a7fc11e406'),
-      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', '31fc076ed5fb4710e22c328ac152d0fc')
-    ) AS f(name, md5)
-   WHERE (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure(f.name)) IS DISTINCT FROM f.md5;
+      ('public._return_store_lot_allocation_20270315(uuid,uuid)', 'f79ea9e366e5607c889ce94451729a3b', '{postgres=X/postgres}'),
+      ('public._create_return_intent_impl_20260812(jsonb,jsonb,text)', '116275cc4722c2b307b21c9d9cbca742', '{postgres=X/postgres}'),
+      ('public.get_return_line_sources(uuid,uuid)', '75665e50df381c2bb2d35958f6ded3d2', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._return_price_from_invoice_lines_20270315(uuid,text)', 'd2c286233ce6913d7e8d85a7fc11e406', '{postgres=X/postgres}'),
+      ('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)', 'aa1ea8ad3c97d4c938e886265b97f398', '{postgres=X/postgres}'),
+      ('public._order_invoice_overbilling(uuid)', 'c251b808343f7dc0f2c320cd42c53550', '{postgres=X/postgres}')
+    ) AS f(name, md5, acl)
+   -- (Sol r2 #16) and exactly X9's grants, so a later restriction is never undone
+   WHERE (SELECT md5(replace(p.prosrc, chr(13), '')) || ' ' || coalesce(p.proacl::text, '') FROM pg_proc p WHERE p.oid = to_regprocedure(f.name))
+         IS DISTINCT FROM f.md5 || ' ' || f.acl;
   IF v_bad IS NOT NULL OR to_regprocedure('public._return_unbilled_first_20270317(uuid,uuid,uuid)') IS NULL
-     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass))) IS DISTINCT FROM '2d9941ec4cee460dab616cb512385fa0' THEN
+     OR (SELECT md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass)) || ' ' || relacl::text
+           FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM '9deeb2da762a84a82ade84a77b10e7ec {postgres=arwdDxtm/postgres,metabase_ro=r/postgres,authenticated=r/postgres,service_role=r/postgres}' THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_REVERSE_DRIFT: X9 is not installed as written (%)', coalesce(v_bad, 'view or helpers');
   END IF;
   IF EXISTS (
@@ -45,6 +50,8 @@ BEGIN
 END
 $guard$;
 
+DROP TRIGGER zz_return_frees_units_reprice_peers ON public.returns;
+DROP FUNCTION public._return_frees_units_reprice_peers_20270317();
 CREATE OR REPLACE VIEW public.delivery_billing_remainders WITH (security_invoker = true) AS
 WITH delivered AS (
   SELECT d.id AS delivery_id, d.order_id, d.completed_at, di.order_item_id, di.product_id,
@@ -785,6 +792,78 @@ BEGIN
   RETURN v_result;
 END;
 $function$;
+CREATE OR REPLACE FUNCTION public._order_invoice_overbilling(p_order_id uuid)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE v_bad record;
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM public.invoice_items ii JOIN public.invoices i ON i.id = ii.invoice_id
+     WHERE i.order_id = p_order_id AND i.invoice_type <> 'credit_memo'
+       AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled')
+       AND ((ii.product_id IS NULL AND ii.charge_type IS NULL)
+         OR (ii.product_id IS NOT NULL AND (ii.quantity IS NULL OR ii.quantity < 0))
+         OR (ii.order_item_id IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM public.order_items oi WHERE oi.id = ii.order_item_id
+             AND oi.order_id = p_order_id AND oi.product_id IS NOT DISTINCT FROM ii.product_id)))
+  ) THEN
+    RETURN 'LINE_INVALID: sale lines need a matching product and nonnegative quantity; non-product lines need a charge type.';
+  END IF;
+  -- The existing overlap guard enforces one billing shape per order. Match its
+  -- document precision: delivery invoices store each row; order splits store a full line.
+  WITH invoice_mode AS (
+    SELECT EXISTS (
+      SELECT 1 FROM public.invoices i WHERE i.order_id = p_order_id AND i.delivery_id IS NOT NULL
+        AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL
+        AND i.status NOT IN ('voided', 'cancelled')
+    ) AS per_delivery
+  ), allowed AS (
+    SELECT di.order_item_id, di.product_id,
+           CASE WHEN (SELECT per_delivery FROM invoice_mode)
+             THEN sum(round(coalesce(di.quantity_delivered, 0), 4))
+             ELSE round(sum(coalesce(di.quantity_delivered, 0)), 4) END AS qty
+      FROM public.delivery_items di
+      JOIN public.deliveries d ON d.id = di.delivery_id
+     WHERE d.order_id = p_order_id AND d.status = 'completed' AND d.deleted_at IS NULL
+     GROUP BY di.order_item_id, di.product_id
+  ), billed AS (
+      SELECT ii.order_item_id, ii.product_id, ii.quantity AS quantity
+      FROM public.invoice_items ii
+      JOIN public.invoices i ON i.id = ii.invoice_id
+      LEFT JOIN public.deliveries d ON d.id = i.delivery_id
+     WHERE i.order_id = p_order_id AND i.invoice_type <> 'credit_memo'
+       AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled')
+       AND NOT (i.status = 'draft' AND coalesce(d.is_quick_delivery, false)
+                AND d.deleted_at IS NULL
+                AND (d.status IN ('scheduled', 'in_progress')
+                  OR (d.status = 'completed' AND public._delivery_invoice_overbilling(i.id) IS NOT NULL)))
+       AND ii.product_id IS NOT NULL
+  ), over_line AS (
+    SELECT b.product_id, sum(b.quantity) AS billed_qty,
+           (SELECT coalesce(sum(a.qty), 0) FROM allowed a
+             WHERE a.order_item_id = b.order_item_id AND a.product_id = b.product_id) AS allowed_qty
+      FROM billed b WHERE b.order_item_id IS NOT NULL
+     GROUP BY b.order_item_id, b.product_id
+  ), over_product AS (
+    SELECT b.product_id, sum(b.quantity) AS billed_qty,
+           (SELECT coalesce(sum(a.qty), 0) FROM allowed a
+             WHERE a.product_id = b.product_id) AS allowed_qty
+      FROM billed b GROUP BY b.product_id
+  )
+  SELECT * INTO v_bad FROM (
+    SELECT * FROM over_line UNION ALL SELECT * FROM over_product
+  ) quantities WHERE billed_qty > allowed_qty
+  ORDER BY product_id LIMIT 1;  -- Split generation conserves source quantities to four places.
+  IF FOUND THEN
+    RETURN format('Product billing totals %s units; completed deliveries allow %s. Refresh the invoice and bill only delivered goods.',
+                  v_bad.billed_qty, v_bad.allowed_qty);
+  END IF;
+  RETURN NULL;
+END;
+$function$;
+ALTER FUNCTION public._order_invoice_overbilling(uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._order_invoice_overbilling(uuid) FROM PUBLIC, anon, authenticated, service_role;
 DROP FUNCTION public.get_return_line_sources(uuid, uuid);
 CREATE FUNCTION public.get_return_line_sources(p_order_id uuid, p_customer_id uuid)
  RETURNS TABLE(order_item_id uuid, invoice_item_id uuid, invoice_number text, posted_at timestamptz,

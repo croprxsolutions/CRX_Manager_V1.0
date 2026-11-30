@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 const MIGRATION = readFileSync('supabase/migrations/20270317200000_bill_rest_minus_returns.sql', 'utf8');
 const A2 = readFileSync('supabase/migrations/20270315170000_return_credit_invoice_line.sql', 'utf8');
 const A4 = readFileSync('supabase/migrations/20270311010000_unbilled_rest_and_delivery_price_carry_over.sql', 'utf8');
+const CAP = readFileSync('supabase/migrations/20261029160000_cap_order_invoices_at_delivered.sql', 'utf8');
 
 function body(sql: string, name: string): string {
   const start = sql.indexOf(`FUNCTION public.${name}(`);
@@ -23,7 +24,7 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
     for (const md5 of ['f0e315c9b6ef753537cb73fa29293e8d', '12243b9e99278f14a9732a101e1e07e2', '719979267b8de23a4c7f4fb2a276cff0']) {
       expect(MIGRATION).toContain(`'${md5}'`);
     }
-    expect(MIGRATION.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(4);
+    expect(MIGRATION.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(5);
     // only Create Invoice's implementation: the wrappers and the idempotency layer are unchanged
     expect(MIGRATION).not.toMatch(/FUNCTION public\._create_invoice_for_unbilled_delivery_idem_impl/);
     expect(MIGRATION).not.toMatch(/FUNCTION public\.create_invoice_for_unbilled_delivery\(/);
@@ -47,9 +48,16 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
     expect(b).toContain('v_qty + v_held, NULL) a), 0) < v_qty + v_held');
   });
 
-  it('approved or later returns come off Bill the rest (Q4, Taha 30 Nov); every live return holds units for the allocator', () => {
+  it('a live or settled return holds its units: off Bill the rest and out of every bill (Taha 30 Nov)', () => {
     const v = MIGRATION.slice(MIGRATION.indexOf('CREATE OR REPLACE VIEW public.delivery_billing_remainders'));
-    expect(v).toContain("rr.status IN ('approved', 'received', 'credited')");
+    expect(v).toContain("rr.deleted_at IS NULL AND rr.status NOT IN ('rejected', 'cancelled')");
+    // the one choke point every invoice line and every post goes through
+    const cap = body(MIGRATION, '_order_invoice_overbilling');
+    expect(cap).toContain('public._return_units_on_no_invoice_20270317(p_order_id, oi.id, NULL) AS qty');
+    expect(cap.match(/FROM held h/g)).toHaveLength(2);
+    // a cancelled, rejected or deleted return re-prices the other open returns of its lines at once (Sol r2 #3)
+    expect(MIGRATION).toContain('CREATE TRIGGER zz_return_frees_units_reprice_peers');
+    expect(body(MIGRATION, '_return_frees_units_reprice_peers_20270317')).toContain('_return_price_from_invoice_lines_20270315(v_peer');
     expect(v).toContain('ORDER BY b.completed_at DESC, b.delivery_id DESC');
     expect(body(MIGRATION, '_return_units_on_no_invoice_20270317')).toContain("rr.status NOT IN ('rejected', 'cancelled')");
   });
@@ -77,6 +85,8 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
         '  IF v_billed < v_ri.quantity THEN',
         '        JOIN public.order_items oi ON oi.id = di.order_item_id',
         '       WHERE di.order_item_id = v_ri.order_item_id AND di.quantity > 0',
+        '         -- (Sol r1 M12) only a draft line of this product in this unit can ever back the credit',
+        "         AND di.product_id = oi.product_id AND di.unit_size IS NOT DISTINCT FROM coalesce(oi.unit_size, 'ea')",
       ]],
       get_return_line_sources: [A2, [
         '         CASE WHEN v_memos_hidden THEN 0 ELSE coalesce(n.cents, 0) END::bigint',
@@ -95,6 +105,11 @@ describe('20270317200000 a return comes off the unbilled units first; Bill the r
         "                AND coalesce((SELECT sum(s.quantity) FROM public.return_item_sources s WHERE s.return_item_id = ri.id), 0)",
         "                    < ri.quantity))",
         '  -- the whole line is priced again, oldest first, from live lines only.',
+      ]],
+      _order_invoice_overbilling: [CAP, [
+        '             WHERE a.order_item_id = b.order_item_id AND a.product_id = b.product_id) AS allowed_qty',
+        '             WHERE a.product_id = b.product_id) AS allowed_qty',
+        "    RETURN format('Product billing totals %s units; completed deliveries allow %s. Refresh the invoice and bill only delivered goods.',",
       ]],
       _create_invoice_for_unbilled_delivery_impl_20260718: [A4, [
         '      oi.price_per_unit, oi.cost_per_unit, oi.product_name AS oi_product_name, p.product_name AS p_name',

@@ -38,16 +38,24 @@ CREATE POLICY job_payer_program_links_rpc_only ON public.job_payer_program_links
   FOR ALL TO authenticated USING (false) WITH CHECK (false);
 REVOKE ALL ON TABLE public.job_payer_program_links FROM PUBLIC, anon, authenticated;
 
-CREATE POLICY payer_program_activity_read ON public.activity_feed AS RESTRICTIVE FOR SELECT TO authenticated
-USING (related_entity_type IS DISTINCT FROM 'job_payer_program_link' OR EXISTS (
-  SELECT 1 FROM public.profiles p
-  WHERE p.id = (SELECT auth.uid()) AND p.is_active
-    AND (p.role = 'admin' OR (p.role = 'sales_rep'
-      AND NOT (COALESCE(p.denied_pages, ARRAY[]::text[]) && ARRAY['jobs', 'program-tracker'])))
-));
+-- Keep attribution detail out of the activity feed and its elevated dashboard readers.
+CREATE TABLE public.job_payer_program_link_events (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  job_id uuid NOT NULL,
+  field_id uuid NOT NULL,
+  payer_id uuid NOT NULL,
+  previous_section_id uuid,
+  section_id uuid,
+  description text NOT NULL,
+  performed_by uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 
-CREATE POLICY payer_program_activity_server_write ON public.activity_feed AS RESTRICTIVE FOR INSERT TO authenticated
-WITH CHECK (related_entity_type IS DISTINCT FROM 'job_payer_program_link');
+CREATE INDEX job_payer_program_link_events_job_idx ON public.job_payer_program_link_events (job_id, created_at);
+ALTER TABLE public.job_payer_program_link_events ENABLE ROW LEVEL SECURITY;
+CREATE POLICY payer_program_link_events_internal ON public.job_payer_program_link_events
+  AS RESTRICTIVE FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
+REVOKE ALL ON TABLE public.job_payer_program_link_events FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION public._require_job_payer_program_access()
 RETURNS void
@@ -245,8 +253,10 @@ BEGIN
         SET quote_id = EXCLUDED.quote_id, section_id = EXCLUDED.section_id;
     END IF;
 
-    INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
-    SELECT 'updated', format('Paying farm program for %s changed from %s to %s', f.field_name,
+    INSERT INTO public.job_payer_program_link_events
+      (job_id, field_id, payer_id, previous_section_id, section_id, description, performed_by)
+    SELECT p_job_id, p_field_id, p_payer_id, v_existing, p_section_id,
+      format('Paying farm program for %s changed from %s to %s', f.field_name,
       CASE WHEN v_existing IS NULL THEN 'no plan' ELSE concat_ws(' · ', old_quote.quote_number,
         CASE WHEN old_plan.id IS NULL THEN format('section %s', v_existing)
           ELSE format('%s (section %s)', COALESCE(NULLIF(btrim(old_plan.section_name), ''), 'Unnamed plan'),
@@ -256,7 +266,7 @@ BEGIN
         format('%s (section %s)', COALESCE(NULLIF(btrim(new_plan.section_name), ''), 'Unnamed plan'),
           (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = new_plan.quote_id
             AND (prior.sort_order, prior.id) <= (new_plan.sort_order, new_plan.id)))) END),
-      v_actor, 'job_payer_program_link', p_job_id, p_payer_id
+      v_actor
     FROM public.fields f
     LEFT JOIN public.quotes old_quote ON old_quote.id = v_existing_quote_id
     LEFT JOIN public.quote_sections old_plan ON old_plan.quote_id = old_quote.id AND old_plan.id = v_existing

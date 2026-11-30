@@ -7057,6 +7057,42 @@ export type Database = {
         }
         Relationships: []
       }
+      job_payer_program_link_events: {
+        Row: {
+          created_at: string
+          description: string
+          field_id: string
+          id: string
+          job_id: string
+          payer_id: string
+          performed_by: string
+          previous_section_id: string | null
+          section_id: string | null
+        }
+        Insert: {
+          created_at?: string
+          description: string
+          field_id: string
+          id?: string
+          job_id: string
+          payer_id: string
+          performed_by: string
+          previous_section_id?: string | null
+          section_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          description?: string
+          field_id?: string
+          id?: string
+          job_id?: string
+          payer_id?: string
+          performed_by?: string
+          previous_section_id?: string | null
+          section_id?: string | null
+        }
+        Relationships: []
+      }
       job_payer_program_links: {
         Row: {
           id: string

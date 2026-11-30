@@ -136,8 +136,9 @@ BEGIN
   END IF;
 
   RESET ROLE;
-  IF (SELECT count(*) FROM public.activity_feed
-      WHERE related_entity_type = 'job_payer_program_link' AND related_entity_id = v_job AND customer_id = v_payer
+  IF (SELECT count(*) FROM public.job_payer_program_link_events
+      WHERE job_id = v_job AND field_id = v_field AND payer_id = v_payer
+        AND previous_section_id IS NULL AND section_id = v_payer_section AND performed_by = v_actor
         AND description = format('Paying farm program for QA shared field %s changed from no plan to SMOKE-LINK-PAYER-%s · Explicit payer plan (section 1)',
           v_tag, v_tag)) <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL audit did not record the field and plan once';
@@ -181,9 +182,12 @@ BEGIN
   SET LOCAL ROLE authenticated;
   PERFORM set_config('request.jwt.claim.sub', v_office::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_office,'role','authenticated')::text, true);
-  IF EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = v_job AND related_entity_type = 'job_payer_program_link')
+  IF EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = v_job AND description LIKE 'Paying farm program%')
      OR NOT EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = v_job AND description = 'Ordinary job event') THEN
-    RAISE EXCEPTION 'SMOKE_FAIL office activity visibility did not protect only payer-link events';
+    RAISE EXCEPTION 'SMOKE_FAIL the shared feed leaked a link event or lost ordinary activity';
+  END IF;
+  IF has_table_privilege(current_user, 'public.job_payer_program_link_events', 'SELECT,INSERT,UPDATE,DELETE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL browser role has direct payer audit access';
   END IF;
   PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_rep,'role','authenticated')::text, true);
@@ -197,17 +201,8 @@ BEGIN
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM <> 'BOOKING_NOT_YOURS' THEN RAISE; END IF;
   END;
-  BEGIN
-    INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id)
-      VALUES ('updated','Forged link audit',v_rep,'job_payer_program_link',v_job);
-    RAISE EXCEPTION 'SMOKE_FAIL browser role could forge a payer link activity event';
-  EXCEPTION WHEN insufficient_privilege THEN NULL;
-  END;
   PERFORM set_config('request.jwt.claim.sub', v_booking_rep::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_booking_rep,'role','authenticated')::text, true);
-  IF NOT EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = v_job AND related_entity_type = 'job_payer_program_link') THEN
-    RAISE EXCEPTION 'SMOKE_FAIL the booking rep cannot see the protected link history';
-  END IF;
   v_result := public.set_job_payer_program_link(v_job,v_field,v_payer,v_other_section,v_payer_section,'switch-' || v_tag);
   IF NOT (v_result @> jsonb_build_object('success',true,'section_id',v_other_section)) OR
      NOT (public.get_program_completion(v_season) @> jsonb_build_array(
@@ -220,8 +215,9 @@ BEGIN
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_actor,'role','authenticated')::text, true);
 
   RESET ROLE;
-  IF (SELECT count(*) FROM public.activity_feed
-      WHERE related_entity_type = 'job_payer_program_link' AND related_entity_id = v_job AND customer_id = v_payer
+  IF (SELECT count(*) FROM public.job_payer_program_link_events
+      WHERE job_id = v_job AND field_id = v_field AND payer_id = v_payer
+        AND previous_section_id = v_payer_section AND section_id = v_other_section AND performed_by = v_booking_rep
         AND description = format('Paying farm program for QA shared field %s changed from SMOKE-LINK-PAYER-%s · Explicit payer plan (section 1) to SMOKE-LINK-PAYER-%s · Unselected payer plan (section 2)',
           v_tag, v_tag, v_tag)) <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL a plan switch did not record both plan names';

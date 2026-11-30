@@ -7,6 +7,7 @@
  * drawn in full; nothing delivered:
  *   out        load 1 (6 gal) Started. Before: the full cancel cancels it and releases all 10. After: ORDER_LOAD_OUT naming
  *              the load and its driver, nothing written, through cancel_order and cancel_order_with_notice.
+ *   deleted    load 1 Started, then soft-deleted: the full cancel still cancels it, so it refuses too.
  *   scheduled  load 1 scheduled, not Started: the full cancel still cancels it, every phase.
  *
  * Run: node scripts/smoke/prove-full-cancel-load-out-real-schema.mjs   (needs Docker)
@@ -25,7 +26,7 @@ const CANDIDATE = '20270322110000_full_cancel_refuses_load_out.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'full-cancel-load-out-reverse.sql');
 const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
 const RUN = Date.now().toString(36);
-const installed = () => scalar(`SELECT md5(replace(prosrc, chr(13), '')) = 'e959c7e8c330d76ff3868b914d245fe1' FROM pg_proc
+const installed = () => scalar(`SELECT md5(replace(prosrc, chr(13), '')) = '4cbebb0ac9d9d6dee7532bef68f60b8d' FROM pg_proc
   WHERE oid = 'public._cancel_order_idem_impl_20260721(uuid,uuid,text)'::regprocedure;`);
 
 function applyFile(file) {
@@ -106,6 +107,12 @@ function runAll(phase) {
     const s0 = state(b);
     out[`out_${caller}`] = { s0, r: cancel(b, `fclo-${t(`out-${caller}`)}`, caller), s1: state(b) };
   }
+  // Sol r1: a Started load soft-deleted by an old correction is still cancelled by the full cancel, so it counts.
+  const del = drawnOrderWithLoad(t('deleted'), true);
+  ok(psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.deliveries SET deleted_at = now() WHERE order_id = '${del.order}'; COMMIT;`, { allowFailure: true }), 'soft-delete load');
+  const d0 = state(del);
+  out.deleted_out = { s0: d0, r: cancel(del, `fclo-${t('deleted')}`, 'cancel_order'), s1: state(del) };
   const b = drawnOrderWithLoad(t('scheduled'), false);
   out.scheduled = { r: cancel(b, `fclo-${t('scheduled')}`, 'cancel_order'), s1: state(b) };
   return out;
@@ -116,9 +123,13 @@ function show(label, r) {
 }
 function assertBroken(r, when) {
   for (const k of ['out_cancel_order', 'out_notice']) {
+    assert.deepEqual(r[k].s0.loads, ['in_progress'], `${when} ${k}: the load was Started`);
     assert.deepEqual([r[k].r.ok, r[k].r.result?.mode, r[k].s1.status, r[k].s1.loads], [true, 'full_cancel', 'cancelled', ['cancelled']],
       `${when} ${k}: the Started load is cancelled with the order`);
+    assert.deepEqual([Number(r[k].s0.drawn), Number(r[k].s1.drawn)], [10, 0], `${when} ${k}: all 10 handed back to the booking`);
+    assert.equal(Number(r[k].s0.prebooked) - Number(r[k].s1.prebooked), 10, `${when} ${k}: all 10 released from prebooked`);
   }
+  assert.deepEqual([r.deleted_out.r.ok, r.deleted_out.s1.loads], [true, ['cancelled']], `${when}: the deleted Started load is cancelled`);
   assertScheduled(r, when);
 }
 function assertScheduled(r, when) {
@@ -132,6 +143,8 @@ function assertFixed(r) {
     assert.deepEqual(r[k].s1, r[k].s0, `${k}: nothing written, the load still Started`);
     assert.deepEqual(r[k].s0.loads, ['in_progress']);
   }
+  assert.match(r.deleted_out.r.error ?? '', /^ORDER_LOAD_OUT: delivery FCLO-after-deleted-/);
+  assert.deepEqual(r.deleted_out.s1, r.deleted_out.s0, 'deleted Started load: nothing written');
   assertScheduled(r, 'AFTER');
 }
 

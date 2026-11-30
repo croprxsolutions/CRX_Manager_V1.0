@@ -142,7 +142,7 @@ BEGIN
      ORDER BY id
      FOR UPDATE;
     SELECT string_agg(
-             COALESCE(d.delivery_number, 'without a number')
+             COALESCE(NULLIF(btrim(d.delivery_number), ''), 'without a number')
                || COALESCE(' with ' || NULLIF(btrim(p.full_name), ''),
                            CASE WHEN d.assigned_driver IS NOT NULL THEN ' with its assigned driver' ELSE '' END),
              ', ' ORDER BY d.delivery_number, d.id),
@@ -151,7 +151,8 @@ BEGIN
       FROM public.deliveries d
       LEFT JOIN public.profiles p ON p.id = d.assigned_driver
      WHERE d.order_id = p_order_id
-       AND d.deleted_at IS NULL
+       -- no deleted_at filter: _cancel_order_impl_20260714 cancels every
+       -- in_progress row of the order, deleted or not
        AND d.status = 'in_progress';
     IF v_loads_out_count = 1 THEN
       RAISE EXCEPTION 'ORDER_LOAD_OUT: delivery % is out. Complete it or cancel it, then cancel the order', v_loads_out;
@@ -201,7 +202,7 @@ BEGIN
   END IF;
   IF EXISTS (
     SELECT 1
-      FROM (VALUES ('public._cancel_order_idem_impl_20260721(uuid,uuid,text)', 'e959c7e8c330d76ff3868b914d245fe1')) AS expected(signature, body_hash)
+      FROM (VALUES ('public._cancel_order_idem_impl_20260721(uuid,uuid,text)', '4cbebb0ac9d9d6dee7532bef68f60b8d')) AS expected(signature, body_hash)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(expected.signature)
      WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash
         OR p.prosecdef IS NOT TRUE

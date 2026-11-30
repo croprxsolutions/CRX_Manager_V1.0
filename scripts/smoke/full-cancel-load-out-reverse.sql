@@ -10,7 +10,7 @@ BEGIN
     RAISE EXCEPTION 'FULL_CANCEL_LOAD_OUT_REVERSE_DRIFT: apply this file as one transaction';
   END IF;
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._cancel_order_idem_impl_20260721(uuid,uuid,text)')), chr(13), ''))
-     IS DISTINCT FROM 'e959c7e8c330d76ff3868b914d245fe1' THEN
+     IS DISTINCT FROM '4cbebb0ac9d9d6dee7532bef68f60b8d' THEN
     RAISE EXCEPTION 'FULL_CANCEL_LOAD_OUT_REVERSE_DRIFT: the follow-up router is not the one installed';
   END IF;
 END

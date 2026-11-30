@@ -32,7 +32,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
-import type { Polygon } from 'geojson';
+import type { MultiPolygon, Polygon } from 'geojson';
 
 const rpc = vi.fn();
 
@@ -91,6 +91,8 @@ function square(): Polygon {
 let rowCount = 1;
 /** Every row carries the SAME mapped metadata; only the ground underneath differs. */
 let distinctBoundariesWithSameMetadata = false;
+/** When set, row 0's full (multi-part) geometry from the file. */
+let multiPartRow: MultiPolygon | null = null;
 
 /** Row 0 keeps the original square; later rows are shifted east, so the geometry differs. */
 function rowGeometry(index: number): Polygon {
@@ -118,7 +120,7 @@ vi.mock('../../lib/fieldImportParser', () => ({
     crsDetected: 'EPSG:4326',
     warnings: [],
     featureCount: rowCount,
-    fullGeometries: Array.from({ length: rowCount }, (_, i) => rowGeometry(i)),
+    fullGeometries: Array.from({ length: rowCount }, (_, i) => (i === 0 && multiPartRow) || rowGeometry(i)),
   }),
   calculateFieldMetrics: () => ({ acres: 40, centroid: { type: 'Point', coordinates: [-88, 40] } }),
   validateFullGeometry: () => [],
@@ -168,6 +170,7 @@ describe('BulkFieldImport — a fresh idempotency key per RPC call', () => {
     rpc.mockReset();
     rowCount = 1;
     distinctBoundariesWithSameMetadata = false;
+    multiPartRow = null;
   });
 
   it.each([false, true])(
@@ -218,6 +221,26 @@ describe('BulkFieldImport — a fresh idempotency key per RPC call', () => {
       expect(lastBoundary.p_boundary_geojson).toBe(JSON.stringify(rowGeometry(1)));
     },
   );
+
+  it('sends a multi-part row as separate polygons so overlapping parts merge, not cut a hole', async () => {
+    // One file row whose second part lies inside the first. As one MultiPolygon the server's
+    // ST_MakeValid turns the inner part into a hole and the field saves fewer acres.
+    const outer = square().coordinates;
+    const inner = [[[-87.998, 40.002], [-87.996, 40.002], [-87.996, 40.004], [-87.998, 40.004], [-87.998, 40.002]]];
+    multiPartRow = { type: 'MultiPolygon', coordinates: [outer, inner] };
+    rpc.mockImplementation((fn: string, args: Record<string, unknown>) => Promise.resolve({
+      data: fn === 'save_field' ? 'field-1' : { field_id: args.p_field_id }, error: null, status: 200,
+    }));
+
+    render(<BulkFieldImport open onClose={vi.fn()} onSuccess={vi.fn()} />);
+    await runImport();
+
+    const boundary = rpc.mock.calls.find(([fn]) => fn === 'set_field_boundary')?.[1];
+    expect(JSON.parse(String(boundary?.p_boundary_geojson))).toEqual({
+      type: 'GeometryCollection',
+      geometries: [{ type: 'Polygon', coordinates: outer }, { type: 'Polygon', coordinates: inner }],
+    });
+  });
 
   it('re-importing a row whose answer was lost creates a SECOND field, never a replay', async () => {
     // The settled decision, stated positively. A duplicate field is visible in the field

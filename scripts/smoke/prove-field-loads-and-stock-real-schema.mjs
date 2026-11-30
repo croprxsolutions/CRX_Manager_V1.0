@@ -2621,6 +2621,41 @@ try {
       && a5CustomerLedgerInitial === '0' && a5CustomerLedgerAfter === '0'
       && a5OutsideLedgerDirections === '0:0' && a5OutsideWarehouseDirections === '1:1');
 
+  // Codex P2 (717dfd3cf): an unlinked correction whose rate matches one snapshot and whose warehouse matches
+  // another keeps the rate-matched source; it never silently switches to the warehouse-matched one.
+  const p2Payload = { ...a5Payload, notes:'[UNDO] Codex P2 correction snapshot set' };
+  const p2Lines = [
+    { ...a5Lines[1], rate_per_acre:1, warehouse:undefined, sort_order:0 },
+    { ...a5Lines[0], product_id:C.liquid2, rate_per_acre:2, quantity:8, warehouse:WAREHOUSE_NAME, sort_order:1 },
+  ].map((line) => JSON.parse(JSON.stringify(line)));
+  const p2Job = JSON.parse(successful(saveJobAttempt(USERS.admin, null, p2Payload, a1Fields, p2Lines,
+    'field-p2-save', true), 'P2 two same-product lines'));
+  const p2LineIds = scalar(`SELECT string_agg(id::text, ',' ORDER BY sort_order) FROM public.job_chemicals WHERE job_id='${p2Job.job_id}';`).split(',');
+  const p2Stock = () => scalar(`SELECT string_agg(location || '=' || quantity_available::text, ',' ORDER BY location)
+    FROM public.inventory WHERE product_id='${C.liquid2}' AND location IN ('${MAIN}','${WAREHOUSE_NAME}');`);
+  const p2Before = p2Stock();
+  const p2Load = JSON.parse(successful(attempt(USERS.applicator,
+    `${asUser(`SELECT ${callConfirm({load:u('7f3'),jobs:[p2Job.job_id],inputs:[
+      cInput(C.liquid2,1,{job_id:p2Job.job_id,job_chemical_id:p2LineIds[0]}),
+      cInput(C.liquid2,1,{job_id:p2Job.job_id,job_chemical_id:p2LineIds[1]}),
+    ],key:'field-p2-load',finished:10})} INTO r;`)} v:=r::text;`, { commit:true }), 'P2 load draws Main and proof warehouse'));
+  const p2Snapshots = scalar(`SELECT string_agg(rate_per_acre::text || ':' || source_customer_supplied::text || '@' || COALESCE(warehouse_id::text,'none'), ',' ORDER BY rate_per_acre)
+    FROM public.field_load_inputs WHERE revision_id='${p2Load.current_revision_id}';`);
+  const p2AfterConfirm = p2Stock();
+  const p2Correct = JSON.parse(successful(attempt(USERS.admin,
+    `${asUser(`SELECT ${callCorrect(u('7f3'), p2Load.current_revision_id, [
+      cInput(C.liquid2,1,{job_id:p2Job.job_id,rate_per_acre:1,rate_unit:'gal',warehouse_id:C.warehouseId}),
+    ], 'field-p2-correct', 'keep only the rate-1 line')} INTO r;`)} v:=r::text;`, { commit:true }), 'P2 unlinked correction'));
+  const p2Corrected = scalar(`SELECT string_agg(rate_per_acre::text || ':' || source_customer_supplied::text, ',')
+    FROM public.field_load_inputs WHERE revision_id='${p2Correct.current_revision_id}';`);
+  const p2After = p2Stock();
+  const p2Qty = (str, loc) => Number(str.split(',').find((x) => x.startsWith(`${loc}=`))?.split('=')[1]);
+  recordCase('P2-correction-snapshot-set', 'an unlinked correction keeps the snapshot its rate matched',
+    'one product loaded twice: rate 1 from CRX stock, rate 2 Customer-supplied tied to the proof warehouse. Correcting to only the rate-1 line while naming the proof warehouse keeps the CRX source, so one gallon stays drawn from CRX stock (no credit without a matching draw)',
+    `snapshots=${p2Snapshots}; stock=${p2Before} -> ${p2AfterConfirm} -> ${p2After}; corrected=${p2Corrected}`,
+    p2Snapshots.includes(`2:true@${C.warehouseId}`) && p2Corrected === '1:false'
+      && p2Qty(p2After, MAIN) + p2Qty(p2After, WAREHOUSE_NAME) === p2Qty(p2Before, MAIN) + p2Qty(p2Before, WAREHOUSE_NAME) - 1);
+
   const hashLine = `sha256  ${HASH}  ${CANDIDATE}\n`;
   writeFileSync(path.join(PROOF_DIR, 'migration.sha256'), hashLine, 'utf8');
   writeFileSync(path.join(PROOF_DIR, 'baseline-chain.txt'), `Baseline (a): current staging at ${STAGING_REF}@${stagingCommit}. Baseline (b): production plus pending staging migrations in release order. The harness reconstructs both from the same production baseline and migration files, so the file sets are identical. This worktree lacks ${stagingTail.length} staging-only migrations from origin/staging; the proof applies those exact blobs in timestamp order, then applies this unchanged candidate as if it had the later delivery stamp.\n\n${baselineFiles.join('\n')}\n`, 'utf8');

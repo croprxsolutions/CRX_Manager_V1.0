@@ -771,6 +771,7 @@ DECLARE
   v_previous_input public.field_load_inputs%ROWTYPE;
   v_previous_match_count integer;
   v_previous_candidate_count integer;
+  v_previous_match_mode text;
   v_source_snapshot boolean := false;
   v_merged_add boolean;
   v_line record;
@@ -839,7 +840,9 @@ BEGIN
          AND i.rate_per_acre IS NOT DISTINCT FROM v_rate
          AND i.rate_unit IS NOT DISTINCT FROM v_rate_unit
          AND NOT i.is_carried_in;
+      v_previous_match_mode := 'rate';
       IF v_previous_match_count = 0 THEN
+        v_previous_match_mode := 'any';
         SELECT count(*)::integer INTO v_previous_match_count
           FROM public.field_load_inputs i
          WHERE i.revision_id = v_previous_revision_id
@@ -850,6 +853,7 @@ BEGIN
       END IF;
       IF v_previous_match_count > 1 AND NULLIF(v_item->>'warehouse_id', '') IS NOT NULL THEN
         v_previous_candidate_count := v_previous_match_count;
+        v_previous_match_mode := 'warehouse';
         SELECT count(*)::integer INTO v_previous_match_count
           FROM public.field_load_inputs i
          WHERE i.revision_id = v_previous_revision_id
@@ -860,6 +864,7 @@ BEGIN
            AND NOT i.is_carried_in;
         IF v_previous_match_count = 0 THEN
           v_previous_match_count := v_previous_candidate_count;
+          v_previous_match_mode := 'none';
         END IF;
       END IF;
       IF v_previous_match_count > 1 THEN
@@ -872,11 +877,11 @@ BEGIN
            AND (v_requested_job_id IS NULL OR i.originating_job_id IS NOT DISTINCT FROM v_requested_job_id)
            AND i.substitute_for IS NULL
            AND NOT i.is_carried_in
-         ORDER BY (NULLIF(v_item->>'warehouse_id', '') IS NOT NULL
-                   AND i.warehouse_id = (v_item->>'warehouse_id')::uuid) DESC,
-                  (i.rate_per_acre IS NOT DISTINCT FROM v_rate
-                   AND i.rate_unit IS NOT DISTINCT FROM v_rate_unit) DESC
-         LIMIT 1;
+           -- Codex P2 (717dfd3cf): pick the one snapshot the count above validated, never another source.
+           AND (v_previous_match_mode = 'any'
+                OR (v_previous_match_mode = 'rate' AND i.rate_per_acre IS NOT DISTINCT FROM v_rate
+                    AND i.rate_unit IS NOT DISTINCT FROM v_rate_unit)
+                OR (v_previous_match_mode = 'warehouse' AND i.warehouse_id = (v_item->>'warehouse_id')::uuid));
         v_source_snapshot := true;
       END IF;
     ELSIF v_revision_kind = 'correct' AND v_previous_revision_id IS NOT NULL AND v_line_id IS NOT NULL THEN

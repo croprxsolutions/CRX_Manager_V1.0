@@ -59,3 +59,21 @@ New in Sol round 5 (2026-11-30, clean), none blocking:
 - **Fixed here (MED 1):** `complete_job` now takes the PO/stock advisory lock before its hold-sync trigger locks stock rows, so a booking completion cannot deadlock with PO receiving or a batch load. Proof case `T1-receive-vs-booking-completion` forces the overlap 10 times.
 - **Open before the switch turns on (MED 2, switch-on only):** after a load, a batch job's `job` hold and the purchasing plan still count the full planned demand while on-hand has already dropped, so the plan can re-buy what was loaded until field review closes the job (2.5/2.7). Needs either load-aware holds and demand, or Mason's explicit acceptance. Does not affect production while `field_batch_stock_enabled` is off.
 - **Stamp (LOW 3):** below staging's newest; merge-time restamp per ship.md 4b.
+
+## Sol round 6 (2026-11-30, head 83f4ba472): clean, MED notes
+
+No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or sharpened items for the 2.2-2.7 slices:
+- batch application record checks Jobs only, not Blend Tickets (already planned for 2.5: both pages)
+- changed-key retry on a load writer can return the saved response before the load-scope check
+- tablet load reader ignores live invoices linked through blend tickets (writers refuse correctly)
+- load writers check eligibility before waiting for the rig lock
+- carry composition divides by fresh gallons only; a consumed carry's composition follows later adds to its source
+- leftover picker and confirmation can choose different sources; rig order uses transaction start time
+- an all-carry load (no fresh input) is refused
+- correction matching: CRX vs Customer rows at different warehouses, warehouse override on a matched snapshot, and a two-warehouse line refused
+- top-up merge compares raw unit spelling; the dry-product check uses raw spelling, conversion uses normalized
+- an unplanned extra product does not raise `MIX_DIFFERS_FROM_RECIPE`
+- the blend-ticket warning treats a load corrected to zero as a load
+- the purchasing plan counts loaded demand again (same as Taha's MED 2, open before the switch turns on)
+- turning the switch on needs the Job Detail screen to send `chemicals_source_aware` (slice 2.3+)
+- the proof skips later-stamped staging migrations until the merge-time restamp

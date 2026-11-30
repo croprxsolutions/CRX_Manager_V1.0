@@ -2489,6 +2489,7 @@ describe('QuoteBuilder', () => {
       fireEvent.click(screen.getByText('Save draft'));
       await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(true));
       expect(savedSection()).toMatchObject({ confidence: 'maybe' });
+      expect(savedSection()).not.toHaveProperty('confidence_reviewed');
     });
 
     it('saves Just quoting as blank', async () => {
@@ -2529,6 +2530,9 @@ describe('QuoteBuilder', () => {
       mockRpc.mockResolvedValue({ data: null, error: null });
       renderQuoteBuilder(fixture.quote.id);
       expect(await screen.findByText(/Held for this booking: 7/)).toBeInTheDocument();
+      // An unsaved pick does not hide stock the booking still holds (Sol r4 MED 4).
+      fireEvent.click(screen.getByRole('radio', { name: 'Maybe' }));
+      expect(screen.getByText(/Held for this booking: 7/)).toBeInTheDocument();
     });
 
     it('keeps the switch-on tag when a level is changed and changed back (only Mark reviewed clears it)', async () => {

@@ -1148,7 +1148,12 @@ export default function QuoteBuilder() {
 
   // Only the newest read may set the display: an older one (another booking, or before a save) is dropped.
   const plannedHoldsReadRef = useRef(0);
+  const shownQuoteIdRef = useRef<string | null>(null);
+  useLayoutEffect(() => { shownQuoteIdRef.current = quoteId; }, [quoteId]);
   const loadActivePlannedHolds = useCallback(async (targetQuoteId: string) => {
+    // A late read for a booking no longer on screen (a save that finished after another booking
+    // opened) neither starts nor cancels the shown booking's read.
+    if (targetQuoteId !== shownQuoteIdRef.current) return;
     const read = ++plannedHoldsReadRef.current;
     const { data, error } = await supabase
       .from('inventory_holds')
@@ -1156,7 +1161,7 @@ export default function QuoteBuilder() {
       .eq('hold_type', 'crop_program')
       .eq('source_id', targetQuoteId)
       .eq('is_active', true);
-    if (read !== plannedHoldsReadRef.current) return;
+    if (read !== plannedHoldsReadRef.current || targetQuoteId !== shownQuoteIdRef.current) return;
     if (error) {
       setActivePlannedHolds([]);
       return;
@@ -1173,6 +1178,8 @@ export default function QuoteBuilder() {
     }
     void loadActivePlannedHolds(quoteId);
   }, [quoteId, status, loadActivePlannedHolds]);
+  // Another booking shows no holds until its own read answers.
+  useEffect(() => { setActivePlannedHolds([]); }, [quoteId]);
 
   const loadQuoteEmailStatus = useCallback(async (targetQuoteNumber: string) => {
     // send-email records this quote reference as its attachment_name, not resource_id.
@@ -2995,10 +3002,18 @@ export default function QuoteBuilder() {
       const sectionIds = result.section_ids && typeof result.section_ids === 'object' && !Array.isArray(result.section_ids)
         ? result.section_ids
         : null;
+      // The saved level is now the baseline: a changed or reviewed level cleared its switch-on tag.
+      const saved = (sec: LocalSection): LocalSection => ({
+        ...sec,
+        confidence_loaded: sec.confidence ?? null,
+        confidence_set_at_switch_on: sec.confidence_set_at_switch_on === true && !sec.confidence_reviewed
+          && (sec.confidence ?? null) === (sec.confidence_loaded ?? null),
+        confidence_reviewed: false,
+      });
       setSections((prev) => prev.map((sec) => {
         const id = sectionIds?.[sec._key];
-        if (typeof id === 'string') return { ...sec, id };
-        return sectionIds ? sec : { ...sec, id: undefined };
+        if (typeof id === 'string') return saved({ ...sec, id });
+        return saved(sectionIds ? sec : { ...sec, id: undefined });
       }));
       // The save committed, but conversion and other chained actions must not
       // continue unless this tab can install the exact authoritative token.
@@ -5788,7 +5803,7 @@ export default function QuoteBuilder() {
                 })()}
                 {/* Holds have one row per quote item; this per-section view aggregates the quote's matching rows for each product. */}
                 {/* Only Firm sections hold stock, so only they show the booking's holds. */}
-                {!customerView && quoteId && sec.confidence === 'firm' && activePlannedHolds.length > 0 && (
+                {!customerView && quoteId && sec.confidence_loaded === 'firm' && activePlannedHolds.length > 0 && (
                   <div className="sm:pt-7 flex flex-col items-start gap-0.5 text-xs text-secondary">
                     {Array.from(new Set(sec.items.map((item) => item.product_id).filter(Boolean))).map((productId) => {
                       const holds = activePlannedHolds.filter((candidate) => candidate.product_id === productId);

@@ -11,6 +11,7 @@ const USDA_ATTRIBUTION = link(
 // MapLibre's credit sanitizer drops data: image sources, so the logo is a CSS background (maplibreSetup.ts).
 const MAPBOX_LOGO = `<a class="crx-mapbox-logo" href="https://www.mapbox.com/" target="_blank" rel="noopener noreferrer" title="Mapbox"><span class="crx-mapbox-logo-text">Mapbox</span></a>`;
 
+/** Mapbox's feedback page reads its position hash as lng/lat/zoom, as mapbox-gl's own credit did. */
 export function feedbackHref(lng: number, lat: number, zoom: number): string {
   return `https://apps.mapbox.com/feedback/#/${lng}/${lat}/${zoom}`;
 }

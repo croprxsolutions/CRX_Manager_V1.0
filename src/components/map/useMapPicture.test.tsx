@@ -62,6 +62,9 @@ describe('useMapPicture', () => {
       link.addEventListener('click', (event) => event.preventDefault());
       link.click();
       expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-89.5/40.25/14');
+      map.getCenter.mockReturnValue({ lng: -90, lat: 41 });
+      link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 1 }));
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-90/41/14');
     } finally { vi.useRealTimers(); }
   });
 

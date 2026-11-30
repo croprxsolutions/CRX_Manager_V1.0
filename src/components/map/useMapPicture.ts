@@ -80,13 +80,16 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     mapRef.current = map;
     if (firstSight) {
       map.on('sourcedata', (event) => pictureSettledRef.current(event));
-      // "Improve this map" gets the position at click time; a move listener here broke corner drags.
-      map.getContainer().addEventListener('click', (event) => {
+      // "Improve this map" gets the position when it is pressed; a move listener here broke corner
+      // drags. mousedown covers middle-click and the right-click menu; click covers the keyboard.
+      const setFeedbackHref = (event: Event) => {
         const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a.crx-mapbox-feedback');
         if (!link) return;
         const center = map.getCenter();
         link.href = feedbackHref(center.lng, center.lat, map.getZoom());
-      });
+      };
+      map.getContainer().addEventListener('mousedown', setFeedbackHref);
+      map.getContainer().addEventListener('click', setFeedbackHref);
     }
     const apply = () => applyDisplayedPicture(map, displayedRef.current, mapboxToken);
     if (map.getLayer(USDA_PICTURE_LAYER_ID)) apply();

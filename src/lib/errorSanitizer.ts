@@ -73,6 +73,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was changed. This request was cleared after it got stuck. Check the record, then enter it again as a new request if it is still needed'],
   [/^IDEMPOTENCY_(?:RESULT_INVALID|RECEIPT_MISSING)\b/,
    'Nothing was changed now: the outcome of this request could not be confirmed. Refresh the page before trying again'],
+  // allocate_payment (20270316150000): the whole payment rolled back.
+  [/^STALE_INVOICE_LIST:/, "Nothing was saved. This customer's open invoices changed since the payment was allocated. Reload the invoices and allocate it again"],
+  [/^STALE_INVOICE_LIST_INVALID\b/, 'Nothing was saved. The invoice list could not be checked. Reload the page and enter the payment again'],
   // Delivery edit "Unassigned" (20270225170000, 20270226163000): the whole edit rolled back.
   [/^DRIVER_CHANGED\b/, 'Nothing was saved. The driver was changed since you opened this form. The page now shows the current driver; edit again if needed'],
   [/^DRIVER_CLEAR_STARTED\b/, 'Nothing was saved. This delivery has started, so it cannot be unassigned. The page now shows it; pick another driver if needed'],

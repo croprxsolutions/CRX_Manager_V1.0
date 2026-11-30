@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270324090000_blend_invoice_below_cost_lines_approvable.sql (#2743; contract
+ * Real-schema proof for 20270409200000_blend_invoice_below_cost_lines_approvable.sql (#2743; contract
  * docs/plans/2026-11-30-blend-invoice-below-cost-approvable-CONTRACT.md). Harness copied from
  * prove-blend-invoice-kept-epa-real-schema.mjs.
  *
@@ -32,7 +32,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270324090000_blend_invoice_below_cost_lines_approvable.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270409200000_blend_invoice_below_cost_lines_approvable.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([

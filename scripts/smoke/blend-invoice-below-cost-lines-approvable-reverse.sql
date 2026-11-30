@@ -1,4 +1,4 @@
--- Reverse of 20270324090000_blend_invoice_below_cost_lines_approvable: restores the 20270314180000 body of
+-- Reverse of 20270409200000_blend_invoice_below_cost_lines_approvable: restores the 20270314180000 body of
 -- create_invoice_from_blend_ticket (owner and grants are kept by CREATE OR REPLACE). A blend line priced above $0 but
 -- below cost is refused BELOW_COST_CONTEXT_REQUIRED again; invoices and approvals saved meanwhile stay valid.
 -- Apply as ONE transaction.
@@ -13,7 +13,7 @@ BEGIN
        AND p.prosecdef AND p.provolatile = 'v' AND p.proowner = 'postgres'::regrole AND NOT p.proisstrict
        AND p.proparallel = 'u' AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
   ) THEN
-    RAISE EXCEPTION 'BLEND_BELOW_COST_APPROVABLE_REVERSE_PREFLIGHT: the installed body is not the 20270324090000 one; nothing to reverse';
+    RAISE EXCEPTION 'BLEND_BELOW_COST_APPROVABLE_REVERSE_PREFLIGHT: the installed body is not the 20270409200000 one; nothing to reverse';
   END IF;
 END;
 $reverse_preflight$;

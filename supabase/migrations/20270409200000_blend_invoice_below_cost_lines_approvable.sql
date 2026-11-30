@@ -6,7 +6,7 @@
 -- actor check (ACTOR_MISMATCH), p_idempotency_key and grants.
 --
 -- Written 2026-11-30. STATUS: NOT APPLIED (local candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270324090000_blend_invoice_below_cost_lines_approvable.md.
+-- docs/reference/migrations.d/20270409200000_blend_invoice_below_cost_lines_approvable.md.
 --
 -- WHY: create_invoice_from_blend_ticket declared the below-cost operation only around its $0 lines. Any other line
 --   priced below cost reached _enforce_below_cost_line with no operation and was refused BELOW_COST_CONTEXT_REQUIRED

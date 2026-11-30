@@ -69,7 +69,7 @@ Read at `cb4dc7249` (origin/staging). Mason, 2026-11-30, in this session: "Yes, 
   checked before pricing). An in-scope rep who reaches a below-cost line gets `BELOW_COST_ADMIN_REQUIRED` with no cost.
   Only an active admin (`profiles.role = 'admin'` and `is_active`, read by the trigger) can approve. The screen sends only locators (ticket id, actor = `auth.uid()` checked) and the approval. Price, cost and
   quantity are derived by the server.
-- Files: new `supabase/migrations/20270324090000_blend_invoice_below_cost_lines_approvable.sql`, its migrations.d doc,
+- Files: new `supabase/migrations/20270409200000_blend_invoice_below_cost_lines_approvable.sql`, its migrations.d doc,
   changelog.d record, reverse script and real-schema prover; `src/pages/BlendTicketDetail.tsx`; local spec
   `scripts/local-app/e2e/blend-belowcost-2743.spec.ts`. On the Sol list (migration).
 

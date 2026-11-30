@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270406120000_transaction_review_returned_checks.sql (Sol, M8 round 2, HIGH 4): Customer
+ * Real-schema proof for 20270408110000_transaction_review_returned_checks.sql (Sol, M8 round 2, HIGH 4): Customer
  * Transaction Review lists a returned (bounced) check, so its running balance matches the invoices and the statement.
  *
  * Builds the checked-in production schema baseline in a network-disabled Supabase PostgreSQL 17 container, replays
@@ -25,7 +25,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270406120000_transaction_review_returned_checks.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270408110000_transaction_review_returned_checks.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([

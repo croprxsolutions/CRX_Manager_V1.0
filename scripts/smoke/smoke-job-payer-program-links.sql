@@ -92,6 +92,12 @@ BEGIN
   END IF;
 
   RESET ROLE;
+  IF (SELECT count(*) FROM public.activity_feed
+      WHERE related_entity_type = 'job' AND related_entity_id = v_job AND customer_id = v_payer
+        AND description = format('Paying farm program for QA shared field %s changed from no plan to section %s',
+          v_tag, v_payer_section)) <> 1 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL audit did not record the field and plan once';
+  END IF;
   INSERT INTO public.job_applied_records (job_id, application_date, created_by, applied_acres)
     VALUES (v_job,v_today,v_actor,4) RETURNING id INTO v_record;
   INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres)

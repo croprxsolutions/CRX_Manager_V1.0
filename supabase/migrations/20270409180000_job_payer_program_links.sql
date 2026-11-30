@@ -183,8 +183,11 @@ BEGIN
     END IF;
 
     INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
-    VALUES ('updated', CASE WHEN p_section_id IS NULL THEN 'Removed a paying farm program link'
-      ELSE 'Selected a paying farm program for confirmed acres' END, v_actor, 'job', p_job_id, p_payer_id);
+    SELECT 'updated', format('Paying farm program for %s changed from %s to %s', f.field_name,
+      CASE WHEN v_existing IS NULL THEN 'no plan' ELSE format('section %s', v_existing) END,
+      CASE WHEN p_section_id IS NULL THEN 'no plan' ELSE format('section %s', p_section_id) END),
+      v_actor, 'job', p_job_id, p_payer_id
+    FROM public.fields f WHERE f.id = p_field_id;
   END IF;
 
   v_result := jsonb_build_object('success', true, 'section_id', p_section_id);

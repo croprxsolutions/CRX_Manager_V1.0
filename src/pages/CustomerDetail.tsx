@@ -293,6 +293,8 @@ export default function CustomerDetail() {
   const [aging, setAging] = useState<ARAgingPricedRow | null>(null);
   // KI-95: today's balance can't be rebuilt for this customer, so there is no Outstanding figure.
   const [agingUnavailable, setAgingUnavailable] = useState(false);
+  // X8: a rep who is not in this customer's commission split is not shown its balance or aging.
+  const [agingHidden, setAgingHidden] = useState(false);
   // The balance read failed: the tab says so instead of showing $0 figures.
   const [financialsFailed, setFinancialsFailed] = useState(false);
   const [transactions, setTransactions] = useState<TxnRow[]>([]);
@@ -587,6 +589,7 @@ export default function CustomerDetail() {
     setTimeline([]);
     setAging(null);
     setAgingUnavailable(false);
+    setAgingHidden(false);
     setFinancialsFailed(false);
     setTransactions([]);
     setPrepayCredits([]);
@@ -804,14 +807,27 @@ export default function CustomerDetail() {
         // one out missed any customer past the server's 1,000-row cap. Chicago's
         // date, as the Accounts Receivable pages and the customer card use, so a
         // browser outside Central time shows the same balance they do.
-        const { data: agingData, error: agingError } = await supabase
-          .rpc('get_ar_aging', { p_as_of_date: todayInBusinessTz() })
-          .eq('customer_id', id!);
-        if (agingError) throw agingError;
-        const myAging = assertRpcResult<ARAgingRow[]>(agingData, 'get_ar_aging').find((a) => a.customer_id === id) || null;
+        let myAging: ARAgingRow | null;
+        let hidden = false;
+        if (isAdmin) {
+          const { data: agingData, error: agingError } = await supabase
+            .rpc('get_ar_aging', { p_as_of_date: todayInBusinessTz() })
+            .eq('customer_id', id!);
+          if (agingError) throw agingError;
+          myAging = assertRpcResult<ARAgingRow[]>(agingData, 'get_ar_aging').find((a) => a.customer_id === id) || null;
+        } else {
+          // X8 (Mason, 28 Nov): a rep sees the balance of a customer whose commission split names them;
+          // for any other customer the server answers CUSTOMER_SCOPE_DENIED and the tab says so.
+          const { data: repAging, error: repAgingError } = await supabase
+            .rpc('get_customer_ar_aging', { p_customer_id: id! });
+          if (repAgingError && !hasRpcCode(repAgingError, 'CUSTOMER_SCOPE_DENIED')) throw repAgingError;
+          hidden = repAgingError !== null;
+          myAging = hidden ? null : assertRpcResult<ARAgingRow[]>(repAging, 'get_customer_ar_aging').find((a) => a.customer_id === id) || null;
+        }
         if (isStale()) return;
         // KI-95: a flagged row has no amounts; show "not available", never $0. No row at all means nothing owed.
         const priced = myAging && isPricedAgingRow(myAging) ? myAging : null;
+        setAgingHidden(hidden);
         setAgingUnavailable(myAging !== null && priced === null);
         setAging(priced);
         agingRead = true;
@@ -2310,7 +2326,12 @@ export default function CustomerDetail() {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-3">
                   <div>
                     <p className="text-xs text-secondary">Outstanding</p>
-                    {agingUnavailable ? (
+                    {agingHidden ? (
+                      <>
+                        <p className="text-lg font-semibold text-secondary">Not shown</p>
+                        <p className="text-xs text-secondary">Shown to the reps on this customer's commission split and to admins</p>
+                      </>
+                    ) : agingUnavailable ? (
                       <>
                         <p className="text-lg font-semibold text-secondary">Not available</p>
                         <p className="text-xs text-amber-700">Today's balance can't be rebuilt exactly (a payment, prepay, write-off, void or unpost is dated later); see AR Aging</p>
@@ -2333,7 +2354,7 @@ export default function CustomerDetail() {
                   </div>
                 </div>
                 {/* Credit utilization bar */}
-                {(customer.credit_limit_cents || 0) > 0 && !agingUnavailable && (() => {
+                {(customer.credit_limit_cents || 0) > 0 && !agingUnavailable && !agingHidden && (() => {
                   const limitDollars = (customer.credit_limit_cents || 0) / 100;
                   const outstandingDollars = aging?.total_outstanding || 0;
                   const pct = Math.min((outstandingDollars / limitDollars) * 100, 100);

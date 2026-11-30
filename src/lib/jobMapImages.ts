@@ -2,7 +2,7 @@
  * Fetch static satellite map images for the selected fields on one job.
  *
  * This module intentionally has no React or PDF dependency. It gets geometry from
- * the job-scoped RPC, reduces it when needed to stay within Mapbox's static-image
+ * the job-scoped RPC, fits the overlay within Mapbox's static-image
  * URL limit, and returns PNG data URLs that a PDF renderer can draw directly.
  */
 import { supabase, assertRpcResult } from './db';
@@ -21,12 +21,12 @@ interface JobMapImageOptions {
   perField?: boolean;
   widthPx?: number;
   heightPx?: number;
-  hazards: Promise<ReadonlyMap<string, { markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[] }>>;
+  hazards: ReadonlyMap<string, Promise<{ markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[] } | undefined>>;
 }
 
 export interface JobFieldMapImage {
   fieldId: string;
-  hazardPinIdentities?: string[];
+  hazardPins?: Array<{ identity: string; label: string }>;
   /** Spray order on this job, 1-based (from job_fields.sort_order; restarts per job). */
   sprayNumber?: number;
   fieldName: string;
@@ -39,7 +39,9 @@ export interface JobFieldMapImage {
 
 export interface JobMapImages {
   overview: string | null;
+  overviewTooDetailed?: boolean;
   perField: JobFieldMapImage[];
+  tooDetailedFields?: string[];
 }
 
 /** Exactly the columns get_job_fields_with_geojson returns. */
@@ -309,7 +311,7 @@ function positionsInGeometry(geometry: GeoJsonGeometry): Position[] {
   }
 }
 
-function boundaryFeature(field: ParsedJobField, includeFill: boolean, tolerance: number): BoundaryFeature {
+function boundaryFeature(field: ParsedJobField, includeFill: boolean, tolerance = 0): BoundaryFeature {
   const properties: Record<string, string | number> = {
     stroke: '#FFD700',
     'stroke-width': 3,
@@ -481,14 +483,14 @@ function viewportBoundsForOptions(
   return bounds;
 }
 
-/** Build a stable aspect-matched overview URL from the exact simplified overlay. */
+/** Fit the overview to the exact overlay sent to Mapbox. */
 function buildOverviewStaticImage(
   fields: ParsedJobField[],
   token: string,
 ): (StaticImageBuild & { options: BuildStaticUrlOptions }) | null {
   let options: BuildStaticUrlOptions = { width: 1280, height: 1280, padding: 40, token };
   // Width/height contribute only a few URL characters, but repeat until the URL
-  // simplification choice and aspect calculation agree so labels use the exact
+  // overlay choice and aspect calculation agree so labels use the exact
   // geometry Mapbox receives.
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const built = buildStaticImageUrl(fields, [], options);
@@ -641,23 +643,69 @@ async function customerNamesById(customerIds: string[], signal: AbortSignal): Pr
   return names;
 }
 
-interface FieldHazardPin { identity: string; feature: BoundaryFeature }
+interface FieldHazardLocation {
+  identities: string[];
+  feature: BoundaryFeature & { geometry: PointGeometry };
+}
 
-function fieldObstacleFeatures(markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[]): FieldHazardPin[] {
-  const pins: FieldHazardPin[] = [];
+const HAZARD_PIN_LABELS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+// Reserve room for the whole medium pin, including the letter, in the fitted image.
+const HAZARD_PIN_SPACING_PX = 56;
+
+function groupFieldHazardLocations(markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[]): FieldHazardLocation[] {
+  const pins = new Map<string, FieldHazardLocation>();
   for (const { id, point_geojson } of markers) {
     if (!isFieldObstaclePoint(point_geojson)) continue;
     const [longitude, latitude] = point_geojson.coordinates;
-    pins.push({
-      identity: fieldObstaclePinIdentity(id, point_geojson),
+    const identity = fieldObstaclePinIdentity(id, point_geojson);
+    const location = JSON.stringify([longitude, latitude]);
+    const existing = pins.get(location);
+    if (existing) {
+      existing.identities.push(identity);
+      continue;
+    }
+    pins.set(location, {
+      identities: [identity],
       feature: {
         type: 'Feature',
-        properties: { 'marker-color': '#dc2626', 'marker-size': 'small' },
+        properties: { 'marker-color': '#dc2626', 'marker-size': 'medium' },
         geometry: { type: 'Point', coordinates: [longitude, latitude] },
       },
     });
   }
-  return pins;
+  return [...pins.values()];
+}
+
+function fieldObstacleFeatures(
+  markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[],
+  field: ParsedJobField,
+  options: BuildStaticUrlOptions,
+) {
+  const locations = groupFieldHazardLocations(markers);
+  if (locations.length === 0) return [];
+  // Fitting all candidates gives a conservative scale. Dropping a point can only shrink the bounds.
+  const bounds = geometryBounds([boundaryFeature(field, false), ...locations.map(({ feature }) => feature)]);
+  if (!bounds) return [];
+  const scale = Math.min(
+    (options.width - options.padding * 2) / (bounds.maxLongitude - bounds.minLongitude),
+    (options.height - options.padding * 2) / (bounds.maxMercatorLatitude - bounds.minMercatorLatitude),
+  );
+  if (scale <= 0) return [];
+
+  const selected: Array<FieldHazardLocation & { label: string; x: number; y: number }> = [];
+  for (const location of locations) {
+    const label = HAZARD_PIN_LABELS[selected.length];
+    if (!label) break;
+    const [lon, lat] = location.feature.geometry.coordinates;
+    const x = (lon - bounds.minLongitude) * scale;
+    const y = (mapMercatorY(lat) - bounds.minMercatorLatitude) * scale;
+    const overlaps = selected.some((pin) => Math.abs(x - pin.x) < HAZARD_PIN_SPACING_PX
+      && Math.abs(y - pin.y) < HAZARD_PIN_SPACING_PX);
+    if (overlaps) continue;
+    location.feature.properties['marker-symbol'] = label.toLowerCase();
+    selected.push({ ...location, label, x, y });
+  }
+  return selected;
 }
 
 /**
@@ -728,7 +776,8 @@ export async function fetchJobMapImages(
   try {
     await Promise.race([collectJobMapImages(jobId, opts, token.trim(), controller.signal, result), cutoff]);
     result.perField.sort((first, second) => (first.sprayNumber ?? 0) - (second.sprayNumber ?? 0));
-    return result.overview || result.perField.length > 0 ? result : null;
+    return result.overview || result.overviewTooDetailed || result.perField.length > 0 || result.tooDetailedFields?.length
+      ? result : null;
   } finally {
     clearTimeout(timeoutId);
   }
@@ -825,40 +874,46 @@ async function collectJobMapImages(
         if (signal.aborted) return;
         result.overview = overview;
       } else {
+        result.overviewTooDetailed = true;
         console.warn('Skipping applicator-sheet overview map because its geometry exceeds Mapbox URL limits.');
       }
     }
 
-    let nextField = 0;
-    async function readFieldPictures() {
-      if (opts.perField === false) return;
-      const hazards = await opts.hazards;
-      while (!signal.aborted && nextField < fields.length) {
-        const field = fields[nextField++];
-        const fieldObstacles = fieldObstacleFeatures(hazards.get(field.id)?.markers ?? []);
-        const image = buildStaticImageUrl([field], fieldObstacles.map((pin) => pin.feature), perFieldOptions);
-        if (!image) {
-          console.warn(`Skipping map for ${field.name} because its geometry exceeds Mapbox URL limits.`);
-          continue;
-        }
-        const dataUrl = await fetchImageDataUrl(image.url, 'field', signal);
-        if (signal.aborted) return;
-        if (!dataUrl) continue;
-        const includedFeatures = new Set(image.features);
-        result.perField.push({
-          fieldId: field.id,
-          hazardPinIdentities: fieldObstacles.filter(({ feature }) => includedFeatures.has(feature)).map(({ identity }) => identity),
-          sprayNumber: field.sprayNumber,
-          fieldName: field.name,
-          customerName: customerNames.get(field.customerId) ?? null,
-          acres: field.acres,
-          centroidLat: field.centroidLat,
-          centroidLng: field.centroidLng,
-          dataUrl,
-        });
+    async function readFieldPicture(field: ParsedJobField, markers: readonly Pick<FieldObstacle, 'id' | 'point_geojson'>[]) {
+      const fieldObstacles = fieldObstacleFeatures(markers, field, perFieldOptions);
+      const image = buildStaticImageUrl([field], fieldObstacles.map((pin) => pin.feature), perFieldOptions);
+      if (!image) {
+        (result.tooDetailedFields ??= []).push(field.id);
+        return;
       }
+      const dataUrl = await fetchImageDataUrl(image.url, 'field', signal);
+      if (signal.aborted || !dataUrl) return;
+      const includedFeatures = new Set(image.features);
+      result.perField.push({
+        fieldId: field.id,
+        hazardPins: fieldObstacles.flatMap(({ feature, identities, label }) => (
+          includedFeatures.has(feature) ? identities.map((identity) => ({ identity, label })) : []
+        )),
+        sprayNumber: field.sprayNumber,
+        fieldName: field.name,
+        customerName: customerNames.get(field.customerId) ?? null,
+        acres: field.acres,
+        centroidLat: field.centroidLat,
+        centroidLng: field.centroidLng,
+        dataUrl,
+      });
     }
-    await Promise.all([readOverview(), readFieldPictures(), readFieldPictures()]);
+
+    const activePictures = new Set<Promise<void>>();
+    async function readWhenReady(field: ParsedJobField) {
+      const hazards = await opts.hazards.get(field.id);
+      while (!signal.aborted && activePictures.size >= 2) await Promise.race(activePictures);
+      if (signal.aborted) return;
+      const picture = readFieldPicture(field, hazards?.markers ?? []).finally(() => activePictures.delete(picture));
+      activePictures.add(picture);
+      await picture;
+    }
+    await Promise.all([readOverview(), ...(opts.perField === false ? [] : fields.map(readWhenReady))]);
   } catch (error) {
     if (!signal.aborted) console.warn('Unable to load applicator-sheet field maps.', error);
   }

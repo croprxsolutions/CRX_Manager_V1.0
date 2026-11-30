@@ -8,6 +8,7 @@ import DrawingHud from './DrawingHud';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import { drawingRingMetrics } from '../../lib/fieldGeometry';
 import { shouldSyncInitialDrawFeatures } from '../../lib/fieldBoundaryState';
+import { undoLastCorner, type DrawPolygonUndoState } from './drawUndo';
 
 interface DrawControlProps {
   onDrawCreate?: (feature: GeoJSON.Feature) => void;
@@ -26,6 +27,11 @@ interface HudState {
   partCount: number;
   acres: number;
   corners: number;
+}
+
+/** The slice of Mapbox Draw's internal mode context that undo needs (v1.5.x). */
+interface DrawModeContext {
+  _ctx: { store: { featureChanged: (id: string, options: { silent: boolean }) => void; render: () => void } };
 }
 
 const EMPTY_HUD: HudState = { isDrawing: false, partCount: 0, acres: 0, corners: 0 };
@@ -64,6 +70,8 @@ export default function DrawControl({
   const hudRef = useRef<HudState>(EMPTY_HUD);
   // Stable references for the draw.* listeners so onRemove can actually detach them.
   const listenersRef = useRef<Record<string, (e: unknown) => void>>({});
+  // The live draw_polygon mode context and state, captured so "Undo corner" can edit the sketch.
+  const activeDrawRef = useRef<{ ctx: DrawModeContext; state: DrawPolygonUndoState & { polygon: { id: string } } } | null>(null);
   // The control is registered once, so its map event listeners must read the current (committed)
   // disabled state rather than the value from their initial render.
   const disabledRef = useLatestRef(disabled);
@@ -100,6 +108,10 @@ export default function DrawControl({
       const first = ring.length > 0 ? ring[0] : null;
       const ringClosed = !!first && !!last && first[0] === last[0] && first[1] === last[1];
       corners = ringClosed ? m.corners : Math.max(0, m.corners - 1);
+      // Draw's own committed-corner position is exact: getAll() always returns a closed ring, so
+      // the ring-based count above includes the mouse-follow point whenever the pointer has moved.
+      const active = activeDrawRef.current;
+      if (active) corners = active.state.currentVertexPosition;
     }
 
     const next: HudState = {
@@ -136,6 +148,18 @@ export default function DrawControl({
         defaultMode: 'simple_select',
         modes: {
           ...MapboxDraw.modes,
+          draw_polygon: {
+            ...MapboxDraw.modes.draw_polygon,
+            onSetup(this: unknown, options: unknown) {
+              const state = MapboxDraw.modes.draw_polygon.onSetup!.call(this as never, options);
+              activeDrawRef.current = { ctx: this as never, state: state as never };
+              return state;
+            },
+            onStop(this: unknown, state: unknown) {
+              activeDrawRef.current = null;
+              return MapboxDraw.modes.draw_polygon.onStop!.call(this as never, state as never);
+            },
+          } as MapboxDraw.DrawCustomMode,
           static: STATIC_MODE,
         },
         styles: [
@@ -344,6 +368,17 @@ export default function DrawControl({
     }
   }, []);
 
+  const handleUndoCorner = useCallback(() => {
+    const d = drawRef.current;
+    const active = activeDrawRef.current;
+    if (!d || !active || d.getMode() !== 'draw_polygon' || disabledRef.current) return;
+    if (!undoLastCorner(active.state)) return;
+    // Silent: the public doRender fires draw.update, which DrawLayer would treat as a committed part.
+    active.ctx._ctx.store.featureChanged(active.state.polygon.id, { silent: true });
+    active.ctx._ctx.store.render();
+    recompute();
+  }, [disabledRef, recompute]);
+
   const handleReplaceBoundary = useCallback(() => {
     const d = drawRef.current;
     if (!d) return;
@@ -377,6 +412,7 @@ export default function DrawControl({
       onReplace={handleReplaceBoundary}
       onDone={handleDone}
       onStartOver={handleStartOver}
+      onUndoCorner={handleUndoCorner}
       canRemoveSinglePart={allowRemoveSinglePart}
       onRemoveSinglePart={handleRemoveSinglePart}
       disabled={disabled}

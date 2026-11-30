@@ -1,4 +1,4 @@
-import { Pencil, Plus, Check, RotateCcw, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Check, RotateCcw, Trash2, Undo2 } from 'lucide-react';
 
 export interface DrawingHudProps {
   /** True while mapbox-gl-draw is in draw_polygon mode (the user is placing corners). */
@@ -21,6 +21,8 @@ export interface DrawingHudProps {
   onDone: () => void;
   /** Abandon ONLY the in-progress polygon and restart it (does not touch committed parts). */
   onStartOver: () => void;
+  /** Remove only the last committed corner of the in-progress polygon. */
+  onUndoCorner?: () => void;
   /** Shows the full-clear action only for a single boundary that has not been saved. */
   canRemoveSinglePart?: boolean;
   /** Clear the single unsaved boundary from both Mapbox Draw and the confirmed part list. */
@@ -48,6 +50,7 @@ export default function DrawingHud({
   onReplace,
   onDone,
   onStartOver,
+  onUndoCorner,
   canRemoveSinglePart = false,
   onRemoveSinglePart,
   disabled = false,
@@ -56,50 +59,15 @@ export default function DrawingHud({
   // section action never clears an existing polygon; a full clear is only exposed for an unsaved
   // single-part boundary.
   if (!isDrawing) {
-    const single = partCount === 1;
-    const empty = partCount === 0;
-    const label = empty ? 'Draw field boundary' : single ? 'Redraw boundary' : 'Draw another part';
     return (
-      <div className={`absolute bottom-4 left-1/2 z-10 w-[min(92%,30rem)] -translate-x-1/2 ${disabled ? 'pointer-events-none opacity-60' : ''}`}>
-        <div className="rounded-lg border border-gray-200 bg-white p-2 shadow-md">
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={single ? onReplace : onStartDrawing}
-              disabled={disabled}
-              className="flex items-center gap-2 rounded-lg bg-crx-green px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-crx-green/90"
-            >
-              {empty || single ? <Pencil className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-              {label}
-            </button>
-            {!empty && (
-              <button
-                type="button"
-                onClick={onStartDrawing}
-                disabled={disabled}
-                className="flex items-center gap-1.5 rounded-lg border border-crx-green/30 px-3 py-2.5 text-sm font-semibold text-crx-green transition-colors hover:bg-crx-green-light"
-              >
-                <Plus className="h-4 w-4" />
-                Add another section
-              </button>
-            )}
-            {single && canRemoveSinglePart && onRemoveSinglePart && (
-              <button
-                type="button"
-                onClick={onRemoveSinglePart}
-                disabled={disabled}
-                className="flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-2.5 text-sm font-semibold text-red-600 transition-colors hover:bg-red-50"
-              >
-                <Trash2 className="h-4 w-4" />
-                Remove section
-              </button>
-            )}
-          </div>
-          <p className="px-2 pt-2 text-center text-xs text-secondary">
-            Field split by a road or creek? Draw each piece &mdash; they save as ONE field.
-          </p>
-        </div>
-      </div>
+      <IdleHud
+        partCount={partCount}
+        onStartDrawing={onStartDrawing}
+        onReplace={onReplace}
+        canRemoveSinglePart={canRemoveSinglePart}
+        onRemoveSinglePart={onRemoveSinglePart}
+        disabled={disabled}
+      />
     );
   }
 
@@ -116,7 +84,7 @@ export default function DrawingHud({
         </div>
 
         {/* Live acreage + corner count */}
-        <div className="px-3 py-2.5 flex items-center justify-between gap-3">
+        <div className="px-3 py-2.5 flex items-center justify-between gap-3 max-[480px]:flex-wrap">
           <div>
             <p className="text-sm font-semibold text-nav-dark">
               {acres > 0 ? (
@@ -131,6 +99,18 @@ export default function DrawingHud({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {onUndoCorner && (
+              <button
+                type="button"
+                onClick={onUndoCorner}
+                disabled={disabled || corners === 0}
+                aria-label="Undo last corner"
+                title="Undo last corner"
+                className="flex items-center rounded-lg border border-gray-200 p-2 text-secondary hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onStartOver}
@@ -152,6 +132,56 @@ export default function DrawingHud({
             </button>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+type IdleHudProps = Pick<DrawingHudProps, 'partCount' | 'onStartDrawing' | 'onReplace' | 'canRemoveSinglePart' | 'onRemoveSinglePart' | 'disabled'>;
+
+function IdleHud({ partCount, onStartDrawing, onReplace, canRemoveSinglePart, onRemoveSinglePart, disabled }: IdleHudProps) {
+  const single = partCount === 1;
+  const empty = partCount === 0;
+  const label = empty ? 'Draw field boundary' : single ? 'Redraw boundary' : 'Draw another part';
+  return (
+    <div className={`absolute bottom-4 left-1/2 z-10 w-[min(92%,30rem)] -translate-x-1/2 ${disabled ? 'pointer-events-none opacity-60' : ''}`}>
+      <div className="rounded-lg border border-gray-200 bg-white p-2 shadow-md">
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={single ? onReplace : onStartDrawing}
+            disabled={disabled}
+            className="flex items-center gap-2 rounded-lg bg-crx-green px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-crx-green/90"
+          >
+            {empty || single ? <Pencil className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+            {label}
+          </button>
+          {!empty && (
+            <button
+              type="button"
+              onClick={onStartDrawing}
+              disabled={disabled}
+              className="flex items-center gap-1.5 rounded-lg border border-crx-green/30 px-3 py-2.5 text-sm font-semibold text-crx-green transition-colors hover:bg-crx-green-light"
+            >
+              <Plus className="h-4 w-4" />
+              Add another section
+            </button>
+          )}
+          {single && canRemoveSinglePart && onRemoveSinglePart && (
+            <button
+              type="button"
+              onClick={onRemoveSinglePart}
+              disabled={disabled}
+              className="flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-2.5 text-sm font-semibold text-red-600 transition-colors hover:bg-red-50"
+            >
+              <Trash2 className="h-4 w-4" />
+              Remove section
+            </button>
+          )}
+        </div>
+        <p className="px-2 pt-2 text-center text-xs text-secondary">
+          Field split by a road or creek? Draw each piece &mdash; they save as ONE field.
+        </p>
       </div>
     </div>
   );

@@ -54,6 +54,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { carriedSolProof, proofSearchDirs, SOL_PROOF_MAX_AGE_MS } from "../.claude/hooks/codex-push-lib.mjs";
+import { askTahaAfterSol } from "../.claude/hooks/taha-ready-after-sol.mjs";
 import {
   CODEX_THREAD_PAGE_SIZE,
   CODEX_THREADS_QUERY,
@@ -956,6 +957,12 @@ export function buildCodexPushProof({
   };
 }
 
+// Best-effort: a clean Sol on an open lane PR's current head labels it for Taha (taha-ready-after-sol.mjs).
+function askTahaAfterCleanSol(root, headSha) {
+  const note = askTahaAfterSol({ cwd: root, headSha });
+  if (note) process.stdout.write(`${note}\n`);
+}
+
 export function codexPushProofPath(root, headSha) {
   return path.join(root, ".claude", "session-state", `codex-review-${headSha}.json`);
 }
@@ -1045,7 +1052,10 @@ function readLiveLedgerStatements(names) {
   }
 }
 
-export function findAppliedHistory(root, baseSha, headSha, { readLedger = readLiveLedgerStatements } = {}) {
+// Only a review pinned to origin/main (every solTargetRef case except a named feature branch) reads the live ledger; a staging
+// review always gets the full migration review, so it never touches production.
+export function findAppliedHistory(root, baseSha, headSha, { target, readLedger = readLiveLedgerStatements } = {}) {
+  if (target !== GUARDED_BASE) return [];
   const addedFiles = addedMigrationFiles(root, baseSha, headSha);
   if (!addedFiles.length) return [];
   const names = addedFiles.map((file) => MIGRATION_FILE_RE.exec(file)[1]);
@@ -2563,6 +2573,7 @@ function runCarryForward(root, options) {
     });
     writeFileSync(proofPath, `${JSON.stringify(proof, null, 2)}\n`, "utf8");
     process.stdout.write(`Carried Sol proof written to ${proofPath} (mode: ${plan.mode}).\n`);
+    askTahaAfterCleanSol(root, facts.headSha);
     return 0;
   };
   const stillSame = () =>
@@ -2922,6 +2933,7 @@ function mintSingleCommitCarry(root, options, facts, mode, carryExtra = {}) {
   Object.assign(proof.carry, carryExtra);
   writeFileSync(proofPath, `${JSON.stringify(proof, null, 2)}\n`, "utf8");
   process.stdout.write(`Carried Sol proof written to ${proofPath} (mode: ${mode}).\n`);
+  askTahaAfterCleanSol(root, facts.headSha);
   return 0;
 }
 
@@ -3535,7 +3547,7 @@ export function run(argv = process.argv.slice(2)) {
     );
     return 1;
   }
-  const appliedHistory = findAppliedHistory(root, baseBefore, headBefore);
+  const appliedHistory = findAppliedHistory(root, baseBefore, headBefore, { target });
   for (const item of appliedHistory) {
     process.stdout.write(`Applied history (identical to the live ledger): ${item.name} sha256 ${item.sha256}\n`);
   }
@@ -3641,6 +3653,7 @@ export function run(argv = process.argv.slice(2)) {
       `Codex push proof written to ${proofPath} (verdict: ${verdict}, head ${headAfter}, base ${proofBase}, ` +
       `reviewer binary ${codexRun.codexBin}${codexRun.fallbackUsed ? " — sandbox-startup fallback" : ""}).\n`,
     );
+    askTahaAfterCleanSol(root, headAfter);
     if (baseAfter !== proofBase) {
       process.stdout.write(
         `${target} (now ${baseAfter}) is ahead of the base this review was bound to. The clean review is kept, bound to ` +

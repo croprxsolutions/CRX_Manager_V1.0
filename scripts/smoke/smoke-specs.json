@@ -7,6 +7,27 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "get_load_out_snapshot": {
+      "chain": "smoke-load-out-snapshot.sql",
+      "area": ["inventory", "security"],
+      "description": "REQUIRES 20270316140000. Read-only Load-Out smoke under the authenticated role. Checks grants and Page Access, refuses read committed, and checks snapshot shape, open demand and cost exclusion under repeatable read.",
+      "covers": ["get_load_out_snapshot"]
+    },
+    "get_program_completion": {
+      "chain": "smoke-confirmed-program-acres.sql",
+      "psql_only": true,
+      "area": ["regression", "security"],
+      "description": "Confirmed program acreage on a migrated database. Saved passes, field and quote-season attribution, excluded ticket-only and removed plans, unchanged invoice cents, and office role boundaries. Invented records roll back.",
+      "covers": ["get_program_completion"]
+    },
+    "split_staging_fixture_stock": {
+      "chain": "smoke-staging-fixture-stock-split.sql",
+      "container_only": true,
+      "container_prover": "prove-staging-fixture-stock-split-real-schema.mjs",
+      "description": "Disposable staging-scope proof for the synthetic Product Setup split. Preserves 100 gallons, verifies exact replay, refuses stale and unauthorized requests, and rolls back the invented rows.",
+      "area": ["inventory", "idempotency", "security"],
+      "covers": ["preview_staging_fixture_stock_split", "split_staging_fixture_stock"]
+    },
     "get_deliveries_page": {
       "chain": "smoke-goal4-deliveries-page.sql",
       "container_prover": "prove-deliveries-page-real-schema.mjs",
@@ -169,6 +190,14 @@
       "container_prover": "prove-liquid-density-review-real-schema.mjs",
       "description": "REQUIRES 20270307210000. With the switch closed, the new actions refuse while legacy approval remains usable. After cutover, liquid review confirms current brands and SDS links, enforces a different admin, keeps a waiting draft, and rechecks on brand joins. The disposable prover exercises both states.",
       "covers": ["approve_liquid_density_draft", "submit_liquid_density_draft", "get_liquid_density_review", "approve_weights", "_write_parent_density", "liquid_density_review_open"],
+      "area": ["inventory", "security", "idempotency"]
+    },
+    "return_liquid_density_to_draft_for_brand": {
+      "chain": "smoke-liquid-weight-brand-recheck.sql",
+      "container_prover": "prove-liquid-weight-brand-recheck-real-schema.mjs",
+      "container_only": true,
+      "description": "REQUIRES 20270315110000. Disposable before-and-after proof of active-brand rename recheck, inactive groups, waiting drafts, captured blend ticket weights, and the closed legacy approval path.",
+      "covers": ["return_liquid_density_to_draft_for_brand", "approve_weights"],
       "area": ["inventory", "security", "idempotency"]
     },
     "liquid_density_brand_rename": {
@@ -864,6 +893,14 @@
         "inventory",
         "lifecycle"
       ]
+    },
+    "cancel_order_with_notice": {
+      "chain": "smoke-cancel-order-with-notice.sql",
+      "container_only": true,
+      "container_prover": "prove-cancel-order-with-notice-local.mjs",
+      "description": "CONTAINER ONLY: checked order cancellation, role and actor refusal, recipients, exact and expired retries, legacy cancellation, and notice failure isolation.",
+      "covers": ["cancel_order_with_notice"],
+      "area": ["lifecycle", "idempotency", "security"]
     },
     "receive_po_items_with_excess_notice": {
       "chain": "smoke-receiving-excess-notice.sql",
@@ -1645,7 +1682,7 @@
     },
     "dispatch_job_locations": {
       "chain": "smoke-dispatch-job-locations.sql",
-      "description": "Field-app parity #36 (REQUIRES 20260626120000): per-location dispatch wizard commit. Proves through the REAL dispatch_job_locations RPC + the new job_location_dispatches table: MULTI-APPLICATOR SPLIT (location A->applicator 1 and location B->applicator 2 in one call -> {dispatched:2}, two rows with DIFFERENT applicators); IDEMPOTENCY (same key -> same result, no new rows); RE-DISPATCH UPSERT (re-dispatching a location to a crew REPLACES its row in place, never duplicates); XOR GUARD (both-assignee and neither-assignee both raise ONE_ASSIGNEE_REQUIRED); ROLE GATE (an applicator caller -> INSUFFICIENT_ROLE); ACTOR GATE (forged p_performed_by -> ACTOR_MISMATCH); LIFECYCLE GATE (a location on a cancelled job -> JOB_NOT_DISPATCHABLE); RLS READ (the dispatched applicator can SELECT their own row though not the whole-job applicator); RLS WRITE — RPC-ONLY (neither an applicator NOR an admin can directly INSERT; the SECURITY DEFINER RPC is the sole write path); LICENSE GATE (an applicator with an all-expired active license -> LICENSE_EXPIRED, admin p_license_override succeeds); CREW-MEMBER RLS READ (a member of the dispatched crew can read the crew dispatch row AND the parent job AND its job_fields); PER-LOCATION-APPLICATOR JOB READ (a per-location-only assignee can read the parent job via jobs_select_location_dispatchee — the recursion-safe _is_dispatched_to_me helper breaks the jobs<->dispatches policy cycle); CANCELLED-DISPATCH VISIBILITY REVOKE (a cancelled dispatch no longer surfaces the row/job/fields to the former assignee); LICENSE-OVERRIDE AUDIT (an actual override writes a job_location_dispatched activity_feed row + returns license_overrides count); FK CASCADE (deleting an assignee cascades the dispatch row, never failing the XOR check); CUSTOMER RLS READ (a per-location assignee can read the job's embedded customer); SOFT-DELETED JOB rejected (the RLS-bypassing RPC requires deleted_at IS NULL → JOB_NOT_FOUND); ACTIVITY LOG (every normal dispatch — not just overrides — writes a job_location_dispatched activity_feed row, restoring the audit trail); DEACTIVATED ASSIGNEE LOSES VISIBILITY (the is_active re-check in _is_dispatched_to_me + the SELECT policy revokes a deactivated user's dispatch/job read even with a live token). Self-contained fixtures.",
+      "description": "Field-app parity #36 (REQUIRES 20260626120000; reads jobs_crew when 20270308040000 is present, else jobs): per-location dispatch wizard commit. Proves through the REAL dispatch_job_locations RPC + the new job_location_dispatches table: MULTI-APPLICATOR SPLIT (location A->applicator 1 and location B->applicator 2 in one call -> {dispatched:2}, two rows with DIFFERENT applicators); IDEMPOTENCY (same key -> same result, no new rows); RE-DISPATCH UPSERT (re-dispatching a location to a crew REPLACES its row in place, never duplicates); XOR GUARD (both-assignee and neither-assignee both raise ONE_ASSIGNEE_REQUIRED); ROLE GATE (an applicator caller -> INSUFFICIENT_ROLE); ACTOR GATE (forged p_performed_by -> ACTOR_MISMATCH); LIFECYCLE GATE (a location on a cancelled job -> JOB_NOT_DISPATCHABLE); RLS READ (the dispatched applicator can SELECT their own row though not the whole-job applicator); RLS WRITE — RPC-ONLY (neither an applicator NOR an admin can directly INSERT; the SECURITY DEFINER RPC is the sole write path); LICENSE GATE (an applicator with an all-expired active license -> LICENSE_EXPIRED, admin p_license_override succeeds); CREW-MEMBER RLS READ (a member of the dispatched crew can read the crew dispatch row AND the parent job AND its job_fields); PER-LOCATION-APPLICATOR JOB READ (a per-location-only assignee can read the parent job through jobs_crew (jobs_select_location_dispatchee until 20270314160000) — the recursion-safe _is_dispatched_to_me helper breaks the jobs<->dispatches policy cycle); CANCELLED-DISPATCH VISIBILITY REVOKE (a cancelled dispatch no longer surfaces the row/job/fields to the former assignee); LICENSE-OVERRIDE AUDIT (an actual override writes a job_location_dispatched activity_feed row + returns license_overrides count); FK CASCADE (deleting an assignee cascades the dispatch row, never failing the XOR check); CUSTOMER RLS READ (a per-location assignee can read the job's embedded customer); SOFT-DELETED JOB rejected (the RLS-bypassing RPC requires deleted_at IS NULL → JOB_NOT_FOUND); ACTIVITY LOG (every normal dispatch — not just overrides — writes a job_location_dispatched activity_feed row, restoring the audit trail); DEACTIVATED ASSIGNEE LOSES VISIBILITY (the is_active re-check in _is_dispatched_to_me + the SELECT policy revokes a deactivated user's dispatch/job read even with a live token). Self-contained fixtures.",
       "covers": [
         "dispatch_job_locations",
         "_is_dispatched_to_me"
@@ -2246,7 +2283,7 @@
     },
     "bill_split_payers_read": {
       "chain": "smoke-bill-split-payers-read.sql",
-      "description": "Migration 20261222110000 (#1534): rep 1 sells a Bill Split 50/50 and an admin moves payer 2's draft to rep 2 through save_invoice; rep 1's direct group read now sees one invoice (the gap); get_bill_split_payers on payer 1's invoice gives rep 1 both payers totalling the sale; rep 2 gets both on their own invoice and INVOICE_NOT_VISIBLE on payer 1's; a driver gets INVOICE_NOT_VISIBLE; anon has no EXECUTE; an invoice with no split group returns no rows; with payer 1's draft moved to no sales rep, a driver, another rep and a call with no claims are all refused (a NULL in the check never lets a caller through); a deactivated rep is refused on their own invoice; a grouped invoice that is not a Bill Split returns no rows. Terminal rollback.",
+      "description": "Migration 20261222110000 (#1534): rep 1 sells a Bill Split 50/50 and an admin moves payer 2's draft to rep 2 through save_invoice; rep 1's direct group read now sees one invoice (the gap); get_bill_split_payers on payer 1's invoice gives rep 1 both payers totalling the sale; rep 2 gets both on their own invoice and INVOICE_NOT_VISIBLE on payer 1's; a driver gets INVOICE_NOT_VISIBLE; anon has no EXECUTE; an invoice with no split group returns no rows; a deactivated rep is refused on their own invoice; with payer 2's draft moved to no sales rep (payer 1's main-customer draft carries the sale's rep since 20270323130000), a driver, rep 2 and a call with no claims are all refused (a NULL in the check never lets a caller through); a grouped invoice that is not a Bill Split returns no rows. Terminal rollback.",
       "covers": ["get_bill_split_payers", "save_invoice", "complete_delivery"],
       "area": ["billing", "security", "regression"]
     },
@@ -2282,6 +2319,12 @@
       "covers": ["_billing_m4_guard_20270117", "_billing_m4_enabled_20270117", "set_order_sales_tax", "set_invoice_standing_discount"],
       "area": ["billing", "security", "regression"]
     },
+    "order_records_its_rep": {
+      "chain": "smoke-order-records-its-rep.sql",
+      "description": "Migration 20270323130000 (revised rule 19 Nov; Taha 30 Nov): a sales rep's New Order (create_direct_order) records that rep; an admin's New Order with no rep chosen stays blank; a sale from a quote records the quote's own rep, else its creator if an active rep, never the person converting, and only for the same customer; a booking another rep rolls over (rollover_quote_to_season) keeps the original rep, while an admin's booking with no rep stays blank; an over-draw's extra sale records the booking's rep (blank when the booking has none); on a Bill Split sale the main customer's draft carries the sale's rep even when an admin saves it with another, while a payer's draft keeps its own (save_invoice); set_order_salesman lets only an admin set and clear a sale's rep (one audit entry each, replay-safe, active sales reps only), refused on a cancelled sale, a billed sale and while any draft is open (ORDER_REP_DRAFTS_OPEN, nothing moves); a plain draft is posted with the sale's rep; the anonymous role can't call it. Terminal rollback.",
+      "covers": ["_order_fill_salesman_20270125", "_quote_rep_20270125", "_overdraw_booking_rep_20270125", "_invoice_fill_salesman_20270125", "_quote_rollover_rep_20270125", "set_order_salesman", "create_direct_order", "save_invoice", "complete_delivery", "post_invoice", "rollover_quote_to_season"],
+      "area": ["security", "billing", "regression"]
+    },
     "epa_long_name_cas_match": {
       "chain": "smoke-epa_long_name_cas_match.sql",
       "description": "REQUIRES 20270107100000 (#1810 follow-up). On an invented product with one Glyphosate row, an admin starts an EPA lookup and the epa-lookup role records an answer listing Glyphosate by CAS under a 250-character name: the proposal shows that entry as an unticked conflict with no change, shows the product's row beside it, and does not list the row as missing from EPA. Fails before the migration. Terminal rollback.",
@@ -2313,6 +2356,14 @@
       "description": "Invented local screen-walk database only. The four existing logbooks keep registrations with the proposed narrow vehicle grants. Reports-enabled admins and reps can read the registration helper. Denied office accounts and field roles cannot read it, and anon cannot execute it. Run through the vehicle-logbook-registration local browser proof. Terminal rollback.",
       "covers": ["_logbook_vehicle_registrations"],
       "area": ["regression"]
+    },
+    "booking_close_guard": {
+      "chain": "smoke-booking-close-guard.sql",
+      "container_only": true,
+      "container_prover": "prove-booking-close-guard-real-schema.mjs",
+      "description": "CONTAINER ONLY - run via scripts/smoke/prove-booking-close-guard-real-schema.mjs. Migration 20270317180000 (release #1990 Sol r54 HIGH 2, #2065): close_quote_as_applied is refused BOOKING_HAS_JOB while a spray job from the booking (by quote_id or section) is scheduled or in progress, for a rep and an admin, and closes once the job is completed or cancelled or there is none; close_quote_as_short and close_quote_as_applied by a rep who does not own the booking are refused BOOKING_NOT_YOURS while the owner, an admin and a system session close it; close short with a scheduled job and a decline with a scheduled job are refused as before. Fails before the migration (C1). Terminal rollback.",
+      "covers": ["close_quote_as_applied", "close_quote_as_short", "_enforce_booking_live_job_rules"],
+      "area": ["lifecycle"]
     }
   }
 }

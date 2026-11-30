@@ -3454,6 +3454,7 @@ export type Database = {
           file_size: number | null
           id: string
           image_url: string
+          lines_seen: Json | null
           sort_order: number
           storage_path: string
           uploaded_at: string
@@ -3465,6 +3466,7 @@ export type Database = {
           file_size?: number | null
           id?: string
           image_url: string
+          lines_seen?: Json | null
           sort_order?: number
           storage_path: string
           uploaded_at?: string
@@ -3476,6 +3478,7 @@ export type Database = {
           file_size?: number | null
           id?: string
           image_url?: string
+          lines_seen?: Json | null
           sort_order?: number
           storage_path?: string
           uploaded_at?: string
@@ -12412,9 +12415,54 @@ export type Database = {
           },
         ]
       }
+      quote_section_confidence_changes: {
+        Row: {
+          changed_at: string
+          changed_by: string | null
+          from_level: string | null
+          id: number
+          quote_id: string
+          section_id: string
+          section_name: string
+          source: string
+          to_level: string | null
+        }
+        Insert: {
+          changed_at?: string
+          changed_by?: string | null
+          from_level?: string | null
+          id?: never
+          quote_id: string
+          section_id: string
+          section_name: string
+          source: string
+          to_level?: string | null
+        }
+        Update: {
+          changed_at?: string
+          changed_by?: string | null
+          from_level?: string | null
+          id?: never
+          quote_id?: string
+          section_id?: string
+          section_name?: string
+          source?: string
+          to_level?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "quote_section_confidence_changes_quote_id_fkey"
+            columns: ["quote_id"]
+            isOneToOne: false
+            referencedRelation: "quotes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       quote_sections: {
         Row: {
           confidence: string | null
+          confidence_set_at_switch_on: boolean
           field_id: string | null
           id: string
           needed_by_date: string | null
@@ -12427,6 +12475,7 @@ export type Database = {
         }
         Insert: {
           confidence?: string | null
+          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null
@@ -12439,6 +12488,7 @@ export type Database = {
         }
         Update: {
           confidence?: string | null
+          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null
@@ -13124,6 +13174,45 @@ export type Database = {
           },
         ]
       }
+      return_item_sources: {
+        Row: {
+          created_at: string
+          extended_cents: number
+          quantity: number
+          return_item_id: string
+          source_invoice_item_id: string
+        }
+        Insert: {
+          created_at?: string
+          extended_cents: number
+          quantity: number
+          return_item_id: string
+          source_invoice_item_id: string
+        }
+        Update: {
+          created_at?: string
+          extended_cents?: number
+          quantity?: number
+          return_item_id?: string
+          source_invoice_item_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "return_item_sources_return_item_id_fkey"
+            columns: ["return_item_id"]
+            isOneToOne: false
+            referencedRelation: "return_items"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "return_item_sources_source_invoice_item_id_fkey"
+            columns: ["source_invoice_item_id"]
+            isOneToOne: false
+            referencedRelation: "invoice_items"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       return_items: {
         Row: {
           condition: string
@@ -13132,6 +13221,7 @@ export type Database = {
           id: string
           notes: string | null
           order_item_id: string | null
+          priced_from: string
           product_id: string
           product_name: string
           quantity: number
@@ -13150,6 +13240,7 @@ export type Database = {
           id?: string
           notes?: string | null
           order_item_id?: string | null
+          priced_from?: string
           product_id: string
           product_name?: string
           quantity?: number
@@ -13168,6 +13259,7 @@ export type Database = {
           id?: string
           notes?: string | null
           order_item_id?: string | null
+          priced_from?: string
           product_id?: string
           product_name?: string
           quantity?: number
@@ -17021,6 +17113,7 @@ export type Database = {
         Returns: {
           below_reorder: boolean
           category: string
+          location: string
           net_available: number
           product_id: string
           product_name: string
@@ -18890,6 +18983,7 @@ export type Database = {
           p_allocations?: Json
           p_check_number?: string
           p_customer_id: string
+          p_expected_open_invoices?: Json
           p_idempotency_key?: string
           p_notes?: string
           p_payment_date?: string
@@ -19357,6 +19451,7 @@ export type Database = {
           p_idempotency_key?: string
           p_issue_notes?: string
           p_issue_type?: string
+          p_lines_seen?: Json
           p_performed_by?: string
           p_quantities?: Json
           p_signed_by: string
@@ -20203,6 +20298,11 @@ export type Database = {
           source_type: string
         }[]
       }
+      get_customer_ar_aging: {
+        Args: { p_customer_id: string }
+        // Same rows as get_ar_aging, one customer (X8).
+        Returns: Database["public"]["Functions"]["get_ar_aging"]["Returns"]
+      }
       get_customer_balance_listing: {
         Args: { p_as_of_date: string }
         // Manual semantic overlay: KI-95 emits a balance row or a flagged all-NULL row.
@@ -20490,6 +20590,7 @@ export type Database = {
         Returns: {
           below_reorder: boolean
           category: string
+          location: string
           net_available: number
           product_id: string
           product_name: string
@@ -20693,6 +20794,10 @@ export type Database = {
           unit: string
         }[]
       }
+      get_month_end_unbilled: {
+        Args: { p_period_end: string; p_period_start: string }
+        Returns: Json
+      }
       get_monthly_summary: {
         Args: { p_period_end: string; p_period_start: string }
         Returns: Json
@@ -20876,6 +20981,23 @@ export type Database = {
           share_left_cents: number
           share_left_qty: number
           share_mode: boolean
+        }[]
+      }
+      get_return_line_sources: {
+        Args: { p_customer_id: string; p_order_id: string }
+        Returns: {
+          invoice_item_id: string
+          invoice_number: string
+          lot_cents: number
+          lot_qty: number
+          on_draft: boolean
+          order_item_id: string
+          posted_at: string | null
+          unbilled_first_qty: number
+          unlinked_cents: number
+          unlinked_qty: number
+          used_cents: number
+          used_qty: number
         }[]
       }
       get_rup_sales_register: {
@@ -22585,6 +22707,7 @@ export type Database = {
           p_idempotency_key?: string
           p_issue_notes?: string
           p_issue_type?: string
+          p_lines_seen?: Json
           p_performed_by?: string
           p_quantities?: Json
           p_signed_by: string

@@ -1,4 +1,5 @@
-import { defineConfig } from 'vite';
+import { fileURLToPath } from 'node:url';
+import { build, defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -10,6 +11,62 @@ const liveSchemaUrl = process.env.VITE_SUPABASE_URL?.trim();
 const liveSchemaServiceRoleKey =
   process.env.CRX_LIVE_SCHEMA_SERVICE_ROLE_KEY?.trim();
 const liveSchemaProductionUrl = 'https://rhyzpcqhnizqbxphqdkr.supabase.co';
+function hasStagingMapsProof(environment: NodeJS.ProcessEnv): boolean {
+  return environment.VERCEL_TARGET_ENV === 'staging' && environment.VERCEL_GIT_COMMIT_REF === 'staging';
+}
+
+function stagingGoogleBrowserKeys(environment: NodeJS.ProcessEnv): Plugin {
+  const staging = hasStagingMapsProof(environment);
+  return {
+    name: 'staging-google-browser-keys',
+    apply: 'build',
+    // Reuse only the two website-restricted keys on the protected staging build.
+    config: () => ({
+      define: {
+        'import.meta.env.VITE_GOOGLE_MAP_TILES_KEY': JSON.stringify(staging ? environment.CRX_STEP0_GOOGLE_MAP_TILES_KEY ?? '' : ''),
+        'import.meta.env.VITE_GOOGLE_PLACES_KEY': JSON.stringify(staging ? environment.CRX_STEP0_GOOGLE_PLACES_KEY ?? '' : ''),
+      },
+    }),
+  };
+}
+
+function stagingMapsProofPlugin(environment: NodeJS.ProcessEnv): Plugin | undefined {
+  if (!hasStagingMapsProof(environment)) return;
+  return {
+    name: 'staging-maps-drawing-proof',
+    apply: 'build',
+    closeBundle: {
+      order: 'post',
+      sequential: true,
+      handler: async (error) => {
+        if (error) return;
+        await build({
+          configFile: fileURLToPath(new URL('./proofs/maps-step0/vite.config.ts', import.meta.url)),
+          base: '/api/maps-step0-draw/',
+          build: {
+            outDir: fileURLToPath(new URL('./dist/api/maps-step0-draw', import.meta.url)),
+            emptyOutDir: false,
+          },
+        });
+      },
+    },
+  };
+}
+
+export function mapsProofWorkboxOptions(environment: NodeJS.ProcessEnv): typeof workboxOptions {
+  if (!hasStagingMapsProof(environment)) return workboxOptions;
+  return {
+    ...workboxOptions,
+    globIgnores: [...(workboxOptions.globIgnores ?? []), 'api/maps-step0-draw/**'],
+    runtimeCaching: workboxOptions.runtimeCaching?.map((rule) => rule.options?.cacheName === 'crx-pages'
+      ? {
+          ...rule,
+          urlPattern: ({ request, url }) => request.mode === 'navigate'
+            && !/^\/api\/maps-step0(?:-draw(?:\/|$)|\/?$)/.test(url.pathname),
+        }
+      : rule),
+  };
+}
 
 // Unit tests are deliberately isolated from Supabase. A trusted live-schema
 // run must opt in explicitly and provide both credentials; otherwise a typo or
@@ -26,8 +83,9 @@ if (liveSchemaTests && liveSchemaUrl !== liveSchemaProductionUrl) {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig({
+export const createAppViteConfig = (environment = process.env) => defineConfig({
   plugins: [
+    stagingGoogleBrowserKeys(environment),
     react(),
     tailwindcss(),
     // Upload sourcemaps to Sentry during production builds, then delete them
@@ -77,8 +135,9 @@ export default defineConfig({
           },
         ],
       },
-      workbox: workboxOptions,
+      workbox: mapsProofWorkboxOptions(environment),
     }),
+    stagingMapsProofPlugin(environment),
   ],
   optimizeDeps: {
     exclude: ['lucide-react'],
@@ -97,7 +156,7 @@ export default defineConfig({
             { name: 'vendor-react', test: /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/ },
             { name: 'vendor-supabase', test: /[\\/]node_modules[\\/]@supabase[\\/]/ },
             { name: 'vendor-ui', test: /[\\/]node_modules[\\/]lucide-react[\\/]/ },
-            { name: 'vendor-mapbox', test: /[\\/]node_modules[\\/]mapbox-gl[\\/]/ },
+            { name: 'vendor-maplibre', test: /[\\/]node_modules[\\/]maplibre-gl[\\/]/ },
           ],
         },
       },
@@ -159,3 +218,5 @@ export default defineConfig({
     },
   },
 });
+
+export default createAppViteConfig();

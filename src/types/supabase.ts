@@ -12415,9 +12415,54 @@ export type Database = {
           },
         ]
       }
+      quote_section_confidence_changes: {
+        Row: {
+          changed_at: string
+          changed_by: string | null
+          from_level: string | null
+          id: number
+          quote_id: string
+          section_id: string
+          section_name: string
+          source: string
+          to_level: string | null
+        }
+        Insert: {
+          changed_at?: string
+          changed_by?: string | null
+          from_level?: string | null
+          id?: never
+          quote_id: string
+          section_id: string
+          section_name: string
+          source: string
+          to_level?: string | null
+        }
+        Update: {
+          changed_at?: string
+          changed_by?: string | null
+          from_level?: string | null
+          id?: never
+          quote_id?: string
+          section_id?: string
+          section_name?: string
+          source?: string
+          to_level?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "quote_section_confidence_changes_quote_id_fkey"
+            columns: ["quote_id"]
+            isOneToOne: false
+            referencedRelation: "quotes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       quote_sections: {
         Row: {
           confidence: string | null
+          confidence_set_at_switch_on: boolean
           field_id: string | null
           id: string
           needed_by_date: string | null
@@ -12430,6 +12475,7 @@ export type Database = {
         }
         Insert: {
           confidence?: string | null
+          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null
@@ -12442,6 +12488,7 @@ export type Database = {
         }
         Update: {
           confidence?: string | null
+          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null
@@ -17027,6 +17074,7 @@ export type Database = {
         Returns: {
           below_reorder: boolean
           category: string
+          location: string
           net_available: number
           product_id: string
           product_name: string
@@ -18896,6 +18944,7 @@ export type Database = {
           p_allocations?: Json
           p_check_number?: string
           p_customer_id: string
+          p_expected_open_invoices?: Json
           p_idempotency_key?: string
           p_notes?: string
           p_payment_date?: string
@@ -20210,6 +20259,11 @@ export type Database = {
           source_type: string
         }[]
       }
+      get_customer_ar_aging: {
+        Args: { p_customer_id: string }
+        // Same rows as get_ar_aging, one customer (X8).
+        Returns: Database["public"]["Functions"]["get_ar_aging"]["Returns"]
+      }
       get_customer_balance_listing: {
         Args: { p_as_of_date: string }
         // Manual semantic overlay: KI-95 emits a balance row or a flagged all-NULL row.
@@ -20497,6 +20551,7 @@ export type Database = {
         Returns: {
           below_reorder: boolean
           category: string
+          location: string
           net_available: number
           product_id: string
           product_name: string
@@ -20699,6 +20754,10 @@ export type Database = {
           source_receiving_record_id: string
           unit: string
         }[]
+      }
+      get_month_end_unbilled: {
+        Args: { p_period_end: string; p_period_start: string }
+        Returns: Json
       }
       get_monthly_summary: {
         Args: { p_period_end: string; p_period_start: string }

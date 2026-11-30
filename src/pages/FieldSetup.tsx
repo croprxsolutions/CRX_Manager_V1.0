@@ -9,13 +9,14 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CRXMap from '../components/map/CRXMap';
+import MeasureTool from '../components/map/MeasureTool';
 import DrawLayer, { type DrawnPolygon } from '../components/map/DrawLayer';
 import AddressSearch from '../components/map/AddressSearch';
 import FieldBoundaryLayer from '../components/map/FieldBoundaryLayer';
 import FieldObstacleLayer from '../components/map/FieldObstacleLayer';
 import FieldMarkerPanel, { MarkerTypeFilter } from '../components/map/FieldMarkerPanel';
 import FieldMarkerEditor from '../components/map/FieldMarkerEditor';
-import { Layer, Source } from 'react-map-gl/mapbox';
+import { Layer, Source } from 'react-map-gl/maplibre';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
@@ -247,6 +248,7 @@ function FieldSetupPage() {
   const [csbLookupLoading, setCsbLookupLoading] = useState(false);
   const [pendingCsbFeature, setPendingCsbFeature] = useState<CsbFeature | null>(null);
   const [isBoundaryDrawing, setIsBoundaryDrawing] = useState(false);
+  const [measuring, setMeasuring] = useState(false);
   const csbLookupRequestRef = useRef(0);
 
   // Owner (customer) name shown by the owner search picker
@@ -288,7 +290,7 @@ function FieldSetupPage() {
   );
 
   const canManageObstacles = profile?.role === 'admin' || profile?.role === 'sales_rep';
-  const markerPlacementAllowed = canManageObstacles && canEnterObstacleMode(isBoundaryDrawing) && !adoptCsbMode && !saving;
+  const markerPlacementAllowed = canManageObstacles && canEnterObstacleMode(isBoundaryDrawing) && !adoptCsbMode && !saving && !measuring;
   const markerField = id && !isNew && field.id === id ? { id, name: field.field_name || 'this field' } : null;
   const { forField, refresh: refreshMarkers, revokeField, forgetDeletedMarker } = useFieldMarkers(profile?.id, markerField ? [markerField.id] : []);
   const editor = useFieldMarkerEditor(profile?.id ?? '', canManageObstacles, forField, refreshMarkers,
@@ -570,24 +572,28 @@ function FieldSetupPage() {
   const billable = billableAcres(field.override_acres, measuredPreview, field.total_acres);
 
   // Duplicate field name check
+  // Only the latest check may set the warning; an older, slower reply is dropped.
+  const duplicateCheckRef = useRef(0);
   const checkDuplicate = useCallback(async (name: string, customerId: string) => {
+    const requestId = ++duplicateCheckRef.current;
     if (!name || !customerId) {
       setDuplicateWarning('');
       return;
     }
-    const { data } = await supabase
+    let duplicateQuery = supabase
       .from('fields')
       .select('id, field_name')
       .eq('customer_id', customerId)
-      .ilike('field_name', name)
-      .neq('id', id || '00000000-0000-0000-0000-000000000000')
-      .limit(1);
+      .ilike('field_name', name);
+    if (!isNew && id) duplicateQuery = duplicateQuery.neq('id', id);
+    const { data } = await duplicateQuery.limit(1);
+    if (requestId !== duplicateCheckRef.current) return;
     if (data && data.length > 0) {
       setDuplicateWarning(`A field named "${data[0].field_name}" already exists for this customer.`);
     } else {
       setDuplicateWarning('');
     }
-  }, [id]);
+  }, [id, isNew]);
 
   const addBillingSplit = (customerId: string, customerName: string) => {
     if (billingSplits.find((s) => s.customer_id === customerId)) {
@@ -1128,6 +1134,7 @@ function FieldSetupPage() {
   }, [checkCsbOverlap, clearCsbPreview, drawnPolygons, handlePolygonsChange, pendingCsbFeature, saving, toast]);
 
   const handleMapClick = (longitude: number, latitude: number) => {
+    if (measuring) return; // MeasureTool owns map taps while it is on
     if (adoptCsbMode) {
       void handleCsbMapClick(longitude, latitude);
       return;
@@ -1577,7 +1584,7 @@ function FieldSetupPage() {
                         size="sm"
                         icon={adoptCsbMode ? <X className="h-4 w-4" /> : <MousePointerSquareDashed className="h-4 w-4" />}
                         onClick={handleCsbModeToggle}
-                        disabled={isBoundaryDrawing || !!editor.draft}
+                        disabled={isBoundaryDrawing || !!editor.draft || measuring}
                         title={editor.draft ? 'Close the marker editor to adopt a boundary' : undefined}
                       >
                         {adoptCsbMode ? 'Cancel USDA' : 'Adopt USDA boundary'}
@@ -1607,10 +1614,12 @@ function FieldSetupPage() {
               zoom={mapZoom}
               bounds={initialBounds}
               showLocateMe
+              showFollowMe
+              followMePaused={isBoundaryDrawing || measuring || editor.placing || adoptCsbMode}
               showLayerToggle
               onMapMoveEnd={handleMapMoveEnd}
               onMapClick={handleMapClick}
-              className={`h-[400px] w-full ${editor.placing || adoptCsbMode ? 'cursor-crosshair' : ''}`}
+              className={`h-[400px] w-full ${isBoundaryDrawing ? 'crx-field-setup-drawing' : ''} ${editor.placing || adoptCsbMode || measuring ? 'cursor-crosshair' : ''}`}
             >
               {showOtherFieldBoundaries && (
                 <FieldBoundaryLayer fields={nearbyOverlayFields} showLabels />
@@ -1631,14 +1640,18 @@ function FieldSetupPage() {
                 </Source>
               )}
               <AddressSearch onSelect={handleAddressSelect} />
+              <MeasureTool
+                disabled={isBoundaryDrawing || !!editor.draft || editor.placing || adoptCsbMode || saving}
+                onActiveChange={setMeasuring}
+              />
               <DrawLayer
                 initialPolygons={drawnPolygons}
                 onPolygonsChange={handlePolygonsChange}
                 allowRemoveSinglePart={canRemoveSingleBoundary(hasSavedBoundary)}
-                disabled={!!editor.draft || adoptCsbMode}
+                disabled={!!editor.draft || adoptCsbMode || measuring}
                 onDrawingStateChange={setIsBoundaryDrawing}
               />
-              <FieldObstacleLayer obstacles={obstaclesForMap} interactive={!editor.placing && !adoptCsbMode && !isBoundaryDrawing} />
+              <FieldObstacleLayer obstacles={obstaclesForMap} interactive={!editor.placing && !adoptCsbMode && !isBoundaryDrawing && !measuring} />
             </CRXMap>
             {adoptCsbMode && (
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">

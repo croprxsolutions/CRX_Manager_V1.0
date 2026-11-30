@@ -70,7 +70,7 @@ import {
   getCategories,
 } from './lib/pagePermissions';
 
-const ROLES: UserRole[] = ['admin', 'sales_rep', 'applicator', 'driver'];
+const ROLES: UserRole[] = ['admin', 'sales_rep', 'applicator', 'driver', 'office'];
 const BASELINE_PATH = resolve(__dirname, 'routeBaseline.json');
 
 afterEach(() => cleanup());

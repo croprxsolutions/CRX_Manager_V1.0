@@ -78,11 +78,21 @@ export function chicagoCalendarStamp(now = new Date()) {
   return `${value('year')}${value('month')}${value('day')}`;
 }
 
-// A stale stamp fails only the change that can fix it: one adding a migration or
-// touching the two live-state docs. Everyone else gets a warning (2026-11-03 retro).
+// A stale stamp fails only a change that adds or edits a migration; everyone else gets a
+// warning (2026-11-03 retro; docs-only changes too since Mason's 2026-11-29 retro). The
+// pre-push --freshness-only check and the release re-stamp PR still hold migrations to it.
 export function freshnessEnforcedFor(changedFiles) {
-  return changedFiles.some((file) => file.startsWith('supabase/migrations/')
-    || file === 'docs/manual/CURRENT_STATE.md' || file === 'docs/manual/KNOWN_ISSUES.md');
+  return changedFiles.some((file) => file.startsWith('supabase/migrations/'));
+}
+
+// Files the change itself touches, from `git` (args => trimmed stdout) and the base sha CI
+// passes (the PR base or push-before sha). A pull_request run checks out GitHub's merge into
+// the CURRENT base tip (its first parent), while the event's base sha can be older: diffing
+// from it charged #2661 with a migration another PR merged meanwhile (2026-11-29).
+export function freshnessChangedFiles(git, base, eventName) {
+  const pullMerge = eventName === 'pull_request' && git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ').length === 3;
+  const from = pullMerge ? git('rev-parse', 'HEAD^1') : git('merge-base', base, 'HEAD');
+  return git('diff', '--name-only', '--no-renames', from, 'HEAD').split(/\r?\n/).filter(Boolean);
 }
 
 // The bar is the newest migration that is already due (dated today or earlier, Chicago).

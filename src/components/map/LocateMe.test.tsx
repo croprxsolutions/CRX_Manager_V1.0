@@ -92,6 +92,19 @@ describe('LocateMe Follow me', () => {
     expect(screen.queryByTestId('follow-source')).not.toBeInTheDocument();
   });
 
+  it('pauses when a boundary is picked for editing, not when the selection clears', () => {
+    render(<LocateMe onLocate={vi.fn()} showFollow />);
+    follow();
+    act(() => fire('draw.selectionchange', { features: [] }));
+    act(() => fire('draw.modechange', { mode: 'simple_select' }));
+    expect(geolocation.clearWatch).not.toHaveBeenCalled();
+    act(() => fire('draw.modechange', { mode: 'direct_select' }));
+    expect(geolocation.clearWatch).toHaveBeenCalledWith(7);
+    follow();
+    act(() => fire('draw.selectionchange', { features: [{ id: 'a' }] }));
+    expect(geolocation.clearWatch).toHaveBeenCalledTimes(2);
+  });
+
   it('pauses when another map task starts', () => {
     const { rerender } = render(<LocateMe onLocate={vi.fn()} showFollow />);
     follow();

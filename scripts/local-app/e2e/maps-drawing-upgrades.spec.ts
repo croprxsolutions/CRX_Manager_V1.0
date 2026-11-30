@@ -146,6 +146,11 @@ for (const lane of [
       await measure.click();
       await page.getByRole('button', { name: /paused, tap to resume/i }).click();
       await expect(page.getByText(/^Following you · ±\d+ m$/)).toBeVisible();
+      // Picking the saved boundary to edit it pauses following (Draw blocks the pan event then).
+      await tap(0, 0);
+      await expect(page.getByText('Follow me paused. Tap it to resume.')).toBeVisible();
+      await page.getByRole('button', { name: /paused, tap to resume/i }).click();
+      await expect(page.getByText(/^Following you · ±\d+ m$/)).toBeVisible();
       await page.getByRole('button', { name: 'Stop following' }).click();
       await expect(page.getByRole('button', { name: 'Follow me' })).toHaveAttribute('aria-pressed', 'false');
       await expect(page.getByText(/^Following you/)).toHaveCount(0);

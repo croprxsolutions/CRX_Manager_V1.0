@@ -87,8 +87,24 @@ export default function LocateMe({ onLocate, showFollow = false, paused = false 
     const onMoveStart = (event: object) => {
       if ((event as { originalEvent?: unknown }).originalEvent) stopWatch('paused');
     };
+    // Editing a saved boundary (select to move it, or open its corners) disables map panning, so
+    // no movestart fires: pause as soon as a shape is picked for editing.
+    const onDrawSelect = (event: object) => {
+      if ((event as { features?: unknown[] }).features?.length) stopWatch('paused');
+    };
+    const onDrawMode = (event: object) => {
+      if ((event as { mode?: string }).mode === 'direct_select') stopWatch('paused');
+    };
+    // Mapbox Draw fires its own event names on the map, which MapLibre's types do not list.
+    const drawEvents = map as unknown as { on(type: string, fn: (event: object) => void): void; off(type: string, fn: (event: object) => void): void };
     map.on('movestart', onMoveStart);
-    return () => { map.off('movestart', onMoveStart); };
+    drawEvents.on('draw.selectionchange', onDrawSelect);
+    drawEvents.on('draw.modechange', onDrawMode);
+    return () => {
+      map.off('movestart', onMoveStart);
+      drawEvents.off('draw.selectionchange', onDrawSelect);
+      drawEvents.off('draw.modechange', onDrawMode);
+    };
   }, [mapRef, follow, stopWatch]);
 
   useEffect(() => {

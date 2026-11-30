@@ -3,7 +3,8 @@ import type { Database, Json } from './supabase';
 // Canonical generated row shape for the append-only financial audit ledger.
 export type FinancialAuditLog = Database['public']['Tables']['financial_audit_log']['Row'];
 
-export type UserRole = 'admin' | 'sales_rep' | 'driver' | 'applicator';
+// office: billing staff (M8). Bills and takes payments for every customer; never sees cost or margin.
+export type UserRole = 'admin' | 'sales_rep' | 'driver' | 'applicator' | 'office';
 export type ProductForm = 'liquid' | 'dry' | 'seed' | 'each';
 export type SalesSheetFormat = 'pdf' | 'csv';
 export type ContainerType = 'Jug' | 'Drum' | 'Pallet' | 'Mini-Bulk' | 'Shuttle' | 'Bag' | 'Tote' | 'Ea' | 'Jar';

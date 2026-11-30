@@ -19,27 +19,41 @@ describe('undoLastCorner', () => {
     expect(state.currentVertexPosition).toBe(0);
   });
 
-  it.each([1, 2, 3])('removes only the last of %i committed corners and keeps the floating vertex', (committed) => {
+  it('removes the only corner and leaves the floating vertex alone', () => {
+    const state = drawing(1);
+    expect(undoLastCorner(state)).toBe(true);
+    expect(state.currentVertexPosition).toBe(0);
+    expect(state.polygon.coordinates[0]).toEqual([FLOAT]);
+  });
+
+  it.each([2, 3])('removes only the last of %i corners and parks the floating vertex on the new last corner', (committed) => {
     const state = drawing(committed);
     expect(undoLastCorner(state)).toBe(true);
     expect(state.currentVertexPosition).toBe(committed - 1);
     expect(state.polygon.coordinates[0]).toEqual([
       ...Array.from({ length: committed - 1 }, (_, i) => corner(i)),
-      FLOAT,
+      corner(committed - 2),
     ]);
+  });
+
+  it('on touch (floating vertex on the last corner) the undone corner leaves the outline too', () => {
+    const state = drawing(4, corner(3));
+    expect(undoLastCorner(state)).toBe(true);
+    expect(state.polygon.coordinates[0]).toEqual([corner(0), corner(1), corner(2), corner(2)]);
+    expect(state.polygon.coordinates[0]).not.toContainEqual(corner(3));
   });
 
   it('keeps the ring when the floating vertex sits exactly on the first corner', () => {
     const state = drawing(3, corner(0));
     expect(undoLastCorner(state)).toBe(true);
-    expect(state.polygon.coordinates[0]).toEqual([corner(0), corner(1), corner(0)]);
+    expect(state.polygon.coordinates[0]).toEqual([corner(0), corner(1), corner(1)]);
     expect(state.currentVertexPosition).toBe(2);
   });
 
   it('can undo back to an empty sketch one corner at a time', () => {
     const state = drawing(3);
     while (undoLastCorner(state));
-    expect(state.polygon.coordinates[0]).toEqual([FLOAT]);
+    expect(state.polygon.coordinates[0]).toEqual([corner(0)]);
     expect(state.currentVertexPosition).toBe(0);
   });
 });

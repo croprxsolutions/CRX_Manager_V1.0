@@ -1614,6 +1614,7 @@ function FieldSetupPage() {
               zoom={mapZoom}
               bounds={initialBounds}
               showLocateMe
+              showFollowMe
               followMePaused={isBoundaryDrawing || measuring || editor.placing || adoptCsbMode}
               showLayerToggle
               onMapMoveEnd={handleMapMoveEnd}

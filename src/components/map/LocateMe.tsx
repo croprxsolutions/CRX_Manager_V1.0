@@ -6,6 +6,8 @@ import { accuracyRing, locationErrorMessage, type Fix } from './mapMeasure';
 
 interface LocateMeProps {
   onLocate: (longitude: number, latitude: number) => void;
+  /** Offer Follow me (off by default; screens without pause wiring keep plain Locate me). */
+  showFollow?: boolean;
   /** Another map task (drawing, measuring, pin placement) is active: Follow me pauses. */
   paused?: boolean;
 }
@@ -21,7 +23,7 @@ const FOLLOW_OPTIONS: PositionOptions = { enableHighAccuracy: true, maximumAge: 
  * The fix lives in component memory only: never stored, logged, sent to telemetry, or used
  * as a saved or search coordinate.
  */
-export default function LocateMe({ onLocate, paused = false }: LocateMeProps) {
+export default function LocateMe({ onLocate, showFollow = false, paused = false }: LocateMeProps) {
   const { current: mapRef } = useMap();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -140,7 +142,7 @@ export default function LocateMe({ onLocate, paused = false }: LocateMeProps) {
           >
             {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : <LocateFixed className="w-5 h-5" />}
           </button>
-          <button
+          {showFollow && <button
             type="button"
             onClick={handleFollowClick}
             aria-pressed={follow === 'on'}
@@ -149,7 +151,7 @@ export default function LocateMe({ onLocate, paused = false }: LocateMeProps) {
             className={`rounded-lg shadow-md p-2.5 transition-colors ${follow === 'on' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}
           >
             <Navigation className="w-5 h-5" />
-          </button>
+          </button>}
         {(follow !== 'off' || error) && (
           <div role="status" className={`max-w-[220px] self-center rounded-md bg-white shadow-md px-2 py-1 text-xs ${error ? 'text-red-600' : 'text-nav-dark'}`}>
             {error ?? (follow === 'paused'

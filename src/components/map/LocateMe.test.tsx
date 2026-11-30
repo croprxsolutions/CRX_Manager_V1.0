@@ -44,8 +44,14 @@ describe('LocateMe Follow me', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('is off by default and starts one fresh watch on tap', () => {
+  it('is not offered unless the screen opts in', () => {
     render(<LocateMe onLocate={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Locate me' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /follow me/i })).not.toBeInTheDocument();
+  });
+
+  it('is off by default and starts one fresh watch on tap', () => {
+    render(<LocateMe onLocate={vi.fn()} showFollow />);
     expect(geolocation.watchPosition).not.toHaveBeenCalled();
     follow();
     expect(geolocation.watchPosition).toHaveBeenCalledWith(expect.any(Function), expect.any(Function),
@@ -54,7 +60,7 @@ describe('LocateMe Follow me', () => {
   });
 
   it('recentres only beyond the small threshold and is not paused by camera moves it did not get from a person', () => {
-    render(<LocateMe onLocate={vi.fn()} />);
+    render(<LocateMe onLocate={vi.fn()} showFollow />);
     follow();
     act(() => success!(position(0.01, 0)));
     expect(map.easeTo).not.toHaveBeenCalled();
@@ -66,7 +72,7 @@ describe('LocateMe Follow me', () => {
   });
 
   it('stops the watch on second tap, and on unmount', () => {
-    const { unmount } = render(<LocateMe onLocate={vi.fn()} />);
+    const { unmount } = render(<LocateMe onLocate={vi.fn()} showFollow />);
     follow();
     follow();
     expect(geolocation.clearWatch).toHaveBeenCalledWith(7);
@@ -76,7 +82,7 @@ describe('LocateMe Follow me', () => {
   });
 
   it('pauses on a user pan and ignores a late fix', () => {
-    render(<LocateMe onLocate={vi.fn()} />);
+    render(<LocateMe onLocate={vi.fn()} showFollow />);
     follow();
     act(() => fire('movestart', { originalEvent: new MouseEvent('mousedown') }));
     expect(geolocation.clearWatch).toHaveBeenCalledWith(7);
@@ -87,10 +93,10 @@ describe('LocateMe Follow me', () => {
   });
 
   it('pauses when another map task starts', () => {
-    const { rerender } = render(<LocateMe onLocate={vi.fn()} />);
+    const { rerender } = render(<LocateMe onLocate={vi.fn()} showFollow />);
     follow();
     act(() => success!(position(0.2, 0)));
-    rerender(<LocateMe onLocate={vi.fn()} paused />);
+    rerender(<LocateMe onLocate={vi.fn()} showFollow paused />);
     expect(geolocation.clearWatch).toHaveBeenCalledWith(7);
     expect(screen.queryByTestId('follow-source')).not.toBeInTheDocument();
   });
@@ -100,7 +106,7 @@ describe('LocateMe Follow me', () => {
     [2, "Couldn't find your location right now."],
     [3, 'Finding your location took too long. Try again.'],
   ])('error code %i turns Follow me off with a plain message', (code, message) => {
-    render(<LocateMe onLocate={vi.fn()} />);
+    render(<LocateMe onLocate={vi.fn()} showFollow />);
     follow();
     act(() => failure!({ code } as GeolocationPositionError));
     expect(screen.getByText(message)).toBeInTheDocument();
@@ -110,7 +116,7 @@ describe('LocateMe Follow me', () => {
 
   it('never writes the position to storage', () => {
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
-    render(<LocateMe onLocate={vi.fn()} />);
+    render(<LocateMe onLocate={vi.fn()} showFollow />);
     follow();
     act(() => success!(position(0.3, 0.3)));
     expect(setItem).not.toHaveBeenCalled();

@@ -21,6 +21,8 @@ export interface CRXMapProps {
   interactive?: boolean;
   showLayerToggle?: boolean;
   showLocateMe?: boolean;
+  /** Shows Follow me beside Locate me. Only screens that pause it for their own map tools opt in. */
+  showFollowMe?: boolean;
   /** Pauses Follow me while another map task (drawing, measuring, pin placement) is active. */
   followMePaused?: boolean;
   printMode?: boolean;
@@ -45,6 +47,7 @@ export default function CRXMap({
   interactive = true,
   showLayerToggle = false,
   showLocateMe = false,
+  showFollowMe = false,
   followMePaused = false,
   bounds = null,
   boundsOptions = { padding: 60, maxZoom: 16 },
@@ -149,7 +152,7 @@ export default function CRXMap({
           customAttribution={mapAttribution(mapPicture.displayedPicture)}
         />
         {interactive && <NavigationControl position="top-right" />}
-        {showLocateMe && <LocateMe onLocate={handleLocate} paused={followMePaused} />}
+        {showLocateMe && <LocateMe onLocate={handleLocate} showFollow={showFollowMe} paused={followMePaused} />}
         {children}
       </Map>
       {showLayerToggle && !printMode && (

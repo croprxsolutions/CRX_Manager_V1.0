@@ -236,6 +236,7 @@ test('reserves both proof routes from the normal app rewrite and policy', () => 
   const policyOf = (entry) => entry.headers.find((header) => header.key === 'Content-Security-Policy')?.value;
   const staging = appHeaders.find((entry) => entry.has);
   const other = appHeaders.find((entry) => entry.missing);
+  assert.equal(policyOf(appHeaders.find((entry) => !entry.has && !entry.missing)), undefined);
   assert.deepEqual(staging.has, other.missing);
   const [{ type, value }] = staging.has;
   assert.equal(type, 'host');

@@ -1,11 +1,11 @@
 /**
- * Contract for 20270317200000_bill_rest_minus_returns (X9). The behaviour is proven on the real schema by
+ * Contract for 20270409120000_bill_rest_minus_returns (X9). The behaviour is proven on the real schema by
  * scripts/smoke/prove-bill-rest-minus-returns-real-schema.mjs; this pins the shape the proof relies on.
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-const MIGRATION = readFileSync('supabase/migrations/20270317200000_bill_rest_minus_returns.sql', 'utf8');
+const MIGRATION = readFileSync('supabase/migrations/20270409120000_bill_rest_minus_returns.sql', 'utf8');
 const A2 = readFileSync('supabase/migrations/20270315170000_return_credit_invoice_line.sql', 'utf8');
 const M8 = readFileSync('supabase/migrations/20270405130000_m8_office_role.sql', 'utf8');
 const CAP = readFileSync('supabase/migrations/20261029160000_cap_order_invoices_at_delivered.sql', 'utf8');
@@ -17,7 +17,7 @@ function body(sql: string, name: string): string {
   return sql.slice(open, sql.indexOf('$function$;', open + 13));
 }
 
-describe('20270317200000 a return comes off the unbilled units first; Bill the rest subtracts it', () => {
+describe('20270409120000 a return comes off the unbilled units first; Bill the rest subtracts it', () => {
   it('runs as one transaction after A2 and #2763, and pins the bodies it re-emits', () => {
     expect(MIGRATION).toContain('BILL_REST_MINUS_RETURNS_NOT_IN_TRANSACTION');
     expect(MIGRATION).toContain("'7f5c5cc4fe83876a30fb37b8f0acb113'");

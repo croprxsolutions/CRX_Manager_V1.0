@@ -1,9 +1,9 @@
 -- Written 2026-11-30. STATUS: NOT APPLIED (staging candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270317200000_bill_rest_minus_returns.md.
--- Re-read the live ledger before applying. Applies after M8 (20270405130000_m8_office_role: Create Invoice is rebuilt
--- on its Office-access body), A2 (20270315170000_return_credit_invoice_line, #2768) and
--- #2763 (20270319110000_bill_rest_whole_order_rounding, merged to staging 30 Nov; restamp X9 after it); ships with #2719
--- and A2 (v0.2.2; Taha, 30 Nov Q2).
+-- docs/reference/migrations.d/20270409120000_bill_rest_minus_returns.md.
+-- Re-read the live ledger before applying. Applies after #2763 (20270319110000_bill_rest_whole_order_rounding), M8
+-- (20270405130000_m8_office_role: Create Invoice is rebuilt on its Office-access body), #2066 (#2719, restamped at merge
+-- to 20270409100000_return_tax_change_credit) and A2 (#2768, restamped at merge to
+-- 20270409110000_return_credit_invoice_line); ships with them back to back (v0.2.2; Taha, 30 Nov Q2).
 --
 -- WHY (X9; Mason, Slack 26 Nov 18:48 UTC: units returned before they are billed come off what is still owed when
 --   someone clicks Bill the rest): 10 delivered, the invoice lowered to 6 and posted, then 4 brought back. A2 credits

@@ -1,4 +1,4 @@
--- REVERSE of 20270317200000_bill_rest_minus_returns.sql (X9). Its own reviewed migration if ever needed; proved by
+-- REVERSE of 20270409120000_bill_rest_minus_returns.sql (X9). Its own reviewed migration if ever needed; proved by
 -- scripts/smoke/prove-bill-rest-minus-returns-real-schema.mjs (the bodies and the view come back byte for byte).
 -- Re-emits #2763's view, the four A2 bodies, A4's Create Invoice body and the order cap exactly, then drops the X9
 -- trigger and helpers.

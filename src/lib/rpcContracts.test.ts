@@ -2970,9 +2970,9 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _return_price_from_invoice_lines_20270315:
     'private helper (20270315170000, A2): API-role EXECUTE is revoked; re-prices an older order-price line only inside the keyed receive_return and issue_return_credit, under their line locks',
   _return_pin_holds_20270317:
-    'private helper (20270317200000, X9): API-role EXECUTE is revoked; pins a return line\'s held units only inside the keyed create_return, receive_return and issue_return_credit (and the cancel trigger), under their line locks',
+    'private helper (20270409120000, X9): API-role EXECUTE is revoked; pins a return line\'s held units only inside the keyed create_return, receive_return and issue_return_credit (and the cancel trigger), under their line locks',
   _return_frees_units_reprice_peers_20270317:
-    'returns update trigger (20270317200000, X9): API-role EXECUTE is revoked; re-prices the other open returns of a line only inside the keyed cancel_return and reject_return (or a return deleted), under the order and line locks',
+    'returns update trigger (20270409120000, X9): API-role EXECUTE is revoked; re-prices the other open returns of a line only inside the keyed cancel_return and reject_return (or a return deleted), under the order and line locks',
   // Audit 2026-11-30 on #2645 (local candidate 20270319120000): trigger function, never an RPC.
   _quote_draws_bump_booking_version:
     'AFTER ROW trigger on quote_product_draws: touches the open booking (updated_at, so its row_version moves) when a draw changes, inside the writer\'s own keyed transaction, so a replay of that writer touches nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',

@@ -1,7 +1,7 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: a return comes off the units on no invoice first, and Bill the rest subtracts them (X9)
 -- ----------------------------------------------------------------------------
--- RED-FIRST (30 Nov): written before 20270317200000_bill_rest_minus_returns.sql. Against A2 (#2768) and #2763 every
+-- RED-FIRST (30 Nov): written before 20270409120000_bill_rest_minus_returns.sql. Against A2 (#2768) and #2763 every
 -- X9 case below fails with its own label; the guard (8) already passes. After the migration the whole chain passes.
 --
 -- Mason (26 Nov): units returned before they are billed come off what is still owed when someone clicks Bill the

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270317200000_bill_rest_minus_returns.sql (X9: a return comes off the units on no invoice
+ * Real-schema proof for 20270409120000_bill_rest_minus_returns.sql (X9: a return comes off the units on no invoice
  * first, and Bill the rest subtracts them; Mason 26 Nov, Taha 30 Nov Q1).
  *
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
@@ -24,7 +24,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { NAME, ROOT, USERS, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270317200000_bill_rest_minus_returns.sql';
+const CANDIDATE = '20270409120000_bill_rest_minus_returns.sql';
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
 const NEW_CHAIN = 'smoke-bill-rest-minus-returns.sql';
 const A2_CHAIN = 'smoke-return-credit-invoice-line.sql';
@@ -216,9 +216,10 @@ async function main() {
     const r = psqlFile('/tmp/later.sql', ['-1']);
     assert.equal(r.status, 0, `${file} did not apply before the candidate: ${r.stdout}\n${r.stderr}`);
   }
-  assert.ok(later.some((f) => f.endsWith('_m8_office_role.sql')) && later.some((f) => f.endsWith('_bill_rest_whole_order_rounding.sql')),
-    'M8 and #2763 must be applied before the candidate');
-  console.log(`[prover] applied first, as staging has them: ${later.join(', ')}`);
+  if (later.length) console.log(`[prover] applied first, as staging has them: ${later.join(', ')}`);
+  assert.equal(scalar(`SELECT to_regprocedure('public.is_billing_staff()') IS NOT NULL
+    AND md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass)) = '7f5c5cc4fe83876a30fb37b8f0acb113';`), 't',
+  'M8 and #2763 must be applied before the candidate');
   seed();
   // 1. BEFORE
   expectBefore('BEFORE');

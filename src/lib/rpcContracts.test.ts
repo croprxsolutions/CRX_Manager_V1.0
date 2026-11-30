@@ -2983,11 +2983,6 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private field-load inventory and ledger writer called only inside keyed load mutations; every API-role EXECUTE is revoked',
   _lock_inventory_stock_keys:
     'private stock-key lock helper called only by protected mutation paths and triggers; every API-role EXECUTE is revoked',
-  // Booking confidence switch-on (local candidate 20270323140000): trigger functions, never RPCs.
-  _sync_booking_holds_on_status:
-    'AFTER UPDATE OF status row trigger on quotes moving into or out of sent/revised: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds), so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
-  _sync_booking_holds_on_draw:
-    'AFTER INSERT/UPDATE/DELETE row trigger on quote_product_draws: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds) inside the keyed draw, cancel or void, so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // Audit 2026-11-30 on #2645 (local candidate 20270319120000): trigger function, never an RPC.
   _quote_draws_bump_booking_version:
     'AFTER ROW trigger on quote_product_draws: touches the open booking (updated_at, so its row_version moves) when a draw changes, inside the writer\'s own keyed transaction, so a replay of that writer touches nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',

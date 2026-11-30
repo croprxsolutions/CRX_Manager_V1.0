@@ -10,7 +10,7 @@ Ownership rule: Taha owns quotes, bookings, invoices and billing until 2026-12-1
 | F06 | Job completion and its linked blend ticket both deduct stock (JOB-2026-0010 / BT-2026-0002) | HIGH | jobs / stock | Claude | Next after F05. Not covered by #2170 (that PR fixes missing stock rows, not double deduction) |
 | F10 | Delivery edit drops tote, keeps cleared driver/address | HIGH (dispatch) | deliveries | Claude | Queued after F06 |
 | F15 | Damaged return defaults to restock; message always says "restocked" | MED | returns / stock | Claude | Needs Mason: default for damaged goods |
-| D11 | Short-close refused after a credited return (ORDER_HAS_RECEIVED_RETURN) | policy | orders | Claude | Needs Mason: allow closing only the unshipped quantity? |
+| D11 | Short-close refused after a credited return (ORDER_HAS_RECEIVED_RETURN) | policy | orders | Taha | **In PR (A3)** — Mason's decision 14 (22 Nov): Cancel Remaining releases only the undelivered part. Migration `20270322100000` (local candidate): no longer refused for a received/credited return, a credit memo or a cancelled commission row; refused while a load is Started (`ORDER_LOAD_OUT`, names the load). Proof: `scripts/smoke/prove-cancel-remaining-a3-real-schema.mjs` |
 | F11 | Stale tab completing rush pricing overwrites a finalized line price | HIGH | order pricing (feeds drafts) | Claude, check with Taha | Confirm with Taha it is outside his invoice work before building |
 | F09 | Payer-switch repair on staging held | HIGH on main | invoices | Taha | Verified on staging; ships with the next release |
 | F01 | Return credit uses order price, not billed price | HIGH | credit memos | Taha | Route to Taha |

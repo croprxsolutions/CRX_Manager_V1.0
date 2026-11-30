@@ -132,6 +132,19 @@ describe('sanitizeError', () => {
   ])('explains a delivery-line refusal %s (20270126110000) without the raw token', (token, sentence) => {
     expect(sanitizeError({ code: '23514', message: `${token}: ${sentence}` })).toBe(`Nothing was saved. ${sentence}`);
   });
+  // The RAISE texts of 20270322100000_cancel_remaining_releases_undelivered_only.sql (A3) with the values filled in.
+  it.each([
+    ['ORDER_LOAD_OUT', 'delivery D-1042 with Sam Driver is out. Complete it or cancel it, then Cancel Remaining'],
+    ['ORDER_LOAD_OUT', 'deliveries D-1042 with Sam Driver, D-1043 are out. Complete or cancel them, then Cancel Remaining'],
+    ['COMMISSION_SPLIT_INVALID', 'the open commission shares on order ORD-2026-0042 add up to 60%, not 100%, or one is negative. Fix the commission split, then Cancel Remaining'],
+  ])('explains a Cancel Remaining refusal %s (A3) without the raw token', (token, sentence) => {
+    expect(sanitizeError({ code: 'P0001', message: `${token}: ${sentence}` }))
+      .toBe(`Nothing was changed. ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`);
+  });
+  it('leaves a quote split refusal (COMMISSION_SPLIT_INVALID: recipient is required) to the generic path', () => {
+    expect(sanitizeError({ code: 'P0001', message: 'COMMISSION_SPLIT_INVALID: recipient is required' }))
+      .not.toMatch(/^Nothing was changed\./);
+  });
   it.each([
     ['DELIVERY_QUANTITIES_STALE', "this delivery's lines changed since the screen loaded them; reload it and enter the quantities again."],
     ['DELIVERY_QUANTITIES_INVALID', 'every delivered quantity must be a number; reload the delivery and enter the quantities again.'],

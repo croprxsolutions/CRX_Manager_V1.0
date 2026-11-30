@@ -8,15 +8,9 @@
 --   the row _save_invoice_scoped_impl locked FOR UPDATE, so a post that commits first is always seen, and one that
 --   comes after waits for the save. Drafts and unposted invoices save exactly as before; the two SQL callers
 --   (set_order_sales_tax, set_invoice_standing_discount) re-save drafts they have locked, so they never meet this.
---   Old no-op receipts (Taha, 2026-11-30, Sol round 1 on this PR): a save_invoice receipt the old body kept for a
---   discarded save would still replay "saved" on a retry with its key for up to 24 hours. This file expires exactly
---   those receipts (operation save_invoice, result no_op true, not yet expired) by setting expires_at to now; the
---   receipt lookup ignores expired rows, so such a retry runs fresh and is refused. No other row is touched.
--- HOW: the body is re-emitted from 20270318110000 (md5 pinned below); only the not-a-draft branch changes. One UPDATE
---   of idempotency_keys, scoped as above.
--- ROLLBACK: a new forward migration re-emitting the 20270318110000 body (md5 9024a890693a8b251e914f6705575292). The
---   expired no-op receipts are not restored (they only ever replayed a save that saved nothing; a retry under the old
---   body would write a new no-op receipt). No other data changes.
+-- HOW: the body is re-emitted from 20270318110000 (md5 pinned below); only the not-a-draft branch changes.
+-- ROLLBACK: a new forward migration re-emitting the 20270318110000 body (md5 9024a890693a8b251e914f6705575292). No data
+--   changes.
 -- ============================================================================
 
 SET LOCAL lock_timeout = '10s';
@@ -485,13 +479,6 @@ $function$
 
 ;
 
--- Old no-op receipts stop replaying "saved" (expired, not deleted; the receipt lookup clears expired rows itself).
-UPDATE public.idempotency_keys
-   SET expires_at = now()
- WHERE operation = 'save_invoice'
-   AND result->>'no_op' = 'true'
-   AND expires_at >= now();
-
 DO $postflight$
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
@@ -504,10 +491,6 @@ BEGIN
                         FROM pg_proc p
                        WHERE p.oid = 'public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)'::regprocedure), false) THEN
     RAISE EXCEPTION 'DRAFT_SAVE_NOT_DRAFT_POSTFLIGHT: the save body, owner, settings or grants are not this file''s';
-  END IF;
-  IF EXISTS (SELECT 1 FROM public.idempotency_keys
-              WHERE operation = 'save_invoice' AND result->>'no_op' = 'true' AND expires_at > now()) THEN
-    RAISE EXCEPTION 'DRAFT_SAVE_NOT_DRAFT_POSTFLIGHT: a no-op save receipt can still replay';
   END IF;
 END;
 $postflight$;

@@ -99,7 +99,7 @@
 --   render 'public.compute_application_service_fee(...)', miss the comparison, and raise a false
 --   `function_missing_or_signature_changed`. Explicit qualification resolves the same OID on any
 --   path; verified live -- both signatures resolve to the identical OID either way.
--- `read_pattern` locates the first read of the RLS-restricted table each body pulls pricing from. It
+-- `read_pattern` locates the first read of the restricted data, including the program report's private helper. It
 -- exists so the gate can be checked for POSITION, not just presence: a rewrite that leaves the guard
 -- behind as a trailing comment or as dead code after the read would satisfy a presence-only check
 -- while leaking. The gate must appear BEFORE the first read.
@@ -297,6 +297,21 @@ violation AS (
   FROM resolved
   WHERE oid IS NOT NULL
     AND has_function_privilege('anon', oid, 'EXECUTE')
+
+  UNION ALL
+  SELECT '_program_completion_rows(integer,boolean)', 'program_report_helper_not_private'
+  FROM (SELECT to_regprocedure('public._program_completion_rows(integer,boolean)') AS oid) expected
+  LEFT JOIN pg_proc helper ON helper.oid = expected.oid
+  WHERE (helper.oid IS NULL AND EXISTS (
+           SELECT 1 FROM resolved report WHERE report.signature = 'get_program_completion(integer)'
+             AND report.code_src ~* '\mpublic\._program_completion_rows\s*\('
+         ))
+     OR (helper.oid IS NOT NULL AND (
+           helper.prosecdef
+           OR has_function_privilege('anon', helper.oid, 'EXECUTE')
+           OR has_function_privilege('authenticated', helper.oid, 'EXECUTE')
+           OR has_function_privilege('service_role', helper.oid, 'EXECUTE')
+         ))
 )
 SELECT violation_key, reason
 FROM violation

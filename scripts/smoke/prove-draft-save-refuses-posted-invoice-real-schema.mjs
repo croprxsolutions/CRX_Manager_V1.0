@@ -409,10 +409,32 @@ async function main() {
   assert.equal(before.raceSave, 'saved', 'red: a save that waited for a post reports success today');
   console.log('[red] before the candidate: a save of an invoice posted after it was opened changes nothing and reports saved');
 
+  // Receipts written by the old body before the apply: a no-op one (a save after the post) and an ordinary one.
+  const oldNoop = draft();
+  post(oldNoop.inv);
+  assert.match(outcome(save(oldNoop.header, [line(2500)], 'old-noop')), /^saved:/);
+  const red2 = outcome(save(oldNoop.header, [line(2500)], 'old-noop'));
+  assert.match(red2, /^saved:/, 'red: a retry of a discarded save replays "saved" from its old receipt');
+  const oldOk = draft();
+  const okFirst = outcome(save(oldOk.header, [line(2500)], 'old-ok'));
+  const live = (key) => scalar(`SELECT count(*) FROM public.idempotency_keys WHERE idempotency_key = '${key}' AND expires_at > now();`);
+  const okExpiry = scalar("SELECT expires_at FROM public.idempotency_keys WHERE idempotency_key = 'old-ok';");
+  assert.equal(scalar("SELECT count(*) FROM public.idempotency_keys WHERE idempotency_key = 'old-noop' AND result->>'no_op' = 'true';"), '1',
+    'the old body keeps the no-op receipt in the shape the migration expires');
+  console.log('[red] before the candidate: a retry of a save discarded after the post replays "saved" from the no-op receipt');
+
   stageText('candidate.sql', lf(CANDIDATE));
   const a = apply('candidate.sql');
   assert.equal(a.status, 0, `the candidate failed to apply:\n${a.output}`);
   console.log('[apply] the candidate applies (preflight and postflight pass)');
+
+  // The old no-op receipt no longer replays: the retry runs fresh and is refused; the ordinary receipt still replays.
+  assert.equal(live('old-noop'), '0', 'the no-op receipt is expired');
+  assert.match(outcome(save(oldNoop.header, [line(2500)], 'old-noop')), NOT_DRAFT);
+  assert.match(row(oldNoop.inv), /^posted\|first\|1000\|1$/);
+  assert.equal(scalar("SELECT expires_at FROM public.idempotency_keys WHERE idempotency_key = 'old-ok';"), okExpiry, 'other receipts untouched');
+  assert.equal(outcome(save(oldOk.header, [line(2500)], 'old-ok')), okFirst, 'an ordinary receipt still replays');
+  console.log('[green] after the apply: an old no-op receipt no longer replays "saved" (the retry is refused); other receipts untouched');
 
   const { out: after } = await cases('after');
   assert.match(after.postedSave, NOT_DRAFT);

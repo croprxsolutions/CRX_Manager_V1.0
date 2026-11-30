@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270317150000_staging_fixture_stock_split.sql` (SQL sha256 `c495836e143c22ff78e9195f9361b9514fcd323c6d93e9e5c86a0133a16f4d22`). Staging only.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270317150000_staging_fixture_stock_split.sql` (SQL sha256 `ef44e054e6301473cf52d21726632061db43af5fa3b53380d85869645f25614e`). Staging only.
 
 Adds active-admin preview and confirm functions for the synthetic Gen Blazer Product Setup split. No business rows change during install. Both functions use caller permissions and refuse any session without the verified staging JWT issuer. The confirm function uses existing PO and receiving functions, preserving on-hand gallons and receipt history in one transaction.
 

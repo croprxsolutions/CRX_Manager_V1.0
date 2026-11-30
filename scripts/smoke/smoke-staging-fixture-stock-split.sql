@@ -179,7 +179,7 @@ BEGIN
   END;
   -- Each nested transaction restores the valid fixture before the next case.
   FOREACH v_restriction IN ARRAY ARRAY['prebooked', 'on order', 'stocked destination', 'active hold',
-      'prior movement', 'overflow warehouse', 'extra receipt', 'missing Derecho lot'] LOOP
+      'prior movement', 'overflow warehouse', 'extra receipt', 'missing Derecho lot', 'wrong Derecho order line'] LOOP
     BEGIN
       RESET ROLE;
       CASE v_restriction
@@ -205,6 +205,8 @@ BEGIN
             FROM public.receiving_records WHERE id = v_derecho_receipt;
         WHEN 'missing Derecho lot' THEN
           UPDATE public.receiving_records SET lot_number = 'FAKE-UNMATCHED-' || v_tag WHERE id = v_derecho_receipt;
+        WHEN 'wrong Derecho order line' THEN
+          UPDATE public.receiving_records SET po_item_id = v_line WHERE id = v_derecho_receipt;
       END CASE;
       SET LOCAL ROLE authenticated;
       IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
@@ -215,10 +217,8 @@ BEGIN
           (SELECT quantity_available FROM public.inventory WHERE product_id = v_source AND location = 'Main Warehouse'),
           v_tag || '-split');
         RAISE EXCEPTION 'SMOKE_FAIL: % accepted for split', v_restriction;
-      EXCEPTION WHEN raise_exception OR no_data_found THEN
-        IF v_restriction = 'missing Derecho lot' AND SQLSTATE = 'P0002' THEN NULL;
-        ELSIF SQLERRM <> 'STAGING_SPLIT_STOCK_NOT_UNCOMMITTED' THEN RAISE;
-        END IF;
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'STAGING_SPLIT_STOCK_NOT_UNCOMMITTED' THEN RAISE; END IF;
       END;
       RAISE SQLSTATE 'P5601' USING MESSAGE = 'Rollback stock-eligibility smoke case';
     EXCEPTION WHEN SQLSTATE 'P5601' THEN NULL;

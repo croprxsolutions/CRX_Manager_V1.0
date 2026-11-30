@@ -101,11 +101,17 @@ BEGIN
   IF target_qty IS DISTINCT FROM 0 OR source_qty IS NULL OR receipt.quantity_received <= 0
      OR NOT EXISTS (
        SELECT 1 FROM public.receiving_records r JOIN public.purchase_orders po ON po.id = r.purchase_order_id
+       JOIN public.purchase_order_items line ON line.id = r.po_item_id
        WHERE r.product_id = p_source_product_id AND r.lot_number = 'FAKE-DERECHO-' || fixture_tag
          AND r.storage_location = 'Main Warehouse' AND r.condition = 'good'
          AND r.quantity_received > 0 AND r.quantity_received + receipt.quantity_received = source_qty
          AND po.status = 'fully_received' AND po.vendor_id IS NULL
-         AND po.vendor = 'Invented Atomic Split Vendor ' || fixture_tag)
+         AND po.vendor = 'Invented Atomic Split Vendor ' || fixture_tag
+         AND line.purchase_order_id = po.id AND line.product_id = r.product_id
+         AND line.quantity_ordered = r.quantity_received AND line.quantity_received = r.quantity_received
+         AND line.unit_size = 'Gal'
+         AND (SELECT count(*) FROM public.purchase_order_items WHERE purchase_order_id = po.id) = 1
+         AND (SELECT count(*) FROM public.receiving_records WHERE purchase_order_id = po.id) = 1)
      OR (SELECT count(*) FROM public.receiving_records WHERE product_id IN (p_source_product_id, target.id)) <> 2
      OR EXISTS (SELECT 1 FROM public.inventory WHERE product_id IN (p_source_product_id, target.id)
        AND (location IS DISTINCT FROM 'Main Warehouse' OR quantity_prebooked <> 0 OR quantity_on_order <> 0))
@@ -227,11 +233,17 @@ BEGIN
   SELECT coalesce((SELECT quantity_available FROM public.inventory
     WHERE product_id = target_product.id AND location = receipt.storage_location), 0) INTO target_qty;
   IF source_qty IS DISTINCT FROM p_expected_shared_qty THEN RAISE EXCEPTION 'STAGING_SPLIT_PREVIEW_STALE'; END IF;
-  SELECT r.quantity_received INTO STRICT derecho_qty
+  SELECT r.quantity_received INTO derecho_qty
   FROM public.receiving_records r JOIN public.purchase_orders p ON p.id = r.purchase_order_id
+  JOIN public.purchase_order_items line ON line.id = r.po_item_id
   WHERE r.product_id = source_product.id AND r.storage_location = receipt.storage_location
     AND r.lot_number = 'FAKE-DERECHO-' || fixture_tag AND r.condition = 'good'
-    AND p.status = 'fully_received' AND p.vendor_id IS NULL AND p.vendor = old_po.vendor;
+    AND p.status = 'fully_received' AND p.vendor_id IS NULL AND p.vendor = old_po.vendor
+    AND line.purchase_order_id = p.id AND line.product_id = r.product_id
+    AND line.quantity_ordered = r.quantity_received AND line.quantity_received = r.quantity_received
+    AND line.unit_size = 'Gal'
+    AND (SELECT count(*) FROM public.purchase_order_items WHERE purchase_order_id = p.id) = 1
+    AND (SELECT count(*) FROM public.receiving_records WHERE purchase_order_id = p.id) = 1;
   IF target_qty <> 0 OR derecho_qty IS NULL OR derecho_qty <= 0
      OR source_qty IS DISTINCT FROM receipt.quantity_received + derecho_qty
      OR EXISTS (SELECT 1 FROM public.inventory WHERE product_id IN (source_product.id, target_product.id)

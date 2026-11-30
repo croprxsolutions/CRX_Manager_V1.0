@@ -174,6 +174,12 @@ const FIRM_DRAFT_HELP = 'Holds stock once this booking is sent. Nothing is held 
 const confidenceLevel = (value: BookingConfidence | null | undefined) =>
   CONFIDENCE_LEVELS.find((level) => level.value === (value ?? null)) ?? CONFIDENCE_LEVELS[2];
 const CONFIDENCE_BADGE: Record<string, 'success' | 'warning' | 'default'> = { firm: 'success', maybe: 'warning', quote: 'default' };
+// A section's level as saved: the picker's value, its saved baseline and the switch-on tag.
+const loadedLevel = (s: { confidence?: BookingConfidence | null; confidence_set_at_switch_on?: boolean }) => ({
+  confidence: s.confidence ?? null,
+  confidence_loaded: s.confidence ?? null,
+  confidence_set_at_switch_on: s.confidence_set_at_switch_on === true,
+});
 
 type CalcMode = 'rate_acres' | 'units_direct';
 
@@ -1558,9 +1564,7 @@ export default function QuoteBuilder() {
       needed_by_date: s.needed_by_date || null,
       field_id: s.field_id || null,
       timing: s.timing ?? null,
-      confidence: s.confidence ?? null,
-      confidence_set_at_switch_on: s.confidence_set_at_switch_on === true,
-      confidence_loaded: s.confidence ?? null,
+      ...loadedLevel(s),
       items: dbItems
         .filter((item) => item.section_id === s.id)
         .map((item) => {

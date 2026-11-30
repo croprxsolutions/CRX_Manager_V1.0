@@ -132,7 +132,7 @@ describe('sanitizeError', () => {
   ])('explains a delivery-line refusal %s (20270126110000) without the raw token', (token, sentence) => {
     expect(sanitizeError({ code: '23514', message: `${token}: ${sentence}` })).toBe(`Nothing was saved. ${sentence}`);
   });
-  // The RAISE texts of 20270322100000_cancel_remaining_releases_undelivered_only.sql (A3) with the values filled in.
+  // The RAISE texts of 20270407110000_cancel_remaining_releases_undelivered_only.sql (A3) with the values filled in.
   it.each([
     ['ORDER_LOAD_OUT', 'delivery D-1042 with Sam Driver is out. Complete it or cancel it, then Cancel Remaining'],
     ['ORDER_LOAD_OUT', 'deliveries D-1042 with Sam Driver, D-1043 are out. Complete or cancel them, then Cancel Remaining'],

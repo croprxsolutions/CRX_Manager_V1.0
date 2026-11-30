@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270322100000_cancel_remaining_releases_undelivered_only (A3).
+ * Real-schema proof for 20270407110000_cancel_remaining_releases_undelivered_only (A3).
  * Builds the production baseline plus every migration before the candidate (Docker, no network), then runs each case
  * before the candidate, after it, and after the rollback text (scripts/smoke/cancel-remaining-a3-reverse.sql).
  * Every step is a real RPC signed in through PostgREST's role (booking, Partial Order, Start = confirm_delivery,
@@ -38,7 +38,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-a3-${process.pid}-${Date.now().toStrin
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270322100000_cancel_remaining_releases_undelivered_only.sql';
+const CANDIDATE = '20270407110000_cancel_remaining_releases_undelivered_only.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'cancel-remaining-a3-reverse.sql');
 const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
 const SECOND_ADMIN = '7c7a0000-0000-4000-8000-0000000000a5';

@@ -1,4 +1,4 @@
--- 20270322100000: Cancel Remaining releases only the undelivered part, and never a load a driver has out (A3).
+-- 20270407110000: Cancel Remaining releases only the undelivered part, and never a load a driver has out (A3).
 --
 -- WHY (Mason: decision 14, 22 Nov sheet, kept in the 25 Nov final plan; #crx-work 25 Nov 10:20 / 11:11 "Check A3";
 --   plan: Vault Plans/2026-11-30 A3 Cancel Remaining plan.md, Taha's OK 30 Nov at its recommended answers).

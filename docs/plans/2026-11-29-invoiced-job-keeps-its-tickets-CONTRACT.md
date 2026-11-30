@@ -22,7 +22,7 @@ Scope (Mason D1): the link is the spray's billing identity. Before any invoice, 
 
 Smallest change: one owner-only helper `_job_has_live_invoice_20270317(job uuid) → boolean` (the three tests above, the blend-invoice guard's predicate) and one new `BEFORE UPDATE OF job_id` trigger on `blend_tickets`. When a ticket leaves a job it refuses outside READ COMMITTED (as blend invoicing does), takes the old job row FOR SHARE, then refuses `BLEND_TICKET_INVOICED_JOB_LINK_LOCKED` if that job has a live invoice. The existing own-ticket trigger stays as is (re-emitting a pinned body is riskier than adding a sibling trigger). No new table, column or flag. #2679's Undo Filing check calls the same helper instead of its own `invoices.job_id`-only test.
 
-Files: `supabase/migrations/20270317190000_invoiced_job_keeps_its_tickets.sql`, its `docs/changelog.d/` record and `docs/reference/migrations.d/` note, a real-schema Docker prover `scripts/smoke/prove-invoiced-job-keeps-its-tickets-real-schema.mjs`, the decision log entry. Then in #2679: the undo check (one `IF`).
+Files: `supabase/migrations/20270409190000_invoiced_job_keeps_its_tickets.sql`, its `docs/changelog.d/` record and `docs/reference/migrations.d/` note, a real-schema Docker prover `scripts/smoke/prove-invoiced-job-keeps-its-tickets-real-schema.mjs`, the decision log entry. Then in #2679: the undo check (one `IF`).
 
 ## Authority
 Unchanged. The trigger fires for every role and path, admins included (Mason decision 1). It is `SECURITY DEFINER` (owner postgres, `search_path = public, pg_temp`) so a sales rep's RLS cannot hide an invoice from the check. The helper and trigger function have EXECUTE revoked from PUBLIC, anon, authenticated and service_role. Nothing from the screen is trusted: the check reads the stored old job and the requested new one.
@@ -41,7 +41,7 @@ Unchanged. The trigger fires for every role and path, admins included (Mason dec
 
 ## Delivery
 1. Its own database PR from `origin/staging`. Standalone: it closes the hole on staging today and needs no screen change (the save shows the database message as it does for `BLEND_TICKET_BILLED_JOB_LOCKED`).
-2. Then #2679: merge staging, swap its undo check to the helper, restamp its migration after `20270317190000`. Sol round 12 on #2679: Mason yes, 2026-11-29.
+2. Then #2679: merge staging, swap its undo check to the helper, restamp its migration after `20270409190000`. Sol round 12 on #2679: Mason yes, 2026-11-29.
 
 ## Proof cases (Docker, real migrated schema, as the real callers)
 1. Job J has a live job invoice; eligible linked ticket T: `save_blend_ticket` with `job_id` null → refused, T still on J; `create_invoice_from_blend_ticket(T)` still refused.

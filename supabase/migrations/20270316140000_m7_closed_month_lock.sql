@@ -96,8 +96,10 @@ BEGIN
   IF NOT FOUND OR md5(replace(v_fn.prosrc, chr(13), '')) <> 'f8b3cf053ef67bd669990705ea5b7094' THEN
     RAISE EXCEPTION 'M7_LOCK_PREFLIGHT: check_period_open body drift; re-review before applying';
   END IF;
-  IF to_regprocedure('public._refuse_financial_truncate()') IS NULL THEN
-    RAISE EXCEPTION 'M7_LOCK_PREFLIGHT: _refuse_financial_truncate (20261115160000) is not installed';
+  -- The TRUNCATE guards rely on _refuse_financial_truncate's 20261115160000 body (it raises; Sol round 4).
+  SELECT * INTO v_fn FROM pg_proc WHERE oid = to_regprocedure('public._refuse_financial_truncate()');
+  IF NOT FOUND OR md5(replace(v_fn.prosrc, chr(13), '')) <> '53f9dd80910655c97c2b85fcef6d3075' THEN
+    RAISE EXCEPTION 'M7_LOCK_PREFLIGHT: _refuse_financial_truncate body drift or missing; re-review before applying';
   END IF;
   IF to_regclass('public.delivery_billing_remainders') IS NULL THEN
     RAISE EXCEPTION 'M7_LOCK_PREFLIGHT: delivery_billing_remainders (A4, 20270311010000) is not installed';

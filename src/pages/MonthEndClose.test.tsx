@@ -850,6 +850,8 @@ describe('MonthEndClose', () => {
       ['a number unit', { unit: 123 }],
       ['an object farm name', { farm_name: { name: 'x' } }],
       ['a string amount', { unbilled_cents: '100' }],
+      ['a fractional cent amount', { unbilled_cents: 100.5 }],
+      ['a missing amount field', { unbilled_cents: undefined }],
     ])('a row with %s is handled as could-not-load, not a crash (Sol r3 #11)', async (_label, bad) => {
       mockCleanCloseableSummary();
       const row = { delivery_id: 'd1', delivery_number: 'D-1', farm_name: 'Farm', completed_on: '2026-06-10', delivered_qty: 10, unbilled_qty: 4, unit: 'Gal', unbilled_cents: 100, nothing_billed: false, ...bad };

@@ -1059,13 +1059,15 @@ function unbilledAmount(rows: UnbilledDelivery[]): string {
   return known.length < rows.length ? `${total} + amount not known` : total;
 }
 /** A list from get_month_end_unbilled with every row usable; anything else is handled as could-not-load. */
-const textOrNull = (x: unknown) => x == null || typeof x === 'string';
-const numberOrNull = (x: unknown) => x == null || (typeof x === 'number' && Number.isFinite(x));
+// get_month_end_unbilled returns every key (jsonb_build_object), so a missing key is malformed too.
+const textOrNull = (x: unknown) => x === null || typeof x === 'string';
+const numberOrNull = (x: unknown) => x === null || (typeof x === 'number' && Number.isFinite(x));
+const centsOrNull = (x: unknown) => x === null || Number.isSafeInteger(x);
 function isMonthUnbilled(v: MonthUnbilled | null): v is MonthUnbilled {
   return !!v && Array.isArray(v.deliveries) && Array.isArray(v.rush_orders)
     && v.deliveries.every((d) => !!d && typeof d.delivery_id === 'string' && typeof d.completed_on === 'string' && typeof d.nothing_billed === 'boolean'
       && textOrNull(d.delivery_number) && textOrNull(d.farm_name) && textOrNull(d.unit)
-      && numberOrNull(d.delivered_qty) && numberOrNull(d.unbilled_qty) && numberOrNull(d.unbilled_cents))
+      && numberOrNull(d.delivered_qty) && numberOrNull(d.unbilled_qty) && centsOrNull(d.unbilled_cents))
     && v.rush_orders.every((o) => !!o && typeof o.order_id === 'string' && typeof o.order_date === 'string'
       && textOrNull(o.order_number) && textOrNull(o.farm_name));
 }

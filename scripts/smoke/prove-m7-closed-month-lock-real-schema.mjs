@@ -378,6 +378,11 @@ try {
     VALUES ('M7-STUCK', '${CA}', 'misc_charge', 'draft', DATE '2026-10-23', 0, '${ADMIN}');`)}\n${candidate}`, ['-1']);
   assert.match(stuck.stderr, /M7_LOCK_PREFLIGHT: 1 draft or unposted invoice\(s\) are dated in a closed month/, 'a stuck draft must stop the apply');
   assert.equal(scalar("SELECT count(*) FROM public.invoices WHERE invoice_number = 'M7-STUCK';"), '0', 'the refused apply rolled back');
+  // Sol r4 MED: the TRUNCATE guards are only as good as the shared helper, so its body is pinned.
+  const drift = run(`CREATE OR REPLACE FUNCTION public._refuse_financial_truncate() RETURNS trigger LANGUAGE plpgsql
+    SET search_path = public, pg_temp AS $fn$ BEGIN RETURN NULL; END $fn$;\n${candidate}`, ['-1']);
+  assert.match(drift.stderr, /M7_LOCK_PREFLIGHT: _refuse_financial_truncate body drift/, 'a drifted TRUNCATE helper must stop the apply');
+  assert.equal(scalar("SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public._refuse_financial_truncate()'::regprocedure;"), '53f9dd80910655c97c2b85fcef6d3075', 'the refused apply rolled back');
   const once = runAs('postgres', candidate, ['-1']);
   assert.equal(once.status, 0, once.stderr);
   assert.match(once.stderr, /M7_LOCK_POSTFLIGHT_OK/);
@@ -408,7 +413,7 @@ try {
   assert.equal(after.p6_open_flip, 'saved', 'known limit (Taha, 28 Nov): a direct table writer can still reopen without a reason');
   assert.equal(before.p6_open_flip, 'saved');
   assert.equal(before.p9_truncate_periods, 'saved', 'staging: a service_role TRUNCATE wipes every accounting period');
-  assert.doesNotMatch(before.p9_truncate_prepay, /TRUNCATE of prepay_credits/, 'staging: prepay_credits has no TRUNCATE guard of its own');
+  assert.match(before.p9_truncate_prepay, /^refused: MONEY_REVERSAL_IMMUTABLE/, 'staging: prepay_credits is refused only by the cascade into money_reversals');
   assert.match(after.p9_truncate_periods, /^refused: FINANCIAL_TRUNCATE_REFUSED: TRUNCATE of accounting_periods/);
   assert.match(after.p9_truncate_prepay, /^refused: FINANCIAL_TRUNCATE_REFUSED: TRUNCATE of prepay_credits/);
   assert.match(before.p2_line, /^refused: INVOICE_POSTED_LOCKED/, 'posted lines are already frozen on staging');

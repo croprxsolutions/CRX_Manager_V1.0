@@ -71,6 +71,7 @@ const ROLE_LABELS: Record<UserRole, string> = {
   sales_rep: 'Sales rep',
   driver: 'Driver',
   applicator: 'Applicator',
+  office: 'Office',
 };
 
 // The database accepts only a plain percentage (app_settings_sales_tax_rate_chk, migration 20270109100200).
@@ -1547,6 +1548,7 @@ export default function SettingsPage() {
               <option value="sales_rep">Sales Rep</option>
               <option value="driver">Driver</option>
               <option value="applicator">Applicator</option>
+              <option value="office">Office (billing)</option>
             </select>
           </div>
           <Input label="Phone" type="tel" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} autoComplete="off" />
@@ -1578,6 +1580,7 @@ export default function SettingsPage() {
               <option value="sales_rep">Sales Rep</option>
               <option value="driver">Driver</option>
               <option value="applicator">Applicator</option>
+              <option value="office">Office (billing)</option>
             </select>
           </div>
           <Input label="Phone" type="tel" value={editPhone} onChange={(e) => setEditPhone(e.target.value)} autoComplete="off" />

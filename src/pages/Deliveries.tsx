@@ -441,7 +441,7 @@ export default function Deliveries() {
   const [sortState, setSortState] = useState<{ key: string | null; dir: SortDir }>({ key: null, dir: 'asc' });
 
   const canCreate = role === 'admin' || role === 'sales_rep';
-  const canQuickDeliver = role === 'admin' || role === 'sales_rep';
+  const canQuickDeliver = role === 'admin' || role === 'sales_rep' || role === 'office';
   const isDriver = role === 'driver';
   // Customer 360 peek shows AR balance + credit tier. Gate it with the canonical
   // customers-page permission: this blocks drivers (not in the page's roles — Codex

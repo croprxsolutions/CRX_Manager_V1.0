@@ -1,5 +1,5 @@
 import {
-  CalendarClock, ClipboardCheck, FileText, LayoutGrid, MoreHorizontal, Navigation, Receipt, Sprout, Truck, Users, Warehouse,
+  CalendarClock, ClipboardCheck, DollarSign, FileText, LayoutGrid, MoreHorizontal, Navigation, Receipt, Sprout, Truck, Users, Warehouse,
   type LucideIcon,
 } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
@@ -34,6 +34,13 @@ const SALES_REP_NAV_ITEMS: BottomNavItem[] = [
   { label: 'Customers', path: '/customers', pageKey: 'customers', icon: Users },
 ];
 
+// Office (billing staff, M8): the money screens. Today's cards are sales and field work, so it is not here.
+const BILLING_NAV_ITEMS: BottomNavItem[] = [
+  { label: 'Invoices', path: '/invoices', pageKey: 'invoices', icon: Receipt },
+  { label: 'Payments', path: '/payments', pageKey: 'payments', icon: DollarSign },
+  { label: 'Customers', path: '/customers', pageKey: 'customers', icon: Users },
+];
+
 const APPLICATOR_NAV_ITEMS: BottomNavItem[] = [
   { label: 'My Day', path: '/field', pageKey: 'field', icon: Sprout },
   { label: 'My Jobs', path: '/jobs', pageKey: 'jobs', icon: CalendarClock },
@@ -49,6 +56,7 @@ function navItemsForRole(role: UserRole | null): BottomNavItem[] {
   if (role === 'driver') return DRIVER_NAV_ITEMS;
   if (role === 'applicator') return APPLICATOR_NAV_ITEMS;
   if (role === 'sales_rep') return SALES_REP_NAV_ITEMS;
+  if (role === 'office') return BILLING_NAV_ITEMS;
   return OFFICE_NAV_ITEMS;
 }
 

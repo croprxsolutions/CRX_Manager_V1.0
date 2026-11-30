@@ -899,6 +899,20 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     expect(mockResetKey).not.toHaveBeenCalled();
   });
 
+  it('drops a filing key the server refuses as another ticket\'s (intent mismatch; Luna r13 MED)', async () => {
+    mockRpc.mockImplementation((name: string) => name === 'create_application_record_from_blend_ticket'
+      ? Promise.resolve({ data: null, error: { message: 'IDEMPOTENCY_INTENT_MISMATCH' } })
+      : Promise.resolve({ data: null, error: null }));
+    renderTicket();
+    await screen.findByRole('button', { name: 'Create App Record' });
+    await waitFor(() => expect(mockResetKey).toHaveBeenCalledTimes(1)); // the load found no filing
+    fireEvent.click(screen.getByRole('button', { name: 'Create App Record' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Create Record' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.anything()));
+    // A's key on B is refused before anything is written, so the next click files with a fresh key.
+    expect(mockResetKey).toHaveBeenCalledTimes(2);
+  });
+
   it('does not reload the old ticket onto another ticket opened while Undo Filing was running', async () => {
     mockFrom.mockReset();
     mockFrom.mockImplementation((table: string) => {

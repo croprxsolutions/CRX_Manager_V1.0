@@ -27,6 +27,7 @@ import {
   loadActiveApplicationServiceVendors,
   loadApplicationServiceBillingForm,
   saveApplicationService,
+  type ApplicationServiceBillingWrite,
   type ApplicationServiceSaveArgs,
   type ApplicationServiceVendorChoice,
 } from '../lib/applicationServiceBilling';
@@ -45,6 +46,19 @@ const EMPTY_FORM = {
   name: '', vehicle_id: '', default_rate_per_acre: '', cost_per_acre: '', is_active: true, sort_order: '0',
   bills_customer: true, outside_vendor_id: '',
 };
+
+// Sends only the billing settings the user changed. An unchanged vendor is sent as
+// "no vendor, don't clear" (= keep) so the call never relies on RPC defaults.
+function changedBillingWrite(
+  form: { bills_customer: boolean; outside_vendor_id: string },
+  loaded: { bills_customer: boolean; outside_vendor_id: string },
+): ApplicationServiceBillingWrite {
+  const billsCustomer = form.bills_customer !== loaded.bills_customer ? form.bills_customer : null;
+  if (form.outside_vendor_id === loaded.outside_vendor_id) {
+    return { billsCustomer, outsideVendorId: null, clearOutsideVendor: false };
+  }
+  return { billsCustomer, outsideVendorId: form.outside_vendor_id || null, clearOutsideVendor: form.outside_vendor_id === '' };
+}
 
 function hasUnsavedServiceChanges(
   isDirty: boolean,
@@ -256,20 +270,7 @@ export default function ApplicationServiceDetail() {
   const saveService = async (args: ApplicationServiceSaveArgs) => {
     const serviceScope = id ?? 'new';
     const attempt = async () => {
-      const billing = billingControlsAvailable
-        ? {
-          billsCustomer: form.bills_customer !== (loadedFormRef.current ?? EMPTY_FORM).bills_customer
-            ? form.bills_customer
-            : null,
-          // Unchanged vendor: send "no vendor, don't clear" (= keep) so the call never relies on RPC defaults.
-          ...(form.outside_vendor_id !== (loadedFormRef.current ?? EMPTY_FORM).outside_vendor_id
-            ? {
-              outsideVendorId: form.outside_vendor_id || null,
-              clearOutsideVendor: form.outside_vendor_id === '',
-            }
-            : { outsideVendorId: null, clearOutsideVendor: false }),
-        }
-        : null;
+      const billing = billingControlsAvailable ? changedBillingWrite(form, loadedFormRef.current ?? EMPTY_FORM) : null;
       return saveApplicationService(args, billing, saveIdem.getKeyFor(serviceScope), APPLICATION_SERVICE_BILLING_DB_READY);
     };
     let result: { success: boolean; service_id: string; created: boolean };
@@ -432,8 +433,9 @@ export default function ApplicationServiceDetail() {
       {!isNew && <Card>
         <h3 className="text-lg font-semibold text-nav-dark mb-4">Customer Rate Overrides</h3>
         <p className="text-sm text-secondary mb-4">Special per-acre rates for specific customers. These override the default rate above.</p>
-        {/* Hidden while the list failed to load, so an admin can't add over an override they can't see. */}
-        {!overridesLoadFailed && <div className="flex items-end gap-3 mb-4 pb-4 border-b border-gray-100">
+        {/* While the list failed to load, only the error shows, so an admin can't add over an override they can't see. */}
+        {overridesLoadFailed ? <p className="text-sm text-red-700" role="alert">Couldn't load customer overrides — reload to try again.</p> : <>
+        <div className="flex items-end gap-3 mb-4 pb-4 border-b border-gray-100">
           <div className="flex-1"><label className="block text-xs font-medium text-secondary mb-1">Customer</label><CustomerSearchPicker
             value={newOverride.customer_id}
             selectedLabel={newOverrideCustomerName}
@@ -449,12 +451,13 @@ export default function ApplicationServiceDetail() {
           <div className="w-24"><label className="block text-xs font-medium text-secondary mb-1">Season</label><input type="number" value={newOverride.season} onChange={(e) => setNewOverride((p) => ({ ...p, season: e.target.value }))} className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" /></div>
           <div className="flex-1"><label className="block text-xs font-medium text-secondary mb-1">Notes</label><input type="text" value={newOverride.notes} onChange={(e) => setNewOverride((p) => ({ ...p, notes: e.target.value }))} placeholder="Optional note" className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" /></div>
           <Button size="sm" icon={<Plus className="w-3 h-3" />} onClick={handleAddOverride}>Add</Button>
-        </div>}
-        {overridesLoadFailed ? <p className="text-sm text-red-700" role="alert">Couldn't load customer overrides — reload to try again.</p> : overrides.length === 0 ? <p className="text-sm text-secondary italic">No customer overrides. All customers use the default rate.</p> : (
+        </div>
+        {overrides.length === 0 ? <p className="text-sm text-secondary italic">No customer overrides. All customers use the default rate.</p> : (
           <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b border-gray-100 text-left text-secondary"><th className="pb-2 font-medium">Customer</th><th className="pb-2 font-medium text-right">Rate/Acre</th><th className="pb-2 font-medium text-center">Season</th><th className="pb-2 font-medium">Notes</th><th className="pb-2 w-10" /></tr></thead><tbody>
             {overrides.map((o) => <tr key={o.id} className="border-b border-gray-50"><td className="py-2 font-medium text-nav-dark">{o.customer?.farm_name || 'Unknown'}</td><td className="py-2 text-right font-mono"><Badge variant="warning">${formatCentsToDollars(o.rate_per_acre_cents)}/ac</Badge></td><td className="py-2 text-center">{o.season}</td><td className="py-2 text-secondary">{o.notes || '-'}</td><td className="py-2"><button onClick={() => setDeleteOverrideId(o.id)} className="p-1 text-gray-400 hover:text-red-500 transition-colors" title="Remove override"><Trash2 className="w-3.5 h-3.5" /></button></td></tr>)}
           </tbody></table></div>
         )}
+        </>}
       </Card>}
       </fieldset>
     </div>

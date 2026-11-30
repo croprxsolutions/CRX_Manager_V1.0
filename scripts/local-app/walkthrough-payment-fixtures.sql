@@ -22,7 +22,7 @@ ON CONFLICT (id) DO NOTHING;
 SET session_replication_role = origin;
 
 DO $payment_fixture_check$ BEGIN
-  IF (SELECT count(*) FROM public.invoices WHERE customer_id = 'c0ca1000-0000-4000-8000-000000000010') <> 2 THEN
+  IF (SELECT count(*) FROM public.invoices WHERE id IN ('c0ca1000-0000-4000-8000-000000000011', 'c0ca1000-0000-4000-8000-000000000012')) <> 2 THEN
     RAISE EXCEPTION 'The walkthrough payment fixture expected two invoices (is the admin test user missing?)';
   END IF;
 END $payment_fixture_check$;

@@ -21,7 +21,7 @@ BEGIN
   END IF;
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)')), chr(13), '')) IS DISTINCT FROM '0fc4e07bd31e23a56c37ca7bf8c9301b'
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._create_app_record_from_bt_replay_impl_20261015(uuid, uuid, text)')), chr(13), '')) IS DISTINCT FROM 'b02b90ae450623c35a4885ef748fc5a7'
-     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.reverse_application_record(uuid, text, uuid)')), chr(13), '')) IS DISTINCT FROM '6f785bede57fbcfaa1d665a82883967f'
+     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.reverse_application_record(uuid, text, uuid)')), chr(13), '')) IS DISTINCT FROM '0a047f415ef76214b0a17b9be0c59b66'
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.next_application_record_number()')), chr(13), '')) IS DISTINCT FROM '5364a8bb55fa9342d8f3c09c03de2ca7' THEN
     RAISE EXCEPTION 'COUNT_ONCE_ROLLBACK_REFUSED: the live bodies are not the count-once bodies';
   END IF;

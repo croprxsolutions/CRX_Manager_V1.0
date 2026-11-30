@@ -394,6 +394,26 @@ try {
   seed(`UPDATE public.invoices SET status = 'cancelled' WHERE id = '${id('f033')}';`);
   ok(USERS.admin, reverseSql(T(33)));
   balance(33, 10, 'job invoice cancelled: the undo runs and the 2 come back');
+  // Sol r11 gap 2: undone while unbilled, then the office invoices the job; the ticket can no longer leave the job
+  // (blend_tickets job-link trigger, 20270317100000), so it can't be billed a second time.
+  seed(`UPDATE public.invoices SET status = 'draft' WHERE id = '${id('f033')}';`);
+  refused(USERS.admin, `UPDATE public.blend_tickets SET job_id = NULL WHERE id = '${T(33)}';`, /BLEND_TICKET_INVOICED_JOB_LINK_LOCKED/);
+  assert.equal(scalar(`SELECT job_id FROM public.blend_tickets WHERE id = '${T(33)}';`), J(33), 'undone ticket keeps its invoiced job');
+
+  // Sol r11 gap 1: a sibling ticket's blend invoice, or a jobs.invoice_id with no backlink, also refuses the undo.
+  job(35, [[35, 10]]); ticket(35, 35, [[35, 12]]); ticket(36, 35, [[35, 3]]);
+  complete(J(35)); file(T(35));
+  seed(`INSERT INTO public.invoices (id, customer_id, invoice_type, invoice_number, blend_ticket_id, status, created_by)
+      VALUES ('${id('f035')}', '${CUST}', 'misc_charge', 'CO-INV35', '${T(36)}', 'draft', '${USERS.admin}');`);
+  refused(USERS.admin, reverseSql(T(35)), /APPLICATION_RECORD_JOB_INVOICED/);
+  seed(`UPDATE public.invoices SET status = 'voided' WHERE id = '${id('f035')}';
+    INSERT INTO public.invoices (id, customer_id, invoice_type, invoice_number, status, created_by)
+      VALUES ('${id('f036')}', '${CUST}', 'misc_charge', 'CO-INV36', 'draft', '${USERS.admin}');
+    UPDATE public.jobs SET invoice_id = '${id('f036')}' WHERE id = '${J(35)}';`);
+  refused(USERS.admin, reverseSql(T(35)), /APPLICATION_RECORD_JOB_INVOICED/);
+  assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(35)}';`), '1', 'the filing stays');
+  seed(`UPDATE public.invoices SET status = 'voided' WHERE id = '${id('f036')}';`);
+  ok(USERS.admin, reverseSql(T(35)));
 
   // Sol r10 MED: a deleted ticket is never filed, even from an old tab; no record, no stock moved.
   ticket(34, null, [[34, 5]]);

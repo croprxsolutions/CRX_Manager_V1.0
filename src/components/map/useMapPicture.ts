@@ -218,8 +218,10 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
   const onError = useCallback((event: MapPictureErrorEvent) => {
     if (event.sourceId === GOOGLE_PICTURE_SOURCE_ID) return onGoogleTileError(event.error);
     if (event.sourceId === 'crx-usda-picture') {
-      const status = event.error?.status ?? event.error?.statusCode ?? 0;
-      if (displayedRef.current !== 'usda' || (googleAvailable && (status < 400 || status >= 600))) return;
+      const status = event.error?.status ?? event.error?.statusCode;
+      // MapLibre reports transport errors as status 0 and suppresses aborted tile loads.
+      const requestFailed = status === 0 || (status !== undefined && status >= 400 && status < 600);
+      if (displayedRef.current !== 'usda' || (googleAvailable && !requestFailed)) return;
       if (recordRecentError(usdaErrorsRef.current)) {
         if (googleAvailable) failPicture('usda');
         else setNotice(USDA_UNAVAILABLE_NOTICE);

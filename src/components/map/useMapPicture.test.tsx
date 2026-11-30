@@ -31,7 +31,7 @@ describe('useMapPicture', () => {
     vi.restoreAllMocks();
   });
 
-  it('uses an opaque Google source below the drawing layers and falls back on repeated rejection', async () => {
+  it.each([0, 503])('uses opaque Google imagery and falls back after USDA request errors (%i)', async (usdaStatus) => {
     const token = 'synthetic-mapbox';
     const fetchMock = vi.fn((url: URL, _init?: RequestInit) => Promise.resolve(url.pathname.endsWith('createSession')
       ? Response.json({ session: 'opaque-for-google', expiry: String(Math.floor(Date.now() / 1000) + 600), tileWidth: 256, tileHeight: 256 })
@@ -48,7 +48,7 @@ describe('useMapPicture', () => {
       addLayer: vi.fn(),
       setStyle: vi.fn(),
     };
-    const { result } = renderHook(() => useMapPicture({ token, googleToken: 'synthetic-google-picture' }));
+    const { result } = renderHook(() => useMapPicture({ token, googleToken: `synthetic-google-picture-${usdaStatus}` }));
     const style = result.current.mapStyle;
     act(() => result.current.onMapLoad(positionedMap as never));
     await waitFor(() => expect(result.current.displayedPicture).toBe('google'));
@@ -104,7 +104,7 @@ describe('useMapPicture', () => {
     });
     expect(result.current.displayedPicture).toBe('usda');
     act(() => {
-      for (let index = 0; index < 3; index++) result.current.onError({ sourceId: USDA_PICTURE_SOURCE_ID, error: { status: 503 } });
+      for (let index = 0; index < 3; index++) result.current.onError({ sourceId: USDA_PICTURE_SOURCE_ID, error: { status: usdaStatus } });
     });
     expect(result.current.displayedPicture).toBe('satellite');
     act(() => {

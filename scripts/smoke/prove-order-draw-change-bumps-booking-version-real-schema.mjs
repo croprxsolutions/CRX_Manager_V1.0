@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270317110000_order_draw_change_bumps_booking_version (audit 2026-11-30 on #2645).
+ * Real-schema proof for 20270319120000_order_draw_change_bumps_booking_version (audit 2026-11-30 on #2645).
  * Builds the production baseline plus every migration before the candidate (Docker, no network), then runs each case
  * before the candidate, after it, and after the rollback text (scripts/smoke/order-draw-change-bumps-booking-version-reverse.sql).
  * Every step is a real RPC signed in through PostgREST's role. A sent booking of 50 at $10.00 (today's price $12.00);
@@ -27,7 +27,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-odv-${process.pid}-${Date.now().toStri
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270317110000_order_draw_change_bumps_booking_version.sql';
+const CANDIDATE = '20270319120000_order_draw_change_bumps_booking_version.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'order-draw-change-bumps-booking-version-reverse.sql');
 const { admin: ADMIN, rep: REP } = USERS;
 const STALE = /QUOTE_STALE_WRITE: this booking changed since you opened it/;

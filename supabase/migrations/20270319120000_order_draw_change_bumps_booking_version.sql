@@ -1,4 +1,4 @@
--- 20270317110000: any change to a booking's order draws moves the booking's version, so a stale Partial Order is
+-- 20270319120000: any change to a booking's order draws moves the booking's version, so a stale Partial Order is
 -- refused (audit 2026-11-30 on #2645, LOW; follow-up to 20270309090000 for job draws, KI-190).
 --
 -- WHY: draw_down_quote refuses a Partial Order (QUOTE_STALE_WRITE) only when quotes.row_version moved since the rep's

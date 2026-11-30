@@ -226,7 +226,8 @@ test('usersSee drops "nothing" notes and the PR footer, and shows links as plain
   assert.deepEqual(usersSee('What users see: None for overdue invoices now.'), ['None for overdue invoices now.']);
   assert.deepEqual(usersSee('## What users see\nGenerated with [Claude Code](https://x.test) reports now cite sources\n- Faster reports'),
     ['Generated with Claude Code reports now cite sources', 'Faster reports']);
-  for (const said of ['None for users.', 'None visible to users.', 'None here yet.', 'None in the app.']) {
+  for (const said of ['None for users.', 'None visible to users.', 'None here yet.', 'None in the app.',
+    'None yet (the screen change ships in the follow-up PR).', 'None on production (CI only).', 'Nothing for users yet.']) {
     assert.deepEqual(usersSee(`What users see: ${said}`), [], said);
   }
 });

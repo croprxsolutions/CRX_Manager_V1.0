@@ -237,9 +237,9 @@ export function changelogMarkdown(g) {
   return sections.map(([h, items]) => `#### ${h}\n${items.map((e) => `* ${e.text} (#${e.number})`).join('\n')}`).join('\n\n');
 }
 
-// "None", "None (CI only).", "None on production.", "Nothing. Agent tooling only." and "N/A" all mean nothing
+// "None", "None (CI only).", "None on production.", "None yet (…).", "Nothing. Agent tooling only." and "N/A" all mean nothing
 // users see (an exact list, so "None for overdue invoices now." stays a real note).
-const NOTHING = /^(?:none|nothing|n\/a|-)(?:[\s.,;:!—–-]*$|[.,;:!—–(]|\s+[—–(]|\s+-\s|\s+(?:on production|for users|visible(?: to users)?|here(?: yet)?|yet|in the app|user[- ]facing)[\s.!]*$)/i;
+const NOTHING = /^(?:none|nothing|n\/a|-)(?:[\s.,;:!—–-]*$|[.,;:!—–(]|\s+[—–(]|\s+-\s|\s+(?:on production|for users|visible(?: to users)?|here(?: yet)?|yet|in the app|user[- ]facing)(?:\s+yet)?[\s.!]*(?:\([^()]*\)[\s.!]*)?$)/i;
 // A heading, a rule or the PR's whole-line "🤖 Generated with [Claude Code](…)" footer ends the list.
 const SECTION_END = /^[ ]{0,3}(?:#|---|(?:🤖\s*)?generated with \[claude code\]\([^)\s]*\)\s*$)/i;
 // The dialog shows plain text, so "[text](url)" becomes "text".

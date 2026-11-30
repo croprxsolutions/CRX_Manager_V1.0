@@ -92,6 +92,26 @@ ok(checkDangerousCommand("git reset --hard HEAD~1"), "hard reset blocked");
 ok(checkDangerousCommand("git checkout ."), "discard-all checkout blocked");
 ok(checkDangerousCommand("git clean -fd"), "git clean -f blocked");
 ok(checkDangerousCommand("npm test -- --no-verify"), "--no-verify blocked");
+// The flag is blocked as its own word anywhere (any tool, quoted, `=`, or inside
+// `bash -c`), but text that only mentions it inside a longer word, like a search
+// pattern, is not a command using it (2026-11-30 retro, Mason).
+for (const command of [
+  "git commit --no-verify -m x",
+  "git -C x push --no-verify origin HEAD",
+  "git push --dry-run --no-verify origin HEAD",
+  "git push '--no-verify' origin HEAD",
+  'git commit "--no-verify" -m x',
+  "git commit --no-verify=true -m x",
+  'bash -c "git push --no-verify"',
+  "echo ok; git commit --no-verify",
+  "(git push --no-verify)",
+  "git commit -m x --no-verify",
+]) ok(checkDangerousCommand(command), `--no-verify as its own word blocked: ${command}`);
+for (const command of [
+  `cd /c/x; cat note.md; grep -o '"command":"[^"]\\{0,200\\}--no-verify[^"]\\{0,120\\}' t.jsonl | head -3`,
+  "grep -rln 'never-use--no-verify-here' docs | head",
+  "npm install --no-verify-ssl-is-not-this-flag",
+]) ok(!checkDangerousCommand(command), `--no-verify inside a longer word allowed: ${command}`);
 ok(checkDangerousCommand("rm -rf src"), "rm -rf src blocked");
 ok(checkDangerousCommand("rm -rf supabase"), "rm -rf supabase blocked");
 ok(checkDangerousCommand("git add file.txt .env"), "staging .env blocked");

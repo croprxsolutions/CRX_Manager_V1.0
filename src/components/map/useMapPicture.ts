@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Map as MapLibreMap, StyleSpecification } from 'maplibre-gl';
 import type { MapPicture } from './mapPreferences';
 import { readMapPicturePreference, saveMapPicturePreference } from './mapPreferences';
-import { applyDisplayedPicture, createBlankMapStyle, isMapboxHttpTileError, mapboxTileTemplate, USDA_PICTURE_LAYER_ID } from './mapPicture';
+import { applyDisplayedPicture, createBlankMapStyle, isMapboxTileError, mapboxTileTemplate, USDA_PICTURE_LAYER_ID } from './mapPicture';
+import { feedbackHref } from './mapCredits';
 
 const MAPBOX_FALLBACK_NOTICE = 'Mapbox picture unavailable — showing USDA';
+const USDA_FALLBACK_NOTICE = 'USDA aerial unavailable — showing Mapbox';
 const USDA_UNAVAILABLE_NOTICE = 'USDA aerial unavailable — field outlines remain visible';
 const FALLBACK_WINDOW_MS = 10_000;
 
@@ -54,12 +56,43 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
   const displayedRef = useRef<MapPicture>(initialPicture);
   const mapboxErrorsRef = useRef<number[]>([]);
   const usdaErrorsRef = useRef<number[]>([]);
-  const fallbackUsedRef = useRef(false);
+  const mapboxFailedRef = useRef(false);
+  const usdaFailedRef = useRef(false);
+  const readyRef = useRef(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackToUsda = useCallback(() => {
+    mapboxFailedRef.current = true;
+    if (usdaFailedRef.current) {
+      displayedRef.current = 'usda';
+      setDisplayedPicture('usda');
+      setNotice(USDA_UNAVAILABLE_NOTICE);
+      return;
+    }
+    displayedRef.current = 'usda';
+    setDisplayedPicture('usda');
+    setNotice(MAPBOX_FALLBACK_NOTICE);
+  }, []);
 
   // Called when the map is created and again on load. A choice made before the style is ready is
   // applied as soon as the style arrives, without waiting for picture tiles (which may hang).
   const onMapLoad = useCallback((map: MapLibreMap) => {
+    const firstSight = mapRef.current !== map;
     mapRef.current = map;
+    if (firstSight) {
+      const ready = () => {
+        readyRef.current = true;
+        if (timerRef.current) clearTimeout(timerRef.current);
+      };
+      if (map.loaded()) ready();
+      else map.once('load', ready);
+      // "Improve this map" gets the position at click time; a move listener here broke corner drags.
+      map.getContainer().addEventListener('click', (event) => {
+        const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a.crx-mapbox-feedback');
+        if (!link) return;
+        const center = map.getCenter();
+        link.href = feedbackHref(center.lng, center.lat, map.getZoom());
+      });
+    }
     const apply = () => applyDisplayedPicture(map, displayedRef.current, mapboxToken);
     if (map.getLayer(USDA_PICTURE_LAYER_ID)) apply();
     else map.once('styledata', apply);
@@ -68,22 +101,27 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
   const onError = useCallback((event: MapPictureErrorEvent) => {
     if (event.sourceId === 'crx-usda-picture') {
       // Same 3-in-10 s rule as Mapbox, so one dropped tile does not leave a lasting notice.
-      if (displayedRef.current === 'usda' && recordRecentError(usdaErrorsRef.current)) setNotice(USDA_UNAVAILABLE_NOTICE);
+      if (displayedRef.current === 'usda' && recordRecentError(usdaErrorsRef.current)) {
+        usdaFailedRef.current = true;
+        if (mapboxToken && !mapboxFailedRef.current) {
+          const next = savedChoice === 'usda' ? 'satellite' : savedChoice;
+          displayedRef.current = next;
+          setDisplayedPicture(next);
+          setNotice(USDA_FALLBACK_NOTICE);
+        } else setNotice(USDA_UNAVAILABLE_NOTICE);
+      }
       return;
     }
-    if (!isMapboxHttpTileError(event)) return;
+    if (!isMapboxTileError(event)) return;
     // Any 3 Mapbox errors inside a rolling 10 s window, before or after load, while Mapbox is shown.
-    if (displayedRef.current === 'usda' || fallbackUsedRef.current) return;
+    if (displayedRef.current === 'usda') return;
     // A late error from a Mapbox style the user already switched away from does not count.
     const url = event.error?.url;
     if (url && !url.startsWith(mapboxTileTemplate(displayedRef.current, '').split('/tiles/')[0] + '/')) return;
     if (recordRecentError(mapboxErrorsRef.current)) {
-      fallbackUsedRef.current = true;
-      displayedRef.current = 'usda';
-      setDisplayedPicture('usda');
-      setNotice(MAPBOX_FALLBACK_NOTICE);
+      fallbackToUsda();
     }
-  }, []);
+  }, [fallbackToUsda, mapboxToken, savedChoice]);
 
   const selectPicture = useCallback((picture: MapPicture) => {
     if (printMode || (picture !== 'usda' && !mapboxAvailable)) return;
@@ -94,13 +132,23 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     setNotice(null);
     mapboxErrorsRef.current = [];
     usdaErrorsRef.current = [];
-    fallbackUsedRef.current = false;
+    // A deliberate choice gives both pictures a fresh chance to fall back.
+    mapboxFailedRef.current = false;
+    usdaFailedRef.current = false;
   }, [mapboxAvailable, printMode]);
 
   useEffect(() => {
     displayedRef.current = displayedPicture;
     if (mapRef.current) applyDisplayedPicture(mapRef.current, displayedPicture, mapboxToken);
   }, [displayedPicture, mapboxToken]);
+
+  useEffect(() => {
+    if (displayedPicture === 'usda' || readyRef.current) return;
+    timerRef.current = setTimeout(() => {
+      if (!readyRef.current && displayedRef.current !== 'usda') fallbackToUsda();
+    }, 12_000);
+    return () => { if (timerRef.current) clearTimeout(timerRef.current); };
+  }, [displayedPicture, fallbackToUsda]);
 
   return {
     mapStyle,

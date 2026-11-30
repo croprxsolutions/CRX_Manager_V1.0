@@ -87,7 +87,8 @@ export function applyDisplayedPicture(
   map.setLayoutProperty(USDA_PICTURE_LAYER_ID, 'visibility', showUsda ? 'visible' : 'none');
 }
 
-export function isMapboxHttpTileError(event: {
+/** A Mapbox picture tile failed: an HTTP 4xx/5xx, or a network error with no status (DNS, refused, dropped). */
+export function isMapboxTileError(event: {
   sourceId?: string;
   error?: unknown;
 }): boolean {
@@ -95,5 +96,5 @@ export function isMapboxHttpTileError(event: {
   if (!event.error || typeof event.error !== 'object') return false;
   const error = event.error as { status?: unknown; statusCode?: unknown };
   const status = error.status ?? error.statusCode;
-  return typeof status === 'number' && status >= 400 && status < 600;
+  return status == null || (typeof status === 'number' && status >= 400 && status < 600);
 }

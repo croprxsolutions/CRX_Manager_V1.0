@@ -111,7 +111,6 @@ function fieldPayloadOf(field: Partial<Field>) {
 
 const FIELD_CONTEXT_OVERLAY_STORAGE_KEY = 'crx.fieldSetup.showOtherFieldBoundaries';
 const BOUNDS_CHANGE_EPSILON = 0.000001;
-const MAPBOX_TOKEN_AVAILABLE = Boolean(import.meta.env.VITE_MAPBOX_TOKEN as string | undefined);
 
 interface OverlappingField {
   field_id?: unknown;
@@ -1201,7 +1200,7 @@ function FieldSetupPage() {
                 label="Field Name"
                 required
                 value={field.field_name || ''}
-                onChange={(e) => update('field_name', e.target.value)}
+                onChange={(e) => { update('field_name', e.target.value); if (!e.target.value) checkDuplicate('', field.customer_id || ''); }}
                 onBlur={() => checkDuplicate(field.field_name || '', field.customer_id || '')}
                 placeholder="e.g. North 80"
               />
@@ -1217,7 +1216,7 @@ function FieldSetupPage() {
                   onSelect={(c) => {
                     update('customer_id', c?.id ?? '');
                     setOwnerName(c?.farm_name ?? '');
-                    if (c) checkDuplicate(field.field_name || '', c.id);
+                    checkDuplicate(field.field_name || '', c?.id ?? '');
                   }}
                   placeholder="Search customers..."
                   ariaLabel="Owner (Customer)"
@@ -1573,7 +1572,6 @@ function FieldSetupPage() {
               accent="Location"
               action={
                 <div className="flex items-center gap-1">
-                  {MAPBOX_TOKEN_AVAILABLE && (
                     <span title={isBoundaryDrawing ? 'Finish or cancel the boundary sketch before adopting a USDA boundary' : 'Click a USDA field boundary on the map to preview it'}>
                       <Button
                         type="button"
@@ -1587,7 +1585,6 @@ function FieldSetupPage() {
                         {adoptCsbMode ? 'Cancel USDA' : 'Adopt USDA boundary'}
                       </Button>
                     </span>
-                  )}
                   <button
                     type="button"
                     onClick={() => setShowOtherFieldBoundaries((show) => !show)}

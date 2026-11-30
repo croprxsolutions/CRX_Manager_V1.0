@@ -5,22 +5,70 @@ import { MAPBOX_PICTURE_LAYER_ID, mapboxTileTemplate, USDA_PICTURE_LAYER_ID } fr
 import { useMapPicture } from './useMapPicture';
 
 function fakeMap(token: string) {
+  const container = document.createElement('div');
   const source = {
     tiles: [mapboxTileTemplate('satellite', token)],
     setTiles: vi.fn(),
   };
   return {
     source,
+    container,
     map: {
       getLayer: vi.fn((id: string) => id),
       getSource: vi.fn(() => source),
       isStyleLoaded: vi.fn(() => true),
       setLayoutProperty: vi.fn(),
+      loaded: vi.fn(() => true),
+      once: vi.fn(),
+      getContainer: vi.fn(() => container),
+      getCenter: vi.fn(() => ({ lng: -89.5, lat: 40.25 })),
+      getZoom: vi.fn(() => 14),
     },
   };
 }
 
 describe('useMapPicture', () => {
+  it('falls back on network failures without a status', () => {
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+    act(() => { for (let i = 0; i < 3; i++) result.current.onError({ sourceId: 'crx-mapbox-picture', error: {} }); });
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('falls back when the initial map never loads', () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps Mapbox once the map has loaded, and gives the feedback link the position at click time', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, container } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      container.innerHTML = '<a class="crx-mapbox-feedback" href="https://apps.mapbox.com/feedback/">Improve this map</a>';
+      const link = container.querySelector('a')!;
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-89.5/40.25/14');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falls back from USDA to Mapbox once and does not loop', () => {
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    const fail = (sourceId: string) => { for (let i = 0; i < 3; i++) result.current.onError({ sourceId, error: { status: 503 } }); };
+    act(() => fail('crx-usda-picture'));
+    expect(result.current.displayedPicture).toBe('satellite');
+    expect(result.current.notice).toBe('USDA aerial unavailable — showing Mapbox');
+    act(() => fail('crx-mapbox-picture'));
+    expect(result.current.notice).toBe('USDA aerial unavailable — field outlines remain visible');
+    expect(result.current.displayedPicture).toBe('usda');
+  });
   beforeEach(() => window.localStorage.clear());
   afterEach(() => vi.restoreAllMocks());
 

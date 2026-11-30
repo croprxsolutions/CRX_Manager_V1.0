@@ -93,7 +93,7 @@ const C = {
   po: u('301'), poItem: u('302'), poRace: u('303'), poRaceItem1: u('304'), poRaceItem2: u('305'),
   customerTextPo: u('740'), poConflictLinked: u('741'), poConflictBilled: u('742'),
   poConflictLinkedVendor: u('743'), poConflictBillVendor: u('744'), poConflictBill: u('745'),
-  poProduct: u('747'),
+  poProduct: u('747'), billingProduct: u('748'),
   directInvoiceOldJob: u('d22'), directInvoiceOldLine: u('114'),
   linkedInvoiceJob: u('d23'), linkedInvoiceLoad: u('222'), linkedInvoiceTicket: u('223'), linkedInvoice: u('224'),
   linkedInvoiceConfirmLoad: u('227'),
@@ -176,7 +176,9 @@ function setupFixtures({ usersSeeded = false } = {}) {
       ('${C.liquid2}', '[UNDO] Liquid Proof 2', 'liquid', 'gal', 'gal', 'gal', true),
       ('${C.dryProduct}', '[UNDO] Dry Proof', 'dry', 'oz', 'oz', 'oz', true),
       ('${C.missing}', '[UNDO] Missing Conversion Proof', 'liquid', 'bag', 'bag', 'bag', true),
-      ('${C.poProduct}', '[UNDO] Legacy Customer PO Receipt Proof', 'liquid', 'gal', 'gal', 'gal', true);
+      ('${C.poProduct}', '[UNDO] Legacy Customer PO Receipt Proof', 'liquid', 'gal', 'gal', 'gal', true),
+      ('${C.billingProduct}', '[UNDO] Batch Billing Proof', 'liquid', 'gal', 'gal', 'gal', true);
+    UPDATE public.products SET current_cost = 25 WHERE id = '${C.billingProduct}';
     INSERT INTO public.products(id,product_name,sku,product_form,inventory_unit,unit_size,rate_unit,container_unit,
         current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup)
       VALUES ('${C.directInvoiceProduct}','[UNDO] Direct Invoice Proof','FL21-R10-DI','liquid','Gal','Gal','Gal','Gal',
@@ -260,7 +262,7 @@ function setupFixtures({ usersSeeded = false } = {}) {
      ('${C.lineSameRace2}', '${C.sameRaceJob}', '${C.liquid2}', 3, 'gal', 1, 'gal', false, NULL, 2500, 5000, 1, '${MAIN}'),
      ('${C.deliveryLoadLine1}', '${C.deliveryLoadJob}', '${C.liquid}', 2, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}'),
      ('${C.deliveryLoadLine2}', '${C.deliveryLoadJob}', '${C.liquid2}', 3, 'gal', 1, 'gal', false, NULL, 2500, 5000, 1, '${MAIN}'),
-     ('${C.lineBatchBillingVoid}', '${C.batchBillingVoid}', '${C.liquid}', 1, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}');
+     ('${C.lineBatchBillingVoid}', '${C.batchBillingVoid}', '${C.billingProduct}', 1, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}');
   INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit,
       customer_supplied, source_vendor_id, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
      VALUES ('${u('106')}', '${C.completionRace}', '${C.liquid}', 2, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}'),

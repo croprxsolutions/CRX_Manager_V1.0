@@ -219,11 +219,14 @@ const ALIAS_SCOPED: Record<string, string> = {
 };
 
 /**
- * Internal non-RPC functions that deliberately inspect another operation's
- * idempotency row. These do not read or write a cache under their own function
- * name, so treating the referenced operation as an alias would be misleading.
+ * Functions that deliberately use another operation's existing receipt.
+ * They do not create or return their own cached result under that name.
  */
-const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
+const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
+  // The checked save delegates to the original writer and marks only a newly
+  // bound receipt. The sender locks that actor's receipt and records delivery.
+  create_direct_order_with_credit_notice: ['create_direct_order'],
+  send_direct_order_credit_notice: ['create_direct_order'],
   _guard_idempotency_key_insert: ['allocate_payment'],
   // Direct EXECUTE is revoked (live 2026-09-05: proacl `postgres=X/postgres`;
   // anon and authenticated both false, while the public create_quick_delivery
@@ -258,6 +261,17 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // (20261019235000) re-emits the body only to retarget its keyless per-delivery cancel; changing
   // the literal would orphan the wrapper's receipt binding.
   _batch_cancel_deliveries_replay_impl_20261015: ['batch_cancel_deliveries'],
+  // Direct EXECUTE is revoked. Replay-binding batch 1 renamed the live admin_update_profile body to this name
+  // (ALTER FUNCTION ... RENAME TO), so it kept the public operation literal, which the wrapper binds. M8
+  // (20270405130000) re-emits it only to accept the office role; changing the literal would orphan receipts.
+  _admin_update_profile_replay_impl_20261015: ['admin_update_profile'],
+  // Same shape: each body was renamed behind its public wrapper (ALTER FUNCTION ... RENAME TO), keeping the
+  // wrapper's operation literal, and M8 (20270405130000) re-emits it only to add the office role.
+  _create_direct_order_below_cost_impl_20260810: ['create_direct_order'],
+  _create_prepay_check_splits_replay_impl_20261015: ['create_prepay_check_splits'],
+  _post_invoice_customer_scope_impl: ['post_invoice'],
+  _post_invoice_idem_impl_20260721: ['post_invoice'],
+  _post_invoice_group_customer_scope_impl: ['post_invoice_group'],
   // Direct EXECUTE is revoked (postgres-only). 20260716202000 renamed the live complete_delivery body to this
   // name with ALTER FUNCTION ... RENAME TO, so its replay lookup kept the public 'complete_delivery' literal and
   // the public wrappers bind that same receipt. #2135 (20270213100000) re-emits it only to drop its duplicate
@@ -334,6 +348,10 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // receipts (it is the only layer the wrapper's key reaches). 20261022021000 re-emits its live body
   // only to add the field-split refusal; changing the literal would orphan every existing receipt.
   _create_invoice_from_order_idem_impl_20260721: ['create_invoice_from_order'],
+  // Direct EXECUTE is revoked (postgres-only). 20260721145936 renamed the governed public body to this name, so it
+  // kept the public operation literal and owns the wrapper's receipts. 20270311010000 (A4) re-emits it only to carry
+  // p_expected_scope into its request binding; changing the literal would orphan every existing receipt.
+  _create_invoice_for_unbilled_delivery_idem_impl_20260721: ['create_invoice_for_unbilled_delivery'],
   // Direct EXECUTE is revoked (postgres-only). 20261016140000 renamed the original
   // create_order_from_blend_ticket body to this name behind a same-signature wrapper (ALTER
   // FUNCTION ... RENAME TO), so the body kept the public operation literal and both layers share
@@ -367,6 +385,10 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   _section9_record_vendor_payment_intent_impl_20260831: ['record_vendor_payment'],
   _section9_void_vendor_bill_intent_impl_20260831: ['void_vendor_bill'],
   _section9_receive_po_items_intent_impl_20260831: ['receive_po_items'],
+  // Old and new PO Detail clients share the receipt and the same input fingerprint during rollout.
+  receive_po_items_with_excess_notice: ['receive_po_items'],
+  // 20270310150000 reads the receiver's receipt as notice evidence. Only its own operation stores or returns a notice receipt.
+  notify_damaged_receiving: ['receive_po_items'],
   // Direct EXECUTE is revoked (postgres-only). Batch 4a (20261102180000) renamed the live
   // update_field_app_invoice_billing body to this name, so it kept the public literal the wrapper binds.
   // 20261120100000 (KI-14) re-creates it with one more trailing argument (per-invoice terms); changing
@@ -716,7 +738,7 @@ describe('Idempotency operation literals in latest disk migrations', () => {
       const expected = new Set([
         fnName,
         ALIAS_SCOPED[fnName],
-        ...(INTERNAL_OPERATION_REFERENCES[fnName] || []),
+        ...(OTHER_OPERATION_REFERENCES[fnName] || []),
       ].filter(Boolean));
       for (const lit of literals) {
         if (!expected.has(lit)) {

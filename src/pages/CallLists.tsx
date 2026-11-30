@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUpRight, CalendarClock, ChevronDown, ChevronUp, DollarSign, Phone, PhoneCall, RefreshCw, Search, Users } from 'lucide-react';
+import { ArrowUpRight, CalendarClock, ChevronDown, ChevronUp, DollarSign, FileText, Phone, PhoneCall, RefreshCw, Search, Users } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { hasPageAccess } from '../lib/pagePermissions';
 import CustomerPrepCard from '../components/customers/CustomerPrepCard';
 import LogInteractionModal from '../components/customers/LogInteractionModal';
 import Button from '../components/ui/Button';
@@ -14,18 +15,9 @@ import { formatCents } from '../lib/money';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import { ALLOWED_CROPS, type CropValue } from '../lib/crops';
 import { toSentryError } from '../lib/sentryError';
+import { DEFAULT_STALE_QUOTE_DAYS, getCallListStaleQuotes, rowsOf, type CallListBaseRow, type CallListPage, type CallListPayload, type StaleQuoteRow } from '../lib/callLists';
 
 type CallListKey = 'prepay' | 'no-recent-contact' | 'stale-quotes' | 'lapsed-products' | 'unassigned-accounts';
-
-interface CallListBaseRow {
-  customer_id: string;
-  farm_name: string | null;
-  assigned_sales_rep: string | null;
-  primary_contact_name: string | null;
-  phone_display: string | null;
-  phone_e164: string | null;
-  last_interaction_at: string | null;
-}
 
 interface PrepayProspectRow extends CallListBaseRow {
   prior_season_spend_cents: number;
@@ -34,14 +26,6 @@ interface PrepayProspectRow extends CallListBaseRow {
 
 interface NoRecentContactRow extends CallListBaseRow {
   days_since_last_interaction: number | null;
-}
-
-interface StaleQuoteRow extends CallListBaseRow {
-  quote_id: string;
-  quote_number: string;
-  quote_total_cents: number;
-  quote_updated_at: string;
-  quote_age_days: number;
 }
 
 interface LapsedProductRow extends CallListBaseRow {
@@ -61,20 +45,7 @@ type CallListRow =
   | LapsedProductRow
   | UnassignedAccountRow;
 
-interface CallListPayload<Row> {
-  success: boolean;
-  rows: Row[];
-  total_count?: number;
-}
-
-interface CallListPage<Row> {
-  rows: Row[];
-  // Every matching customer, before the 200-row cut the database applies.
-  total: number;
-}
-
 const DEFAULT_NO_CONTACT_DAYS = 30;
-const DEFAULT_STALE_QUOTE_DAYS = 14;
 const DEFAULT_MIN_PRIOR_SPEND_CENTS = 100000;
 // Call-list day lookbacks feed PostgreSQL timestamp arithmetic. Although the
 // RPC parameter is int32, extreme int32 values can still underflow a timestamp
@@ -200,12 +171,6 @@ function whyNowText(listKey: CallListKey, row: CallListRow): string {
   return 'Why now: This customer has no assigned sales representative.';
 }
 
-function rowsOf<Row>(payload: CallListPayload<Row>, rpcName: string): CallListPage<Row> {
-  if (!Array.isArray(payload.rows)) throw new Error(`${rpcName} returned an invalid row list`);
-  const total = isFiniteNumber(payload.total_count) && payload.total_count >= payload.rows.length ? payload.total_count : payload.rows.length;
-  return { rows: payload.rows, total };
-}
-
 async function getCallListPrepayProspects(minPriorSpendCents: number, repId: string | null): Promise<CallListPage<PrepayProspectRow>> {
   const { data, error } = await supabase.rpc('get_call_list_prepay_prospects', {
     p_min_prior_spend_cents: minPriorSpendCents,
@@ -222,15 +187,6 @@ async function getCallListNoRecentContact(days: number, repId: string | null): P
   });
   if (error) throw error;
   return rowsOf(assertRpcResult<CallListPayload<NoRecentContactRow>>(data, 'get_call_list_no_recent_contact'), 'get_call_list_no_recent_contact');
-}
-
-async function getCallListStaleQuotes(days: number, repId: string | null): Promise<CallListPage<StaleQuoteRow>> {
-  const { data, error } = await supabase.rpc('get_call_list_stale_quotes', {
-    p_days: days,
-    ...(repId ? { p_rep_id: repId } : {}),
-  });
-  if (error) throw error;
-  return rowsOf(assertRpcResult<CallListPayload<StaleQuoteRow>>(data, 'get_call_list_stale_quotes'), 'get_call_list_stale_quotes');
 }
 
 async function getCallListLapsedProducts(repId: string | null): Promise<CallListPage<LapsedProductRow>> {
@@ -322,7 +278,8 @@ function LoadingRows() {
 
 export default function CallLists() {
   const navigate = useNavigate();
-  const { profile, role } = useAuth();
+  const { profile, role, deniedPages } = useAuth();
+  const canOpenQuotes = hasPageAccess(role, deniedPages, 'quotes');
   const { toast } = useToast();
   const isAdmin = role === 'admin';
   const [searchParams, setSearchParams] = useSearchParams();
@@ -776,7 +733,11 @@ export default function CallLists() {
                       </div>
                       <div className="flex flex-col gap-2 sm:flex-row lg:flex-col lg:min-w-[132px]">
                         <Button type="button" variant="secondary" className="min-h-11 w-full" icon={peeking ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />} showChevron={false} aria-expanded={peeking} onClick={() => setPeekKey(peeking ? null : key)}>Call prep</Button>
-                        <Button type="button" variant="secondary" className="min-h-11 w-full" icon={<ArrowUpRight className="h-4 w-4" />} showChevron={false} onClick={() => navigate(`/customers/${row.customer_id}`)}>Open</Button>
+                        {/* A stale quote is the thing to follow up: open it directly; the customer stays one tap away. */}
+                        {canOpenQuotes && 'quote_id' in row && row.quote_id && (
+                          <Button type="button" variant="secondary" className="min-h-11 w-full" icon={<FileText className="h-4 w-4" />} showChevron={false} onClick={() => navigate(`/quotes/${row.quote_id}`)}>Open quote</Button>
+                        )}
+                        <Button type="button" variant="secondary" className="min-h-11 w-full" icon={<ArrowUpRight className="h-4 w-4" />} showChevron={false} onClick={() => navigate(`/customers/${row.customer_id}`)}>{'quote_id' in row ? 'Open customer' : 'Open'}</Button>
                         <Button type="button" variant="primary" className="min-h-11 w-full" icon={<PhoneCall className="h-4 w-4" />} showChevron={false} disabled={!profile?.id} onClick={() => setLogCustomer(row)}>Log call</Button>
                       </div>
                     </div>

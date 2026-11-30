@@ -4,13 +4,13 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 import {
-  findTahaLaneOverride, isTahaLanePath, isTahaLaneSql, prFilesOnGitHub, issueTahaLaneCode, recordTahaLaneOverride,
-  tahaApprovedHead, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem, tahaOverrideAttempt, tahaOverrideCommand, tellTahaOnGitHub,
+  findTahaLaneOverride, findTahaUnavailableOverride, isTahaGateWiring, isTahaLanePath, isTahaLaneSql, isTextOnlyPatch, prFilesOnGitHub, issueTahaLaneCode, markTahaTold, recordTahaLaneOverride,
+  pushDismissedApprovals, tahaApprovedHead, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem, tahaOverrideAttempt, tahaOverrideCommand, tellTahaOnGitHub, wiringOnly,
 } from "./taha-lane-lib.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -41,6 +41,7 @@ for (const p of [
   ".claude/hooks/taha-lane-lib.mjs", ".claude/hooks/taha-lane-prompt.mjs", ".claude/hooks/pr-merge-guard.mjs",
   ".claude/hooks/prompt-router.mjs", ".codex/hooks/production-action-guard.mjs", ".claude/settings.json", ".codex/hooks.json",
   ".claude/hooks/sol-risk-lib.mjs", // holds GATED_MERGE_BASES; dropping staging there would turn the block off
+  ".claude/hooks/migration-landing-gate-lib.mjs", // reads Mason's override for the live apply (Sol r2)
 ]) ok(isTahaLanePath(p), `${p} is Taha's`);
 for (const p of [
   "src/pages/FieldApplicationInvoice.tsx", "src/components/field-invoices/Row.tsx", "src/pages/FieldInvoices.tsx",
@@ -226,8 +227,8 @@ for (const fn of ["create_direct_order", "_create_rush_order_below_cost_impl_202
   "generate_finance_charges", "create_delivery_with_items", "_create_quick_delivery_intent_impl_20260802", "edit_delivery", "fix_delivery",
   "correct_delivery_brands", "batch_cancel_deliveries", "_delivery_line_matches_order_line", "_enforce_delivery_items_parent_lock",
   "_prebook_quick_delivery_inventory",
-  // Taha's review of #2408, LOW 1 and LOW 2.
-  "get_customer_year_end_summary", "get_batch_year_end_summaries", "check_period_open", "preview_finance_charges",
+  // Taha's review of #2408, LOW 1 and LOW 2; the year-end summaries stay (Taha's review of #2639, HIGH 2).
+  "check_period_open", "preview_finance_charges", "get_customer_year_end_summary", "get_batch_year_end_summaries",
   "get_sales_summary_report", "get_sales_detail_report", "get_gross_sales_report", "get_profitability_report",
   "financial_dashboard_summary", "bump_order_edit_version", "prevent_oifa_edit_after_post", "guard_order_reopen_inactive_product"]) {
   ok(isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `redefining ${fn} is Taha's`);
@@ -287,10 +288,14 @@ eq(tahaOverrideCommand("taha override 123456"), null, "a code without the PR is 
 eq(tahaOverrideCommand("taha override #2242 12345"), null, "five digits is not a code");
 eq(tahaOverrideCommand("please taha override #2242 123456"), null, "other words before it");
 eq(tahaOverrideCommand("taha override #2242 123456 now"), null, "other words after it");
+eq(tahaOverrideCommand("taha override #2242 123456 unavailable: on a plane until Monday."), { pullRequest: 2242, code: "123456", tahaUnavailable: "on a plane until Monday" },
+  "Mason can say Taha is unavailable, with a reason");
+eq(tahaOverrideCommand("taha override #2242 123456 unavailable:"), null, "unavailable needs a reason");
+eq(tahaOverrideCommand("taha override #2242 123456 unavailable: sick\nand more"), null, "the reason is one line");
 ok(tahaOverrideAttempt("taha override 123456"), "the old form is noticed and refused");
 ok(!tahaOverrideAttempt("hello"), "ordinary chat is not an attempt");
 
-// ── code → override, one PR at one commit, 24 hours ────────────────────────
+// ── code → override, one PR (later pushes included, Mason 2026-11-25), 24 hours ──
 const A = "a".repeat(40), B = "b".repeat(40);
 const root = tempDir("taha-lane-");
 const dir = path.join(root, ".claude", "session-" + "state");
@@ -310,9 +315,70 @@ const rec = recordTahaLaneOverride({ dirs, pullRequest: 2242, code, now: NOW + 6
 ok(rec.ok && rec.payload.pullRequest === 2242 && rec.payload.headSha === A, "the code becomes an override for its PR and head");
 eq(recordTahaLaneOverride({ dirs, pullRequest: 2242, code, now: NOW + 120e3 }).ok, false, "a code works once");
 ok(findTahaLaneOverride({ dirs, pullRequest: 2242, headSha: A, now: NOW + 3600e3 }), "the override is found for that PR and head");
-eq(findTahaLaneOverride({ dirs, pullRequest: 2242, headSha: B, now: NOW + 3600e3 }), null, "a later push is not covered");
+ok(findTahaLaneOverride({ dirs, pullRequest: 2242, headSha: B, now: NOW + 3600e3 }), "a later push is covered too (one message per PR)");
 eq(findTahaLaneOverride({ dirs, pullRequest: 2243, headSha: A, now: NOW + 3600e3 }), null, "no other PR is covered");
 eq(findTahaLaneOverride({ dirs, pullRequest: 2242, headSha: A, now: NOW + 60e3 + 24 * 3600e3 }), null, "the override ends after 24 hours");
+eq(findTahaUnavailableOverride({ dirs, pullRequest: 2242, headSha: A, now: NOW + 3600e3 }), null, "a plain override does not say Taha is unavailable (no live apply)");
+eq(tahaOverrideCommand("taha override #2242 123456 unavailable: ..."), null, "a reason of punctuation alone says nothing (Sol)");
+eq(tahaOverrideCommand("taha override #2242 123456 unavailable: sick and more"), null, "a Unicode line break does not sneak a second line in (Sol)");
+{
+  // Sol (PR 1): a code a merge refusal issued cannot become a live-apply override.
+  const m = issueTahaLaneCode({ dirs, pullRequest: 2251, headSha: A, now: NOW, newCode: () => "616161" });
+  const r = recordTahaLaneOverride({ dirs, pullRequest: 2251, code: m, tahaUnavailable: "away", now: NOW + 60e3 });
+  ok(!r.ok && /live-apply refusal/.test(r.reason), "a merge code with unavailable: records nothing");
+  eq(issueTahaLaneCode({ dirs, pullRequest: 2251, headSha: A, kind: "apply", now: NOW + 1000, newCode: () => "626262" }), "626262",
+    "a live apply gets its own code, not the merge one");
+  eq(issueTahaLaneCode({ dirs, pullRequest: 2251, headSha: A, now: NOW + 2000, newCode: () => "999999" }), "616161", "the merge code is still reused for merges");
+  // A forged override file that says unavailable but came from a merge code does not count.
+  const forged = path.join(dir, "taha-lane-override-pr2252.json");
+  writeFileSync(forged, JSON.stringify({ pullRequest: 2252, headSha: A, code: "717171", kind: "merge", tahaUnavailable: "away",
+    issuedAt: new Date(NOW).toISOString(), expiresAt: new Date(NOW + 24 * 3600e3).toISOString() }));
+  eq(findTahaUnavailableOverride({ dirs, pullRequest: 2252, headSha: A, now: NOW + 1000 }), null, "an unavailable override needs an apply code");
+  rmSync(forged, { force: true });
+}
+{
+  // Sol (PR 1): a plain override in the first folder does not hide an unavailable one in the second.
+  const dirB = path.join(tempDir("taha-lane-b-"), ".claude", "session-" + "state");
+  mkdirSync(dirB, { recursive: true });
+  const two = [dir, dirB];
+  const p = issueTahaLaneCode({ dirs: [dir], pullRequest: 2253, headSha: A, now: NOW, newCode: () => "818181" });
+  ok(recordTahaLaneOverride({ dirs: [dir], pullRequest: 2253, code: p, now: NOW + 1000 }).ok, "plain override in folder 1");
+  const u = issueTahaLaneCode({ dirs: [dirB], pullRequest: 2253, headSha: A, kind: "apply", now: NOW, newCode: () => "828282" });
+  ok(recordTahaLaneOverride({ dirs: [dirB], pullRequest: 2253, code: u, tahaUnavailable: "away", now: NOW + 2000 }).ok, "unavailable override in folder 2");
+  ok(findTahaUnavailableOverride({ dirs: two, pullRequest: 2253, headSha: A, now: NOW + 3000 })?.code === "828282", "the unavailable one is still found");
+  // Sol (PR 1): a receipt never overwrites a newer override, and receipts add up.
+  const old = findTahaUnavailableOverride({ dirs: [dirB], pullRequest: 2253, headSha: A, now: NOW + 3000 });
+  markTahaTold({ dirs: [dirB], override: old, field: "tahaToldApplyFor", value: ["m1"] });
+  markTahaTold({ dirs: [dirB], override: old, field: "tahaToldApplyFor", value: ["m2"] });
+  eq(findTahaUnavailableOverride({ dirs: [dirB], pullRequest: 2253, headSha: A, now: NOW + 3000 }).tahaToldApplyFor, ["m1", "m2"], "receipts add up");
+  const n = issueTahaLaneCode({ dirs: [dirB], pullRequest: 2253, headSha: B, kind: "apply", now: NOW + 4000, newCode: () => "838383" });
+  ok(recordTahaLaneOverride({ dirs: [dirB], pullRequest: 2253, code: n, tahaUnavailable: "still away", now: NOW + 5000 }).ok, "a newer override at a new head");
+  markTahaTold({ dirs: [dirB], override: old, field: "tahaToldApplyFor", value: ["m3"] });
+  ok(findTahaUnavailableOverride({ dirs: [dirB], pullRequest: 2253, headSha: B, now: NOW + 6000 })?.code === "838383", "a late receipt for the old one leaves the newer override alone");
+}
+{
+  const c = issueTahaLaneCode({ dirs, pullRequest: 2250, headSha: A, kind: "apply", now: NOW, newCode: () => "515151" });
+  const r = recordTahaLaneOverride({ dirs, pullRequest: 2250, code: c, tahaUnavailable: "  away all week  ", now: NOW + 60e3 });
+  ok(r.ok && r.payload.tahaUnavailable === "away all week", "the unavailable reason is recorded");
+  eq(Date.parse(r.payload.expiresAt) - Date.parse(r.payload.issuedAt), 30 * 60e3, "a live-apply override is written for 30 minutes (Taha, PR 3)");
+  ok(findTahaUnavailableOverride({ dirs, pullRequest: 2250, headSha: A, now: NOW + 60e3 + 29 * 60e3 }), "an unavailable override is found for the live apply inside 30 minutes");
+  eq(findTahaUnavailableOverride({ dirs, pullRequest: 2250, headSha: A, now: NOW + 60e3 + 31 * 60e3 }), null, "it no longer counts after 30 minutes");
+  eq(findTahaUnavailableOverride({ dirs, pullRequest: 2250, headSha: B, now: NOW + 20 * 60e3 }), null, "a live apply at a later push is not covered");
+  ok(findTahaLaneOverride({ dirs, pullRequest: 2250, headSha: B, now: NOW + 20 * 60e3 }), "but it works as a plain override for staging merges at any head while it lasts");
+}
+{
+  // An older file written with a 24-hour life still counts for only 30 minutes on a live apply.
+  const dir = tempDir("taha-lane-old-");
+  writeFileSync(path.join(dir, "taha-lane-override-pr2251.json"), JSON.stringify({ pullRequest: 2251, headSha: A, code: "525252", kind: "apply", tahaUnavailable: "away",
+    issuedAt: new Date(NOW).toISOString(), expiresAt: new Date(NOW + 24 * 3600e3).toISOString() }));
+  eq(findTahaUnavailableOverride({ dirs: [dir], pullRequest: 2251, headSha: A, now: NOW + 3600e3 }), null, "a 24-hour apply override file does not count for a live apply");
+}
+{
+  const c = issueTahaLaneCode({ dirs, pullRequest: 2254, headSha: A, now: NOW, newCode: () => "535353" });
+  const r = recordTahaLaneOverride({ dirs, pullRequest: 2254, code: c, now: NOW });
+  eq(Date.parse(r.payload.expiresAt) - Date.parse(r.payload.issuedAt), 24 * 3600e3, "a staging-merge override still lasts 24 hours");
+  ok(findTahaLaneOverride({ dirs, pullRequest: 2254, headSha: B, now: NOW + 23 * 3600e3 }), "and is found 23 hours later");
+}
 
 // ── the gate the merge guards call ──────────────────────────────────────────
 const lane = f("src/pages/Quotes.tsx");
@@ -323,11 +389,29 @@ eq(tahaLaneGate({ prefix: "T", pullRequest: 2242, headSha: A, files: lane, dirs,
 ok(told.length === 1 && told[0].startsWith("@TahaKhanAbdalli") && told[0].includes(A), "the comment tags Taha and names the commit");
 eq(tahaLaneGate({ prefix: "T", pullRequest: 2242, headSha: A, files: lane, dirs, now: NOW + 3600e3, tellTaha: () => { told.push("again"); return true; } }), null, "a retry still passes");
 eq(told.length, 1, "and Taha is told once, not on every retry");
-const pushed = tahaLaneGate({ prefix: "T", pullRequest: 2242, headSha: B, files: lane, dirs, now: NOW + 3600e3, tellTaha: () => true });
-ok(/taha override #2242 777777/.test(pushed), "after a new push the block is back, with the new head's code");
+eq(tahaLaneGate({ prefix: "T", pullRequest: 2242, headSha: B, files: lane, dirs, now: NOW + 3600e3, tellTaha: () => { told.push("pushed"); return true; } }), null, "after a new push the override still lets it through");
+eq(told.length, 1, "without telling Taha again");
+ok(/TAHA LANE BLOCK/.test(tahaLaneGate({ prefix: "T", pullRequest: 2242, headSha: B, files: lane, dirs, now: NOW + 60e3 + 24 * 3600e3, tellTaha: () => true })), "after 24 hours the block is back");
 const refusal = tahaLaneGate({ prefix: "T", pullRequest: 2300, headSha: A, files: lane, dirs, now: NOW });
 ok(/TAHA LANE BLOCK/.test(refusal) && /taha override #2300 \d{6}/.test(refusal), "a refusal gives Mason the exact line, PR included");
 eq(tahaLaneGate({ prefix: "T", pullRequest: 2300, headSha: A, files: f("src/pages/Deliveries.tsx"), dirs, now: NOW }), null, "outside the lane, nothing to do");
+// A PR that changes the block's own files: the override covers only the head it was issued for (#2303).
+{
+  const wiringFiles = f(".claude/hooks/taha-lane-lib.mjs");
+  const asked = tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: A, files: wiringFiles, dirs, now: NOW });
+  const c = /taha override #2310 (\d{6})/.exec(asked)?.[1];
+  ok(c && /at this commit only/.test(asked), "a wiring PR's refusal says the code covers this commit only");
+  ok(recordTahaLaneOverride({ dirs, pullRequest: 2310, code: c, now: NOW + 60e3 }).ok, "Mason's override records");
+  eq(tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: A, files: wiringFiles, dirs, now: NOW + 120e3, tellTaha: () => true }), null, "it lets that head through");
+  ok(/TAHA LANE BLOCK/.test(tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: B, files: wiringFiles, dirs, now: NOW + 180e3, tellTaha: () => true })), "a later push voids it");
+  ok(/TAHA LANE BLOCK/.test(tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: B, files: f(".claude/hooks/migration-landing-gate-lib.mjs"), dirs, now: NOW + 180e3, tellTaha: () => true })),
+    "the migration landing gate counts as the block's own file");
+  for (const wire of [".claude/hooks/migration-apply-lib.mjs", ".claude/hooks/migration-apply-guard.mjs", "scripts/apply-migration-file.mjs", ".claude/hooks/teammate-comments-lib.mjs"]) {
+    ok(isTahaLanePath(wire), `${wire}, which calls the live-apply gate, counts too (Luna, round 2)`);
+  }
+  ok(/TAHA LANE BLOCK/.test(tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: B, files: null, dirs, now: NOW + 180e3, tellTaha: () => true })), "an unreadable list gets the one-head rule");
+  eq(tahaLaneGate({ prefix: "T", pullRequest: 2242, headSha: B, files: lane, dirs, now: NOW + 3600e3, tellTaha: () => true }), null, "an ordinary lane PR still carries the override over pushes");
+}
 // Taha's Approve on the exact head (Mason, 2026-11-24).
 const rv = (state, commit, id = "50602678", at = "2026-11-24T15:00:00Z") => ({ id, state, commit, at });
 ok(tahaApprovedHead([rv("APPROVED", A)], A), "Taha approved this head");
@@ -352,9 +436,104 @@ const revGh = (tsv, base = "") => (args) => {
 };
 const approvedTsv = `50602678\tAPPROVED\t${A}\t2026-11-24T15:00:00Z\n`;
 ok(tahaApprovedOnGitHub({ repo: "o/r", gh: revGh(approvedTsv), pullRequest: 5, headSha: A }), "read from GitHub: approved");
-ok(!tahaApprovedOnGitHub({ repo: "o/r", gh: revGh(approvedTsv, "2026-11-20T00:00:00Z\n2026-11-24T16:00:00Z\n"), pullRequest: 5, headSha: A }), "read from GitHub: retargeted after the Approve");
+ok(!tahaApprovedOnGitHub({ repo: "o/r", gh: revGh(approvedTsv, "base_ref_changed\t2026-11-20T00:00:00Z\t\t\t\t\nautomatic_base_change_succeeded\t2026-11-24T16:00:00Z\t\t\t\t\n"), pullRequest: 5, headSha: A }), "read from GitHub: retargeted after the Approve");
 ok(!tahaApprovedOnGitHub({ repo: "o/r", gh: revGh(approvedTsv, null), pullRequest: 5, headSha: A }), "an unreadable base history refuses");
 ok(!tahaApprovedOnGitHub({ repo: "o/r", gh: () => { throw new Error("502"); }, pullRequest: 5, headSha: A }), "a failed read refuses");
+// Carry-over (Mason, 2026-11-25): his Approve of A still counts at B when the PR's own change is the same.
+const C = "c".repeat(40), D = "d".repeat(40), E = "e".repeat(40);
+const M1 = "1".repeat(40), M2 = "2".repeat(40);
+const carryGh = ({ before, after, blobs = {}, base = "staging", reviews = approvedTsv, timeline = "", mbAfter = M1, moved = null }) => (args) => {
+  const url = args.find((a) => /^repos\//.test(a)) || "";
+  if (/\/pulls\/5\/reviews/.test(url)) return reviews;
+  if (/\/issues\/5\/timeline/.test(url)) return timeline;
+  if (/\/pulls\/5$/.test(url)) return `${base}\n`;
+  if (url === `repos/o/r/compare/staging...${A}`) return JSON.stringify({ mb: M1, files: before });
+  if (url === `repos/o/r/compare/staging...${B}`) return JSON.stringify({ mb: mbAfter, files: after });
+  if (url === `repos/o/r/compare/${M1}...${M2}` && moved) return JSON.stringify(moved);
+  const blob = /\/git\/blobs\/([0-9a-f]{40})$/.exec(url);
+  if (blob && blob[1] in blobs) return Buffer.from(blobs[blob[1]]).toString("base64");
+  throw new Error(`unexpected ${url}`);
+};
+const carried = (opts) => tahaApprovedOnGitHub({ repo: "o/r", gh: carryGh(opts), pullRequest: 5, headSha: B });
+const fl = (filename, sha, status = "modified", previous_filename = null) => ({ filename, status, sha, previous_filename });
+const quotes = fl("src/pages/Quotes.tsx", C);
+ok(carried({ before: [quotes], after: [quotes] }), "a staging catch-up that leaves the PR's own files alone carries his Approve");
+const movedOn = (files, status = "ahead") => ({ status, files, count: files.length });
+ok(carried({ before: [quotes], after: [quotes], mbAfter: M2, moved: movedOn(["src/pages/Bills.tsx", "docs/x.md"]) }),
+  "staging moved on other files only: carries");
+ok(!carried({ before: [quotes], after: [quotes], mbAfter: M2, moved: movedOn(["src/pages/Quotes.tsx"]) }),
+  "staging changed one of the PR's own files: a kept-ours conflict could drop its fix, so he is needed (Sol HIGH)");
+ok(!carried({ before: [quotes], after: [quotes], mbAfter: M2, moved: movedOn(["src/a.ts"], "diverged") }), "a branch point that did not move forward refuses");
+ok(!carried({ before: [quotes], after: [quotes], mbAfter: M2, moved: { status: "ahead", files: null, count: 0 } }), "an unreadable staging change list refuses");
+ok(!carried({ before: [quotes], after: [quotes], mbAfter: M2, moved: movedOn(Array.from({ length: 300 }, (_, i) => `x/${i}`)) }), "300+ staging files refuses");
+ok(!carried({ before: null, after: null }), "a compare reply without files is unusable, not empty (Sol)");
+ok(!carried({ before: [fl("src/report_20270301120000.ts", C, "added")], after: [fl("src/report_20270304120000.ts", C, "added")] }),
+  "two differently dated code paths are different files (Sol)");
+ok(carried({ before: [quotes], after: [quotes, fl("docs/manual/decision-log.d/x.md", D, "added")] }), "a new note under docs/ carries it");
+ok(!carried({ before: [quotes], after: [fl("src/pages/Quotes.tsx", D)], blobs: { [C]: "a = 1", [D]: "a = 2" } }), "a change to the PR's own code needs him again");
+ok(!carried({ before: [quotes], after: [quotes, fl("src/lib/new.ts", D, "added")] }), "a new code file needs him again");
+ok(!carried({ before: [quotes, fl("src/lib/old.ts", D)], after: [quotes] }), "dropping a file from the PR needs him again");
+ok(!carried({ before: [quotes], after: [quotes, fl("AGENTS.md", D)] }), "a markdown file outside docs/ is not a note");
+ok(!carried({ before: [quotes], after: [quotes, fl("docs/x.md", D, "renamed", "src/pages/Bills.tsx")] }), "moving code into docs/ is not a note");
+const migA = fl("supabase/migrations/20270301160000_f05b.sql", C, "added");
+const migB = fl("supabase/migrations/20270304160000_f05b.sql", C, "added");
+const smokeA = fl("scripts/smoke/f05b.sql", D, "added");
+const smokeB = fl("scripts/smoke/f05b.sql", E, "added");
+ok(carried({ before: [migA, smokeA], after: [migB, smokeB], blobs: { [D]: "-- 20270301160000_f05b\nselect 1;", [E]: "-- 20270304160000_f05b\nselect 1;" } }),
+  "a restamp (renamed migration, stamps changed in text) carries it");
+ok(!carried({ before: [migA, smokeA], after: [migB, smokeB], blobs: { [D]: "-- 20270301160000_f05b\nselect 1;", [E]: "-- 20270304160000_f05b\nselect 2;" } }),
+  "a restamp that also changes the text needs him again");
+ok(!carried({ before: [quotes], after: [fl("src/pages/Quotes.tsx", D)], blobs: { [C]: "x = 62500000000000", [D]: "x = 62500000000001" } }),
+  "a 14-digit number that is not a date stamp is a real change (security review LOW)");
+ok(!carried({ before: [quotes], after: [fl("src/pages/Quotes.tsx", D)], blobs: { [C]: "x = 100.00000000000001", [D]: "x = 100.20270304160000" } }),
+  "digits after a decimal point are never a stamp");
+// Sol r2: a hand restamp that swaps the order of the PR's own migrations is a real change (restamp-migration.mjs refuses it).
+const migX = fl("supabase/migrations/20270301160000_x.sql", C, "added");
+const migY = fl("supabase/migrations/20270302160000_y.sql", D, "added");
+ok(carried({ before: [migX, migY], after: [fl("supabase/migrations/20270304160000_x.sql", C, "added"), fl("supabase/migrations/20270305160000_y.sql", D, "added")] }),
+  "restamping two migrations in their order carries it");
+ok(!carried({ before: [migX, migY], after: [fl("supabase/migrations/20270306160000_x.sql", C, "added"), fl("supabase/migrations/20270305160000_y.sql", D, "added")] }),
+  "restamping x past y changes the run order: needs him again");
+ok(!carried({ before: [migX, migY], after: [fl("supabase/migrations/20270303160000_x.sql", C, "added"), migY] }),
+  "restamping x past an unchanged y changes the run order too");
+ok(!carried({ before: [quotes], after: [fl("src/pages/Quotes.tsx", D)], blobs: { [C]: "a = 1", [D]: "﻿a = 1" } }),
+  "adding a byte-order mark is a change like any other byte (Sol r2)");
+const mig19 = fl("supabase/migrations/20270306190000_proof.sql", E, "added");
+const mig03 = fl("supabase/migrations/20270307030000_proof.sql", E, "added");
+ok(carried({ before: [quotes, mig19], after: [fl("src/pages/Quotes.tsx", D), mig03], blobs: { [C]: "// see 20270306190000.\n-- 20270306190000.sql", [D]: "// see 20270307030000.\n-- 20270307030000.sql" } }),
+  "a stamp at the end of a sentence or before .sql is still a stamp (PR #2557's real restamp)");
+ok(!carried({ before: [quotes], after: [fl("src/pages/Quotes.tsx", D)], blobs: { [C]: "cutoff = 20270301160000", [D]: "cutoff = 20270304160000" } }),
+  "a date-shaped number changed with no restamp of the PR's own migration is a real change (Luna r1 HIGH)");
+ok(!carried({ before: [quotes, mig19], after: [fl("src/pages/Quotes.tsx", D), mig03], blobs: { [C]: "x = 20270301160000", [D]: "x = 20270304160000" } }),
+  "only the PR's own old -> new stamp may differ, not another date");
+ok(!carried({ before: [fl("src/report_20270301120000.ts", C, "added")], after: [fl("src/report_20270304120000.ts", D, "added")], blobs: { [C]: "cutoff = 20270301120000", [D]: "cutoff = 20270304120000" } }),
+  "a renamed code file with a date in its name is not a restamp (Luna r3 HIGH)");
+ok(!carried({ before: [quotes], after: [fl("src/pages/Quotes.tsx", D)], blobs: { [C]: Buffer.from([0x80]), [D]: Buffer.from([0x81]) } }),
+  "two different non-text files never compare equal (security review LOW)");
+ok(carried({ before: [quotes], after: [fl("src/pages/Quotes.tsx", D)], blobs: { [C]: Buffer.from([0x80]), [D]: Buffer.from([0x80]) } }),
+  "identical non-text files do");
+ok(!carried({ before: [quotes], after: Array.from({ length: 300 }, (_, i) => fl(`src/f${i}.ts`, C)) }), "a cut-short compare refuses");
+ok(!carried({ before: [quotes], after: [quotes], base: "bad base;" }), "an odd base name refuses");
+ok(!carried({ before: [quotes], after: [quotes], reviews: `${approvedTsv}50602678\tCHANGES_REQUESTED\t${C}\t2026-11-24T16:00:00Z\n` }),
+  "changes requested after the Approve is never carried past");
+// GitHub's rulesets dismiss stale reviews on push, so on real PRs his old Approve reads DISMISSED (#2381, #2324).
+const dismissedTsv = `50602678\tDISMISSED\t${A}\t2026-11-24T15:00:00Z\t6044671994\n`;
+const dismissal = (message = "", commit = B, state = "approved", review = "6044671994") =>
+  `review_dismissed\t2026-11-24T18:53:16Z\t${review}\t${state}\t${message}\t${commit}\n`;
+ok(carried({ before: [quotes], after: [quotes], reviews: dismissedTsv, timeline: dismissal() }),
+  "an Approve GitHub dismissed on a push still carries over a staging catch-up");
+ok(!carried({ before: [quotes], after: [quotes], reviews: dismissedTsv, timeline: dismissal("not ready after all") }),
+  "an Approve a person dismissed (with a message) does not");
+ok(!carried({ before: [quotes], after: [quotes], reviews: dismissedTsv, timeline: "" }), "a dismissal the timeline does not explain does not");
+ok(!carried({ before: [quotes], after: [quotes], reviews: dismissedTsv, timeline: dismissal("", "") }), "a dismissal not tied to a push does not");
+ok(!carried({ before: [quotes], after: [quotes], reviews: dismissedTsv, timeline: dismissal("", B, "changes_requested") }),
+  "a dismissed changes-request never becomes an Approve");
+ok(!carried({ before: [quotes], after: [quotes], reviews: dismissedTsv, timeline: dismissal("", B, "approved", "999") }), "another review's dismissal does not");
+ok(!carried({ before: [quotes], after: [fl("src/pages/Quotes.tsx", D)], blobs: { [C]: "a = 1", [D]: "a = 2" }, reviews: dismissedTsv, timeline: dismissal() }),
+  "a push-dismissed Approve still needs him again after a real code change");
+ok(!carried({ before: [quotes], after: [quotes], reviews: `${dismissedTsv}50602678\tCHANGES_REQUESTED\t${C}\t2026-11-24T16:00:00Z\t7\n`, timeline: dismissal() }),
+  "changes requested after a push-dismissed Approve still wins");
+eq([...pushDismissedApprovals([{ event: "review_dismissed", state: "approved", message: "", commit: B, review: "12" }])], ["12"], "the helper names the review");
 let askedTaha = 0;
 const approve = () => { askedTaha++; return true; };
 eq(tahaLaneGate({ prefix: "T", pullRequest: 2400, headSha: A, files: lane, dirs, now: NOW, tahaApproved: approve }), null, "Taha's Approve lets lane code through, no code needed");
@@ -395,5 +574,142 @@ ok(runHook("taha override #2247 000001", repo).includes("NOT RECORDED"), "a code
 ok(runHook(`taha override #2292 ${hookCode}`, repo).includes("not #2292"), "the wrong PR is refused");
 ok(runHook(`taha override #2247 ${hookCode}`, repo).includes("RECORDED — Mason let PR #2247"), "his code is recorded");
 ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override file exists for the gates");
+
+// ── Mason's false-tag answers (2026-11-26) ──────────────────────────────────
+{
+  const real = (name) => mig(`supabase/migrations/${name}.sql`, readFileSync(path.join(MIGS, `${name}.sql`), "utf8"));
+  // 1. #2381: the customer year-end summary stays his (Taha's review of #2639, HIGH 2); #2381 goes through on Mason's code.
+  ok(tahaLaneProblem({ files: [real("20270307180000_parent_epa_correction_on")], now: NOW }), "#2381 (parent EPA, rewrites the year-end summary) is Taha's");
+  ok(isTahaLaneSql("CREATE OR REPLACE FUNCTION public.get_ar_aging() AS $$ SELECT 1 $$;"), "A/R functions still are");
+  ok(isTahaLaneSql("CREATE OR REPLACE FUNCTION public.check_period_open() AS $$ SELECT 1 $$;"), "month-end still is");
+  // 2. #2267: a product-unit fix may convert that product's order and quote lines.
+  eq(tahaLaneProblem({ files: [real("20270303180000_piksi_mg_to_grams")], now: NOW }), null, "#2267 (Piksi mg→grams) is not Taha's");
+  // Taha's delta at 979ddf01a, LOW 8: a '$$' string must not open a dollar literal that hides the invoices write.
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_mg_to_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET unit_size = '$$' WHERE product_id = 7; UPDATE public.invoices SET status = 'void' WHERE id = 42; UPDATE public.quote_items SET unit_size = '$$' WHERE product_id = 7;")], now: NOW }), "a write between two '$$' strings is still read (LOW 8)");
+  eq(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_mg_to_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET unit_size = '$$' WHERE product_id = 7; UPDATE public.quote_items SET unit_size = '$$' WHERE product_id = 7;")], now: NOW }), null, "'$$' unit strings alone stay a unit fix");
+  eq(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_lbs_to_oz.sql", "UPDATE public.products SET unit_size = 'oz' WHERE id = 7; UPDATE public.quote_items SET unit_size = 'oz' WHERE product_id = 7;")], now: NOW }), null, "a unit fix of a product and its quote lines is not his");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_lbs_to_oz.sql", "UPDATE public.products SET unit_size = 'oz' WHERE id = 7; UPDATE public.quote_items SET unit_size = 'oz';")], now: NOW }), "an unscoped unit UPDATE of every quote line is his (Luna, PR 2 round 5)");
+  // Taha's review of #2639.
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_fix_gallons_lines.sql", "UPDATE public.quote_items SET unit_size = 'gal' WHERE unit_size = 'qt';")], now: NOW }), "relabelling quote lines with no product conversion is his (MED 3)");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'oz' WHERE id = 7; UPDATE public.order_items SET total_units_needed = total_units_needed * 16 WHERE product_id = 7;")], now: NOW }), "a line quantity in a unit fix is his (LOW 1)");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'oz' WHERE id = 7; UPDATE public.order_items SET quantity = 1 WHERE product_id = 7;")], now: NOW }), "quantity is not a unit column (LOW 1)");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'oz' WHERE id = 7; UPDATE public.order_items x SET unit_size = CASE WHEN x.a IS DISTINCT FROM x.b THEN 'g' END, unit_price = 0 WHERE product_id = 7;")], now: NOW }), "IS DISTINCT FROM does not end the SET list");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'oz' WHERE id = 7; UPDATE public.order_items x SET unit_size = CASE WHEN EXTRACT(year FROM now()) > 0 THEN 'g' END, unit_price = 0 WHERE product_id = 7;")], now: NOW }), "EXTRACT(… FROM …) does not end the SET list");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'oz' WHERE id = 7; CREATE POLICY \"lock posted invoices\" ON public.invoices FOR UPDATE USING (false);")], now: NOW }), "a policy named lock is not a LOCK statement (LOW 2)");
+  // Advisory Sol and the Codex bot on #2639.
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; WITH c AS (UPDATE public.quote_items SET unit_size = 'g' WHERE product_id = 7 RETURNING id) UPDATE public.invoices SET status = 'void' WHERE id = 42;")], now: NOW }), "a write after a unit CTE is still read");
+  eq(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; WITH c AS (UPDATE public.quote_items SET unit_size = 'g' WHERE product_id = 7 RETURNING id) SELECT 1;")], now: NOW }), null, "a unit CTE alone is a unit fix");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.quote_items SET unit_size = 'g' RETURNING (SELECT 1 WHERE true);")], now: NOW }), "a WHERE inside a subquery does not scope the UPDATE");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET description = 'x' WHERE unit_size = 'mg'; UPDATE public.quote_items SET unit_size = 'g' WHERE product_id = 7;")], now: NOW }), "a product UPDATE that only reads its units is no conversion");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET unit_size = src.\"from\", unit_price = 0 FROM (VALUES (1)) AS src(\"from\") WHERE product_id = 7;")], now: NOW }), "a quoted name does not end the SET list");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items x SET unit_size = CASE WHEN x.a IS DISTINCT\n\n                                                            FROM x.b THEN 'g' END, unit_price = 0 WHERE product_id = 7;")], now: NOW }), "IS DISTINCT FROM across lines does not end the SET list");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.quote_items SET unit_size = 'g' WHERE product_id = 7 AND EXISTS (SELECT 1 FROM public.invoices WHERE id = 42 FOR UPDATE);")], now: NOW }), "a row lock inside a unit UPDATE is still read");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; DO $$ DECLARE lock int; BEGIN lock := (SELECT id FROM public.invoices WHERE id = 42 FOR UPDATE); END $$;")], now: NOW }), "lock := is an assignment, not a table lock");
+  eq(isTextOnlyPatch("@@ -1 +1 @@\n-<div data-label=\"quotes\">\n+<div data-label=\"invoices\">"), false, "data-label is code, not a label (Luna, PR 2 round 5)");
+  eq(isTextOnlyPatch("@@ -1 +1 @@\n-<input aria-label=\"Quotes\" />\n+<input aria-label=\"Quote list\" />"), true, "aria-label is still a label");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_lbs_to_oz.sql", "UPDATE public.invoice_items SET quantity = quantity * 16;")], now: NOW }), "a unit fix that writes invoices still is");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_lbs_to_oz.sql", "CREATE OR REPLACE FUNCTION public.complete_delivery() AS $$ SELECT 1 $$;")], now: NOW }), "a unit fix that rewrites delivery completion still is");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_fix_line_quantities.sql", "UPDATE public.order_items SET quantity = 1;")], now: NOW }), "order lines without a unit name still are");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_order_units.sql", "UPDATE public.order_items SET quantity = 1;")], now: NOW }), "\"units\" alone is not a unit fix");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_quote_grams.sql", "UPDATE public.order_items SET quantity = 1;")], now: NOW }), "a lane word in the name wins over a unit word");
+  // Luna, PR 2: only UPDATEs of the lines and locks are a unit fix's.
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "CREATE POLICY p ON public.quote_items USING (true);")], now: NOW }), "a unit fix adding a policy on quote lines is his");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "DELETE FROM public.order_items WHERE id = 1;")], now: NOW }), "a unit fix deleting order lines is his");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "ALTER TABLE public.order_items ADD COLUMN g int;")], now: NOW }), "a unit fix changing the order-lines table is his");
+  eq(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; LOCK TABLE public.order_items, public.invoices; UPDATE public.order_items SET unit_size = 'g' WHERE product_id = 7;")], now: NOW }), null,
+    "its locks alone change nothing of his (#2267 locks invoices so nothing moves while it converts)");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "LOCK TABLE public.order_items; UPDATE public.invoice_items SET q = 1;")], now: NOW }), "an invoice write in a unit fix is still his");
+  // Luna, PR 2 round 3: a unit fix may set only unit columns (unit_size, rate_unit; Taha LOW 1 dropped quantity).
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET status = 'cancelled' WHERE product_id = 1;")], now: NOW }), "a unit-named migration setting order statuses is his");
+  // Luna, PR 2 round 4: tuple assignments and clause words inside strings.
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET quantity = quantity * 16, (unit_size, unit_price) = ('g', 0) WHERE product_id = 7;")], now: NOW }), "a price inside a tuple SET is his");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET quantity = CASE WHEN unit = 'where' THEN quantity / 1000 ELSE quantity END, status = 'cancelled' WHERE product_id = 7;")], now: NOW }), "a WHERE inside a string does not end the SET");
+  eq(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET (unit_size, rate_unit) = ('g', 'g') WHERE unit_size = 'mg; where';")], now: NOW }), null, "a unit-only tuple SET is a unit fix");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_mg_to_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET unit_size = E'g\\'' WHERE product_id = 7; UPDATE public.invoices SET total_amount_cents = 0, notes = 'x' WHERE id = 1;")], now: NOW }), "an E'...' escape does not hide a later invoice write (delta LOW 5)");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_mg_to_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET unit_size = $$($$ WHERE product_id = 7; UPDATE public.invoices SET total_amount_cents = 0 WHERE id = 1; UPDATE public.order_items SET rate_unit = $$)$$ WHERE product_id = 7;")], now: NOW }), "brackets inside $$ literals do not hide a later invoice write (delta LOW 7)");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_mg_to_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; DO $$ BEGIN UPDATE public.order_items SET unit_size = $q$($q$ WHERE product_id = 7; UPDATE public.invoices SET total_amount_cents = 0 WHERE id = 1; UPDATE public.order_items SET rate_unit = $q$)$q$ WHERE product_id = 7; END $$;")], now: NOW }), "inside a DO body, inner $q$ literals are blanked too (delta LOW 7)");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.quote_items q SET unit_size = 'g', unit_price = 0 WHERE q.product_id = 7;")], now: NOW }), "a unit fix that also sets prices is his");
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items SET quantity = (SELECT 1 FROM invoices) WHERE product_id = 7;")], now: NOW }), "a quantity copied from a subquery is his");
+  // Advisory Sol on PR 2.
+  ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; DO $$ BEGIN IF lock THEN UPDATE public.invoices SET status = 'void' WHERE id = 42; END IF; END $$;")], now: NOW }), "a variable named lock is not a LOCK statement");
+  eq(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; DO $$ BEGIN LOCK TABLE public.invoices IN SHARE MODE; END $$;")], now: NOW }), null, "a LOCK inside a block still is");
+  eq(tahaLaneProblem({ files: [mig("supabase/migrations/20270303180000_x_grams.sql", "UPDATE public.products SET unit_size = 'g' WHERE id = 7; UPDATE public.order_items AS x SET unit_size = 'g', rate_unit = r.unit FROM r WHERE x.id = r.id;")], now: NOW }), null, "unit columns with an alias and FROM are a unit fix");
+  // 3. Delivery completion stays his (Mason: don't change without Taha).
+  ok(isTahaLaneSql("CREATE OR REPLACE FUNCTION public._complete_delivery_authorized_impl() AS $$ SELECT 1 $$;"), "delivery completion is still Taha's");
+  // 4. #2451: a label-only edit of his screens is not his; the A/R tab move is.
+  const patch = (minus, plus) => `@@ -1,3 +1,3 @@\n context\n${minus.map((l) => `-${l}`).join("\n")}\n${plus.map((l) => `+${l}`).join("\n")}`;
+  const dash = patch(["  { label: 'Prepay Manager', path: '/prepay?tab=manager', icon: <Banknote className=\"w-5 h-5\" /> },"],
+    ["  { label: 'Prepay Credits', path: '/prepay?tab=manager', icon: <Banknote className=\"w-5 h-5\" /> },"]);
+  const prepay = patch(["    { key: 'manager', label: 'Manager', content: <PrepaymentManagerPanel /> },", "        title=\"Prepay\""],
+    ["    { key: 'manager', label: 'Prepay Credits', content: <PrepaymentManagerPanel /> },", "        title=\"Prepayments\""]);
+  const ar = patch(["  { key: 'prepayments', label: 'Prepayments' },", "        {tab === 'prepayments' && <PrepaymentManagerPanel />}"],
+    ["  if (raw === 'prepayments') return <Navigate to=\"/prepay?tab=manager\" replace />;"]);
+  const withPatch = (filename, p) => ({ filename, status: "modified", patch: p });
+  ok(tahaLaneProblem({ files: [withPatch("src/pages/FinancialDashboard.tsx", dash), withPatch("src/pages/Prepay.tsx", prepay)], now: NOW }), "#2451's menu-label edits are on money screens, so Taha's (his delta at a9143eb27, MED 1)");
+  eq(tahaLaneProblem({ files: [withPatch("src/pages/AccountsReceivable.tsx", ar)], now: NOW })?.files, ["src/pages/AccountsReceivable.tsx"], "#2451's A/R tab move and redirect still are");
+  ok(isTextOnlyPatch(patch(["  // old note", "  <h2>Prepay Manager</h2>"], ["  // a new note, Taha's", "  <h2>Prepay Credits — today</h2>"])), "comments and JSX text are words");
+  ok(!isTextOnlyPatch(patch(["  const x = 'a';"], ["  const x = b;"])), "a string turned into code is a change");
+  ok(!isTextOnlyPatch(patch(["  const [v] = useState<string>('');"], ["  const [v] = useRef<string>('');"])), "an arrow or generic call is not JSX text");
+  ok(!isTextOnlyPatch(patch(["  amount: 1,"], ["  amount: 2,"])), "numbers are code");
+  // Luna, PR 2.
+  ok(!isTextOnlyPatch(patch(["  {tab === 'prepayments' && <Panel />}"], ["  {tab === 'orders' && <Panel />}"])), "a string that is not a label is code");
+  ok(!isTextOnlyPatch(patch(["  const u = `https://${host}/quotes`;"], ["  const u = `https://${host}/orders`;"])), "a template with // inside is code, not a comment");
+  ok(!isTextOnlyPatch(patch(["  return", "    { a: 1 };"], ["  return { a: 1 };"])), "a line break after return is kept");
+  ok(!isTextOnlyPatch(patch(["  const ok = value > threshold < cap;"], ["  const ok = value > limit < cap;"])), "a comparison is not JSX text");
+  ok(isTextOnlyPatch(patch(["  <Field label={'Old'} placeholder=\"Type here\" />"], ["  <Field label={'New'} placeholder=\"Type a name\" />"])), "label-like props are words");
+  // Taha's review of #2639.
+  ok(!isTextOnlyPatch(patch(["  const [splits, setSplits] = useState([{ label: '', amount: '' }]);"], ["  const [splits, setSplits] = useState([{ label: 'General', amount: '' }]);"])), "a saved split's default label is code (HIGH 1)");
+  ok(!isTextOnlyPatch(patch(["  const row = { title: 'Paid', cents };"], ["  const row = { title: 'Prepay applied', cents };"])), "an object title off a menu or tab entry is code (HIGH 1)");
+  ok(!isTextOnlyPatch(patch(["  label = 'Paid';"], ["  label = 'Prepay applied';"])), "a variable named label is code (HIGH 1)");
+  ok(isTextOnlyPatch(patch(["  { to: '/prepay', label: 'Prepay' },"], ["  { to: '/prepay', label: 'Prepayments' },"])), "a nav entry's label is words");
+  ok(!isTextOnlyPatch(patch(["  const s = { key: customer.id, label: 'Old', amount };"], ["  const s = { key: customer.id, label: 'General', amount };"])), "a key that is not written out is a saved row, not a nav entry");
+  ok(!isTextOnlyPatch(patch(["  <textarea name=\"note\">Call first</textarea>"], ["  <textarea name=\"note\">Leave at gate</textarea>"])), "a textarea's text is a form value");
+  const swap = patch(["        <Row label=\"Paid\" cents={paid} />", "        <Row label=\"Prepay applied\" cents={prepay} />"], ["        <Row label=\"Prepay applied\" cents={paid} />", "        <Row label=\"Paid\" cents={prepay} />"]);
+  ok(tahaLaneProblem({ files: [withPatch("src/components/invoices/InvoiceAmountDue.tsx", swap)], now: NOW }), "a label swap on a money screen is his (MED 1)");
+  for (const f of ["src/lib/statementEmail.ts", "src/lib/invoiceTotals.ts", "src/lib/quotePdf.ts","src/pages/quotes/QuoteEmail.tsx"]) {
+    ok(tahaLaneProblem({ files: [withPatch(f, patch(["  // old"], ["  // new"]))], now: NOW }), `${f}: customer documents get no words-only pass (MED 1)`);
+  }
+  // Taha's delta at a9143eb27, MED 1 (his call): no money screen in his lane gets a words-only pass.
+  const paidSwap = patch(['      <MoneyRow label="Paid" cents={paid} />', '      <MoneyRow label="Balance due" cents={due} />'], ['      <MoneyRow label="Balance due" cents={paid} />', '      <MoneyRow label="Paid" cents={due} />']);
+  for (const f of ["src/components/orders/SaleMoneySummary.tsx", "src/components/orders/WhoPaysCard.tsx", "src/components/orders/SaleInvoicesCard.tsx", "src/pages/InvoiceDetail.tsx", "src/pages/Invoices.tsx",
+    "src/pages/PaymentAllocation.tsx", "src/pages/PaymentHistory.tsx", "src/pages/Prepay.tsx", "src/pages/ARaging.tsx", "src/pages/AccountsReceivable.tsx", "src/pages/OrderDetail.tsx",
+    "src/components/prepay/PrepaymentManagerPanel.tsx", "src/components/statements/StatementPrintDialog.tsx", "src/lib/customerStatement.ts",
+    "src/pages/CommissionPayments.tsx", "src/pages/MonthEndClose.tsx", // these two: his delta at 82ef25520, MED 1
+    "src/components/orders/LineBillSplit.tsx", "src/components/ui/CommissionSplitEditor.tsx"]) { // these two: his delta at 979ddf01a, MED 1
+    ok(tahaLaneProblem({ files: [withPatch(f, paidSwap)], now: NOW }), `${f}: a money label swap is his (delta MED 1)`);
+  }
+  eq(tahaLaneProblem({ files: [withPatch("src/pages/quotes/QuoteList.tsx", paidSwap)], now: NOW }), null, "a lane screen that is not a money screen keeps the words-only pass");
+  // Luna, PR 2 round 2.
+  const twoBlocks = ["@@ -1,6 +1,6 @@", " if (approved) {", "-  commit();", "+  log();", " }", "-log();", "+commit();"].join(String.fromCharCode(10));
+  ok(!isTextOnlyPatch(twoBlocks), "code moved out of an if is a change");
+  ok(!isTextOnlyPatch(patch(["  if (approved) {", "    commit();", "  }"], ["  if (approved) {", "  }", "    commit();"])), "code reordered inside one block is a change");
+  ok(!isTextOnlyPatch(patch(["  const ok = value>threshold <limit;"], ["  const ok = value>ceiling <limit;"])), "a tight comparison is not JSX text");
+  ok(!isTextOnlyPatch(patch(['  const query = "A  B";'], ['  const query = "A B";'])), "spaces inside a code string count");
+  ok(!isTextOnlyPatch(patch(["  import(/* @vite-ignore */ modulePath);"], ["  import(modulePath);"])), "a tool comment is code");
+  ok(!isTextOnlyPatch(patch(["  // eslint-disable-next-line no-console"], ["  // a note"])), "an eslint comment is code");
+  ok(isTextOnlyPatch(patch(["  <p>Old</p>"], ["  <p>New & archived, 100%</p>"])), "any JSX copy edit is words");
+  ok(isTextOnlyPatch(patch(["  //  old   note"], [])), "deleting a plain comment line is words");
+  ok(!isTextOnlyPatch(undefined) && !isTextOnlyPatch(""), "no patch (GitHub leaves big diffs out) is not text-only");
+  ok(tahaLaneProblem({ files: [{ filename: "src/pages/Quotes.tsx", status: "modified" }], now: NOW }), "a lane screen with no patch still counts");
+  ok(tahaLaneProblem({ files: [{ filename: "src/pages/Quotes.tsx", previous_filename: "src/pages/Q.tsx", status: "renamed", patch: dash }], now: NOW }), "a renamed lane file still counts");
+  ok(tahaLaneProblem({ files: [withPatch("src/lib/quotes.sql.ts", "")], now: NOW }), "an empty patch still counts");
+  // Advisory Sol on PR 2.
+  ok(tahaLaneProblem({ files: [{ filename: "src/lib/quotes/setup.js", status: "removed", patch: "@@ -1 +0,0 @@\n-// setup" }], now: NOW }), "deleting a comment-only lane file still counts");
+  ok(tahaLaneProblem({ files: [{ filename: "src/lib/quotes/setup.js", status: "added", patch: "@@ -0,0 +1 @@\n+// setup" }], now: NOW }), "adding one still counts");
+  eq(isTextOnlyPatch("@@ -1 +1 @@\n-<option>approved</option>\n+<option>cancelled</option>"), false, "an option's text is the value it submits");
+  eq(isTextOnlyPatch("@@ -1 +1 @@\n-<p>Old</p>\n+<p>New</p>"), true, "other JSX text is still words");
+  eq(isTextOnlyPatch("@@ -1 +0,0 @@\n-/// <reference types=\"node\" />"), false, "a /// compiler directive is code");
+  ok(tahaLaneProblem({ files: [withPatch(".claude/hooks/taha-lane-lib.mjs", patch(["// a"], ["// b"]))], now: NOW }), "the block's own files never get the words-only pass");
+  // The patch comes from GitHub's file list, line breaks unescaped.
+  const rows = prFilesOnGitHub({ repo: undefined, number: 7, gh: () => "modified\tsrc/pages/Prepay.tsx\t\t\t@@ -1 +1 @@\\n-a\\n+b\nmodified\tdocs/x.md\t\t\t@@ x\n" });
+  eq(rows[0].patch, "@@ -1 +1 @@\n-a\n+b", "an app file's patch is read");
+  eq(rows[1].patch, undefined, "other files' patches are not kept");
+  // 5. Gate wiring is recognised (the bot skips it).
+  ok(isTahaGateWiring(".claude/hooks/taha-lane-lib.mjs") && isTahaGateWiring(".claude\\hooks\\pr-merge-guard.mjs"), "the block's own files are wiring");
+  ok(!isTahaGateWiring("src/pages/Quotes.tsx"), "a lane screen is not wiring");
+  // Taha's delta at 979ddf01a: wiringOnly is shared, so the bot and #2660's labeller skip the same files.
+  ok(wiringOnly(".claude/hooks/merge-guard-launcher.mjs") && wiringOnly(".claude\\settings.json") && wiringOnly(".codex/hooks.json"), "launchers and settings are wiring only");
+  ok(!wiringOnly(".claude/hooks/taha-lane-lib.mjs") && !wiringOnly(".claude/hooks/pr-merge-guard.mjs") && !wiringOnly("src/pages/Quotes.tsx"), "his gate's libraries and lane screens still go to him");
+}
 
 console.log(`taha-lane-lib tests: ${pass} passed`);

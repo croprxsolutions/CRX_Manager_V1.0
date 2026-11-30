@@ -2,13 +2,13 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  Save,
   Plus,
   Trash2,
   Search,
   RotateCcw,
   AlertTriangle,
   X,
+  PackageOpen,
 } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -18,7 +18,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { supabase, assertRpcResult } from '../lib/db';
-import { createBelowCostReasonMemo, withBelowCostReason } from '../lib/belowCostApproval';
+import { createBelowCostReasonMemo, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
@@ -26,6 +26,8 @@ import { fingerprintIntentPayload, getCommittedOrderIdFromMismatch, getIdempoten
 import { useFormDraft } from '../hooks/useFormDraft';
 import { useCreditLimitCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
+import OrderCreateBar from '../components/orders/OrderCreateBar';
+import { useIsPhone } from '../hooks/useIsPhone';
 import { notifyCreditLimitExceeded } from '../lib/notificationTriggers';
 import { sendOrderConfirmedEmail } from '../lib/orderConfirmedEmail';
 import { checkRUPCompliance } from '../lib/rupCompliance';
@@ -128,11 +130,18 @@ export default function NewOrder() {
   // scoped RLS on orders/order_items + PAGE_PERMISSIONS), re-open the routes and
   // these guards already hide all cost/profit/margin from field staff.
   const isFieldStaff = profile?.role === 'driver' || profile?.role === 'applicator';
+  const isPhone = useIsPhone();
   // Cost is admin-only (Mason, 2026-10-15).
   const isAdmin = profile?.role === 'admin';
+  // Office (M8) enters priced orders only; a rush order is priced later by an admin or rep.
+  const canPriceLater = profile?.role !== 'office';
   useEffect(() => {
     if (isFieldStaff) setPriceLater(true);
   }, [isFieldStaff]);
+  // A restored draft or a role change never leaves Office in rush mode with the toggle hidden.
+  useEffect(() => {
+    if (!canPriceLater && priceLater) setPriceLater(false);
+  }, [canPriceLater, priceLater]);
   // B1 (deep-dive H1): RUP point-of-sale warning — same pattern as QuoteBuilder
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
 
@@ -618,7 +627,11 @@ export default function NewOrder() {
             ...rushOrderArgs,
             p_performed_by: profile.id,
             p_idempotency_key: rushKey,
-          }, belowCostReasonFor(rushKey, reason))));
+          }, belowCostReasonFor(rushKey, reason)))).catch((err: unknown) => {
+            // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
+            if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(rushKey);
+            throw err;
+          });
           if (error) {
             // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
             // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
@@ -662,7 +675,11 @@ export default function NewOrder() {
           ...directOrderArgs,
           p_performed_by: profile.id,
           p_idempotency_key: idemKey,
-        }, belowCostReasonFor(idemKey, reason))));
+        }, belowCostReasonFor(idemKey, reason)))).catch((err: unknown) => {
+          // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
+          if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(idemKey);
+          throw err;
+        });
 
         if (error) {
           // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
@@ -765,9 +782,19 @@ export default function NewOrder() {
     );
   }
 
+  // Running total for the bar that stays on screen; field staff see no prices.
+  const createBarTotal = isFieldStaff ? null : orderTotal;
+
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      {/* Desktop: the header stays on screen like the Quote Builder's (top-16 = TopBar height; -mx/-mt undo
+          AppLayout main padding; not sticky on short landscape screens). Phone: the bottom bar carries Create Order. */}
+      <div
+        data-testid="order-header"
+        className={isPhone
+          ? 'flex items-center justify-between'
+          : '[@media(min-height:600px)]:sticky top-16 z-20 -mx-4 -mt-4 lg:-mx-6 lg:-mt-6 flex items-center justify-between gap-4 border-b border-gray-200 bg-cream/95 px-4 py-3.5 backdrop-blur lg:px-6'}
+      >
         <div className="flex items-center gap-3">
           <Button variant="ghost" size="sm" onClick={() => navigate('/orders')}>
             <ArrowLeft className="w-4 h-4" />
@@ -784,10 +811,9 @@ export default function NewOrder() {
               <span>This customer ordered {duplicateProductNames.join(', ')} in the last 2 days — possible duplicate.</span>
             </div>
           )}
-          <Button onClick={handleSave} disabled={saving}>
-            <Save className="w-4 h-4" />
-            {saving ? 'Creating...' : 'Create Order'}
-          </Button>
+          {!isPhone && (
+            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} />
+          )}
         </div>
       </div>
 
@@ -811,23 +837,24 @@ export default function NewOrder() {
             <div className="flex items-start gap-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
               <div className="min-w-0 flex-1">
                 <p>
-                  This customer has {openBookings.length} open booking{openBookings.length === 1 ? '' : 's'} —{' '}
-                  {openBookings.map((booking, index) => (
-                    <span key={booking.id}>
-                      {index > 0 && ', '}
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/quotes/${booking.id}`)}
-                        className="font-medium underline decoration-blue-400 underline-offset-2 hover:text-blue-700"
-                      >
-                        Quote {booking.quote_number}
-                      </button>
-                    </span>
-                  ))}.
+                  This customer has {openBookings.length} open booking{openBookings.length === 1 ? '' : 's'}.
+                  Product on a booking should usually be drawn from it (locked price) instead of a new order.
                 </p>
-                <p className="mt-1 text-blue-800">
-                  Product on a booking should usually be DRAWN from it (locked price) instead of a new order.
-                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {openBookings.map((booking) => (
+                    // Opens the booking with its "Draw from booking" window already open.
+                    <Button
+                      key={booking.id}
+                      variant="secondary"
+                      size="sm"
+                      icon={<PackageOpen className="h-4 w-4" />}
+                      onClick={() => navigate(`/quotes/${booking.id}?draw=1`)}
+                      className="min-h-11 md:min-h-9"
+                    >
+                      Draw from booking {booking.quote_number}
+                    </Button>
+                  ))}
+                </div>
               </div>
               <button
                 type="button"
@@ -839,7 +866,7 @@ export default function NewOrder() {
               </button>
             </div>
           )}
-          <label className="flex items-center gap-2 text-sm">
+          {canPriceLater && <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
               checked={priceLater}
@@ -849,7 +876,7 @@ export default function NewOrder() {
             />
             <span className="font-medium">Ship now, price later (rush order)</span>
             {isFieldStaff && <span className="text-xs text-secondary">(required for your role — pricing is set by an admin later)</span>}
-          </label>
+          </label>}
           {priceLater && (
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-800 text-sm">
               Price-later mode: the order is created <strong>unpriced</strong> (marked “needs pricing”) and inventory is reserved. The price/cost fields below are ignored — finalize prices later on the order's <strong>Set Pricing</strong> panel. The invoice can't be posted until then.
@@ -1264,6 +1291,10 @@ export default function NewOrder() {
           )}
         </div>
       </Modal>
+
+      {isPhone && (
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} />
+      )}
     </div>
   );
 }

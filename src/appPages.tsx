@@ -155,7 +155,7 @@ export const APP_PAGES = [
     ],
   },
   {
-    key: 'orders', label: 'Orders', category: 'Sell & Deliver', roles: ['admin', 'sales_rep'],
+    key: 'orders', label: 'Orders', category: 'Sell & Deliver', roles: ['admin', 'sales_rep', 'office'],
     routes: [
       { path: 'orders', element: <Orders /> },
       { path: 'orders/new', element: <NewOrder /> },
@@ -164,7 +164,7 @@ export const APP_PAGES = [
   },
   {
     // Drivers need delivery access, but only the office creates deliveries.
-    key: 'deliveries', label: 'Deliveries', category: 'Sell & Deliver', roles: ['admin', 'sales_rep', 'driver'],
+    key: 'deliveries', label: 'Deliveries', category: 'Sell & Deliver', roles: ['admin', 'sales_rep', 'driver', 'office'],
     routes: [
       { path: 'deliveries', element: <Deliveries /> },
       { path: 'deliveries/new', element: <NewDelivery />, roles: ['admin', 'sales_rep'] },
@@ -183,7 +183,7 @@ export const APP_PAGES = [
     routes: [{ path: 'delivery-remainders', element: <DeliveryRemainders /> }],
   },
   {
-    key: 'invoices', label: 'Chemical Invoices', category: 'Sell & Deliver', roles: ['admin', 'sales_rep'],
+    key: 'invoices', label: 'Chemical Invoices', category: 'Sell & Deliver', roles: ['admin', 'sales_rep', 'office'],
     routes: [
       { path: 'invoices', element: <Invoices /> },
       { path: 'invoices/:id', element: <InvoiceDetail routeArea="chemical" /> },
@@ -262,7 +262,7 @@ export const APP_PAGES = [
 
   // Customers & Fields
   {
-    key: 'customers', label: 'Customers', category: 'Customers & Fields', roles: ['admin', 'sales_rep'],
+    key: 'customers', label: 'Customers', category: 'Customers & Fields', roles: ['admin', 'sales_rep', 'office'],
     routes: [
       { path: 'customers', element: <Customers /> },
       { path: 'customers/:id', element: <CustomerDetail /> },
@@ -334,19 +334,19 @@ export const APP_PAGES = [
   // Money
   {
     // payment-allocation route removed — now served at /payments
-    key: 'payments', label: 'Record Payments', category: 'Money', roles: ['admin', 'sales_rep'],
+    key: 'payments', label: 'Record Payments', category: 'Money', roles: ['admin', 'sales_rep', 'office'],
     routes: [{ path: 'payments', element: <PaymentAllocation /> }],
   },
   {
-    key: 'accounts-receivable', label: 'Accounts Receivable', category: 'Money', roles: ['admin'],
+    key: 'accounts-receivable', label: 'Accounts Receivable', category: 'Money', roles: ['admin', 'office'],
     routes: [{ path: 'accounts-receivable', element: <AccountsReceivable /> }],
   },
   {
-    key: 'ar-aging', label: 'Aging & Statements', category: 'Money', roles: ['admin'],
+    key: 'ar-aging', label: 'Aging & Statements', category: 'Money', roles: ['admin', 'office'],
     routes: [{ path: 'ar-aging', element: <ARaging /> }],
   },
   {
-    key: 'prepay', label: 'Prepayments', category: 'Money', roles: ['admin'],
+    key: 'prepay', label: 'Prepayments', category: 'Money', roles: ['admin', 'office'],
     routes: [
       { path: 'prepay', element: <Prepay /> },
       // Kept for bookmarks; the former pages now live as query-addressable tabs.
@@ -355,7 +355,7 @@ export const APP_PAGES = [
     ],
   },
   {
-    key: 'customer-transactions', label: 'Customer Transactions', category: 'Money', roles: ['admin'],
+    key: 'customer-transactions', label: 'Customer Transactions', category: 'Money', roles: ['admin', 'office'],
     routes: [{ path: 'customer-transactions', element: <CustomerTransactionReview /> }],
   },
   {
@@ -389,7 +389,7 @@ export const APP_PAGES = [
     ],
   },
   {
-    key: 'payment-history', label: 'Payment History', category: 'Money', roles: ['admin'],
+    key: 'payment-history', label: 'Payment History', category: 'Money', roles: ['admin', 'office'],
     routes: [{ path: 'payment-history', element: <PaymentHistory /> }],
   },
 
@@ -480,17 +480,17 @@ export const APP_PAGES = [
     routes: [{ path: 'vendors', element: <Vendors /> }],
   },
   {
-    key: 'getting-started', label: 'Getting Started', category: 'Setup & Admin', roles: ['admin', 'sales_rep', 'driver', 'applicator'],
+    key: 'getting-started', label: 'Getting Started', category: 'Setup & Admin', roles: ['admin', 'sales_rep', 'driver', 'applicator', 'office'],
     routes: [{ path: 'getting-started', element: <GettingStarted /> }],
   },
 
   // No permission entry: open to every listed role, never on a deny list.
   {
-    key: 'team-board', roles: ['admin', 'sales_rep', 'applicator', 'driver'],
+    key: 'team-board', roles: ['admin', 'sales_rep', 'applicator', 'driver', 'office'],
     routes: [{ path: 'team-board', element: <TeamBoard /> }],
   },
   {
-    key: 'notifications', roles: ['admin', 'sales_rep', 'applicator', 'driver'],
+    key: 'notifications', roles: ['admin', 'sales_rep', 'applicator', 'driver', 'office'],
     routes: [{ path: 'notifications', element: <Notifications /> }],
   },
   {

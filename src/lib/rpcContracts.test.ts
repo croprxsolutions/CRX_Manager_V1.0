@@ -2765,6 +2765,7 @@ const MIGRATIONS_AWAITING_TYPE_REGENERATION = new Set<string>([
   '20270109100200',
   '20270109100300',
   '20270109100400',
+  '20270307210000', // Whole-group liquid weight review.
   '20270110110000', // Inactive rate-history cleanup: optional read argument, pending apply/type regeneration.
 ]);
 
@@ -2930,26 +2931,31 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
   return pending;
 }
 
-// No live or staging RPC currently needs this pre-generated-type bucket: live
-// names are present in the full snapshot, and the pending M4 functions are
-// explicitly retained in the staging schema overlay.
+// Pending migration-only RPCs keep explicit idempotency coverage until generated
+// client types or the schema overlay carry them.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
+  'cancel_order_with_notice', // 20270317140000. Prune once generated types cover this RPC.
+  'create_direct_order_with_credit_notice', // 20270315150000. The later New Order caller adds the generated types.
+  'send_direct_order_credit_notice', // 20270315150000. Prune once generated types cover this RPC.
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
+  'notify_saved_delivery_completion', // 20270315140000. Prune once generated types cover this RPC.
+  'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.
   // 20270119160000 (USE-2, local candidate): admin and sales-rep adjuvant list writer; replays through
   // _product_parent_replay and saves its receipt. Prune once the generated types carry it.
   'set_registration_adjuvants',
   // 20270130100000 (#1976, local candidate): the EPA batch fill's save; replays through _product_parent_replay and
   // commit_epa_proposal saves the receipt. Prune once the generated types carry it.
   'commit_epa_proposal_batch',
+  'approve_liquid_density_draft', // 20270307210000. Prune once generated types cover this RPC.
+  'submit_liquid_density_draft',
   // 20270203120000 (#1942, local candidate): re-emits the private completion body under its current name
   // (20270126110000 renamed it, so no generated type carries it yet); keyed by complete_delivery's p_idempotency_key.
   // Prune once the generated types carry it.
   '_complete_delivery_authorized_impl_20270122',
-  // 20270301180000 (M9, local candidate): refund paid outside CRX and returned (bounced) check; each requires its key
-  // and saves and binds its receipt. The screen PR adds the generated types and prunes these entries.
-  'record_outside_refund',
-  'record_returned_check',
+  // 20270323130000 (week 4 item 5, local candidate): admin-only setter of a sale's rep; check_idempotency_intent,
+  // save_idempotency and the replay receipt. Prune once the generated types carry it.
+  'set_order_salesman',
 ]);
 
 /**
@@ -2959,6 +2965,24 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _return_store_lot_allocation_20270315:
+    'private helper (20270409110000, A2): API-role EXECUTE is revoked; writes a return line\'s invoice-line parts only inside the keyed create_return, receive_return and issue_return_credit',
+  _return_price_from_invoice_lines_20270315:
+    'private helper (20270409110000, A2): API-role EXECUTE is revoked; re-prices an older order-price line only inside the keyed receive_return and issue_return_credit, under their line locks',
+  _return_pin_holds_20270317:
+    'private helper (20270409120000, X9): API-role EXECUTE is revoked; pins a return line\'s held units only inside the keyed create_return, receive_return and issue_return_credit (and the cancel trigger), under their line locks',
+  _return_restored_repin_20270317:
+    'returns update trigger (20270409120000, X9): API-role EXECUTE is revoked; re-pins a restored return\'s held units only when its deleted_at is cleared, under the order and line locks',
+  _return_frees_units_reprice_peers_20270317:
+    'returns update trigger (20270409120000, X9): API-role EXECUTE is revoked; re-prices the other open returns of a line only inside the keyed cancel_return and reject_return (or a return deleted), under the order and line locks',
+  // Booking confidence switch-on (local candidate 20270407100000): trigger functions, never RPCs.
+  _sync_booking_holds_on_status:
+    'AFTER UPDATE OF status row trigger on quotes moving into or out of sent/revised: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds), so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+  _sync_booking_holds_on_draw:
+    'AFTER INSERT/UPDATE/DELETE row trigger on quote_product_draws: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds) inside the keyed draw, cancel or void, so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+  // Audit 2026-11-30 on #2645 (local candidate 20270319120000): trigger function, never an RPC.
+  _quote_draws_bump_booking_version:
+    'AFTER ROW trigger on quote_product_draws: touches the open booking (updated_at, so its row_version moves) when a draw changes, inside the writer\'s own keyed transaction, so a replay of that writer touches nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   carry_last_size_document_reports:
     'membership update trigger (20270306170000): transfers reports inside the keyed move only, with API-role EXECUTE revoked',
   _process_brand_document_links:
@@ -2967,6 +2991,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'read-only workbook validation (20270306170000): invokes the private helper with the preview flag fixed to true, skipping every lock and write',
   carry_grouped_brand_document_links:
     'constraint trigger only (20270306170000): it runs on the protected mapping writes of the keyed grouping approval, with API-role EXECUTE revoked',
+  return_liquid_density_to_draft_for_brand:
+    'private trigger (20270307210000): changes density only inside the parent brand transaction, with API-role EXECUTE revoked',
   // Generated public-schema functions are not necessarily app-callable RPCs.
   _delivery_brand_event:
     "private SECURITY DEFINER delivery-brand history writer called within keyed brand workflows; live catalog denies EXECUTE to anon, authenticated, and service_role",
@@ -2979,9 +3005,19 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _sync_product_vendor_copy:
     "private product-copy synchronizer called by sync_product_vendor_from_links trigger; live catalog denies EXECUTE to anon, authenticated, and service_role",
 
+  // 20270323130000 (week 4 item 5, local candidate): trigger function, never an RPC.
+  _quote_rollover_rep_20270125:
+    'BEFORE INSERT row trigger on quotes: when rollover_quote_to_season\'s transaction-local marker names a source quote, records the new quote in quote_rollover_sources and fills a blank or inactive rep from the source; a retried rollover inserts a new quote, so nothing is written twice for one quote; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4a sales tax (local candidate 20270109100200): trigger function, never an RPC.
   _sales_tax_record_rate_20261231:
     'AFTER INSERT / UPDATE OF invoice_type row trigger on invoices: records a taxed sale\'s draft at the Settings rate once (ON CONFLICT DO NOTHING), and re-records only when a draft really switches type, so a replay writes nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+  // M4 commission settles on posting (local candidate 20270308140000): trigger function and its helper, never RPCs.
+  _settle_order_commission_20270306:
+    'helper of the invoice posting trigger and four commission writers: puts a sale\'s pending, unbatched commission rows whose stored base differs onto its profit after the posted standing discount, writing nothing when they already sit on it, so a replay is a no-op; every API-role EXECUTE is revoked',
+  _invoice_settles_commission_20270306:
+    'AFTER UPDATE OF status, deleted_at row trigger on chemical-sale invoices entering or leaving the posted set: calls _settle_order_commission_20270306, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+  _invoice_lines_settle_commission_20270306:
+    'AFTER INSERT statement trigger on invoice_items: for lines added to a posted chemical-sale or misc-charge invoice, calls _settle_order_commission_20270306, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4b standing discount (local candidate 20270109100100): trigger functions and their recompute helper, never RPCs.
   _recompute_standing_discount_20261231:
     'helper of the standing-discount triggers and set_invoice_standing_discount: records a draft\'s rate once (ON CONFLICT DO NOTHING) and rewrites its computed discount line and total, writing nothing when they are already right, so a replay is a no-op; every API-role EXECUTE is revoked',
@@ -2998,6 +3034,9 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   // KI-156 follow-up (local candidate 20270120150000): the below-cost wall, re-emitted; a trigger function, never an RPC.
   _enforce_below_cost_line:
     'BEFORE INSERT/UPDATE row trigger on order_items, invoice_items and quote_items: refuses a below-cost line or records its admin approval for the line being written; the calling RPC owns idempotency, Postgres refuses direct calls of a trigger function, and no browser role can EXECUTE it. Prune once the candidate is in the generated snapshot',
+  // #2617 (local candidate 20270315073100): the below-cost list check now writes the approvals of a marked reason.
+  _raise_below_cost_reason_list:
+    'DEFERRABLE INITIALLY DEFERRED constraint trigger on order_items, quote_items and invoice_items: at commit either refuses the save or, for a reason bound to the shown list, inserts one approval per surviving noted line and clears the note, so it runs once per transaction; the calling RPC owns idempotency, Postgres refuses direct calls of a trigger function, and EXECUTE is postgres and service_role only. Prune once the candidate is in the generated snapshot',
   // Sprayed jobs keep each product's EPA number (20261204120000).
   _job_epa_freeze:
     'internal helper called only by its trigger: marks a job sprayed and inserts one lock row per product on its lines ON CONFLICT DO NOTHING, so a replay inserts nothing; every API-role EXECUTE (incl. service_role) is revoked',
@@ -3129,10 +3168,16 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'AFTER INSERT/DELETE trigger on prepay_applications: recomputes one credit balance from its rows, now including M9 reversal lines (convergent, so a replay writes the same value); the calling RPC owns idempotency, Postgres refuses direct calls of a trigger function and M9 revokes API-role EXECUTE. Prune once the candidate is in the generated snapshot',
   _recompute_po_on_order_for_products:
     'internal convergent PO-cache recomputation helper; trigger parents own the transaction and direct browser EXECUTE is revoked',
+  _record_standard_delivery_assignment_notice:
+    'internal notice writer called only by create_delivery_with_items after it binds a fresh actor-specific receipt; every API-role EXECUTE is revoked',
+  _register_delivery_completion_notice:
+    'internal event registration called only by a fresh opted-in delivery completion using its bound receipt; every API-role EXECUTE is revoked',
   // Trigger-only helpers whose migrations are now at or below the live registry
   // high-water are absent from generated client types and this inventory. Keeping
   // dead exemptions would silently pre-suppress any future RPC reusing a name.
   _sync_job_holds: 'internal convergent hold-sync helper; direct client EXECUTE is revoked',
+  _send_dispatch_location_notice:
+    'internal notice writer called only for a fresh dispatch or removal using the existing actor-bound receipt; every API-role EXECUTE is revoked',
   _sync_planned_holds: 'internal convergent hold-sync helper called within parent transactions',
   _sync_quote_job_reservations: 'internal convergent reservation-sync helper called by parent RPCs',
   check_idempotency: 'idempotency infrastructure helper; mutation only purges an expired key',

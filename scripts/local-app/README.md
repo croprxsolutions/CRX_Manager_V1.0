@@ -17,24 +17,31 @@ launcher checks for port conflicts before changing anything and refuses any API/
 that checkout's gateway. If its saved credentials are missing but Docker data remains, it preserves that data
 and recommends a different uniquely named checkout path to request a fresh lane. If the new path still collides,
 choose another name. Do not run `docker compose down -v` to recover another checkout. Keep one owner per
-walkthrough checkout until the owner runs `stop`, including during a manual browser check. `rebuild` refuses
+walkthrough checkout until the owner runs `stop`. A successful `start` reserves the lane for the manual browser check. Stop it before running `test`, `seed` or `rebuild` in that checkout. `rebuild` also refuses
 while the walkthrough frontend is running. With the frontend stopped, it checks the Supabase CLI pair before
 resetting the verified test database and regenerates the gateway settings from the current checkout. Stop the lane
 before retiring its checkout. If a checkout was moved, use a fresh, uniquely named worktree. Its old settings
 still belong to the lane at the original path, where Docker keeps the saved data.
 
+After migrations it also loads `walkthrough-payment-fixtures.sql`: an invented farm, "Test Payment Farm (invented)",
+with two open invoices ($300 and $200), so Record Payments has something to pay. Rows that already exist, even if paid
+since, are kept on a later `seed`.
+
 Run the focused localhost-only feature proof with, for example,
 `node scripts/local-app/walkthrough.mjs test product-unit.spec.ts`. The command accepts one existing
 `*.spec.ts` file from `scripts/local-app/e2e/` and checks the checkout's recorded migrations match its test DB.
-It refuses the sales-only scenario. The product unit proof signs in, creates a liquid product with a gallon
+After a stop, it restarts the saved database, services and frontend. It refuses the sales-only scenario. The product unit proof signs in, creates a liquid product with a gallon
 inventory unit, and verifies those choices after reloading it. Close the app with
 `node scripts/local-app/walkthrough.mjs stop`. `status` shows the database build and the last browser test separately.
 The shared `app.mjs` copy, sales gauntlet and document-proof stack retain their existing names, ports, volumes and state.
 Each walkthrough's generated login, local keys and browser evidence stay under its ignored
 `scripts/local-app/.state/screen-walk/` folder. `last-test.json` records the spec, tested commit, whether there
-were uncommitted changes, database build, result and the checkout-relative path to the run's evidence folder.
+were uncommitted changes, a fingerprint of the staged, unstaged and untracked changes, the database build, result and the checkout-relative path to the run's evidence folder. The test refuses proof if the commit or fingerprint changes during the run.
+Keep the checkout unchanged for the entire run. The runner watches for file changes and compares snapshots before and after the test.
 At least one browser test must actually pass for the run to count. Use a passed record from a clean checkout
 at the candidate commit for PR proof. Keep credentials out of the handoff.
+
+The map-swap proof can opt into one fixed, non-secret Mapbox fixture string without editing any `.env` file: set `CRX_MAP_SWAP_FAKE_MAPBOX_TOKEN=pk.test-not-a-real-token` for the walkthrough `start`, `test`, and `stop` commands. The runner accepts this exact value only in the screen-walk lane, and the browser proof must route `api.mapbox.com` to its local PNG fixture. Unset it afterward. Normal local runs still set the token empty.
 
 ### Customer-document byte proof (separate test copy, KI-113)
 
@@ -84,7 +91,9 @@ be running. Confirm the original CLI job and its subprocesses for this checkout 
 `first-start.lock` to a dated `.stale` name. If you cannot establish that, use a fresh checkout and leave the old
 lane intact. After clearing a stale lock, run `status` and try `start` when resuming the walkthrough. The launcher
 requires `rebuild` only if the build record is missing or mismatched. If its frontend is still running, have the
-owner run `stop` first. A malformed lock is left intact for inspection. A brand-new checkout is
+owner run `stop` first. If `stop` cannot pass preflight, verify the checkout's walkthrough and commands have ended before
+renaming only its `manual-walkthrough` marker in the same state folder to a dated `.stale` name. If ownership is
+uncertain, leave the old lane intact and use a fresh checkout. A malformed lock is left intact for inspection. A brand-new checkout is
 safe only in a new, uniquely named folder: its lane (and Docker project) is derived from the folder path, so it has
 its own lock and resources. If the same folder was deleted and recreated while its Docker resources remain, use a new
 folder instead; the old lane is preserved for deliberate manual recovery.
@@ -137,14 +146,14 @@ database, so it proves nothing about migrations this checkout adds.
   the memory folder and every `.claude` folder return 403. The `.claude` rule is tied to this checkout's own
   path, so a checkout that lives under `.claude/worktrees/` still works and its parent's `.claude` stays out
   of reach because it is outside the checkout.
-- **Commands pass on no credentials.** Child programs get a short list of variables, not the whole shell.
-- **The frontend never reads a checkout's `.env`.** It sets the Supabase address and key itself, and sets
-  the Mapbox and Sentry values empty.
+- **Commands pass on no credentials.** Child programs get a short list of variables, not the whole shell. The only opt-in map test value is the fixed fake string documented above; the frontend server guard verifies that exact value.
+- **The frontend never reads a checkout's `.env`.** It sets the Supabase address and key itself, defaults Mapbox and Sentry values to empty, and accepts the documented fake Mapbox fixture string only for the screen-walk proof.
 - **The services have no way out.** They sit on a Docker network with no route off it. Only the gateway has
   a second network, which publishes only to `127.0.0.1`, and each start removes its default route.
   `rebuild` proves both are sealed before it restores anything.
-- **The browser cannot leave.** The Playwright config sends everything but `127.0.0.1` to a dead proxy, IP
-  addresses included, and the test fails if any request tries. It is separate from the staging config,
+- **The browser can reach only the walkthrough services and the USDA raster host.** Playwright sends all other
+  non-local requests to a dead proxy, IP addresses included, and the map proof checks the requested hosts.
+  Mapbox's fixed fake token is served by a local PNG route. This is separate from the staging config,
   which is unchanged.
 
 We do not use `supabase start`, because it publishes its ports on every network address.
@@ -162,8 +171,9 @@ list exactly. Trying that path for real needed these additions, all in the throw
 - **Each file gets one transaction,** as a live apply does. Some files assume it.
 - **Files keep the name live's ledger uses,** because later migrations look for it. The CLI stores what
   follows the version, so a workdir file is named `<version>_<whole file name>`.
-- **The baseline is decoded with `--with-live-rows`,** as the real-schema proofs do, so a migration whose
-  postcondition needs a live row (KI-85's active Main Warehouse) replays. Never use that flag for a real restore.
+- **The walkthrough restores the schema and invented reference fixtures.** KI-85 still needs an active row
+  named Main Warehouse. The walkthrough provides its own ID and code. The older local profiles decode the
+  baseline with `--with-live-rows` for their migration prerequisites. Never use that flag for a real restore.
 - **One-shot data fixes are recorded, never run.** They target live rows and this database has no other
   business rows. Each is recorded at its place in the order, because later migrations check for it and earlier ones
   check that nothing newer exists.

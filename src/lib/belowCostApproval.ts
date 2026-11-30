@@ -1,5 +1,5 @@
-import type { BelowCostApprovalDetail, BelowCostApprovalError } from '../types';
-export type { BelowCostApprovalDetail, BelowCostApprovalError } from '../types';
+import type { BelowCostApprovalDetail, BelowCostApprovalError, BelowCostLine } from '../types';
+export type { BelowCostApprovalDetail, BelowCostApprovalError, BelowCostLine } from '../types';
 
 const BELOW_COST_PREFIXES = {
   BELOW_COST_CONTEXT_REQUIRED: 'context',
@@ -38,6 +38,25 @@ function parseDetail(raw: string): BelowCostApprovalDetail | null {
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const detail = value as Record<string, unknown>;
+    const rawLines: unknown[] = Array.isArray(detail.lines) ? detail.lines : [];
+    const lines = rawLines.flatMap((line: unknown): BelowCostLine[] => {
+      if (!line || typeof line !== 'object') return [];
+      const row = line as Record<string, unknown>;
+      const price = nullableInteger(row.unit_price_cents);
+      const cost = nullableInteger(row.locked_unit_cost_cents);
+      const shortfall = nullableInteger(row.line_shortfall_cents);
+      const quantity = typeof row.quantity === 'number' && Number.isFinite(row.quantity) ? row.quantity : null;
+      return price !== null && cost !== null && shortfall !== null && quantity !== null
+        ? [{
+            product_name: nullableString(row.product_name),
+            unit_price_cents: price,
+            locked_unit_cost_cents: cost,
+            quantity,
+            line_shortfall_cents: shortfall,
+            per: row.per === 'line' ? 'line' : 'unit',
+          }]
+        : [];
+    });
     return {
       operation: nullableString(detail.operation),
       entity_type: nullableString(detail.entity_type),
@@ -72,6 +91,11 @@ function parseDetail(raw: string): BelowCostApprovalDetail | null {
               : [];
           })
         : [],
+      lines,
+      // A line the screen cannot show exactly (bad shape, or cents beyond JavaScript's safe range) still counts.
+      more_count: (nullableInteger(detail.more_count) ?? 0) + rawLines.length - lines.length,
+      total_shortfall_cents: nullableInteger(detail.total_shortfall_cents),
+      shown: typeof detail.shown === 'string' && /^[0-9a-f]{32}$/.test(detail.shown) ? detail.shown : null,
     };
   } catch {
     return null;
@@ -99,12 +123,6 @@ export function parseBelowCostApprovalError(error: unknown): BelowCostApprovalEr
 }
 
 const APPROVAL_NOTE_PREFIX = 'Below-cost approved:';
-
-function appendApprovalNote(notes: unknown, reason: string): string {
-  const base = typeof notes === 'string' ? notes.trim() : '';
-  const marker = `${APPROVAL_NOTE_PREFIX} ${reason.replace(/\s+/g, ' ').trim()}`;
-  return base ? `${base}\n${marker}` : marker;
-}
 
 function addReasonToJson(value: unknown, reason: string): unknown {
   if (Array.isArray(value)) {
@@ -140,17 +158,30 @@ export type BelowCostApprovalRunner = <T>(
   attempt: (reason: string | null, detail: BelowCostApprovalDetail | null) => PromiseLike<T>,
 ) => Promise<T>;
 
+/**
+ * The reason to send for an approval typed against `detail`: ends with " [shown:<fingerprint>]" when
+ * the refusal carried one, so the database saves only if the list is still the one shown (#2617).
+ */
+export function reasonBoundToShownList(reason: string, detail: BelowCostApprovalDetail | null): string {
+  return detail?.shown ? `${reason} [shown:${detail.shown}]` : reason;
+}
+
 /** Add a fresh approval reason using the authoritative wrapper's exact transport. */
 export function withBelowCostReason<T extends Record<string, unknown>>(
   operation: BelowCostOperation,
   args: T,
   reason: string | null,
 ): T {
+  if (operation === 'create_direct_order' || operation === 'bulk_import_order') {
+    // Order notes are saved where sales reps read them, so the reason (and its shown-list marker) travels in its own
+    // argument, and an older approval line is dropped from the notes so it cannot approve anything (#2742).
+    const notes = typeof args.p_notes === 'string' && args.p_notes.includes(APPROVAL_NOTE_PREFIX)
+      ? { ...args, p_notes: stripBelowCostApprovalNote(args.p_notes) }
+      : args;
+    return (reason ? { ...notes, p_below_cost_reason: reason } : notes) as T;
+  }
   if (!reason) return args;
   switch (operation) {
-    case 'create_direct_order':
-    case 'bulk_import_order':
-      return { ...args, p_notes: appendApprovalNote(args.p_notes, reason) } as T;
     case 'create_rush_order':
     case 'update_order_items':
     case 'price_order':
@@ -173,22 +204,25 @@ export function withBelowCostReason<T extends Record<string, unknown>>(
  * the request the key committed, and an intent-bound replay is refused. Returns the reason to send:
  * a fresh one is recorded for its key; without one, the key's earlier reason (or null) is reused.
  */
-export function createBelowCostReasonMemo(): (key: string, reason: string | null) => string | null {
+export function createBelowCostReasonMemo(): ((key: string, reason: string | null) => string | null) & { forget: (key: string) => void } {
   const approved = new Map<string, string>();
-  return (key, reason) => {
+  const reasonFor = (key: string, reason: string | null) => {
     if (reason) {
       approved.set(key, reason);
       return reason;
     }
     return approved.get(key) ?? null;
   };
+  // A refused or abandoned approval committed nothing, so it must not ride along on the next try (#2617).
+  return Object.assign(reasonFor, { forget: (key: string) => { approved.delete(key); } });
 }
 
 /** Remove the internal marker before order notes are rendered for a customer. */
 export function stripBelowCostApprovalNote(notes: string | null | undefined): string | null {
   if (!notes) return null;
   const visible = notes
-    .split('\n')
+    // PostgreSQL also ends a line at a lone carriage return, which a pasted or imported note can hold.
+    .split(/\r\n|\r|\n/)
     .filter((line) => !line.trimStart().startsWith(APPROVAL_NOTE_PREFIX))
     .join('\n')
     .trim();

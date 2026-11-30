@@ -10,8 +10,11 @@
 //
 // Mason can still let ONE named PR through: the merge refusal issues a 6-digit
 // code for that PR at its current head, and his chat message `taha override #<PR> <code>`
-// (taha-lane-prompt.mjs) turns it into a 24-hour override for that PR at that head
-// only: a later push needs a new code (Taha's review of #2303). When it is used the
+// (taha-lane-prompt.mjs) turns it into an override for that PR: 24 hours for a staging merge, later pushes included
+// (Mason, 2026-11-25); 30 minutes for a live apply, at the head it was issued for only. Except on a PR that changes the block's own wiring
+// (BLOCK_FILES_RE): there it covers only the head it was issued for, as agreed on #2303.
+// On a live apply it stands in for Taha only when Mason's line also says Taha is
+// unavailable (`... unavailable: <reason>`, Mason 2026-11-25). When it is used the
 // gate itself tells Taha on the PR, or refuses. An agent cannot mint a
 // working code: only a request this guard wrote counts. Same accepted residual as
 // coderabbit-skip-lib.mjs: an agent that runs the prompt hook by hand with a forged
@@ -26,6 +29,8 @@ import { ghApiRepoPath } from "./codex-push-lib.mjs";
 
 export const TAHA_LANE_CODE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const TAHA_LANE_OVERRIDE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// A live-apply override counts for 30 minutes, the same as READY_WINDOW_MS in migration-landing-gate-lib (Taha, PR 3).
+export const TAHA_APPLY_OVERRIDE_MAX_AGE_MS = 30 * 60 * 1000;
 const MAX_FILES = 250; // GitHub's compare can stop short silently; at this size, fail closed.
 const MAX_BYTES = 4096;
 
@@ -66,7 +71,61 @@ const LANE_FILE_PREFIXES = [
 const STRONG_LANE_WORDS = new Set(["quote", "quotes", "hold", "holds", "prepay", "prepayment", "prepayments", "booking", "bookings", "booked"]);
 
 // The block's own wiring: a PR that edits or unhooks it needs Mason's code too (Taha's review of #2303).
-const BLOCK_FILES_RE = /^(?:\.claude\/hooks\/(?:taha-lane-[\w.-]+|pr-merge-guard|merge-guard-launcher|prompt-router|sol-risk-lib)\.mjs|\.codex\/hooks\/production-action-guard\.mjs|\.claude\/settings\.json|\.codex\/hooks\.json)$/i;
+const BLOCK_FILES_RE = /^(?:\.claude\/hooks\/(?:taha-lane-[\w.-]+|pr-merge-guard|merge-guard-launcher|prompt-router|sol-risk-lib|migration-landing-gate-lib|migration-apply-lib|migration-apply-guard|teammate-comments-lib)\.mjs|scripts\/apply-migration-file\.mjs|\.codex\/hooks\/production-action-guard\.mjs|\.claude\/settings\.json|\.codex\/hooks\.json)$/i;
+/** The block's own wiring: needs Mason's code, but is not Taha's work to review (Mason, 2026-11-26). */
+export const isTahaGateWiring = (name) => BLOCK_FILES_RE.test(String(name ?? "").replace(/\\/g, "/"));
+// Only the lane block's launchers and settings are not his work (Taha's review of #2639, MED 2); its libraries define his
+// lane and his live-apply hold, so they still go to him (advisory Sol on #2639, MED 18). pr-merge-guard and the Codex
+// production-action-guard call his lane gate themselves, so they go to him too (Taha's delta at a9143eb27, MED 2).
+// Exported so the Taha ready bot and #2660's after-Sol labeller share one rule (Taha's delta at 979ddf01a).
+export const wiringOnly = (file) => isTahaGateWiring(file) &&
+  /(?:^|\/)(?:merge-guard-launcher|prompt-router|migration-apply-guard)\.mjs$|(?:^|\/)(?:settings|hooks)\.json$/.test(String(file ?? "").replace(/\\/g, "/"));
+
+// Mason, 2026-11-26 (#2451): a change to one of Taha's screens that only edits words people read (strings, JSX text,
+// comments) is not his work. True only when the changed lines, with those stripped, are the same code before and after.
+// Words are: a string given to a label-like name (label, title, placeholder…), JSX text between tags, and comments.
+// Every other string is code (a tab key or route can change behaviour), kept exactly, spaces included; so are
+// tool comments (@ts-…, eslint, @vite-ignore, webpack…) and line breaks. Each block of changed lines is compared
+// in place, so code moved from one spot to another is a change (Luna, PR 2 rounds 1–2).
+// A missing patch (GitHub leaves it out of big diffs) is not text-only.
+// shortcut: pattern matching, not a parser; an honest-mistake net like the SQL check, not a security boundary.
+const TEXT_TOKEN_RE = /((?<![\w$.-])(?:label|title|subtitle|placeholder|description|aria-label|alt|tooltip|helperText|emptyText|emptyMessage|heading)(?:=(?!=)|\s*:)\s*\{?\s*)(?:'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\$])*`)|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?<=[\w"'}])(?<!<(?:option|textarea)\b[^<>]*)>([^<>{}\n]*)(?=<\/)/g;
+// A JSX attribute (`label="…"`, no space before `=`) is words. An object's `label: '…'` is words only on a menu or
+// tab entry (a `path`, `to`, `href` or `key` on the same line); elsewhere it may be data the app saves
+// (Taha's review of #2639, HIGH 1: the prepay split default `{ label: '' }`).
+// The route or key must itself be written out as a string (`key: customer.id` is a saved row; advisory Sol on #2639, HIGH 9).
+const NAV_ENTRY_RE = /(?<![\w$.-])(?:path|to|href|key)\s*:\s*['"`]/;
+const lineAt = (text, at) => text.slice(text.lastIndexOf("\n", at) + 1).split("\n")[0];
+const TOOL_COMMENT_RE =/^\/\/\/|@|#__|\b(?:eslint|prettier|istanbul|webpack|vite|jsx|c8|v8|ts-)/i;
+function codeOnly(lines) {
+  const kept = [];
+  const keep = (m) => `\u0001${kept.push(m) - 1}\u0001`;
+  const text = lines.join("\n");
+  return text
+    .replace(TEXT_TOKEN_RE, (m, key, jsx, at) => key !== undefined ? (key.includes(":") && !NAV_ENTRY_RE.test(lineAt(text, at)) ? keep(m) : `${key.replace(/\s+/g, "")}S`) : jsx !== undefined ? ">"
+      : m.startsWith("/") ? (TOOL_COMMENT_RE.test(m) ? keep(m) : "") : keep(m))
+    .split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n")
+    .replace(/\u0001(\d+)\u0001/g, (_, i) => kept[Number(i)]);
+}
+export function isTextOnlyPatch(patch) {
+  if (typeof patch !== "string" || !patch.trim()) return false;
+  const blocks = [];
+  let block = null;
+  for (const line of patch.split(/\r?\n/)) {
+    const sign = line[0];
+    if (sign === "-" || sign === "+") {
+      if (!block || (sign === "-" && block.added.length)) blocks.push(block = { removed: [], added: [] });
+      (sign === "-" ? block.removed : block.added).push(line.slice(1));
+    } else if (sign !== "\\") block = null; // a context or @@ line ends the block; "\ No newline" does not
+  }
+  return blocks.length > 0 && blocks.every((b) => codeOnly(b.removed) === codeOnly(b.added));
+}
+
+// Money screens and customer documents: their wording is Taha's too (Taha's review of #2639, MED 1, and his
+// delta at a9143eb27: every money screen in his lane, so the named lane files below get no words-only pass either;
+// his delta at 82ef25520 added the commission and month-end pages; his delta at 979ddf01a the bill and commission split editors).
+const MONEY_DOC_RE = /^src\/(?:components\/(?:invoices|prepay|statements)\/|components\/orders\/(?:Sale|WhoPays|LineBillSplit)|components\/ui\/CommissionSplit|lib\/(?:invoice|statement|customerStatement)|pages\/(?:Invoice|Payment|Prepay|AR|AccountsReceivable|CommissionPayments|MonthEndClose))|(?:Pdf|Email)\.[jt]sx?$/i;
+const isMoneyScreen = (file) => MONEY_DOC_RE.test(file) || LANE_FILE_PREFIXES.some((p) => file.startsWith(p));
 
 /** True when this changed file is app or database code in Taha's lane (and not field billing), or the block itself. */
 export function isTahaLanePath(name) {
@@ -111,7 +170,8 @@ const TAHA_LANE_FUNCTIONS_RE = new RegExp("^_?(?:complete_delivery|start_and_com
   "|edit_delivery|fix_delivery|correct_delivery_brands|batch_cancel_deliveries|delivery_line_matches_order_line" +
   "|enforce_delivery_items_parent_lock|prebook_quick_delivery_inventory" +
   // Taha's review of #2408: read-only billing reports, the month lock, and NEW-setting triggers the write sweep missed.
-  "|get_customer_year_end_summary|get_batch_year_end_summaries|check_period_open|preview_finance_charges" +
+  // The customer year-end summaries are money statements and stay his (Taha's review of #2639, HIGH 2).
+  "|check_period_open|preview_finance_charges|get_customer_year_end_summary|get_batch_year_end_summaries" +
   "|get_sales_summary_report|get_sales_detail_report|get_gross_sales_report|get_profitability_report|financial_dashboard_summary" +
   "|bump_order_edit_version|prevent_oifa_edit_after_post|guard_order_reopen_inactive_product" +
   ")(?=_|$)|^_?get_ar_|accounting_period|credit_memo", "i");
@@ -142,6 +202,97 @@ export const TAHA_LANE_TABLES = [
 // writes the shared invoice tables). Every other lane table still counts there (Taha's review of #2382, HIGH 1);
 // "commissions" is here because Taha asked that #2260, which deletes a field invoice's commissions, keep passing.
 const FIELD_BILLING_TABLES = new Set(["invoices", "invoice_items", "invoice_shares", "invoice_line_shares", "commissions"]);
+// A migration named for a product's units that also converts the product's own units may take table locks and UPDATE
+// only the unit columns (unit_size, rate_unit) of order and quote lines, scoped by a WHERE (Mason, 2026-11-26: #2267 converted one product from mg to grams, its lines included, and locked what
+// it re-checks so nothing moved under it; a unit fix is not Taha's). Any other write to those tables (a status, a price,
+// a policy, a column, a delete) and every other lane table still count (Luna, PR 2 rounds 1 and 3).
+// A LOCK statement starts a statement; `IF lock THEN` is a variable (advisory Sol on PR 2, HIGH 4).
+// `lock := …` is a variable assignment, not a table lock (advisory Sol on #2639, HIGH 8).
+const UNIT_FIX_LOCK_RE = /(?<=(?:^|;|\b(?:begin|then|else|loop)\b|\$\$)\s*)lock\s+(?!:=)(?:table\s+)?[^;]*/gi;
+const updateOf = (tables) => new RegExp(String.raw`\bupdate\s+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(?:${tables})"?(?![\w$])(?:\s+(?:as\s+)?(?!set\b)\w+)?\s+set\s+`, "gi");
+const UNIT_LINE_UPDATE_RE = updateOf("order_items|quote_items");
+// The fix must convert the product itself in the same SQL, as #2267 did (Taha's review of #2639, MED 3).
+const PRODUCT_UPDATE_RE = updateOf("products");
+// Only the unit labels; the line quantity (total_units_needed) and prices stay his (Taha's review of #2639, LOW 1).
+const UNIT_COLUMN_RE = /^(?:unit_size|rate_unit)$/i;
+const ROW_LOCK_IN_RE = /\bfor\s+(?:no\s+key\s+)?(?:update|share|key\s+share)\b/i;
+// The first top-level stop word (`stop(word)`), `;` or unmatched `)` from i. Brackets are skipped, so EXTRACT(… FROM …)
+// and a WHERE inside a subquery do not count; strings and "quoted" names must already be blanked out.
+const scanTo = (s, i, stop) => {
+  for (let depth = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "(") depth++;
+    else if (c === ")") { if (!depth) return i; depth--; }
+    else if (c === ";" && !depth) return i;
+    else if (/[a-z_]/i.test(c) && !/[\w$]/.test(s[i - 1] ?? "")) {
+      const word = /^\w+/.exec(s.slice(i, i + 64))[0];
+      if (!depth && stop(word, i)) return i;
+      i += word.length - 1;
+    }
+  }
+  return i;
+};
+const afterDistinct = (s, i) => { let j = i - 1; while (j >= 0 && /\s/.test(s[j])) j--; return /(?:^|[^\w$])distinct$/i.test(s.slice(Math.max(0, j - 8), j + 1)); };
+// Where a SET list ends: a top-level WHERE, RETURNING or FROM; not IS DISTINCT FROM (Taha's review of #2639).
+const setEnd = (s, i) => scanTo(s, i, (w, at) => /^(?:where|returning)$/i.test(w) || (/^from$/i.test(w) && !afterDistinct(s, at)));
+const setColumns = (set) => {
+  const cols = [...set.matchAll(/(?:^|,)\s*"?(\w+)"?\s*=/g)].map((m) => m[1]);
+  // SET (a, b) = (...) tuple assignments (Luna, PR 2 round 4).
+  for (const m of set.matchAll(/(?:^|,)\s*\(([^()]*)\)\s*=/g)) cols.push(...m[1].split(",").map((c) => c.trim().replace(/"/g, "")));
+  return cols;
+};
+const unitOnlySet = (set) => { const cols = setColumns(set); return cols.length > 0 && cols.every((c) => UNIT_COLUMN_RE.test(c)) && !/\(\s*select\b/i.test(set); };
+// Blank out '...' literal contents (same length) so a WHERE or ; inside a string is not read as SQL (Luna, PR 2 round 4).
+// E'…' strings take backslash escapes, by the same rule withoutComments uses (an E not after a word character)
+// (Taha's delta at a9143eb27, LOW 5: E'g\'' must not run on into the next statement).
+// $tag$…$tag$ literals are blanked too, except a DO or AS body: that is code (the real #2267 unit fix runs inside
+// DO $$), so it is scanned, with its own inner literals blanked (Taha's delta at 82ef25520, LOW 7).
+// One left-to-right pass: whichever of ', E' or $tag$ opens first is blanked to its own end, so a '$$' string can't
+// open a dollar literal that hides the statements after it (Taha's delta at 979ddf01a, LOW 8).
+const maskStrings = (text) => {
+  const re = /(?<![\w$])\$(?:[A-Za-z_]\w*)?\$|(?<![\w$])[eE]'(?:\\[\s\S]|[^'\\]|'')*'|'(?:[^']|'')*'/g;
+  let out = "", at = 0, m;
+  while ((m = re.exec(text))) {
+    if (m[0].endsWith("'")) {
+      const q = m[0].indexOf("'");
+      out += text.slice(at, m.index) + `${m[0].slice(0, q)}'${" ".repeat(m[0].length - q - 2)}'`;
+      at = re.lastIndex;
+      continue;
+    }
+    const open = m.index + m[0].length, close = text.indexOf(m[0], open);
+    if (close < 0) continue; // an unclosed tag stays; literals after it are still blanked
+    const body = text.slice(open, close);
+    const code = /\b(?:do|as)\s*$/i.test(text.slice(Math.max(0, m.index - 12), m.index));
+    out += text.slice(at, open) + (code ? maskStrings(body) : " ".repeat(body.length));
+    at = close; re.lastIndex = close + m[0].length;
+  }
+  return out + text.slice(at);
+};
+// …and "quoted" names too, for the clause scanner (advisory Sol on #2639, HIGH 6: src."from").
+const maskNames = (text) => text.replace(/"(?:[^"]|"")*"/g, (s) => `"${"x".repeat(s.length - 2)}"`);
+const withoutUnitFix = (text) => {
+  const masked = maskStrings(text), bare = maskNames(masked);
+  // The product's own unit columns must be SET, not merely named in a WHERE (advisory Sol on #2639, HIGH 5).
+  if (![...masked.matchAll(PRODUCT_UPDATE_RE)].some((m) => { const from = m.index + m[0].length;
+    return setColumns(masked.slice(from, setEnd(bare, from))).some((c) => UNIT_COLUMN_RE.test(c)); })) return text;
+  const cuts = [...masked.matchAll(UNIT_FIX_LOCK_RE)].map((m) => [m.index, m.index + m[0].length]);
+  for (const m of masked.matchAll(UNIT_LINE_UPDATE_RE)) {
+    const from = m.index + m[0].length, set = setEnd(bare, from);
+    // The cut ends where this UPDATE ends (a CTE's closing bracket or `;`), so a write after it is still read (Codex bot on #2639).
+    const end = scanTo(bare, set, () => false);
+    // An unscoped UPDATE converts every line (Luna, PR 2 round 5): it needs its own top-level WHERE, not one in a subquery.
+    const where = scanTo(bare, set, (w) => /^where$/i.test(w));
+    if (unitOnlySet(masked.slice(from, set)) && where < end && !ROW_LOCK_IN_RE.test(masked.slice(m.index, end))) cuts.push([m.index, end]);
+  }
+  cuts.sort((a, b) => a[0] - b[0]);
+  let out = "", at = 0;
+  for (const [start, end] of cuts) { if (start >= at) out += text.slice(at, start); at = Math.max(at, end); }
+  return out + text.slice(at);
+};
+// "unit(s)" alone is too common a word to count (a delivery_units fix could be his).
+const UNIT_WORDS = new Set(["uom", "gram", "grams", "mg", "oz", "ounce", "ounces", "lb", "lbs", "pound", "pounds",
+  "gallon", "gallons", "quart", "quarts", "pint", "pints", "liter", "liters", "litre", "litres"]);
+const isProductUnitName = (name) => wordsOf(name).some((w) => UNIT_WORDS.has(w)) && !isLaneName(name);
 const tableRe = (tables) => String.raw`(?:"?public"?\s*\.\s*)?"?(?:${tables.join("|")})"?(?![\w$]|\s*\.)`;
 // "INTO" covers INSERT, MERGE and SELECT INTO; "ON" covers triggers, policies, indexes, grants and comments;
 // TABLE / ONLY / IF [NOT] EXISTS are optional fillers, and a list (TRUNCATE a, invoices) is read to its end (LOW 5).
@@ -220,11 +371,13 @@ function withoutComments(sql) {
 /**
  * True when this migration SQL touches Taha's lane; unreadable SQL (null) counts, so the block fails closed.
  * `fieldBilling`: the file is named for field billing, so writes to FIELD_BILLING_TABLES are Mason's.
+ * `productUnits`: the file is named for a product's units, so its table locks and UPDATEs of order and quote lines
+ * are not Taha's (Mason, 2026-11-26; withoutUnitFix).
  */
-export function isTahaLaneSql(sql, { fieldBilling = false } = {}) {
+export function isTahaLaneSql(sql, { fieldBilling = false, productUnits = false } = {}) {
   if (typeof sql !== "string") return true;
   const { write, read } = fieldBilling ? FIELD_RES : LANE_RES;
-  const text = withoutComments(sql);
+  const text = productUnits ? withoutUnitFix(withoutComments(sql)) : withoutComments(sql);
   // Second pass joins string pieces ('UPDATE ' || 'invoices …'), so dynamic SQL built in parts still counts.
   const joined = text.replace(/'\s*\|\|\s*'/g, "");
   if ([text, joined].some((t) => write.test(t) || PREBOOKED_RE.test(t) || PREBOOKED_MORE_RE.test(t) || PREBOOKED_RE.test(withoutParens(t)))) return true;
@@ -243,13 +396,17 @@ export function tahaLaneProblem({ files }) {
   if (files.length >= MAX_FILES) return { files: [], reason: `${files.length} changed files may be a cut-short list` };
   const hits = [];
   for (const entry of files) {
-    for (const name of [entry?.filename, entry?.previous_filename]) {
-      if (typeof name === "string" && isTahaLanePath(name) && !hits.includes(name)) hits.push(name);
-    }
     const name = entry?.filename;
+    // A label-only edit of an app file in his lane, not renamed (Mason, 2026-11-26, #2451).
+    // Only an edited file: adding or deleting one is code even when it holds only comments (advisory Sol on PR 2, MED 15).
+    const wordsOnly = entry?.status === "modified" && !entry?.previous_filename && typeof name === "string" && /^src\/.+\.[jt]sx?$/i.test(name) &&
+      !isTahaGateWiring(name) && !isMoneyScreen(name.replace(/\\/g, "/")) && isTextOnlyPatch(entry?.patch);
+    for (const n of wordsOnly ? [] : [entry?.filename, entry?.previous_filename]) {
+      if (typeof n === "string" && isTahaLanePath(n) && !hits.includes(n)) hits.push(n);
+    }
     // A migration named for field billing stays Mason's when it writes the shared invoice tables (Mason, 2026-11-23),
     // but the rest of its SQL is still read (Taha's review of #2382, HIGH 1).
-    if (entry && "sql" in entry && typeof name === "string" && !hits.includes(name) && isTahaLaneSql(entry.sql, { fieldBilling: isFieldBillingName(name) })) {
+    if (entry && "sql" in entry && typeof name === "string" && !hits.includes(name) && isTahaLaneSql(entry.sql, { fieldBilling: isFieldBillingName(name), productUnits: isProductUnitName(name) })) {
       hits.push(entry.sql === null ? `${name} (its SQL could not be read)` : name);
     }
   }
@@ -265,13 +422,18 @@ export function prFilesOnGitHub({ repo, gh, number, headSha }) {
   if (!repoPath || !Number.isInteger(number) || number < 1) return null;
   try {
     const rows = String(gh(["api", "--paginate", `${repoPath}/pulls/${number}/files?per_page=100`, "--jq",
-      '.[] | [.status, .filename, (.previous_filename // ""), ((.contents_url // "") | ([capture("[?&]ref=(?<r>[0-9a-f]{40})").r][0] // ""))] | @tsv']))
+      '.[] | [.status, .filename, (.previous_filename // ""), ((.contents_url // "") | ([capture("[?&]ref=(?<r>[0-9a-f]{40})").r][0] // "")), ' +
+      // Only app code files' patches are used; the rest would only fill the buffer (Taha's review of #2639, LOW 3).
+      '(if .status == "modified" and (.filename | test("^src/.+[.][jt]sx?$"; "i")) then (.patch // "") else "" end)] | @tsv']))
       .split(/\r?\n/).filter(Boolean).map((line) => line.split("\t"));
-    if (rows.some((r) => r.length < 2 || r.length > 4 || !r[1])) return null;
+    if (rows.some((r) => r.length < 2 || r.length > 5 || !r[1])) return null;
     // The whole list must be GitHub's answer for the pinned head, not a later push (advisory Sol on #2382).
     if (usableHead(headSha) && rows.some(([status, , , ref]) => status !== "removed" && ref && ref.toLowerCase() !== headSha.toLowerCase())) return null;
-    return rows.map(([status, filename, previous, ref = ""]) => {
+    return rows.map(([status, filename, previous, ref = "", patch = ""]) => {
       const entry = { filename, previous_filename: previous || undefined };
+      // The diff of an app file, for the label-only rule (@tsv escaped its line breaks).
+      // Only a patch GitHub read at the pinned head (advisory Sol on #2639, MED 16).
+      if (patch && /^src\//i.test(filename) && (!usableHead(headSha) || ref.toLowerCase() === headSha.toLowerCase())) Object.assign(entry, { status, patch: patch.replace(/\\(.)/g, (_, c) => ({ n: "\n", r: "\r", t: "\t" })[c] ?? c) });
       // Migrations, baselines and hand-run undo scripts are judged by their SQL at the head the merge is pinned to;
       // a removed or unreadable one, or one GitHub lists at another commit, counts as Taha's (Taha's review of #2382, LOW 7, LOW 8).
       // A SQL file moved out of the read folders counts as removed there (advisory Sol on #2382).
@@ -306,26 +468,164 @@ export const TAHA_ID = "50602678";
  * (`baseChangedAt`, ISO time or ""): a retarget keeps the head but changes the code that merges.
  */
 export function tahaApprovedHead(rows, headSha, baseChangedAt = "") {
-  if (!usableHead(headSha)) return false;
-  const verdict = (rows || []).filter((r) => String(r?.id || "") === TAHA_ID
-    && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r?.state)).at(-1);
-  if (verdict?.state !== "APPROVED" || String(verdict.commit || "").toLowerCase() !== headSha.toLowerCase()) return false;
-  if (!baseChangedAt) return true;
-  const approvedAt = Date.parse(verdict.at);
-  return Number.isFinite(approvedAt) && approvedAt > Date.parse(baseChangedAt);
+  return usableHead(headSha) && tahaApprovedCommit(rows, baseChangedAt) === headSha.toLowerCase();
 }
 
-/** Taha's reviews and the PR's base changes read from GitHub, fed to tahaApprovedHead. Any read error → false (refuse). */
+/** The commit Taha's standing Approve is on (lower case), under the same rules as tahaApprovedHead, or null. */
+export function tahaApprovedCommit(rows, baseChangedAt = "") {
+  const verdict = (rows || []).filter((r) => String(r?.id || "") === TAHA_ID
+    && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r?.state)).at(-1);
+  if (verdict?.state !== "APPROVED" || !usableHead(verdict.commit)) return null;
+  if (baseChangedAt) {
+    const approvedAt = Date.parse(verdict.at);
+    if (!(Number.isFinite(approvedAt) && approvedAt > Date.parse(baseChangedAt))) return null;
+  }
+  return verdict.commit.toLowerCase();
+}
+
+// Mason, 2026-11-25: Taha's Approve of an older commit still counts when the PR's own change is the same
+// now. Pushes that only catch up with staging, change only files under docs/, or restamp a migration (only its
+// own migration stamp changed, old -> new, in names and text; Luna r1) leave it so; any other change needs him again.
+// shortcut: a staging catch-up that changes how the PR's unchanged code behaves is not seen (Mason accepted, 2026-11-25).
+// shortcut: a file whose git mode alone changes keeps its blob sha and is not seen: the executable bit, or a file
+// turned into a symlink whose target path equals the file's old text. Accepted honest-mistake gap (Sol r2 LOW, Sol on the follow-ups).
+// Date-shaped (YYYYMMDDhhmmss, 2000-2099), never part of a decimal. Not \b: a stamp is followed by "_" in names.
+const STAMP_RE = /(?<!\d|\d\.)20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?!\d|\.\d)/g;
+const unstamped = (text) => String(text ?? "").replace(STAMP_RE, "<stamp>");
+const COMPARE_MAX_FILES = 300; // GitHub's compare lists at most 300 files: at that size, refuse.
+const MAX_CONTENT_READS = 20;
+const isNote = (name) => /^docs\//i.test(String(name ?? ""));
+const isMigration = (name) => /^supabase\/migrations\/[^/]+\.sql$/i.test(String(name ?? ""));
+// Only a migration's path loses its stamp (Sol: two differently dated code paths are different files).
+const pathKey = (name) => (isMigration(name) ? unstamped(name) : String(name));
+
+/** The PR's own changes (GitHub compare `files`) keyed by stamp-free path, docs/ left out; null when unusable. */
+export function ownChanges(files) {
+  if (!Array.isArray(files) || files.length >= COMPARE_MAX_FILES) return null;
+  const out = new Map();
+  for (const f of files) {
+    const name = String(f?.filename ?? "");
+    if (!name) return null;
+    if (isNote(name) && (!f.previous_filename || isNote(f.previous_filename))) continue;
+    const key = pathKey(name);
+    if (out.has(key)) return null;
+    const from = f.previous_filename ? `renamed from ${pathKey(f.previous_filename)}` : "";
+    out.set(key, { status: f.status === "removed" ? "removed" : `present ${from}`, sha: String(f.sha ?? "").toLowerCase(), name });
+  }
+  return out;
+}
+
+/** Old stamp -> new stamp, read off the PR's own files whose names differ only by stamp (the restamp); null when inconsistent. */
+export function restampMap(before, after) {
+  if (!before || !after) return null;
+  const map = new Map();
+  const moves = []; // [old, new] for every stamp in the PR's migration names, unchanged ones included
+  for (const [key, a] of before) {
+    const b = after.get(key);
+    // Only a migration file names a restamp (Luna r3: any other renamed file with a date in its name does not).
+    if (!b || !isMigration(a.name) || !isMigration(b.name)) continue;
+    const [x, y] = [String(a.name ?? "").match(STAMP_RE) || [], String(b.name ?? "").match(STAMP_RE) || []];
+    if (x.length !== y.length) return null;
+    for (let i = 0; i < x.length; i++) {
+      moves.push([x[i], y[i]]);
+      if (x[i] === y[i]) continue;
+      if (map.has(x[i]) && map.get(x[i]) !== y[i]) return null;
+      map.set(x[i], y[i]);
+    }
+  }
+  // A restamp that changes the order the PR's own migrations run in is a real change (restamp-migration.mjs refuses one; Sol r2).
+  const cmp = (p, q) => (p < q ? -1 : p > q ? 1 : 0);
+  if (moves.some(([x1, y1]) => moves.some(([x2, y2]) => cmp(x1, x2) !== cmp(y1, y2)))) return null;
+  return map;
+}
+
+/** [beforeBlob, afterBlob] pairs whose text must match once stamps are blanked; null when the change differs. */
+export function ownChangePairs(before, after) {
+  if (!before || !after) return null;
+  const pairs = [];
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    const a = before.get(key);
+    const b = after.get(key);
+    if (!a || !b || a.status !== b.status) return null;
+    if (a.sha === b.sha) continue;
+    if (a.status === "removed" || !usableHead(a.sha) || !usableHead(b.sha)) return null;
+    pairs.push([a.sha, b.sha]);
+  }
+  return pairs.length > MAX_CONTENT_READS ? null : pairs;
+}
+
+// Sol HIGH: a catch-up whose conflict resolution keeps the PR's copy of a file silently drops staging's change to
+// it, yet the PR's file is unchanged. So when the branch point moved, staging must not have touched any PR file.
+function stagingLeftOwnFilesAlone({ repoPath, gh, from, to, files }) {
+  if (!usableHead(from) || !usableHead(to)) return false;
+  if (from.toLowerCase() === to.toLowerCase()) return true;
+  const moved = JSON.parse(String(gh(["api", `${repoPath}/compare/${from}...${to}`, "--jq",
+    "{status, files: (if .files == null then null else [.files[] | .filename, (.previous_filename // empty)] end), count: (.files // [] | length)}"])));
+  if (moved?.status !== "ahead" || !Array.isArray(moved.files) || moved.count >= COMPARE_MAX_FILES) return false;
+  const own = new Set(files.filter((f) => !isNote(f.filename) || (f.previous_filename && !isNote(f.previous_filename)))
+    .flatMap((f) => [f.filename, f.previous_filename].filter(Boolean)));
+  return !moved.files.some((name) => own.has(name));
+}
+
+function sameOwnChange({ repoPath, gh, pullRequest, from, to }) {
+  const base = String(gh(["api", `${repoPath}/pulls/${pullRequest}`, "--jq", ".base.ref"])).trim();
+  if (!/^[\w.-]+(?:\/[\w.-]+)*$/.test(base)) return false;
+  // base...commit is the PR's own diff at that commit (against where it branched off the base).
+  // A reply without `files` is unusable (null), never an empty change (Sol).
+  const compare = (commit) => JSON.parse(String(gh(["api", `${repoPath}/compare/${base}...${commit}`, "--jq",
+    "{mb: .merge_base_commit.sha, files: (if .files == null then null else [.files[] | {filename, status, sha, previous_filename}] end)}"])));
+  const [old, now] = [compare(from), compare(to)];
+  const [before, after] = [ownChanges(old?.files), ownChanges(now?.files)];
+  const pairs = ownChangePairs(before, after);
+  const restamps = restampMap(before, after);
+  if (!pairs || !restamps) return false;
+  if (!stagingLeftOwnFilesAlone({ repoPath, gh, from: old.mb, to: now.mb, files: [...old.files, ...now.files] })) return false;
+  const bytes = (sha) => Buffer.from(String(gh(["api", `${repoPath}/git/blobs/${sha}`, "--jq", ".content"])).replace(/\s+/g, ""), "base64");
+  // Only the PR's own restamp may differ in text (Luna r1: any other date-shaped number is a real change),
+  // and only in real UTF-8 text; anything else must match byte for byte.
+  // ignoreBOM keeps a byte-order mark in the text, so adding or dropping one is a change like any other byte (Sol r2).
+  const text = (buf) => { try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf); } catch { return null; } };
+  // shortcut: a code value equal to the PR's own migration stamp, moved in step with the restamp, carries over;
+  // real restamps rewrite bare stamp mentions in src/ and scripts/ comments (#2557), so all files are normalized
+  // (Luna r2, refuted; tighten only if a real code value ever matches a migration stamp).
+  const restamped = (t) => t.replace(STAMP_RE, (s) => restamps.get(s) ?? s);
+  return pairs.every(([a, b]) => {
+    const [x, y] = [bytes(a), bytes(b)];
+    const [tx, ty] = [text(x), text(y)];
+    return tx !== null && ty !== null ? restamped(tx) === restamped(ty) : x.equals(y);
+  });
+}
+
+/**
+ * Taha's reviews and the PR's base changes read from GitHub: his standing Approve of this head, or of an older
+ * commit whose own change is the same (sameOwnChange). Any read error → false (refuse).
+ */
+// The repo's rulesets dismiss stale reviews on every push, so GitHub lists an Approve of an older commit as
+// DISMISSED. Those, and only those, still count as his Approve here: the timeline records them as an
+// approval dismissed by a push (a commit) with no message; a person dismissing one must give a message.
+export function pushDismissedApprovals(events) {
+  return new Set((events || []).filter((e) => e?.event === "review_dismissed" && e.state === "approved" && !e.message
+    && usableHead(e.commit) && /^\d+$/.test(String(e.review ?? ""))).map((e) => String(e.review)));
+}
+
 export function tahaApprovedOnGitHub({ repo, gh, pullRequest, headSha }) {
   const repoPath = ghApiRepoPath(repo);
-  if (!repoPath || !usablePr(pullRequest)) return false;
+  if (!repoPath || !usablePr(pullRequest) || !usableHead(headSha)) return false;
   try {
+    const events = String(gh(["api", "--paginate", `${repoPath}/issues/${pullRequest}/timeline?per_page=100`, "--jq",
+      '.[] | select(.event == "base_ref_changed" or .event == "automatic_base_change_succeeded" or .event == "review_dismissed") | ' +
+      '[.event, (.created_at // ""), (.dismissed_review.review_id // "" | tostring), (.dismissed_review.state // ""), ' +
+      '(.dismissed_review.dismissal_message // ""), (.dismissed_review.dismissal_commit_id // "")] | @tsv'])).split(/\r?\n/).filter(Boolean)
+      .map((line) => { const [event, at, review, state, message, commit] = line.split("\t"); return { event, at, review, state, message, commit }; });
+    const baseChangedAt = events.filter((e) => e.event !== "review_dismissed").map((e) => e.at).filter(Boolean).sort().at(-1) || "";
+    const pushDismissed = pushDismissedApprovals(events);
     const rows = String(gh(["api", "--paginate", `${repoPath}/pulls/${pullRequest}/reviews?per_page=100`, "--jq",
-      '.[] | [(.user.id // "" | tostring), .state, (.commit_id // ""), (.submitted_at // "")] | @tsv'])).split(/\r?\n/).filter(Boolean)
-      .map((line) => { const [id, state, commit, at] = line.split("\t"); return { id, state, commit, at }; });
-    const baseChangedAt = String(gh(["api", "--paginate", `${repoPath}/issues/${pullRequest}/timeline?per_page=100`, "--jq",
-      '.[] | select(.event == "base_ref_changed" or .event == "automatic_base_change_succeeded") | .created_at'])).split(/\r?\n/).filter(Boolean).sort().at(-1) || "";
-    return tahaApprovedHead(rows, headSha, baseChangedAt);
+      '.[] | [(.user.id // "" | tostring), .state, (.commit_id // ""), (.submitted_at // ""), (.id // "" | tostring)] | @tsv'])).split(/\r?\n/).filter(Boolean)
+      .map((line) => { const [id, state, commit, at, review] = line.split("\t");
+        return { id, state: state === "DISMISSED" && pushDismissed.has(review) ? "APPROVED" : state, commit, at }; });
+    const approved = tahaApprovedCommit(rows, baseChangedAt);
+    if (!approved) return false;
+    return approved === headSha.toLowerCase() || sameOwnChange({ repoPath, gh, pullRequest, from: approved, to: headSha });
   } catch { return false; }
 }
 
@@ -352,7 +652,7 @@ const live = (data, maxAge, now) => {
  * request for the same PR and head, else writes a new one to every folder in
  * `dirs`. null when none could be saved (the refusal then says so; the block holds).
  */
-export function issueTahaLaneCode({ dirs, pullRequest, headSha, now = Date.now(), newCode = () => String(randomInt(0, 1_000_000)).padStart(6, "0") }) {
+export function issueTahaLaneCode({ dirs, pullRequest, headSha, kind = "merge", now = Date.now(), newCode = () => String(randomInt(0, 1_000_000)).padStart(6, "0") }) {
   if (!usablePr(pullRequest) || !usableHead(headSha)) return null;
   headSha = headSha.toLowerCase();
   for (const dir of dirs || []) {
@@ -361,11 +661,12 @@ export function issueTahaLaneCode({ dirs, pullRequest, headSha, now = Date.now()
     for (const n of names) {
       if (!/^taha-lane-request-\d{6}\.json$/.test(n)) continue;
       const data = readSmall(path.join(dir, n));
-      if (data?.pullRequest === pullRequest && data?.headSha === headSha && live(data, TAHA_LANE_CODE_MAX_AGE_MS, now)) return data.code;
+      if (data?.pullRequest === pullRequest && data?.headSha === headSha && (data?.kind ?? "merge") === kind && live(data, TAHA_LANE_CODE_MAX_AGE_MS, now)) return data.code;
     }
   }
   const code = newCode();
-  const payload = { pullRequest, headSha, code, issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + TAHA_LANE_CODE_MAX_AGE_MS).toISOString() };
+  // `kind` (Sol, PR 1): only a code a live-apply refusal issued can become a live-apply override.
+  const payload = { pullRequest, headSha, code, kind, issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + TAHA_LANE_CODE_MAX_AGE_MS).toISOString() };
   let wrote = 0;
   for (const dir of dirs || []) {
     try {
@@ -379,20 +680,22 @@ export function issueTahaLaneCode({ dirs, pullRequest, headSha, now = Date.now()
 }
 
 // The WHOLE message must be the command, naming the PR Mason means (a phone may capitalise it or add a period).
-const COMMAND_RE = /^\s*taha\s+override\s+#(\d{1,7})\s+(\d{6})\s*[.!]?\s*$/i;
-/** { pullRequest, code } when the whole message is `taha override #<PR> <code>`, else null. */
+// An optional `unavailable: <reason>` (one line) records that Mason has said Taha is unavailable.
+const COMMAND_RE = /^\s*taha\s+override\s+#(\d{1,7})\s+(\d{6})(?:\s+unavailable:[ \t]*([^\s\u2028\u2029][^\r\n\u2028\u2029]{0,199}?))?\s*[.!]?\s*$/i;
+/** { pullRequest, code } (plus `tahaUnavailable` when it says why Taha can't) when the whole message is the command, else null. */
 export const tahaOverrideCommand = (reply) => {
   const m = COMMAND_RE.exec(String(reply ?? ""));
-  return m ? { pullRequest: Number(m[1]), code: m[2] } : null;
+  if (!m || (m[3] && !/[\p{L}\p{N}]/u.test(m[3]))) return null; // a reason of punctuation alone says nothing (Sol, PR 1)
+  return m[3] ? { pullRequest: Number(m[1]), code: m[2], tahaUnavailable: m[3].trim() } : { pullRequest: Number(m[1]), code: m[2] };
 };
 /** True when the message mentions the command but is not exactly it. */
 export const tahaOverrideAttempt = (reply) => !tahaOverrideCommand(reply) && /\btaha\s+override\b/i.test(String(reply ?? ""));
 
 /**
- * Turn Mason's code into a 24-hour override for the PR and head it was issued
+ * Turn Mason's code into an override (24 hours for a staging merge, 30 minutes for a live apply) for the PR and head it was issued
  * for. The PR he named must be that PR. Returns { ok: true, payload } or { ok: false, reason }.
  */
-export function recordTahaLaneOverride({ dirs, pullRequest, code, now = Date.now() }) {
+export function recordTahaLaneOverride({ dirs, pullRequest, code, tahaUnavailable, now = Date.now() }) {
   if (!/^\d{6}$/.test(String(code ?? ""))) return { ok: false, reason: "the code is not 6 digits" };
   if (!usablePr(pullRequest)) return { ok: false, reason: "the message names no PR" };
   let request = null;
@@ -402,7 +705,12 @@ export function recordTahaLaneOverride({ dirs, pullRequest, code, now = Date.now
   }
   if (!request) return { ok: false, reason: `no live merge-block code ${code} was found (it may be mistyped, used, or more than 24 hours old)` };
   if (request.pullRequest !== pullRequest) return { ok: false, reason: `code ${code} was issued for #${request.pullRequest}, not #${pullRequest}` };
-  const payload = { pullRequest: request.pullRequest, headSha: request.headSha, code, issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + TAHA_LANE_OVERRIDE_MAX_AGE_MS).toISOString() };
+  const unavailable = typeof tahaUnavailable === "string" && tahaUnavailable.trim();
+  if (unavailable && request.kind !== "apply") return { ok: false, reason: `code ${code} came from a staging merge refusal; "unavailable:" needs the code a live-apply refusal gives` };
+  const kind = request.kind === "apply" ? "apply" : "merge";
+  const maxAge = kind === "apply" ? TAHA_APPLY_OVERRIDE_MAX_AGE_MS : TAHA_LANE_OVERRIDE_MAX_AGE_MS;
+  const payload = { pullRequest: request.pullRequest, headSha: request.headSha, code, kind, issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + maxAge).toISOString(),
+    ...(unavailable ? { tahaUnavailable: unavailable.slice(0, 200) } : {}) };
   let wrote = 0;
   for (const dir of dirs || []) {
     try {
@@ -415,20 +723,43 @@ export function recordTahaLaneOverride({ dirs, pullRequest, code, now = Date.now
   return wrote ? { ok: true, payload } : { ok: false, reason: "the override could not be saved" };
 }
 
-/** Mason's live override for this PR at exactly this head, or null. */
-export function findTahaLaneOverride({ dirs, pullRequest, headSha, now = Date.now() }) {
-  if (!usablePr(pullRequest) || !usableHead(headSha)) return null;
+/**
+ * Mason's live override for this PR, or null. For a staging merge it covers every later push to the PR for its 24 hours
+ * (a live apply's lasts 30 minutes and covers one head; see findTahaUnavailableOverride)
+ * (Mason, 2026-11-25: one message per PR, not per commit), unless `oneHead`: then only `headSha`.
+ */
+export function findTahaLaneOverride({ dirs, pullRequest, headSha, oneHead = false, accept = () => true, now = Date.now() }) {
+  if (!usablePr(pullRequest)) return null;
+  if (oneHead && !usableHead(headSha)) return null;
   for (const dir of dirs || []) {
     const data = readSmall(path.join(dir, overrideName(pullRequest)));
-    if (data?.pullRequest === pullRequest && data?.headSha === headSha.toLowerCase() && live(data, TAHA_LANE_OVERRIDE_MAX_AGE_MS, now)) return data;
+    if (data?.pullRequest === pullRequest && usableHead(data?.headSha) && live(data, TAHA_LANE_OVERRIDE_MAX_AGE_MS, now) &&
+      (!oneHead || data.headSha.toLowerCase() === headSha.toLowerCase()) && accept(data)) return data;
   }
   return null;
 }
 
-function markTahaTold({ dirs, override }) {
+/**
+ * The override a live apply may use in place of Taha: only one where Mason said Taha is unavailable (Mason, 2026-11-25),
+ * and only for the head it was issued for (the 24-hour carry over pushes is for staging merges; Luna, PR 1 round 1).
+ */
+export function findTahaUnavailableOverride({ dirs, pullRequest, headSha, now = Date.now() }) {
+  return findTahaLaneOverride({ dirs, pullRequest, headSha, oneHead: true, now,
+    accept: (data) => data.kind === "apply" && typeof data.tahaUnavailable === "string" && Boolean(data.tahaUnavailable.trim()) &&
+      live(data, TAHA_APPLY_OVERRIDE_MAX_AGE_MS, now) });
+}
+
+/** Records on the override that Taha was told (tahaToldAt for a merge; tahaToldApplyFor, the migrations, for a live apply). */
+export function markTahaTold({ dirs, override, field = "tahaToldAt", value = new Date().toISOString() }) {
   for (const dir of dirs || []) {
     const file = path.join(dir, overrideName(override.pullRequest));
-    try { if (existsSync(file)) writeFileSync(file, `${JSON.stringify({ ...override, tahaToldAt: new Date().toISOString() }, null, 2)}\n`, "utf8"); } catch { /* the next try posts again */ }
+    try {
+      // Re-read: a newer override (another code) is left alone, and earlier receipts are kept (Sol, PR 1).
+      const current = readSmall(file);
+      if (current?.code !== override.code || current?.headSha !== override.headSha) continue;
+      const merged = Array.isArray(value) ? [...new Set([...(Array.isArray(current[field]) ? current[field] : []), ...value])] : value;
+      writeFileSync(file, `${JSON.stringify({ ...current, [field]: merged }, null, 2)}\n`, "utf8");
+    } catch { /* the next try posts again */ }
   }
 }
 
@@ -443,14 +774,15 @@ export function tellTahaOnGitHub({ repo, gh, pullRequest, body }) {
 
 /**
  * The merge gates' single call: null when the merge may go on, otherwise the
- * refusal text. `tahaApproved()` true (Taha signed off on this head) lets it through.
- * With Mason's override for this PR and head, `tellTaha(body)`
+ * refusal text. `tahaApproved()` true (Taha's Approve stands for this head) lets it through.
+ * With Mason's override for this PR (any head, 24 hours; only its own head when the PR changes the
+ * block's wiring, #2303), `tellTaha(body)`
  * must post the PR comment first (once per override); if it can't, the merge is refused.
  */
 export function tahaLaneGate({ prefix, pullRequest, headSha, files, dirs, now = Date.now(), tellTaha = () => false, tahaApproved = () => false, notice = () => {} }) {
   const problem = tahaLaneProblem({ files });
   if (!problem) return null;
-  // Taha's Approve on this exact head lets lane code through. Not an unreadable file list, a migration
+  // Taha's standing Approve (tahaApprovedOnGitHub) lets lane code through. Not an unreadable file list, a migration
   // whose SQL could not be read, or the block's own files.
   // Unreadable SQL is checked on the raw entries: a lane-named migration is listed by name, never with the suffix (Astra, 2026-11-24).
   const unreadableSql = !Array.isArray(files) || files.some((e) => e && "sql" in e && e.sql === null);
@@ -458,10 +790,12 @@ export function tahaLaneGate({ prefix, pullRequest, headSha, files, dirs, now = 
     notice(`${prefix}: TAHA LANE: Taha approved #${pullRequest} at ${String(headSha).slice(0, 12)}; it may go on to the next gate.\n`);
     return null;
   }
-  const override = findTahaLaneOverride({ dirs, pullRequest, headSha, now });
+  // An unreadable or cut-short list can't show it leaves the wiring alone, so it gets the one-head rule too.
+  const wiring = !problem.files.length || problem.files.some((f) => BLOCK_FILES_RE.test(f));
+  const override = findTahaLaneOverride({ dirs, pullRequest, headSha, oneHead: wiring, now });
   if (override) {
     if (!override.tahaToldAt) {
-      const body = `@TahaKhanAbdalli Mason's override of the Taha lane block was used for a merge attempt on this PR at \`${override.headSha}\` ` +
+      const body = `@TahaKhanAbdalli Mason's override of the Taha lane block was used for a merge attempt on this PR at \`${String(headSha).toLowerCase()}\` ` +
         `(his code ${override.code}, valid until ${override.expiresAt}). The other merge checks still apply, so this attempt may still be refused; ` +
         `the PR's own merged state is the record of whether it landed. It ${problem.reason}.`;
       if (!tellTaha(body)) {
@@ -469,16 +803,16 @@ export function tahaLaneGate({ prefix, pullRequest, headSha, files, dirs, now = 
       }
       markTahaTold({ dirs, override });
     }
-    notice(`${prefix}: TAHA LANE OVERRIDDEN BY MASON for #${pullRequest} at ${override.headSha}; Taha was told on the PR.\n`);
+    notice(`${prefix}: TAHA LANE OVERRIDDEN BY MASON for #${pullRequest} at ${String(headSha).slice(0, 12)}; Taha was told on the PR.\n`);
     return null;
   }
   const code = issueTahaLaneCode({ dirs, pullRequest, headSha, now });
   return `${prefix}: TAHA LANE BLOCK — #${pullRequest || "?"} is refused because ${problem.reason}. ` +
     "Agents never merge in Taha's areas (quotes, bookings, purchasing holds, chemical invoices and billing) without Taha's " +
-    "GitHub Approve on this exact commit, and never change this block without Mason's code (Mason, 2026-11-22 and 2026-11-24). " +
+    "GitHub Approve (it carries over pushes that only catch up with staging, change only docs/ or restamp a migration), and never change this block without Mason's code (Mason, 2026-11-22 and 2026-11-24). " +
     `Request his review (gh pr edit ${pullRequest || "<n>"} --add-reviewer TahaKhanAbdalli) and wait for his Approve. ` +
     (code
       ? `Only if Mason wants it merged anyway: tell him why in one line and ask him to send, as a message of its own: taha override #${pullRequest} ${code} ` +
-        "(it covers this PR at its current commit only; a new push needs a new code)"
+        (wiring ? "(it covers this PR at this commit only, because it changes this block's own files)" : "(it covers this PR, later pushes included, for 24 hours)")
       : "The override code could not be saved, so only Taha can land it.");
 }

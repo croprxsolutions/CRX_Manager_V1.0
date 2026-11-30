@@ -1,0 +1,3 @@
+## 2026-11-30 — Customer Transactions shows returned checks
+
+`supabase/migrations/20270408110000_transaction_review_returned_checks.sql` adds a "Returned Check" row to Customer Transaction Review for every bounced check recorded through M9, putting back what the check had paid on invoices, so a bounced check no longer shows its debt as paid: over the same dates the review now moves exactly as A/R, the invoices and the customer statement do (the review still starts its window at zero, as before). Record: `docs/reference/migrations.d/20270408110000_transaction_review_returned_checks.md`. Proof: the real-schema prover on a local migrated database. Not applied to staging or live by this change.

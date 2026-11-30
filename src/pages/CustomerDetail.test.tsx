@@ -492,7 +492,11 @@ describe('CustomerDetail stale whole-record save', () => {
     // The fake server caps every reply at 1,000 rows like the real one. 1,010 orders,
     // one $10.00 line each: one unpaged read of either table stopped at 1,000.
     const total = SERVER_ROW_CAP + 10;
-    const orders = Array.from({ length: total }, (_, i) => ({ id: `order-${String(i).padStart(4, '0')}`, customer_id: 'customer-1', deleted_at: null }));
+    // Orders now open on page load, so each row carries what the Orders list shows.
+    const orders = Array.from({ length: total }, (_, i) => ({
+      id: `order-${String(i).padStart(4, '0')}`, customer_id: 'customer-1', deleted_at: null,
+      order_number: `ORD-${i}`, status: 'confirmed', total_price: 10, order_date: '2026-03-01',
+    }));
     const lines = orders.map((o, i) => ({
       id: `line-${String(i).padStart(4, '0')}`, order_id: o.id, product_name: 'Roundup', price_per_unit: 10,
       total_units_needed: 1, total_price: 10, quantity_delivered: 1, section_name: null,
@@ -552,6 +556,58 @@ describe('CustomerDetail stale whole-record save', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
     expect(await screen.findByText('Financials could not be loaded. Reload the page to try again.')).toBeInTheDocument();
     expect(screen.queryByText('Outstanding')).not.toBeInTheDocument();
+  });
+
+  describe('a sales rep (X8: own customers by commission split)', () => {
+    afterEach(() => { mockProfile.current = { id: 'admin-1', role: 'admin', full_name: 'Admin' }; });
+
+    function repFinancials(reply: { data: unknown; error: unknown }) {
+      mockProfile.current = { id: 'rep-1', role: 'sales_rep', full_name: 'Rep One' };
+      mockFrom.mockImplementation((table: string) => {
+        if (table === 'customers') return customerQuery(() => original);
+        return query({ data: [], error: null });
+      });
+      mockRpc.mockImplementation((name: string) => {
+        if (name === 'get_customer_ar_aging') return Promise.resolve(reply);
+        if (name === 'get_ar_aging') return { eq: () => Promise.resolve({ data: null, error: { message: 'Permission denied: requires admin role' } }) };
+        return Promise.resolve({ data: [], error: null });
+      });
+    }
+
+    it("sees an own customer's balance and aging, not the load error", async () => {
+      repFinancials({ data: [{ customer_id: 'customer-1', farm_name: 'Original Farm', current_amount: 1000, days_30: 250, days_60: 0, days_90: 0, over_90: 0, total_outstanding: 1250, prepay_balance_cents: 0, open_credit_cents: 0, unavailable_reason: null }], error: null });
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('$1,250.00')).toBeInTheDocument();
+      expect(screen.getByText('Aging')).toBeInTheDocument();
+      expect(screen.queryByText('Financials could not be loaded. Reload the page to try again.')).not.toBeInTheDocument();
+      expect(mockRpc).toHaveBeenCalledWith('get_customer_ar_aging', { p_customer_id: 'customer-1' });
+      expect(mockRpc).not.toHaveBeenCalledWith('get_ar_aging', expect.anything());
+    });
+
+    it("on another rep's customer says the balance is not shown, not the load error and not $0", async () => {
+      repFinancials({ data: null, error: { message: 'CUSTOMER_SCOPE_DENIED', code: 'P0001' } });
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Not shown')).toBeInTheDocument();
+      expect(screen.getByText("Shown to the reps on this customer's commission split and to admins")).toBeInTheDocument();
+      expect(screen.queryByText('Financials could not be loaded. Reload the page to try again.')).not.toBeInTheDocument();
+      expect(screen.getByText('Outstanding').parentElement?.textContent).not.toContain('$');
+      expect(screen.queryByText('Credit Utilization')).not.toBeInTheDocument();
+    });
+
+    it('still says the financials could not be loaded when the read fails for another reason', async () => {
+      repFinancials({ data: null, error: { message: 'boom' } });
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Financials could not be loaded. Reload the page to try again.')).toBeInTheDocument();
+    });
   });
 
   it('reloads the financials tab when the route switches customers without remounting the page', async () => {
@@ -1291,11 +1347,11 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
   }
 
   /**
-   * Fill in and submit the real modal. The page's trigger and the modal's own
-   * submit are both labelled "Log Call", so the submit is taken from the dialog.
+   * Fill in and submit the real modal. The page's trigger reads "Log call" and the
+   * modal's own submit "Log Call"; the submit is taken from the dialog.
    */
   async function logAnInteraction() {
-    fireEvent.click(screen.getAllByRole('button', { name: 'Log Call' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Log call' }));
     const dialog = await screen.findByRole('dialog');
     const summary = dialog.querySelector('textarea');
     if (!summary) throw new Error('the interaction modal rendered without a summary field');
@@ -1381,7 +1437,7 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
   });
 
   it('lets two open sections load side by side without one cancelling the other', async () => {
-    // One page, several sections: opening Quotes while the timeline read is still
+    // One page, several sections: opening Deliveries while the timeline read is still
     // out must not count as a newer load of the timeline and strand it on a spinner.
     const slowTimeline = openGate();
     installTables(async (customerId) => {
@@ -1393,9 +1449,9 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     await screen.findByDisplayValue('Original Farm');
     fireEvent.click(screen.getByRole('button', { name: 'Timeline', expanded: false }));
     await screen.findByText('Loading timeline...');
-    fireEvent.click(screen.getByRole('button', { name: 'Quotes', expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deliveries', expanded: false }));
     expect(screen.getByRole('button', { name: 'Timeline', expanded: true })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Quotes', expanded: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deliveries', expanded: true })).toBeInTheDocument();
 
     slowTimeline.open();
     expect(await screen.findByText('customer-1 timeline entry')).toBeInTheDocument();

@@ -76,7 +76,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const validRoles = ["admin", "sales_rep", "driver", "applicator"];
+    const validRoles = ["admin", "sales_rep", "driver", "applicator", "office"];
     if (role && !validRoles.includes(role)) {
       return new Response(
         JSON.stringify({ error: `Invalid role: ${role}. Must be one of: ${validRoles.join(", ")}` }),

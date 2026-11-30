@@ -116,6 +116,11 @@ export function serializeCustomConfig(cfg: ApplicatorSheetCustomConfig): string 
 
 // ── The shared sheet data model ──────────────────────────────────────────────
 
+export interface ApplicatorSheetHazards {
+  complete: boolean;
+  markers: Array<{ name: string; note: string | null; pinIdentity: string | null; coordinates: { lat: number; lng: number } | null }>;
+}
+
 /** One field/location on the sheet, already placed in route order. */
 export interface ApplicatorSheetField {
   /** Saved field id, used to attach optional application-history sections. */
@@ -130,6 +135,7 @@ export interface ApplicatorSheetField {
   pest: string | null;
   /** The field's map pin, for the printed directions link (saved jobs only). */
   location?: { lat: number; lng: number } | null;
+  hazards?: ApplicatorSheetHazards;
 }
 
 /** Google Maps driving directions to a field's map pin. */
@@ -172,6 +178,15 @@ export interface ApplicatorSheetCustomer {
   account_number: string | null;
 }
 
+/** A crew field sheet requires a complete payer list before it can print. */
+export function requireApplicatorSheetPayers(
+  customers: ApplicatorSheetCustomer[],
+  complete: boolean,
+): ApplicatorSheetCustomer[] {
+  if (!complete || customers.length === 0) throw new Error('Could not load billed customers for the field sheet');
+  return customers;
+}
+
 /** One prior application shown under a field on the operational sheet. */
 export interface PreviousApplicationRecord {
   date: string;
@@ -209,6 +224,8 @@ export interface ApplicatorSheetSafety {
 
 /** The full, format-agnostic sheet payload. All three layouts read this. */
 export interface ApplicatorSheetData {
+  fieldMapPagesRequested?: boolean;
+  overviewMapRequested?: boolean;
   job_number: string;
   customers: ApplicatorSheetCustomer[];
   scheduled_date: string; // YYYY-MM-DD

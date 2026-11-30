@@ -10,6 +10,7 @@ export function schemaFingerprint(root, migrations) {
     'supabase/baselines/manifest.json',
     'supabase/baselines/one-shot-migrations.json',
     'scripts/decompress-schema-baseline.mjs',
+    'scripts/local-app/walkthrough-reference-fixtures.sql',
     'scripts/verify-schema-baseline.mjs',
     'scripts/list-post-baseline-migrations.mjs',
     'scripts/local-app/app.mjs',
@@ -19,6 +20,7 @@ export function schemaFingerprint(root, migrations) {
     'scripts/local-app/compose.yaml',
     'scripts/local-app/kong.yml',
     'scripts/local-app/seed.sql',
+    'scripts/local-app/walkthrough-payment-fixtures.sql',
   ];
   const hash = createHash('sha256');
   for (const file of files) hash.update(file).update('\0').update(readFileSync(path.join(root, file))).update('\0');

@@ -5,6 +5,7 @@
  */
 
 const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
+  [/^PRODUCT_WEIGHT_REVIEW_NOT_OPEN\b/, 'Nothing was saved. Weight review changed. Check the current Weight card before trying again'],
   // M9 (20270301180000): a Prepayment Manager check's amount is locked; a check with an application is not deleted.
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],
   [/^PREPAY_OVERPAYMENT_LOCKED\b/, "Nothing was saved. An overpayment's amount comes from its payment, so it cannot be edited or deleted here. To undo it, void the payment"],
@@ -13,6 +14,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^UNKNOWN_STORAGE_LOCATION\b/, 'Nothing was saved. Stock can go only into Main Warehouse until transfers between warehouses exist. Choose Main Warehouse and try again'],
   // #2000 (20270201120000): an inactive customer gets no new orders, deliveries, holds or spray jobs.
   [/^CUSTOMER_INACTIVE_NEW_WORK\b/, 'Nothing was saved. This customer is inactive. An admin or sales rep must reactivate the customer before new orders, deliveries, stock holds or spray jobs are added'],
+  // #2089 (20270308130000): no sales invoice is created or posted, and no invoice restored or moved, for an inactive customer (credit memos and payment corrections allowed).
+  [/^CUSTOMER_INACTIVE_POSTING\b/, 'Nothing was saved. This customer is inactive. An admin or sales rep must reactivate the customer before a sales invoice is created or posted for them, or an invoice is restored or moved to them'],
   // 20270226213000 (#2331): a delivery line's quantities must be finite numbers.
   [/violates check constraint "delivery_items_quantity(_delivered)?_finite_chk"/, 'Nothing was saved. Delivery quantities must be ordinary numbers. Reload the delivery and enter them again'],
   [/violates check constraint "inventory_holds_source_needs_customer"/, 'Nothing was saved. A stock hold for a spray job or quote must name its customer'],
@@ -70,6 +73,11 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was changed. This request was cleared after it got stuck. Check the record, then enter it again as a new request if it is still needed'],
   [/^IDEMPOTENCY_(?:RESULT_INVALID|RECEIPT_MISSING)\b/,
    'Nothing was changed now: the outcome of this request could not be confirmed. Refresh the page before trying again'],
+  // allocate_payment (20270316150000): the whole payment rolled back.
+  [/^STALE_INVOICE_LIST:/, "Nothing was saved. This customer's open invoices changed since the payment was allocated. Reload the invoices and allocate it again"],
+  [/^STALE_INVOICE_LIST_INVALID\b/, 'Nothing was saved. The invoice list could not be checked. Reload the page and enter the payment again'],
+  // save_invoice (20270408120000): the invoice was posted, voided or cancelled after it was opened.
+  [/^INVOICE_SAVE_NOT_DRAFT\b/, 'Nothing was saved. This invoice was posted or changed by someone else after you opened it. Reload it to see the current version'],
   // Delivery edit "Unassigned" (20270225170000, 20270226163000): the whole edit rolled back.
   [/^DRIVER_CHANGED\b/, 'Nothing was saved. The driver was changed since you opened this form. The page now shows the current driver; edit again if needed'],
   [/^DRIVER_CLEAR_STARTED\b/, 'Nothing was saved. This delivery has started, so it cannot be unassigned. The page now shows it; pick another driver if needed'],
@@ -115,6 +123,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // Reps work with any customer (2026-10-13, migration 20261013220000) with these exceptions.
   [/^REP_CANNOT_REASSIGN\b/i,
    'Only an admin can change which sales rep a customer is assigned to'],
+  // Mason 2026-11-25 (20270309010000): no commission payout batch is created or paid until M16 is live.
+  [/^COMMISSION_PAYOUTS_OFF_UNTIL_M16\b/,
+   'Nothing was created or paid. Commission payouts are switched off until commission-on-payment (M16) is live. Voiding an existing payment still works'],
   // Admin-only since 2026-10-14 (migration 20261027080200).
   [/^COMMISSION_SPLIT_ADMIN_ONLY\b/i,
    "Only an admin can set or change a customer's default commission split"],
@@ -136,6 +147,10 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Say why the cost of a received line is changing'],
   [/^PO_COST_REASON_TOO_LONG\b/i,
    'Keep the reason to 500 characters'],
+  [/^PO_COST_CHANGED_SINCE_LOADED\b/i,
+   'A line’s cost or product changed since you opened this purchase order. Nothing was saved. Review the reloaded lines and save again'],
+  [/^PO_EXPECTED_(?:COST_INVALID|PRODUCT_INVALID|PAIR_REQUIRED)\b/i,
+   'The purchase order line details could not be verified. Reload the purchase order and try again'],
   [/^PO_CANCELLED\b/i,
    'This purchase order is cancelled, so its cost cannot change'],
   [/^PO_COST_BELOW_BILLED\b/i,
@@ -182,6 +197,20 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    "Nothing was changed. This draft can't be edited (it's part of a field split, or a Bill Split payer's draft with a product line that has no quantity), so its discount can't change. Void the group and redraft it"],
   [/^BILLING_M4_OFF\b/,
    "Nothing was changed. Sales tax and standing discounts aren't switched on yet; they turn on with commission"],
+  [/^ORDER_REP_ADMIN_ONLY\b/,
+   "Nothing was changed. Only an admin can change a sale's rep"],
+  [/^ORDER_REP_NOT_A_REP\b/,
+   'Nothing was changed. Pick an active sales rep, or no rep'],
+  [/^ORDER_REP_BILLED\b/,
+   "Nothing was changed. This sale is already billed, so its rep can't change. Void and reissue its invoices to change it"],
+  [/^ORDER_REP_DRAFTS_OPEN\b/,
+   "Nothing was changed. Void this sale's draft invoices first, then change the rep"],
+  [/^ORDER_REP_STALE\b/,
+   'Nothing was changed. This sale changed since you opened it. Reload it, then change the rep'],
+  [/^ORDER_REP_NOT_FOUND\b/,
+   "Nothing was changed. That sale no longer exists. Refresh the page"],
+  [/^ORDER_REP_ORDER_CLOSED\b/,
+   "Nothing was changed. A cancelled or voided sale can't change its rep"],
   [/^BILL_SPLIT_SLIVER_LOCKED\b/,
    "Nothing was saved. This payer's draft has a product line with no quantity, so it can't be edited. Post it as drafted, or void the group"],
   [/^BILL_SPLIT_CUSTOMER_INACTIVE\b/,
@@ -212,6 +241,13 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    "Nothing was changed. A line share can't move to another line"],
   [/^BILL_SPLIT_NOTHING_TO_BILL\b/,
    "Nothing was billed. This delivery has no delivered quantity"],
+  // create_invoice_for_unbilled_delivery (A4, 20270311010000).
+  [/^UNBILLED_SCOPE_CHANGED\b/,
+   "Nothing was billed. This delivery's billing changed since the page loaded. Reload the page and check again"],
+  [/^UNBILLED_REST_LINE_AMBIGUOUS\b/,
+   "Nothing was billed. An invoice line for this product has no order line, and the order has the product on more than one order line at different prices. Link the line to its order line first"],
+  [/^BILL_SPLIT_REST_NOT_SUPPORTED\b/,
+   "Nothing was billed. This delivery is billed per payer. Void its Bill Split invoices, then Create Invoice bills it again in full"],
   // create_invoice_from_order refuses an order split across fields (20261022021000): it is billed
   // per field owner. The page offers that path once it sees the order's field allocations.
   [/^ORDER_HAS_FIELD_SPLIT\b/,
@@ -283,7 +319,27 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^RETURN_CREDIT_EXCEEDS_BILLED_SHARE\b/i,
    "This return would credit more than this customer was billed for the product. Check the customer's invoice and earlier returns. No changes were saved"],
   [/^RETURN_SPLIT_INVOICE_NOT_VISIBLE\b/i,
-   "This order was split between payers, and you cannot view this customer's split invoice, so you cannot start their return. Ask an admin to create it. No changes were saved"],
+   "You cannot view one of this customer's invoices on this order, so you cannot start or price their return. Ask an admin to do it. No changes were saved"],
+  [/^RETURN_OLDER_RETURN_AT_ORDER_PRICE\b/i,
+   "An older return of this product for this customer was priced the old way and has not been credited yet. Credit or cancel that return first, then create this one. No changes were saved"],
+  [/^RETURN_UNITS_ON_DRAFT\b/i,
+   "Some of the returned units are still on a draft invoice for this sale. Post that invoice first, then create, receive or credit the return. No changes were saved"],
+  [/^RETURN_INVOICE_LINE_NOT_ON_SALE\b/i,
+   "The invoice line picked for this return is not a posted line of this product for this customer on this sale. Pick a line from this sale's posted invoices. No changes were saved"],
+  [/^RETURN_QUANTITY_EXCEEDS_INVOICE_LINE\b/i,
+   "The invoice line picked for this return has fewer units left to return. Lower the quantity or leave the line unpicked. No changes were saved"],
+  [/^RETURN_CREDIT_BY_HAND\b/i,
+   "These returned units were billed at $0, or what was billed for them is already credited, so the app cannot credit them automatically. Credit this return by hand. No changes were saved"],
+  [/^RETURN_NOTHING_TO_CREDIT\b/i,
+   "None of these returned units was billed, so there is nothing to credit. The return is complete once it is received. No changes were saved"],
+  [/^RETURN_SOURCE_LINE_CHANGED\b/i,
+   "An invoice line this return is credited from has changed (it was voided, or another return was credited from it). Cancel this return and create it again. No changes were saved"],
+  [/^RETURN_REPRICE_MIXED_RATES\b/i,
+   "This product was billed at more than one price on this sale, so this return can't be priced automatically. Credit it by hand from the right invoice line. No changes were saved"],
+  [/^RETURN_UNITS_NOT_INVOICED\b/i,
+   "Some of the returned units are not on any invoice of this sale yet, and the sale has sales tax or a discount, so their credit can't be priced. Invoice those units first, then receive or credit the return. No changes were saved"],
+  [/^RETURN_REPRICE_OTHER_RETURN_PENDING\b/i,
+   "Another open return of this product for this customer still has the price from before the sale's tax or discount changed. Cancel that return, finish this one, then create the other return again. No changes were saved"],
   [/^RETURN_SPLIT_SHARE_REPRICED\b/i,
    "An earlier return of this product was cancelled or rejected after this one was made, so this return's credit is out of date. Cancel this return and create it again to price it correctly. No changes were saved"],
   [/^RETURN_SPLIT_CREDIT_UNBACKED\b/i,
@@ -368,6 +424,12 @@ function deliveryCapReason(message: string): string | null {
   return null;
 }
 
+/** create/post_commission_payment refused: payouts are off until M16 (20270309010000); nothing was created or paid. */
+export function isCommissionPayoutsOff(error: unknown): boolean {
+  const message = typeof error === 'string' ? error : (error as { message?: unknown } | null)?.message;
+  return typeof message === 'string' && /^COMMISSION_PAYOUTS_OFF_UNTIL_M16\b/.test(message);
+}
+
 export function sanitizeError(error: unknown): string {
   if (!error) return 'An unexpected error occurred';
 
@@ -384,6 +446,11 @@ export function sanitizeError(error: unknown): string {
     return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()
       || 'This product is turned off. Ask an admin to reactivate it.';
   }
+  if (/^BRAND_(?:DOCUMENT_)?CHANGED:/.test(message)) return 'This brand or link changed. Review it and try again.';
+  if (/^BRAND_DOCUMENT_(?:URL_INVALID|URL_BLOCKED|REASON_REQUIRED|GROUP_CONFLICT|MOVE_CONFLICT|IDENTITY_CHANGED):/.test(message)) {
+    return message.slice(message.indexOf(':') + 1).replace(/\p{Cc}+/gu, ' ').trim();
+  }
+  if (message === 'BRAND_DOCUMENT_INVALID') return 'Check the document link, state and expiration date, then try again.';
   if (/^PRODUCT_DEACTIVATION_BLOCKED(?::|$)/.test(message)) {
     return message.slice('PRODUCT_DEACTIVATION_BLOCKED'.length).replace(/^:\s*/, '').trim()
       || 'This product cannot be turned off while required work is open. Review its blockers.';
@@ -395,6 +462,17 @@ export function sanitizeError(error: unknown): string {
       .replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim();
     return detail ? `${detail.charAt(0).toUpperCase()}${detail.slice(1)}.`
       : 'This customer still has open work (orders, deliveries, holds, quotes, invoices, spray jobs, returns or prepay money). Finish, bill or settle it before deactivating it.';
+  }
+  // M9 (20270301180000): a refund or returned check the records behind it can't prove; the office records it by hand.
+  const handCheck = /^RECORD_NEEDS_HAND_CHECK:\s*([A-Z_]+)/.exec(message)?.[1];
+  if (handCheck) {
+    return `Nothing was saved. The records this touches don't agree (${handCheck}), so this has to be recorded by hand.${/BALANCE|DRIFT/.test(handCheck) ? " Month-End's prepay check shows the customer's stored and credit totals." : ''}`;
+  }
+  // M9: the server's sentence after the token says what is wrong and what to do.
+  const m9 = /^(?:CHECK_PREPAY_REFUNDED|CHECK_ALREADY_RETURNED|PREPAY_REFUND_EXCEEDS_AVAILABLE|RETURNED_BEFORE_RECEIVED|RETURNED_DATE_IN_FUTURE|PAID_ON_IN_FUTURE|NOT_A_CHECK_PAYMENT|PAYMENT_VOIDED|PAYMENT_UNDATED|RETURN_INVOICE_NOT_OPEN|NOTHING_TO_RETURN|PAYMENT_RETURNED|PAYMENT_PREPAY_REFUNDED|INVOICE_HAS_RETURNED_PAYMENT|PREPAY_CREDIT_HAS_REVERSALS|REFUND_DRAW_INCOMPLETE|REFUND_DUPLICATE_REFERENCE|CREDIT_NOT_FOUND):\s*(.+)$/s.exec(message)?.[1];
+  if (m9) {
+    const detail = m9.split('\n')[0].replace(/;?\s*nothing was saved\.?\s*$/i, '').trim();
+    return `Nothing was saved. ${detail.charAt(0).toUpperCase()}${detail.slice(1)}${/[.!?]$/.test(detail) ? '' : '.'}`;
   }
   // 20270226150000 (Sol round 1 MED): Create Invoice on a job deleted since the screen opened.
   if (/^JOB_DELETED(?::|$)/.test(message)) {
@@ -522,25 +600,35 @@ export function sanitizeError(error: unknown): string {
   // The server sentence names the product and says what to do, so it is kept.
   const chemPriceRequired = message.match(/^CHEM_PRICE_REQUIRED:\s*(.+)$/s);
   if (chemPriceRequired) return `Nothing was saved. ${chemPriceRequired[1].trim()}`;
-  // Unit rules (20270121110000): the server sentence names the unit and what to do, so it is kept.
-  const unitRule = message.match(/^(?:LINE_UNIT_NOT_STOCK_UNIT|PRODUCT_UNIT_HAS_OPEN_LINES|PRODUCT_UNIT_HAS_STOCK|PRODUCT_UNIT_HAS_HISTORY|STOCK_ROW_UNIT_NOT_STOCK_UNIT|PRODUCT_STOCK_UNIT_UNKNOWN|QUOTE_RATE_UNIT_UNKNOWN|QUOTE_STOCK_UNIT_UNKNOWN):\s*(.+)$/s);
+  // Unit rules (20270121110000) and whole-item quantities (20270313003100): the server sentence names the unit and what to do, so it is kept.
+  const unitRule = message.match(/^(?:LINE_UNIT_NOT_STOCK_UNIT|PRODUCT_UNIT_HAS_OPEN_LINES|PRODUCT_UNIT_HAS_STOCK|PRODUCT_UNIT_HAS_HISTORY|STOCK_ROW_UNIT_NOT_STOCK_UNIT|PRODUCT_STOCK_UNIT_UNKNOWN|QUOTE_RATE_UNIT_UNKNOWN|QUOTE_STOCK_UNIT_UNKNOWN|WHOLE_ITEMS_ONLY):\s*(.+)$/s);
   if (unitRule) return `Nothing was saved. ${unitRule[1].trim()}`;
   // Delivery lines match their order lines (20270126110000, KI-161) and fit what was ordered (F05,
   // 20270224100000): the server sentence says what is wrong.
   const deliveryLineRule = message.match(/^(?:DELIVERY_LINE_NOT_ON_ORDER|DELIVERY_LINE_PRODUCT_MISMATCH|DELIVERY_LINE_UNIT_MISMATCH|DELIVERY_LINE_DUPLICATE|DELIVERY_ORDER_LOCKED|DELIVERY_OVER_ORDER|ORDER_LINE_BELOW_DELIVERIES|ORDER_LINE_QUANTITY_NOT_FINITE|ORDER_LINE_CHECK_ISOLATION):\s*(.+)$/s);
   if (deliveryLineRule) return `Nothing was saved. ${deliveryLineRule[1].trim()}`;
+  // Cancel Remaining (A3, 20270407110000): a Started load, or open commission shares that don't add to 100%. The server
+  // sentence names the load and its driver (or the order) and says what to do, so it is kept.
+  const cancelRemaining = message.match(/^(?:ORDER_LOAD_OUT|COMMISSION_SPLIT_INVALID): ((?:delivery|deliveries|the open commission shares on order) .+)$/s);
+  if (cancelRemaining) {
+    const sentence = cancelRemaining[1].trim();
+    return `Nothing was changed. ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+  }
   // New Delivery's older cross-load check (20260518010000): its text carries a raw line id, so say it in words.
   const overActive = message.match(/^ITEM_OVER_REMAINING_INCL_ACTIVE:.*? has (\S+) units on other active deliveries; only (\S+) available/s);
   if (overActive) {
     return `Nothing was saved. Other open deliveries for this order already hold ${overActive[1]} of this product, so only ${overActive[2]} more can be scheduled. Lower the quantity, or cancel or reduce another delivery for this order first.`;
   }
-  // Partial completion figures (20270203120000, #1942) and completing past the order (F05): the server sentence says what to do.
-  const deliveryQuantities = message.match(/^(?:DELIVERY_QUANTITIES_(?:STALE|INVALID)|DELIVERY_EXCEEDS_ORDER|DELIVERY_NOTHING_DELIVERED):\s*(.+)$/s);
+  // Partial completion figures (20270203120000, #1942), completing past the order (F05) and proof taken for another
+  // load (20270309170000): the server sentence says what to do.
+  const deliveryQuantities = message.match(/^(?:DELIVERY_QUANTITIES_(?:STALE|INVALID)|DELIVERY_EXCEEDS_ORDER|DELIVERY_NOTHING_DELIVERED|DELIVERY_LOAD_CHANGED|PAPER_TICKET_LOAD_CHANGED|LEFT_AT_SITE_LOAD_CHANGED):\s*(.+)$/s);
   if (deliveryQuantities) {
     // The server sentences start lowercase (they follow the token); start the second sentence with a capital,
-    // unless it starts with a mixed-case product name such as "pH Plus" (Sol r5 LOW).
+    // unless it starts with a mixed-case product name such as "pH Plus" (Sol r5 LOW). DELIVERY_EXCEEDS_ORDER always
+    // starts with the product name, kept exactly as written ("acme Plus": Sol r11 LOW on #2324).
     const sentence = deliveryQuantities[1].trim();
-    const capital = /^[a-z](?![A-Z])/.test(sentence) ? sentence.charAt(0).toUpperCase() : sentence.charAt(0);
+    const keepName = message.startsWith('DELIVERY_EXCEEDS_ORDER:');
+    const capital = !keepName && /^[a-z](?![A-Z])/.test(sentence) ? sentence.charAt(0).toUpperCase() : sentence.charAt(0);
     return `The delivery was not completed. ${capital}${sentence.slice(1)}`;
   }
   // Stock-count guards (20270119130000, KI-160): the server sentence names the count and what to do.

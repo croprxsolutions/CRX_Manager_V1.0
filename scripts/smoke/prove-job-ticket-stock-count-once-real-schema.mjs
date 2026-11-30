@@ -155,7 +155,7 @@ try {
     INSERT INTO public.fields (id, customer_id, field_name) VALUES ('${FIELD}', '${CUST}', '[PROVER] Count Once Field');
     INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${CUST2}', '[PROVER] Count Once Other Farm', true);`);
   for (let n = 0; n <= 9; n += 1) product(n);
-  for (const n of ['a', 'b', 'c', 'd', 'e', 'f', 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]) product(n);
+  for (const n of ['a', 'b', 'c', 'd', 'e', 'f', 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]) product(n);
   const wrapperAcl = WRAPPERS.map(acl);
   const sortedAcl = (sig) => acl(sig).replace(/[{}]/g, '').split(',').sort().join(',');
   const revAcl = sortedAcl(SIG.rev);
@@ -406,13 +406,13 @@ try {
   seed(`INSERT INTO public.invoices (id, customer_id, invoice_type, invoice_number, blend_ticket_id, status, created_by)
       VALUES ('${id('f035')}', '${CUST}', 'misc_charge', 'CO-INV35', '${T(36)}', 'draft', '${USERS.admin}');`);
   refused(USERS.admin, reverseSql(T(35)), /APPLICATION_RECORD_JOB_INVOICED/);
-  seed(`UPDATE public.invoices SET status = 'voided' WHERE id = '${id('f035')}';
+  seed(`UPDATE public.invoices SET status = 'voided', posted_at = now() WHERE id = '${id('f035')}';
     INSERT INTO public.invoices (id, customer_id, invoice_type, invoice_number, status, created_by)
       VALUES ('${id('f036')}', '${CUST}', 'misc_charge', 'CO-INV36', 'draft', '${USERS.admin}');
     UPDATE public.jobs SET invoice_id = '${id('f036')}' WHERE id = '${J(35)}';`);
   refused(USERS.admin, reverseSql(T(35)), /APPLICATION_RECORD_JOB_INVOICED/);
   assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(35)}';`), '1', 'the filing stays');
-  seed(`UPDATE public.invoices SET status = 'voided' WHERE id = '${id('f036')}';`);
+  seed(`UPDATE public.invoices SET status = 'voided', posted_at = now() WHERE id = '${id('f036')}';`);
   ok(USERS.admin, reverseSql(T(35)));
 
   // Sol r10 MED: a deleted ticket is never filed, even from an old tab; no record, no stock moved.

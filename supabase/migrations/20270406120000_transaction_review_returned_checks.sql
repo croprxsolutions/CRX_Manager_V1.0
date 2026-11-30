@@ -7,7 +7,9 @@
 --   on the day it was recorded (entry_date, as the statement dates it), with a debit of what the check had paid on
 --   invoices (cash and prepay: its invoice_payment and prepay_application lines), each line counted only when the
 --   credit it reverses is listed in this review (a payment line not when its payment is inactive, as Payment rows are
---   not; a prepay line not when its invoice is deleted, as Prepay Applied rows are not). The original payment and prepay rows stay, as on the statement. Refunds paid outside CRX change no balance
+--   not; a prepay line not when its invoice is deleted, as Prepay Applied rows are not). Prepay Applied rows are now
+--   dated by the Chicago business day (as the statement dates them), not the database session's calendar day, so a
+--   prepay applied in the evening and its return land on the same day. The original payment and prepay rows stay, as on the statement. Refunds paid outside CRX change no balance
 --   and are not listed (unchanged). Everything else is unchanged: admin or Office (M8's gate, kept), same columns, same order and running
 --   balance rule, same grants.
 -- HOW: CREATE OR REPLACE of the body pinned by the preflight (M8, 20270405130000) with one more UNION ALL branch.
@@ -76,7 +78,8 @@ BEGIN
 
     UNION ALL
 
-    SELECT pa.applied_at::date,
+    -- Dated by the Chicago business day, as the statement and the Returned Check row are (Sol on the M8 rebuild).
+    SELECT (pa.applied_at AT TIME ZONE 'America/Chicago')::date,
            'Prepay Applied',
            'PP-' || LEFT(pa.id::text, 8),
            'Prepay credit applied',
@@ -87,7 +90,7 @@ BEGIN
       JOIN public.invoices i ON i.id = pa.invoice_id
      WHERE i.customer_id = p_customer_id
        AND i.deleted_at IS NULL
-       AND pa.applied_at::date BETWEEN p_start_date AND p_end_date
+       AND (pa.applied_at AT TIME ZONE 'America/Chicago')::date BETWEEN p_start_date AND p_end_date
 
     UNION ALL
 
@@ -151,7 +154,7 @@ DO $postflight$
 DECLARE
   v_sig constant regprocedure := 'public.get_customer_transaction_review(uuid,date,date)'::regprocedure;
 BEGIN
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_sig) IS DISTINCT FROM 'f207b7b6ae5d1e0548c85b7113d39233'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_sig) IS DISTINCT FROM '077a53eb484ed1283066b7fee08847b4'
      OR NOT (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = v_sig)
      OR (SELECT p.proconfig FROM pg_proc p WHERE p.oid = v_sig) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR has_function_privilege('anon', v_sig, 'EXECUTE')

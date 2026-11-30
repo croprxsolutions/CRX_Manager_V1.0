@@ -384,6 +384,19 @@ function cases(label) {
   raw(`UPDATE public.allocation_sets SET is_active = false WHERE id = '${set}';`);
   out.inactive = { review: review(f), close: reviewClose(f), owed: owed(f) };
 
+  // 2e. A prepay applied at 03:00 UTC (the evening before, in Chicago): the review dates it by the Chicago day.
+  f = farm([[10000], [8000]]);
+  set = JSON.parse(ok(pay({ f, total: 15000, allocs: [[f.ids[0], 10000]] }))).allocation_set_id;
+  const credit2 = scalar(`SELECT id FROM public.prepay_credits WHERE allocation_set_id = '${set}';`);
+  ok(`SELECT public.apply_prepay_to_invoice('${credit2}', '${f.ids[1]}', 3000, '${ADMIN}', 'tx-apply-tz-${label}')`);
+  raw(`UPDATE public.prepay_applications SET applied_at = (CURRENT_DATE::timestamp + interval '3 hours') AT TIME ZONE 'UTC'
+        WHERE invoice_id = '${f.ids[1]}';`);
+  out.tz = {
+    review: asAdmin(`SELECT COALESCE(string_agg(transaction_date::text, ','), '<none>') FROM public.get_customer_transaction_review('${f.c}', ${TODAY} - 60, ${TODAY} + 1)
+      WHERE transaction_type = 'Prepay Applied'`),
+    chicago: scalar(`SELECT ((CURRENT_DATE::timestamp + interval '3 hours') AT TIME ZONE 'UTC' AT TIME ZONE 'America/Chicago')::date;`),
+  };
+
   // 3. A window that ends before the return was recorded does not list it.
   out.beforeWindow = review(f, `${TODAY} - 60`, `${TODAY} - 1`);
   console.log(`[${label}]`, JSON.stringify(out));
@@ -428,11 +441,13 @@ function main() {
   assert.equal(after.prepayDeleted.close, after.prepayDeleted.owedListed);
   assert.match(after.inactive.review, /^Invoice:10000:0:10000,Returned Check:0:0:10000$/);
   assert.equal(after.inactive.close, after.inactive.owed);
+  assert.notEqual(before.tz.review, before.tz.chicago, 'red: the Prepay Applied row is dated by the UTC day today');
+  assert.equal(after.tz.review, after.tz.chicago, 'the Prepay Applied row is dated by the Chicago day');
   assert.doesNotMatch(after.beforeWindow, /Returned Check/);
   console.log('[green] after: a "Returned Check" row puts back what the check paid; the closing balance equals what the invoices owe');
 
   // The same figure the customer statement shows (its closing running balance), for both farms.
-  for (const f of [{ c: id(`c${farmNo - 3}`) }, { c: id(`c${farmNo - 2}`) }]) {
+  for (const f of [{ c: id(`c${farmNo - 4}`) }, { c: id(`c${farmNo - 3}`) }]) {
     const st = asAdmin(`SELECT s.running_balance FROM public.get_customer_statement('${f.c}', ${TODAY} - 60, ${TODAY} + 1)
       WITH ORDINALITY s ORDER BY s.ordinality DESC LIMIT 1`);
     assert.equal(st, reviewClose(f), 'the review and the statement close at the same balance');
@@ -441,7 +456,7 @@ function main() {
 
   // Office (M8) reads the review and sees the returned check.
   const officeRows = scalar(`BEGIN; ${AS(OFFICE)} SELECT COALESCE(string_agg(transaction_type || ':' || debit_cents, ',' ORDER BY ordinality), '<none>')
-    FROM public.get_customer_transaction_review('${id(`c${farmNo - 3}`)}', ${TODAY} - 60, ${TODAY} + 1) WITH ORDINALITY; ROLLBACK;`);
+    FROM public.get_customer_transaction_review('${id(`c${farmNo - 4}`)}', ${TODAY} - 60, ${TODAY} + 1) WITH ORDINALITY; ROLLBACK;`);
   assert.match(officeRows, /Returned Check:10000$/, 'Office sees the returned check (M8 access kept)');
   console.log('[green] Office reads the review with the Returned Check row');
 

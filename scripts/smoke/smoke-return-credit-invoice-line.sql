@@ -54,6 +54,9 @@
 --  11  A return #2066 priced at the order price (on a line billed at $100 and then $110 with tax) is priced from its posted
 --      line when it is received: one unit of the $110 lot, with an audit row (lifts #2066's RETURN_REPRICE_MIXED_RATES).
 --
+-- Fixtures on current staging (30 Nov): a rep reads an invoice as its creator (#2771 makes a main-customer invoice's
+-- salesman follow the sale's rep on every save, so salesman_id alone no longer sticks), and case 40 cancels the
+-- month's drafts inside its own undone block before closing the period (M7 refuses a month with unposted invoices).
 -- Tax is written at commit (deferred triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
 -- HOW TO RUN: execute this whole file as ONE statement in a container (the prover does). It ALWAYS ends with an
 -- exception, so every fixture is rolled back: SMOKE_PASS_ROLLBACK when every case passes, SMOKE_FAIL otherwise.
@@ -669,7 +672,7 @@ BEGIN
       v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 8, '19' || v_draft::int || '-' || v_suffix);
       v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, CASE WHEN v_draft THEN 5 ELSE 8 END, '19a' || v_draft::int || '-' || v_suffix);
       IF NOT v_draft THEN PERFORM pg_temp.a2_short_bill(v_inv, 5, '19' || v_suffix); END IF;
-      UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;  -- fixture only: the rep can read the posted lot
+      UPDATE invoices SET salesman_id = v_rep, created_by = v_rep WHERE id = v_inv;  -- fixture only: the rep can read the posted lot
       PERFORM pg_temp.a2_post(v_inv, '19a' || v_draft::int || '-' || v_suffix);
       IF v_draft THEN PERFORM pg_temp.a2_deliver(v_admin, v_order, v_customer, 3, '19b-' || v_suffix); END IF;
       PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
@@ -747,7 +750,7 @@ BEGIN
     SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at LIMIT 1;
     v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 8, '22-' || v_suffix);
     v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 5, '22a-' || v_suffix);
-    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;
+    UPDATE invoices SET salesman_id = v_rep, created_by = v_rep WHERE id = v_inv;
     PERFORM pg_temp.a2_post(v_inv, '22a-' || v_suffix);
     PERFORM pg_temp.a2_deliver(v_admin, v_order, v_customer, 3, '22b-' || v_suffix);
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
@@ -773,7 +776,7 @@ BEGIN
     v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 8, '23-' || v_suffix);
     v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 8, '23-' || v_suffix);
     PERFORM pg_temp.a2_short_bill(v_inv, 5, '23-' || v_suffix);
-    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;
+    UPDATE invoices SET salesman_id = v_rep, created_by = v_rep WHERE id = v_inv;
     PERFORM pg_temp.a2_post(v_inv, '23a-' || v_suffix);
     v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 8, '23-' || v_suffix);
     PERFORM create_invoice_for_unbilled_delivery(pg_temp.a2_delivery_of(v_inv), v_admin, 'smk-a2-rest-23' || v_suffix, 'rest_delivery');
@@ -1001,7 +1004,7 @@ BEGIN
     v_ret := pg_temp.a2_legacy_return(v_admin, v_customer, v_order, 1, 15000, 'unrecorded');
     v_credit := pg_temp.a2_settle(v_admin, v_ret, '36a-' || v_suffix);
     PERFORM pg_temp.a2_price(v_order, 100);
-    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;
+    UPDATE invoices SET salesman_id = v_rep, created_by = v_rep WHERE id = v_inv;
     PERFORM pg_temp.a2_post(v_inv, '36-' || v_suffix);
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
     PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
@@ -1048,7 +1051,7 @@ BEGIN
     SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at LIMIT 1;
     v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 100, 3, '38-' || v_suffix);
     v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 3, '38-' || v_suffix);
-    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;
+    UPDATE invoices SET salesman_id = v_rep, created_by = v_rep WHERE id = v_inv;
     PERFORM pg_temp.a2_post(v_inv, '38-' || v_suffix);
     v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 1, '38-' || v_suffix);
     v_credit := pg_temp.a2_settle(v_admin, v_ret, '38-' || v_suffix);
@@ -1080,7 +1083,7 @@ BEGIN
     SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at LIMIT 1;
     v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 2, '39-' || v_suffix);
     v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 1, '39a-' || v_suffix);
-    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;
+    UPDATE invoices SET salesman_id = v_rep, created_by = v_rep WHERE id = v_inv;
     PERFORM pg_temp.a2_post(v_inv, '39a-' || v_suffix);
     v_inv_b := pg_temp.a2_deliver(v_admin, v_order, v_customer, 1, '39b-' || v_suffix);
     PERFORM pg_temp.a2_post(v_inv_b, '39b-' || v_suffix);
@@ -1121,6 +1124,12 @@ BEGIN
     PERFORM receive_return(v_ret2, v_admin, 'smk-a2-rc-40b-' || v_suffix);
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
     BEGIN
+      -- fixture only (M7, 20270319130000: a month with unposted invoices cannot be closed): this chain's own drafts of
+      -- the month are cancelled inside this block, which is undone below with the closed period
+      UPDATE invoices SET status = 'cancelled'
+       WHERE status IN ('draft', 'unposted') AND deleted_at IS NULL
+         AND invoice_date BETWEEN date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date)::date
+                              AND (date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date) + interval '1 month - 1 day')::date;
       INSERT INTO accounting_periods (period_start, period_end, status, closed_at, notes)
       VALUES (date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date)::date,
               (date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date) + interval '1 month - 1 day')::date,

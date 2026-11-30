@@ -30,12 +30,14 @@ type CallSite = { file: string; line: number; callback: string };
 // fetchAllRows (paths under src). The integrity checks recompute ledgers from
 // reconciliation's reads, so a short read is a false result.
 const SHARED_FILES = [
+  'lib/applicationServiceBilling.ts',
   'lib/customerDuplicates.ts',
   'lib/customerStatement.ts',
   'lib/deliveryBrandPaper.ts',
   'lib/epaBatchFill.ts',
   'lib/epaRegistrationSeed.ts',
   'lib/fieldsGeojsonCache.ts',
+  'lib/jobSourcedFrom.ts',
   'lib/loaderWorksheetFetch.ts',
   'lib/m9Reversals.ts',
   'lib/marginFloors.ts',
@@ -56,6 +58,8 @@ const SHARED_FILES = [
 const COMPONENT_FILES = [
   'blendtickets/ManualTicketCreate.tsx',
   'customers/CustomerContacts.tsx',
+  'dashboard/CallbackAssignmentModal.tsx',
+  'dashboard/SalesFollowUps.tsx',
   'deliveries/QuickDeliveryModal.tsx',
   'field-app/SelectLocationsModal.tsx',
   'field-invoices/FieldInvoicesListPanel.tsx',

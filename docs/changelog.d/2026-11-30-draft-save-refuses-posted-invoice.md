@@ -1,0 +1,3 @@
+## 2026-11-30 — Saving an invoice that was posted meanwhile says so instead of "saved"
+
+`supabase/migrations/20270408120000_draft_save_refuses_posted_invoice.sql` makes `save_invoice` refuse (`INVOICE_SAVE_NOT_DRAFT`) when the invoice is no longer a draft or unposted, for example when someone posted it after the editor opened it. Nothing is saved and Invoice Detail tells the user to reload (`src/lib/errorSanitizer.ts`), instead of reporting "Invoice saved" for an edit that was discarded. Record: `docs/reference/migrations.d/20270408120000_draft_save_refuses_posted_invoice.md`. Proof: the real-schema prover on a local migrated database. Not applied to staging or live by this change.

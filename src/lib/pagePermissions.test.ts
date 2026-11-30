@@ -302,3 +302,32 @@ describe('PAGE_PERMISSIONS data integrity', () => {
     }
   });
 });
+
+// ── M8: the office role (billing staff) ────────────────────────────────
+
+describe('office role (M8)', () => {
+  it('opens exactly the billing pages: sales entry, deliveries, invoices, customers, payments, prepays and A/R', () => {
+    const officePages = PAGE_PERMISSIONS.filter((p) => p.roles.includes('office')).map((p) => p.key).sort();
+    expect(officePages).toEqual([
+      'accounts-receivable', 'ar-aging', 'customer-transactions', 'customers', 'deliveries', 'getting-started', 'invoices', 'orders',
+      'payment-history', 'payments', 'prepay',
+    ]);
+  });
+
+  it('keeps quotes, bookings, dispatch, purchasing, Month-End, reports and cost pages closed', () => {
+    for (const key of ['quotes', 'dispatch', 'purchase-orders', 'month-end', 'reports', 'sales-reports', 'financial-dashboard',
+      'field-profitability', 'commission-payments', 'accounts-payable', 'supplier-pricing', 'office-cockpit', 'dashboard']) {
+      expect(hasPageAccess('office', [], key)).toBe(false);
+    }
+  });
+
+  it('still honours a page Mason denies the office user', () => {
+    expect(hasPageAccess('office', [], 'ar-aging')).toBe(true);
+    expect(hasPageAccess('office', ['ar-aging'], 'ar-aging')).toBe(false);
+  });
+
+  it('keeps Schedule Delivery for admins and reps only', () => {
+    const newDelivery = APP_PAGES.find((p) => p.key === 'deliveries')?.routes.find((r) => r.path === 'deliveries/new');
+    expect(newDelivery?.roles).toEqual(['admin', 'sales_rep']);
+  });
+});

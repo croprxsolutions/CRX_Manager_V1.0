@@ -126,6 +126,14 @@ describe('MobileBottomNav', () => {
       expect(screen.getByRole('link', { name: 'Quotes' })).toHaveAttribute('aria-current', 'page');
     });
 
+    it('gives office (billing staff) Invoices, Payments and Customers', () => {
+      mockProfile.mockReturnValue({ id: '1', role: 'office', full_name: 'Office' });
+      renderBottomNav('/payments');
+
+      expect(linkNames()).toEqual(['Invoices', 'Payments', 'Customers']);
+      expect(screen.getByRole('link', { name: 'Payments' })).toHaveAttribute('aria-current', 'page');
+    });
+
     it('keeps the office buttons for an admin', () => {
       renderBottomNav();
 

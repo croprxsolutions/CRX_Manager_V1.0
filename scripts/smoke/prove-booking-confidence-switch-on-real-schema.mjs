@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270323140000_booking_confidence_switch_on (Mason's rules, 2026-11-20).
+ * Real-schema proof for 20270407100000_booking_confidence_switch_on (Mason's rules, 2026-11-20).
  * Builds the production baseline plus every replayable migration before the candidate (Docker, no
  * network), makes bookings through the screens' RPCs (save_quote, create_quote_version,
  * create_job_from_quote_section, draw_down_quote), then checks them before the candidate, after it
@@ -14,8 +14,9 @@
  *   log and rules       each change is logged (who, from, to); any rep may change a level via
  *                       Revise (Q1), not anything else, not on a draft; a direct write is refused (no write grant);
  *                       Likely is refused; a duplicate starts blank; the sweep raises no orphan.
- *   drop list (Sol 45)  the read-only script lists exactly the holds that drop; the candidate
- *                       refuses them without the list's md5, applies with it; a re-apply is refused.
+ * drop list (Sol 45)  the read-only script lists exactly the holds that drop; the candidate
+ *                       applies and reports the same md5 for what it dropped (the owner OKs the list
+ *                       before the apply; no gate inside the migration); a re-apply is refused.
  *   rollback            levels, bodies, CHECK and the old hold rule come back.
  *
  * Run: node scripts/smoke/prove-booking-confidence-switch-on-real-schema.mjs   (needs Docker)
@@ -33,7 +34,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-bconf-${process.pid}-${Date.now().toSt
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270323140000_booking_confidence_switch_on.sql';
+const CANDIDATE = '20270407100000_booking_confidence_switch_on.sql';
 // BCONF_CANDIDATE_PATH: prove another copy of the file (a red run of an earlier text).
 const CANDIDATE_PATH = process.env.BCONF_CANDIDATE_PATH || path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-confidence-switch-on-reverse.sql');
@@ -219,20 +220,17 @@ try {
   assert.notEqual(auto.status, 0);
   assert.match(`${auto.stdout}${auto.stderr}`, /apply this file as one transaction/);
   assert.equal(applied(), false);
-  const refused = applyText('cand.sql', text);
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.output, new RegExp(`HOLD_DROPS_NEED_APPROVAL: ${list.count} booking hold\\(s\\) would drop \\(list md5 ${list.md5}\\)`));
-  assert.equal(applied(), false);
-  assert.equal(holds(F.draftPlanned), '100', 'a refused apply changes nothing');
-  const wrong = applyText('cand-wrong.sql', `SET LOCAL crx.booking_confidence_drops_approved = '${'0'.repeat(32)}';\n${text}`);
-  assert.match(wrong.output, /HOLD_DROPS_NEED_APPROVAL/);
-  const ok = applyText('cand-ok.sql', `SET LOCAL crx.booking_confidence_drops_approved = '${list.md5}';\n${text}`);
+  // No gate inside the migration (Taha, 2026-11-30): the owner OKs the read-only list before the apply,
+  // and the apply reports the md5 of what it dropped, so the two can be matched.
+  const ok = applyText('cand-ok.sql', text);
   assert.equal(ok.status, 0, ok.output);
   assert.equal(applied(), true);
-  const again = applyText('cand-again.sql', `SET LOCAL crx.booking_confidence_drops_approved = '${list.md5}';\n${text}`);
+  assert.match(ok.output, new RegExp(`BOOKING_CONFIDENCE: ${list.count} booking hold\\(s\\) dropped \\(list md5 ${list.md5}\\)`),
+    'the apply drops exactly the list the read-only script showed');
+  const again = applyText('cand-again.sql', text);
   assert.notEqual(again.status, 0);
   assert.match(again.output, /BOOKING_CONFIDENCE_PREFLIGHT: the switch-on has already run here/);
-  console.log('[bconf] candidate: refused in autocommit, refused without the md5 and with a wrong one, applied with it, a re-apply refused');
+  console.log(`[bconf] candidate: refused in autocommit; applied, dropping exactly the listed ${list.count} hold(s) (md5 ${list.md5}); a re-apply refused`);
 
   // ---- AFTER: rule 7.
   const expectLevels = { sentPlanned: 'firm|true', sentUnplanned: 'maybe|true', revisedPlanned: 'firm|true', draftPlanned: '|false',

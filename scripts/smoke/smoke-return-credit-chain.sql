@@ -892,7 +892,14 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: expected received-return void rejection, got %', v_reason;
     END IF;
   END;
+  -- A3 (20270407110000): Cancel Remaining on a partly delivered order releases
+  -- only undelivered units, so a received return no longer refuses it (proved by
+  -- prove-cancel-remaining-a3-real-schema.mjs). The full-cancel route still must:
+  -- probe it on the same order as a confirmed one (the refusal rolls the status back).
   BEGIN
+    PERFORM set_config('app.admin_override', 'true', true);
+    UPDATE orders SET status = 'confirmed' WHERE id = v_order_id;
+    PERFORM set_config('app.admin_override', 'false', true);
     PERFORM cancel_order(
       v_order_id, v_admin, 'smk-rcc-' || v_suffix || '-cancel-after-receive'
     );

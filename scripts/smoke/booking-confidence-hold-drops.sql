@@ -1,15 +1,18 @@
--- READ ONLY. The before/after list for 20270323140000_booking_confidence_switch_on (Sol 45):
--- every open booking whose active booking hold of a product would drop when the switch-on applies,
--- per grower, booking and product: hold now, hold after, and why. Run it BEFORE applying
--- (staging for the test; live read-only at apply time, with Taha's OK, Taha told first).
--- Empty list: apply as is. Rows: Mason's "I approve" on this exact list first, then apply with
--- crx.booking_confidence_drops_approved = the md5 on the last row (the migration recomputes it
--- from the real holds and refuses any other list).
---   psql -X -A -F ' | ' -v ON_ERROR_STOP=1 -f scripts/smoke/booking-confidence-hold-drops.sql
+-- READ ONLY. The before/after list for <stamp>_booking_confidence_switch_on (Sol 45): every open
+-- booking whose active booking hold of a product would drop when the switch-on applies, per grower,
+-- booking and product: hold now, hold after, and why. Run it on the database about to get the
+-- switch-on, BEFORE the apply (staging: Taha's test data; live: read-only at apply time, Taha told
+-- first). Either way:
+--   psql "$DB_URL" -X -A -F ' | ' -v ON_ERROR_STOP=1 -f scripts/smoke/booking-confidence-hold-drops.sql
+-- or paste it into the SQL editor (it is one read-only transaction that writes nothing).
+-- No rows above DROP_LIST_MD5 (count 0): nothing drops. Rows: show the owner that exact list
+-- (staging: Taha in chat before the merge; live: Mason's "I approve" at the apply gate). The apply
+-- prints "BOOKING_CONFIDENCE: N booking hold(s) dropped (list md5 ...)" from the real holds: the
+-- same md5 means it dropped exactly the list approved.
 -- It repeats the migration's rules: Likely -> Maybe; a blank section of a sent or revised booking
--- with something owed -> Firm (Planned on) or Maybe; holds = booked minus drawn on Firm lines of
--- sent or revised bookings; a job draw comes off its own section first, every other draw off the
--- latest-needed lines first, undated last (Maybe and blank before Firm for the holds).
+-- with something owed (judged in the holds' draw order) -> Firm (Planned on) or Maybe; holds =
+-- booked minus drawn on Firm lines of sent or revised bookings; a job draw comes off its own
+-- section first, every other draw off Maybe and blank lines first, latest-needed first, undated last.
 BEGIN READ ONLY;
 WITH oq AS (
   SELECT q.id, q.quote_number, q.customer_id, q.status, q.is_planned

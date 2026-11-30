@@ -76,6 +76,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // allocate_payment (20270316150000): the whole payment rolled back.
   [/^STALE_INVOICE_LIST:/, "Nothing was saved. This customer's open invoices changed since the payment was allocated. Reload the invoices and allocate it again"],
   [/^STALE_INVOICE_LIST_INVALID\b/, 'Nothing was saved. The invoice list could not be checked. Reload the page and enter the payment again'],
+  // save_invoice (20270408120000): the invoice was posted, voided or cancelled after it was opened.
+  [/^INVOICE_SAVE_NOT_DRAFT\b/, 'Nothing was saved. This invoice was posted or changed by someone else after you opened it. Reload it to see the current version'],
   // Delivery edit "Unassigned" (20270225170000, 20270226163000): the whole edit rolled back.
   [/^DRIVER_CHANGED\b/, 'Nothing was saved. The driver was changed since you opened this form. The page now shows the current driver; edit again if needed'],
   [/^DRIVER_CLEAR_STARTED\b/, 'Nothing was saved. This delivery has started, so it cannot be unassigned. The page now shows it; pick another driver if needed'],
@@ -317,7 +319,27 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^RETURN_CREDIT_EXCEEDS_BILLED_SHARE\b/i,
    "This return would credit more than this customer was billed for the product. Check the customer's invoice and earlier returns. No changes were saved"],
   [/^RETURN_SPLIT_INVOICE_NOT_VISIBLE\b/i,
-   "This order was split between payers, and you cannot view this customer's split invoice, so you cannot start their return. Ask an admin to create it. No changes were saved"],
+   "You cannot view one of this customer's invoices on this order, so you cannot start or price their return. Ask an admin to do it. No changes were saved"],
+  [/^RETURN_OLDER_RETURN_AT_ORDER_PRICE\b/i,
+   "An older return of this product for this customer was priced the old way and has not been credited yet. Credit or cancel that return first, then create this one. No changes were saved"],
+  [/^RETURN_UNITS_ON_DRAFT\b/i,
+   "Some of the returned units are still on a draft invoice for this sale. Post that invoice first, then create, receive or credit the return. No changes were saved"],
+  [/^RETURN_INVOICE_LINE_NOT_ON_SALE\b/i,
+   "The invoice line picked for this return is not a posted line of this product for this customer on this sale. Pick a line from this sale's posted invoices. No changes were saved"],
+  [/^RETURN_QUANTITY_EXCEEDS_INVOICE_LINE\b/i,
+   "The invoice line picked for this return has fewer units left to return. Lower the quantity or leave the line unpicked. No changes were saved"],
+  [/^RETURN_CREDIT_BY_HAND\b/i,
+   "These returned units were billed at $0, or what was billed for them is already credited, so the app cannot credit them automatically. Credit this return by hand. No changes were saved"],
+  [/^RETURN_NOTHING_TO_CREDIT\b/i,
+   "None of these returned units was billed, so there is nothing to credit. The return is complete once it is received. No changes were saved"],
+  [/^RETURN_SOURCE_LINE_CHANGED\b/i,
+   "An invoice line this return is credited from has changed (it was voided, or another return was credited from it). Cancel this return and create it again. No changes were saved"],
+  [/^RETURN_REPRICE_MIXED_RATES\b/i,
+   "This product was billed at more than one price on this sale, so this return can't be priced automatically. Credit it by hand from the right invoice line. No changes were saved"],
+  [/^RETURN_UNITS_NOT_INVOICED\b/i,
+   "Some of the returned units are not on any invoice of this sale yet, and the sale has sales tax or a discount, so their credit can't be priced. Invoice those units first, then receive or credit the return. No changes were saved"],
+  [/^RETURN_REPRICE_OTHER_RETURN_PENDING\b/i,
+   "Another open return of this product for this customer still has the price from before the sale's tax or discount changed. Cancel that return, finish this one, then create the other return again. No changes were saved"],
   [/^RETURN_SPLIT_SHARE_REPRICED\b/i,
    "An earlier return of this product was cancelled or rejected after this one was made, so this return's credit is out of date. Cancel this return and create it again to price it correctly. No changes were saved"],
   [/^RETURN_SPLIT_CREDIT_UNBACKED\b/i,
@@ -585,6 +607,13 @@ export function sanitizeError(error: unknown): string {
   // 20270224100000): the server sentence says what is wrong.
   const deliveryLineRule = message.match(/^(?:DELIVERY_LINE_NOT_ON_ORDER|DELIVERY_LINE_PRODUCT_MISMATCH|DELIVERY_LINE_UNIT_MISMATCH|DELIVERY_LINE_DUPLICATE|DELIVERY_ORDER_LOCKED|DELIVERY_OVER_ORDER|ORDER_LINE_BELOW_DELIVERIES|ORDER_LINE_QUANTITY_NOT_FINITE|ORDER_LINE_CHECK_ISOLATION):\s*(.+)$/s);
   if (deliveryLineRule) return `Nothing was saved. ${deliveryLineRule[1].trim()}`;
+  // Cancel Remaining (A3, 20270407110000): a Started load, or open commission shares that don't add to 100%. The server
+  // sentence names the load and its driver (or the order) and says what to do, so it is kept.
+  const cancelRemaining = message.match(/^(?:ORDER_LOAD_OUT|COMMISSION_SPLIT_INVALID): ((?:delivery|deliveries|the open commission shares on order) .+)$/s);
+  if (cancelRemaining) {
+    const sentence = cancelRemaining[1].trim();
+    return `Nothing was changed. ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+  }
   // New Delivery's older cross-load check (20260518010000): its text carries a raw line id, so say it in words.
   const overActive = message.match(/^ITEM_OVER_REMAINING_INCL_ACTIVE:.*? has (\S+) units on other active deliveries; only (\S+) available/s);
   if (overActive) {

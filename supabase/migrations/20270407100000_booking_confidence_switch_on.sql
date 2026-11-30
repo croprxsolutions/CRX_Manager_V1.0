@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270323140000_booking_confidence_switch_on
+-- 20270407100000_booking_confidence_switch_on
 -- Booking confidence switch-on: Firm / Maybe / Just quoting (Mason's rules, 2026-11-20,
 -- docs/plans/2026-11-20-booking-confidence-rules.md; plan approved by Taha 2026-11-30).
 -- STATUS: NOT APPLIED. Main restamps at merge time.
@@ -27,12 +27,15 @@
 --   NOT CHANGED: get_purchasing_plan (Mason's PR 3), jobs (still need the Planned switch),
 --   duplicate (already starts blank), roll over, restore, manual and job holds.
 --
--- HOLD DROPS NEED MASON'S "I approve" (Sol 45): drafts lose their Planned holds, and a Planned
---   booking's Maybe sections stop holding. Before applying, run the read-only
---   scripts/smoke/booking-confidence-hold-drops.sql (per grower, booking and product, before,
---   after, why). If it lists nothing, apply as is. If it lists rows, this file refuses
---   (HOLD_DROPS_NEED_APPROVAL) unless the applying session sets
---   crx.booking_confidence_drops_approved to the list's md5, after Mason's "I approve" on that list.
+-- HOLD DROPS NEED THE OWNER'S OK BEFORE THE APPLY (Sol 45; Taha 2026-11-30, option A): drafts lose
+--   their Planned holds, and a Planned booking's Maybe sections stop holding. This file has no gate
+--   of its own. The read-only scripts/smoke/booking-confidence-hold-drops.sql lists every hold that
+--   would drop (per grower, booking and product) with an md5 of the list:
+--   - staging: main runs it before the merge; Taha OKs that list in chat (or it is empty);
+--   - live: main runs it read-only before the apply (Taha told first); Mason's "I approve" on that
+--     exact list comes at the existing apply gate.
+--   The apply reports "BOOKING_CONFIDENCE: N booking hold(s) dropped (list md5 ...)" from the real
+--   holds, so the list approved can be matched to the one applied.
 --
 -- ROLLBACK: scripts/smoke/booking-confidence-switch-on-reverse.sql (one transaction). It puts back
 --   the levels this file set (a level changed since is kept), the old bodies, the old CHECK, drops
@@ -1617,11 +1620,8 @@ BEGIN
                         WHERE h.is_active AND h.hold_type = 'crop_program'
                         GROUP BY 1, 2) a ON a.quote_id = b.quote_id AND a.product_id = b.product_id
            WHERE COALESCE(a.qty, 0) < b.qty) d;
-  IF v_count > 0 AND current_setting('crx.booking_confidence_drops_approved', true) IS DISTINCT FROM v_md5 THEN
-    RAISE EXCEPTION 'HOLD_DROPS_NEED_APPROVAL: % booking hold(s) would drop (list md5 %). Run scripts/smoke/booking-confidence-hold-drops.sql, get Mason''s "I approve" on that list, then apply with crx.booking_confidence_drops_approved = that md5.',
-      v_count, v_md5;
-  END IF;
-  RAISE NOTICE 'BOOKING_CONFIDENCE: % booking hold(s) dropped (list md5 %)', v_count, v_md5;
+  -- A WARNING, so a client that hides notices still shows the operator what to match (Sol MED).
+  RAISE WARNING 'BOOKING_CONFIDENCE: % booking hold(s) dropped (list md5 %)', v_count, v_md5;
 END;
 $drops$;
 

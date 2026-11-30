@@ -62,7 +62,7 @@ BEGIN
   -- Wait out any invoice being created for the job it leaves (job and blend invoicing hold the job FOR UPDATE).
   PERFORM 1 FROM public.jobs j WHERE j.id = OLD.job_id FOR SHARE;
   IF public._job_has_live_invoice_20270317(OLD.job_id) THEN
-    RAISE EXCEPTION 'BLEND_TICKET_INVOICED_JOB_LINK_LOCKED: this blend ticket''s job is already invoiced (by the job''s invoice or one of its blend tickets''), so the ticket can''t leave it. Void that invoice first, then change the job.'
+    RAISE EXCEPTION 'BLEND_TICKET_INVOICED_JOB_LINK_LOCKED: this blend ticket''s job is already invoiced (by the job''s invoice or one of its blend tickets''), so the ticket can''t leave it. Void every live invoice on that job first, then change the job.'
       USING ERRCODE = 'P0001';
   END IF;
   RETURN NEW;

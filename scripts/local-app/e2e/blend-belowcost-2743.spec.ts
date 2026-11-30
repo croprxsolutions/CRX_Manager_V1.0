@@ -121,7 +121,6 @@ test('an admin approves blend lines priced below cost (#2743)', async ({ page })
   expect(approvals(single)).toBe('walkthrough single|800|1000|10');
   expect(sent.map((s) => s.reason)).toEqual([null, expect.stringMatching(/^walkthrough single \[shown:[0-9a-f]{32}\]$/)]);
   expect(sent[1].zero).toEqual([]);
-  console.log('CASE 1 sent:', JSON.stringify(sent));
 
   // 2. Mixed: $0 quoted product + below-cost product.
   sent.length = 0;
@@ -153,7 +152,6 @@ test('an admin approves blend lines priced below cost (#2743)', async ({ page })
   expect(localSql(`SELECT count(*) FROM public.invoices WHERE blend_ticket_id = '${mixed}';`)).toBe('1');
   expect(approvals(mixed)).toBe('walkthrough all lines|0|1000|10,walkthrough all lines|800|1000|10');
   const fresh = sent.slice(abandoned);
-  console.log('CASE 2 sent (fresh click):', JSON.stringify(fresh));
   expect(fresh.map((s) => s.reason)).toEqual([
     null,
     'walkthrough zero again',

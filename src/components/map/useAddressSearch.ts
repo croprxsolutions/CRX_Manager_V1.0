@@ -58,7 +58,7 @@ export function useAddressSearch(googleKey: string | undefined, onSelect: (lng: 
   }, [stopRequest]);
 
   useLayoutEffect(() => stopRequest, [stopRequest]);
-  useLayoutEffect(() => { abandon(); }, [googleKey, abandon]);
+  useLayoutEffect(() => { abandon(); setCredits([]); }, [googleKey, abandon]);
 
   function clear() {
     abandon();

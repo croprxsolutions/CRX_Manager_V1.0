@@ -233,6 +233,7 @@ function FieldSetupPage() {
   const [mapZoom, setMapZoom] = useState<number | undefined>(undefined);
   const [initialBounds, setInitialBounds] = useState<ReturnType<typeof computeBounds>>(null);
   const [cameraTarget, setCameraTarget] = useState<{ center: [number, number]; zoom: number } | null>(null);
+  const [mapSearchFocused, setMapSearchFocused] = useState(false);
   const [overlayMapCenter, setOverlayMapCenter] = useState<[number, number]>([-89, 40]);
   const [otherFields, setOtherFields] = useState<FieldsGeojsonRow[]>([]);
   const [showOtherFieldBoundaries, setShowOtherFieldBoundaries] = useState(() => {
@@ -1610,7 +1611,7 @@ function FieldSetupPage() {
               bounds={initialBounds}
               showLocateMe
               showFollowMe
-              followMePaused={isBoundaryDrawing || measuring || editor.placing || adoptCsbMode}
+              followMePaused={mapSearchFocused || isBoundaryDrawing || measuring || editor.placing || adoptCsbMode}
               showLayerToggle
               onMapMoveEnd={handleMapMoveEnd}
               onMapClick={handleMapClick}
@@ -1634,7 +1635,7 @@ function FieldSetupPage() {
                   />
                 </Source>
               )}
-              <AddressSearch onSelect={handleAddressSelect} />
+              <AddressSearch onSelect={handleAddressSelect} onFocusChange={setMapSearchFocused} />
               <MeasureTool
                 disabled={isBoundaryDrawing || !!editor.draft || editor.placing || adoptCsbMode || saving}
                 onActiveChange={setMeasuring}

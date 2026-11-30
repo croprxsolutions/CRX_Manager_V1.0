@@ -79,6 +79,10 @@ describe('useMapPicture', () => {
     expect(result.current.mapStyle).toBe(style);
     expect(positionedMap.setStyle).not.toHaveBeenCalled();
     act(() => {
+      for (let index = 0; index < 3; index++) result.current.onError({ sourceId: USDA_PICTURE_SOURCE_ID });
+    });
+    expect(result.current.displayedPicture).toBe('usda');
+    act(() => {
       for (let index = 0; index < 3; index++) result.current.onError({ sourceId: USDA_PICTURE_SOURCE_ID, error: { status: 503 } });
     });
     expect(result.current.displayedPicture).toBe('satellite');
@@ -222,8 +226,8 @@ describe('useMapPicture', () => {
     expect(result.current.displayedPicture).toBe('usda');
   });
 
-  it('shows the USDA notice only after 3 USDA tile errors', () => {
-    const { result } = renderHook(() => useMapPicture({ token: '', baseLayer: 'usda' }));
+  it('keeps the current USDA picture and shows a notice after 3 errors without Google', () => {
+    const { result } = renderHook(() => useMapPicture({ token: 'synthetic-mapbox', baseLayer: 'usda' }));
     const usdaError = { sourceId: 'crx-usda-picture', error: { status: 503 } };
     act(() => result.current.onError(usdaError));
     expect(result.current.notice).toBeNull();
@@ -231,7 +235,8 @@ describe('useMapPicture', () => {
       result.current.onError(usdaError);
       result.current.onError(usdaError);
     });
-    expect(result.current.notice).not.toBeNull();
+    expect(result.current.notice).toBe('USDA aerial unavailable — field outlines remain visible');
+    expect(result.current.displayedPicture).toBe('usda');
   });
 
   it('ignores Mapbox errors arriving in the same tick as a switch to USDA', () => {

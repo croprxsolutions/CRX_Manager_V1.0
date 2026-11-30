@@ -76,6 +76,7 @@ async function createSession(key: string): Promise<GoogleTileSession> {
       mapType: 'satellite', layerTypes: ['layerRoadmap'], overlay: false, language: 'en-US', region: 'US',
     }),
   });
+  // createSession returns expiry as a string containing Unix seconds.
   const expiresAt = typeof expiry === 'string' && /^\d+$/.test(expiry) ? Number(expiry) * 1000 : NaN;
   if (typeof session !== 'string' || !session.trim() || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()
     || typeof tileWidth !== 'number' || !Number.isSafeInteger(tileWidth) || tileWidth <= 0 || tileWidth !== tileHeight) {
@@ -110,10 +111,11 @@ export async function loadGoogleTile(templateUrl: string, signal: AbortSignal) {
   const tileGeneration = Number(match?.[1]);
   const entry = active;
   const session = entry?.session;
-  // Old tiles can still be queued after a source switches to the refreshed generation.
-  if (!match || !entry || !session || session.generation !== tileGeneration || signal.aborted) {
+  if (!match || !entry || signal.aborted) {
     throw new DOMException('Google tile request cancelled', 'AbortError');
   }
+  // Another map can renew the session; let this map join the new session without sending the old token.
+  if (!session || session.generation !== tileGeneration) throw new GoogleTileRequestError(null, true, tileGeneration);
   const url = new URL(`/v1/2dtiles/${match[2]}`, TILE_ORIGIN);
   url.search = new URLSearchParams({ key: entry.key, session: session.token }).toString();
   const request = new AbortController();

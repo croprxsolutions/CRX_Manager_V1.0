@@ -50,6 +50,16 @@ describe('Google hybrid tile sessions', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('signals a superseded session to another map without making a stale tile request', async () => {
+    fetchMock.mockResolvedValueOnce(sessionReply('old')).mockResolvedValueOnce(sessionReply('fresh'));
+    const old = await getGoogleTileSession('synthetic-shared-recovery');
+    const fresh = await getGoogleTileSession('synthetic-shared-recovery', old);
+    await expect(loadGoogleTile(googleTileTemplate(old).replace('{z}/{x}/{y}', '2/1/1'), new AbortController().signal))
+      .rejects.toMatchObject({ expired: true, generation: old.generation });
+    expect(await getGoogleTileSession('synthetic-shared-recovery', old)).toBe(fresh);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('deduplicates explicit refresh when two callers reject the same current session', async () => {
     fetchMock.mockResolvedValueOnce(sessionReply('rejected')).mockResolvedValueOnce(sessionReply('renewed'));
     const old = await getGoogleTileSession('synthetic-rejected');

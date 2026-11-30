@@ -6,6 +6,7 @@ import { applyDisplayedPicture, createBlankMapStyle, createPictureTileWatch, GOO
 import { getGoogleTileViewport, getGoogleTileSession, GoogleTileRequestError, type GoogleTileRaster, type GoogleTileSession } from './googleTileSession';
 
 const FALLBACK_WINDOW_MS = 10_000;
+const USDA_UNAVAILABLE_NOTICE = 'USDA aerial unavailable — field outlines remain visible';
 const PROVIDER_NAMES = { google: 'Google', usda: 'USDA', mapbox: 'Mapbox' };
 
 function unavailablePicture(from: PictureProvider, to: MapPicture | null): string {
@@ -61,6 +62,13 @@ function readGoogleViewport(map: MapLibreMap, key: string, session: GoogleTileSe
   return getGoogleTileViewport(key, session, Math.min(22, Math.max(0, zoom)), {
     north: box.getNorth(), south: box.getSouth(), east: box.getEast(), west: box.getWest(),
   });
+}
+
+function isActiveMapboxError(event: MapPictureErrorEvent, picture: MapPicture | null) {
+  if (!isMapboxHttpTileError(event) || !picture || picture === 'usda' || picture === 'google') return false;
+  const url = event.error?.url;
+  // Ignore an error from a Mapbox style the user already left.
+  return !url || url.startsWith(mapboxTileTemplate(picture, '').split('/tiles/')[0] + '/');
 }
 
 export function useMapPicture({ token, googleToken, baseLayer = 'satellite', printMode = false }: UseMapPictureOptions): UseMapPictureResult {
@@ -201,18 +209,17 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
   const onError = useCallback((event: MapPictureErrorEvent) => {
     if (event.sourceId === GOOGLE_PICTURE_SOURCE_ID) return onGoogleTileError(event.error);
     if (event.sourceId === 'crx-usda-picture') {
-      // Same 3-in-10 s rule as Mapbox, so one dropped tile does not leave a lasting notice.
-      if (displayedRef.current === 'usda' && recordRecentError(usdaErrorsRef.current)) failPicture('usda');
+      const status = event.error?.status ?? event.error?.statusCode ?? 0;
+      if (displayedRef.current !== 'usda' || (googleAvailable && (status < 400 || status >= 600))) return;
+      if (recordRecentError(usdaErrorsRef.current)) {
+        if (googleAvailable) failPicture('usda');
+        else setNotice(USDA_UNAVAILABLE_NOTICE);
+      }
       return;
     }
-    if (!isMapboxHttpTileError(event)) return;
     // Any 3 Mapbox errors inside a rolling 10 s window, before or after load, while Mapbox is shown.
-    if (!displayedRef.current || displayedRef.current === 'usda' || displayedRef.current === 'google') return;
-    // A late error from a Mapbox style the user already switched away from does not count.
-    const url = event.error?.url;
-    if (url && !url.startsWith(mapboxTileTemplate(displayedRef.current, '').split('/tiles/')[0] + '/')) return;
-    if (recordRecentError(mapboxErrorsRef.current)) failPicture('mapbox');
-  }, [failPicture, onGoogleTileError]);
+    if (isActiveMapboxError(event, displayedRef.current) && recordRecentError(mapboxErrorsRef.current)) failPicture('mapbox');
+  }, [failPicture, googleAvailable, onGoogleTileError]);
 
   const selectPicture = useCallback((picture: MapPicture) => {
     if (printMode || (picture === 'google' ? !googleAvailable : picture !== 'usda' && !mapboxAvailable)) return;

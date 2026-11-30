@@ -134,7 +134,7 @@ export function isTahaLanePath(name) {
   if (!/^(?:src|supabase)\//i.test(file)) return false;
   if (LANE_FILE_PREFIXES.some((p) => file.startsWith(p))) return true;
   // Map files: "credit" is the map's copyright line (mapCredits.ts), not money (Taha, 2026-11-30; as in sol-required-paths).
-  return isLaneName(file.startsWith("src/components/map/") ? file.replace(/credits?/gi, "") : file);
+  return isLaneName(file.startsWith("src/components/map/") ? file.replace(/map[-_]?credits?/gi, "map") : file);
 }
 
 function isFieldBillingName(name) {

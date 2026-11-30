@@ -42,6 +42,7 @@ for (const p of [
   ".claude/hooks/prompt-router.mjs", ".codex/hooks/production-action-guard.mjs", ".claude/settings.json", ".codex/hooks.json",
   ".claude/hooks/sol-risk-lib.mjs", // holds GATED_MERGE_BASES; dropping staging there would turn the block off
   ".claude/hooks/migration-landing-gate-lib.mjs", // reads Mason's override for the live apply (Sol r2)
+  "src/components/map/creditMemo.ts", // only the mapCredits name is excused (Luna LOW)
 ]) ok(isTahaLanePath(p), `${p} is Taha's`);
 for (const p of [
   "src/pages/FieldApplicationInvoice.tsx", "src/components/field-invoices/Row.tsx", "src/pages/FieldInvoices.tsx",

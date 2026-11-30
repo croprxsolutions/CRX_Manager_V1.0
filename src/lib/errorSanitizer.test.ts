@@ -539,7 +539,7 @@ describe('sanitizeError', () => {
       "Nothing was changed. This sale is already billed, so its rep can't change. Void and reissue its invoices to change it",
     );
     expect(sanitizeError("ORDER_REP_SPLIT_LOCKED: this sale has a Bill Split draft, which can't change its rep")).toBe(
-      "Nothing was changed. This sale has a Bill Split draft, which can't change its rep. Void the group and redraft it, then change the rep",
+      "Nothing was changed. This sale has a Bill Split draft, which can't change its rep. Void the group, change the rep, then redraft it",
     );
     expect(sanitizeError("ORDER_REP_ORDER_CLOSED: a cancelled or voided sale can't change its rep")).toBe(
       "Nothing was changed. A cancelled or voided sale can't change its rep",

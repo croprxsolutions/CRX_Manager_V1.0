@@ -6,6 +6,8 @@
 --   B  An admin's New Order with no rep chosen stays blank
 --   C  A sale from a quote records the quote's own rep, else its creator if an active sales rep, whoever creates the
 --      sale; never the person converting (an admin's quote converted by a rep stays blank); the quote isn't changed
+--   C4 A sale linked to another customer's quote takes nothing from it
+--   R  A booking another rep rolls over (rollover_quote_to_season) keeps the original rep, and so does its sale
 --   F  An over-draw's extra sale records the booking order's rep, not the rep drawing; a booking with no rep stays blank
 --   G  A Bill Split sale: the main customer's chemical-sale draft carries the sale's rep, and an admin saving it with
 --      another rep keeps the sale's (no refusal); a payer's draft moved to its own rep keeps it (save_invoice)
@@ -87,7 +89,9 @@ BEGIN
       v_admin, 'smk-orep-b-' || v_suffix, NULL);
     RESET ROLE;
     v_order := COALESCE((v_res ->> 'order_id')::uuid, (v_res ->> 'id')::uuid);
-    IF (SELECT salesman_id FROM orders WHERE id = v_order) IS NOT NULL THEN
+    IF v_order IS NULL OR NOT EXISTS (SELECT 1 FROM orders WHERE id = v_order) THEN
+      v_fails := v_fails || ' (B) an admin''s New Order returned no sale;';
+    ELSIF (SELECT salesman_id FROM orders WHERE id = v_order) IS NOT NULL THEN
       v_fails := v_fails || ' (B) an admin''s New Order got a rep without one being chosen;';
     END IF;
   EXCEPTION WHEN OTHERS THEN
@@ -133,6 +137,48 @@ BEGIN
   IF (SELECT salesman_id FROM orders WHERE id = v_order) IS NOT NULL THEN
     v_fails := v_fails || ' (C3) a rep converting an admin''s quote became the sale''s rep;';
   END IF;
+
+  -- C4: a sale linked to another customer's quote takes nothing from it
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  INSERT INTO quotes (quote_number, customer_id, created_by, salesman_id)
+    VALUES ('SMK-OREP-Q4-' || v_suffix, v_customer, v_rep, v_rep) RETURNING id INTO v_quote;
+  INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
+    VALUES ('SMK-OREP-C4-' || v_suffix, v_quote, v_payer2, CURRENT_DATE, 'confirmed') RETURNING id INTO v_order;
+  IF (SELECT salesman_id FROM orders WHERE id = v_order) IS NOT NULL THEN
+    v_fails := v_fails || ' (C4) a sale took the rep of another customer''s quote;';
+  END IF;
+
+  -- R: a booking rolled over by another rep stays the original rep's (Taha 30 Nov): rep 1's quote names no rep, rep 2
+  --    rolls it over (the real rollover_quote_to_season), and a sale from the new season's quote is rep 1's
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+  INSERT INTO quotes (quote_number, customer_id, created_by)
+    VALUES ('SMK-OREP-QR-' || v_suffix, v_customer, v_rep) RETURNING id INTO v_quote;
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep2, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_rep2::text, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    v_res := rollover_quote_to_season(v_quote, COALESCE((SELECT season FROM quotes WHERE id = v_quote),
+                                                         EXTRACT(YEAR FROM CURRENT_DATE)::int) + 1, v_rep2, 'smk-orep-r-' || v_suffix);
+    RESET ROLE;
+    v_quote := (SELECT id FROM quotes WHERE created_by = v_rep2 AND customer_id = v_customer AND id <> v_quote
+                 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1);
+    IF v_quote IS NULL OR (SELECT salesman_id FROM quotes WHERE id = v_quote) IS DISTINCT FROM v_rep THEN
+      v_fails := v_fails || ' (R) a quote rolled over by another rep did not keep the original rep;';
+    ELSE
+      PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+      PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+      INSERT INTO orders (order_number, quote_id, customer_id, order_date, status)
+        VALUES ('SMK-OREP-R-' || v_suffix, v_quote, v_customer, CURRENT_DATE, 'confirmed') RETURNING id INTO v_order;
+      IF (SELECT salesman_id FROM orders WHERE id = v_order) IS DISTINCT FROM v_rep THEN
+        v_fails := v_fails || ' (R) a sale from a rolled-over booking did not record the original rep;';
+      END IF;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (R) the rollover failed: ' || SQLERRM || ';';
+  END;
+  RESET ROLE;
 
   -- F: an over-draw's extra sale (draw-down's note, no quote link), written while rep 2 draws
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
@@ -251,7 +297,7 @@ BEGIN
     SET LOCAL ROLE authenticated;
     v_res := set_order_salesman(v_order, v_rep2, 'smk-orep-h1-' || v_suffix);
     RESET ROLE;
-    IF (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep2 OR (v_res ->> 'drafts_updated')::int <> 1 THEN
+    IF (SELECT salesman_id FROM invoices WHERE id = v_inv1) IS DISTINCT FROM v_rep2 OR (v_res ->> 'drafts_updated')::int IS DISTINCT FROM 1 THEN
       v_fails := v_fails || format(' (H) the draft did not follow the sale''s new rep: %s;', v_res);
     END IF;
   EXCEPTION WHEN OTHERS THEN

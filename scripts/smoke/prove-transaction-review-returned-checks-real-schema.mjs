@@ -376,6 +376,14 @@ function cases(label) {
   raw(`UPDATE public.invoices SET deleted_at = now() WHERE id = '${f.ids[1]}';`);
   out.prepayDeleted = { close: reviewClose(f), owedListed: scalar(`SELECT sum(balance_cents) FROM public.invoices WHERE customer_id = '${f.c}' AND deleted_at IS NULL;`) };
 
+  // 2d. A returned check whose payment is then made inactive (the app refuses this: void_payment raises
+  // PAYMENT_RETURNED; forced here): its Payment row leaves the review, so its payment line must not count either.
+  f = farm([[10000]]);
+  set = JSON.parse(ok(pay({ f, total: 10000, allocs: [[f.ids[0], 10000]] }))).allocation_set_id;
+  returnCheck(set);
+  raw(`UPDATE public.allocation_sets SET is_active = false WHERE id = '${set}';`);
+  out.inactive = { review: review(f), close: reviewClose(f), owed: owed(f) };
+
   // 3. A window that ends before the return was recorded does not list it.
   out.beforeWindow = review(f, `${TODAY} - 60`, `${TODAY} - 1`);
   console.log(`[${label}]`, JSON.stringify(out));
@@ -411,11 +419,13 @@ function main() {
   assert.equal(after.prepay.owed, '18000');
   assert.equal(after.prepayDeleted.close, '10000');
   assert.equal(after.prepayDeleted.close, after.prepayDeleted.owedListed);
+  assert.match(after.inactive.review, /^Invoice:10000:0:10000,Returned Check:0:0:10000$/);
+  assert.equal(after.inactive.close, after.inactive.owed);
   assert.doesNotMatch(after.beforeWindow, /Returned Check/);
   console.log('[green] after: a "Returned Check" row puts back what the check paid; the closing balance equals what the invoices owe');
 
   // The same figure the customer statement shows (its closing running balance), for both farms.
-  for (const f of [{ c: id(`c${farmNo - 2}`) }, { c: id(`c${farmNo - 1}`) }]) {
+  for (const f of [{ c: id(`c${farmNo - 3}`) }, { c: id(`c${farmNo - 2}`) }]) {
     const st = asAdmin(`SELECT s.running_balance FROM public.get_customer_statement('${f.c}', ${TODAY} - 60, ${TODAY} + 1)
       WITH ORDINALITY s ORDER BY s.ordinality DESC LIMIT 1`);
     assert.equal(st, reviewClose(f), 'the review and the statement close at the same balance');

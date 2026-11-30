@@ -2980,6 +2980,9 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private field-load inventory and ledger writer called only inside keyed load mutations; every API-role EXECUTE is revoked',
   _lock_inventory_stock_keys:
     'private stock-key lock helper called only by protected mutation paths and triggers; every API-role EXECUTE is revoked',
+  // Audit 2026-11-30 on #2645 (local candidate 20270319120000): trigger function, never an RPC.
+  _quote_draws_bump_booking_version:
+    'AFTER ROW trigger on quote_product_draws: touches the open booking (updated_at, so its row_version moves) when a draw changes, inside the writer\'s own keyed transaction, so a replay of that writer touches nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   carry_last_size_document_reports:
     'membership update trigger (20270306170000): transfers reports inside the keyed move only, with API-role EXECUTE revoked',
   _process_brand_document_links:

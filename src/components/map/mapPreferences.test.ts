@@ -17,10 +17,16 @@ describe('map picture preference', () => {
   });
 
   it('ignores old, invalid, and Hybrid choices', () => {
-    for (const invalid of ['hybrid', 'google', '']) {
+    for (const invalid of ['hybrid', 'unknown-picture', '']) {
       window.localStorage.setItem(MAP_PICTURE_STORAGE_KEY, invalid);
       expect(readMapPicturePreference()).toBe('satellite');
+      expect(readMapPicturePreference('google')).toBe('google');
     }
+  });
+
+  it('remembers an explicit Google picture choice', () => {
+    saveMapPicturePreference('google');
+    expect(readMapPicturePreference()).toBe('google');
   });
 
   it('uses the default when reading storage throws', () => {
@@ -28,6 +34,7 @@ describe('map picture preference', () => {
       throw new DOMException('Blocked storage');
     });
     expect(readMapPicturePreference()).toBe('satellite');
+    expect(readMapPicturePreference('google')).toBe('google');
   });
 
   it('keeps the in-memory map usable when saving storage throws', () => {

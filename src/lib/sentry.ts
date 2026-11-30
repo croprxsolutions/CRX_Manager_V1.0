@@ -18,7 +18,11 @@ function redactPrintMapUrls(text: string) {
 }
 
 // Query strings and fragments carry filter values, login tokens and one-time codes.
-const pathOnly = (url: string | undefined) => url === undefined ? undefined : redactPrintMapUrls(url).replace(/[?#].*$/s, '');
+const pathOnly = (url: string | undefined) => url === undefined ? undefined : redactPrintMapUrls(url).replace(/[?#].*$/s, '')
+  // These providers put search text or selected place IDs directly in the HTTP path.
+  .replace(/(https:\/\/(?:places\.googleapis\.com\/v1\/places|api\.mapbox\.com\/geocoding\/v5\/mapbox\.places)\/)[^\s/]+/gi, '$1[redacted]')
+  // Tile coordinates can reveal the device location after the user turns on Follow Me.
+  .replace(/(https:\/\/(?:tile\.googleapis\.com\/v1\/2dtiles|api\.mapbox\.com\/styles\/v1\/mapbox\/[^/\s]+\/tiles\/512|basemap\.nationalmap\.gov\/arcgis\/rest\/services\/USGSImageryOnly\/MapServer\/tile)\/)[^\s]+/gi, '$1[redacted]');
 // The one free text Sentry gets (Mason, 2026-11-10): tokens removed whole, then figures blanked.
 const scrub = (text: string | undefined) => text === undefined ? undefined : toSentryError(redactPrintMapUrls(text)).message;
 

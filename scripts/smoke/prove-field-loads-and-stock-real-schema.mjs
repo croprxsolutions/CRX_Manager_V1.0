@@ -1936,20 +1936,20 @@ try {
   // product's stock to zero with a load, change its unit to qt, then correct to the same 5 gal: no stock moves.
   const unitProduct = u('749'); const unitLoad = u('7ef');
   psql(`INSERT INTO public.products (id, product_name, product_form, unit_size, inventory_unit, rate_unit, is_active)
-      VALUES ('${unitProduct}', '[UNDO] Unit Change Proof', 'liquid', 'gal', 'gal', 'gal', true);
+      VALUES ('${unitProduct}', '[UNDO] Unit Change Proof', 'liquid', 'Gal', 'Gal', 'Gal', true);
     INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, quantity_on_order)
       VALUES ('${unitProduct}', '${WAREHOUSE_NAME}', 5, 0, 0);`);
   const unitInput = cInput(unitProduct, 5, { job_id: C.warehouseJob, warehouse_id: C.warehouseId, rate_per_acre: 1 });
   const unitLoaded = JSON.parse(successful(attempt(USERS.admin, `${asUser(`SELECT ${callConfirm({ load: unitLoad, jobs: [C.warehouseJob], inputs: [unitInput], key: 'field-unit-change-confirm-r15', finished: 100 })} INTO r;`)} v:=r::text;`, { commit: true }), 'unit-change confirm'));
   const unitStockLoaded = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${unitProduct}' AND location='${WAREHOUSE_NAME}';`);
-  psql(`UPDATE public.products SET inventory_unit='qt', unit_size='qt' WHERE id='${unitProduct}';`);
+  psql(`UPDATE public.products SET inventory_unit='Qt', unit_size='Qt' WHERE id='${unitProduct}';`);
   const unitCorrect = JSON.parse(successful(attempt(USERS.admin, `${asUser(`SELECT ${callCorrect(unitLoad, unitLoaded.current_revision_id, [unitInput], 'field-unit-change-correct-r15')} INTO r;`)} v:=r::text;`, { commit: true }), 'unit-change correction'));
   const unitStock = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${unitProduct}' AND location='${WAREHOUSE_NAME}';`);
   const unitRow = scalar(`SELECT (stock_amount = 5)::text || ':' || stock_unit FROM public.field_load_inputs WHERE revision_id='${unitCorrect.current_revision_id}';`);
   recordCase('R15-unit-change', 'correction after an inventory-unit change keeps the prior unit',
     'confirm 5 gal (stock 5 -> 0), change the product to qt, correct to the same 5 gal: the new revision stays 5 gal and stock stays 0',
     `after_load=${unitStockLoaded}; after_correction=${unitStock}; revision_input=${unitRow}`,
-    Number(unitStockLoaded) === 0 && Number(unitStock) === 0 && unitRow === 'true:gal');
+    Number(unitStockLoaded) === 0 && Number(unitStock) === 0 && unitRow === 'true:Gal');
   const whCorrect = JSON.parse(successful(attempt(USERS.admin, `${asUser(`SELECT ${callCorrect(C.loadWarehouse, whLoad.current_revision_id, [cInput(C.liquid, 0, {job_id:C.warehouseJob,job_chemical_id:C.lineWarehouse,warehouse_id:C.warehouseId})], 'field-warehouse-correct-10')} INTO r;`)} v:=r::text;`, { commit: true }), 'warehouse correction'));
   const whStockRestored = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${WAREHOUSE_NAME}';`);
   recordCase(10, 'two warehouses and correction location', 'selected warehouse loses 5 and correction credits the same warehouse; Main Warehouse unchanged',

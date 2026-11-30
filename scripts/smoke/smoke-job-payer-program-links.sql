@@ -86,6 +86,9 @@ BEGIN
     VALUES (v_job,v_field,v_owner,60,true), (v_job,v_field,v_payer,40,false);
 
   SET LOCAL ROLE authenticated;
+  IF has_table_privilege(current_user, 'public.job_payer_program_links', 'SELECT,INSERT,UPDATE,DELETE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL browser role has direct link-table access';
+  END IF;
   IF NOT public.get_job_payer_program_links(v_job) @>
     jsonb_build_array(jsonb_build_object('payer_id',v_payer,'field_id',v_field,'section_id',NULL)) THEN
     RAISE EXCEPTION 'SMOKE_FAIL saved payer plan options missing';
@@ -129,8 +132,8 @@ BEGIN
   RESET ROLE;
   IF (SELECT count(*) FROM public.activity_feed
       WHERE related_entity_type = 'job' AND related_entity_id = v_job AND customer_id = v_payer
-        AND description = format('Paying farm program for QA shared field %s changed from no plan to section %s',
-          v_tag, v_payer_section)) <> 1 THEN
+        AND description = format('Paying farm program for QA shared field %s changed from no plan to SMOKE-LINK-PAYER-%s · Explicit payer plan',
+          v_tag, v_tag)) <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL audit did not record the field and plan once';
   END IF;
   INSERT INTO public.job_applied_records (job_id, application_date, created_by, applied_acres)
@@ -149,8 +152,9 @@ BEGIN
   )) THEN
     RAISE EXCEPTION 'SMOKE_FAIL linked work was omitted, counted twice, or credited to the wrong plan: %',v_report;
   END IF;
-  FOREACH v_denied_actor IN ARRAY ARRAY[v_driver,v_rep] LOOP
-    PERFORM set_config('request.jwt.claim.sub', v_denied_actor::text, true);
+  FOREACH v_denied_actor IN ARRAY ARRAY[v_driver,v_rep,NULL::uuid] LOOP
+    PERFORM set_config('request.jwt.claim.sub', COALESCE(v_denied_actor::text, ''), true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_denied_actor,'role','authenticated')::text, true);
     BEGIN
       PERFORM public.get_job_payer_program_links(v_job);
       RAISE EXCEPTION 'SMOKE_FAIL denied user could read payer programs';
@@ -163,8 +167,54 @@ BEGIN
     END;
   END LOOP;
   PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_actor,'role','authenticated')::text, true);
+  v_result := public.set_job_payer_program_link(v_job,v_field,v_payer,v_other_section,v_payer_section,'switch-' || v_tag);
+  IF NOT (v_result @> jsonb_build_object('success',true,'section_id',v_other_section)) OR
+     NOT (public.get_program_completion(v_season) @> jsonb_build_array(
+       jsonb_build_object('section_id',v_payer_section,'completed_acres',0),
+       jsonb_build_object('section_id',v_other_section,'completed_acres',4))) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL switching linked plans did not move the credit';
+  END IF;
+  PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_payer_section,v_other_section,'switch-back-' || v_tag);
 
   RESET ROLE;
+  IF (SELECT count(*) FROM public.activity_feed
+      WHERE related_entity_type = 'job' AND related_entity_id = v_job AND customer_id = v_payer
+        AND description = format('Paying farm program for QA shared field %s changed from SMOKE-LINK-PAYER-%s · Explicit payer plan to SMOKE-LINK-PAYER-%s · Unselected payer plan',
+          v_tag, v_tag, v_tag)) <> 1 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL a plan switch did not record both plan names';
+  END IF;
+  UPDATE public.quote_sections SET field_id = v_wrong_field WHERE id = v_payer_section;
+  IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+      'section_id',v_payer_section,'completed_acres',0))) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL a plan on a different field kept the payer credit';
+  END IF;
+  UPDATE public.quote_sections SET field_id = NULL WHERE id = v_payer_section;
+  BEGIN
+    UPDATE public.quotes SET season = v_season WHERE id = v_wrong_season_quote;
+    UPDATE public.quote_sections SET quote_id = v_wrong_season_quote WHERE id = v_payer_section;
+    IF public.get_job_payer_program_links(v_job) @> jsonb_build_array(jsonb_build_object(
+        'field_id',v_field,'payer_id',v_payer,'options',jsonb_build_array(jsonb_build_object('id',v_payer_section)))) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL a section moved to a different quote still looks active';
+    END IF;
+    BEGIN
+      PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_payer_section,v_payer_section,'moved-' || v_tag);
+      RAISE EXCEPTION 'SMOKE_FAIL a moved section was silently linked to a different quote';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'PAYER_PROGRAM_PLAN_UNAVAILABLE' THEN RAISE; END IF;
+    END;
+    RAISE SQLSTATE 'PZ001' USING MESSAGE = 'Roll back quote reassignment for the remaining cases';
+  EXCEPTION WHEN SQLSTATE 'PZ001' THEN NULL;
+  END;
+  BEGIN
+    DELETE FROM public.job_fields WHERE job_id = v_job AND field_id = v_field;
+    IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+        'section_id',v_payer_section,'completed_acres',0))) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL a removed job field kept the payer credit';
+    END IF;
+    RAISE SQLSTATE 'PZ001' USING MESSAGE = 'Restore the job field for the remaining cases';
+  EXCEPTION WHEN SQLSTATE 'PZ001' THEN NULL;
+  END;
   DELETE FROM public.quote_sections WHERE id = v_payer_section;
   IF NOT (public.get_job_payer_program_links(v_job) @> jsonb_build_array(jsonb_build_object(
       'field_id',v_field,'payer_id',v_payer,'section_id',v_payer_section))) THEN

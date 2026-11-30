@@ -1,4 +1,4 @@
--- Restore report behavior while retaining payer links for investigation.
+-- Restore report behavior and freeze payer links for investigation.
 CREATE OR REPLACE FUNCTION public.get_program_completion(p_season integer DEFAULT NULL::integer)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -89,3 +89,4 @@ $function$;
 
 REVOKE EXECUTE ON FUNCTION public.get_program_completion(integer) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_program_completion(integer) TO authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION public.set_job_payer_program_link(uuid, uuid, uuid, uuid, uuid, text) FROM authenticated;

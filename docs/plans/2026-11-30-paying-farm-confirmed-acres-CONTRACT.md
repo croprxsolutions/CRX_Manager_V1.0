@@ -22,9 +22,10 @@ The migration must verify that the installed report is the reviewed predecessor 
 
 - The migration replayed on the checkout-specific Docker database. The smoke proves a four-acre confirmation credits both intended plans, an unselected plan gets zero, an application with no field acres does not credit the payer, and a lost payer share or removed plan stops counting. It also tests exact replay, stale selection, permission refusal and unlinking. All records roll back.
 - The local browser proved the real Job Detail picker can save, unlink, relink and survive a reload. Program Tracker showed four of ten acres in both intended rows and zero in the unselected row after navigating from Today.
-- The local reverse test restored the exact prior report fingerprint and rolled back the reversal.
+- The local reverse test restored the prior report fingerprint, froze writes to existing payer links, and rolled back the reversal. If reversing after a staging rollout, revert the picker before reversing the report and keep the link rows for investigation.
 
 ## Settled for Luna
 
 - Field Setup defaults are deliberately not enough to opt a payer into an explicit credit link. Use the split saved on that job to prevent nightly default changes from reassigning past progress. The UI tells staff to save a new split before refreshing plans.
 - Use a section locator checked against its stored quote instead of a section foreign key. Normal quote saves delete and reinsert the same section ID. Missing or incompatible sections remain visible as inactive on the job and grant no acres.
+- The owner plan retains its existing booking status rules. A linked payer plan only moves into progress when it has confirmed field acres. The existing report role contract stays in effect for Today and Program Tracker.

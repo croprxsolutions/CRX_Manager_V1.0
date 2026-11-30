@@ -104,7 +104,8 @@ BEGIN
     'field_id', k.field_id, 'field_name', f.field_name, 'payer_id', k.payer_id, 'payer_name', c.farm_name,
     'section_id', l.section_id,
     'options', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', o.section_id, 'label', o.label) ORDER BY o.label, o.section_id)
-      FROM options o WHERE o.field_id = k.field_id AND o.payer_id = k.payer_id), '[]'::jsonb)
+      FROM options o WHERE o.field_id = k.field_id AND o.payer_id = k.payer_id
+        AND (o.section_id IS DISTINCT FROM l.section_id OR o.quote_id = l.quote_id)), '[]'::jsonb)
   ) ORDER BY f.field_name, c.farm_name, k.field_id, k.payer_id), '[]'::jsonb)
   INTO v_rows
   FROM keys k
@@ -130,6 +131,7 @@ DECLARE
   v_actor uuid := auth.uid();
   v_operation text := 'set_job_payer_program_link';
   v_existing uuid;
+  v_existing_quote_id uuid;
   v_quote_id uuid;
   v_fingerprint text;
   v_replay jsonb;
@@ -160,7 +162,7 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_JOB_UNAVAILABLE';
   END IF;
-  SELECT l.section_id INTO v_existing FROM public.job_payer_program_links l
+  SELECT l.section_id, l.quote_id INTO v_existing, v_existing_quote_id FROM public.job_payer_program_links l
     WHERE l.job_id = p_job_id AND l.field_id = p_field_id AND l.payer_id = p_payer_id;
   IF v_existing IS DISTINCT FROM p_expected_section_id THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_LINK_CHANGED';
@@ -170,7 +172,7 @@ BEGIN
     SELECT o.quote_id INTO v_quote_id
     FROM public._job_payer_program_options(p_job_id) o
     WHERE o.field_id = p_field_id AND o.payer_id = p_payer_id AND o.section_id = p_section_id;
-    IF NOT FOUND THEN
+    IF NOT FOUND OR (p_section_id = v_existing AND v_quote_id IS DISTINCT FROM v_existing_quote_id) THEN
       RAISE EXCEPTION 'PAYER_PROGRAM_PLAN_UNAVAILABLE';
     END IF;
   END IF;
@@ -188,10 +190,17 @@ BEGIN
 
     INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
     SELECT 'updated', format('Paying farm program for %s changed from %s to %s', f.field_name,
-      CASE WHEN v_existing IS NULL THEN 'no plan' ELSE format('section %s', v_existing) END,
-      CASE WHEN p_section_id IS NULL THEN 'no plan' ELSE format('section %s', p_section_id) END),
+      CASE WHEN v_existing IS NULL THEN 'no plan' ELSE concat_ws(' · ', old_quote.quote_number,
+        COALESCE(NULLIF(btrim(old_plan.section_name), ''), format('section %s', v_existing))) END,
+      CASE WHEN p_section_id IS NULL THEN 'no plan' ELSE concat_ws(' · ', new_quote.quote_number,
+        COALESCE(NULLIF(btrim(new_plan.section_name), ''), format('section %s', p_section_id))) END),
       v_actor, 'job', p_job_id, p_payer_id
-    FROM public.fields f WHERE f.id = p_field_id;
+    FROM public.fields f
+    LEFT JOIN public.quotes old_quote ON old_quote.id = v_existing_quote_id
+    LEFT JOIN public.quote_sections old_plan ON old_plan.quote_id = old_quote.id AND old_plan.id = v_existing
+    LEFT JOIN public.quotes new_quote ON new_quote.id = v_quote_id
+    LEFT JOIN public.quote_sections new_plan ON new_plan.quote_id = new_quote.id AND new_plan.id = p_section_id
+    WHERE f.id = p_field_id;
   END IF;
 
   v_result := jsonb_build_object('success', true, 'section_id', p_section_id);

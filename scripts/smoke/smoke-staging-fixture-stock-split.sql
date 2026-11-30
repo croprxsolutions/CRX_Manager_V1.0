@@ -3,6 +3,8 @@ DO $smoke$
 DECLARE
   v_admin uuid;
   v_rep uuid;
+  v_office uuid;
+  v_non_admin uuid;
   v_claims jsonb;
   v_writer uuid;
   v_tag text := substring(replace(gen_random_uuid()::text, '-', '') FROM 1 FOR 8);
@@ -33,6 +35,7 @@ DECLARE
 BEGIN
   SELECT id INTO STRICT v_admin FROM public.profiles WHERE role = 'admin' AND is_active LIMIT 1;
   SELECT id INTO STRICT v_rep FROM public.profiles WHERE role = 'sales_rep' AND is_active LIMIT 1;
+  SELECT id INTO STRICT v_office FROM public.profiles WHERE role = 'driver' AND is_active LIMIT 1;
   v_claims := jsonb_build_object('sub',v_admin,'role','authenticated','iss','https://fsnjredpmakbmhwowjjt.supabase.co/auth/v1');
 
   SET LOCAL ROLE authenticated;
@@ -53,20 +56,27 @@ BEGIN
     IF SQLERRM <> 'STAGING_SPLIT_WRONG_ISSUER' THEN RAISE; END IF;
   END;
 
-  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
-  PERFORM set_config('request.jwt.claims', (v_claims || jsonb_build_object('sub',v_rep))::text, true);
-  BEGIN
-    PERFORM public.preview_staging_fixture_stock_split(NULL);
-    RAISE EXCEPTION 'SMOKE_FAIL: sales rep reached preview';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM <> 'STAGING_SPLIT_ADMIN_REQUIRED' THEN RAISE; END IF;
-  END;
-  BEGIN
-    PERFORM public.split_staging_fixture_stock(NULL,NULL,NULL,NULL,NULL);
-    RAISE EXCEPTION 'SMOKE_FAIL: sales rep reached split';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM <> 'STAGING_SPLIT_ADMIN_REQUIRED' THEN RAISE; END IF;
-  END;
+  PERFORM set_config('request.jwt.claims', v_claims::text, true);
+  PERFORM public.admin_update_profile(v_office, 'office', NULL, NULL, NULL, NULL, v_tag || '-office');
+  FOREACH v_non_admin IN ARRAY ARRAY[v_rep, v_office] LOOP
+    PERFORM set_config('request.jwt.claim.sub', v_non_admin::text, true);
+    PERFORM set_config('request.jwt.claims', (v_claims || jsonb_build_object('sub',v_non_admin))::text, true);
+    IF v_non_admin = v_office AND public.is_office() IS DISTINCT FROM true THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: Office test user was not assigned the Office role';
+    END IF;
+    BEGIN
+      PERFORM public.preview_staging_fixture_stock_split(NULL);
+      RAISE EXCEPTION 'SMOKE_FAIL: non-admin reached preview';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'STAGING_SPLIT_ADMIN_REQUIRED' THEN RAISE; END IF;
+    END;
+    BEGIN
+      PERFORM public.split_staging_fixture_stock(NULL,NULL,NULL,NULL,NULL);
+      RAISE EXCEPTION 'SMOKE_FAIL: non-admin reached split';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'STAGING_SPLIT_ADMIN_REQUIRED' THEN RAISE; END IF;
+    END;
+  END LOOP;
 
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   PERFORM set_config('request.jwt.claims', v_claims::text, true);

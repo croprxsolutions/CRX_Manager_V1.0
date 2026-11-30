@@ -4,8 +4,9 @@ import { MAP_PICTURE_STORAGE_KEY } from './mapPreferences';
 import { MAPBOX_PICTURE_LAYER_ID, mapboxTileTemplate, USDA_PICTURE_LAYER_ID } from './mapPicture';
 import { useMapPicture } from './useMapPicture';
 
-function fakeMap(token: string, settles = true) {
+function fakeMap(token: string) {
   const container = document.createElement('div');
+  const sourceData: Array<(data: unknown) => void> = [];
   const source = {
     tiles: [mapboxTileTemplate('satellite', token)],
     setTiles: vi.fn(),
@@ -13,14 +14,17 @@ function fakeMap(token: string, settles = true) {
   return {
     source,
     container,
+    // The map reporting one loaded Mapbox picture tile.
+    deliverTile: () => sourceData.forEach((handler) => handler({ sourceId: 'crx-mapbox-picture', tile: {} })),
     map: {
       getLayer: vi.fn((id: string) => id),
       getSource: vi.fn(() => source),
       isStyleLoaded: vi.fn(() => true),
       setLayoutProperty: vi.fn(),
-      once: vi.fn((event: string, handler: () => void) => { if (event === 'idle' && settles) handler(); }),
-      off: vi.fn(),
-      triggerRepaint: vi.fn(),
+      once: vi.fn(),
+      on: vi.fn((event: string, handler: (data: unknown) => void) => {
+        if (event === 'sourcedata') sourceData.push(handler);
+      }),
       getContainer: vi.fn(() => container),
       getCenter: vi.fn(() => ({ lng: -89.5, lat: 40.25 })),
       getZoom: vi.fn(() => 14),
@@ -47,9 +51,10 @@ describe('useMapPicture', () => {
   it('keeps Mapbox once the map has loaded, and gives the feedback link the position at click time', () => {
     vi.useFakeTimers();
     try {
-      const { map, container } = fakeMap('pk.test');
+      const { map, container, deliverTile } = fakeMap('pk.test');
       const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
       act(() => result.current.onMapLoad(map as never));
+      act(() => deliverTile());
       act(() => vi.advanceTimersByTime(60_000));
       expect(result.current.displayedPicture).toBe('satellite');
       container.innerHTML = '<a class="crx-mapbox-feedback" href="https://apps.mapbox.com/feedback/">Improve this map</a>';
@@ -64,7 +69,7 @@ describe('useMapPicture', () => {
     vi.useFakeTimers();
     try {
       const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
-      act(() => result.current.onMapLoad(fakeMap('pk.test', false).map as never));
+      act(() => result.current.onMapLoad(fakeMap('pk.test').map as never));
       act(() => result.current.selectPicture('roads'));
       act(() => vi.advanceTimersByTime(11_000));
       expect(result.current.displayedPicture).toBe('roads');
@@ -136,7 +141,9 @@ describe('useMapPicture', () => {
     try {
       const token = 'pk.test-not-a-real-token';
       const { result } = renderHook(() => useMapPicture({ token }));
-      act(() => result.current.onMapLoad(fakeMap(token).map as never));
+      const { map, deliverTile } = fakeMap(token);
+      act(() => result.current.onMapLoad(map as never));
+      act(() => deliverTile());
       vi.advanceTimersByTime(60_000);
       const mapboxError = { sourceId: 'crx-mapbox-picture', error: { status: 503 } };
       act(() => {

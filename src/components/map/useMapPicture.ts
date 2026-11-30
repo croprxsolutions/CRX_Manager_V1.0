@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Map as MapLibreMap, StyleSpecification } from 'maplibre-gl';
 import type { MapPicture } from './mapPreferences';
 import { readMapPicturePreference, saveMapPicturePreference } from './mapPreferences';
-import { applyDisplayedPicture, createBlankMapStyle, isMapboxTileError, mapboxTileTemplate, USDA_PICTURE_LAYER_ID } from './mapPicture';
+import { applyDisplayedPicture, createBlankMapStyle, isMapboxTileError, MAPBOX_PICTURE_SOURCE_ID, mapboxTileTemplate, USDA_PICTURE_LAYER_ID } from './mapPicture';
 import { feedbackHref } from './mapCredits';
 
 const MAPBOX_FALLBACK_NOTICE = 'Mapbox picture unavailable — showing USDA';
@@ -58,8 +58,8 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
   const usdaErrorsRef = useRef<number[]>([]);
   const mapboxFailedRef = useRef(false);
   const usdaFailedRef = useRef(false);
-  // Ends the wait for the Mapbox picture now on screen; a map created later calls it once idle.
-  const pictureSettledRef = useRef<() => void>(() => {});
+  // Ends the wait for the Mapbox picture now on screen; a map created later wires it on first sight.
+  const pictureSettledRef = useRef<(event: { sourceId?: string; tile?: unknown }) => void>(() => {});
   const fallbackToUsda = useCallback(() => {
     mapboxFailedRef.current = true;
     if (usdaFailedRef.current) {
@@ -79,7 +79,7 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     const firstSight = mapRef.current !== map;
     mapRef.current = map;
     if (firstSight) {
-      map.once('idle', () => pictureSettledRef.current());
+      map.on('sourcedata', (event) => pictureSettledRef.current(event));
       // "Improve this map" gets the position at click time; a move listener here broke corner drags.
       map.getContainer().addEventListener('click', (event) => {
         const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a.crx-mapbox-feedback');
@@ -137,21 +137,19 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     if (mapRef.current) applyDisplayedPicture(mapRef.current, displayedPicture, mapboxToken);
   }, [displayedPicture, mapboxToken]);
 
-  // Each Mapbox picture must settle (the map goes idle) within 12 s, at first load or after a
-  // switch; tiles that hang without an error then fall back to USDA instead of staying blank.
+  // Each Mapbox picture must deliver a tile within 12 s, at first load or after a switch; tiles
+  // that hang without an error then fall back to USDA instead of staying blank. Panning does not
+  // count against it: any arriving Mapbox tile ends the wait.
   useEffect(() => {
     if (displayedPicture === 'usda') return;
     const timer = setTimeout(() => {
       if (displayedRef.current === displayedPicture) fallbackToUsda();
     }, 12_000);
-    const settle = () => clearTimeout(timer);
-    pictureSettledRef.current = settle;
-    const map = mapRef.current;
-    map?.once('idle', settle);
-    map?.triggerRepaint();
+    pictureSettledRef.current = (event) => {
+      if (event.sourceId === MAPBOX_PICTURE_SOURCE_ID && event.tile) clearTimeout(timer);
+    };
     return () => {
       clearTimeout(timer);
-      map?.off('idle', settle);
       pictureSettledRef.current = () => {};
     };
   }, [displayedPicture, fallbackToUsda]);

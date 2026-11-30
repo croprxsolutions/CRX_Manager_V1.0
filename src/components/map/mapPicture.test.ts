@@ -99,5 +99,7 @@ describe('Mapbox picture error classification', () => {
     expect(isMapboxTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: { status: 503 } })).toBe(true);
     expect(isMapboxTileError({ sourceId: USDA_PICTURE_SOURCE_ID, error: { status: 401 } })).toBe(false);
     expect(isMapboxTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: new Error('network') })).toBe(true);
+    expect(isMapboxTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: { status: 0 } })).toBe(true);
+    expect(isMapboxTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: { status: 304 } })).toBe(false);
   });
 });

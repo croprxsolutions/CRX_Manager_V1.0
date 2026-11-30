@@ -1,15 +1,21 @@
 -- Written 2026-11-30. Apply status is tracked in docs/reference/migrations.d/.
 --
 -- WHAT: allocate_payment checks who is calling before it replays a saved receipt (Sol, M8 round 2, HIGH 1).
---   Until now the idempotency replay ran first, so a deactivated user could replay their own saved payment receipt,
---   and a legacy receipt (bare response, no request or actor recorded) was returned to anyone signed in who sent its
---   key, a driver included. Now: (1) the active admin / sales rep check runs before any receipt is read or claimed;
---   (2) a legacy receipt replays only to the user who recorded that payment (allocation_sets.created_by), else
---   IDEMPOTENCY_ARGUMENT_MISMATCH. v1 receipts were already bound to the caller (authenticated_actor is in the request
---   fingerprint). Nothing else changes: same signature, owner, SECURITY DEFINER, search_path and grants; the stale
---   invoice list check (#2747) still runs after the replay.
--- HOW: CREATE OR REPLACE of the 11-argument body pinned by the preflight (the 20270317170000 body). The role check
---   block moves up unchanged; the legacy branch gains one ownership check.
+--   Until now the idempotency replay ran first, so a user without billing access could get a saved payment's
+--   receipt back. Now:
+--   (1) the active admin / sales rep check runs before any receipt is read or claimed;
+--   (2) only a v1 receipt with its request recorded is replayed (it is bound to the caller: authenticated_actor is in
+--       the request fingerprint). A legacy receipt (bare response, no request or actor; none can be live, receipts
+--       expire after 24 hours and the last legacy one was written before 20260713060300) or a v1 receipt missing its
+--       request is refused IDEMPOTENCY_ARGUMENT_MISMATCH instead of being returned for whatever was asked;
+--   (3) a sales rep may allocate only to invoices they can read (invoices_select: created or sold by them), the rule
+--       the Record Payments screen and the stale invoice list check (#2747) already follow; any other invoice is
+--       "not found or not eligible", as an invoice of another customer is (Sol on this PR, round 1).
+--   Nothing else changes: same signature, owner, SECURITY DEFINER, search_path and grants; the stale invoice list check
+--   still runs after the replay.
+-- HOW: CREATE OR REPLACE of the 11-argument body pinned by the preflight (the 20270317170000 body), with the
+--   invoices_select policy pinned as #2747 pins it. The role check block moves up unchanged; the legacy branch
+--   refuses; the v1 branch needs its request; the allocation lookup gains the read rule.
 -- ROLLBACK: a new forward migration re-creating the 20270317170000 body (md5 pinned below). No data changes.
 -- ============================================================================
 
@@ -29,6 +35,12 @@ BEGIN
      OR v_fn.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR v_fn.proacl::text IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' THEN
     RAISE EXCEPTION 'AUTH_BEFORE_REPLAY_PREFLIGHT: allocate_payment body or contract drift; re-review before applying';
+  END IF;
+  -- The allocation lookup mirrors this exact read rule (the one invoices policy for reads).
+  IF (SELECT string_agg(policyname || ':' || permissive || ':' || cmd || ':' || COALESCE(qual, ''), '|' ORDER BY policyname)
+        FROM pg_policies WHERE schemaname = 'public' AND tablename = 'invoices' AND cmd IN ('SELECT', 'ALL'))
+     IS DISTINCT FROM 'invoices_select:PERMISSIVE:SELECT:(is_admin() OR (created_by = ( SELECT auth.uid() AS uid)) OR (salesman_id = ( SELECT auth.uid() AS uid)))' THEN
+    RAISE EXCEPTION 'AUTH_BEFORE_REPLAY_PREFLIGHT: the invoices read policy is not the reviewed one; re-check which invoices a rep may pay';
   END IF;
 END;
 $preflight$;
@@ -121,7 +133,8 @@ BEGIN
           p_idempotency_key, v_idem_row.operation, 'allocate_payment';
       END IF;
 
-      IF v_idem_row.result->>'_contract' = 'allocate_payment_v1' THEN
+      -- Only a receipt that recorded its request (and so its caller) is replayed.
+      IF v_idem_row.result->>'_contract' = 'allocate_payment_v1' AND v_idem_row.result ? 'request' THEN
         -- Old v1 entries eagerly evaluated the date default and cannot tell
         -- omission from an explicit date. Normalize only those older entries.
         -- New entries mark raw date intent, so explicit-to-omitted changes
@@ -145,19 +158,9 @@ BEGIN
         RETURN v_cached_result;
       END IF;
 
-      -- Rows written before this migration contain the bare cached response
-      -- and no request metadata. Keep their sequential replay behavior.
-      IF v_idem_row.result IS NOT NULL THEN
-        -- They carry no actor, so they replay only to the user who recorded that payment.
-        IF NOT EXISTS (SELECT 1 FROM allocation_sets
-                        WHERE id::text = v_idem_row.result->>'allocation_set_id' AND created_by = v_actor) THEN
-          RAISE EXCEPTION 'IDEMPOTENCY_ARGUMENT_MISMATCH: key % was already used for a different allocate_payment caller',
-            p_idempotency_key;
-        END IF;
-        RETURN v_idem_row.result;
-      END IF;
-
-      RAISE EXCEPTION 'IDEMPOTENCY_RESULT_NOT_READY: legacy key % has no cached allocate_payment result',
+      -- A legacy receipt (bare response, no request or actor) or a v1 one without its request cannot be checked
+      -- against this call, so it is never returned for it: nothing is saved, and the caller checks Payment History.
+      RAISE EXCEPTION 'IDEMPOTENCY_ARGUMENT_MISMATCH: key % holds an allocate_payment receipt that cannot be matched to this request',
         p_idempotency_key;
     END IF;
   END IF;
@@ -275,6 +278,9 @@ BEGIN
       AND customer_id = p_customer_id
       AND status IN ('posted', 'overdue')
       AND deleted_at IS NULL
+      -- Only an invoice the caller may read (invoices_select, pinned by the preflight): an admin any, a sales rep
+      -- the ones they created or sell (Sol, round 1 on this PR).
+      AND (is_admin() OR created_by = v_actor OR salesman_id = v_actor)
     FOR UPDATE;
 
     IF NOT FOUND THEN
@@ -397,7 +403,7 @@ DECLARE
 BEGIN
   SELECT * INTO v_fn FROM pg_proc WHERE oid = 'public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb)'::regprocedure;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'allocate_payment') <> 1
-     OR md5(replace(v_fn.prosrc, chr(13), '')) <> '03f63074e6192fe6e817d06ba014ccf3'
+     OR md5(replace(v_fn.prosrc, chr(13), '')) <> 'b3b869e33f53c2b32ce8661281ed6dde'
      OR pg_get_userbyid(v_fn.proowner) <> 'postgres' OR NOT v_fn.prosecdef
      OR v_fn.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR v_fn.proacl::text IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' THEN

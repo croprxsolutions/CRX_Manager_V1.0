@@ -343,7 +343,7 @@ const MISMATCH = /IDEMPOTENCY_ARGUMENT_MISMATCH/;
 // Each case returns what the caller got: 'receipt:<allocation_set_id>' or the error code.
 function outcome(sql, uid) {
   const r = committed(sql, uid);
-  if (r.status === 0) return `receipt:${JSON.parse(r.last).allocation_set_id}`;
+  if (r.status === 0) return `receipt:${JSON.stringify(JSON.parse(r.last))}`;
   return r.output.match(/ERROR:\s+([^\n]*)/)?.[1] ?? r.output;
 }
 // A legacy (pre-v1) receipt: the bare response, no request or actor, as rows written before 20260713060300 held.
@@ -361,6 +361,7 @@ function cases(label) {
   raw(`UPDATE public.profiles SET is_active = false WHERE id = '${LEAVER}';`);
   out.deactivatedReplay = outcome(pay({ uid: LEAVER, f, total: 30000, allocs: [[f.ids[0], 30000]], key: `${label}-leaver` }), LEAVER);
   out.deactivatedOwnSet = own;
+  out.deactivatedSaved = state(f).split('|')[0];
 
   // 2. A legacy receipt for a payment ADMIN recorded, presented by a driver, by another admin, and by ADMIN.
   f = farm([[100000]]);
@@ -371,9 +372,25 @@ function cases(label) {
   out.legacyDeactivated = outcome(pay({ uid: GONE, f, total: 1, key: `${label}-legacy` }), GONE);
   out.legacyOwner = outcome(pay({ f, total: 1, key: `${label}-legacy` }));
   out.legacySet = set;
+  out.legacyPayments = state(f).split('|')[0];
   // 3. A legacy receipt naming no payment at all is refused, not returned.
   legacyReceipt(`${label}-legacy-orphan`, id('dead'));
   out.legacyOrphan = outcome(pay({ f, total: 1, key: `${label}-legacy-orphan` }));
+
+  // 3b. A v1 receipt with no request recorded, presented by another admin with the date left out.
+  f = farm([[100000]]);
+  const set3 = JSON.parse(ok(pay({ f, total: 30000, allocs: [[f.ids[0], 30000]] }))).allocation_set_id;
+  raw(`INSERT INTO public.idempotency_keys (idempotency_key, operation, result) VALUES ('${label}-v1-bare', 'allocate_payment',
+    jsonb_build_object('_contract', 'allocate_payment_v1', 'response', jsonb_build_object('success', true, 'allocation_set_id', '${set3}')));`);
+  out.v1BareOtherAdmin = outcome(pay({ uid: ADMIN2, f, total: 1, key: `${label}-v1-bare` }), ADMIN2);
+
+  // 3c. A sales rep allocating, with no invoice list, to an invoice they cannot read (another rep's), and to their own.
+  f = farm([[100000, ADMIN, REP2], [50000, REP, null]]);
+  out.repHidden = outcome(pay({ uid: REP, f, total: 30000, allocs: [[f.ids[0], 30000]] }), REP);
+  out.repHiddenOver = outcome(pay({ uid: REP, f, total: 999999, allocs: [[f.ids[0], 999999]] }), REP);
+  out.repOwn = outcome(pay({ uid: REP, f, total: 30000, allocs: [[f.ids[1], 30000]] }), REP);
+  out.repBalances = balances(f);
+  out.adminAny = outcome(pay({ f, total: 1000, allocs: [[f.ids[0], 1000]] }));
 
   // 4. A v1 receipt: same user replays it (same result); another active user with the same key is refused.
   f = farm([[100000]]);
@@ -406,6 +423,9 @@ function main() {
   assert.match(before.legacyDriver, /^receipt:/, 'red: a driver replays a legacy receipt today');
   assert.match(before.legacyOtherAdmin, /^receipt:/, 'red: another admin replays a legacy receipt today');
   assert.match(before.legacyDeactivated, /^receipt:/, 'red: a deactivated admin replays a legacy receipt today');
+  assert.match(before.v1BareOtherAdmin, /^receipt:/, 'red: a v1 receipt with no request replays to another user today');
+  assert.match(before.repHidden, /^receipt:\{"success":true/, 'red: a rep pays an invoice they cannot read today');
+  assert.match(before.repHiddenOver, /exceeds balance .* on invoice PRV-STALE-/, 'red: and learns its number and balance');
   console.log('[red] before the candidate: a deactivated user, a driver and another admin all get a saved payment receipt back');
 
   stageText('candidate.sql', lf(CANDIDATE));
@@ -418,8 +438,18 @@ function main() {
   assert.match(after.legacyDriver, NOT_AUTH);
   assert.match(after.legacyDeactivated, NOT_AUTH);
   assert.match(after.legacyOtherAdmin, MISMATCH);
-  assert.equal(after.legacyOwner, `receipt:${after.legacySet}`, 'the user who recorded a legacy payment still gets its receipt');
+  assert.match(after.legacyOwner, MISMATCH, 'a legacy receipt is never returned, even to the user who recorded it');
   assert.match(after.legacyOrphan, MISMATCH);
+  assert.equal(after.legacyPayments, '1', 'a refused legacy key saves nothing new');
+  assert.equal(after.deactivatedSaved, '1');
+  assert.match(after.v1BareOtherAdmin, MISMATCH);
+  const NOT_ELIGIBLE = /Invoice [0-9a-f-]+ not found or not eligible for payment/;
+  assert.match(after.repHidden, NOT_ELIGIBLE);
+  assert.match(after.repHiddenOver, NOT_ELIGIBLE);
+  assert.doesNotMatch(after.repHiddenOver, /PRV-STALE-|exceeds balance/);
+  assert.match(after.repOwn, /^receipt:\{"success":true/);
+  assert.equal(after.repBalances, '100000,20000', 'only the rep\'s own invoice was paid');
+  assert.match(after.adminAny, /^receipt:\{"success":true/, 'an admin still pays any invoice');
   assert.equal(after.v1Replay, true, 'a same-user retry still returns the saved result');
   assert.match(after.v1OtherUser, MISMATCH);
   assert.match(after.v1Driver, NOT_AUTH);
@@ -428,7 +458,7 @@ function main() {
   assert.equal(after.driverKeySaved, '0', 'a refused caller claims no key');
   // Unchanged: same-user v1 replays and other-user refusals behaved the same before.
   assert.equal(before.v1Replay, true); assert.match(before.v1OtherUser, MISMATCH);
-  console.log('[green] after: deactivated users and drivers are refused before any receipt is read; a legacy receipt replays only to the user who recorded the payment; same-user retries unchanged');
+  console.log('[green] after: deactivated users and drivers are refused before any receipt is read; a receipt without its request is never replayed; a rep pays only invoices they can read; same-user retries unchanged');
 
   assert.equal(scalar("SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'allocate_payment';"), '1');
   assert.equal(scalar(META), META_BEFORE);

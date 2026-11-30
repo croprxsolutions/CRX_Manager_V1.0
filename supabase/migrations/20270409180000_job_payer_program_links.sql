@@ -57,6 +57,20 @@ CREATE POLICY payer_program_link_events_internal ON public.job_payer_program_lin
   AS RESTRICTIVE FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
 REVOKE ALL ON TABLE public.job_payer_program_link_events FROM PUBLIC, anon, authenticated, service_role;
 
+CREATE FUNCTION public._can_read_job_payer_programs()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $function$
+  SELECT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = auth.uid() AND p.is_active
+      AND (p.role = 'admin' OR (p.role = 'sales_rep'
+        AND NOT (COALESCE(p.denied_pages, ARRAY[]::text[]) && ARRAY['jobs', 'program-tracker'])))
+  )
+$function$;
+
 CREATE FUNCTION public._require_job_payer_program_access()
 RETURNS void
 LANGUAGE plpgsql
@@ -64,12 +78,7 @@ STABLE
 SET search_path = public, pg_temp
 AS $function$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM public.profiles p
-    WHERE p.id = auth.uid() AND p.is_active
-      AND (p.role = 'admin' OR (p.role = 'sales_rep'
-        AND NOT (COALESCE(p.denied_pages, ARRAY[]::text[]) && ARRAY['jobs', 'program-tracker'])))
-  ) THEN
+  IF NOT public._can_read_job_payer_programs() THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_ACCESS_DENIED' USING ERRCODE = 'insufficient_privilege';
   END IF;
 END;
@@ -112,6 +121,7 @@ AS $function$
     AND (qs.field_id IS NULL OR qs.field_id = s.field_id)
 $function$;
 
+REVOKE ALL ON FUNCTION public._can_read_job_payer_programs() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._require_job_payer_program_access() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._can_edit_job_payer_program_links(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._job_payer_program_options(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -221,11 +231,11 @@ BEGIN
   END IF;
 
   SELECT qs.quote_id INTO v_section_booking_id FROM public.quote_sections qs WHERE qs.id = v_booking_section_id;
-  -- Lock the booking and the selected plan before rechecking the actor and eligibility.
+  -- Invoicing takes the quote before the job. Retry instead of waiting here with the job locked.
   PERFORM 1 FROM public.quotes q WHERE q.id IN (v_booking_id, v_section_booking_id, v_quote_id)
-    ORDER BY q.id FOR SHARE;
+    ORDER BY q.id FOR SHARE NOWAIT;
   SELECT qs.quote_id INTO v_locked_section_booking_id FROM public.quote_sections qs
-    WHERE qs.id = v_booking_section_id FOR SHARE;
+    WHERE qs.id = v_booking_section_id FOR SHARE NOWAIT;
   IF v_locked_section_booking_id IS DISTINCT FROM v_section_booking_id THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_JOB_UNAVAILABLE';
   END IF;
@@ -233,7 +243,7 @@ BEGIN
     RAISE EXCEPTION 'BOOKING_NOT_YOURS';
   END IF;
   IF p_section_id IS NOT NULL THEN
-    PERFORM 1 FROM public.quote_sections qs WHERE qs.id = p_section_id AND qs.quote_id = v_quote_id FOR SHARE;
+    PERFORM 1 FROM public.quote_sections qs WHERE qs.id = p_section_id AND qs.quote_id = v_quote_id FOR SHARE NOWAIT;
     IF NOT FOUND OR NOT EXISTS (
       SELECT 1 FROM public._job_payer_program_options(p_job_id) o
       WHERE o.field_id = p_field_id AND o.payer_id = p_payer_id AND o.section_id = p_section_id AND o.quote_id = v_quote_id
@@ -282,6 +292,8 @@ BEGIN
     WHERE idempotency_key = p_idempotency_key AND operation = v_operation;
   IF NOT FOUND THEN RAISE EXCEPTION 'IDEMPOTENCY_RECEIPT_MISSING'; END IF;
   RETURN v_result;
+EXCEPTION WHEN lock_not_available THEN
+  RAISE EXCEPTION 'PAYER_PROGRAM_BUSY' USING ERRCODE = '55P03';
 END;
 $function$;
 
@@ -292,24 +304,16 @@ REVOKE ALL ON FUNCTION public.set_job_payer_program_link(uuid, uuid, uuid, uuid,
 GRANT EXECUTE ON FUNCTION public.set_job_payer_program_link(uuid, uuid, uuid, uuid, uuid, text) TO authenticated;
 
 
-CREATE OR REPLACE FUNCTION public.get_program_completion(p_season integer DEFAULT NULL::integer)
+CREATE FUNCTION public._program_completion_rows(p_season integer, p_include_payers boolean)
 RETURNS jsonb
 LANGUAGE plpgsql
-STABLE SECURITY DEFINER
+STABLE
 SET search_path = public, pg_temp
 AS $function$
 DECLARE
   v_season integer;
   v_result jsonb;
 BEGIN
-  IF auth.uid() IS NULL THEN
-    RAISE EXCEPTION 'AUTH_REQUIRED' USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF NOT (public.is_admin() OR public.is_sales_rep()) THEN
-    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only admins or sales reps can read program completion'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-
   v_season := COALESCE(p_season, public.current_season());
 
   WITH planned AS (
@@ -382,7 +386,7 @@ BEGIN
 
       JOIN public.job_applied_records r ON r.job_id = l.job_id
       JOIN public.job_applied_record_fields f ON f.application_record_id = r.id AND f.field_id = l.field_id
-      WHERE l.quote_id = p.quote_id AND l.section_id = p.section_id AND l.payer_id = p.customer_id
+      WHERE p_include_payers AND l.quote_id = p.quote_id AND l.section_id = p.section_id AND l.payer_id = p.customer_id
         AND j.deleted_at IS NULL AND j.status <> 'cancelled' AND j.customer_id <> l.payer_id
         AND j.quote_section_id IS DISTINCT FROM l.section_id
         AND COALESCE(source.season, j.season) = v_season
@@ -405,5 +409,49 @@ BEGIN
 END;
 $function$;
 
+REVOKE ALL ON FUNCTION public._program_completion_rows(integer, boolean) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.get_program_completion(p_season integer DEFAULT NULL::integer)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'AUTH_REQUIRED' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT (public.is_admin() OR public.is_sales_rep()) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only admins or sales reps can read program completion'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  RETURN public._program_completion_rows(p_season, public._can_read_job_payer_programs());
+END;
+$function$;
+
+CREATE FUNCTION public.get_program_progress_summary()
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_active
+      AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT ('office-cockpit' = ANY(COALESCE(p.denied_pages, ARRAY[]::text[])))))
+  ) THEN
+    RAISE EXCEPTION 'PROGRAM_SUMMARY_ACCESS_DENIED' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  RETURN (
+    SELECT jsonb_build_object('completion_pct', COALESCE(ROUND(AVG(LEAST((item->>'completion_pct')::numeric, 100))), 0))
+    FROM jsonb_array_elements(public._program_completion_rows(NULL, true)) AS rows(item)
+  );
+END;
+$function$;
+
 REVOKE EXECUTE ON FUNCTION public.get_program_completion(integer) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_program_completion(integer) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_program_progress_summary() FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_program_progress_summary() TO authenticated;

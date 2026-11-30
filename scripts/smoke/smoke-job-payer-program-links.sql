@@ -26,6 +26,7 @@ DECLARE
   v_denied_actor uuid;
   v_result jsonb;
   v_report jsonb;
+  v_summary jsonb;
   v_tag text := substr(gen_random_uuid()::text, 1, 8);
   v_season integer := public.current_season();
   v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
@@ -158,6 +159,21 @@ BEGIN
     jsonb_build_object('section_id',v_other_section,'completed_acres',0,'job_count',0)
   )) THEN
     RAISE EXCEPTION 'SMOKE_FAIL linked work was omitted, counted twice, or credited to the wrong plan: %',v_report;
+  END IF;
+  v_summary := public.get_program_progress_summary();
+  IF v_summary IS DISTINCT FROM (
+    SELECT jsonb_build_object('completion_pct', COALESCE(ROUND(AVG(LEAST((item->>'completion_pct')::numeric, 100))), 0))
+    FROM jsonb_array_elements(v_report) AS report(item)
+  ) OR (v_summary->>'completion_pct')::numeric <= 0 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL Today did not return just the expected program percentage';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_rep,'role','authenticated')::text, true);
+  IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(
+      jsonb_build_object('section_id',v_owner_section,'completed_acres',4),
+      jsonb_build_object('section_id',v_payer_section,'completed_acres',0)))
+      OR public.get_program_progress_summary() IS DISTINCT FROM v_summary THEN
+    RAISE EXCEPTION 'SMOKE_FAIL a rep without Tracker access received payer details or lost the Today aggregate';
   END IF;
   FOREACH v_denied_actor IN ARRAY ARRAY[v_driver,v_rep,v_office,NULL::uuid] LOOP
     PERFORM set_config('request.jwt.claim.sub', COALESCE(v_denied_actor::text, ''), true);

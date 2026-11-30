@@ -1,1 +1,1 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270409180000_job_payer_program_links.sql` (SQL sha256: `649fa183c430c7e152cb34402a5b0ee5964462842bb8d7f92fbd2dfa35ace5b0`). Adds explicit job-field plan links for paying farms and credits only confirmed field-level application acres.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270409180000_job_payer_program_links.sql` (SQL sha256: `957e08cf93240d263cbe60f4398caafa451a3794f6575b332b8c8748eba27c32`). Adds explicit job-field plan links for paying farms and credits only confirmed field-level application acres.

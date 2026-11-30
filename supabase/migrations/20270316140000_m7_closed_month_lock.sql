@@ -37,6 +37,10 @@
 --      closed it takes the exclusive month lock itself (as close_accounting_period does; a re-take there is a no-op),
 --      so a write already holding the month finishes first even on a direct UPDATE, and refuses a draft or unposted
 --      invoice dated in the period (the close's own rule, repeated for a direct write).
+--   2b. TRUNCATE skips row triggers (Sol round 3 HIGH 3; Taha, 30 Nov: "a"): prepay_credits and accounting_periods
+--      refuse TRUNCATE with the existing _refuse_financial_truncate() (FINANCIAL_TRUNCATE_REFUSED), as invoices,
+--      allocation_sets and payments already do (money_reversals refuses it too). Before, a service_role TRUNCATE could
+--      wipe every accounting period, closed ones included.
 --   3. get_month_end_unbilled(p_period_start, p_period_end) (admin, read-only): what Month-End lists for review before
 --      a close (Q4 warning, not a block): chemical deliveries (with an order) completed in the period that are unbilled
 --      by the Unbilled list's own rule (get_dashboard_action_items section 9, A4: no active non-credit invoice covers
@@ -60,7 +64,7 @@
 -- caller-analysis: no function is re-created or dropped. The two trigger functions are not callable (EXECUTE revoked
 --   from PUBLIC, anon, authenticated and service_role). get_month_end_unbilled is new and read-only (require_admin);
 --   its one caller is the Month-End screen (next commit, after the design OK).
--- ROLLBACK: scripts/smoke/m7-closed-month-lock-reverse.sql (drops the six triggers and three functions; proven by
+-- ROLLBACK: scripts/smoke/m7-closed-month-lock-reverse.sql (drops the six row triggers, the two TRUNCATE guards and three functions; proven by
 --   scripts/smoke/prove-m7-closed-month-lock-real-schema.mjs).
 
 SET LOCAL lock_timeout = '5s';
@@ -91,6 +95,9 @@ BEGIN
   SELECT * INTO v_fn FROM pg_proc WHERE oid = to_regprocedure('public.check_period_open(date)');
   IF NOT FOUND OR md5(replace(v_fn.prosrc, chr(13), '')) <> 'f8b3cf053ef67bd669990705ea5b7094' THEN
     RAISE EXCEPTION 'M7_LOCK_PREFLIGHT: check_period_open body drift; re-review before applying';
+  END IF;
+  IF to_regprocedure('public._refuse_financial_truncate()') IS NULL THEN
+    RAISE EXCEPTION 'M7_LOCK_PREFLIGHT: _refuse_financial_truncate (20261115160000) is not installed';
   END IF;
   IF to_regclass('public.delivery_billing_remainders') IS NULL THEN
     RAISE EXCEPTION 'M7_LOCK_PREFLIGHT: delivery_billing_remainders (A4, 20270311010000) is not installed';
@@ -283,6 +290,13 @@ CREATE TRIGGER zzzz_m7_closed_month_money_reversals
 CREATE TRIGGER zzzz_m7_period_close_guard
   BEFORE INSERT OR UPDATE OR DELETE ON public.accounting_periods
   FOR EACH ROW EXECUTE FUNCTION public._m7_period_close_guard();
+-- Statement triggers, named outside zzzz_m7_ so the row-trigger order check below does not count them.
+CREATE TRIGGER m7_refuse_prepay_credit_truncate
+  BEFORE TRUNCATE ON public.prepay_credits
+  FOR EACH STATEMENT EXECUTE FUNCTION public._refuse_financial_truncate();
+CREATE TRIGGER m7_refuse_accounting_period_truncate
+  BEFORE TRUNCATE ON public.accounting_periods
+  FOR EACH STATEMENT EXECUTE FUNCTION public._refuse_financial_truncate();
 
 DO $postflight$
 DECLARE
@@ -314,6 +328,15 @@ BEGIN
                                    ('public.accounting_periods'::regclass, 'zzzz_m7_period_close_guard'));
   IF v_count <> 6 THEN
     RAISE EXCEPTION 'M7_LOCK_POSTFLIGHT: expected 6 enabled M7 triggers, found %', v_count;
+  END IF;
+  SELECT count(*) INTO v_count
+    FROM pg_trigger t
+   WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND t.tgtype = 34 -- BEFORE (2) + TRUNCATE (32), per statement
+     AND t.tgfoid = 'public._refuse_financial_truncate()'::regprocedure
+     AND (t.tgrelid, t.tgname) IN (('public.prepay_credits'::regclass, 'm7_refuse_prepay_credit_truncate'),
+                                   ('public.accounting_periods'::regclass, 'm7_refuse_accounting_period_truncate'));
+  IF v_count <> 2 THEN
+    RAISE EXCEPTION 'M7_LOCK_POSTFLIGHT: expected 2 enabled M7 TRUNCATE guards, found %', v_count;
   END IF;
   -- Each guard must be the last BEFORE row trigger on its table, so no later trigger can change a date it approved.
   SELECT count(*) INTO v_count

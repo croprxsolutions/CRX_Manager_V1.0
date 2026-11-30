@@ -82,6 +82,9 @@ const call = (u, stmt) => `BEGIN ${claims(u)} SET LOCAL ROLE authenticated; ${st
 /** stmt runs as postgres directly (a write that skips every function). */
 const direct = (stmt) => `BEGIN SET LOCAL ROLE postgres; ${stmt}; RESET ROLE; t := 'saved';
   EXCEPTION WHEN OTHERS THEN t := 'refused: ' || left(SQLERRM, 160); END;`;
+/** stmt runs as service_role directly (a server job's table write, Sol r3 HIGH 3). */
+const asService = (stmt) => `BEGIN SET LOCAL ROLE service_role; ${stmt}; RESET ROLE; t := 'saved';
+  EXCEPTION WHEN OTHERS THEN t := 'refused: ' || left(SQLERRM, 160); END;`;
 const token = (start, end) => `(SELECT public.get_monthly_summary(DATE '${start}', DATE '${end}') ->> 'review_token')`;
 const octToken = `${claims(ADMIN)} SET LOCAL ROLE authenticated; t2 := ${token('2026-10-01', '2026-10-31')}; RESET ROLE;`;
 
@@ -277,6 +280,12 @@ const CASES = {
   p8_field_save_today: () => probe(`${call(ADMIN, fieldSave(`${TODAY}::text`, 'm7-p8-today'))}
     v := t || ' ' || COALESCE((SELECT status || ':' || total_amount_cents FROM public.invoices WHERE invoice_type = 'field_application' AND customer_id = '${CA}' AND invoice_date = ${TODAY} AND deleted_at IS NULL LIMIT 1), 'none');`),
   p8_field_save_october: () => one(ADMIN, fieldSave("'2026-10-20'", 'm7-p8-oct')),
+  // P9 (Sol r3 HIGH 3, Taha 30 Nov "a"): TRUNCATE skips row triggers. accounting_periods had no TRUNCATE guard, so a
+  // service_role job could wipe every closed period. prepay_credits was only refused indirectly (service_role: no
+  // TRUNCATE on the money_reversals it cascades into; postgres: money_reversals' own guard). Both now refuse TRUNCATE
+  // themselves, as invoices, allocation_sets and payments do.
+  p9_truncate_periods: () => probe(`${asService('TRUNCATE public.accounting_periods')} v := t;`),
+  p9_truncate_prepay: () => probe(`${direct('TRUNCATE public.prepay_credits CASCADE')} v := t;`),
 };
 const short = (s) => s.replace(/Date 2026-\d\d-\d\d falls in closed accounting period \(2026-10-01 to 2026-10-31\)/, 'CLOSED OCTOBER');
 function probeAll(label) {
@@ -398,6 +407,10 @@ try {
   assert.match(after.p6_delete, /^refused: PERIOD_CLOSED_LOCKED: October 2026 is closed and cannot be deleted; reopen it first/);
   assert.equal(after.p6_open_flip, 'saved', 'known limit (Taha, 28 Nov): a direct table writer can still reopen without a reason');
   assert.equal(before.p6_open_flip, 'saved');
+  assert.equal(before.p9_truncate_periods, 'saved', 'staging: a service_role TRUNCATE wipes every accounting period');
+  assert.doesNotMatch(before.p9_truncate_prepay, /TRUNCATE of prepay_credits/, 'staging: prepay_credits has no TRUNCATE guard of its own');
+  assert.match(after.p9_truncate_periods, /^refused: FINANCIAL_TRUNCATE_REFUSED: TRUNCATE of accounting_periods/);
+  assert.match(after.p9_truncate_prepay, /^refused: FINANCIAL_TRUNCATE_REFUSED: TRUNCATE of prepay_credits/);
   assert.match(before.p2_line, /^refused: INVOICE_POSTED_LOCKED/, 'posted lines are already frozen on staging');
   assert.equal(after.p2_line, before.p2_line);
   assert.match(after.p7_reopen, /^reopen saved \| edit saved \| close saved \| edit again refused: CLOSED OCTOBER/);

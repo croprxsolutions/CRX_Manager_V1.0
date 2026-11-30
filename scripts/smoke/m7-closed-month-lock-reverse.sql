@@ -1,5 +1,5 @@
 -- Rollback of 20270316140000_m7_closed_month_lock.sql (its own reviewed migration when needed).
--- Drops the six M7 triggers, the two trigger functions and get_month_end_unbilled. No function body or row changes.
+-- Drops the six M7 row triggers, the two TRUNCATE guards, the two trigger functions and get_month_end_unbilled. No function body or row changes.
 -- Run as one transaction (psql -1). Proven by scripts/smoke/prove-m7-closed-month-lock-real-schema.mjs.
 SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE m7_closed_month_lock_reverse_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
@@ -23,6 +23,8 @@ DROP TRIGGER zzzz_m7_closed_month_prepay_credits ON public.prepay_credits;
 DROP TRIGGER zzzz_m7_closed_month_payments ON public.payments;
 DROP TRIGGER zzzz_m7_closed_month_money_reversals ON public.money_reversals;
 DROP TRIGGER zzzz_m7_period_close_guard ON public.accounting_periods;
+DROP TRIGGER m7_refuse_prepay_credit_truncate ON public.prepay_credits;
+DROP TRIGGER m7_refuse_accounting_period_truncate ON public.accounting_periods;
 DROP FUNCTION public._m7_refuse_closed_month_write();
 DROP FUNCTION public._m7_period_close_guard();
 DROP FUNCTION public.get_month_end_unbilled(date, date);

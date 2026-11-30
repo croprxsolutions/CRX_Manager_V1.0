@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270406110000_below_cost_reason_off_order_notes (#2742, follow-up to #2617). A new direct order
+ * Real-schema proof for 20270409140000_below_cost_reason_off_order_notes (#2742, follow-up to #2617). A new direct order
  * and a bulk import take the admin's below-cost reason in p_below_cost_reason, bound to the list the prompt showed, and an
  * approval line never stays in the saved order notes. Products cost $10.00; lines one and two are below cost.
  * Before: no function takes p_below_cost_reason and an approved notes line (with its marker) is saved in the notes.
@@ -31,7 +31,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270406110000_below_cost_reason_off_order_notes.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270409140000_below_cost_reason_off_order_notes.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([

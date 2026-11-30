@@ -386,6 +386,10 @@ try {
   refused(USERS.rep, reverseSql(T(33)), /INSUFFICIENT_ROLE/);
   assert.equal(scalar(`SELECT job_id FROM public.blend_tickets WHERE id = '${T(33)}';`), J(33), 'the ticket keeps its job link');
   assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(33)}';`), '1', 'the filing stays');
+  // Luna r13 (refuted): no one deletes a record directly; app_records_delete was dropped in 20260713060100, so
+  // removing a filing always goes through Undo Filing and its stock credit.
+  ok(USERS.admin, `DELETE FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(33)}';`);
+  assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(33)}';`), '1', 'an admin cannot delete a filing directly');
   balance(33, 12, 'invoiced job: undo refused, nothing moved');
   seed(`UPDATE public.invoices SET status = 'cancelled' WHERE id = '${id('f033')}';`);
   ok(USERS.admin, reverseSql(T(33)));

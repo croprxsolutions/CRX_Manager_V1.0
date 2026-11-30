@@ -2973,11 +2973,6 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private helper (20270317200000, X9): API-role EXECUTE is revoked; pins a return line\'s held units only inside the keyed create_return, receive_return and issue_return_credit (and the cancel trigger), under their line locks',
   _return_frees_units_reprice_peers_20270317:
     'returns update trigger (20270317200000, X9): API-role EXECUTE is revoked; re-prices the other open returns of a line only inside the keyed cancel_return and reject_return (or a return deleted), under the order and line locks',
-  // Booking confidence switch-on (local candidate 20270323140000): trigger functions, never RPCs.
-  _sync_booking_holds_on_status:
-    'AFTER UPDATE OF status row trigger on quotes moving into or out of sent/revised: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds), so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
-  _sync_booking_holds_on_draw:
-    'AFTER INSERT/UPDATE/DELETE row trigger on quote_product_draws: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds) inside the keyed draw, cancel or void, so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // Audit 2026-11-30 on #2645 (local candidate 20270319120000): trigger function, never an RPC.
   _quote_draws_bump_booking_version:
     'AFTER ROW trigger on quote_product_draws: touches the open booking (updated_at, so its row_version moves) when a draw changes, inside the writer\'s own keyed transaction, so a replay of that writer touches nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',

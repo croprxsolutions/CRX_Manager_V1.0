@@ -5390,6 +5390,11 @@ export interface BelowCostApprovalDetail {
   more_count: number;
   /** The whole save's shortfall in cents, listed lines and the rest; null when not sent. */
   total_shortfall_cents: number | null;
+  /**
+   * Fingerprint (32 lowercase hex) of the below-cost list this refusal showed (#2617); null when
+   * not sent (an older database, or blend's $0-line prompt). The approved retry sends it back.
+   */
+  shown: string | null;
 }
 
 export interface BelowCostLine {

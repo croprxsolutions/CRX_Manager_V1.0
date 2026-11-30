@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270323100000_allocate_payment_auth_before_replay.sql (Sol, M8 round 2, HIGH 1):
+ * Real-schema proof for 20270406100000_allocate_payment_auth_before_replay.sql (Sol, M8 round 2, HIGH 1):
  * allocate_payment checks who is calling before it replays a saved receipt, never replays a receipt that did not record
  * its request (a legacy one included), and lets a sales rep allocate only to invoices they can read.
  *
@@ -26,7 +26,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270323100000_allocate_payment_auth_before_replay.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270406100000_allocate_payment_auth_before_replay.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([
@@ -336,7 +336,7 @@ function refusedClean(f, call, pattern, uid, key = null) {
 const OLD_SIG = 'public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb)';
 const META = `SELECT pg_get_userbyid(proowner) || '|' || proacl::text || '|' || prosecdef || '|' || proconfig::text || '|' || provolatile::text
   FROM pg_proc WHERE oid = '${OLD_SIG}'::regprocedure;`;
-const ADMIN2 = id('a6'), LEAVER = id('a7');
+const ADMIN2 = id('a6'), LEAVER = id('a7'), OFFICE = id('a8'), OFFICE_GONE = id('a9');
 const NOT_AUTH = /Not authorized to allocate payments/;
 const MISMATCH = /IDEMPOTENCY_ARGUMENT_MISMATCH/;
 
@@ -392,6 +392,18 @@ function cases(label) {
   out.repBalances = balances(f);
   out.adminAny = outcome(pay({ f, total: 1000, allocs: [[f.ids[0], 1000]] }));
 
+  // 3d. Office (M8): pays a rep's invoice (no invoice list), and with the screen's list; a deactivated Office user
+  // is refused before its own saved receipt is replayed.
+  f = farm([[100000, ADMIN, REP2], [50000, REP, null]]);
+  out.officeRepInvoice = outcome(pay({ uid: OFFICE, f, total: 30000, allocs: [[f.ids[0], 30000]] }), OFFICE);
+  out.officeWithList = outcome(pay({ uid: OFFICE, f, total: 1000, allocs: [[f.ids[1], 1000]],
+    list: [{ invoice_id: f.ids[0], balance_cents: 70000 }, { invoice_id: f.ids[1], balance_cents: 50000 }] }), OFFICE);
+  raw(`UPDATE public.profiles SET role = 'office', is_active = true WHERE id = '${OFFICE_GONE}';`);
+  ok(pay({ uid: OFFICE_GONE, f, total: 1000, allocs: [[f.ids[1], 1000]], key: `${label}-office-gone` }), OFFICE_GONE);
+  raw(`UPDATE public.profiles SET is_active = false WHERE id = '${OFFICE_GONE}';`);
+  out.officeGoneReplay = outcome(pay({ uid: OFFICE_GONE, f, total: 1000, allocs: [[f.ids[1], 1000]], key: `${label}-office-gone` }), OFFICE_GONE);
+  out.officeBalances = balances(f);
+
   // 4. A v1 receipt: same user replays it (same result); another active user with the same key is refused.
   f = farm([[100000]]);
   const first = outcome(pay({ f, total: 30000, allocs: [[f.ids[0], 30000]], key: `${label}-v1` }));
@@ -413,8 +425,11 @@ function main() {
   seedUsers();
   psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
     ('${ADMIN2}', 'replay-admin2@example.invalid', '{"full_name":"[PROVER] Replay Admin 2","role":"admin"}'::jsonb),
-    ('${LEAVER}', 'replay-leaver@example.invalid', '{"full_name":"[PROVER] Replay Leaver","role":"admin"}'::jsonb);`);
-  raw(`UPDATE public.profiles SET role = 'admin', is_active = true WHERE id IN ('${ADMIN2}', '${LEAVER}');`);
+    ('${LEAVER}', 'replay-leaver@example.invalid', '{"full_name":"[PROVER] Replay Leaver","role":"admin"}'::jsonb),
+    ('${OFFICE}', 'replay-office@example.invalid', '{"full_name":"[PROVER] Replay Office","role":"office"}'::jsonb),
+    ('${OFFICE_GONE}', 'replay-office-gone@example.invalid', '{"full_name":"[PROVER] Replay Office Gone","role":"office"}'::jsonb);`);
+  raw(`UPDATE public.profiles SET role = 'admin', is_active = true WHERE id IN ('${ADMIN2}', '${LEAVER}');
+    UPDATE public.profiles SET role = 'office', is_active = true WHERE id IN ('${OFFICE}', '${OFFICE_GONE}');`);
   META_BEFORE = scalar(META);
 
   // Red: the current body replays before it checks who is calling.
@@ -426,6 +441,7 @@ function main() {
   assert.match(before.v1BareOtherAdmin, /^receipt:/, 'red: a v1 receipt with no request replays to another user today');
   assert.match(before.repHidden, /^receipt:\{"success":true/, 'red: a rep pays an invoice they cannot read today');
   assert.match(before.repHiddenOver, /exceeds balance .* on invoice PRV-STALE-/, 'red: and learns its number and balance');
+  assert.match(before.officeGoneReplay, /^receipt:/, 'red: a deactivated Office user replays their receipt today');
   console.log('[red] before the candidate: a deactivated user, a driver and another admin all get a saved payment receipt back');
 
   stageText('candidate.sql', lf(CANDIDATE));
@@ -450,6 +466,10 @@ function main() {
   assert.match(after.repOwn, /^receipt:\{"success":true/);
   assert.equal(after.repBalances, '100000,20000', 'only the rep\'s own invoice was paid');
   assert.match(after.adminAny, /^receipt:\{"success":true/, 'an admin still pays any invoice');
+  assert.match(after.officeRepInvoice, /^receipt:\{"success":true/, 'Office pays a rep\'s invoice');
+  assert.match(after.officeWithList, /^receipt:\{"success":true/, 'Office pays with the screen\'s invoice list');
+  assert.match(after.officeGoneReplay, NOT_AUTH, 'a deactivated Office user is refused before the replay');
+  assert.equal(after.officeBalances, '70000,48000');
   assert.equal(after.v1Replay, true, 'a same-user retry still returns the saved result');
   assert.match(after.v1OtherUser, MISMATCH);
   assert.match(after.v1Driver, NOT_AUTH);

@@ -8,15 +8,16 @@
 --       the request fingerprint). A legacy receipt (bare response, no request or actor; none can be live, receipts
 --       expire after 24 hours and the last legacy one was written before 20260713060300) or a v1 receipt missing its
 --       request is refused IDEMPOTENCY_ARGUMENT_MISMATCH instead of being returned for whatever was asked;
---   (3) a sales rep may allocate only to invoices they can read (invoices_select: created or sold by them), the rule
+--   (3) a sales rep may allocate only to invoices they can read (invoices_select: created or sold by them; admin and
+--       Office any, as M8 set it), the rule
 --       the Record Payments screen and the stale invoice list check (#2747) already follow; any other invoice is
 --       "not found or not eligible", as an invoice of another customer is (Sol on this PR, round 1).
 --   Nothing else changes: same signature, owner, SECURITY DEFINER, search_path and grants; the stale invoice list check
 --   still runs after the replay.
--- HOW: CREATE OR REPLACE of the 11-argument body pinned by the preflight (the 20270317170000 body), with the
---   invoices_select policy pinned as #2747 pins it. The role check block moves up unchanged; the legacy branch
+-- HOW: CREATE OR REPLACE of the 11-argument body pinned by the preflight: M8's body (20270405130000, which adds
+--   Office to the role line and to the stale-list read rule; both kept), with M8's invoices_select policy pinned. The role check block moves up unchanged; the legacy branch
 --   refuses; the v1 branch needs its request; the allocation lookup gains the read rule.
--- ROLLBACK: a new forward migration re-creating the 20270317170000 body (md5 pinned below). No data changes.
+-- ROLLBACK: a new forward migration re-creating M8's body (20270405130000, md5 pinned below). No data changes.
 -- ============================================================================
 
 SET LOCAL lock_timeout = '10s';
@@ -24,13 +25,14 @@ SET LOCAL lock_timeout = '10s';
 DO $preflight$
 DECLARE
   v_fn record;
+  v_policy text;
 BEGIN
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'allocate_payment') <> 1
      OR to_regprocedure('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb)') IS NULL THEN
     RAISE EXCEPTION 'AUTH_BEFORE_REPLAY_PREFLIGHT: allocate_payment overload drift';
   END IF;
   SELECT * INTO v_fn FROM pg_proc WHERE oid = 'public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb)'::regprocedure;
-  IF md5(replace(v_fn.prosrc, chr(13), '')) <> '8f7920c141de584b7739e9f0c7138120'
+  IF md5(replace(v_fn.prosrc, chr(13), '')) <> '3655aef99e33afb3d4bfe1fa6eec93b4'
      OR pg_get_userbyid(v_fn.proowner) <> 'postgres' OR NOT v_fn.prosecdef
      OR v_fn.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR v_fn.proacl::text IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' THEN
@@ -38,10 +40,11 @@ BEGIN
   END IF;
   -- The allocation lookup mirrors this exact read rule (the one invoices policy for reads).
   -- Roles too (Sol round 2): the rule must apply to the signed-in roles, not only have this expression.
-  IF (SELECT string_agg(policyname || ':' || permissive || ':' || cmd || ':' || roles::text || ':' || COALESCE(qual, ''), '|' ORDER BY policyname)
-        FROM pg_policies WHERE schemaname = 'public' AND tablename = 'invoices' AND cmd IN ('SELECT', 'ALL'))
-     IS DISTINCT FROM 'invoices_select:PERMISSIVE:SELECT:{public}:(is_admin() OR (created_by = ( SELECT auth.uid() AS uid)) OR (salesman_id = ( SELECT auth.uid() AS uid)))' THEN
-    RAISE EXCEPTION 'AUTH_BEFORE_REPLAY_PREFLIGHT: the invoices read policy is not the reviewed one; re-check which invoices a rep may pay';
+  SELECT string_agg(policyname || ':' || permissive || ':' || cmd || ':' || roles::text || ':' || COALESCE(qual, ''), '|' ORDER BY policyname)
+    INTO v_policy
+    FROM pg_policies WHERE schemaname = 'public' AND tablename = 'invoices' AND cmd IN ('SELECT', 'ALL');
+  IF v_policy IS DISTINCT FROM 'invoices_select:PERMISSIVE:SELECT:{public}:(is_admin() OR is_office() OR (created_by = ( SELECT auth.uid() AS uid)) OR (salesman_id = ( SELECT auth.uid() AS uid)))' THEN
+    RAISE EXCEPTION 'AUTH_BEFORE_REPLAY_PREFLIGHT: the invoices read policy is not the reviewed one (M8); re-check which invoices a rep may pay: %', v_policy;
   END IF;
 END;
 $preflight$;
@@ -79,7 +82,7 @@ BEGIN
 
   -- Who may call, before any saved receipt is read or a key is claimed (Sol, M8 round 2).
   IF NOT EXISTS (
-    SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep')
+    SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep', 'office')
   ) THEN
     RAISE EXCEPTION 'Not authorized to allocate payments';
   END IF;
@@ -234,7 +237,7 @@ BEGIN
         FROM (SELECT id, balance_cents FROM invoices
                WHERE customer_id = p_customer_id AND status IN ('posted', 'overdue') AND balance_cents > 0
                  AND deleted_at IS NULL
-                 AND (is_admin() OR created_by = v_actor OR salesman_id = v_actor)) cur
+                 AND (is_admin() OR public.is_office() OR created_by = v_actor OR salesman_id = v_actor)) cur
         FULL JOIN (SELECT (e->>'invoice_id')::uuid AS id, (e->>'balance_cents')::bigint AS balance_cents
                      FROM jsonb_array_elements(p_expected_open_invoices) e) sent
           ON sent.id = cur.id
@@ -279,9 +282,9 @@ BEGIN
       AND customer_id = p_customer_id
       AND status IN ('posted', 'overdue')
       AND deleted_at IS NULL
-      -- Only an invoice the caller may read (invoices_select, pinned by the preflight): an admin any, a sales rep
-      -- the ones they created or sell (Sol, round 1 on this PR).
-      AND (is_admin() OR created_by = v_actor OR salesman_id = v_actor)
+      -- Only an invoice the caller may read (invoices_select, pinned by the preflight): an admin or office any, a
+      -- sales rep the ones they created or sell (Sol, round 1 on this PR).
+      AND (is_admin() OR public.is_office() OR created_by = v_actor OR salesman_id = v_actor)
     FOR UPDATE;
 
     IF NOT FOUND THEN
@@ -404,7 +407,7 @@ DECLARE
 BEGIN
   SELECT * INTO v_fn FROM pg_proc WHERE oid = 'public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb)'::regprocedure;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'allocate_payment') <> 1
-     OR md5(replace(v_fn.prosrc, chr(13), '')) <> 'b3b869e33f53c2b32ce8661281ed6dde'
+     OR md5(replace(v_fn.prosrc, chr(13), '')) <> '513e870729f9f36eddae375fa16ec1a5'
      OR pg_get_userbyid(v_fn.proowner) <> 'postgres' OR NOT v_fn.prosecdef
      OR v_fn.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR v_fn.proacl::text IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' THEN

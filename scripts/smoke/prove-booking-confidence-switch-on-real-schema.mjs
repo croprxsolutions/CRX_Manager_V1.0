@@ -105,9 +105,10 @@ function current(q) {
 let keyN = 0;
 const key = (t) => `bconf-${RUN}-${t}-${(keyN += 1)}`;
 /** Save the booking as `uid`, with section changes ({name: {confidence, section_name, ...}}) and a status. */
-function resave(uid, q, { status, change = {} } = {}) {
+function resave(uid, q, { status, change = {}, drop = [] } = {}) {
   const b = current(q);
   if (status) b.quote.status = status;
+  b.sections = b.sections.filter((s) => !drop.includes(s.section_name));
   for (const s of b.sections) Object.assign(s, change[s.section_name] ?? {});
   return rpc(uid, `public.save_quote('${q}', ${lit(b.quote)}, ${lit(b.sections)}, '${uid}', '${key('save')}')`);
 }
@@ -197,6 +198,8 @@ try {
 
   // ---- The drop list, then the candidate's gate.
   const before = holdMap(ids);
+  const versionBefore = scalar(`SELECT row_version FROM public.quotes WHERE id = '${F.sentPlanned}';`);
+  const versionKept = scalar(`SELECT row_version FROM public.quotes WHERE id = '${F.keptFirm}';`);
   const list = dropScript();
   const prefix = `QBC-${RUN}-`;
   const mine = list.rows.filter((r) => r[1].startsWith(prefix)).map((r) => `${r[1].slice(prefix.length)}:${r[3]}>${r[4]}`).sort();
@@ -238,6 +241,9 @@ try {
   assert.equal(logRows(F.draftPlanned), '');
   assert.equal(logRows(F.keptFirm), '');
   assert.equal(logRows(F.drawn), '');
+  // A booking the switch-on marked moves its version (an open page must reload); an untouched one does not.
+  assert.notEqual(scalar(`SELECT row_version FROM public.quotes WHERE id = '${F.sentPlanned}';`), versionBefore);
+  assert.equal(scalar(`SELECT row_version FROM public.quotes WHERE id = '${F.keptFirm}';`), versionKept);
   console.log('[bconf] AFTER switch-on: sent+Planned and revised+Planned Firm, sent Maybe (tagged, logged); drafts, chosen levels and the drawn section kept; Likely -> Maybe');
 
   // Holds follow Firm.
@@ -279,6 +285,9 @@ try {
   assert.ok(!rename.ok && /QUOTE_PRICE_ONLY_FOR_OTHER_REPS/.test(rename.out), rename.out);
   const draftOther = resave(REP2, F.draftPlanned, { change: { A: { confidence: 'firm' } } });
   assert.ok(!draftOther.ok && /NOT_QUOTE_OWNER/.test(draftOther.out), draftOther.out);
+  const noRevise = resave(REP2, F.keptFirm, { change: { A: { confidence: 'maybe' } } });
+  assert.ok(!noRevise.ok && /CONFIDENCE_VIA_REVISE/.test(noRevise.out), noRevise.out);
+  assert.deepEqual([levelOnly(F.keptFirm, 'A'), status(F.keptFirm), holds(F.keptFirm)], ['firm', 'sent', '100']);
   console.log("[bconf] AFTER any rep: another rep's Revise changes the level (logged as them); a rename is refused; a draft stays owner-only");
 
   // A direct write, Likely, and a duplicate.
@@ -304,6 +313,17 @@ try {
   draw(80);
   assert.equal(holds(n2), '20', 'the next 80 comes off Firm: 20 left held');
   console.log('[bconf] AFTER draws: 50 off Maybe (Firm still holds 100), then 80 more (Firm holds 20)');
+
+  // A removed section is logged; a deleted booking releases its hold at once.
+  const n3 = book('remove', { planned: false, sections: [{ name: 'A', conf: 'firm', needed: '2027-06-01', qty: 100 },
+    { name: 'B', conf: 'firm', needed: '2027-05-01', qty: 50 }] });
+  assert.equal(holds(n3), '150');
+  must(resave(REP, n3, { status: 'revised', drop: ['B'] }), 'remove section B');
+  assert.match(logRows(n3), new RegExp(`B:firm>-:save:${REP}$`));
+  assert.equal(holds(n3), '100', 'the removed Firm section releases its hold');
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${F.keptFirm}';`);
+  assert.equal(holds(F.keptFirm), '0', 'a deleted booking holds nothing');
+  console.log('[bconf] AFTER: a removed section is logged as going blank; a deleted booking releases its hold');
 
   // The sweep raises no orphan for a Firm hold on a booking without the Planned switch.
   psql('SELECT public.run_data_integrity_sweep();');

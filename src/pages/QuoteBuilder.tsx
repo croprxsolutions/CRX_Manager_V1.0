@@ -158,9 +158,9 @@ const TIMING_OPTIONS = [
   { value: 'in_season', label: 'In season' },
   { value: 'late_summer', label: 'Late summer' },
 ];
+// Likely is gone (Mason, 2026-11-20); the save refuses it. The picker's new look waits for design OK.
 const CONFIDENCE_OPTIONS = [
   { value: 'firm', label: 'Firm' },
-  { value: 'likely', label: 'Likely' },
   { value: 'maybe', label: 'Maybe' },
 ];
 

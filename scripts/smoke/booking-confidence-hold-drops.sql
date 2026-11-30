@@ -5,7 +5,7 @@
 -- Empty list: apply as is. Rows: Mason's "I approve" on this exact list first, then apply with
 -- crx.booking_confidence_drops_approved = the md5 on the last row (the migration recomputes it
 -- from the real holds and refuses any other list).
---   psql -X -A -F ' | ' -f scripts/smoke/booking-confidence-hold-drops.sql
+--   psql -X -A -F ' | ' -v ON_ERROR_STOP=1 -f scripts/smoke/booking-confidence-hold-drops.sql
 -- It repeats the migration's rules: Likely -> Maybe; a blank section of a sent or revised booking
 -- with something owed -> Firm (Planned on) or Maybe; holds = booked minus drawn on Firm lines of
 -- sent or revised bookings; a job draw comes off its own section first, every other draw off the
@@ -88,7 +88,7 @@ before_holds AS (
    GROUP BY 1, 2
 ),
 drop_list AS (
-  SELECT b.quote_id, b.product_id, b.qty AS before_qty, COALESCE(a.qty, 0) AS after_qty,
+  SELECT b.quote_id, oq.customer_id, b.product_id, b.qty AS before_qty, COALESCE(a.qty, 0) AS after_qty,
        CASE WHEN oq.status = 'draft' THEN 'draft: holds nothing until sent'
             ELSE 'not Firm: ' || (SELECT string_agg(DISTINCT CASE r.lvl WHEN 'maybe' THEN 'Maybe' WHEN 'firm' THEN 'Firm (drawn)' ELSE 'Just quoting' END, ', ')
                                     FROM rem r WHERE r.quote_id = b.quote_id AND r.product_id = b.product_id) END AS why,
@@ -110,7 +110,7 @@ SELECT grower, booking, product, hold_now, hold_after, why, lines
           FROM drop_list
         UNION ALL
         SELECT 1, 'DROP_LIST_MD5', count(*)::text,
-               md5(COALESCE(string_agg(quote_id::text || ':' || product_id::text || ':' || trim_scale(before_qty)::text
+               md5(COALESCE(string_agg(quote_id::text || ':' || COALESCE(customer_id::text, '') || ':' || product_id::text || ':' || trim_scale(before_qty)::text
                                        || ':' || trim_scale(after_qty)::text, ',' ORDER BY quote_id, product_id), '')),
                NULL, NULL, NULL, NULL
           FROM drop_list) u

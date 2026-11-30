@@ -867,7 +867,8 @@ export interface QuoteSection {
 
 /** A booking section's timing and confidence picks (quote_sections CHECKs, 20270127110000). */
 export type BookingTiming = 'pre_plant' | 'in_season' | 'late_summer';
-export type BookingConfidence = 'firm' | 'likely' | 'maybe';
+/** NULL = Just quoting (counts nothing). Firm buys and holds once sent; Maybe is a planning total only. */
+export type BookingConfidence = 'firm' | 'maybe';
 
 /** The last price charged to a customer for one product (get_last_charged_prices, To-Do 0.3). */
 export interface LastChargedPrice {

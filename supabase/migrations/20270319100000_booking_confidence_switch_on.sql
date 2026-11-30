@@ -88,14 +88,19 @@ BEGIN
 END;
 $preflight$;
 
+-- No booking, line, draw, job or hold changes while this runs, so the drop check below sees every
+-- change (taken in one place, in one order).
+LOCK TABLE public.quotes, public.quote_sections, public.quote_items, public.quote_product_draws,
+  public.jobs, public.job_product_draws, public.inventory_holds IN SHARE ROW EXCLUSIVE MODE;
+
 -- Today's active booking holds of every open booking, per booking and product (the drop check below).
 CREATE TEMP TABLE booking_confidence_holds_before ON COMMIT DROP AS
-SELECT h.source_id AS quote_id, h.product_id, SUM(h.quantity) AS qty
+SELECT h.source_id AS quote_id, q.customer_id, h.product_id, SUM(h.quantity) AS qty
   FROM public.inventory_holds h
   JOIN public.quotes q ON q.id = h.source_id
  WHERE h.is_active AND h.hold_type = 'crop_program'
    AND q.deleted_at IS NULL AND q.status IN ('draft', 'sent', 'revised')
- GROUP BY 1, 2;
+ GROUP BY 1, 2, 3;
 
 -- 2. The tag and the level log.
 ALTER TABLE public.quote_sections
@@ -207,6 +212,11 @@ WITH owed AS (
 INSERT INTO public.quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source)
 SELECT quote_id, id, section_name, NULL, confidence, NULL, 'switch_on' FROM marked;
 
+-- A booking whose levels this file set moves its version, so a page opened before it is told to
+-- reload instead of saving the old blank level back.
+UPDATE public.quotes SET updated_at = now()
+ WHERE id IN (SELECT quote_id FROM public.quote_section_confidence_changes);
+
 -- 4b. Holds follow Firm.
 CREATE OR REPLACE FUNCTION public._sync_planned_holds(p_quote_id uuid, p_actor uuid)
  RETURNS integer
@@ -224,19 +234,25 @@ BEGIN
   SELECT * INTO v_quote FROM quotes
   WHERE id = p_quote_id AND deleted_at IS NULL
   FOR UPDATE;
-  IF NOT FOUND THEN RETURN 0; END IF;
+  IF NOT FOUND THEN
+    -- A deleted (or missing) booking holds nothing.
+    UPDATE inventory_holds SET is_active = false, updated_at = now()
+    WHERE source_id = p_quote_id AND hold_type = 'crop_program' AND is_active = true;
+    RETURN 0;
+  END IF;
 
   -- BOOKING CONFIDENCE (switch-on, Mason 2026-11-20 D3 / C2): only the Firm sections of a
   -- sent or revised booking hold stock. A draft holds nothing until it is sent; Maybe and blank
   -- (Just quoting) never hold. The Planned switch no longer decides.
+  -- Only booking holds (crop_program) are this function's; any other hold naming the quote stays.
   IF v_quote.status NOT IN ('sent', 'revised') THEN
     UPDATE inventory_holds SET is_active = false, updated_at = now()
-    WHERE source_id = p_quote_id AND is_active = true;
+    WHERE source_id = p_quote_id AND hold_type = 'crop_program' AND is_active = true;
     RETURN 0;
   END IF;
 
   -- Rebuild from scratch (same DELETE semantics create_planned_holds used).
-  DELETE FROM inventory_holds WHERE source_id = p_quote_id AND is_active = true;
+  DELETE FROM inventory_holds WHERE source_id = p_quote_id AND hold_type = 'crop_program' AND is_active = true;
 
   -- Booked minus drawn per Firm line (draw order in _booking_line_remaining).
   FOR v_line IN
@@ -267,7 +283,7 @@ BEGIN
 END;
 $function$;
 
--- Send, Revise and back to draft change what holds: re-sync on every move into or out of sent/revised.
+-- Send, Revise, back to draft, delete and restore change what holds: re-sync on each.
 CREATE FUNCTION public._sync_booking_holds_on_status() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $function$
@@ -277,9 +293,10 @@ BEGIN
 END;
 $function$;
 CREATE TRIGGER trg_sync_booking_holds_on_status
-  AFTER UPDATE OF status ON public.quotes
+  AFTER UPDATE OF status, deleted_at ON public.quotes
   FOR EACH ROW
-  WHEN ((OLD.status IN ('sent', 'revised')) IS DISTINCT FROM (NEW.status IN ('sent', 'revised')))
+  WHEN ((OLD.status IN ('sent', 'revised')) IS DISTINCT FROM (NEW.status IN ('sent', 'revised'))
+        OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at)
   EXECUTE FUNCTION public._sync_booking_holds_on_status();
 
 -- A booking draw re-syncs its holds: draw_down_quote takes a draw off the holds in place, but an
@@ -301,6 +318,7 @@ CREATE TRIGGER trg_sync_booking_holds_on_draw
 
 REVOKE ALL ON FUNCTION public._sync_booking_holds_on_status(), public._sync_booking_holds_on_draw()
   FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public._sync_booking_holds_on_status(), public._sync_booking_holds_on_draw() TO service_role;
 
 -- 5. Save writer and wrapper; 7. integrity sweep (bodies otherwise the pinned ones).
 
@@ -622,7 +640,7 @@ BEGIN
     FROM quote_sections WHERE quote_id = v_quote_id;
     -- PLANNING<<< (d) a screen without the marker cannot wipe a section's timing or
     -- confidence: it is told to reload. (e) below keeps an omitted key's saved value.
-    SELECT COALESCE(jsonb_object_agg(id::text, jsonb_build_object('timing', timing, 'confidence', confidence, 'switch_on', confidence_set_at_switch_on)), '{}'::jsonb)
+    SELECT COALESCE(jsonb_object_agg(id::text, jsonb_build_object('timing', timing, 'confidence', confidence, 'switch_on', confidence_set_at_switch_on, 'name', section_name)), '{}'::jsonb)
       INTO v_prior_planning
     FROM quote_sections WHERE quote_id = v_quote_id;
     IF NOT v_section_ids_v1 AND EXISTS (
@@ -1250,6 +1268,12 @@ BEGIN
   -- reallocates siblings) and ends by calling _sync_planned_holds itself, so it
   -- is a strict superset of the prior trailing `_sync_planned_holds(v_quote_id)`
   -- (identical for a quote with no jobs). Was: PERFORM _sync_planned_holds(...).
+  -- BOOKING CONFIDENCE: a section with a level that this save removed is logged as going to blank.
+  INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source)
+  SELECT v_quote_id, p.key::uuid, COALESCE(p.value->>'name', 'Section'), p.value->>'confidence', NULL, v_actor, 'save'
+    FROM jsonb_each(v_prior_planning) p
+   WHERE p.value->>'confidence' IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM quote_sections s WHERE s.id = p.key::uuid);
   PERFORM _sync_quote_job_reservations(v_quote_id, v_actor);
 
   v_result := jsonb_build_object(
@@ -1311,7 +1335,7 @@ DECLARE
                                    'total_margin_pct', 'row_version', 'updated_at'],
       'sections', COALESCE((
         SELECT jsonb_agg(sec ORDER BY sec::text)
-          FROM (SELECT (to_jsonb(s) - ARRAY['id', 'quote_id', 'confidence', 'confidence_set_at_switch_on']) || jsonb_build_object('items', COALESCE((
+          FROM (SELECT (to_jsonb(s) - ARRAY['quote_id', 'confidence', 'confidence_set_at_switch_on']) || jsonb_build_object('items', COALESCE((
                          SELECT jsonb_agg(line ORDER BY line::text)
                            FROM (SELECT to_jsonb(i) - ARRAY['quote_id', 'section_id', 'price_per_unit',
                                           'price_override', 'price_per_acre', 'total_price', 'profit',
@@ -1359,6 +1383,13 @@ BEGIN
     IF v_after IS DISTINCT FROM v_before
        OR NOT (v_new_status = v_old_status OR (v_old_status = 'sent' AND v_new_status = 'revised')) THEN
       RAISE EXCEPTION 'QUOTE_PRICE_ONLY_FOR_OTHER_REPS: only the booking''s rep or an admin can change anything other than prices and Firm / Maybe / Just quoting'
+        USING ERRCODE = 'P0001';
+    END IF;
+    -- Another rep changes a level only by revising the booking (rule 6).
+    IF v_new_status IS DISTINCT FROM 'revised' AND EXISTS (
+         SELECT 1 FROM quote_section_confidence_changes
+          WHERE quote_id = p_quote_id AND source = 'save' AND changed_at = now()) THEN
+      RAISE EXCEPTION 'CONFIDENCE_VIA_REVISE: another rep changes Firm / Maybe / Just quoting only by revising the booking'
         USING ERRCODE = 'P0001';
     END IF;
   END IF;
@@ -1566,10 +1597,11 @@ DECLARE
   v_md5 text;
 BEGIN
   -- Same list, same md5, as scripts/smoke/booking-confidence-hold-drops.sql computes before the apply.
-  SELECT count(*), md5(COALESCE(string_agg(d.quote_id::text || ':' || d.product_id::text || ':' || trim_scale(d.before_qty)::text
+  SELECT count(*), md5(COALESCE(string_agg(d.quote_id::text || ':' || COALESCE(d.customer_id::text, '') || ':' || d.product_id::text
+                                             || ':' || trim_scale(d.before_qty)::text
                                              || ':' || trim_scale(d.after_qty)::text, ',' ORDER BY d.quote_id, d.product_id), ''))
     INTO v_count, v_md5
-    FROM (SELECT b.quote_id, b.product_id, b.qty AS before_qty, COALESCE(a.qty, 0) AS after_qty
+    FROM (SELECT b.quote_id, b.customer_id, b.product_id, b.qty AS before_qty, COALESCE(a.qty, 0) AS after_qty
             FROM pg_temp.booking_confidence_holds_before b
             LEFT JOIN (SELECT h.source_id AS quote_id, h.product_id, SUM(h.quantity) AS qty
                          FROM public.inventory_holds h

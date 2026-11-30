@@ -1,4 +1,6 @@
--- Rollback for 20270319100000_booking_confidence_switch_on. Run as ONE transaction (psql -1 -f).
+-- Rollback for 20270319100000_booking_confidence_switch_on. Run as ONE transaction:
+--   psql -X -v ON_ERROR_STOP=1 -1 -f scripts/smoke/booking-confidence-switch-on-reverse.sql
+-- It refuses unless the four functions are still the bodies the switch-on installed (a later fix is never overwritten).
 -- Puts back the levels the switch-on set (likely_to_maybe and switch_on log rows), unless a rep has
 -- changed that section since (a 'save' log row after it): that level is kept. Then the old CHECK,
 -- the four old bodies (20270127110000 save writer, 20261104130000 save_quote, A2 _sync_planned_holds,
@@ -20,6 +22,18 @@ BEGIN
   IF to_regclass('public.quote_section_confidence_changes') IS NULL THEN
     RAISE EXCEPTION 'BOOKING_CONFIDENCE_REVERSE: the switch-on is not applied here';
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM (VALUES
+        ('public._sync_planned_holds(uuid,uuid)', 'd5daa9e0be802a45da37a0b4f77f4e19'),
+        ('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)', 'b61ac9f4375651c66c2133ba34a22976'),
+        ('public.save_quote(uuid,jsonb,jsonb,uuid,text)', '2a5e99fb3344c26652f0701909a2f5e5'),
+        ('public.run_data_integrity_sweep()', 'f334392b0ead2c5c6da4a2853ca7f7ea')
+      ) AS pin(sig, body_md5)
+      LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
+     WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5
+  ) THEN
+    RAISE EXCEPTION 'BOOKING_CONFIDENCE_REVERSE: a function changed after the switch-on; write a reviewed rollback for the current bodies instead';
+  END IF;
 END;
 $pre$;
 
@@ -32,6 +46,7 @@ ALTER TABLE public.quote_sections DROP CONSTRAINT quote_sections_confidence_chec
   ADD CONSTRAINT quote_sections_confidence_check CHECK (confidence IN ('firm', 'likely', 'maybe'));
 COMMENT ON COLUMN public.quote_sections.confidence IS 'How sure the grower is: firm (drives buying), likely (could add), maybe (shown only). NULL = not set, counted as could add.';
 
+WITH restored AS (
 UPDATE public.quote_sections s
    SET confidence = c.from_level
   FROM (SELECT DISTINCT ON (section_id) id, section_id, from_level, to_level
@@ -41,7 +56,11 @@ UPDATE public.quote_sections s
  WHERE s.id = c.section_id
    AND s.confidence IS NOT DISTINCT FROM c.to_level
    AND NOT EXISTS (SELECT 1 FROM public.quote_section_confidence_changes l
-                    WHERE l.section_id = c.section_id AND l.source = 'save' AND l.id > c.id);
+                    WHERE l.section_id = c.section_id AND l.source = 'save' AND l.id > c.id)
+RETURNING s.quote_id
+)
+-- Its booking moves its version, so an open page reloads instead of saving the switch-on level back.
+UPDATE public.quotes SET updated_at = now() WHERE id IN (SELECT quote_id FROM restored);
 
 CREATE OR REPLACE FUNCTION public._save_quote_below_cost_impl_20260810(p_quote_id uuid, p_quote_payload jsonb, p_sections jsonb, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb

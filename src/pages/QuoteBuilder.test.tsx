@@ -2440,7 +2440,7 @@ describe('QuoteBuilder', () => {
   it('shows another rep’s booking’s timing and confidence read-only', async () => {
     const fixture = makeQuoteFixture('revised', 7);
     const quote = { ...fixture.quote, is_planned: true, created_by: 'other-rep' };
-    const section = { ...fixture.section, timing: 'in_season', confidence: 'likely' };
+    const section = { ...fixture.section, timing: 'in_season', confidence: 'maybe' };
     mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
     mockRpc.mockResolvedValue({ data: null, error: null });
     authState.role = 'sales_rep';

@@ -151,6 +151,12 @@ template is `.env.example`.
   restriction is on.
 - **Owner / plan / cost:** Mason to confirm (Mapbox has a free monthly allowance).
 
+#### Google imagery and Places on staging
+
+- **Owner and project.** Mason Wells manages the `crx-maps-staging` Google Cloud project.
+- **Vercel staging settings.** `CRX_STEP0_GOOGLE_MAP_TILES_KEY` is restricted to Map Tiles API, and `CRX_STEP0_GOOGLE_PLACES_KEY` is restricted to Places API (New). Both keys allow only `https://staging.croprxsolutions.app/*` and are bound only to the custom staging environment.
+- **Build and usage.** Only the staging branch built for staging receives these browser bindings. Use the staging hostname for provider checks. Verify the current API quotas and budget alerts in Google Cloud before exercising live services.
+
 ### 8. Domain names and company email
 
 - **`croprxsolutions.app`** (the app): registrar **Squarespace Domains**; registered

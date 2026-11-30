@@ -1,19 +1,19 @@
-export type MapPicture = 'satellite' | 'roads' | 'terrain' | 'usda';
+export type MapPicture = 'satellite' | 'roads' | 'terrain' | 'usda' | 'google';
 
 export const MAP_PICTURE_STORAGE_KEY = 'crx.map-picture';
 const DEFAULT_PICTURE: MapPicture = 'satellite';
-const VALID_PICTURES = new Set<MapPicture>(['satellite', 'roads', 'terrain', 'usda']);
+const VALID_PICTURES = new Set<MapPicture>(['satellite', 'roads', 'terrain', 'usda', 'google']);
 
 export function readMapPicturePreference(fallback: MapPicture = DEFAULT_PICTURE): MapPicture {
   try {
-    if (typeof window === 'undefined') return DEFAULT_PICTURE;
+    if (typeof window === 'undefined') return fallback;
     const stored = window.localStorage.getItem(MAP_PICTURE_STORAGE_KEY);
     if (stored === null) return fallback;
     return stored && VALID_PICTURES.has(stored as MapPicture)
       ? stored as MapPicture
-      : DEFAULT_PICTURE;
+      : fallback;
   } catch {
-    return DEFAULT_PICTURE;
+    return fallback;
   }
 }
 

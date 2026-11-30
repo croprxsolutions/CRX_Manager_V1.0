@@ -65,6 +65,10 @@
 --   the whole line is then priced again and checked exactly (H3); preview figures from credit memos a rep cannot read
 --   show 0 (H4); an empty return never closes (#8); the rollback locks returns first, then the line tables (#13). Not changed: #21 (the credit header already refuses a session with no
 --   user, AUTH_REQUIRED, so that path cannot credit at all); #22 (split payers keep Mason's "not billed" words).
+-- SOL ROUND 4 (29 Nov; Taha: fix H1 H2 H5 H6 #14 #16, H3 H4 follow-up): the preview shows 0 used to a caller who cannot
+--   read every credit memo (H1); a source row is read only with its invoice (H2); a $0 close checks the period, a live
+--   received return, and marks itself a return RPC write (H5); the service_role credit locks the order row before the
+--   line locks, as create and issue_return_credit do (H6); a retry key replays only to the user who used it (#14).
 
 SET LOCAL lock_timeout = '5s';
 
@@ -125,9 +129,12 @@ COMMENT ON TABLE public.return_item_sources IS
 ALTER TABLE public.return_item_sources ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.return_item_sources FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.return_item_sources TO authenticated, service_role;
--- Whoever may read the return line may read where it is credited from (return_items_select decides).
+-- Whoever may read the return line may read where it is credited from (return_items_select decides), and only when it
+-- may also read that invoice line (Sol r4 H2: invoice_items_select and invoices_select decide).
 CREATE POLICY return_item_sources_select ON public.return_item_sources FOR SELECT TO authenticated
-  USING (EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.id = return_item_sources.return_item_id));
+  USING (EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.id = return_item_sources.return_item_id)
+         AND EXISTS (SELECT 1 FROM public.invoice_items ii JOIN public.invoices i ON i.id = ii.invoice_id
+                      WHERE ii.id = return_item_sources.source_invoice_item_id));
 
 ALTER TABLE public.return_items DROP CONSTRAINT return_items_priced_from_check;
 ALTER TABLE public.return_items ADD CONSTRAINT return_items_priced_from_check
@@ -624,8 +631,10 @@ BEGIN
        AND NOT (hidden.created_by IS NOT DISTINCT FROM auth.uid()
                 OR hidden.salesman_id IS NOT DISTINCT FROM auth.uid()));
   RETURN QUERY
-  SELECT x.order_item_id, x.invoice_item_id, x.invoice_number, x.posted_at, x.lot_qty, x.lot_cents, x.used_qty,
-         x.used_cents, x.on_draft,
+  SELECT x.order_item_id, x.invoice_item_id, x.invoice_number, x.posted_at, x.lot_qty, x.lot_cents,
+         -- (Sol r4 H1) what is used of a line counts its credit memos: 0 too, to a caller who cannot read them all
+         CASE WHEN v_memos_hidden THEN 0 ELSE x.used_qty END,
+         CASE WHEN v_memos_hidden THEN 0 ELSE x.used_cents END::bigint, x.on_draft,
          -- (Sol r3 H4) old credits naming no line come from credit memos: 0 to a caller who cannot read them all
          CASE WHEN v_memos_hidden THEN 0 ELSE coalesce(n.qty, 0) END,
          CASE WHEN v_memos_hidden THEN 0 ELSE coalesce(n.cents, 0) END::bigint
@@ -1505,11 +1514,16 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.return_id = p_return_id
                         AND ri.priced_from IS DISTINCT FROM 'invoice_lines')
        AND coalesce((SELECT sum(ri.extended_cents) FROM public.return_items ri WHERE ri.return_id = p_return_id), 0) = 0 THEN
+      -- (Sol r4 H5) only where the credit itself could close it: in an open period, a live received return; and as a
+      -- return RPC write (the lifecycle guard), as the credit header marks its own
+      PERFORM public.check_period_open((now() AT TIME ZONE 'America/Chicago')::date);
+      PERFORM set_config('app.return_rpc', 'true', true);
       UPDATE public.returns
          SET status = 'credited', credited_at = now(), credited_by = v_actor, total_credit_cents = 0,
              notes = concat_ws(E'
 ', nullif(notes, ''), 'Nothing to credit: none of these units was billed.')
-       WHERE id = p_return_id;
+       WHERE id = p_return_id AND deleted_at IS NULL AND status = 'received';
+      IF NOT FOUND THEN RAISE EXCEPTION 'RETURN_NOT_CREDITABLE'; END IF;
       INSERT INTO public.financial_audit_log (
         operation_type, entity_type, entity_id, actor_user_id, old_values, new_values, total_impact_cents, description
       ) VALUES (
@@ -1782,6 +1796,12 @@ BEGIN
       IF v_cached->>'return_id' IS DISTINCT FROM p_return_id::text THEN
         RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this retry key was used for another return';
       END IF;
+      -- (Sol r4 #14) and only to the user who used it, with the credit header's actor checks
+      IF auth.uid() IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+      IF p_actor_id IS NOT NULL AND p_actor_id IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
+      IF (SELECT r.credited_by FROM public.returns r WHERE r.id = p_return_id) IS DISTINCT FROM auth.uid() THEN
+        RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this retry key was used by another user';
+      END IF;
       RETURN v_cached;
     END IF;
   END IF;
@@ -1792,6 +1812,9 @@ BEGIN
 
   -- (A2; Sol r2 H8) the return row first, as issue_return_credit takes it, so the two paths never wait on each other
   PERFORM 1 FROM public.returns WHERE id = p_return_id FOR UPDATE;
+  -- (Sol r4 H6) then its order row, before the line locks, as create_return and issue_return_credit take them: the
+  -- credit memo's order reference needs that row, so taking it after the line locks could deadlock with a create
+  PERFORM 1 FROM public.orders o WHERE o.id = (SELECT r.order_id FROM public.returns r WHERE r.id = p_return_id) FOR UPDATE;
   -- Lock before the header-only helper changes the return or creates its
   -- credit memo. A concurrent source void/edit must therefore either commit
   -- first and be visible to the helper, or wait and be rejected after the

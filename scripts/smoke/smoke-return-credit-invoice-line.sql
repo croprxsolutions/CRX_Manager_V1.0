@@ -47,6 +47,10 @@
 --  35-37  Sol round 3 (28 Nov): (35) units billed after the return was made are priced in even when an old credit holds
 --      the line's budget; (36) a rep's preview shows 0 from credit memos it cannot read; (37) a return with no lines
 --      never closes. (34) now expects RETURN_CREDIT_BY_HAND (Taha: billed at $0 or already credited is credited by hand).
+--  38-41  Sol round 4 (29 Nov): (38) a rep's preview shows 0 used from credit memos it cannot read; (39) a rep reads a
+--      return's source only with its invoice; (40) an all-unbilled return never closes at $0 in a closed period or when
+--      deleted; (41) a retry key replays only to the user who used it. The prover's committed cases add: a create and a
+--      service_role credit of one order both finish (H6, no deadlock); the $0 close works in its own transaction.
 --  11  A return #2066 priced at the order price (on a line billed at $100 and then $110 with tax) is priced from its posted
 --      line when it is received: one unit of the $110 lot, with an audit row (lifts #2066's RETURN_REPRICE_MIXED_RATES).
 --
@@ -1035,8 +1039,172 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (37) setup failed: %s;', SQLERRM);
   END;
+
+  -- Sol round 4 fixes (30 Nov). A2 only; each failed on A2 at 9e0659da3 and passes after its fix.
+  -- 38 (H1): a sales rep's preview shows 0 used on a line credited by a credit memo it cannot read.
+  DECLARE
+    v_rep uuid;
+  BEGIN
+    SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at LIMIT 1;
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 100, 3, '38-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 3, '38-' || v_suffix);
+    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;
+    PERFORM pg_temp.a2_post(v_inv, '38-' || v_suffix);
+    v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 1, '38-' || v_suffix);
+    v_credit := pg_temp.a2_settle(v_admin, v_ret, '38-' || v_suffix);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    EXECUTE 'SELECT string_agg(used_qty::numeric(12,2)::text || ''/'' || used_cents, '','') FROM get_return_line_sources($1, $2)'
+      INTO v_txt USING v_order, v_customer;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    IF v_txt IS DISTINCT FROM '0.00/0' THEN
+      v_fails := v_fails || format(' (38) a rep''s preview shows %s used (qty/cents) from a credit memo it cannot read, want 0.00/0;', v_txt);
+    END IF;
+    EXECUTE 'SELECT string_agg(used_qty::numeric(12,2)::text || ''/'' || used_cents, '','') FROM get_return_line_sources($1, $2)'
+      INTO v_txt USING v_order, v_customer;
+    IF v_txt IS DISTINCT FROM '1.00/10000' THEN
+      v_fails := v_fails || format(' (38) an admin''s preview shows %s used, want 1.00/10000;', v_txt);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_fails := v_fails || format(' (38) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 39 (H2): a sales rep reads only the sources of a return that are on an invoice it can read.
+  DECLARE
+    v_rep uuid;
+    v_seen integer;
+  BEGIN
+    SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at LIMIT 1;
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 2, '39-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 1, '39a-' || v_suffix);
+    UPDATE invoices SET salesman_id = v_rep WHERE id = v_inv;
+    PERFORM pg_temp.a2_post(v_inv, '39a-' || v_suffix);
+    v_inv_b := pg_temp.a2_deliver(v_admin, v_order, v_customer, 1, '39b-' || v_suffix);
+    PERFORM pg_temp.a2_post(v_inv_b, '39b-' || v_suffix);
+    v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 2, '39-' || v_suffix);
+    IF (SELECT count(*) FROM return_item_sources s JOIN return_items ri ON ri.id = s.return_item_id WHERE ri.return_id = v_ret) <> 2 THEN
+      RAISE EXCEPTION 'the return of 2 is not credited from both invoices';
+    END IF;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    BEGIN
+      EXECUTE 'SET LOCAL ROLE authenticated';
+      SELECT count(*) INTO v_seen FROM return_item_sources s JOIN return_items ri ON ri.id = s.return_item_id WHERE ri.return_id = v_ret;
+      RAISE EXCEPTION 'A2_UNDO_ROLE';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM <> 'A2_UNDO_ROLE' THEN RAISE; END IF;
+    END;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    IF v_seen IS DISTINCT FROM 1 THEN
+      v_fails := v_fails || format(' (39) a rep reads %s of the return''s 2 sources, want 1 (the one on the invoice it can read);', v_seen);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_fails := v_fails || format(' (39) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 40 (H5): an all-unbilled return closes at $0 only where the credit itself could: never into a closed period, never
+  --      when the return is deleted.
+  BEGIN
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 8, '40-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 8, '40-' || v_suffix);
+    PERFORM pg_temp.a2_short_bill(v_inv, 2, '40-' || v_suffix);
+    PERFORM pg_temp.a2_post(v_inv, '40-' || v_suffix);
+    v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 2, '40a-' || v_suffix);
+    v_credit := pg_temp.a2_settle(v_admin, v_ret, '40a-' || v_suffix);
+    v_ret2 := pg_temp.a2_return(v_admin, v_customer, v_order, 3, '40b-' || v_suffix);
+    PERFORM receive_return(v_ret2, v_admin, 'smk-a2-rc-40b-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    BEGIN
+      INSERT INTO accounting_periods (period_start, period_end, status, closed_at, notes)
+      VALUES (date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date)::date,
+              (date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date) + interval '1 month - 1 day')::date,
+              'closed', now(), 'Rolled-back smoke; A2 $0 close in a closed period');
+      BEGIN
+        PERFORM issue_return_credit(v_ret2, v_admin, 'smk-a2-ic-40p-' || v_suffix);
+        v_txt := 'closed: ' || (SELECT status FROM returns WHERE id = v_ret2);
+      EXCEPTION WHEN OTHERS THEN
+        v_txt := SQLERRM;
+      END;
+      RAISE EXCEPTION 'A2_UNDO_PERIOD';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM <> 'A2_UNDO_PERIOD' THEN RAISE; END IF;
+    END;
+    IF v_txt NOT LIKE '%falls in closed accounting period%' THEN
+      v_fails := v_fails || format(' (40) an all-unbilled return in a closed period got: %s;', v_txt);
+    END IF;
+    -- a deleted return still marked received (written as such: the RPCs never leave one)
+    INSERT INTO returns (return_number, customer_id, order_id, reason, requested_by, status, approved_by, approved_at,
+        received_by, received_at, deleted_at)
+      VALUES (next_return_number(), v_customer, v_order, 'other', v_admin, 'received', v_admin, now(), v_admin, now(), now())
+      RETURNING id INTO v_ret;
+    INSERT INTO return_items (return_id, order_item_id, product_id, product_name, quantity, unit, unit_price_cents,
+        extended_cents, condition, restock, sort_order, priced_from)
+      SELECT v_ret, oi.id, oi.product_id, oi.product_name, 3, coalesce(oi.unit_size, 'ea'), 0, 0, 'unopened', false, 0, 'invoice_lines'
+        FROM order_items oi WHERE oi.order_id = v_order;
+    BEGIN
+      PERFORM issue_return_credit(v_ret, v_admin, 'smk-a2-ic-40d-' || v_suffix);
+      v_txt := 'closed: ' || (SELECT status FROM returns WHERE id = v_ret);
+    EXCEPTION WHEN OTHERS THEN
+      v_txt := SQLERRM;
+    END;
+    IF v_txt NOT LIKE 'RETURN_NOT_CREDITABLE%' THEN
+      v_fails := v_fails || format(' (40) a deleted all-unbilled return got: %s;', v_txt);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (40) setup failed: %s;', SQLERRM);
+  END;
+
+  -- 41 (#14): a retry key replays a credit only to the user who used it.
+  DECLARE
+    v_admin2 uuid;
+    v_key text := 'smk-a2-ic-41-' || v_suffix;
+  BEGIN
+    SELECT id INTO v_admin2 FROM profiles WHERE role = 'admin' AND is_active = true AND id <> v_admin ORDER BY created_at LIMIT 1;
+    IF v_admin2 IS NULL THEN RAISE EXCEPTION 'needs a second active admin'; END IF;
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 2, '41-' || v_suffix);
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 2, '41-' || v_suffix);
+    PERFORM pg_temp.a2_post(v_inv, '41-' || v_suffix);
+    v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 1, '41-' || v_suffix);
+    PERFORM receive_return(v_ret, v_admin, 'smk-a2-rc-41-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM _issue_return_credit_impl(v_ret, v_admin, v_key);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    BEGIN
+      PERFORM _issue_return_credit_impl(v_ret, v_admin2, v_key);
+      v_fails := v_fails || ' (41) the retry key replayed the credit for another supplied actor;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'ACTOR_MISMATCH%' THEN
+        v_fails := v_fails || format(' (41) the supplied-actor refusal is not ACTOR_MISMATCH: %s;', SQLERRM);
+      END IF;
+    END;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin2, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin2::text, true);
+    BEGIN
+      PERFORM _issue_return_credit_impl(v_ret, v_admin2, v_key);
+      v_fails := v_fails || ' (41) the retry key replayed the credit for another signed-in user;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'IDEMPOTENCY_KEY_REUSED%' THEN
+        v_fails := v_fails || format(' (41) the other-user refusal is not IDEMPOTENCY_KEY_REUSED: %s;', SQLERRM);
+      END IF;
+    END;
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    IF (_issue_return_credit_impl(v_ret, v_admin, v_key) ->> 'return_id') IS DISTINCT FROM v_ret::text THEN
+      v_fails := v_fails || ' (41) the retry key no longer replays for the user who used it;';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    v_fails := v_fails || format(' (41) setup failed: %s;', SQLERRM);
+  END;
   ELSE
-    RAISE NOTICE 'A2 Sol round 1-3 cases 12-37 skipped: A2 is not applied';
+    RAISE NOTICE 'A2 Sol round 1-4 cases 12-41 skipped: A2 is not applied';
   END IF;
 
   -- 8: never more than paid, over every credit this chain issued.
@@ -1069,6 +1237,6 @@ BEGIN
   END IF;
 
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: A2 return credit line, 32 numbered cases';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: A2 return credit line, 36 numbered cases';
 END
 $smoke$;

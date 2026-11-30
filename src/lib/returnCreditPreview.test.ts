@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { previewReturnCredit, repReturnableQty, type ReturnLineSource } from './returnCreditPreview';
+import { billedRateLabel, previewReturnCredit, repReturnableQty, type ReturnLineSource } from './returnCreditPreview';
 
 const lot = (id: string, lotQty: number, lotCents: number, usedQty = 0, usedCents = 0): ReturnLineSource => ({
   order_item_id: 'oi-1', invoice_item_id: id, invoice_number: `INV-${id}`, posted_at: null,
@@ -72,5 +72,14 @@ describe('repReturnableQty (Sol r2 #19: a sales rep may return only billed units
     expect(repReturnableQty([lot('a', 5, 23400, 1, 4680), draft('d', 3, 14040)], 8)).toBe(4);
     expect(repReturnableQty([], 8)).toBe(0);
     expect(repReturnableQty([lot('a', 5, 23400)], 3)).toBe(3);
+  });
+});
+
+describe('billedRateLabel (Sol r4 #16)', () => {
+  it('a failed preview read says the preview is unavailable, never a $0 "not billed"', () => {
+    expect(billedRateLabel(null, 'gal')).toBe('credit preview unavailable');
+    expect(billedRateLabel([], 'gal')).toBe('not billed yet: no credit');
+    expect(billedRateLabel([draft('d', 3, 14040)], 'gal')).toBe('on a draft invoice: post it first');
+    expect(billedRateLabel([lot('a', 10, 46800, 10, 46800), lot('b', 5, 23400)], 'gal')).toBe('billed $46.80/gal');
   });
 });

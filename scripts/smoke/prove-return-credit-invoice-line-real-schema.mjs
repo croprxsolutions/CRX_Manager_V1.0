@@ -9,7 +9,8 @@
  *      none because its fixture failed; the guards (6, 7, 10) pass; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing;
  *   3. APPLY (committed): POSTFLIGHT_OK;
- *   4. AFTER: the new chain passes (cases 1-11, and 12-37 which run only with A2 and pin the Sol round 1-3 fixes); every covering chain that passed before still passes; #2066's chain
+ *   4. AFTER: the Sol round 4 committed cases pass (no create/credit deadlock; a $0 close in its own transaction); the new
+ *      chain passes (cases 1-11, and 12-41 which run only with A2 and pin the Sol round 1-4 fixes); every covering chain that passed before still passes; #2066's chain
  *      differs only where A2 changes the rule on purpose (see A2_CHANGES_2066);
  *   5. RE-APPLY: refused by the preflight;
  *   6. ROLLBACK: refused while an open return is priced from invoice lines (Sol r1 H7: it would be stranded); once that
@@ -19,6 +20,7 @@
  * Prints RETURN_CREDIT_INVOICE_LINE_PROOF_PASS on success. UNDO_PATHS_CONTAINER=<name> names the container.
  */
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { NAME, ROOT, USERS, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
@@ -80,6 +82,131 @@ const A2_CHANGES_2066 = {
   N: /^a return of an uninvoiced line was received on a sale with a discounted invoice$/,
   T: /^setup failed: RETURN_CREDIT_UNIT_MISMATCH$/,
 };
+
+// Sol round 4: committed cases that need their own transactions. Each session waits on the one before it by lock state
+// (pg_stat_activity), never by a fixed sleep.
+function session(name, sql) {
+  return new Promise((resolve) => {
+    const child = execFile('docker', [...pgArgs, '-v', 'ON_ERROR_STOP=1'], { maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => resolve({ error, out: `${stdout}\n${stderr}` }));
+    child.stdin.end(`SET application_name = '${name}';\n${sql}`);
+  });
+}
+async function until(sql, what) {
+  for (let i = 0; i < 300; i += 1) {
+    if (scalar(sql) === 't') return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+const waiting = (name) => `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = '${name}' AND wait_event_type = 'Lock');`;
+/** A committed sale of p_qty units at $46.80 to c1, delivered and billed (p_billed of them on the posted invoice). */
+function committedSale(tag, qty, billed) {
+  const { admin } = USERS;
+  psql(`BEGIN;\n${claims(admin)}
+    DO $s$
+    DECLARE v_order uuid; v_delivery uuid; v_inv uuid;
+    BEGIN
+      INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id)
+        VALUES ('${tag}', '${pid('c1')}', CURRENT_DATE, 'confirmed', '${admin}') RETURNING id INTO v_order;
+      PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+      INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+        total_units_needed, total_price, quantity_delivered, quantity_remaining)
+        VALUES (v_order, '${pid('f1')}', '[PROVER] A2 round 4', 'gal', 46.80, 24, ${qty}, ${qty} * 46.80, 0, ${qty});
+      PERFORM set_config('app.crx_below_cost_operation', '', true);
+      INSERT INTO deliveries (delivery_number, order_id, customer_id, status, scheduled_date, created_by)
+        VALUES ('${tag}', v_order, '${pid('c1')}', 'scheduled', CURRENT_DATE, '${admin}') RETURNING id INTO v_delivery;
+      INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
+        SELECT v_delivery, oi.id, oi.product_id, ${qty}, 'gal' FROM order_items oi WHERE oi.order_id = v_order;
+      PERFORM confirm_delivery(v_delivery, '${admin}', '${tag}-confirm');
+      PERFORM complete_delivery(v_delivery, 'No proof — recorded by office', '${admin}', NULL, NULL, NULL,
+        '${tag}-complete', NULL, 'no_proof', 'Real-schema proof; A2 round 4');
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      SELECT id INTO v_inv FROM invoices WHERE order_id = v_order AND invoice_type <> 'credit_memo';
+      IF ${billed} <> ${qty} THEN
+        PERFORM save_invoice(
+          (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = v_inv),
+          (SELECT jsonb_agg(jsonb_build_object('id', ii.id, 'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+              'description', ii.description, 'quantity', ${billed}, 'unit_price_cents', ii.unit_price_cents,
+              'extended_cents', round(${billed} * ii.unit_price_cents)::bigint, 'cost_cents', ii.cost_cents, 'unit_size', ii.unit_size))
+             FROM invoice_items ii WHERE ii.invoice_id = v_inv AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL),
+          '${tag}-short');
+        SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      END IF;
+      PERFORM post_invoice(v_inv, _invoice_post_version(v_inv), '${tag}-post');
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    END $s$;
+    COMMIT;`);
+  return scalar(`SELECT id FROM orders WHERE order_number = '${tag}';`);
+}
+/** A committed return of qty units of the order's line, approved, and received when asked. */
+function committedReturn(order, qty, tag, receive) {
+  const { admin } = USERS;
+  psql(`BEGIN;\n${claims(admin)}
+    DO $r$
+    DECLARE v_ret uuid;
+    BEGIN
+      v_ret := (create_return(jsonb_build_object('customer_id', '${pid('c1')}', 'order_id', '${order}', 'reason', 'damaged'),
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', ${qty}, 'condition', 'unopened', 'restock', false))
+           FROM order_items oi WHERE oi.order_id = '${order}'), '${tag}-ret') ->> 'return_id')::uuid;
+      PERFORM approve_return(v_ret, '${admin}', '${tag}-ap');
+      IF ${receive} THEN PERFORM receive_return(v_ret, '${admin}', '${tag}-rc'); END IF;
+    END $r$;
+    COMMIT;`);
+  return scalar(`SELECT r.id FROM returns r JOIN return_items ri ON ri.return_id = r.id
+    WHERE r.order_id = '${order}' AND ri.quantity = ${qty} ORDER BY r.created_at DESC, r.id LIMIT 1;`);
+}
+
+/** Sol round 4 cases on committed rows; returns the failures (empty when every case passes). */
+async function round4() {
+  const { admin } = USERS;
+  const fails = [];
+  // H6: create_return holds the order row and waits on the line lock; the service_role credit held that line lock and
+  // then needs the order row for its credit memo. Both must finish, neither dies as a deadlock.
+  const order = committedSale('A2-R4-H6', 10, 10);
+  const held = committedReturn(order, 2, 'a2-r4-h6-a', true);
+  const hold = session('a2-r4-hold', `BEGIN;\nLOCK TABLE public.invoices IN SHARE MODE;
+    DO $w$ BEGIN
+      FOR i IN 1..300 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        EXIT WHEN (SELECT count(*) FROM pg_stat_activity
+                    WHERE application_name IN ('a2-r4-credit', 'a2-r4-create') AND wait_event_type = 'Lock') = 2;
+        PERFORM pg_sleep(0.1);
+      END LOOP;
+    END $w$;
+    COMMIT;`);
+  await until(`SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE a.application_name = 'a2-r4-hold' AND l.relation = 'public.invoices'::regclass AND l.mode = 'ShareLock' AND l.granted);`,
+  'the invoices hold');
+  const credit = session('a2-r4-credit', `BEGIN;\n${claims(admin)}
+    SELECT _issue_return_credit_impl('${held}', '${admin}', 'a2-r4-h6-ic');\nCOMMIT;`);
+  await until(waiting('a2-r4-credit'), 'the credit to wait on the invoices hold');
+  const create = session('a2-r4-create', `BEGIN;\n${claims(admin)}
+    SELECT create_return(jsonb_build_object('customer_id', '${pid('c1')}', 'order_id', '${order}', 'reason', 'damaged'),
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 1, 'condition', 'unopened', 'restock', false))
+         FROM order_items oi WHERE oi.order_id = '${order}'), 'a2-r4-h6-b-ret');\nCOMMIT;`);
+  const [rh, rc, rn] = await Promise.all([hold, credit, create]);
+  assert.ok(!rh.error, `H6: the invoices hold failed: ${rh.out}`);
+  if (rc.error || rn.error) {
+    fails.push(`(H6) a create and a direct credit of one order did not both finish: credit ${rc.error ? rc.out.trim().split('\n').filter((l) => /ERROR/.test(l)).join(' ') : 'ok'}; create ${rn.error ? rn.out.trim().split('\n').filter((l) => /ERROR/.test(l)).join(' ') : 'ok'}`);
+  }
+  // leave nothing open priced from invoice lines (the rollback below refuses while one is)
+  psql(`BEGIN;\n${claims(admin)}
+    SELECT cancel_return(r.id, 'Real-schema proof: round 4 cleanup', '${admin}', 'a2-r4-cancel-' || r.id)
+      FROM returns r WHERE r.order_id = '${order}' AND r.status IN ('requested', 'approved');\nCOMMIT;`);
+  // H5: a return none of whose units was billed closes at $0 in its own transaction (the RPC marks its own write).
+  const zero = committedSale('A2-R4-ZERO', 5, 2);
+  const billedRet = committedReturn(zero, 2, 'a2-r4-zero-a', true);
+  psql(`BEGIN;\n${claims(admin)}\nSELECT issue_return_credit('${billedRet}', '${admin}', 'a2-r4-zero-a-ic');\nCOMMIT;`);
+  const unbilled = committedReturn(zero, 3, 'a2-r4-zero-b', true);
+  const closed = psql(`BEGIN;\n${claims(admin)}\nSELECT issue_return_credit('${unbilled}', '${admin}', 'a2-r4-zero-b-ic');\nCOMMIT;`,
+    { allowFailure: true });
+  const state = scalar(`SELECT status || '/' || total_credit_cents || '/' || coalesce(credit_invoice_id::text, 'no memo') FROM returns WHERE id = '${unbilled}';`);
+  if (closed.status !== 0 || state !== 'credited/0/no memo') {
+    fails.push(`(H5) an all-unbilled return closed in its own transaction is ${state}: ${`${closed.stderr}`.split('\n').filter((l) => /ERROR/.test(l)).join(' ')}`);
+  }
+  return fails;
+}
 
 function seed() {
   seedUsers();
@@ -188,9 +315,11 @@ async function main() {
   assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
   assert.match(applied.stderr, /RETURN_CREDIT_INVOICE_LINE_POSTFLIGHT_OK/);
   console.log('[case] 3 APPLY: committed, POSTFLIGHT_OK');
-  // 4. AFTER
+  // 4. AFTER (Sol round 4 committed cases first, so a red run shows them with the chain's)
+  const r4 = await round4();
   const after = chain(NEW_CHAIN);
-  assert.ok(after.pass, `AFTER: the new chain fails: ${after.fail}`);
+  assert.ok(after.pass && r4.length === 0, `AFTER: the new chain or a round 4 case fails: ${after.pass ? '' : after.fail} ${r4.join('; ')}`);
+  console.log('[case] 4r AFTER (Sol r4): a create and a service_role credit of one order both finish (no deadlock); an all-unbilled return closes at $0 in its own transaction');
   console.log('[case] 4a AFTER: every case passes (1-11 A2; 12-37 the Sol round 1-3 fixes, each red on A2 before its fix): $46.80 billed credits $93.60; a picked line credits from that line and an over-pick is refused; a return across two invoices credits each line its own rate ($193.20, then $93.60, together what was billed); after a credited $100 lot one unit credits its own $110 (or $50) lot; a split payer credits its own line; one taxed lot; never more than paid; units on a draft wait; damaged without the tick does not restock; an older order-price return on a line billed at two prices is priced from its line at receive');
   covering('AFTER', passedBefore);
   console.log('[case] 4b AFTER: every covering chain that passed before still passes');

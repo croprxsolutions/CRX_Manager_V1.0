@@ -107,3 +107,16 @@ export function repReturnableQty(sources: ReturnLineSource[], allowanceQty: numb
   // a return holds 2 places: offer it rounded down
   return Math.floor(Number(cap) / 100) / 100;
 }
+
+/**
+ * The billed rate a product option shows: what its oldest line with units left billed per unit. Sol r4 #16: null means
+ * the preview read failed, so the screen says so and never shows a $0 "not billed" line (the server prices the return).
+ */
+export function billedRateLabel(sources: ReturnLineSource[] | null, unit: string): string {
+  if (!sources) return 'credit preview unavailable';
+  const open = sources.find((source) => !source.on_draft && source.lot_qty > source.used_qty);
+  if (!open && sources.some((source) => source.on_draft)) return 'on a draft invoice: post it first';
+  if (!open) return 'not billed yet: no credit';
+  const rate = previewReturnCredit([open], 1).parts[0]?.rateCents ?? 0;
+  return `billed $${(rate / 100).toFixed(2)}/${unit}`;
+}

@@ -99,6 +99,31 @@ describe('20270315170000 a return credits the exact posted invoice line', () => 
     expect(body('get_return_line_sources')).toContain('v_memos_hidden');
   });
 
+  it('Sol r4: the preview masks hidden memo use, sources need the invoice, $0 close gated, lock order, replay actor', () => {
+    const preview = body('get_return_line_sources');
+    expect(preview).toContain('CASE WHEN v_memos_hidden THEN 0 ELSE x.used_qty END');
+    expect(preview).toContain('CASE WHEN v_memos_hidden THEN 0 ELSE x.used_cents END');
+    const policy = MIGRATION.slice(MIGRATION.indexOf('CREATE POLICY return_item_sources_select'),
+      MIGRATION.indexOf('ALTER TABLE public.return_items DROP CONSTRAINT'));
+    expect(policy).toContain('ii.id = return_item_sources.source_invoice_item_id');
+    const credit = body('_issue_return_credit_intent_impl_20260812');
+    const close = credit.indexOf("SET status = 'credited', credited_at = now()");
+    expect(credit.lastIndexOf('check_period_open(', close)).toBeGreaterThan(credit.indexOf('RETURN_CREDIT_BY_HAND'));
+    expect(credit.slice(close, close + 400)).toContain("deleted_at IS NULL AND status = 'received'");
+    const impl = body('_issue_return_credit_impl');
+    const row = impl.indexOf('PERFORM 1 FROM public.returns WHERE id = p_return_id FOR UPDATE');
+    const order = impl.indexOf('FROM public.orders o');
+    expect(order).toBeGreaterThan(row);
+    expect(order).toBeLessThan(impl.indexOf('pg_advisory_xact_lock(hashtextextended(v_lock_order_item_id::text, 361))'));
+    expect(impl.indexOf('ACTOR_MISMATCH')).toBeLessThan(impl.indexOf('RETURN v_cached'));
+  });
+
+  it('Sol r4 #16: a failed preview read is kept as unknown on the Returns screen', () => {
+    const page = readFileSync('src/pages/Returns.tsx', 'utf8');
+    expect(page).toContain('sourcesResult.error ? null');
+    expect(page).toContain('Credit preview unavailable');
+  });
+
   it('one formula prices a part of a lot, and receive/credit re-check against it', () => {
     expect(body('_return_line_lot_allocation_20270315')).toContain('_return_lot_part_cents_20270315');
     expect(body('_return_check_parts_20270315')).toContain('_return_lot_part_cents_20270315');

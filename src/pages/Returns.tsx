@@ -31,7 +31,7 @@ import { mapReturnPolicyRpcError, RETURN_POLICY_NO_RETURN_CODE } from '../lib/re
 import type { Return, ReturnItem, Customer, Order, ReturnStatus, ReturnReason, ReturnItemCondition } from '../types';
 import type { Json } from '../types/supabase';
 import { returnableHundredths } from '../lib/returnQuantity';
-import { previewReturnCredit, repReturnableQty, type ReturnLineSource } from '../lib/returnCreditPreview';
+import { billedRateLabel, previewReturnCredit, repReturnableQty, type ReturnLineSource } from '../lib/returnCreditPreview';
 
 type ReturnRow = Return & {
   customer_name: string;
@@ -93,8 +93,9 @@ interface ReturnableOrderItem {
    */
   share_left_qty: number | null;
   share_left_cents: number | null;
-  /** A2: this customer's posted invoice lines of the order line, oldest first (get_return_line_sources). */
-  sources: ReturnLineSource[];
+  /** A2: this customer's posted invoice lines of the order line, oldest first (get_return_line_sources); null when that
+   *  read failed (Sol r4 #16: the preview is then unavailable, never $0). */
+  sources: ReturnLineSource[] | null;
   unit_size: string | null;
   section_name: string | null;
   product?: ProductOptionPresentationModel | null;
@@ -344,27 +345,26 @@ export default function Returns() {
     }
     const allowanceByLine = new Map(allowances.map((a) => [a.order_item_id, a]));
     // The preview is only a preview: without it the form still works and the server prices the return.
-    let sources: ReturnLineSource[] = [];
     if (sourcesResult.error) {
       Sentry.captureException(sourcesResult.error, { tags: { source: 'fetch', action: 'return_line_sources' } });
-    } else {
-      sources = (sourcesResult.data || []).map((row) => ({
+    }
+    const sources: ReturnLineSource[] | null = sourcesResult.error ? null
+      : (sourcesResult.data || []).map((row) => ({
         ...row, lot_qty: Number(row.lot_qty), lot_cents: Number(row.lot_cents),
         used_qty: Number(row.used_qty), used_cents: Number(row.used_cents), on_draft: Boolean(row.on_draft),
         unlinked_qty: Number(row.unlinked_qty ?? 0), unlinked_cents: Number(row.unlinked_cents ?? 0),
       }));
-    }
     const returnableItems = ((itemsResult.data || []) as Omit<ReturnableOrderItem, 'quantity_returnable' | 'share_left_qty' | 'share_left_cents' | 'sources'>[])
       .map((item) => {
         const allowance = allowanceByLine.get(item.id);
-        const lineSources = sources.filter((source) => source.order_item_id === item.id);
+        const lineSources = sources ? sources.filter((source) => source.order_item_id === item.id) : null;
         // A return holds 2 places; a payer's 4-place share is offered rounded down (create_return refuses finer).
         const returnable = allowance ? returnableHundredths(Number(allowance.returnable_qty)) : 0;
         return {
           ...item,
           // A2 (Sol r2 #19): a sales rep may return only billed units, so a rep is offered no more than is still free
           // on the posted invoice lines (only when the preview read succeeded; the server decides either way).
-          quantity_returnable: role !== 'admin' && !sourcesResult.error ? repReturnableQty(lineSources, returnable) : returnable,
+          quantity_returnable: role !== 'admin' && lineSources ? repReturnableQty(lineSources, returnable) : returnable,
           share_left_qty: allowance?.share_left_qty != null ? Number(allowance.share_left_qty) : null,
           share_left_cents: allowance?.share_left_cents ?? null,
           sources: lineSources,
@@ -877,16 +877,14 @@ export default function Returns() {
     return `$${(cents / 100).toFixed(2)}`;
   };
 
-  // A2: a line is credited at what its posted invoice lines billed, oldest first, never the order price.
-  const billedRateLabel = (line: ReturnableOrderItem) => {
-    const open = line.sources.find((source) => !source.on_draft && source.lot_qty > source.used_qty);
-    if (!open && line.sources.some((source) => source.on_draft)) return 'on a draft invoice: post it first';
-    if (!open) return 'not billed yet: no credit';
-    const rate = previewReturnCredit([open], 1).parts[0]?.rateCents ?? 0;
-    return `billed ${formatCents(rate)}/${line.unit_size || 'ea'}`;
-  };
-
   const renderCreditPreview = (line: ReturnableOrderItem, qty: number, idx: number) => {
+    if (!line.sources) {
+      return (
+        <div className="w-full basis-full text-xs text-gray-600" aria-label={`Credit preview ${idx + 1}`}>
+          Credit preview unavailable: the credit is priced from the invoice when the return is saved.
+        </div>
+      );
+    }
     const preview = previewReturnCredit(line.sources, qty);
     const unit = line.unit_size || 'ea';
     return (
@@ -1149,7 +1147,7 @@ export default function Returns() {
                       <option key={p.id} value={p.id} disabled={normalizeReturnPolicy(p.product?.return_policy) === 'no_return'}>
                         {productOptionLabel({ id: p.product_id, product_name: p.product_name, unit_size: p.unit_size, ...p.product })} — {p.section_name || 'No section'} — {p.share_left_cents != null && p.share_left_qty != null
                           ? `${formatCents(p.share_left_cents)} left for ${p.share_left_qty} ${p.unit_size || 'ea'} on this customer's split invoice`
-                          : billedRateLabel(p)} (returnable {p.quantity_returnable} of {p.quantity_delivered})
+                          : billedRateLabel(p.sources, p.unit_size || 'ea')} (returnable {p.quantity_returnable} of {p.quantity_delivered})
                       </option>
                       ))}
                   </select>

@@ -16,11 +16,11 @@ Read at `origin/staging` 089cbb471 (2026-11-29) and PR #2679 head c5f1f8dc4. Rep
 - Settled: Mason D1 (2026-11-23/26): a linked ticket is that job's spray; separate work is a separate job or unlinked. Mason 2026-11-26 (r6): a billed ticket cannot be undone, void the invoice first. Mason 2026-11-29 (r10): block Undo once the job is invoiced; corrections go through billing. Field billing is Mason's lane.
 
 ## Outcome
-A ticket's job link can't change, in or out, while either job involved has any live invoice: its own job invoice, the invoice `jobs.invoice_id` points at, or a live blend invoice on any ticket on that job (soft-deleted tickets included, as job invoicing counts them). Corrections go through billing: void the blocking invoice(s); for a filed ticket, then Undo Filing (#2679); then fix the link. Undo Filing is refused under the same rule.
+A ticket can't leave its job (unlink or move) while that job has any live invoice: its own job invoice, the invoice `jobs.invoice_id` points at, or a live blend invoice on any ticket on that job (soft-deleted tickets included, as job invoicing counts them). Corrections go through billing: void the blocking invoice(s); for a filed ticket, then Undo Filing (#2679); then fix the link. Undo Filing is refused under the same rule. Joining an invoiced job stays allowed (Mason 2026-11-30, Sol A1): once on it, blend billing refuses the ticket (JOB_ALREADY_INVOICED) and this rule keeps it there, so it can't bill twice; a wrong join is corrected by voiding that job's invoice.
 
 Scope (Mason D1): the link is the spray's billing identity. Before any invoice, staff may still correct it (unless the ticket itself is marked billed, which the existing own-ticket trigger already locks); this change freezes it once billing has started. It does not try to detect a ticket that was never linked but describes the same work (no identity exists for that; out of scope).
 
-Smallest change: one owner-only helper `_job_has_live_invoice_20270317(job uuid) → boolean` (the three tests above, the blend-invoice guard's predicate) and one new `BEFORE INSERT OR UPDATE OF job_id` trigger on `blend_tickets`. When the job changes it refuses outside READ COMMITTED (as blend invoicing does), takes the old and new job rows FOR SHARE in id order, then refuses `BLEND_TICKET_INVOICED_JOB_LINK_LOCKED` if either job has a live invoice. The existing own-ticket trigger stays as is (re-emitting a pinned body is riskier than adding a sibling trigger). No new table, column or flag. #2679's Undo Filing check calls the same helper instead of its own `invoices.job_id`-only test.
+Smallest change: one owner-only helper `_job_has_live_invoice_20270317(job uuid) → boolean` (the three tests above, the blend-invoice guard's predicate) and one new `BEFORE UPDATE OF job_id` trigger on `blend_tickets`. When a ticket leaves a job it refuses outside READ COMMITTED (as blend invoicing does), takes the old job row FOR SHARE, then refuses `BLEND_TICKET_INVOICED_JOB_LINK_LOCKED` if that job has a live invoice. The existing own-ticket trigger stays as is (re-emitting a pinned body is riskier than adding a sibling trigger). No new table, column or flag. #2679's Undo Filing check calls the same helper instead of its own `invoices.job_id`-only test.
 
 Files: `supabase/migrations/20270317190000_invoiced_job_keeps_its_tickets.sql`, its `docs/changelog.d/` record and `docs/reference/migrations.d/` note, a real-schema Docker prover `scripts/smoke/prove-invoiced-job-keeps-its-tickets-real-schema.mjs`, the decision log entry. Then in #2679: the undo check (one `IF`).
 
@@ -51,7 +51,7 @@ Unchanged. The trigger fires for every role and path, admins included (Mason dec
 5. Void (and separately cancel, soft-delete) the blocking invoice → the unlink succeeds.
 6. J with no live invoice → unlink and move succeed (no regression).
 7. Save of other fields on T while J is invoiced, same `job_id` → succeeds.
-8. Eligible unlinked ticket joins invoiced J → refused; joins open K → succeeds. A ticket inserted already linked to invoiced J → refused.
+8. (Changed 2026-11-30, Mason, Sol A1.) An unlinked ticket joins invoiced J → allowed; billing it then refuses JOB_ALREADY_INVOICED and moving it off J is refused. A ticket inserted already on invoiced J → allowed.
 9. Races, second session seen queued in `pg_locks`: a job invoice holding J (uncommitted), then a move → refused after commit; a blocker that rolls back → the move succeeds.
 10. Each refusal asserts the specific error code and that T's stored `job_id` is unchanged; a REPEATABLE READ move is refused.
 11. Grants: helper and trigger function not executable by anon, authenticated or service_role; a sales rep is refused on a sibling invoice. Migration re-run refuses cleanly.
@@ -59,7 +59,7 @@ Unchanged. The trigger fires for every role and path, admins included (Mason dec
 
 ## Mason's decisions (2026-11-29, in this session)
 1. Freeze a ticket's job link while that job has any live invoice, for every role, admins included; correction = void first. **Yes, freeze it.**
-2. Linking a ticket TO an already-invoiced job is refused too. **Yes, refuse joining too.**
+2. Linking a ticket TO an already-invoiced job is refused too. **Yes, refuse joining too.** Reversed 2026-11-30 after Sol round 1 on this PR showed a refused join leaves the spray billable on its own: **Allow attaching** (Mason).
 3. Sol round 12 on #2679 after its Undo check uses the shared rule. **Yes, run 12.**
 
 ## Challenge (Astra gpt-6.2-astra high, 2026-11-29, 40 findings) disposition

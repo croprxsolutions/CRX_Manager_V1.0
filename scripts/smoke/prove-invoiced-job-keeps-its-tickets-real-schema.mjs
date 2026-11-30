@@ -42,7 +42,7 @@ const LEDGER_ONLY = new Set([
 ]);
 const ONE_SHOT = new Set(Object.keys(JSON.parse(readFileSync(path.join(BASELINE, 'one-shot-migrations.json'), 'utf8')).one_shot));
 // A later or parked file that (re)defines anything the candidate or its follow-up creates or relies on.
-const TOUCHED = /(_job_has_live_invoice_20270317|_blend_ticket_invoiced_job_link_20270317)/i;
+const TOUCHED = /(_job_has_live_invoice_20270317|blend_ticket_invoiced_job_link_20270317)/i; // the trigger's own name too (Sol A1 LOW)
 const LIVE_AUTH_UID_SRC = '\n  select \n  coalesce(\n'
   + "    nullif(current_setting('request.jwt.claim.sub', true), ''),\n"
   + "    (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')\n"
@@ -378,8 +378,9 @@ const CASES = {
   reviveDeleted: [['jobinv', S.jobinv], ['delete', settle(true, null, 'deleted')], ['move', S.save('a', 'k')],
     ['undelete', revive('deleted_at = NULL')]],
   noInvoice: [['unlink', S.save('a', null)], ['move', S.save('b', 'k')], ['a', S.where('a')], ['b', S.where('b')]],
-  join: [['jobinv', S.jobinv], ['joinJ', S.save('u', 'j')], ['u', S.where('u')], ['joinK', S.save('u', 'k')], ['u2', S.where('u')],
-    ['insertOnJ', 'kx.insert_on((SELECT j FROM v))'], ['insertOnK', 'kx.insert_on((SELECT k FROM v))']],
+  // Joining an invoiced job is allowed (Mason 2026-11-30, Sol A1): once on it, the ticket can't bill or leave (Sol's own scenario).
+  join: [['jobinv', S.jobinv], ['joinJ', S.save('u', 'j')], ['u', S.where('u')], ['billU', S.bill('u')], ['leave', S.save('u', 'k')],
+    ['u2', S.where('u')], ['insertOnJ', 'kx.insert_on((SELECT j FROM v))']],
 };
 const EXPECT = {
   jobInvoice: `jobinv=ok unlink=${LOCKED} move=${LOCKED} a=J bill=JOB_ALREADY_INVOICED sameJobSave=ok`,
@@ -392,12 +393,14 @@ const EXPECT = {
   revive: 'jobinv=ok seen=1/1+1 control=permission denied for table invoices void=ok move=ok toDraft=permission denied for table invoices toPosted=permission denied for table invoices bill=ok',
   reviveDeleted: 'jobinv=ok delete=ok move=ok undelete=permission denied for table invoices',
   noInvoice: 'unlink=ok move=ok a=none b=K',
-  join: `jobinv=ok joinJ=${LOCKED} u=none joinK=ok u2=K insertOnJ=${LOCKED} insertOnK=ok`,
+  join: `jobinv=ok joinJ=ok u=J billU=JOB_ALREADY_INVOICED leave=${LOCKED} u2=J insertOnJ=ok`,
 };
 
-// A second psql session kept open, for the lock races.
+// A second psql session kept open, for the lock races; killed at exit if a race fails (Sol A1 LOW).
+const SESSIONS = [];
 function session() {
   const p = spawn('docker', [...psqlArgs(), '-A', '-t'], { cwd: ROOT });
+  SESSIONS.push(p);
   let out = '';
   p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
   const done = new Promise((resolve) => p.on('close', (status) => resolve({ status, out })));
@@ -479,4 +482,7 @@ async function main() {
 }
 
 try { await main(); }
-finally { if (!KEEP) docker(['rm', '-f', NAME], { allowFailure: true }); }
+finally {
+  for (const p of SESSIONS) if (p.exitCode === null) p.kill();
+  if (!KEEP) docker(['rm', '-f', NAME], { allowFailure: true });
+}

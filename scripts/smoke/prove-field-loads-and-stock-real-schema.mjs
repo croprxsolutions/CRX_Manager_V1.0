@@ -121,6 +121,8 @@ const callCorrect = (load, revision, inputs, key, reason = 'proof correction') =
   `public.correct_field_load('${load}'::uuid, '${revision}'::uuid, ${q(reason)}, ${q(JSON.stringify(inputs))}::jsonb, ${key === null ? 'NULL' : q(key)})`;
 const callLeftover = (load, revision, amount, disposition, key) =>
   `public.record_field_load_leftover('${load}'::uuid, '${revision}'::uuid, ${amount}, ${q(disposition)}, ${key === null ? 'NULL' : q(key)})`;
+// Any active applicator is in scope while a load has an open batch job; closing them (rolled back) leaves only assigned crew in scope.
+const closeLoadJobs = (load) => `PERFORM set_config('app.admin_override','true',true); FOR u IN SELECT job_id FROM public.field_load_jobs WHERE load_id='${load}' LOOP PERFORM set_config('crx.field_review_close',u::text,true); UPDATE public.jobs SET status='completed' WHERE id=u; END LOOP;`;
 const asUser = (stmt) => `SET LOCAL ROLE authenticated; ${stmt} RESET ROLE;`;
 
 function say(line) { OUT.push(line); console.log(line); }
@@ -1171,13 +1173,13 @@ try {
     `${refuse(`PERFORM ${callLeftover(C.carrySource, carrySource.current_revision_id, 200, 'to_tote', 'field-consumed-carry-disposition-6')}`)} v:=t;`),
     'change disposition after carry was taken', 'FIELD_LOAD_CARRY_ALREADY_TAKEN');
   const carryConsumedOutOfScope = refused(attempt(USERS_EXTRA.applicator2,
-    `${refuse(`PERFORM ${callLeftover(C.carrySource, carrySource.current_revision_id, 100, 'carried', 'field-carry-consumed-out-of-scope-6')}`)} v:=t;`),
+    `${closeLoadJobs(C.carrySource)} ${refuse(`PERFORM ${callLeftover(C.carrySource, carrySource.current_revision_id, 100, 'carried', 'field-carry-consumed-out-of-scope-6')}`)} v:=t;`),
     'out-of-scope applicator edits a consumed carry', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE');
   const carryOldLoad = refused(attempt(USERS.applicator,
     `${refuse(`PERFORM ${callLeftover(C.load1, firstRevision, 200, 'carried', 'field-carry-nonlast-6')}`)} v:=t;`),
     'mark a non-latest rig load as carried', 'FIELD_LOAD_CARRY_REQUIRES_LAST');
   const carryOldLoadOutOfScope = refused(attempt(USERS_EXTRA.applicator2,
-    `${refuse(`PERFORM ${callLeftover(C.load1, firstRevision, 200, 'carried', 'field-carry-nonlast-out-of-scope-6')}`)} v:=t;`),
+    `${closeLoadJobs(C.load1)} ${refuse(`PERFORM ${callLeftover(C.load1, firstRevision, 200, 'carried', 'field-carry-nonlast-out-of-scope-6')}`)} v:=t;`),
     'out-of-scope applicator marks a non-latest rig load as carried', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE');
   recordCase('M5', 'consumed carry is immutable and only the rig latest load can carry',
     'after a later load takes a carry, changing its gallons/disposition is refused; an in-scope caller gets a carry-state or non-latest refusal, while an out-of-scope caller gets the scope refusal before either detail',

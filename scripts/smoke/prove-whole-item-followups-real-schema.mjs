@@ -438,6 +438,8 @@ function afterCases() {
   okAs(committed(`SELECT public.complete_delivery(p_delivery_id => '${DW}', p_signed_by => 'No proof — recorded by office',
     p_performed_by => '${ADMIN}', p_quantities => ${J({ [DWE]: 2 })}, p_idempotency_key => '${k('done')}',
     p_evidence => 'no_proof', p_evidence_ref => '[PROVER] whole item')`), 'completing the 2 Ea load');
+  // A2 (20270409110000): units on a draft invoice cannot come back, so post the delivery's draft (seed shortcut).
+  raw(`UPDATE public.invoices SET status = 'posted', posted_at = now() WHERE order_id = '${ORD}' AND status IN ('draft', 'unposted');`);
   const ret = (qty) => `SELECT public.create_return(
     ${J({ customer_id: CUST, order_id: ORD, reason: 'damaged', reason_notes: null, notes: null })},
     ${J([{ order_item_id: OE, product_id: PE, product_name: '[PROVER] Seed Ea', quantity: qty, unit: 'Ea', unit_price_cents: 1000, condition: 'unopened', restock: true, sort_order: 0, notes: null }])},
@@ -496,6 +498,10 @@ function rollbackCases(pins) {
   for (const [name, val] of Object.entries(pins.after)) assert.ok(rev.includes(`'${val}'`), `the reverse script pins the new ${name} body`);
   for (const [name, val] of Object.entries(pins.before)) assert.ok(rev.includes(`'${val}'`), `the reverse script restores the ${name} body`);
   stageText('reverse.sql', rev);
+  const loose = docker([...psqlArgs(), '-f', '/tmp/reverse.sql'], { allowFailure: true });
+  assert.notEqual(loose.status, 0, 'the reverse refuses outside one transaction');
+  assert.match(`${loose.stdout}\n${loose.stderr}`, /run as one transaction/);
+  assert.deepEqual(pinnedBodies(), pins.after, 'a refused loose reverse changes nothing');
   const r = apply('reverse.sql');
   assert.equal(r.status, 0, r.output);
   assert.deepEqual(pinnedBodies(), pins.before, 'the three earlier bodies are back');

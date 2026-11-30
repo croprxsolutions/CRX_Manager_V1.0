@@ -175,3 +175,20 @@ bodies. Returns are next to Taha's return-credit work (#2537 changes credits, no
 - **Split-payer returns of a whole item.** Mason chose to allow fractions (D5): a sale split between payers is
   returned in shares. The trigger and postflight skip return lines whose sale line is on live invoices of two or more payers;
   `create_return` still caps each payer at their share.
+
+## Taha (27 Nov) and Opus review (claude-opus-5-5, head ad9906484, 2026-11-30): no BLOCKER; settled
+- Taha LOW 2 / Bulk PO Import gave no reason for a refused line: fixed (ad9906484); a WHOLE_ITEMS_ONLY refusal shows
+  the sentence with the file name.
+- Taha LOW 1, Opus HIGH 1 (stamp below staging's newest and live-applied stamps): restamped once at merge time by the
+  captain (ship.md 4b); the SQL body does not change, so the md5 pins hold.
+- Opus HIGH 2 (the prover had not run on today's staging; A2 refuses returns of units on a draft invoice): re-run on
+  a scratch copy restamped to 20270409210000 over staging 619b0a4f1 (448 migrations replayed, A2 included):
+  WHOLE_ITEM_FOLLOWUPS_PROOF_PASS. The prover now posts the delivery's draft before returning. At the old stamp its
+  plan refuses because 20270315140000 sorts later; the restamp fixes that.
+- Opus MED 3 (inventory holds accept 0.5 Ea): deferred, out of scope here; holds are Taha's lane until 12-15.
+- Opus LOW 5 (rollback had no one-transaction guard): fixed; the reverse refuses outside one transaction before any
+  change, and the prover proves it.
+- Opus LOW 4 (a split payer waits until the partner's invoice is posted): as D5 and A2 intend.
+- Opus LOW 6-12 (helper could be SECURITY INVOKER; two theoretical deadlocks that abort and retry cleanly; an
+  unreachable fallback string; count autosave; -0.5 Ea manual add now refused; local test leftovers): no change, low
+  value or already deferred above.

@@ -6,10 +6,16 @@
 
 SET LOCAL lock_timeout = '5s';
 
+-- Outside one transaction this table is gone by the next statement, so the preflight refuses before any change.
+CREATE TEMP TABLE whole_item_followups_reverse_tx ON COMMIT DROP AS SELECT 1 AS one;
+
 DO $reverse_preflight$
 DECLARE
   v_bad text;
 BEGIN
+  IF to_regclass('pg_temp.whole_item_followups_reverse_tx') IS NULL THEN
+    RAISE EXCEPTION 'WHOLE_ITEMS_FOLLOWUPS_REVERSE: run as one transaction (psql -1 -v ON_ERROR_STOP=1)';
+  END IF;
   SELECT string_agg(s.sig || ' ' || COALESCE(md5(replace(p.prosrc, chr(13), '')), 'missing'), ', ') INTO v_bad
     FROM (VALUES ('public._enforce_whole_item_quantity()', '95cf311b547eea92ac497f80b97b9254'),
                  ('public.adjust_inventory(uuid,numeric,text,uuid,text)', '43c9a4f91308ac272747071a4af437e8'),

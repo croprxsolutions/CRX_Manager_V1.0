@@ -185,9 +185,9 @@ describe('batch application-record load warning (Mason 2026-11-30, Sol r4)', () 
     await expect(batchAppRecordLoadWarning(null)).resolves.toBeNull();
   });
 
-  it('stays quiet before the migration and warns softly when the load read fails', async () => {
-    byTable({ data: null, error: { message: 'column stock_path does not exist' } });
-    await expect(batchAppRecordLoadWarning('job-1')).resolves.toBeNull();
+  it('warns softly when the stock path or the load read fails', async () => {
+    byTable({ data: null, error: { message: 'timeout' } });
+    await expect(batchAppRecordLoadWarning('job-1')).resolves.toBe(BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING);
     byTable({ data: { stock_path: 'batch' }, error: null }, { data: null, error: { message: 'boom' } });
     await expect(batchAppRecordLoadWarning('job-1')).resolves.toBe(BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING);
   });

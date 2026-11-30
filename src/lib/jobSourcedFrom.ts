@@ -138,8 +138,9 @@ export const BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING =
 export async function batchAppRecordLoadWarning(jobId: string | null | undefined): Promise<string | null> {
   if (!jobId) return null;
   const stockPath = await loadJobStockPath(jobId);
-  // No readable stock_path (database before this migration) means the deployed at-completion path.
-  if (!stockPath.available || stockPath.path !== 'batch') return null;
+  // An unreadable stock path might be a batch job, so it gets the soft warning, never plain success.
+  if (!stockPath.available) return BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING;
+  if (stockPath.path !== 'batch') return null;
   try {
     const { supabaseUntyped } = await import('./db');
     const { data, error } = await supabaseUntyped

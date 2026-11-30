@@ -43,3 +43,13 @@ New in Sol round 3 (2026-11-30, clean), none blocking:
 - **LOW: `Job.stock_path` is required in the type, but the crew read leaves it out.**
 
 Mason, 2026-11-30, on the Sol round 2 notes: also skipped the archived-vendor reuse note (per-job rule, settled at Luna r2). The apply-in-a-quiet-window note stays in the PR's release steps. A batch blend-ticket record filed before any load now warns (decision-log 2026-11-30-pr2769).
+
+New in Sol round 5 (2026-11-30, clean), none blocking:
+
+- **MED, before the switch is turned on: the current job editor does not send `chemicals_source_aware`,** so a new-job save would fail with the batch switch on. The switch stays off until the field screens ship (slice 2 release batch).
+- **MED: a correction can move a draw to a different warehouse** when the request's warehouse differs from the confirmed snapshot (the mixer screen should send the snapshot warehouse; the database should prefer it).
+- **MED, mixer screen: the first-load picker has no planned mix for a mixer not assigned to the job,** because crew access can hide that job's recipe lines.
+- **MED: the carry preview and confirmation can pick different loads** when an older load has an unclaimed carry and the newest ran dry.
+- **MED, slice 2.2: a first load leaves a scheduled job as scheduled** (it should move to in progress).
+- **MED: load reads check the job's own invoice but not an invoice linked through its blend ticket,** and a changed retry checks its receipt before rechecking load access.
+- **LOW: the migration's two file-wide review exemption markers cover every function in the file;** narrow them when the file is next edited.

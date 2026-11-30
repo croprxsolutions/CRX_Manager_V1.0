@@ -240,6 +240,13 @@ new screen on the old database is no worse than today, so neither half deadlocks
   change does not touch the idempotency receipt path (unchanged from 20270314180000); the case proves a refusal stores
   nothing.
 
+## Sol round 3 (gpt-6.2-sol high, 2026-11-30, head b88b2dc8a, CLEAN, 0 BLOCKER/HIGH, 4 MED, 5 LOW)
+
+- **Fixed:** LOW "at-cost case is above cost": proof case 8 now also bills a line exactly at cost ($10 against $10).
+- **Already deferred or settled (rounds 1-2, re-check, Luna r2):** grower swap, notes-only re-ask, trigger event drift,
+  mixed-ticket restart after a $0 reprice or an old tab, two "changed" toasts, 200-row cap, one-cent log rounding,
+  skipped invoice numbers on a refused attempt (told to Mason; contract "Open business decisions").
+
 ## Settled for Luna
 
 - Grower split swapped mid-window, draft re-save re-asks, one-cent shortfall log rounding: deferred, known-issues.d

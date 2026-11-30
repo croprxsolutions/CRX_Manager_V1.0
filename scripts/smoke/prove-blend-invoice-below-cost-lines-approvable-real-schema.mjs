@@ -454,7 +454,11 @@ function main() {
   saved(attempt(tFee, `Fee promo [shown:${d7.shown}]`, null), 'inv=1 lines=Q:1200/1000:10 fee:500/7000:10 approvals=Fee promo@5000/7000:1:2000', 'case 7 fee approved');
 
   // 8. Everything at or above cost: bills on the first click, no approval.
-  saved(attempt(ticket(G, [Q]), null, null), 'inv=1 lines=Q:1200/1000:10 approvals=-', 'case 8 at cost');
+  saved(attempt(ticket(G, [Q]), null, null), 'inv=1 lines=Q:1200/1000:10 approvals=-', 'case 8 above cost');
+  // Exactly at cost (Sol r3 LOW): $10 against $10 is not below cost.
+  sqlAdmin(`UPDATE public.products SET tier1_price = 10 WHERE id = '${Q}';`);
+  saved(attempt(ticket(G, [Q]), null, null), 'inv=1 lines=Q:1000/1000:10 approvals=-', 'case 8 exactly at cost');
+  sqlAdmin(`UPDATE public.products SET tier1_price = 12 WHERE id = '${Q}';`);
 
   // 9. $0 only: one window, saved as today with the unmarked reason; a marker alone is no reason.
   const t9 = ticket(G, [Z], [Z]);

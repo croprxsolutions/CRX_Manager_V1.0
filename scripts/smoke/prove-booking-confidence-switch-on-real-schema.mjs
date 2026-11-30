@@ -15,9 +15,8 @@
  *                       Revise (Q1), not anything else, not on a draft; a direct write is refused (no write grant);
  *                       Likely is refused; a duplicate starts blank; the sweep raises no orphan.
  * drop list (Sol 45)  the read-only script lists exactly the holds that drop; the candidate
- *                       refuses them with no approval row, and with a stale one (the list changed after
- *                       the approval); applies once the approval migration (from the template) records
- *                       the list's md5; a re-apply is refused.
+ *                       applies and reports the same md5 for what it dropped (the owner OKs the list
+ *                       before the apply; no gate inside the migration); a re-apply is refused.
  *   rollback            levels, bodies, CHECK and the old hold rule come back.
  *
  * Run: node scripts/smoke/prove-booking-confidence-switch-on-real-schema.mjs   (needs Docker)
@@ -40,11 +39,6 @@ const CANDIDATE = '20270323140000_booking_confidence_switch_on.sql';
 const CANDIDATE_PATH = process.env.BCONF_CANDIDATE_PATH || path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-confidence-switch-on-reverse.sql');
 const DROPS = path.join(ROOT, 'scripts', 'smoke', 'booking-confidence-hold-drops.sql');
-const APPROVAL = path.join(ROOT, 'scripts', 'smoke', 'booking-confidence-drops-approval.template.sql');
-/** The approval migration made from the template, as main adds it after the owner's "I approve". */
-const approvalMigration = (md5, databaseId) => readFileSync(APPROVAL, 'utf8').replace('{{LIST_MD5}}', md5)
-  .replace('{{DATABASE_ID}}', databaseId).replace('{{ENVIRONMENT}}', 'local')
-  .replace('{{APPROVED_BY}}', "Prover O''Owner").replace('{{APPROVED_ON}}', '2026-11-30');
 const OLD_MD5 = {
   'public._sync_planned_holds(uuid,uuid)': 'ba04c6179bf34fc89e8df12ba7cda9cf',
   'public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)': '5cda965f99ff0c584c7419b65eb58264',
@@ -166,7 +160,7 @@ function dropScript() {
   const rows = r.stdout.split(/\r?\n/).filter((l) => l.includes('|')).map((l) => l.split('|'));
   const last = rows.pop();
   assert.equal(last[0], 'DROP_LIST_MD5');
-  return { rows, count: Number(last[1]), md5: last[2], databaseId: last[3] };
+  return { rows, count: Number(last[1]), md5: last[2] };
 }
 
 try {
@@ -226,50 +220,17 @@ try {
   assert.notEqual(auto.status, 0);
   assert.match(`${auto.stdout}${auto.stderr}`, /apply this file as one transaction/);
   assert.equal(applied(), false);
-  const refused = applyText('cand.sql', text);
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.output, new RegExp(`HOLD_DROPS_NEED_APPROVAL: ${list.count} booking hold\\(s\\) would drop \\(list md5 ${list.md5}\\)`));
-  assert.equal(applied(), false);
-  assert.equal(holds(F.draftPlanned), '100', 'a refused apply changes nothing');
-  // The owner approves this list (its own migration); then one more draft Planned booking holds stock,
-  // so the list the switch-on would drop is no longer the approved one: a stale approval is refused.
-  // An approval of this very list for ANOTHER database does not count here.
-  const elsewhere = applyText('approval-0.sql', approvalMigration(list.md5, '1'));
-  assert.equal(elsewhere.status, 0, elsewhere.output);
-  const otherDb = applyText('cand-other-db.sql', text);
-  assert.match(otherDb.output, /HOLD_DROPS_NEED_APPROVAL/);
-  assert.equal(applied(), false);
-  assert.ok(list.databaseId && list.databaseId !== '1');
-  const approved = applyText('approval-1.sql', approvalMigration(list.md5, list.databaseId));
-  assert.equal(approved.status, 0, approved.output);
-  const late = book('late-draft', { state: 'draft', sections: A() });
-  assert.equal(holds(late), '100');
-  const stale = applyText('cand-stale.sql', text);
-  assert.notEqual(stale.status, 0);
-  const relist = dropScript();
-  assert.notEqual(relist.md5, list.md5);
-  assert.match(stale.output, new RegExp(`HOLD_DROPS_NEED_APPROVAL: ${relist.count} booking hold\\(s\\) would drop \\(list md5 ${relist.md5}\\)`));
-  assert.equal(applied(), false);
-  assert.equal(holds(F.draftPlanned), '100', 'a refused apply changes nothing');
-  // The owner approves the new list (a second approval migration); the switch-on applies.
-  const approved2 = applyText('approval-2.sql', approvalMigration(relist.md5, relist.databaseId));
-  assert.equal(approved2.status, 0, approved2.output);
-  // Only the newest approval counts: re-approving the first list makes the second one stale again.
-  assert.equal(applyText('approval-3.sql', approvalMigration(list.md5, list.databaseId)).status, 0);
-  assert.match(applyText('cand-old-approval.sql', text).output, /HOLD_DROPS_NEED_APPROVAL/);
-  assert.equal(applied(), false);
-  assert.equal(applyText('approval-4.sql', approvalMigration(relist.md5, relist.databaseId)).status, 0);
+  // No gate inside the migration (Taha, 2026-11-30): the owner OKs the read-only list before the apply,
+  // and the apply reports the md5 of what it dropped, so the two can be matched.
   const ok = applyText('cand-ok.sql', text);
   assert.equal(ok.status, 0, ok.output);
   assert.equal(applied(), true);
-  assert.equal(holds(late), '0', 'the approved drop happened');
-  for (const role of ['authenticated', 'anon', 'service_role']) {
-    assert.equal(scalar(`SELECT has_table_privilege('${role}', 'public.booking_confidence_switch_on_approval', 'INSERT,UPDATE,DELETE');`), 'f', role);
-  }
+  assert.match(ok.output, new RegExp(`BOOKING_CONFIDENCE: ${list.count} booking hold\\(s\\) dropped \\(list md5 ${list.md5}\\)`),
+    'the apply drops exactly the list the read-only script showed');
   const again = applyText('cand-again.sql', text);
   assert.notEqual(again.status, 0);
   assert.match(again.output, /BOOKING_CONFIDENCE_PREFLIGHT: the switch-on has already run here/);
-  console.log('[bconf] candidate: refused in autocommit, refused with no approval, with another database approval, with a stale approval (the list changed) and when an older list was re-approved later; applied once the newest approval matched; no API role can write approvals; a re-apply refused');
+  console.log(`[bconf] candidate: refused in autocommit; applied, dropping exactly the listed ${list.count} hold(s) (md5 ${list.md5}); a re-apply refused`);
 
   // ---- AFTER: rule 7.
   const expectLevels = { sentPlanned: 'firm|true', sentUnplanned: 'maybe|true', revisedPlanned: 'firm|true', draftPlanned: '|false',

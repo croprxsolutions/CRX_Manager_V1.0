@@ -27,14 +27,15 @@
 --   NOT CHANGED: get_purchasing_plan (Mason's PR 3), jobs (still need the Planned switch),
 --   duplicate (already starts blank), roll over, restore, manual and job holds.
 --
--- HOLD DROPS NEED MASON'S "I approve" (Sol 45): drafts lose their Planned holds, and a Planned
---   booking's Maybe sections stop holding. Before applying, run the read-only
---   scripts/smoke/booking-confidence-hold-drops.sql (per grower, booking and product, before,
---   after, why). If it lists nothing, apply as is. If it lists rows, this file refuses
---   (HOLD_DROPS_NEED_APPROVAL) unless public.booking_confidence_switch_on_approval holds a row for
---   that list's md5. The row comes from its own reviewed migration, made from
---   scripts/smoke/booking-confidence-drops-approval.template.sql and stamped just before this file,
---   added only after the owner's "I approve" on that exact list for that database (live: Mason).
+-- HOLD DROPS NEED THE OWNER'S OK BEFORE THE APPLY (Sol 45; Taha 2026-11-30, option A): drafts lose
+--   their Planned holds, and a Planned booking's Maybe sections stop holding. This file has no gate
+--   of its own. The read-only scripts/smoke/booking-confidence-hold-drops.sql lists every hold that
+--   would drop (per grower, booking and product) with an md5 of the list:
+--   - staging: main runs it before the merge; Taha OKs that list in chat (or it is empty);
+--   - live: main runs it read-only before the apply (Taha told first); Mason's "I approve" on that
+--     exact list comes at the existing apply gate.
+--   The apply reports "BOOKING_CONFIDENCE: N booking hold(s) dropped (list md5 ...)" from the real
+--   holds, so the list approved can be matched to the one applied.
 --
 -- ROLLBACK: scripts/smoke/booking-confidence-switch-on-reverse.sql (one transaction). It puts back
 --   the levels this file set (a level changed since is kept), the old bodies, the old CHECK, drops
@@ -1606,7 +1607,6 @@ DO $drops$
 DECLARE
   v_count integer;
   v_md5 text;
-  v_approved boolean := false;
 BEGIN
   -- Same list, same md5, as scripts/smoke/booking-confidence-hold-drops.sql computes before the apply.
   SELECT count(*), md5(COALESCE(string_agg(d.quote_id::text || ':' || COALESCE(d.customer_id::text, '') || ':' || d.product_id::text
@@ -1620,18 +1620,6 @@ BEGIN
                         WHERE h.is_active AND h.hold_type = 'crop_program'
                         GROUP BY 1, 2) a ON a.quote_id = b.quote_id AND a.product_id = b.product_id
            WHERE COALESCE(a.qty, 0) < b.qty) d;
-  -- The owner's approval of this exact list on THIS database (its system identifier), recorded by its
-  -- own migration (the table is made there). Only the newest approval for this database counts.
-  IF v_count > 0 AND to_regclass('public.booking_confidence_switch_on_approval') IS NOT NULL THEN
-    EXECUTE 'SELECT COALESCE((SELECT a.list_md5 = $1 FROM public.booking_confidence_switch_on_approval a
-                               WHERE a.database_id = (SELECT system_identifier::text FROM pg_control_system())
-                               ORDER BY a.recorded_at DESC, a.list_md5 DESC LIMIT 1), false)'
-      INTO v_approved USING v_md5;
-  END IF;
-  IF v_count > 0 AND NOT v_approved THEN
-    RAISE EXCEPTION 'HOLD_DROPS_NEED_APPROVAL: % booking hold(s) would drop (list md5 %). Run scripts/smoke/booking-confidence-hold-drops.sql (read only), get the owner''s "I approve" on that list, then add the approval migration from scripts/smoke/booking-confidence-drops-approval.template.sql with this md5 and database id %, stamped before this file.',
-      v_count, v_md5, (SELECT system_identifier::text FROM pg_control_system());
-  END IF;
   RAISE NOTICE 'BOOKING_CONFIDENCE: % booking hold(s) dropped (list md5 %)', v_count, v_md5;
 END;
 $drops$;

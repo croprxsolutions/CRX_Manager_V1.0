@@ -5,11 +5,10 @@
 -- first). Either way:
 --   psql "$DB_URL" -X -A -F ' | ' -v ON_ERROR_STOP=1 -f scripts/smoke/booking-confidence-hold-drops.sql
 -- or paste it into the SQL editor (it is one read-only transaction that writes nothing).
--- No rows above DROP_LIST_MD5 (count 0): the switch-on applies as is.
--- Rows: show the owner that exact list. After "I approve", the approval migration made from
--- scripts/smoke/booking-confidence-drops-approval.template.sql records the md5 and database id on the
--- DROP_LIST_MD5 row, stamped before the switch-on. The switch-on recomputes the list from the real holds and
--- refuses any other md5.
+-- No rows above DROP_LIST_MD5 (count 0): nothing drops. Rows: show the owner that exact list
+-- (staging: Taha in chat before the merge; live: Mason's "I approve" at the apply gate). The apply
+-- prints "BOOKING_CONFIDENCE: N booking hold(s) dropped (list md5 ...)" from the real holds: the
+-- same md5 means it dropped exactly the list approved.
 -- It repeats the migration's rules: Likely -> Maybe; a blank section of a sent or revised booking
 -- with something owed (judged in the holds' draw order) -> Firm (Planned on) or Maybe; holds =
 -- booked minus drawn on Firm lines of sent or revised bookings; a job draw comes off its own
@@ -108,7 +107,7 @@ drop_list AS (
   LEFT JOIN public.products p ON p.id = b.product_id
  WHERE COALESCE(a.qty, 0) < b.qty
 )
--- grower | booking | product | hold now | hold after | why | lines; the last row: DROP_LIST_MD5 | rows | md5 | database id.
+-- grower | booking | product | hold now | hold after | why | lines; the last row: DROP_LIST_MD5 | rows | md5.
 SELECT grower, booking, product, hold_now, hold_after, why, lines
   FROM (SELECT 0 AS ord, grower, booking, product, trim_scale(before_qty)::text AS hold_now,
                trim_scale(after_qty)::text AS hold_after, why, lines
@@ -117,7 +116,7 @@ SELECT grower, booking, product, hold_now, hold_after, why, lines
         SELECT 1, 'DROP_LIST_MD5', count(*)::text,
                md5(COALESCE(string_agg(quote_id::text || ':' || COALESCE(customer_id::text, '') || ':' || product_id::text || ':' || trim_scale(before_qty)::text
                                        || ':' || trim_scale(after_qty)::text, ',' ORDER BY quote_id, product_id), '')),
-               (SELECT system_identifier::text FROM pg_control_system()), NULL, NULL, NULL
+               NULL, NULL, NULL, NULL
           FROM drop_list) u
  ORDER BY ord, grower, booking, product;
 ROLLBACK;

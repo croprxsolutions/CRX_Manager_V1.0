@@ -25,6 +25,7 @@ DECLARE
   v_mismatch record;
   v_restriction text;
   v_customer uuid;
+  v_bill_vendor uuid;
   v_application uuid;
   v_overflow text := 'Invented Split Overflow ' || v_tag;
   v_preview jsonb;
@@ -203,7 +204,7 @@ BEGIN
   -- Each nested transaction restores the valid fixture before the next case.
   FOREACH v_restriction IN ARRAY ARRAY['prebooked', 'on order', 'stocked destination', 'active hold',
       'prior movement', 'overflow warehouse', 'extra receipt', 'missing Derecho lot', 'wrong Derecho order line',
-      'saved application link', 'closed receipt period'] LOOP
+      'saved application link', 'closed receipt period', 'billed receipt'] LOOP
     BEGIN
       RESET ROLE;
       CASE v_restriction
@@ -242,8 +243,15 @@ BEGIN
             VALUES ('2001-01-01','2001-01-31','closed')
             ON CONFLICT (period_start,period_end) DO UPDATE SET status = 'closed';
           UPDATE public.receiving_records SET received_at = '2001-01-15 12:00:00+00' WHERE id = v_receipt;
+        WHEN 'billed receipt' THEN
+          INSERT INTO public.vendors (name) VALUES (v_vendor) RETURNING id INTO v_bill_vendor;
       END CASE;
       SET LOCAL ROLE authenticated;
+      IF v_restriction = 'billed receipt' THEN
+        PERFORM public.create_vendor_bill(p_vendor_id => v_bill_vendor, p_purchase_order_id => v_player_po,
+          p_bill_number => 'FAKE-SPLIT-' || v_tag, p_due_date => current_date + 30,
+          p_subtotal_cents => 60000, p_idempotency_key => v_tag || '-bill');
+      END IF;
       IF public.preview_staging_fixture_stock_split(v_source)->>'state' IS DISTINCT FROM 'unavailable' THEN
         RAISE EXCEPTION 'SMOKE_FAIL: % offered for split', v_restriction;
       END IF;
@@ -254,6 +262,7 @@ BEGIN
         RAISE EXCEPTION 'SMOKE_FAIL: % accepted for split', v_restriction;
       EXCEPTION WHEN raise_exception THEN
         IF v_restriction = 'closed receipt period' AND SQLERRM LIKE 'Date % falls in closed accounting period%' THEN NULL;
+        ELSIF v_restriction = 'billed receipt' AND SQLERRM LIKE 'RECEIVING_REVERSAL_BLOCKED_BY_VENDOR_BILL:%' THEN NULL;
         ELSIF SQLERRM <> (CASE v_restriction
             WHEN 'saved application link' THEN 'STAGING_SPLIT_SAVED_LOT_LINK'
             ELSE 'STAGING_SPLIT_STOCK_NOT_UNCOMMITTED' END) THEN RAISE; END IF;
@@ -278,8 +287,12 @@ BEGIN
   END IF;
   SELECT po_item_id INTO STRICT v_line FROM public.receiving_records WHERE id = (v_done->>'receipt_id')::uuid;
   IF (public.get_admin_cost_fields('purchase_order_items', ARRAY[v_line])->v_line::text->>'unit_cost_cents')::bigint
-      IS DISTINCT FROM 1000 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: replacement purchase order did not preserve unit cost in cents';
+      IS DISTINCT FROM 1000 OR (SELECT cost_needs_review FROM public.purchase_order_items WHERE id = v_line) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: replacement purchase order did not preserve confirmed unit cost in cents';
+  END IF;
+  IF (SELECT status FROM public.purchase_orders WHERE id = v_player_po) IS DISTINCT FROM 'cancelled'
+     OR NOT EXISTS (SELECT 1 FROM public.financial_audit_log WHERE entity_id = v_receipt AND operation_type = 'receiving_reversed') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: original purchase order cancellation or receipt audit missing';
   END IF;
   BEGIN
     PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-other-split');

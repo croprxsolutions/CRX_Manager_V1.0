@@ -85,6 +85,8 @@ BEGIN
     AND line.unit_size = 'Gal'
     AND line.cost_needs_review IS FALSE
     AND NOT EXISTS (SELECT 1 FROM public.application_record_lots lot WHERE lot.source_receiving_record_id = r.id)
+    AND NOT EXISTS (SELECT 1 FROM public.vendor_bills bill WHERE bill.purchase_order_id = po.id
+      AND bill.deleted_at IS NULL AND bill.status <> 'voided')
     AND NOT EXISTS (SELECT 1 FROM public.accounting_periods period WHERE period.status = 'closed'
       AND (r.received_at AT TIME ZONE 'America/Chicago')::date BETWEEN period.period_start AND period.period_end)
     AND (SELECT count(*) FROM public.purchase_order_items WHERE purchase_order_id = po.id) = 1

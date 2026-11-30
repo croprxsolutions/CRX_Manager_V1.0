@@ -20224,6 +20224,11 @@ export type Database = {
           source_type: string
         }[]
       }
+      get_customer_ar_aging: {
+        Args: { p_customer_id: string }
+        // Same rows as get_ar_aging, one customer (X8).
+        Returns: Database["public"]["Functions"]["get_ar_aging"]["Returns"]
+      }
       get_customer_balance_listing: {
         Args: { p_as_of_date: string }
         // Manual semantic overlay: KI-95 emits a balance row or a flagged all-NULL row.

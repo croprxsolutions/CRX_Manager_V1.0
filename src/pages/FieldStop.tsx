@@ -715,8 +715,8 @@ export default function FieldStop() {
         customerId: delivery.customer_id,
       });
 
-      // A driver's save alerts only the driver: notif_insert (20260707010000) never let a driver's
-      // browser write admin or sales alerts, so the old sender's office alerts were always refused.
+      // From a driver the server sends no admin or commission alerts (notif_insert, 20260707010000,
+      // always refused those browser writes); a remainder still reaches the delivery's non-admin creator.
       await notifySavedDeliveryCompletion(delivery.id, idemKey, completionNoticeIdem.getKeyFor(idemKey));
 
       // KI-25: the receipt was recorded with the completion; the server emails it (or lists it for the office).

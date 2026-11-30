@@ -127,16 +127,17 @@ async function whileCompleting(j, uid, otherSql) {
   let aDone = false;
   aRun.then(() => { aDone = true; });
   const bRun = session(uid, `BEGIN; SELECT 'B ' || extract(epoch FROM clock_timestamp()); ${otherSql} SELECT 'B-done ' || extract(epoch FROM clock_timestamp()); COMMIT;`);
-  // Sol r5 LOW: seen queued behind the completion's number lock, not just started before it ended.
+  // Sol r5 LOW: seen queued behind the completion, not just started before it ended. Filing queues on the number
+  // lock; an undo queues earlier, on the job row the completion holds (Sol r10: the undo takes the job row first).
   let waited = false;
   while (!aDone && !waited) {
-    waited = scalar(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-      AND objid::bigint = (hashtext('next_application_record_number')::bigint & 4294967295);`) !== '0';
+    waited = scalar(`SELECT count(*) FROM pg_locks WHERE NOT granted
+      AND (locktype <> 'advisory' OR objid::bigint = (hashtext('next_application_record_number')::bigint & 4294967295));`) !== '0';
     if (!waited) await new Promise((resolve) => setTimeout(resolve, 50));
   }
   const [a, b] = await Promise.all([aRun, bRun]);
   assert.equal(a.code, 0, a.text);
-  assert.ok(waited, `the second session must wait on the completion's number lock:
+  assert.ok(waited, `the second session must wait on the completion's locks:
 ${a.text}
 ${b.text}`);
   const started = Number((b.text.match(/^B ([0-9.]+)$/m) ?? [])[1]);
@@ -154,7 +155,7 @@ try {
     INSERT INTO public.fields (id, customer_id, field_name) VALUES ('${FIELD}', '${CUST}', '[PROVER] Count Once Field');
     INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${CUST2}', '[PROVER] Count Once Other Farm', true);`);
   for (let n = 0; n <= 9; n += 1) product(n);
-  for (const n of ['a', 'b', 'c', 'd', 'e', 'f', 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]) product(n);
+  for (const n of ['a', 'b', 'c', 'd', 'e', 'f', 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]) product(n);
   const wrapperAcl = WRAPPERS.map(acl);
   const sortedAcl = (sig) => acl(sig).replace(/[{}]/g, '').split(',').sort().join(',');
   const revAcl = sortedAcl(SIG.rev);
@@ -373,6 +374,29 @@ try {
   seed(`UPDATE public.invoices SET status = 'cancelled' WHERE id = '${id('f030')}';`);
   ok(USERS.admin, reverseSql(T(30)));
   balance(30, 10, 'invoice cancelled: the undo runs and the 2 come back');
+
+  // Sol r10 HIGH (Mason 2026-11-29): a ticket whose JOB is invoiced cannot be undone either (the unlinked ticket would
+  // look unbilled and could be invoiced twice). The ticket keeps its job link and nothing moves; a cancelled job invoice
+  // no longer blocks it. A sales rep can never undo a filing.
+  job(33, [[33, 10]]); ticket(33, 33, [[33, 12]]);
+  complete(J(33)); file(T(33));
+  seed(`INSERT INTO public.invoices (id, customer_id, invoice_type, invoice_number, job_id, status, created_by)
+      VALUES ('${id('f033')}', '${CUST}', 'misc_charge', 'CO-INV33', '${J(33)}', 'draft', '${USERS.admin}');`);
+  refused(USERS.admin, reverseSql(T(33)), /APPLICATION_RECORD_JOB_INVOICED/);
+  refused(USERS.rep, reverseSql(T(33)), /INSUFFICIENT_ROLE/);
+  assert.equal(scalar(`SELECT job_id FROM public.blend_tickets WHERE id = '${T(33)}';`), J(33), 'the ticket keeps its job link');
+  assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(33)}';`), '1', 'the filing stays');
+  balance(33, 12, 'invoiced job: undo refused, nothing moved');
+  seed(`UPDATE public.invoices SET status = 'cancelled' WHERE id = '${id('f033')}';`);
+  ok(USERS.admin, reverseSql(T(33)));
+  balance(33, 10, 'job invoice cancelled: the undo runs and the 2 come back');
+
+  // Sol r10 MED: a deleted ticket is never filed, even from an old tab; no record, no stock moved.
+  ticket(34, null, [[34, 5]]);
+  seed(`UPDATE public.blend_tickets SET deleted_at = now() WHERE id = '${T(34)}';`);
+  refused(USERS.rep, fileSql(T(34)), /BLEND_TICKET_DELETED/);
+  assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T(34)}';`), '0', 'no record for a deleted ticket');
+  balance(34, 0, 'deleted ticket: filing refused, nothing moved');
 
   // Taha LOW 1: a ticket that moved nothing (job 10, ticket 6 takes 0) is reversed; a retry with a fresh key reads
   // already_reversed, not not_found (no credit row exists, but its own job_applied row still names the record).

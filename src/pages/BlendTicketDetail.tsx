@@ -64,6 +64,14 @@ function undoFilingMessage(result: UndoFilingResult): ['info' | 'success', strin
   return ['success', 'Filing undone. The ticket’s stock is back in Main Warehouse.'];
 }
 
+/** The toast when Undo Filing is refused: an invoiced ticket or job is corrected through billing (Mason, 2026-11-29). */
+function undoFilingErrorMessage(err: unknown): string {
+  const message = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : '';
+  const invoiced = /^APPLICATION_RECORD_(JOB|TICKET)_INVOICED:/.exec(message)?.[1];
+  if (!invoiced) return sanitizeError(err);
+  return `Nothing was undone. ${invoiced === 'JOB' ? 'This ticket’s job is already invoiced' : 'This ticket has an active invoice'}, so it must be corrected through billing: void the invoice first, then undo the filing.`;
+}
+
 export function BlendTicketDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -1124,7 +1132,7 @@ export function BlendTicketDetail() {
       if (routeIdRef.current === undoRouteId) await loadTicketData();
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'reverse_application_record' } });
-      toast('error', sanitizeError(err));
+      toast('error', `Blend ticket ${ticket.ticket_number}: ${undoFilingErrorMessage(err)}`);
     } finally {
       setUndoingFiling(false);
     }

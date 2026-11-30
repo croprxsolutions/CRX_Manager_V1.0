@@ -818,6 +818,26 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('other tickets for the job had taken is back')));
   });
 
+  it('says the job is already invoiced when the database refuses Undo Filing (Sol r10)', async () => {
+    mockFrom.mockReset();
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: baseTicket, error: null });
+      if (table === 'application_records') return buildChain({ data: [{ id: 'app-record-1' }], error: null });
+      return buildChain({ data: [], error: null });
+    });
+    mockRpc.mockImplementation((name: string) => name === 'reverse_application_record'
+      ? Promise.resolve({ data: null, error: { message: "APPLICATION_RECORD_JOB_INVOICED: this blend ticket's job is already invoiced." } })
+      : Promise.resolve({ data: null, error: null }));
+
+    renderTicket();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo Filing' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Undo Filing' })[1]);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      expect.stringMatching(/^Blend ticket .+: Nothing was undone\. This ticket’s job is already invoiced, so it must be corrected through billing/)));
+    expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringContaining('APPLICATION_RECORD_JOB_INVOICED'));
+  });
+
   it('retires a kept filing key when Undo Filing succeeds (lost filing reply)', async () => {
     mockFrom.mockReset();
     mockFrom.mockImplementation((table: string) => {

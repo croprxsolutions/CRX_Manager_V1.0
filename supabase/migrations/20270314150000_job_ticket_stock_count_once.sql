@@ -791,6 +791,10 @@ BEGIN
 
   SELECT bt.* INTO v_ticket FROM blend_tickets bt WHERE bt.id = p_blend_ticket_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Blend ticket not found: %', p_blend_ticket_id; END IF;
+  -- Sol r10: a deleted ticket (hidden from the list) is never filed, even from an old tab.
+  IF v_ticket.deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'BLEND_TICKET_DELETED: blend ticket % was deleted; nothing was filed', p_blend_ticket_id;
+  END IF;
   IF v_ticket.review_status != 'approved' THEN
     RAISE EXCEPTION 'Blend ticket must be approved. Current status: %', v_ticket.review_status;
   END IF;
@@ -1010,6 +1014,7 @@ DECLARE
   v_result               jsonb;
   v_prior_reversal       boolean := false;
   v_job_id               uuid;
+  v_lock_job_id          uuid;
   v_job_record_id        uuid;
   v_keep                 record;
   v_keep_qty             numeric;
@@ -1041,6 +1046,17 @@ BEGIN
       END IF;
       RETURN v_cached;
     END IF;
+  END IF;
+
+  -- Sol r10: the ticket's job row is held FOR SHARE before the number lock, in job completion's order (job row,
+  -- then number lock). A job invoice in progress (it holds the job FOR UPDATE) finishes first and the check below
+  -- sees it; a job invoice started later waits until this undo commits. Re-checked after the ticket row is locked.
+  SELECT bt.job_id INTO v_lock_job_id
+    FROM public.application_records ar
+    JOIN public.blend_tickets bt ON bt.id = ar.source_id
+   WHERE ar.id = p_application_record_id AND ar.source_type = 'blend_ticket';
+  IF v_lock_job_id IS NOT NULL THEN
+    PERFORM 1 FROM public.jobs j WHERE j.id = v_lock_job_id FOR SHARE;
   END IF;
 
   -- Count once: the same lock job completion and ticket filing take, before any row is
@@ -1137,6 +1153,19 @@ BEGIN
   -- Count once (smart undo, Mason 2026-11-26): a ticket counted with its completed job (same customer) can be
   -- reversed; whatever the job still needs stays out of stock, on the job's own books.
   SELECT bt.job_id INTO v_job_id FROM public.blend_tickets bt WHERE bt.id = v_record.source_id;
+  IF v_job_id IS DISTINCT FROM v_lock_job_id THEN
+    RAISE EXCEPTION 'UNDO_RETRY: this blend ticket''s job changed while undoing; nothing was undone. Try again.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  -- An invoiced job cannot lose its ticket (Mason, 2026-11-29, Sol r10): the unlinked ticket would look unbilled
+  -- and could be invoiced a second time for the same application. Correct it through billing instead.
+  IF v_job_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.invoices i
+                 WHERE i.job_id = v_job_id
+                   AND COALESCE(i.status, '') NOT IN ('voided', 'cancelled')
+                   AND i.deleted_at IS NULL) THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_JOB_INVOICED: this blend ticket''s job is already invoiced. Correct it through billing (void the job''s invoice first), then undo the filing.'
+      USING ERRCODE = 'P0001';
+  END IF;
   IF v_job_id IS NOT NULL
      AND v_record.customer_id IS NOT DISTINCT FROM public._job_stock_customer_20270310(v_job_id) THEN
     SELECT jr.id INTO v_job_record_id
@@ -1403,8 +1432,8 @@ BEGIN
     SELECT x.sig, x.md5, x.api, p.oid, p.prosrc, p.prosecdef, p.proconfig
       FROM (VALUES
         ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '0fc4e07bd31e23a56c37ca7bf8c9301b', false),
-        ('public._create_app_record_from_bt_replay_impl_20261015(uuid, uuid, text)', '65ff342c6eccd4043ea3db7c4f7635d1', false),
-        ('public.reverse_application_record(uuid, text, uuid)', '4357dbc370c6becdd4a30b04cab39d4a', true)
+        ('public._create_app_record_from_bt_replay_impl_20261015(uuid, uuid, text)', 'b02b90ae450623c35a4885ef748fc5a7', false),
+        ('public.reverse_application_record(uuid, text, uuid)', '6f785bede57fbcfaa1d665a82883967f', true)
       ) AS x(sig, md5, api)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(x.sig)
   LOOP

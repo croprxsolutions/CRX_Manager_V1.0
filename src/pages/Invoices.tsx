@@ -165,7 +165,7 @@ export default function Invoices() {
   const { toast } = useToast();
   const batchVoidIdem = useIdempotencyKey('batch_void_invoices', profile?.id || '');
   const batchDeleteIdem = useIdempotencyKey('delete_invoices', profile?.id || '');
-  const canPostInvoices = profile?.role === 'admin' || profile?.role === 'sales_rep';
+  const canPostInvoices = profile?.role === 'admin' || profile?.role === 'sales_rep' || profile?.role === 'office';
   const isAdmin = profile?.role === 'admin';
   // Keep one stable key per standalone invoice or split group across a
   // failed/network-lost retry, and clear only that action's key on success.

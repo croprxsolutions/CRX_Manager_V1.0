@@ -77,3 +77,8 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 - the purchasing plan counts loaded demand again (same as Taha's MED 2, open before the switch turns on)
 - turning the switch on needs the Job Detail screen to send `chemicals_source_aware` (slice 2.3+)
 - the proof skips later-stamped staging migrations until the merge-time restamp
+
+## Sol round 7 (2026-11-30, head 65e6ceaf8)
+
+- **Fixed here (HIGH):** a sales rep could file another salesperson's approved batch blend ticket as an application record (which then locks that ticket). The batch path now applies the invoice rule from `20261015130000`: a rep files only their own or an unassigned ticket; admins are unrestricted. Proof case `R7-rep-own-ticket`.
+- **Pre-existing, follow-up:** the deployed `at_completion` path (`_create_app_record_from_bt_replay_impl_20261015`) still admits any admin or sales rep with no own-name test. Not changed here, because it is the deployed body this PR pins.

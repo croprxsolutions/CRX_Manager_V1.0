@@ -2198,6 +2198,12 @@ BEGIN
       AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false)))) THEN
     RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales role with jobs access required for batch blend tickets';
   END IF;
+  -- Sol r7 HIGH: same own-name rule as create_invoice_from_blend_ticket (20261015130000): a rep files
+  -- only their own or an unassigned ticket; admins unrestricted.
+  IF v_ticket.salesman_id IS NOT NULL AND v_ticket.salesman_id IS DISTINCT FROM v_actor
+     AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = v_actor AND p.is_active AND p.role = 'admin') THEN
+    RAISE EXCEPTION 'SALESMAN_SCOPE_DENIED: this blend ticket belongs to another salesperson';
+  END IF;
   IF v_ticket.review_status <> 'approved' THEN
     RAISE EXCEPTION 'Blend ticket must be approved. Current status: %', v_ticket.review_status;
   END IF;

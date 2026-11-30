@@ -1520,6 +1520,28 @@ try {
     'batch blend replay after jobs access is denied', 'INSUFFICIENT_ROLE');
   const batchReplayRecordState = scalar(`SELECT count(*)::text || ':' || bool_and(stock_deducted)::text
     FROM public.application_records WHERE source_type='blend_ticket' AND source_id='${C.blendTicket6}';`);
+  // Sol r7 HIGH: a rep with jobs access cannot file another salesperson's approved batch ticket.
+  const otherRepTicket = u('7fa');
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.profiles SET denied_pages=ARRAY[]::text[] WHERE id='${USERS_EXTRA.deniedRep}';
+    INSERT INTO public.blend_tickets (id,ticket_number,uploaded_by,customer_id,status,review_status,ticket_date,job_id,applicator_name,total_acres,total_volume,total_volume_unit,salesman_id)
+      VALUES ('${otherRepTicket}','FL21-BT-R7-OTHER','${USERS.admin}','${C.customer}','completed','approved',current_date,'${C.blendBatch}','[UNDO] Applicator',1,3,'gal','${USERS.admin}');
+    INSERT INTO public.blend_ticket_products (blend_ticket_id,product_id,product_name,quantity,unit,sequence_order)
+      VALUES ('${otherRepTicket}','${C.liquid}','[UNDO] Liquid Proof',3,'gal',0);
+    COMMIT;`);
+  const otherRepRefusal = refused(attempt(USERS_EXTRA.deniedRep,
+    `${refuse(`PERFORM public.create_application_record_from_blend_ticket('${otherRepTicket}'::uuid,'${USERS_EXTRA.deniedRep}'::uuid,'field-r7-other-rep-ticket')`)} v:=t;`),
+    'rep files another salesperson batch ticket', 'SALESMAN_SCOPE_DENIED');
+  const otherRepRecords = scalar(`SELECT count(*) FROM public.application_records WHERE source_type='blend_ticket' AND source_id='${otherRepTicket}';`);
+  const otherRepAdmin = successful(attempt(USERS.admin,
+    `${asUser(`SELECT to_jsonb(public.create_application_record_from_blend_ticket('${otherRepTicket}'::uuid,'${USERS.admin}'::uuid,'field-r7-other-rep-admin')) INTO r;`)} v:=r::text;`,
+    { commit:true }), 'admin files a named batch ticket');
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.profiles SET denied_pages=ARRAY['jobs'] WHERE id='${USERS_EXTRA.deniedRep}'; COMMIT;`);
+  recordCase('R7-rep-own-ticket', 'a rep files only their own or an unassigned batch blend ticket',
+    'a rep with jobs access is refused SALESMAN_SCOPE_DENIED on a ticket naming another salesperson and no record is written; an admin can still file it',
+    `refusal=${otherRepRefusal.slice(0,100)}; rep_records=${otherRepRecords}; admin=${otherRepAdmin.slice(0,60)}`,
+    otherRepRefusal.includes('SALESMAN_SCOPE_DENIED') && otherRepRecords === '0' && otherRepAdmin.startsWith('['));
   const batchLoad = JSON.parse(successful(attempt(USERS.applicator,
     `${asUser(`SELECT ${callConfirm({ load:C.loadBlendBatch, jobs:[C.blendBatch], inputs:[cInput(C.liquid,3,{job_id:C.blendBatch,job_chemical_id:C.lineBlendBatch})], key:'field-blend-load-8', finished:100 })} INTO r;`)} v:=r::text;`,
     { commit: true }), 'batch load between blend records'));

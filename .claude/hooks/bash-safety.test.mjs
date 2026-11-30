@@ -106,6 +106,14 @@ for (const command of [
   "echo ok; git commit --no-verify",
   "(git push --no-verify)",
   "git commit -m x --no-verify",
+  // Spellings the shell turns back into the flag (Terra HIGH on 341cc1cbe).
+  'git commit --no-verify"" -m x',
+  "git commit --no-verify'' -m x",
+  'git commit --no-ver""ify -m x',
+  "git push \"--no-\"verify origin HEAD",
+  "git push $'--no-verify' origin HEAD",
+  "git commit --no-verif\\y -m x",
+  "git commit \\--no-verify -m x",
 ]) ok(checkDangerousCommand(command), `--no-verify as its own word blocked: ${command}`);
 for (const command of [
   `cd /c/x; cat note.md; grep -o '"command":"[^"]\\{0,200\\}--no-verify[^"]\\{0,120\\}' t.jsonl | head -3`,

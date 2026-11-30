@@ -173,6 +173,12 @@ async function round4() {
                     WHERE application_name IN ('a2-r4-credit', 'a2-r4-create') AND wait_event_type = 'Lock') = 2;
         PERFORM pg_sleep(0.1);
       END LOOP;
+      PERFORM pg_stat_clear_snapshot();
+      -- (Sol r5 #7) the case proves nothing unless both were waiting at once while this hold was taken
+      IF (SELECT count(*) FROM pg_stat_activity
+           WHERE application_name IN ('a2-r4-credit', 'a2-r4-create') AND wait_event_type = 'Lock') <> 2 THEN
+        RAISE EXCEPTION 'A2_R4_HOLD_TIMEOUT: the credit and the create were not both waiting';
+      END IF;
     END $w$;
     COMMIT;`);
   await until(`SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
@@ -320,7 +326,7 @@ async function main() {
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass && r4.length === 0, `AFTER: the new chain or a round 4 case fails: ${after.pass ? '' : after.fail} ${r4.join('; ')}`);
   console.log('[case] 4r AFTER (Sol r4): a create and a service_role credit of one order both finish (no deadlock); an all-unbilled return closes at $0 in its own transaction');
-  console.log('[case] 4a AFTER: every case passes (1-11 A2; 12-37 the Sol round 1-3 fixes, each red on A2 before its fix): $46.80 billed credits $93.60; a picked line credits from that line and an over-pick is refused; a return across two invoices credits each line its own rate ($193.20, then $93.60, together what was billed); after a credited $100 lot one unit credits its own $110 (or $50) lot; a split payer credits its own line; one taxed lot; never more than paid; units on a draft wait; damaged without the tick does not restock; an older order-price return on a line billed at two prices is priced from its line at receive');
+  console.log('[case] 4a AFTER: every case passes (1-11 A2; 12-41 the Sol round 1-4 fixes, each red on A2 before its fix): $46.80 billed credits $93.60; a picked line credits from that line and an over-pick is refused; a return across two invoices credits each line its own rate ($193.20, then $93.60, together what was billed); after a credited $100 lot one unit credits its own $110 (or $50) lot; a split payer credits its own line; one taxed lot; never more than paid; units on a draft wait; damaged without the tick does not restock; an older order-price return on a line billed at two prices is priced from its line at receive');
   covering('AFTER', passedBefore);
   console.log('[case] 4b AFTER: every covering chain that passed before still passes');
   expectTaxChainAfter();

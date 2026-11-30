@@ -108,14 +108,19 @@ describe('20270315170000 a return credits the exact posted invoice line', () => 
     expect(policy).toContain('ii.id = return_item_sources.source_invoice_item_id');
     const credit = body('_issue_return_credit_intent_impl_20260812');
     const close = credit.indexOf("SET status = 'credited', credited_at = now()");
-    expect(credit.lastIndexOf('check_period_open(', close)).toBeGreaterThan(credit.indexOf('RETURN_CREDIT_BY_HAND'));
-    expect(credit.slice(close, close + 400)).toContain("deleted_at IS NULL AND status = 'received'");
+    expect(close).toBeGreaterThan(credit.indexOf('RETURN_CREDIT_BY_HAND'));
+    expect(credit.slice(close, close + 600)).toContain("deleted_at IS NULL AND status = 'received'");
+    expect(credit.slice(close, close + 600)).toContain('check_period_open(');
     const impl = body('_issue_return_credit_impl');
     const row = impl.indexOf('PERFORM 1 FROM public.returns WHERE id = p_return_id FOR UPDATE');
     const order = impl.indexOf('FROM public.orders o');
+    expect(row).toBeGreaterThan(0);
     expect(order).toBeGreaterThan(row);
     expect(order).toBeLessThan(impl.indexOf('pg_advisory_xact_lock(hashtextextended(v_lock_order_item_id::text, 361))'));
-    expect(impl.indexOf('ACTOR_MISMATCH')).toBeLessThan(impl.indexOf('RETURN v_cached'));
+    const actor = impl.indexOf('ACTOR_MISMATCH');
+    expect(actor).toBeGreaterThan(0);
+    expect(actor).toBeLessThan(impl.indexOf('this retry key was used for another return'));
+    expect(impl.indexOf('INSUFFICIENT_ROLE')).toBeLessThan(impl.indexOf('RETURN v_cached'));
   });
 
   it('Sol r4 #16: a failed preview read is kept as unknown on the Returns screen', () => {

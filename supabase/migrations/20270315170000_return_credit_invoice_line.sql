@@ -13,7 +13,7 @@
 -- WHAT (Taha, 27 Nov: no pick means oldest first, by posting time then line id; units on no invoice get no credit;
 --   an old over-credit leaves only what is left; no picker screen, the preview shows the lines):
 --   1. return_item_sources: the posted sale line each returned unit is credited from, with its exact cents. RLS: read
---      as the return line is read; no Data API writes. return_items.priced_from gains 'invoice_lines'.
+--      as the return line and its invoice line are read (Sol r4 H2); no Data API writes. return_items.priced_from gains 'invoice_lines'.
 --   2. create_return prices every line from the returner's own posted invoice lines (after each invoice's discount, with
 --      its share of its tax): the line staff pick (item source_invoice_item_id; RETURN_INVOICE_LINE_NOT_ON_SALE,
 --      RETURN_QUANTITY_EXCEEDS_INVOICE_LINE), or oldest first. Each lot telescopes over what is already credited or held
@@ -1514,9 +1514,9 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM public.return_items ri WHERE ri.return_id = p_return_id
                         AND ri.priced_from IS DISTINCT FROM 'invoice_lines')
        AND coalesce((SELECT sum(ri.extended_cents) FROM public.return_items ri WHERE ri.return_id = p_return_id), 0) = 0 THEN
-      -- (Sol r4 H5) only where the credit itself could close it: in an open period, a live received return; and as a
-      -- return RPC write (the lifecycle guard), as the credit header marks its own
-      PERFORM public.check_period_open((now() AT TIME ZONE 'America/Chicago')::date);
+      -- (Sol r4 H5) only where the credit itself could close it: a live received return, in an open period (checked
+      -- after, so a deleted return is never told a period is the problem; the raise undoes the write); and as a return
+      -- RPC write (the lifecycle guard), as the credit header marks its own
       PERFORM set_config('app.return_rpc', 'true', true);
       UPDATE public.returns
          SET status = 'credited', credited_at = now(), credited_by = v_actor, total_credit_cents = 0,
@@ -1524,6 +1524,7 @@ BEGIN
 ', nullif(notes, ''), 'Nothing to credit: none of these units was billed.')
        WHERE id = p_return_id AND deleted_at IS NULL AND status = 'received';
       IF NOT FOUND THEN RAISE EXCEPTION 'RETURN_NOT_CREDITABLE'; END IF;
+      PERFORM public.check_period_open((now() AT TIME ZONE 'America/Chicago')::date);
       INSERT INTO public.financial_audit_log (
         operation_type, entity_type, entity_id, actor_user_id, old_values, new_values, total_impact_cents, description
       ) VALUES (
@@ -1792,13 +1793,18 @@ BEGIN
   IF p_idempotency_key IS NOT NULL THEN
     v_cached := public.check_idempotency(p_idempotency_key, 'issue_return_credit');
     IF v_cached IS NOT NULL THEN
-      -- (A2; Sol r2 #20) a retry key replays only the return it was used for
+      -- (Sol r4 #14, r5 #3 #4) the credit header's actor and role checks first, so nothing about the key is told to a
+      -- caller the header would refuse
+      IF auth.uid() IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+      IF p_actor_id IS NOT NULL AND p_actor_id IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
+      IF NOT EXISTS (SELECT 1 FROM public.profiles
+                      WHERE id = auth.uid() AND is_active = true AND role IN ('admin', 'sales_rep')) THEN
+        RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+      END IF;
+      -- (A2; Sol r2 #20) a retry key replays only the return it was used for, and (Sol r4 #14) only to its user
       IF v_cached->>'return_id' IS DISTINCT FROM p_return_id::text THEN
         RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this retry key was used for another return';
       END IF;
-      -- (Sol r4 #14) and only to the user who used it, with the credit header's actor checks
-      IF auth.uid() IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
-      IF p_actor_id IS NOT NULL AND p_actor_id IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
       IF (SELECT r.credited_by FROM public.returns r WHERE r.id = p_return_id) IS DISTINCT FROM auth.uid() THEN
         RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this retry key was used by another user';
       END IF;

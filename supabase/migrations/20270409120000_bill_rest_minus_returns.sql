@@ -90,7 +90,7 @@ BEGIN
      OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[] THEN
     RAISE EXCEPTION 'BILL_REST_MINUS_RETURNS_PREFLIGHT: delivery_billing_remainders is not #2763''s view (#2763, 20270319110000_bill_rest_whole_order_rounding, must be applied first)';
   END IF;
-  -- The bodies re-emitted below, exactly as A2 (20270315170000), M8 (20270405130000: Create Invoice with Office access)
+  -- The bodies re-emitted below, exactly as A2 (20270409110000), M8 (20270405130000: Create Invoice with Office access)
   -- and the order cap (20261029160000) left them.
   SELECT string_agg(f.name, ', ') INTO v_bad
     FROM (VALUES

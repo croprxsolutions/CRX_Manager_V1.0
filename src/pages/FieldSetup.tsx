@@ -33,6 +33,7 @@ import { Sentry } from '../lib/sentry';
 import { computeBounds } from '../hooks/useFitBounds';
 import {
   buildBoundaryGeometry,
+  boundaryRpcGeometry,
   billableAcres,
   isAcreDivergent,
   acreDivergencePct,
@@ -850,7 +851,7 @@ function FieldSetupPage() {
             try {
               const { data: bData, error: bErr } = await supabase.rpc('set_field_boundary', {
                 p_field_id: savedFieldId,
-                p_boundary_geojson: JSON.stringify(geom),
+                p_boundary_geojson: JSON.stringify(boundaryRpcGeometry(geom)),
                 p_performed_by: profile!.id,
                 p_idempotency_key: boundaryIdemKey,
               });
@@ -995,7 +996,7 @@ function FieldSetupPage() {
     void (async () => {
       try {
         const { data, error } = await supabase.rpc('find_overlapping_fields', {
-          p_boundary_geojson: JSON.stringify(geometry),
+          p_boundary_geojson: JSON.stringify(boundaryRpcGeometry(geometry)),
           p_customer_id: field.customer_id,
         });
         if (error) throw error;

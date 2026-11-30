@@ -2983,6 +2983,16 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private field-load inventory and ledger writer called only inside keyed load mutations; every API-role EXECUTE is revoked',
   _lock_inventory_stock_keys:
     'private stock-key lock helper called only by protected mutation paths and triggers; every API-role EXECUTE is revoked',
+  _return_store_lot_allocation_20270315:
+    'private helper (20270409110000, A2): API-role EXECUTE is revoked; writes a return line\'s invoice-line parts only inside the keyed create_return, receive_return and issue_return_credit',
+  _return_price_from_invoice_lines_20270315:
+    'private helper (20270409110000, A2): API-role EXECUTE is revoked; re-prices an older order-price line only inside the keyed receive_return and issue_return_credit, under their line locks',
+  _return_pin_holds_20270317:
+    'private helper (20270409120000, X9): API-role EXECUTE is revoked; pins a return line\'s held units only inside the keyed create_return, receive_return and issue_return_credit (and the cancel trigger), under their line locks',
+  _return_restored_repin_20270317:
+    'returns update trigger (20270409120000, X9): API-role EXECUTE is revoked; re-pins a restored return\'s held units only when its deleted_at is cleared, under the order and line locks',
+  _return_frees_units_reprice_peers_20270317:
+    'returns update trigger (20270409120000, X9): API-role EXECUTE is revoked; re-prices the other open returns of a line only inside the keyed cancel_return and reject_return (or a return deleted), under the order and line locks',
   // Booking confidence switch-on (local candidate 20270407100000): trigger functions, never RPCs.
   _sync_booking_holds_on_status:
     'AFTER UPDATE OF status row trigger on quotes moving into or out of sent/revised: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds), so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',

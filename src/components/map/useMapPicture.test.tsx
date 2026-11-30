@@ -114,14 +114,34 @@ describe('useMapPicture', () => {
   it('keeps a Mapbox picture whose tiles came back from cache with no new tile event', () => {
     vi.useFakeTimers();
     try {
-      const { map } = fakeMap('pk.test');
-      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      const { map, deliverTile } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
       act(() => result.current.onMapLoad(map as never));
+      act(() => deliverTile());
+      act(() => result.current.selectPicture('usda'));
       map.isSourceLoaded.mockReturnValue(true);
       act(() => result.current.selectPicture('satellite'));
       act(() => vi.advanceTimersByTime(60_000));
       expect(result.current.displayedPicture).toBe('satellite');
       expect(result.current.notice).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falls back when every Mapbox tile failed fast, even though the source reports loaded', () => {
+    vi.useFakeTimers();
+    try {
+      const { map } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      // MapLibre counts errored tiles as finished, so isSourceLoaded is true with no tile shown.
+      map.isSourceLoaded.mockReturnValue(true);
+      act(() => {
+        result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } });
+        result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } });
+      });
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+      expect(result.current.notice).toBe('Mapbox picture unavailable — showing USDA');
     } finally { vi.useRealTimers(); }
   });
 

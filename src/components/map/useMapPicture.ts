@@ -60,10 +60,13 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
   const usdaFailedRef = useRef(false);
   // Once the Mapbox picture on screen has delivered a tile, a no-status error is patchy signal, not a dead host.
   const mapboxTileSeenRef = useRef(false);
+  // The last Mapbox picture that delivered a tile; returning to it may reuse cached tiles with no new event.
+  const lastTiledPictureRef = useRef<MapPicture | null>(null);
   // Ends the wait for the Mapbox picture now on screen; a map created later wires it on first sight.
   const pictureSettledRef = useRef<(event: { sourceId?: string; tile?: unknown }) => void>(() => {});
   const fallbackToUsda = useCallback(() => {
     mapboxFailedRef.current = true;
+    lastTiledPictureRef.current = null;
     if (usdaFailedRef.current) {
       displayedRef.current = 'usda';
       setDisplayedPicture('usda');
@@ -155,10 +158,12 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     const wait = () => {
       timer = setTimeout(() => {
         const map = mapRef.current;
-        // Tiles reused from cache (e.g. Satellite -> USDA -> Satellite) send no new tile event.
-        const loaded = !!map?.getSource(MAPBOX_PICTURE_SOURCE_ID) && map.isSourceLoaded(MAPBOX_PICTURE_SOURCE_ID);
+        // Tiles reused from cache (e.g. Satellite -> USDA -> Satellite) send no new tile event. Only trust
+        // that for a picture that already delivered a tile: MapLibre also counts failed tiles as loaded.
+        const cached = lastTiledPictureRef.current === displayedPicture
+          && !!map?.getSource(MAPBOX_PICTURE_SOURCE_ID) && map.isSourceLoaded(MAPBOX_PICTURE_SOURCE_ID);
         if (document.hidden) wait();
-        else if (displayedRef.current === displayedPicture && !loaded) fallbackToUsda();
+        else if (displayedRef.current === displayedPicture && !cached) fallbackToUsda();
       }, 12_000);
     };
     wait();
@@ -171,6 +176,7 @@ export function useMapPicture({ token, baseLayer = 'satellite', printMode = fals
     pictureSettledRef.current = (event) => {
       if (event.sourceId !== MAPBOX_PICTURE_SOURCE_ID || !event.tile) return;
       mapboxTileSeenRef.current = true;
+      lastTiledPictureRef.current = displayedPicture;
       clearTimeout(timer);
     };
     return () => {

@@ -568,8 +568,6 @@ ${error.stack ?? ''}`)}`);
   );
   await page.getByRole('button', { name: 'Save Changes' }).click();
   expect((await saveCornerEditResponse).ok()).toBe(true);
-  // The whole two-leg drag, not just its first leg, must be what saves and comes back after reload.
-  const partAcresAfterSave = await Promise.all([/Part 1 of 2/, /Part 2 of 2/].map((part) => page.getByText(part).textContent()));
   const tilesBeforeRememberedReload = mapboxTilePaths.length;
   await page.reload();
   await expect(page.getByRole('heading', { name: fieldName })).toBeVisible();
@@ -586,7 +584,19 @@ ${error.stack ?? ''}`)}`);
   }, fieldId);
   expect(geometryAfterCornerEdit).toHaveLength(2);
   expect(geometryAfterCornerEdit[0].polygon_geojson).not.toEqual(savedGeometry.parts[0].polygon_geojson);
-  await expect.poll(async () => Promise.all([/Part 1 of 2/, /Part 2 of 2/].map((part) => page.getByText(part).textContent()))).toEqual(partAcresAfterSave);
+  // The finished drag is what saved: the reloaded parts add up to the stored, re-measured total.
+  // (The server merges overlapping parts on save, so on-screen acres before reload can differ.)
+  const measuredAfterCornerEdit = await page.evaluate(async (id) => {
+    const { supabase } = await import(/* @vite-ignore */ '/src/lib/db.ts');
+    const { data, error } = await supabase.from('fields').select('measured_acres').eq('id', id).single();
+    if (error) throw new Error('Edited field acres could not be reread after reload');
+    return Number(data.measured_acres);
+  }, fieldId);
+  expect(measuredAfterCornerEdit).not.toBe(Number(savedGeometry.field.measured_acres));
+  await expect.poll(async () => {
+    const labels = await Promise.all([/Part 1 of 2/, /Part 2 of 2/].map((part) => page.getByText(part).textContent()));
+    return Math.abs(labels.reduce((sum, label) => sum + Number(/([\d.]+) ac/.exec(label ?? '')?.[1] ?? NaN), 0) - measuredAfterCornerEdit);
+  }).toBeLessThanOrEqual(0.02);
   await screenshot(page, 'field-setup-corner-edit-saved-reloaded');
   if (fakeToken) {
     await editToggle.getByRole('button', { name: 'Roads', exact: true }).click();

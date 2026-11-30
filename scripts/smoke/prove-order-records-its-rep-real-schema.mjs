@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270125173000_order_records_its_rep.sql (week 4 item 5, revised rule 19 Nov).
+ * Real-schema proof for 20270323130000_order_records_its_rep.sql (week 4 item 5, revised rule 19 Nov).
  *
  * Builds the production baseline plus every post-baseline migration EXCEPT the candidate (it will be restamped after
  * staging's newest, so it is applied last) in a network-disabled PostgreSQL container (scripts/smoke/undo-paths/harness.mjs),
@@ -22,7 +22,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { buildContainer, replay, removeContainer, seedUsers, seed, USERS, ROOT, NAME, docker, psql, id } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270125173000_order_records_its_rep.sql';
+const CANDIDATE = '20270323130000_order_records_its_rep.sql';
 const OWN_SMOKE = 'smoke-order-records-its-rep.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 // ORDER_REP_PROOF_CANDIDATE=<file>: run another version of the candidate (e.g. the 18 Nov one, to see it fail).

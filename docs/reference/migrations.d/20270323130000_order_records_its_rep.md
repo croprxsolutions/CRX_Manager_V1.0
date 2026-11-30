@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** Week 4 item 5 (found 11 Nov as F2; Mason OK'd it as the first job after the release; Taha's plan 18 Nov, revised rule 19 Nov, option a): `20270125173000_order_records_its_rep.sql` (SQL sha256: `33c3054c7c7881a80dfd9b02ebbd42b3af6a8768b1fb4eadc524dedc3209d4a8`). A sale records its rep.
+**LOCAL CANDIDATE — NOT APPLIED.** Week 4 item 5 (found 11 Nov as F2; Mason OK'd it as the first job after the release; Taha's plan 18 Nov, revised rule 19 Nov, option a): `20270323130000_order_records_its_rep.sql` (SQL sha256: `a4210bc7ec3361aaaad9e347d242f8e1f98c0b9c0903074edc73dac820c09aa1`). A sale records its rep.
 
 **Current rule (revised 19 Nov, after the 3 smoke regressions recorded at the end):**
 - **Sale from a quote:** the quote's own rep (`quotes.salesman_id`), else its creator if an active sales rep, else blank; only a quote of the sale's own customer counts. **Never the person converting** (Mason's rule, pinned by `smoke-save-quote-customer-row-version`). Ordinary quotes are not changed (the 18 Nov quote fill and quote backfill are dropped).
@@ -22,7 +22,7 @@
 
 **Ordering:** after staging's newest. Rollback: its own reviewed migration (drop the three triggers `z_orders_fill_salesman_20270125`, `z_quotes_rollover_rep_20270125` and `a0_invoices_fill_salesman_20270125`, their three functions, the helpers `_quote_rep_20270125`, `_overdraw_booking_rep_20270125` and `_order_is_field_split_20270125`, `set_order_salesman` and the table `quote_rollover_sources`; backfilled reps stay, since they are what the quote or booking already said). **Before the live apply (main runs this, READ-ONLY, then Taha OKs the numbers):**
 ```sql
--- READ-ONLY count for 20270125173000. Changes nothing.
+-- READ-ONLY count for 20270323130000. Changes nothing.
 WITH reps AS (SELECT id FROM profiles WHERE role = 'sales_rep' AND is_active),
 open_unbilled AS (
   SELECT o.* FROM orders o
@@ -99,7 +99,7 @@ The draft counts are before the sale fills; drafts of sales the fill gives a rep
 - **Stale screens refused (MED, fixed):** `set_order_salesman(order, rep, expected row_version, key)` refuses when the sale changed since the screen loaded it (`ORDER_REP_STALE`, "Reload it, then change the rep"); every change bumps `orders.row_version`, so two admins can't overwrite each other. It returns the new `row_version`. Red: smoke D's stale call overwrote the rep on the round-8 file (it had no version argument). The screens branch must send the sale's `row_version`.
 - **Drafts-open message:** "Void this sale's draft invoices first, then change the rep" (posting one bills the sale, which refuses too).
 - **HIGH refuted, a "taxed" invoice type:** none exists. `invoices_invoice_type_check` allows only `chemical_sale`, `field_application`, `misc_charge`, `credit_memo` (baseline `20260727174805`, from `20260609130744`), no later migration touches that constraint, the live schema registry lists the same four, every `invoice_type` literal any migration writes or compares is one of them, and the app's only other literals (`'chemical'`, `'standard'`) are in test fixtures. Sales tax is a flag on the sale and a rate row per invoice; the type stays `chemical_sale`.
-- **Stamp (LOW by the project rule):** still `20270125173000`; main restamps at merge.
+- **Stamp (LOW by the project rule):** still `20270323130000`; main restamps at merge.
 
 **Round 10 (30 Nov), Sol on the round-9 commit → Taha: "field-split drafts keep their rep on save too":**
 - **HIGH refuted, a saved field-split draft taking the sale's rep:** `save_invoice` can't edit a governed field-split draft at all. `_save_invoice_intent_impl_20260802` treats a governed draft as editable only when it is a Bill Split draft (status draft or unposted, a delivery, a group, `_order_has_bill_split(order)`), and otherwise raises `SPLIT_INVOICE_EDIT_REQUIRES_REISSUE`, so no save reaches the rep. Smoke FS pins it with a real field split (field, billing default, allocation, delivery, `create_split_invoices_from_order`; the sale is given rep 1 after drafting; the admin saves the draft with rep 2): the save is refused and the draft keeps its own rep, on this file and the round-9 one (so it can't be shown red). As Taha asked, the draft trigger also skips field-split sales (`_order_is_field_split_20270125`), so a field-split draft keeps the rep its creator gave it when made.

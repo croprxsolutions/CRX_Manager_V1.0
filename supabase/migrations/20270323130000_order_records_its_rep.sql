@@ -1,5 +1,5 @@
 -- Written 2026-11-18. STATUS: NOT APPLIED (staging candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270125173000_order_records_its_rep.md.
+-- docs/reference/migrations.d/20270323130000_order_records_its_rep.md.
 -- Re-read the live ledger before applying.
 --
 -- WHY: a sale's rep (orders.salesman_id) is what lets a rep tick sales tax on their own sale, see its invoices and

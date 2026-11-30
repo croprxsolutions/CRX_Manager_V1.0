@@ -167,7 +167,7 @@ BEGIN
   UPDATE profiles SET is_active = true WHERE id = v_rep2;
 
   -- G: payer 2's draft with no sales rep, saved by the admin as the invoice screen does. (Payer 1's is the main
-  --    customer's draft, which always carries the sale's rep since 20270125173000, so it can't be blanked.)
+  --    customer's draft, which always carries the sale's rep since 20270323130000, so it can't be blanked.)
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type, 'status', i.status,

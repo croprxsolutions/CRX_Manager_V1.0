@@ -1,7 +1,7 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: a sale records its rep
 -- ----------------------------------------------------------------------------
--- Migration 20270125173000_order_records_its_rep (revised rule, Taha 19 Nov).
+-- Migration 20270323130000_order_records_its_rep (revised rule, Taha 19 Nov).
 --   A  A sales rep's New Order (create_direct_order) records that rep
 --   B  An admin's New Order with no rep chosen stays blank
 --   C  A sale from a quote records the quote's own rep, else its creator if an active sales rep, whoever creates the
@@ -64,7 +64,7 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin, two sales reps, two active customers and an active product with a cost';
   END IF;
   IF to_regprocedure('public.set_order_salesman(uuid,uuid,bigint,text)') IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_FAIL order rep: set_order_salesman is missing (20270125173000 not applied)';
+    RAISE EXCEPTION 'SMOKE_FAIL order rep: set_order_salesman is missing (20270323130000 not applied)';
   END IF;
 
   -- A: a rep's New Order

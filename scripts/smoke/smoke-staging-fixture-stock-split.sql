@@ -238,6 +238,11 @@ BEGIN
      OR (SELECT quantity_available FROM public.inventory WHERE product_id = v_target) IS DISTINCT FROM 60 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: stock or completed replay differed';
   END IF;
+  SELECT po_item_id INTO STRICT v_line FROM public.receiving_records WHERE id = (v_done->>'receipt_id')::uuid;
+  IF (public.get_admin_cost_fields('purchase_order_items', ARRAY[v_line])->v_line::text->>'unit_cost_cents')::bigint
+      IS DISTINCT FROM 1000 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: replacement purchase order did not preserve unit cost in cents';
+  END IF;
   BEGIN
     PERFORM public.split_staging_fixture_stock(v_source,v_receipt,v_target,100,v_tag || '-other-split');
     RAISE EXCEPTION 'SMOKE_FAIL: changed retry key accepted';

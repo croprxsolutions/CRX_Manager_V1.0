@@ -2965,6 +2965,10 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _return_store_lot_allocation_20270315:
+    'private helper (20270409110000, A2): API-role EXECUTE is revoked; writes a return line\'s invoice-line parts only inside the keyed create_return, receive_return and issue_return_credit',
+  _return_price_from_invoice_lines_20270315:
+    'private helper (20270409110000, A2): API-role EXECUTE is revoked; re-prices an older order-price line only inside the keyed receive_return and issue_return_credit, under their line locks',
   // Booking confidence switch-on (local candidate 20270407100000): trigger functions, never RPCs.
   _sync_booking_holds_on_status:
     'AFTER UPDATE OF status row trigger on quotes moving into or out of sent/revised: rebuilds the booking\'s Firm holds from scratch (_sync_planned_holds), so a replay writes the same holds; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',

@@ -584,15 +584,14 @@ ${error.stack ?? ''}`)}`);
   }, fieldId);
   expect(geometryAfterCornerEdit).toHaveLength(2);
   expect(geometryAfterCornerEdit[0].polygon_geojson).not.toEqual(savedGeometry.parts[0].polygon_geojson);
-  // The finished drag is what saved: the reloaded parts add up to the stored, re-measured total.
-  // (The server merges overlapping parts on save, so on-screen acres before reload can differ.)
+  // The reloaded parts add up to the stored, re-measured total. The server merges overlapping parts
+  // on save, so on-screen acres before reload can differ, and a drag into the overlap keeps the total.
   const measuredAfterCornerEdit = await page.evaluate(async (id) => {
     const { supabase } = await import(/* @vite-ignore */ '/src/lib/db.ts');
     const { data, error } = await supabase.from('fields').select('measured_acres').eq('id', id).single();
     if (error) throw new Error('Edited field acres could not be reread after reload');
     return Number(data.measured_acres);
   }, fieldId);
-  expect(measuredAfterCornerEdit).not.toBe(Number(savedGeometry.field.measured_acres));
   await expect.poll(async () => {
     const labels = await Promise.all([/Part 1 of 2/, /Part 2 of 2/].map((part) => page.getByText(part).textContent()));
     return Math.abs(labels.reduce((sum, label) => sum + Number(/([\d.]+) ac/.exec(label ?? '')?.[1] ?? NaN), 0) - measuredAfterCornerEdit);

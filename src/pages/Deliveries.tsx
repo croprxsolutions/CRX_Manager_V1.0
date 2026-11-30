@@ -917,9 +917,9 @@ export default function Deliveries() {
         } else {
           toast('success', `Delivery ${target.delivery_number} completed`);
         }
-        // Fire the same in-app completion notification the detail page sends
-        // (driver/admins/sales) — once per delivery so a same-key RPC replay after
-        // a lost response can't duplicate it. The customer EMAIL receipt is sent
+        // Send the same in-app completion notices the detail page sends; the server's
+        // saved receipt keeps a same-key replay after a lost response from duplicating
+        // them. The customer EMAIL receipt is sent
         // from the delivery's page (rich HTML w/ items+photos the list doesn't
         // load) — see the modal note. Fire-and-forget; never blocks the success path.
         void notifySavedDeliveryCompletion(target.id, idemKey, completionNoticeIdem.getKeyFor(idemKey));

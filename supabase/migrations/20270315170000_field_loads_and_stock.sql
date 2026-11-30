@@ -1778,19 +1778,6 @@ BEGIN
    WHERE lj.load_id = p_load_id ORDER BY j.id FOR NO KEY UPDATE OF j;
   SELECT l.* INTO v_load FROM public.field_loads l WHERE l.id = p_load_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
-  IF v_load.carried_in_taken_by_load_id IS NOT NULL
-     AND (v_load.leftover_gallons IS DISTINCT FROM p_leftover_gallons
-          OR v_load.leftover_disposition IS DISTINCT FROM p_disposition) THEN
-    RAISE EXCEPTION 'FIELD_LOAD_CARRY_ALREADY_TAKEN: a later load already used this carry; leftover details cannot change';
-  END IF;
-  IF p_disposition = 'carried' AND NOT EXISTS (
-      SELECT 1 FROM public.field_loads latest
-       WHERE latest.id = p_load_id AND latest.vehicle_id = v_load.vehicle_id
-         AND NOT EXISTS (SELECT 1 FROM public.field_loads newer
-                          WHERE newer.vehicle_id = latest.vehicle_id
-                            AND (newer.confirmed_at, newer.id) > (latest.confirmed_at, latest.id))) THEN
-    RAISE EXCEPTION 'FIELD_LOAD_CARRY_REQUIRES_LAST: only the rig''s latest load can be marked carried';
-  END IF;
   IF NOT (public.is_admin() OR public.is_sales_rep()) AND NOT (
       v_load.confirmed_by = v_actor
       OR EXISTS (
@@ -1805,6 +1792,19 @@ BEGIN
          WHERE lj.load_id = p_load_id
            AND (public._is_job_applicator(lj.job_id) OR public._is_dispatched_to_me(lj.job_id)))) THEN
     RAISE EXCEPTION 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE';
+  END IF;
+  IF v_load.carried_in_taken_by_load_id IS NOT NULL
+     AND (v_load.leftover_gallons IS DISTINCT FROM p_leftover_gallons
+          OR v_load.leftover_disposition IS DISTINCT FROM p_disposition) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_CARRY_ALREADY_TAKEN: a later load already used this carry; leftover details cannot change';
+  END IF;
+  IF p_disposition = 'carried' AND NOT EXISTS (
+      SELECT 1 FROM public.field_loads latest
+       WHERE latest.id = p_load_id AND latest.vehicle_id = v_load.vehicle_id
+         AND NOT EXISTS (SELECT 1 FROM public.field_loads newer
+                          WHERE newer.vehicle_id = latest.vehicle_id
+                            AND (newer.confirmed_at, newer.id) > (latest.confirmed_at, latest.id))) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_CARRY_REQUIRES_LAST: only the rig''s latest load can be marked carried';
   END IF;
   IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
               WHERE lj.load_id = p_load_id AND (j.invoice_id IS NOT NULL OR j.status = 'invoiced'))
@@ -2053,11 +2053,12 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
 BEGIN
+  -- Keep open batch jobs from skipping field review, while preserving billing and invoice voids.
   IF NEW.stock_path = 'batch'
-     AND NEW.status = 'completed'
-     AND OLD.status IS DISTINCT FROM 'completed'
+     AND OLD.status IN ('scheduled', 'in_progress')
+     AND NEW.status IN ('completed', 'invoiced')
      AND current_setting('crx.field_review_close', true) IS DISTINCT FROM NEW.id::text THEN
-    RAISE EXCEPTION 'BATCH_JOB_COMPLETION_FORBIDDEN: This job closes through field review, not here. Nothing was saved.'
+    RAISE EXCEPTION 'BATCH_JOB_COMPLETION_FORBIDDEN: This batch job must close through field review before it can be completed or invoiced. Nothing was saved.'
       USING ERRCODE = 'P0001';
   END IF;
   RETURN NEW;

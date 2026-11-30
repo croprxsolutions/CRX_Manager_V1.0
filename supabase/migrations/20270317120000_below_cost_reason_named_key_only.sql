@@ -17,6 +17,9 @@
 -- 3. a top-level array (save_quote p_sections; save_invoice, update_order_items, price_order, create_rush_order p_items):
 --    the below_cost_reason key of its object elements, the first non-blank one.
 -- Nothing else: no other key, no deeper level, no string inside an array or object.
+-- OUT OF SCOPE (deliberate): the order-notes line in case 1 stays accepted, because the deployed app sends the reason
+-- for create_direct_order and bulk_import_order that way today. Binding those two paths to a fresh prompt is #2742
+-- (its own migration gives them p_below_cost_reason; it relies on cases 1 and 2 here); #2691 later requires the marker.
 -- Same signature, owner, grants, IMMUTABLE, SECURITY INVOKER and search_path. No row, column, grant or trigger change.
 --
 -- ROLLBACK: scripts/smoke/below-cost-reason-named-key-only-reverse.sql restores the 20260812115237 body, proven by

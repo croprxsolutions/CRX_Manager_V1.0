@@ -100,6 +100,12 @@ BEGIN
     jsonb_build_array(jsonb_build_object('payer_id',v_payer,'field_id',v_field,'section_id',NULL,'can_edit',true)) THEN
     RAISE EXCEPTION 'SMOKE_FAIL saved payer plan options missing';
   END IF;
+  BEGIN
+    PERFORM public.set_job_payer_program_link(v_job,NULL,NULL,NULL,NULL,'missing-target-' || v_tag);
+    RAISE EXCEPTION 'SMOKE_FAIL unlink without a field or payer returned success';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'PAYER_PROGRAM_PLAN_UNAVAILABLE' THEN RAISE; END IF;
+  END;
   FOREACH v_unavailable_section IN ARRAY ARRAY[v_owner_section,v_wrong_field_section,v_wrong_season_section] LOOP
     BEGIN
       PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_unavailable_section,NULL,'wrong-' || v_tag);

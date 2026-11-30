@@ -189,6 +189,9 @@ DECLARE
   v_result jsonb;
 BEGIN
   PERFORM public._require_job_payer_program_access();
+  IF p_field_id IS NULL OR p_payer_id IS NULL THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_PLAN_UNAVAILABLE';
+  END IF;
   IF p_idempotency_key IS NULL
      OR p_idempotency_key !~ '[^[:space:]]'
      OR p_idempotency_key COLLATE "C" ~ '[^!-~]' THEN

@@ -20,6 +20,7 @@ export function schemaFingerprint(root, migrations) {
     'scripts/local-app/compose.yaml',
     'scripts/local-app/kong.yml',
     'scripts/local-app/seed.sql',
+    'scripts/local-app/walkthrough-payment-fixtures.sql',
   ];
   const hash = createHash('sha256');
   for (const file of files) hash.update(file).update('\0').update(readFileSync(path.join(root, file))).update('\0');

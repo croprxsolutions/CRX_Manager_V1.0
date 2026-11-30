@@ -118,7 +118,7 @@ export function serializeCustomConfig(cfg: ApplicatorSheetCustomConfig): string 
 
 export interface ApplicatorSheetHazards {
   complete: boolean;
-  markers: Array<{ name: string; note: string | null; pinIdentity: string | null }>;
+  markers: Array<{ name: string; note: string | null; pinIdentity: string | null; coordinates: { lat: number; lng: number } | null }>;
 }
 
 /** One field/location on the sheet, already placed in route order. */

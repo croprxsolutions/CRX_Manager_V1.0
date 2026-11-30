@@ -107,6 +107,9 @@ describe('bulk PO import retry state', () => {
       message: 'BULK_PO_DOCUMENT_CONTENT_CONFLICT',
     })).toMatch(/already imported with different reviewed details/i);
     expect(bulkPOImportFailureGuidance(new Error('temporary save failure'))).toBeNull();
+    expect(bulkPOImportFailureGuidance({
+      message: "WHOLE_ITEMS_ONLY: Gloves is sold by the whole item (Ea), so 2.5 can't be used. Enter a whole number.",
+    })).toBe("Nothing was saved. Gloves is sold by the whole item (Ea), so 2.5 can't be used. Enter a whole number.");
   });
 
   it('canonicalizes equivalent invoice dates and excludes missing or invalid fallbacks', () => {

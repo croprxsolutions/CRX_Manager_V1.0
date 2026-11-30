@@ -874,6 +874,31 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     expect(mockResetKey).toHaveBeenCalledTimes(1);
   });
 
+  it('drops a kept filing key when a load finds no filing (undo reply lost too; Luna r12 pre-Sol HIGH)', async () => {
+    mockFrom.mockReset();
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: baseTicket, error: null });
+      if (table === 'application_records') return buildChain({ data: [], error: null });
+      return buildChain({ data: [], error: null });
+    });
+    renderTicket();
+    await screen.findByRole('button', { name: 'Create App Record' });
+    // The server shows no filing, so a kept key could only replay an undone record.
+    await waitFor(() => expect(mockResetKey).toHaveBeenCalled());
+  });
+
+  it('keeps the filing key when a load finds the filing', async () => {
+    mockFrom.mockReset();
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: baseTicket, error: null });
+      if (table === 'application_records') return buildChain({ data: [{ id: 'app-record-1' }], error: null });
+      return buildChain({ data: [], error: null });
+    });
+    renderTicket();
+    await screen.findByRole('button', { name: 'Undo Filing' });
+    expect(mockResetKey).not.toHaveBeenCalled();
+  });
+
   it('does not reload the old ticket onto another ticket opened while Undo Filing was running', async () => {
     mockFrom.mockReset();
     mockFrom.mockImplementation((table: string) => {

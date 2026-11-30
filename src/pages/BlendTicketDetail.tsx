@@ -82,6 +82,9 @@ export function BlendTicketDetail() {
   const saveIdem = useIdempotencyKey('save_blend_ticket', profile?.id || '');
   const appRecordIdem = useIdempotencyKey('create_application_record_from_blend_ticket', profile?.id || '');
   const undoFilingIdem = useIdempotencyKey('reverse_application_record', profile?.id || '');
+  const resetFilingKey = appRecordIdem.resetKey;
+  // True while Create App Record is waiting on the server, so a load can't drop the key it is using.
+  const filingInFlightRef = useRef(false);
   const fieldsIdem = useIdempotencyKey('save_blend_ticket_fields', profile?.id || '');
   const approveIdem = useIdempotencyKey('batch_approve_blend_tickets', profile?.id || '');
   const rejectIdem = useIdempotencyKey('batch_reject_blend_tickets', profile?.id || '');
@@ -379,6 +382,9 @@ export function BlendTicketDetail() {
       setJobLabel(linkedJob ? jobSearchLabel(linkedJob) : ticketResult.data.job_id ? 'Linked job (not visible)' : '');
       setHasApplicationRecord((applicationRecordResult.data || []).length > 0);
       setApplicationRecordId(applicationRecordResult.data?.[0]?.id ?? null);
+      // No filing on the server and none in flight: a kept filing key can only replay a record that was undone
+      // (both replies lost), so drop it. A second real filing is refused by the database (Luna r12 pre-Sol).
+      if ((applicationRecordResult.data || []).length === 0 && !filingInFlightRef.current) resetFilingKey();
       setApplicationRecordTicketId(id ?? null);
       setHasActiveInvoice((activeInvoiceResult.data || []).length > 0);
       setSelectedJobId(ticketResult.data.job_id || '');
@@ -455,7 +461,7 @@ export function BlendTicketDetail() {
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [id, toast]);
+  }, [id, toast, resetFilingKey]);
 
   useEffect(() => {
     if (id) {
@@ -1043,6 +1049,7 @@ export function BlendTicketDetail() {
       return;
     }
     setCreatingAppRecord(true);
+    filingInFlightRef.current = true;
     try {
       const appRecKey = appRecordIdem.getKey();
       const { data: appRecData, error } = await supabase.rpc('create_application_record_from_blend_ticket', {
@@ -1077,6 +1084,7 @@ export function BlendTicketDetail() {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_application_record_from_blend_ticket' } });
       toast('error', sanitizeError(err));
     } finally {
+      filingInFlightRef.current = false;
       setCreatingAppRecord(false);
     }
   }

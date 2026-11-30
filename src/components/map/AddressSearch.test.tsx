@@ -50,7 +50,6 @@ describe('AddressSearch', () => {
     fireEvent.click(suggestion);
     await waitFor(() => expect(selected).toHaveBeenCalledExactlyOnceWith(-93.5, 42.5));
     expect(input()).not.toHaveFocus();
-    act(() => screen.getByRole('button', { name: 'Outside search' }).focus());
     expect(focusChanged).toHaveBeenLastCalledWith(false);
     const [[autocompleteUrl, autocomplete], [detailsUrl, details]] = request.mock.calls;
     const body = JSON.parse(String(autocomplete.body));
@@ -62,6 +61,20 @@ describe('AddressSearch', () => {
     expect(screen.getByText('Synthetic data source')).toBeInTheDocument();
     expect(input()).toHaveValue('');
     expect(searchMapboxAddresses).not.toHaveBeenCalled();
+  });
+
+  it('releases search focus when a keyboard pick removes the focused result', async () => {
+    const onFocusChange = vi.fn();
+    const onSelect = vi.fn();
+    render(<AddressSearch onSelect={onSelect} onFocusChange={onFocusChange} />);
+    type('Synthetic keyboard query');
+    const result = await screen.findByRole('button', { name: mapboxResult.label });
+    act(() => result.focus());
+    expect(result).toHaveFocus();
+    expect(onFocusChange).toHaveBeenLastCalledWith(true);
+    fireEvent.click(result, { detail: 0 });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(...mapboxResult.center);
+    expect(onFocusChange).toHaveBeenLastCalledWith(false);
   });
 
   it('shows explicit Mapbox choices for the original query after failed Google details', async () => {

@@ -41,6 +41,7 @@ function AddressSearchInput({ onSelect, onFocusChange, googleKey }: AddressSearc
   const input = useRef<HTMLInputElement>(null);
   const search = useAddressSearch(googleKey, (lng, lat) => {
     input.current?.blur();
+    onFocusChange?.(false);
     onSelect(lng, lat);
   });
   const focusInput = () => input.current?.focus({ preventScroll: true });

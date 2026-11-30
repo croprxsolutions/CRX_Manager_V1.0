@@ -46,6 +46,21 @@ const EMPTY_FORM = {
   bills_customer: true, outside_vendor_id: '',
 };
 
+function hasUnsavedServiceChanges(
+  isDirty: boolean,
+  saving: boolean,
+  draft: { customer_id: string; rate: string; season: string; notes: string },
+): boolean {
+  return Boolean(
+    isDirty
+    || saving
+    || draft.customer_id
+    || draft.rate
+    || draft.season !== computeSeason().toString()
+    || draft.notes,
+  );
+}
+
 // Money safety: all pricing stored as bigint cents, display divided by 100.
 // parseDollarsToCents now comes from the hardened canonical lib/parseCents
 // (positive-only, rejects scientific notation / multi-dot — no parseFloat).
@@ -69,10 +84,12 @@ export default function ApplicationServiceDetail() {
   const [activeVendors, setActiveVendors] = useState<ApplicationServiceVendorChoice[] | null>(null);
   const [existingOutsideVendor, setExistingOutsideVendor] = useState<ApplicationServiceVendorChoice | null>(null);
   const [overrides, setOverrides] = useState<(CustomerApplicationRate & { _dirty?: boolean })[]>([]);
+  const [overridesLoadFailed, setOverridesLoadFailed] = useState(false);
   // Farm name of the customer picked for a new override (the picker searches; no list is loaded).
   const [newOverrideCustomerName, setNewOverrideCustomerName] = useState('');
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
+  const [newOverride, setNewOverride] = useState({ customer_id: '', rate: '', season: computeSeason().toString(), notes: '' });
   // "We could not read the cost" is NOT the same fact as "the cost is $0.00", and
   // conflating them loses money: the form would show 0.00, and saving any other
   // field would then push that 0 back through saveCost and destroy the real cost.
@@ -84,9 +101,8 @@ export default function ApplicationServiceDetail() {
   const loadedFormRef = useRef<typeof form | null>(null);
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
-  const blocker = useUnsavedChanges(isDirty || saving, skipUnsavedPromptRef);
+  const blocker = useUnsavedChanges(hasUnsavedServiceChanges(isDirty, saving, newOverride), skipUnsavedPromptRef);
   const saveIdem = useIdempotencyKey('admin_save_application_service', profile?.id || '');
-  const [newOverride, setNewOverride] = useState({ customer_id: '', rate: '', season: computeSeason().toString(), notes: '' });
   const [deleteOverrideId, setDeleteOverrideId] = useState<string | null>(null);
 
   const billingControlsAvailable = APPLICATION_SERVICE_BILLING_DB_READY && billingReadAvailable;
@@ -168,10 +184,19 @@ export default function ApplicationServiceDetail() {
 
   const fetchOverrides = useCallback(async (isCurrent: () => boolean) => {
     if (isNew || !id) return;
-    const { data, error } = await supabase.from('customer_application_rates').select('*, customer:customers(farm_name)').eq('application_service_id', id).order('season', { ascending: false });
-    if (!isCurrent()) return;
-    if (error) throw error;
-    setOverrides((data || []) as (CustomerApplicationRate & { _dirty?: boolean })[]);
+    try {
+      const { data, error } = await supabase.from('customer_application_rates').select('*, customer:customers(farm_name)').eq('application_service_id', id).order('season', { ascending: false });
+      if (!isCurrent()) return;
+      if (error) throw error;
+      setOverrides((data || []) as (CustomerApplicationRate & { _dirty?: boolean })[]);
+      setOverridesLoadFailed(false);
+    } catch (err: unknown) {
+      if (!isCurrent()) return;
+      Sentry.captureException(toSentryError(err), {
+        extra: { context: 'load_application_service_overrides', serviceId: id },
+      });
+      setOverridesLoadFailed(true);
+    }
   }, [id, isNew]);
 
   useLayoutEffect(() => {
@@ -186,6 +211,7 @@ export default function ApplicationServiceDetail() {
     setForm({ ...EMPTY_FORM });
     setCostKnown(isNew);
     setOverrides([]);
+    setOverridesLoadFailed(false);
     setBillingReadAvailable(false);
     setActiveVendors(null);
     setExistingOutsideVendor(null);
@@ -232,9 +258,15 @@ export default function ApplicationServiceDetail() {
     const attempt = async () => {
       const billing = billingControlsAvailable
         ? {
-          billsCustomer: form.bills_customer,
-          outsideVendorId: form.outside_vendor_id || null,
-          clearOutsideVendor: form.outside_vendor_id === '',
+          billsCustomer: form.bills_customer !== (loadedFormRef.current ?? EMPTY_FORM).bills_customer
+            ? form.bills_customer
+            : null,
+          ...(form.outside_vendor_id !== (loadedFormRef.current ?? EMPTY_FORM).outside_vendor_id
+            ? {
+              outsideVendorId: form.outside_vendor_id || null,
+              clearOutsideVendor: form.outside_vendor_id === '',
+            }
+            : {}),
         }
         : null;
       return saveApplicationService(args, billing, saveIdem.getKeyFor(serviceScope), APPLICATION_SERVICE_BILLING_DB_READY);
@@ -313,6 +345,7 @@ export default function ApplicationServiceDetail() {
       if (isNew) {
         toast('success', 'Application service created'); setIsDirty(false); skipUnsavedPromptRef.current = true; navigate(`/application-services/${saved.service_id}`);
       } else {
+        loadedFormRef.current = form;
         toast('success', costKnown ? 'Service saved' : 'Service saved — cost/acre left unchanged (it could not be loaded)'); setIsDirty(false);
       }
     } catch (err: unknown) {
@@ -415,7 +448,7 @@ export default function ApplicationServiceDetail() {
           <div className="flex-1"><label className="block text-xs font-medium text-secondary mb-1">Notes</label><input type="text" value={newOverride.notes} onChange={(e) => setNewOverride((p) => ({ ...p, notes: e.target.value }))} placeholder="Optional note" className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" /></div>
           <Button size="sm" icon={<Plus className="w-3 h-3" />} onClick={handleAddOverride}>Add</Button>
         </div>
-        {overrides.length === 0 ? <p className="text-sm text-secondary italic">No customer overrides. All customers use the default rate.</p> : (
+        {overridesLoadFailed ? <p className="text-sm text-red-700" role="alert">Couldn't load customer overrides — reload to try again.</p> : overrides.length === 0 ? <p className="text-sm text-secondary italic">No customer overrides. All customers use the default rate.</p> : (
           <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b border-gray-100 text-left text-secondary"><th className="pb-2 font-medium">Customer</th><th className="pb-2 font-medium text-right">Rate/Acre</th><th className="pb-2 font-medium text-center">Season</th><th className="pb-2 font-medium">Notes</th><th className="pb-2 w-10" /></tr></thead><tbody>
             {overrides.map((o) => <tr key={o.id} className="border-b border-gray-50"><td className="py-2 font-medium text-nav-dark">{o.customer?.farm_name || 'Unknown'}</td><td className="py-2 text-right font-mono"><Badge variant="warning">${formatCentsToDollars(o.rate_per_acre_cents)}/ac</Badge></td><td className="py-2 text-center">{o.season}</td><td className="py-2 text-secondary">{o.notes || '-'}</td><td className="py-2"><button onClick={() => setDeleteOverrideId(o.id)} className="p-1 text-gray-400 hover:text-red-500 transition-colors" title="Remove override"><Trash2 className="w-3.5 h-3.5" /></button></td></tr>)}
           </tbody></table></div>

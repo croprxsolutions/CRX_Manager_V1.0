@@ -27,6 +27,8 @@
  *               COST_BASIS_REQUIRED).
  *  11 Q-B      A line with cost_per_unit 0 and a 3647 cents snapshot: an edit of another line keeps 3647 and sets $36.47
  *               (before: $41.47). A rush line still waiting for a price, priced by an edit: today's $41.47, every phase.
+ *  12 rush swap A pending $0 rush line swapped with a $0.01 caller cost, then priced $5.00 by the rep: BELOW_COST_ADMIN_REQUIRED
+ *               in every phase (desk #2805 MED: A1 kept the $0.01 before the pending guard).
  *   9 guards    price_order on a rush order takes today's $41.47; Cancel Remaining after a partial delivery keeps
  *               $36.47; a line with an old zero cost takes today's $41.47 on an edit. Same in every phase.
  * Plus the A1 smoke chain (fails before, passes after) and every registered chain covering the order-edit and below-cost
@@ -277,9 +279,19 @@ function runAll(phase) {
     // ...except a rush line still waiting for a price: priced on an edit, it takes today's cost.
     const rushPendingLine = scalar(`SELECT id FROM public.order_items WHERE order_id = '${rushEarly.order_id}';`);
     const rushPending = edit(ADMIN, { order: rushEarly.order_id }, t('rush-pending'), setLine(rushPendingLine, { price_per_unit: 50 }));
+    // Desk #2805 MED: a pending $0 rush line swapped to the Swap product with a caller cost of $0.01 keeps that cost
+    // (the trigger returns before stamping a pending $0 line); the rep then prices it at $5.00, under today's $12.00.
+    const rushSwap = JSON.parse(ok(as(ADMIN, `SELECT public.create_rush_order('${customer}', ${lit([{ product_id: P.herb, qty: 4 }])},
+      '[A1] rush swap', NULL, '${ADMIN}', 'a1-rush-swap-${t('rush')}');`), 'rush swap order').split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{')).at(-1));
+    const rushSwapLine = scalar(`SELECT id FROM public.order_items WHERE order_id = '${rushSwap.order_id}';`);
+    const rushSwapped = edit(ADMIN, { order: rushSwap.order_id }, t('rush-swap'),
+      setLine(rushSwapLine, { product_id: P.swap, cost_per_unit: 0.01, price_per_unit: 0 }));
+    const rushSwappedLine = line(rushSwapLine);
+    const rushSwapPriced = edit(REP, { order: rushSwap.order_id }, t('rush-swap-price'), setLine(rushSwapLine, { price_per_unit: 5 }));
     out.guards = { priced: priced.status === 0 ? 'priced' : err(priced), rush: line(rushLine),
       cancel: cancel.status === 0 ? 'closed' : err(cancel), cancelled: line(b.cancel.herb), zero, zeroLine: line(b.zero.herb), zeroRep,
       snapshot, snapshotLine: line(b.snapshot.herb), rushPending, rushPendingLine: line(rushPendingLine),
+      rushSwapped, rushSwappedLine, rushSwapPriced, rushSwapFinal: line(rushSwapLine),
       closedOrder: scalar(`SELECT status || '/' || (SELECT trim_scale(sum(quantity_remaining)) FROM public.order_items WHERE order_id = '${b.cancel.order}')
         FROM public.orders WHERE id = '${b.cancel.order}';`) };
   }
@@ -307,6 +319,7 @@ function show(label, r) {
   console.log(`[a1] ${label} 7 deliver: ${e(r.deliver.r)}; invoice cost ${r.deliver.invoiced}; re-save ${r.deliver.resave} -> ${r.deliver.resaved}`);
   console.log(`[a1] ${label} 8 commission: $${r.mason.after.commission} (was $${r.mason.before.commission})`);
   console.log(`[a1] ${label} 9 guards: price_order ${r.guards.priced} at $${r.guards.rush.cost}; Cancel Remaining ${r.guards.cancel}, Herbicide $${r.guards.cancelled.cost}; zero-cost line ${e(r.guards.zero)} -> $${r.guards.zeroLine.cost}; zero-cost $40.00 line (rep) ${e(r.guards.zeroRep)}`);
+  console.log(`[a1] ${label} 12 pending rush swap: swap at $0 with a $0.01 cost ${e(r.guards.rushSwapped)} (stored $${r.guards.rushSwappedLine.cost}); rep prices it $5.00 ${e(r.guards.rushSwapPriced)} -> $${r.guards.rushSwapFinal.cost} at $${r.guards.rushSwapFinal.price}`);
   console.log(`[a1] ${label} 11 Q-B: $0 line with a 3647 snapshot ${e(r.guards.snapshot)} -> $${r.guards.snapshotLine.cost} (${r.guards.snapshotLine.cents}); pending rush line priced on an edit ${e(r.guards.rushPending)} -> $${r.guards.rushPendingLine.cost} (${r.guards.rushPendingLine.cents})`);
 }
 
@@ -327,6 +340,11 @@ function assertSame(r, when) {
   assert.deepEqual([r.guards.priced, r.guards.rush.cost, r.guards.rush.cents], ['priced', '41.47', 4147], `${when}: price_order takes today's cost (Q2)`);
   assert.deepEqual([r.guards.cancel, r.guards.cancelled.cost, r.guards.cancelled.cents], ['closed', '36.47', 3647], `${when}: Cancel Remaining keeps the cost`);
   assert.equal(r.guards.snapshot.ok, true, `${when}: snapshot edit ${r.guards.snapshot.error}`);
+  assert.equal(r.guards.rushSwapped.ok, true, `${when}: the pending $0 swap saves: ${r.guards.rushSwapped.error}`);
+  assert.equal(r.guards.rushSwappedLine.cost, '0.01', `${when}: setup - the pending $0 line keeps the caller's $0.01 cost`);
+  assert.match(r.guards.rushSwapPriced.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/,
+    `${when}: a rep pricing a pending rush line below today's cost needs an admin (desk #2805 MED)`);
+  assert.equal(Number(r.guards.rushSwapFinal.price), 0, `${when}: the refused pricing wrote nothing`);
   assert.equal(r.guards.rushPending.ok, true, `${when}: pending rush edit ${r.guards.rushPending.error}`);
   assert.deepEqual([r.guards.rushPendingLine.cost, r.guards.rushPendingLine.cents], ['41.47', 4147],
     `${when}: a rush line waiting for a price takes today's cost when an edit prices it (Q-B exception)`);

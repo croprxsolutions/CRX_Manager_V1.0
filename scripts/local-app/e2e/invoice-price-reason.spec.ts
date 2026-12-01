@@ -28,8 +28,25 @@ async function signIn(page: Page) {
   await expect(page).not.toHaveURL(/login/);
 }
 const me = () => localSql(`SELECT id::text FROM auth.users WHERE email = '${sql(process.env.LOCAL_TEST_EMAIL!)}'`);
-const setRole = (role: 'admin' | 'sales_rep') => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-  UPDATE public.profiles SET role = '${role}' WHERE id = '${me()}'; COMMIT;`);
+const roleNow = () => localSql(`SELECT role FROM public.profiles WHERE id = '${me()}'`);
+const setRole = (role: string) => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET role = '${sql(role)}' WHERE id = '${me()}'; COMMIT;`);
+// Removes this run's fixtures (owner, triggers lifted), so repeated runs leave nothing behind.
+const cleanUp = () => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+  DELETE FROM public.invoice_items WHERE invoice_id = '${ids.invoice}';
+  DELETE FROM public.financial_audit_log WHERE entity_id = '${ids.invoice}';
+  DELETE FROM public.invoices WHERE id = '${ids.invoice}';
+  DELETE FROM public.delivery_items WHERE delivery_id = '${ids.delivery}';
+  DELETE FROM public.deliveries WHERE id = '${ids.delivery}';
+  DELETE FROM public.order_items WHERE order_id = '${ids.order}';
+  DELETE FROM public.orders WHERE id = '${ids.order}';
+  DELETE FROM public.quote_items WHERE quote_id = '${ids.quote}';
+  DELETE FROM public.quote_sections WHERE quote_id = '${ids.quote}';
+  DELETE FROM public.quotes WHERE id = '${ids.quote}';
+  DELETE FROM public.customers WHERE id = '${ids.customer}';
+  DELETE FROM public.product_change_history WHERE product_id IN ('${ids.herb}', '${ids.oil}');
+  DELETE FROM public.products WHERE id IN ('${ids.herb}', '${ids.oil}');
+  COMMIT;`);
 
 // A booking line (Herbicide 10 gal at $40.00, kept cost $36.47) and a plain sale line (Crop oil 5 gal at $15.00),
 // delivered, on a draft invoice; Herbicide's catalog cost has since risen to $41.47. Seeded as the database owner with
@@ -75,6 +92,7 @@ async function priceBox(page: Page, name: string, value: string) {
 
 test('a draft price change shows the booked price, asks why, and keeps a rep under cost for an admin (decisions 8 + 15)', async ({ page }) => {
   test.setTimeout(600_000);
+  const originalRole = roleNow();
   seed();
   await signIn(page);
   const shot = (name: string) => page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: true });
@@ -111,6 +129,7 @@ test('a draft price change shows the booked price, asks why, and keeps a rep und
       expect(localSql(`SELECT unit_price_cents::text FROM public.invoice_items WHERE invoice_id = '${ids.invoice}' AND product_id = '${ids.herb}'`)).toBe('4000');
     }
   } finally {
-    setRole('admin');
+    setRole(originalRole);
+    cleanUp();
   }
 });

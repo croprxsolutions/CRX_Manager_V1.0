@@ -2833,7 +2833,8 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     { id: 'line-added', order_item_id: null, product_id: 'prod-sticker', product: { product_name: 'Spreader sticker' }, description: 'Spreader sticker',
       quantity: 1, unit_price_cents: 1200, extended_cents: 1200, cost_cents: 500, sort_order: 2, unit_size: 'qt', order_item: null },
   ];
-  const setup = (rpc: (name: string, args: Record<string, unknown>) => { data: unknown; error: unknown } = () => ({ data: 'inv-d815', error: null })) => {
+  const setup = (rpc: (name: string, args: Record<string, unknown>) => { data: unknown; error: unknown } = () => ({ data: 'inv-d815', error: null }),
+    extraLines: unknown[] = []) => {
     let invoiceCalls = 0;
     const invoice = {
       id: 'inv-d815', invoice_number: 'INV-D815', invoice_type: 'chemical_sale', status: 'draft', customer_id: 'cust-1',
@@ -2846,7 +2847,12 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
         invoiceCalls += 1;
         return buildChain({ data: invoiceCalls <= 2 ? invoice : [], error: null });
       }
-      if (table === 'invoice_items') return buildChain({ data: lines(), error: null });
+      if (table === 'invoice_items') return buildChain({ data: [...lines(), ...extraLines], error: null });
+      // The sale's prices per product (for a line added on the invoice).
+      if (table === 'order_items') {
+        return buildChain({ data: [{ product_id: 'prod-herb', price_per_unit: 40, quote_item_id: 'qi-herb' },
+          { product_id: 'prod-oil', price_per_unit: 15, quote_item_id: null }], error: null });
+      }
       return buildChain({ data: [], error: null });
     });
     mockRpc.mockImplementation((name: string, args: Record<string, unknown>) => Promise.resolve(
@@ -2952,6 +2958,47 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', REASON_TOAST));
     expect(screen.getByRole('textbox', { name: 'Why $16.00, not the ordered $15.00?' })).toHaveAttribute('aria-invalid', 'true');
     expect(mockToast).not.toHaveBeenCalledWith('success', 'Invoice saved');
+  });
+
+  it('sends the price each order-linked line loaded at, and says to reload when the server finds it changed', async () => {
+    setup(() => ({ data: null, error: { code: 'P0001', message: 'INVOICE_PRICE_STALE: a line price on this invoice changed since you opened it.' } }));
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    const items = saveCalls()[0][1].p_items as Array<Record<string, unknown>>;
+    expect(items[0]).toEqual(expect.objectContaining({ id: 'line-herb', loaded_price_cents: 4000 }));
+    expect(items[2]).not.toHaveProperty('loaded_price_cents');
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      'A line price on this invoice changed since you opened it. Reload the invoice, then make your change again.'));
+  });
+
+  it('a line added on the invoice for a product on the sale shows the sale price and needs a reason at another price', async () => {
+    setup(undefined, [{ id: 'line-oil-added', order_item_id: null, product_id: 'prod-oil', product: { product_name: 'Crop oil concentrate' },
+      description: 'Crop oil concentrate', quantity: 1, unit_price_cents: 1500, extended_cents: 1500, cost_cents: 900, sort_order: 3,
+      unit_size: 'gal', order_item: null }]);
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    const boxes = screen.getAllByRole('textbox', { name: 'Unit price for Crop oil concentrate' });
+    expect(boxes).toHaveLength(2);
+    expect(boxes[1]).toHaveAccessibleDescription('Ordered at $15.00');
+    fireEvent.change(boxes[1], { target: { value: '17.00' } });
+    fireEvent.blur(boxes[1]);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why $17.00, not the ordered $15.00?' }), { target: { value: 'Last jug' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    expect((saveCalls()[0][1].p_items as Array<Record<string, unknown>>)[3])
+      .toEqual(expect.objectContaining({ product_id: 'prod-oil', unit_price_cents: 1700, price_change_reason: 'Last jug' }));
+  });
+
+  it('a new price asks for a fresh reason', async () => {
+    setup();
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    typePrice('Atrazine 4L', '42.00');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why $42.00, not the booked $40.00?' }), { target: { value: 'Volume' } });
+    typePrice('Atrazine 4L', '39.00');
+    expect(screen.getByRole('textbox', { name: 'Why $39.00, not the booked $40.00?' })).toHaveValue('');
   });
 
   it("a rep's below-cost refusal keeps a red Needs an admin note on the line until the price changes", async () => {

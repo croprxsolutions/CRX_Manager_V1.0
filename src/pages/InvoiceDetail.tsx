@@ -125,39 +125,72 @@ interface LineItem {
 
 const PRICE_REASON_TOAST = 'Add a reason for each price that differs from the booked or ordered price. Nothing was saved.';
 
+/** Whole cents from a stored dollar amount, or null when there is none (never 0 for a missing price). */
+function dollarsToCents(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n * 100) : null;
+}
+
 /** The booked (or ordered) price an order-linked line is compared with, and the price it was saved at (decision 8). */
 function bookedPriceOf(row: Record<string, unknown>): Pick<LineItem, 'booked_price_cents' | 'from_booking' | 'saved_price_cents'> {
   const orderLine = row.order_item as { price_per_unit?: unknown; quote_item_id?: unknown } | null | undefined;
-  const price = orderLine && row.order_item_id ? Number(orderLine.price_per_unit) : Number.NaN;
   return {
-    booked_price_cents: Number.isFinite(price) ? Math.round(price * 100) : null,
+    booked_price_cents: orderLine && row.order_item_id ? dollarsToCents(orderLine.price_per_unit) : null,
     from_booking: Boolean(orderLine?.quote_item_id),
     saved_price_cents: Number.isFinite(Number(row.unit_price_cents)) ? Number(row.unit_price_cents) : null,
   };
 }
 
-/**
- * Decisions 8 + 15: a line whose price now differs from its booked price, and from the price it was saved at, needs a
- * reason, up or down. A price put back to the booked price, or left at a price saved earlier, needs none (the server's
- * rule, 20270410170000).
- */
-function needsPriceReason(item: LineItem): boolean {
-  return item.booked_price_cents != null && item.saved_price_cents != null && !item.charge_type
-    && item.unit_price_cents !== item.booked_price_cents && item.unit_price_cents !== item.saved_price_cents;
+/** The sale's prices per product, for a line the editor added for a product on the sale (no order line). */
+type OrderPrices = Record<string, { prices: number[]; fromBooking: boolean }>;
+
+/** The price a line is compared with: its order line's, or for an added line its product's on the sale. */
+function referencePrice(item: LineItem, orderPrices: OrderPrices): { booked: number; prices: number[]; fromBooking: boolean } | null {
+  if (item.charge_type) return null;
+  if (item.order_item_id) {
+    return item.booked_price_cents != null
+      ? { booked: item.booked_price_cents, prices: [item.booked_price_cents], fromBooking: Boolean(item.from_booking) }
+      : null;
+  }
+  const sale = item.product_id ? orderPrices[item.product_id] : undefined;
+  return sale && sale.prices.length > 0 ? { booked: sale.prices[0], prices: sale.prices, fromBooking: sale.fromBooking } : null;
 }
 
+/**
+ * Decisions 8 + 15: a line whose price now differs from its booked price, and from the price it was saved at, needs a
+ * reason, up or down. A price put back to the booked price, or left at a price saved earlier, needs none. A line added
+ * on the invoice for a product on the sale counts too (the server's rule, 20270410170000).
+ */
+function needsPriceReason(item: LineItem, orderPrices: OrderPrices): boolean {
+  const ref = referencePrice(item, orderPrices);
+  if (!ref || ref.prices.includes(item.unit_price_cents)) return false;
+  if (item.order_item_id) return item.saved_price_cents != null && item.unit_price_cents !== item.saved_price_cents;
+  return item.saved_price_cents == null || item.unit_price_cents !== item.saved_price_cents;
+}
+
+const PRICE_STALE_TOAST = 'A line price on this invoice changed since you opened it. Reload the invoice, then make your change again.';
+
 /** The lines a PRICE_CHANGE_REASON_REQUIRED refusal names, or null for any other error. */
-function priceReasonRefusal(error: unknown): Set<string> | null {
+function priceReasonRefusal(error: unknown): Array<{ lineId: string; productId: string; newPrice: number | null }> | null {
   const message = String((error as { message?: unknown } | null)?.message ?? '');
   const marker = 'PRICE_CHANGE_REASON_REQUIRED:';
   if (!message.startsWith(marker)) return null;
   try {
-    const lines = (JSON.parse(message.slice(marker.length)) as { lines?: Array<{ line_id?: unknown }> }).lines ?? [];
-    return new Set(lines.map((line) => String(line.line_id ?? '')));
+    const lines = (JSON.parse(message.slice(marker.length)) as {
+      lines?: Array<{ line_id?: unknown; product_id?: unknown; new_price_cents?: unknown }>;
+    }).lines ?? [];
+    return lines.map((line) => ({
+      lineId: String(line.line_id ?? ''),
+      productId: String(line.product_id ?? ''),
+      newPrice: typeof line.new_price_cents === 'number' ? line.new_price_cents : null,
+    }));
   } catch {
-    return new Set();
+    return [];
   }
 }
+
+const isPriceStale = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '').startsWith('INVOICE_PRICE_STALE');
 
 
 /** What Record Payment validated: the only values the duplicate check reads and the save sends. */
@@ -372,6 +405,11 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
   // Parent order context
   const [parentOrder, setParentOrder] = useState<{ id: string; order_number: string; status?: string } | null>(null);
+  // Decisions 8 + 15: the sale's prices per product, for a line added on the invoice (no order line).
+  const [orderPrices, setOrderPrices] = useState<OrderPrices>({});
+  // The invoice on screen, so a late save answer never marks the lines of another invoice opened since.
+  const invoiceIdRef = useRef(id);
+  useEffect(() => { invoiceIdRef.current = id; }, [id]);
 
   // Related deliveries (cross-link via shared order)
   const [relatedDeliveries, setRelatedDeliveries] = useState<Array<{
@@ -773,7 +811,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
     // Fetch parent order for breadcrumb + related deliveries for cross-link
     if (data.order_id) {
-      const [orderRes, delRes, invRes] = await Promise.all([
+      const [orderRes, delRes, invRes, orderLinesRes] = await Promise.all([
         supabase
           .from('orders')
           .select('id, order_number, quote_id, status')
@@ -791,9 +829,23 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           .eq('order_id', data.order_id)
           .not('status', 'in', '("voided","cancelled")')
           .order('invoice_number'),
+        supabase
+          .from('order_items')
+          .select('product_id, price_per_unit, quote_item_id')
+          .eq('order_id', data.order_id),
       ]);
       if (isStale()) return;
       setParentOrder(orderRes.data as { id: string; order_number: string; status?: string } | null);
+      const prices: OrderPrices = {};
+      for (const row of (Array.isArray(orderLinesRes?.data) ? orderLinesRes.data : []) as Array<Record<string, unknown>>) {
+        const cents = dollarsToCents(row.price_per_unit);
+        const productId = typeof row.product_id === 'string' ? row.product_id : null;
+        if (cents == null || !productId) continue;
+        const entry = prices[productId] ?? (prices[productId] = { prices: [], fromBooking: false });
+        if (!entry.prices.includes(cents)) entry.prices.push(cents);
+        entry.fromBooking ||= Boolean(row.quote_item_id);
+      }
+      setOrderPrices(prices);
 
       // PR-07 follow-up: resolve driver names via profile_public_view.
       const delDriverIds = [...new Set(
@@ -834,6 +886,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       } else { setParentQuote(null); }
     } else {
       setParentOrder(null);
+      setOrderPrices({});
       setRelatedDeliveries([]);
       setSiblingInvoices([]);
       setParentQuote(null);
@@ -1213,8 +1266,13 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     setItems((prev) => {
       const updated = [...prev];
       const item = { ...updated[index], [field]: value };
-      // A new price clears a rep's "Needs an admin" note; a typed reason clears the missing-reason error.
-      if (field === 'unit_price_cents' || field === 'price_draft') item.needs_admin = false;
+      // A new price clears a rep's "Needs an admin" note and asks for a fresh reason (Sol r1: a reason typed for one
+      // price is never logged for another); a typed reason clears the missing-reason error.
+      if (field === 'unit_price_cents' && value !== updated[index].unit_price_cents) {
+        item.needs_admin = false;
+        item.price_change_reason = '';
+        item.price_reason_error = false;
+      }
       if (field === 'price_change_reason' && String(value ?? '').trim()) item.price_reason_error = false;
       // Recalculate extended
       // Exact, as the database's safe_cents_qty: float math made 4.35 × 50¢ 217¢, not 218¢.
@@ -1282,7 +1340,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     // Decisions 8 + 15: a price that differs from the booked price needs a reason before anything is sent.
     const missingReason = items
       .map((it, idx) => ({ it, idx }))
-      .filter(({ it }) => !isComputedChargeLine(it.charge_type) && needsPriceReason(it) && !(it.price_change_reason ?? '').trim());
+      .filter(({ it }) => !isComputedChargeLine(it.charge_type) && needsPriceReason(it, orderPrices) && !(it.price_change_reason ?? '').trim());
     if (missingReason.length > 0) {
       const missing = new Set(missingReason.map(({ idx }) => idx));
       setItems((prev) => prev.map((it, idx) => (missing.has(idx) ? { ...it, price_reason_error: true } : it)));
@@ -1349,10 +1407,13 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           quoted_price_cents: it.quoted_price_cents,
           charge_type: it.charge_type,
           // Decisions 8 + 15: the reason travels on its own line, only when the price differs from the booked one.
-          ...(needsPriceReason(it) ? { price_change_reason: (it.price_change_reason ?? '').trim() } : {}),
+          ...(needsPriceReason(it, orderPrices) ? { price_change_reason: (it.price_change_reason ?? '').trim() } : {}),
+          // Sol r1: the price this order-linked line had when the screen loaded, so a save from an older view is refused.
+          ...(it.id && it.order_item_id && it.saved_price_cents != null ? { loaded_price_cents: it.saved_price_cents } : {}),
         }));
 
         const idemKey = saveIdem.getKey();
+        const savingInvoiceId = id;
         const intent = JSON.stringify({ invoice: payload, items: itemsPayload });
         const capability = await supabase
           .from('idempotency_keys')
@@ -1377,14 +1438,25 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         }, {
           // Decisions 8 + 15 (Taha, 2026-12-01): a rep's refused line keeps a "Needs an admin" note until its price
           // changes, and an admin's approval box opens with the reason already typed for the price change.
-          onAdminRequired: (detail) => setItems((prev) => {
-            const productId = detail?.product_id ?? null;
-            const changed = prev.some((it) => it.product_id === productId && it.unit_price_cents !== it.saved_price_cents);
-            return prev.map((it) => (it.product_id === productId && (!changed || it.unit_price_cents !== it.saved_price_cents)
-              ? { ...it, needs_admin: true } : it));
-          }),
-          initialReason: () => [...new Set(items.filter(needsPriceReason)
-            .map((it) => (it.price_change_reason ?? '').trim()).filter(Boolean))].join('; ') || null,
+          onAdminRequired: (detail) => {
+            if (invoiceIdRef.current !== savingInvoiceId) return;
+            // The refused line: its product at the refused price (Sol r1), or every line of the product if none matches.
+            setItems((prev) => {
+              const productId = detail?.product_id ?? null;
+              const price = detail?.unit_price_cents ?? null;
+              const exact = prev.some((it) => it.product_id === productId && it.unit_price_cents === price);
+              return prev.map((it) => (it.product_id === productId && (!exact || it.unit_price_cents === price)
+                ? { ...it, needs_admin: true } : it));
+            });
+          },
+          // Only the reasons typed for the lines the prompt lists (Sol r1).
+          initialReason: (detail) => {
+            const names = new Set((detail?.lines ?? []).map((line) => line.product_name).filter(Boolean));
+            if (detail?.product_name) names.add(detail.product_name);
+            return [...new Set(items.filter((it) => needsPriceReason(it, orderPrices)
+              && names.has(it.product_name || it.description))
+              .map((it) => (it.price_change_reason ?? '').trim()).filter(Boolean))].join('; ') || null;
+          },
         });
 
         if (error) {
@@ -1401,9 +1473,21 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             }
             return 'reconciled';
           }
+          if (isPriceStale(error)) {
+            toast('error', PRICE_STALE_TOAST);
+            return 'blocked';
+          }
           const refusedLines = priceReasonRefusal(error);
           if (refusedLines) {
-            setItems((prev) => prev.map((it) => (it.id && refusedLines.has(it.id) ? { ...it, price_reason_error: true } : it)));
+            if (invoiceIdRef.current !== savingInvoiceId) return 'blocked';
+            const refused = (it: LineItem) => refusedLines.some((line) => (it.id && line.lineId === it.id)
+              || (!it.order_item_id && line.productId === it.product_id && line.newPrice === it.unit_price_cents));
+            // A refused line this screen does not see as changed means the invoice moved on since it loaded.
+            if (!items.some((it) => refused(it) && needsPriceReason(it, orderPrices))) {
+              toast('error', PRICE_STALE_TOAST);
+              return 'blocked';
+            }
+            setItems((prev) => prev.map((it) => (refused(it) ? { ...it, price_reason_error: true } : it)));
             toast('error', PRICE_REASON_TOAST);
             return 'blocked';
           }
@@ -2675,7 +2759,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                     const name = item.product_name || item.description;
                     // Decisions 8 + 15: the reason box shows once the price box is left (not on each keystroke) and
                     // stays while it holds text.
-                    const showWhy = rowEditable(item) && !item.billing_line_id && needsPriceReason(item)
+                    const ref = referencePrice(item, orderPrices);
+                    const showWhy = rowEditable(item) && !item.billing_line_id && needsPriceReason(item, orderPrices)
                       && (item.price_draft == null || (item.price_change_reason ?? '') !== '');
                     const lineColumns = 4 + (showVendors ? 1 : 0) + (hasTotes ? 1 : 0);
                     return (
@@ -2737,8 +2822,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                               onDraft={(text) => updateItem(idx, 'price_draft', text)}
                               className={lineInput.replace('xl:w-24', 'xl:w-28')}
                               helper={item.needs_admin ? { text: 'Needs an admin', tone: 'error' }
-                                : item.booked_price_cents != null
-                                  ? { text: `${item.from_booking ? 'Booked' : 'Ordered'} at ${fmt(item.booked_price_cents)}` }
+                                : ref
+                                  ? { text: `${ref.fromBooking ? 'Booked' : 'Ordered'} at ${fmt(ref.booked)}` }
                                   : null}
                             />
                           ) : (
@@ -2764,12 +2849,12 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                           )}
                         </td>
                       </tr>
-                      {showWhy && item.booked_price_cents != null && (
+                      {showWhy && ref && (
                         <tr className="block xl:table-row">
                           <td colSpan={lineColumns} className="block px-5 pb-4 xl:table-cell xl:pt-0 xl:pb-3.5">
                             <div className="grid gap-1 border-l-[3px] border-gray-300 py-0.5 pl-3 md:grid-cols-[minmax(0,36rem)]">
                               <label htmlFor={`price-reason-${idx}`} className="text-sm font-medium text-nav-dark">
-                                Why {fmt(item.unit_price_cents)}, not the {item.from_booking ? 'booked' : 'ordered'} {fmt(item.booked_price_cents)}?{' '}
+                                Why {fmt(item.unit_price_cents)}, not the {ref.fromBooking ? 'booked' : 'ordered'} {fmt(ref.booked)}?{' '}
                                 <span aria-hidden="true" className="text-red-600">*</span>
                               </label>
                               <input

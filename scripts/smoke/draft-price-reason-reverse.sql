@@ -4,14 +4,22 @@
 -- 20270410170000 bodies are installed. Grants and headers are unchanged by CREATE OR REPLACE. The log rows already
 -- written stay (append-only).
 SET LOCAL lock_timeout = '5s';
+-- Dropped at the end of its own statement outside a transaction, so the checks below refuse an autocommit apply (Sol r1).
+CREATE TEMP TABLE draft_price_reason_reverse_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
 DO $reverse_pre$
 BEGIN
+  IF to_regclass('pg_temp.draft_price_reason_reverse_tx') IS NULL THEN
+    RAISE EXCEPTION 'DRAFT_PRICE_REASON_REVERSE_PREFLIGHT: apply this file as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.draft_price_reason_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'DRAFT_PRICE_REASON_REVERSE_PREFLIGHT: apply this file as one transaction';
+  END IF;
   PERFORM pg_advisory_xact_lock(hashtext('crx:public._enforce_below_cost_line'));
   PERFORM pg_advisory_xact_lock(hashtext('crx:public.save_invoice'));
   IF (SELECT count(*) FROM pg_proc p WHERE (p.oid, md5(replace(p.prosrc, chr(13), ''))) IN (
-        ('public.save_invoice(jsonb,jsonb,text)'::regprocedure, '3621190c851218aa8d1cd11ed44d1835'),
+        ('public.save_invoice(jsonb,jsonb,text)'::regprocedure, 'd3f4e0195ce951557b0255e8837ec218'),
         ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)'::regprocedure, '583101c1540c5f4964c4aa0038595f99'),
-        ('public._enforce_below_cost_line()'::regprocedure, '55b1dbe291d772de13ddef2df850538a'))) <> 3 THEN
+        ('public._enforce_below_cost_line()'::regprocedure, '94913d21a556ff3595ae588c1af4c1b4'))) <> 3 THEN
     RAISE EXCEPTION 'DRAFT_PRICE_REASON_REVERSE_DRIFT: the 20270410170000 bodies are not all installed';
   END IF;
 END
@@ -938,6 +946,9 @@ $function$;
 
 DO $reverse_post$
 BEGIN
+  IF (SELECT transaction_id FROM pg_temp.draft_price_reason_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'DRAFT_PRICE_REASON_REVERSE_POSTFLIGHT: apply this file as one transaction';
+  END IF;
   IF (SELECT count(*) FROM pg_proc p WHERE (p.oid, md5(replace(p.prosrc, chr(13), ''))) IN (
         ('public.save_invoice(jsonb,jsonb,text)'::regprocedure, '4b4e529948e1c91a44951a50cf16da76'),
         ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)'::regprocedure, '21347d1638dfaa77e1e9d3631f3f4dab'),

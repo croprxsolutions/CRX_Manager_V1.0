@@ -30,9 +30,17 @@
  *               Herbicide at $40.00 (A4 carry-over), every phase
  *  11 replay    Case 1's save sent again under its key: the same answer, still one log row
  *  12 hidden    A reason only in the line's notes or description: PRICE_CHANGE_REASON_REQUIRED (#2755's lesson)
- *  13 added     2 of the Adjuvant moved to a line added on the draft (no order line) and repriced by the rep: no reason,
- *               no log row
+ *  13 added     2 of the 20 Adjuvant ($8.00) moved to a line added on the draft at $9.00: needs a reason (before: saved,
+ *               no log); with one, saved and logged; a note-only re-save logs nothing; repriced to $9.50, logged again
  *  14 read      The rep reads no financial_audit_log row; the admin reads them
+ *  15 under     A $30.00 order line (approved under cost) raised to $31.00 by the rep: needs an admin (kept $36.47)
+ *  16 legacy    An old order line with a $0 dollar cost whose draft keeps $36.47; today's cost $30.00: the rep's $35.00
+ *               needs an admin (before: saved, judged against today's cost)
+ *  17 spelling  The invoice id in capitals: a raise with no reason is still refused (before: saved)
+ *  19 #2180     A draft line repriced to $39.00 and, separately, $42.00, posted, 2 units returned: credited at the billed
+ *               $78.00 / $84.00 from the posted line (before: the line had left its order line, KI-189)
+ *  18 stale     Two views at $40.00; the first saves $42.00; the second saves a note sending $40.00 from its older view:
+ *               INVOICE_PRICE_STALE, the $42.00 stays
  * Plus the d8/15 smoke chain (fails before, passes after) and every registered chain covering the invoice save and
  * below-cost paths (a chain that passed before must pass after). Re-applying the candidate is refused by its preflight.
  *
@@ -56,7 +64,7 @@ const CANDIDATE = '20270410170000_draft_price_change_needs_reason.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'draft-price-reason-reverse.sql');
 const OWN_CHAIN = 'smoke-draft-price-reason.sql';
 const OLD = { save: '4b4e529948e1c91a44951a50cf16da76', lin: '21347d1638dfaa77e1e9d3631f3f4dab', trg: 'cc4e268b5f03883056c6918bd94284c8' };
-const NEW = { save: '3621190c851218aa8d1cd11ed44d1835', lin: '583101c1540c5f4964c4aa0038595f99', trg: '55b1dbe291d772de13ddef2df850538a' };
+const NEW = { save: 'd3f4e0195ce951557b0255e8837ec218', lin: '583101c1540c5f4964c4aa0038595f99', trg: '94913d21a556ff3595ae588c1af4c1b4' };
 const { admin: ADMIN, rep: REP } = USERS;
 const OFFICE = '7c7a0000-0000-4000-8000-0000000000a8';
 const SECOND_ADMIN = '7c7a0000-0000-4000-8000-0000000000a6';
@@ -208,8 +216,12 @@ const state = (inv) => ({ line: herbLine(inv), logs: logs(inv).length,
 function runAll(phase) {
   const t = (k) => `${phase}-${k}-${RUN}`;
   seedProducts(phase);
-  const keys = ['raise', 'noreason', 'raise41', 'down', 'drop', 'office', 'admin', 'hidden', 'added'];
+  const keys = ['raise', 'noreason', 'raise41', 'down', 'drop', 'office', 'admin', 'hidden', 'added', 'h1', 'legacy', 'upper', 'stale',
+    'retdown', 'retup'];
   const b = Object.fromEntries(keys.map((k) => [k, booking(t(k))]));
+  // 15 (Sol r1 HIGH 1): an order line an admin approved under cost, at $30.00 (set as the owner, triggers lifted).
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.order_items SET price_per_unit = 30, total_price = 300 WHERE id = '${b.h1.herb}'; COMMIT;`);
   const twoLoads = booking(t('two'));
   const inv = Object.fromEntries(keys.map((k) => [k, deliver(b[k], t(k))]));
   const first = deliver(twoLoads, t('two-1'), { [twoLoads.herb]: 4 });
@@ -257,19 +269,67 @@ function runAll(phase) {
   // 12: a reason hidden in the notes or description only.
   out.hidden = save(REP, inv.hidden, t('hidden'), { unit_price_cents: 4200, notes: 'price_change_reason: grower asked',
     description: 'Reason: grower asked' });
-  // 13: a product added on the draft, then repriced.
+  // 13 (Sol r1 HIGH 4): 2 of the 20 Adjuvant (ordered at $8.00) moved to a line added on the draft at $9.00, without and
+  // then with a reason; a note-only re-save; the added line repriced to $9.50 with a reason.
   const addedLine = { product_id: P.adj, description: 'Added', quantity: 2, unit_price_cents: 900, extended_cents: 1800,
     cost_cents: 500, sort_order: 9, unit_size: 'gal' };
-  out.added = { add: save(REP, inv.added, t('added'), {}, [addedLine], { quantity: 18 }) };
-  const addedId = scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv.added}' AND product_id = '${P.adj}' AND order_item_id IS NULL;`);
-  { // reprice the added line (it is now on the draft): send every line, the added one at $7.00.
+  out.added = { none: save(REP, inv.added, t('added-none'), {}, [addedLine], { quantity: 18 }) };
+  out.added.add = out.added.none.ok ? out.added.none
+    : save(REP, inv.added, t('added'), {}, [{ ...addedLine, price_change_reason: 'Split pricing on the last jugs' }], { quantity: 18 });
+  out.added.resave = save(REP, inv.added, t('added-resave'), { notes: 'Note only' });
+  out.added.resaveLogs = logs(inv.added).length;
+  { // reprice the added line (the rebuild gives it a new id each save): every line, the added one at $9.50.
     const { hdr, items } = payload(inv.added);
-    const r = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit(items.map((i) => (i.id === addedId ? { ...i, unit_price_cents: 950, extended_cents: 1900 } : i)))}, 'd815-${t('added-3')}');`);
-    // The rebuild gives a line with no order line a new id: read it by what it is.
+    const r = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit(items.map((i) => (i.product_id === P.adj && !i.order_item_id
+      ? { ...i, unit_price_cents: 950, extended_cents: 1900, price_change_reason: 'Last jugs repriced' } : i)))}, 'd815-${t('added-3')}');`);
     out.added.price = Number(scalar(`SELECT unit_price_cents FROM public.invoice_items WHERE invoice_id = '${inv.added}' AND product_id = '${P.adj}' AND order_item_id IS NULL;`));
     out.added.reprice = r.status === 0 ? { ok: true } : { ok: false, error: err(r) };
   }
-  out.added.logs = logs(inv.added).length;
+  out.added.logs = logs(inv.added);
+  // 15 (Sol r1 HIGH 1): the rep raises the $30.00 line to $31.00, above its order price but under the kept $36.47.
+  out.h1 = save(REP, inv.h1, t('h1'), { unit_price_cents: 3100, price_change_reason: 'Small raise' });
+  // 17 (Sol r1 HIGH 3): the invoice id spelled in capitals, a raise with no reason.
+  { const { hdr, items } = payload(inv.upper, { unit_price_cents: 4200 });
+    const r = as(REP, `SELECT public.save_invoice(${lit({ ...hdr, id: String(hdr.id).toUpperCase() })}, ${lit(items)}, 'd815-${t('upper')}');`);
+    out.upper = r.status === 0 ? { ok: true } : { ok: false, error: err(r) }; }
+  // 18 (Sol r1 HIGH 5): two people open the draft at $40.00; the first saves $42.00 with a reason; the second saves a
+  // note from the older view (loaded at $40.00, still sending $40.00).
+  out.stale = { first: save(REP, inv.stale, t('stale-1'), { unit_price_cents: 4200, price_change_reason: 'First view', loaded_price_cents: 4000 }) };
+  out.stale.second = save(ADMIN, inv.stale, t('stale-2'), { unit_price_cents: 4000, loaded_price_cents: 4000, notes: 'Second view note' });
+  out.stale.line = herbLine(inv.stale);
+  // 19 (#2180 / KI-189): a draft line repriced down ($39.00) and, separately, up ($42.00), posted, then 2 units returned.
+  // The credit is the billed cents and names the posted line (before: the line had left its order line).
+  for (const [k, cents] of [['retdown', 3900], ['retup', 4200]]) {
+    const r = { save: save(REP, inv[k], t(k), { unit_price_cents: cents, price_change_reason: 'Return case' }) };
+    const line = scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv[k]}' AND product_id = '${P.herb}';`);
+    const post = as(ADMIN, `SELECT public.post_invoice('${inv[k]}', '${scalar(`SELECT public._invoice_post_version('${inv[k]}');`)}', 'd815-post-${t(k)}');`);
+    r.post = post.status === 0 ? 'posted' : err(post);
+    const ret = psql(`BEGIN; ${claims(ADMIN)}
+      DO $r$
+      DECLARE v_ret uuid;
+      BEGIN
+        v_ret := (public.create_return(jsonb_build_object('customer_id', '${customer}', 'order_id', '${b[k].order}', 'reason', 'damaged'),
+          jsonb_build_array(jsonb_build_object('order_item_id', '${b[k].herb}', 'quantity', 2, 'condition', 'unopened', 'restock', false)),
+          'd815-ret-${t(k)}') ->> 'return_id')::uuid;
+        PERFORM public.approve_return(v_ret, '${ADMIN}', 'd815-ap-${t(k)}');
+        PERFORM public.receive_return(v_ret, '${ADMIN}', 'd815-rc-${t(k)}');
+        PERFORM public.issue_return_credit(v_ret, '${ADMIN}', 'd815-ic-${t(k)}');
+      END $r$;
+      COMMIT;`, { allowFailure: true });
+    r.ret = ret.status === 0 ? 'credited' : err(ret);
+    r.credit = JSON.parse(scalar(`SELECT coalesce(jsonb_build_object('cents', abs(sum(ii.extended_cents)),
+        'sources', jsonb_agg(DISTINCT ii.return_credit_source_item_id)), '{}')
+      FROM public.returns rt JOIN public.invoice_items ii ON ii.invoice_id = rt.credit_invoice_id
+      WHERE rt.order_id = '${b[k].order}' AND ii.product_id = '${P.herb}';`) || '{}');
+    r.line = line;
+    out[k] = r;
+  }
+  // 16 (Sol r1 HIGH 2): an old order line with no dollar cost (0) but the draft keeps $36.47; today's cost falls to
+  // $30.00. The rep's $35.00 is under the kept cost. Last in the phase: it changes today's cost.
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.order_items SET cost_per_unit = 0 WHERE id = '${b.legacy.herb}'; COMMIT;`);
+  setCost(P.herb, '30.00', t('fall'));
+  out.legacy = save(REP, inv.legacy, t('legacy'), { unit_price_cents: 3500, price_change_reason: 'Legacy line' });
   // 14: who reads the log.
   out.read = { rep: countAs(REP, `entity_id = '${inv.raise}'`),
     admin: countAs(ADMIN, `entity_id = '${inv.raise}' AND new_values->>'kind' = 'price_change'`) };
@@ -291,7 +351,12 @@ function show(label, r) {
   console.log(`[d815] ${label} 10 two loads: first ${e(r.two.r)}; second draft ${JSON.stringify(r.two.second)}`);
   console.log(`[d815] ${label} 11 replay: ${e(r.raise.replay)}; logs ${r.raise.replayLogs}`);
   console.log(`[d815] ${label} 12 reason hidden in notes: ${e(r.hidden)}`);
-  console.log(`[d815] ${label} 13 added line: add ${e(r.added.add)}, reprice ${e(r.added.reprice)} -> ${r.added.price}; logs ${r.added.logs}`);
+  console.log(`[d815] ${label} 13 added line: no reason ${e(r.added.none)} | with reason ${e(r.added.add)}; note re-save ${e(r.added.resave)} (logs ${r.added.resaveLogs}); reprice ${e(r.added.reprice)} -> ${r.added.price}; logs ${JSON.stringify(r.added.logs.map((l) => [l.old, l.new, l.booked, l.reason]))}`);
+  console.log(`[d815] ${label} 15 $30.00 order line raised to $31.00 (kept $36.47): ${e(r.h1)}`);
+  console.log(`[d815] ${label} 16 old $0 order line, draft keeps $36.47, today $30.00, rep $35.00: ${e(r.legacy)}`);
+  console.log(`[d815] ${label} 17 id in capitals, raise with no reason: ${e(r.upper)}`);
+  for (const k of ['retdown', 'retup']) console.log(`[d815] ${label} 19 ${k}: save ${e(r[k].save)}, ${r[k].post}, return ${r[k].ret}; credit ${JSON.stringify(r[k].credit)} (line ${r[k].line})`);
+  console.log(`[d815] ${label} 18 stale view: first ${e(r.stale.first)} | second ${e(r.stale.second)}; line ${r.stale.line.price}`);
   console.log(`[d815] ${label} 14 log read: rep ${r.read.rep}, admin ${r.read.admin}`);
 }
 
@@ -302,7 +367,7 @@ function assertSame(r, when) {
   assert.deepEqual([r.raise.line.price, r.raise.line.cost, r.raise.line.linked], [4200, 3647, true], `${when}: $42.00 on its order line at $36.47`);
   assert.equal(r.raise.replay.ok, true, `${when}: replay ${r.raise.replay.error}`);
   assert.match(r.drop.r.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: the rep's $35.00 needs an admin`);
-  assert.doesNotMatch(r.drop.r.error, /locked_unit_cost_cents|3647|4147/, `${when}: the rep sees no cost`);
+  assert.doesNotMatch(r.drop.r.error, /locked_unit_cost_cents|cost/, `${when}: the rep sees no cost`);
   assert.equal(r.drop.same, true, `${when}: the rep's refusal wrote nothing`);
   assert.match(r.office.drop.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: Office's $35.00 needs an admin`);
   assert.doesNotMatch(r.office.drop.error, /locked_unit_cost_cents/, `${when}: Office sees no cost`);
@@ -313,9 +378,11 @@ function assertSame(r, when) {
   assert.equal(r.two.r.ok, true, `${when}: first load reprice ${r.two.r.error}`);
   assert.deepEqual([r.two.second.price, r.two.second.extended], [4000, 24000], `${when}: the second load bills $40.00 (A4 carry-over)`);
   assert.equal(r.added.add.ok, true, `${when}: added line ${r.added.add.error}`);
+  assert.equal(r.added.resave.ok, true, `${when}: added line note re-save ${r.added.resave.error}`);
   assert.equal(r.added.reprice.ok, true, `${when}: added line reprice ${r.added.reprice.error}`);
   assert.equal(r.added.price, 950, `${when}: the added line is repriced`);
-  assert.equal(r.added.logs, 0, `${when}: an added line has no booked price and logs nothing`);
+  assert.match(r.h1.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: a raise still under the kept cost needs an admin`);
+  assert.equal(r.stale.first.ok, true, `${when}: first view ${r.stale.first.error}`);
   assert.equal(r.read.rep, 0, `${when}: a rep reads no audit row`);
 }
 /** Before the candidate (BEFORE and ROLLBACK): no reason, no log, judged against today's cost. */
@@ -331,6 +398,10 @@ function assertBroken(r, when) {
     `${when}: approval logged against today's cost: ${JSON.stringify(r.admin.approvals)}`);
   assert.equal(r.hidden.ok, true, `${when}: a raise with the reason only in its notes saves`);
   assert.match(r.back.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: putting the booked $40.00 back asks for an admin (today's $41.47)`);
+  assert.equal(r.added.none.ok, true, `${when}: an added line at another price saves with no reason`);
+  assert.equal(r.added.logs.length, 0, `${when}: nothing is logged`);
+  assert.equal(r.legacy.ok, true, `${when}: the old $0 line is judged against today's $30.00 and saves at $35.00`);
+  assert.equal(r.upper.ok, true, `${when}: a raise saves with no reason`);
 }
 function assertFixed(r) {
   assertSame(r, 'AFTER');
@@ -357,6 +428,22 @@ function assertFixed(r) {
   assert.equal(r.admin.logs.length, 1, "the admin's price change is logged");
   assert.match(r.hidden.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'a reason only in the notes or description does not count');
   assert.equal(r.read.admin, 2, 'the admin reads the raise and the change back');
+  assert.match(r.added.none.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'an added line at another price needs a reason (Sol r1 HIGH 4)');
+  assert.deepEqual(r.added.logs.map((l) => [l.old, l.new, l.booked, l.reason]),
+    [[null, 900, 800, 'Split pricing on the last jugs'], [null, 950, 800, 'Last jugs repriced']],
+    'the added line is logged when added and when repriced, not on the note re-save');
+  assert.equal(r.added.resaveLogs, 1, 'a note-only re-save of the added line logs nothing');
+  assert.match(r.legacy.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, 'judged against the $36.47 the draft keeps (Sol r1 HIGH 2)');
+  assert.match(r.upper.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'any id spelling is checked (Sol r1 HIGH 3)');
+  assert.match(r.stale.second.error ?? '', /^INVOICE_PRICE_STALE:/, 'a save from an older view is refused (Sol r1 HIGH 5)');
+  assert.equal(r.stale.line.price, 4200, 'the newer price stays');
+  for (const [k, cents] of [['retdown', 3900], ['retup', 4200]]) {
+    assert.equal(r[k].save.ok, true, `${k}: ${r[k].save.error}`);
+    assert.equal(r[k].post, 'posted', `${k}: post`);
+    assert.equal(r[k].ret, 'credited', `${k}: the return of a repriced line is credited (#2180)`);
+    assert.deepEqual([r[k].credit.cents, r[k].credit.sources], [2 * cents, [r[k].line]],
+      `${k}: the credit is the billed cents and names the posted line (#2180)`);
+  }
 }
 
 let appliedHere = false;
@@ -405,6 +492,12 @@ try {
   show('BEFORE', before);
   assertBroken(before, 'BEFORE');
 
+  docker(['cp', path.join(ROOT, 'supabase', 'migrations', CANDIDATE), `${NAME}:/tmp/d815-autocommit-${RUN}.sql`]);
+  const autocommit = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+    '-f', `/tmp/d815-autocommit-${RUN}.sql`], { allowFailure: true });
+  assert.match(`${autocommit.stdout}\n${autocommit.stderr}`, /DRAFT_PRICE_REASON_PREFLIGHT: apply this file as one transaction/,
+    'an autocommit apply is refused by the transaction guard');
+  assert.deepEqual(bodies(), OLD, 'the refused autocommit apply changed nothing');
   const applied = applyFile(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
   assert.equal(applied.status, 0, applied.output);
   appliedHere = true;
@@ -413,10 +506,7 @@ try {
   const again = applyFile(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
   assert.notEqual(again.status, 0);
   assert.match(again.output, /DRAFT_PRICE_REASON_PREFLIGHT/);
-  const autocommit = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
-    '-f', `/tmp/d815-apply-${RUN}.sql`], { allowFailure: true });
-  assert.notEqual(autocommit.status, 0, 'an autocommit apply is refused');
-  console.log('[d815] candidate applied; a second apply and an autocommit apply are refused');
+  console.log('[d815] candidate applied; an autocommit apply and a second apply are refused');
 
   const after = runAll('after');
   show('AFTER', after);

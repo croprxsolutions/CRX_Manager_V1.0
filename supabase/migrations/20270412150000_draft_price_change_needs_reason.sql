@@ -16,18 +16,18 @@
 --   1. save_invoice (public wrapper, from 20261019230000): notes each product line's saved price under the invoice row
 --      lock, saves as before, then for each order-linked line whose stored price changed: a new price that differs from
 --      the order line's price needs that line's price_change_reason (its own key only), or the whole save is refused
---      with PRICE_CHANGE_REASON_REQUIRED:{"lines":[...]} (no cost in it). A line the editor added for a product on the
---      sale (no order line) at a price none of that product's order prices is a price change too, unless it was saved
---      at that product and price before (Sol r1). Each changed line writes one financial_audit_log row ('invoice_updated',
+--      with PRICE_CHANGE_REASON_REQUIRED:{"lines":[...]} (no cost in it). Each changed line writes one financial_audit_log row ('invoice_updated',
 --      kind 'price_change': who, old, new, booked, why; the impact is the billed cents moved). A price put back to the
 --      booked price needs no reason and is logged. A reason over 500 characters is refused. A save sent from an older
 --      view of a line's price (loaded_price_cents differs) is refused INVOICE_PRICE_STALE unless its key already saved.
 --      Replays and saves that change no price ask nothing and log nothing.
 --      Sol r2 (Taha, 2026-12-01: fix 2, 4, 5, 6): a rep's scope (the save's own test) is checked before the row lock and
 --      the price checks; a save that changes an order-linked line's price without loaded_price_cents (an older screen)
---      is refused INVOICE_SCREEN_OUT_OF_DATE; each added line reads only its own item (one reason per line); a line
---      split off a repriced order line at another price, back to booked too, is logged from that line's price. Dropping
---      an order-linked line stays refused (GENERATED_INVOICE_LINEAGE_LINE_REQUIRED), so its order line is kept.
+--      is refused INVOICE_SCREEN_OUT_OF_DATE. Dropping an order-linked line stays refused
+--      (GENERATED_INVOICE_LINEAGE_LINE_REQUIRED), so its order line is kept.
+--      Option A (decided by Taha, 2026-12-01; Mason told in the 2 Dec note): on a sale's draft, a line added for a
+--      product already on the order is refused PRODUCT_ALREADY_ON_ORDER; its price and quantity change on its order line.
+--      A line added before this file may stay as saved; changing it is refused too. A reason of only spaces is none.
 --   2. _save_invoice_lineage_unaware_impl_20260827 (from 20270408120000): a saved order-linked line written back as
 --      the same product and unit at no larger quantity keeps its order line and kept cost even when its price changed
 --      (before: only at its saved price).
@@ -125,13 +125,7 @@ DECLARE
   v_result uuid;
   v_lines jsonb := '[]'::jsonb;
   v_missing jsonb;
-  v_added record;
-  v_e jsonb;
-  v_n bigint;
-  v_used bigint[] := ARRAY[]::bigint[];
-  v_item_id text;
-  v_old bigint;
-  v_reason text;
+  v_product_name text;
 BEGIN
   -- d8/15 (Mason, 2026-11-22, decision 8: "the screen shows the booked/order price beside it and requires a short
   -- reason when they differ; who, old, new and why are logged"; 2026-11-23, decision 15: "A logged reason is enough,
@@ -208,11 +202,39 @@ BEGIN
                                           THEN (e->>'id')::uuid::text END AS id) k
          WHERE v_before ? k.id
            AND jsonb_typeof(e->'loaded_price_cents') IS DISTINCT FROM 'number'
-           AND NOT COALESCE(CASE WHEN (e->>'unit_price_cents') ~ '^\s*[0-9]{1,18}\s*$'
+           AND NOT COALESCE(CASE WHEN (e->>'unit_price_cents') ~ '^\s*[0-9]{1,19}\s*$'
                                  THEN (e->>'unit_price_cents')::numeric = (v_before->k.id->>'price')::numeric END, false)) THEN
         RAISE EXCEPTION USING
           ERRCODE = 'P0001',
           MESSAGE = 'INVOICE_SCREEN_OUT_OF_DATE: this copy of CRX is out of date and did not send the price each line had when you opened the invoice. Tap Reload on the new-version notice (or close CRX and open it again), then make your change again.';
+      END IF;
+      -- Option A (Taha, 2026-12-01; Sol r1-r3 on added lines): on a sale's draft, a product already on the order is billed
+      -- on its order line only. A line added for it is refused; its price and quantity change on its order line, where
+      -- the reason and the log apply. A line added before this change may stay as it was saved (its item names it, same
+      -- product and price); changing it is refused too. Any spelling of the product id the save accepts is read.
+      IF v_order_id IS NOT NULL THEN
+        SELECT COALESCE(NULLIF(btrim(p.product_name), ''), 'This product')
+          INTO v_product_name
+          FROM jsonb_array_elements(v_items) AS x(e)
+          CROSS JOIN LATERAL (
+            SELECT CASE WHEN jsonb_typeof(e) = 'object'
+                         AND (e->>'id') ~* '^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$'
+                        THEN (e->>'id')::uuid::text END AS id,
+                   CASE WHEN jsonb_typeof(e) = 'object'
+                         AND length(regexp_replace(COALESCE(e->>'product_id', ''), '[^0-9A-Fa-f]', '', 'g')) = 32
+                        THEN regexp_replace(e->>'product_id', '[^0-9A-Fa-f]', '', 'g')::uuid END AS product_id) k
+          JOIN public.order_items oi ON oi.order_id = v_order_id AND oi.product_id = k.product_id
+          LEFT JOIN public.products p ON p.id = k.product_id
+         WHERE NOT COALESCE(v_before ? k.id, false)
+           AND NOT COALESCE(v_before_added->k.id->>'product_id' = k.product_id::text
+                            AND CASE WHEN (e->>'unit_price_cents') ~ '^\s*[0-9]{1,19}\s*$'
+                                     THEN (e->>'unit_price_cents')::numeric = (v_before_added->k.id->>'price')::numeric END, false)
+         LIMIT 1;
+        IF FOUND THEN
+          RAISE EXCEPTION USING
+            ERRCODE = 'P0001',
+            MESSAGE = 'PRODUCT_ALREADY_ON_ORDER: ' || v_product_name || ' is already on the order. Change its price or quantity on its line.';
+        END IF;
       END IF;
     END IF;
   END IF;
@@ -245,7 +267,10 @@ BEGIN
       JOIN public.order_items oi ON oi.id = ii.order_item_id
       LEFT JOIN public.products p ON p.id = ii.product_id
       LEFT JOIN LATERAL (
-        SELECT NULLIF(btrim(e->>'price_change_reason', E' \t\r\n\f' || chr(11) || chr(160)), '') AS reason
+        -- Trimmed of every space character, so a reason of only spaces (an em space too) counts as none (Sol r3).
+        SELECT NULLIF(regexp_replace(e->>'price_change_reason',
+                 '^[\s\u00a0\u1680\u180e\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]+|[\s\u00a0\u1680\u180e\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]+$',
+                 '', 'g'), '') AS reason
           FROM jsonb_array_elements(v_items) AS x(e)
          WHERE jsonb_typeof(e) = 'object'
            AND jsonb_typeof(e->'price_change_reason') = 'string'
@@ -255,80 +280,6 @@ BEGIN
      WHERE ii.invoice_id = v_invoice_id
        AND v_before ? ii.id::text
        AND ii.unit_price_cents IS DISTINCT FROM (v_before->(ii.id::text)->>'price')::bigint;
-
-    -- 2. Sol r1: a line the editor added for a product on this sale (no order line) is a price change too. Sol r2: each
-    -- added line reads only its own item, so one reason covers one line: in order, the k-th added line of a product and
-    -- price takes the k-th unused item of that product and price that is not an order-linked line (the save writes the
-    -- lines in item order). It is unchanged when it was saved before (its item names that line) at the same price, or, when new, at the
-    -- price its product's order line on this invoice had (a split at that price), or at one of the product's order
-    -- prices when no order line of that product is on this invoice. A split from a repriced order line at another price
-    -- (back to booked too) is logged from that line's price.
-    IF v_order_id IS NOT NULL THEN
-      FOR v_added IN
-        SELECT ii.id, ii.product_id, ii.unit_price_cents, ii.quantity, ii.extended_cents,
-               COALESCE(NULLIF(btrim(p.product_name), ''), NULLIF(btrim(ii.description), ''), 'Product') AS product_name,
-               op.prices, op.from_booking,
-               (SELECT array_agg(DISTINCT (b.value->>'price')::bigint ORDER BY (b.value->>'price')::bigint)
-                  FROM jsonb_each(COALESCE(v_before, '{}'::jsonb)) AS b
-                 WHERE b.value->>'product_id' = ii.product_id::text) AS sibling_prices
-          FROM public.invoice_items ii
-          LEFT JOIN public.products p ON p.id = ii.product_id
-          JOIN LATERAL (
-            SELECT array_agg(DISTINCT round(oi.price_per_unit * 100)::bigint) AS prices,
-                   bool_or(oi.quote_item_id IS NOT NULL) AS from_booking
-              FROM public.order_items oi
-             WHERE oi.order_id = v_order_id AND oi.product_id = ii.product_id) op ON op.prices IS NOT NULL
-         WHERE ii.invoice_id = v_invoice_id
-           AND ii.order_item_id IS NULL
-           AND ii.product_id IS NOT NULL
-           AND ii.charge_type IS NULL
-           AND ii.quantity > 0
-         ORDER BY ii.sort_order, ii.id
-      LOOP
-        v_e := NULL;
-        v_n := NULL;
-        SELECT x.e, x.n INTO v_e, v_n
-          FROM jsonb_array_elements(v_items) WITH ORDINALITY AS x(e, n)
-         WHERE jsonb_typeof(x.e) = 'object'
-           AND NOT (x.n = ANY (v_used))
-           AND lower(regexp_replace(COALESCE(x.e->>'product_id', ''), '[^0-9A-Fa-f]', '', 'g'))
-               = replace(v_added.product_id::text, '-', '')
-           AND CASE WHEN (x.e->>'unit_price_cents') ~ '^\s*[0-9]{1,18}\s*$'
-                    THEN (x.e->>'unit_price_cents')::numeric = v_added.unit_price_cents END
-           AND NOT COALESCE(v_before ? (CASE WHEN (x.e->>'id') ~* '^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$'
-                                             THEN (x.e->>'id')::uuid::text END), false)
-         ORDER BY x.n
-         LIMIT 1;
-        IF v_n IS NOT NULL THEN
-          v_used := v_used || v_n;
-        END IF;
-        v_item_id := CASE WHEN jsonb_typeof(v_e) = 'object'
-                           AND (v_e->>'id') ~* '^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$'
-                          THEN (v_e->>'id')::uuid::text END;
-        v_old := NULL;
-        IF v_item_id IS NOT NULL AND v_before_added->v_item_id->>'product_id' = v_added.product_id::text THEN
-          v_old := (v_before_added->v_item_id->>'price')::bigint;
-          CONTINUE WHEN v_old = v_added.unit_price_cents;
-        ELSIF v_added.unit_price_cents = ANY (COALESCE(v_added.sibling_prices, ARRAY[]::bigint[])) THEN
-          CONTINUE;
-        ELSIF v_added.sibling_prices IS NOT NULL THEN
-          v_old := v_added.sibling_prices[1];
-        ELSIF v_added.unit_price_cents = ANY (v_added.prices) THEN
-          CONTINUE;
-        END IF;
-        v_reason := CASE WHEN jsonb_typeof(v_e) = 'object' AND jsonb_typeof(v_e->'price_change_reason') = 'string'
-                         THEN NULLIF(btrim(v_e->>'price_change_reason', E' \t\r\n\f' || chr(11) || chr(160)), '') END;
-        v_lines := v_lines || jsonb_build_array(jsonb_build_object(
-          'line_id', v_added.id, 'order_item_id', NULL, 'product_id', v_added.product_id,
-          'product_name', v_added.product_name, 'quantity', v_added.quantity,
-          'old_price_cents', v_old, 'new_price_cents', v_added.unit_price_cents,
-          'booked_price_cents', CASE WHEN v_added.unit_price_cents = ANY (v_added.prices) THEN v_added.unit_price_cents
-                                     ELSE v_added.prices[1] END,
-          'from_booking', COALESCE(v_added.from_booking, false),
-          'impact_cents', v_added.extended_cents - round(COALESCE(v_old, v_added.prices[1]) * v_added.quantity)::bigint,
-          'added_line', true, 'reason', v_reason));
-      END LOOP;
-    END IF;
 
     -- A new price that differs from the booked price needs a reason, up or down. A price put back to the booked price
     -- needs none. The refusal carries no cost (reps and Office never see cost, Mason 2026-10-15).
@@ -352,7 +303,7 @@ BEGIN
     END IF;
 
     -- Who, old, new and why: one append-only row per changed line (admin-only read). The impact is the line's billed
-    -- cents moved (for an added line, against its earlier price, else its booked price).
+    -- cents moved.
     INSERT INTO public.financial_audit_log (
       operation_type, entity_type, entity_id, actor_user_id, actor_role,
       old_values, new_values, total_impact_cents, description
@@ -363,14 +314,11 @@ BEGIN
              'product_id', l->'product_id', 'unit_price_cents', l->'old_price_cents'),
            jsonb_build_object('kind', 'price_change', 'unit_price_cents', l->'new_price_cents',
              'booked_price_cents', l->'booked_price_cents', 'from_booking', l->'from_booking',
-             'quantity', l->'quantity', 'added_line', COALESCE((l->>'added_line')::boolean, false), 'reason', l->'reason'),
+             'quantity', l->'quantity', 'reason', l->'reason'),
            (l->>'impact_cents')::bigint,
-           format('Price changed on %s%s: %s to $%s (%s $%s). Reason: %s',
+           format('Price changed on %s: $%s to $%s (%s $%s). Reason: %s',
              l->>'product_name',
-             CASE WHEN COALESCE((l->>'added_line')::boolean, false) AND l->>'old_price_cents' IS NOT NULL
-                  THEN ' (a line added on the invoice)' ELSE '' END,
-             CASE WHEN l->>'old_price_cents' IS NULL THEN 'a line added on the invoice'
-                  ELSE '$' || to_char((l->>'old_price_cents')::numeric / 100, 'FM999,999,990.00') END,
+             to_char((l->>'old_price_cents')::numeric / 100, 'FM999,999,990.00'),
              to_char((l->>'new_price_cents')::numeric / 100, 'FM999,999,990.00'),
              CASE WHEN (l->>'from_booking')::boolean THEN 'booked at' ELSE 'ordered at' END,
              to_char((l->>'booked_price_cents')::numeric / 100, 'FM999,999,990.00'),
@@ -1308,7 +1256,7 @@ BEGIN
   END IF;
   FOR v_pin IN
     SELECT * FROM (VALUES
-      ('public.save_invoice(jsonb,jsonb,text)', '65942ac995ebae4e029e85cb0a8fe03c'),
+      ('public.save_invoice(jsonb,jsonb,text)', 'a79683c650b800fd1a96fd90a969712d'),
       ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '583101c1540c5f4964c4aa0038595f99'),
       ('public._enforce_below_cost_line()', '94913d21a556ff3595ae588c1af4c1b4')
     ) AS t(sig, body_md5)

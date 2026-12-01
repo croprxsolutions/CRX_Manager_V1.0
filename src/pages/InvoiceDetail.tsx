@@ -142,57 +142,42 @@ function bookedPriceOf(row: Record<string, unknown>): Pick<LineItem, 'booked_pri
   };
 }
 
-/** The sale's prices per product, for a line the editor added for a product on the sale (no order line). */
-type OrderPrices = Record<string, { prices: number[]; fromBooking: boolean }>;
-
-/** The price a line is compared with: its order line's, or for an added line its product's on the sale. */
-function referencePrice(item: LineItem, orderPrices: OrderPrices): { booked: number; prices: number[]; fromBooking: boolean } | null {
-  if (item.charge_type) return null;
-  if (item.order_item_id) {
-    return item.booked_price_cents != null
-      ? { booked: item.booked_price_cents, prices: [item.booked_price_cents], fromBooking: Boolean(item.from_booking) }
-      : null;
-  }
-  const sale = item.product_id ? orderPrices[item.product_id] : undefined;
-  return sale && sale.prices.length > 0 ? { booked: sale.prices[0], prices: sale.prices, fromBooking: sale.fromBooking } : null;
+/** The price an order-linked line is compared with: its order line's (Taha, 1 Dec, Q3). Other lines have none. */
+function referencePrice(item: LineItem): { booked: number; fromBooking: boolean } | null {
+  if (item.charge_type || !item.order_item_id || item.booked_price_cents == null) return null;
+  return { booked: item.booked_price_cents, fromBooking: Boolean(item.from_booking) };
 }
 
 /**
- * Decisions 8 + 15: a line whose price now differs from its booked price, and from the price it was saved at, needs a
- * reason, up or down. A price put back to the booked price, or left at a price saved earlier, needs none. A line added
- * on the invoice for a product on the sale counts too (the server's rule, 20270412150000).
+ * Decisions 8 + 15: an order-linked line whose price now differs from its booked price, and from the price it was saved
+ * at, needs a reason, up or down. A price put back to the booked price, or left at a price saved earlier, needs none. A
+ * product on the order cannot be added as another line (Option A, Taha 1 Dec; the server refuses it).
  */
-function needsPriceReason(item: LineItem, orderPrices: OrderPrices): boolean {
-  const ref = referencePrice(item, orderPrices);
-  if (!ref || ref.prices.includes(item.unit_price_cents)) return false;
-  if (item.order_item_id) return item.saved_price_cents != null && item.unit_price_cents !== item.saved_price_cents;
-  return item.saved_price_cents == null || item.unit_price_cents !== item.saved_price_cents;
+function needsPriceReason(item: LineItem): boolean {
+  const ref = referencePrice(item);
+  if (!ref || item.unit_price_cents === ref.booked) return false;
+  return item.saved_price_cents != null && item.unit_price_cents !== item.saved_price_cents;
 }
 
 const PRICE_STALE_TOAST = 'A line price on this invoice changed since you opened it. Reload the invoice, then make your change again.';
+const OUT_OF_DATE_TOAST = 'This copy of CRX is out of date. Reload the invoice, then make your change again. Nothing was saved.';
+const ON_ORDER_TOAST = 'This product is already on the order. Change its price or quantity on its line. Nothing was saved.';
+const errorMessage = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '');
 
-/** The lines a PRICE_CHANGE_REASON_REQUIRED refusal names, or null for any other error. */
-function priceReasonRefusal(error: unknown): Array<{ lineId: string; productId: string; newPrice: number | null }> | null {
-  const message = String((error as { message?: unknown } | null)?.message ?? '');
+/** The line ids a PRICE_CHANGE_REASON_REQUIRED refusal names, or null for any other error. */
+function priceReasonRefusal(error: unknown): string[] | null {
+  const message = errorMessage(error);
   const marker = 'PRICE_CHANGE_REASON_REQUIRED:';
   if (!message.startsWith(marker)) return null;
   try {
-    const lines = (JSON.parse(message.slice(marker.length)) as {
-      lines?: Array<{ line_id?: unknown; product_id?: unknown; new_price_cents?: unknown }>;
-    }).lines ?? [];
-    return lines.map((line) => ({
-      lineId: String(line.line_id ?? ''),
-      productId: String(line.product_id ?? ''),
-      newPrice: typeof line.new_price_cents === 'number' ? line.new_price_cents : null,
-    }));
+    const lines = (JSON.parse(message.slice(marker.length)) as { lines?: Array<{ line_id?: unknown }> }).lines ?? [];
+    return lines.map((line) => String(line.line_id ?? ''));
   } catch {
     return [];
   }
 }
 
-// Sol r2: INVOICE_SCREEN_OUT_OF_DATE (a price change sent without the loaded price, an older screen) also means reload.
-const isPriceStale = (error: unknown) => /^(INVOICE_PRICE_STALE|INVOICE_SCREEN_OUT_OF_DATE)/
-  .test(String((error as { message?: unknown } | null)?.message ?? ''));
+const isPriceStale = (error: unknown) => errorMessage(error).startsWith('INVOICE_PRICE_STALE');
 
 
 /** What Record Payment validated: the only values the duplicate check reads and the save sends. */
@@ -407,8 +392,6 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
   // Parent order context
   const [parentOrder, setParentOrder] = useState<{ id: string; order_number: string; status?: string } | null>(null);
-  // Decisions 8 + 15: the sale's prices per product, for a line added on the invoice (no order line).
-  const [orderPrices, setOrderPrices] = useState<OrderPrices>({});
   // The invoice on screen, so a late save answer never marks the lines of another invoice opened since.
   const invoiceIdRef = useRef(id);
   useEffect(() => { invoiceIdRef.current = id; }, [id]);
@@ -813,7 +796,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
     // Fetch parent order for breadcrumb + related deliveries for cross-link
     if (data.order_id) {
-      const [orderRes, delRes, invRes, orderLinesRes] = await Promise.all([
+      const [orderRes, delRes, invRes] = await Promise.all([
         supabase
           .from('orders')
           .select('id, order_number, quote_id, status')
@@ -831,23 +814,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           .eq('order_id', data.order_id)
           .not('status', 'in', '("voided","cancelled")')
           .order('invoice_number'),
-        supabase
-          .from('order_items')
-          .select('product_id, price_per_unit, quote_item_id')
-          .eq('order_id', data.order_id),
       ]);
       if (isStale()) return;
       setParentOrder(orderRes.data as { id: string; order_number: string; status?: string } | null);
-      const prices: OrderPrices = {};
-      for (const row of (Array.isArray(orderLinesRes?.data) ? orderLinesRes.data : []) as Array<Record<string, unknown>>) {
-        const cents = dollarsToCents(row.price_per_unit);
-        const productId = typeof row.product_id === 'string' ? row.product_id : null;
-        if (cents == null || !productId) continue;
-        const entry = prices[productId] ?? (prices[productId] = { prices: [], fromBooking: false });
-        if (!entry.prices.includes(cents)) entry.prices.push(cents);
-        entry.fromBooking ||= Boolean(row.quote_item_id);
-      }
-      setOrderPrices(prices);
 
       // PR-07 follow-up: resolve driver names via profile_public_view.
       const delDriverIds = [...new Set(
@@ -888,7 +857,6 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       } else { setParentQuote(null); }
     } else {
       setParentOrder(null);
-      setOrderPrices({});
       setRelatedDeliveries([]);
       setSiblingInvoices([]);
       setParentQuote(null);
@@ -1342,7 +1310,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     // Decisions 8 + 15: a price that differs from the booked price needs a reason before anything is sent.
     const missingReason = items
       .map((it, idx) => ({ it, idx }))
-      .filter(({ it }) => !isComputedChargeLine(it.charge_type) && needsPriceReason(it, orderPrices) && !(it.price_change_reason ?? '').trim());
+      .filter(({ it }) => !isComputedChargeLine(it.charge_type) && needsPriceReason(it) && !(it.price_change_reason ?? '').trim());
     if (missingReason.length > 0) {
       const missing = new Set(missingReason.map(({ idx }) => idx));
       setItems((prev) => prev.map((it, idx) => (missing.has(idx) ? { ...it, price_reason_error: true } : it)));
@@ -1409,7 +1377,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           quoted_price_cents: it.quoted_price_cents,
           charge_type: it.charge_type,
           // Decisions 8 + 15: the reason travels on its own line, only when the price differs from the booked one.
-          ...(needsPriceReason(it, orderPrices) ? { price_change_reason: (it.price_change_reason ?? '').trim() } : {}),
+          ...(needsPriceReason(it) ? { price_change_reason: (it.price_change_reason ?? '').trim() } : {}),
           // Sol r1: the price this order-linked line had when the screen loaded, so a save from an older view is refused.
           ...(it.id && it.order_item_id && it.saved_price_cents != null ? { loaded_price_cents: it.saved_price_cents } : {}),
         }));
@@ -1455,7 +1423,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           initialReason: (detail) => {
             const names = new Set((detail?.lines ?? []).map((line) => line.product_name).filter(Boolean));
             if (detail?.product_name) names.add(detail.product_name);
-            return [...new Set(items.filter((it) => needsPriceReason(it, orderPrices)
+            return [...new Set(items.filter((it) => needsPriceReason(it)
               && names.has(it.product_name || it.description))
               .map((it) => (it.price_change_reason ?? '').trim()).filter(Boolean))].join('; ') || null;
           },
@@ -1479,13 +1447,21 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             toast('error', PRICE_STALE_TOAST);
             return 'blocked';
           }
+          // Sol r3: an older copy of CRX sent no loaded price; Option A: a product already on the order was added.
+          if (errorMessage(error).startsWith('INVOICE_SCREEN_OUT_OF_DATE')) {
+            toast('error', OUT_OF_DATE_TOAST);
+            return 'blocked';
+          }
+          if (errorMessage(error).startsWith('PRODUCT_ALREADY_ON_ORDER')) {
+            toast('error', ON_ORDER_TOAST);
+            return 'blocked';
+          }
           const refusedLines = priceReasonRefusal(error);
           if (refusedLines) {
             if (invoiceIdRef.current !== savingInvoiceId) return 'blocked';
-            const refused = (it: LineItem) => refusedLines.some((line) => (it.id && line.lineId === it.id)
-              || (!it.order_item_id && line.productId === it.product_id && line.newPrice === it.unit_price_cents));
+            const refused = (it: LineItem) => Boolean(it.id) && refusedLines.includes(it.id as string);
             // A refused line this screen does not see as changed means the invoice moved on since it loaded.
-            if (!items.some((it) => refused(it) && needsPriceReason(it, orderPrices))) {
+            if (!items.some((it) => refused(it) && needsPriceReason(it))) {
               toast('error', PRICE_STALE_TOAST);
               return 'blocked';
             }
@@ -2761,8 +2737,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                     const name = item.product_name || item.description;
                     // Decisions 8 + 15: the reason box shows once the price box is left (not on each keystroke) and
                     // stays while it holds text.
-                    const ref = referencePrice(item, orderPrices);
-                    const showWhy = rowEditable(item) && !item.billing_line_id && needsPriceReason(item, orderPrices)
+                    const ref = referencePrice(item);
+                    const showWhy = rowEditable(item) && !item.billing_line_id && needsPriceReason(item)
                       && (item.price_draft == null || (item.price_change_reason ?? '') !== '');
                     const lineColumns = 4 + (showVendors ? 1 : 0) + (hasTotes ? 1 : 0);
                     return (

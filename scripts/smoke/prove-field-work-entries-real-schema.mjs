@@ -126,7 +126,8 @@ function stagingTailMigrations(stagingHead) {
   assert.equal(afterCandidate.length, 0,
     `origin/staging has migration(s) after ${CANDIDATE}; restamp 2.2 after the current staging tail: ${afterCandidate.join(', ')}`);
   const branchDelta = git(['diff', '--name-status', 'HEAD', stagingHead, '--', 'supabase/migrations'])
-    .split(/\r?\n/).filter(Boolean).filter((x) => path.basename(x.slice(1).trim()) !== BASE);
+    // Branch-only migrations (2.1, 2.2) show as D from HEAD to staging; only staging-side changes must equal the tail.
+    .split(/\r?\n/).filter(Boolean).filter((x) => !x.startsWith('D'));
   assert.deepEqual(branchDelta.map((x) => x.slice(1).trim()).sort(), tail.sort(),
     'staging migration changes do not match the replayable staging tail');
   return tail;

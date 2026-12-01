@@ -2939,7 +2939,6 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'send_direct_order_credit_notice', // 20270315150000. Prune once generated types cover this RPC.
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
-  'notify_saved_delivery_completion', // 20270315140000. Prune once generated types cover this RPC.
   // 20270405120000 (field loads candidate): keyed writers are not in generated live types yet.
   // Prune each entry once the generated types cover its current signature.
   'confirm_field_load',

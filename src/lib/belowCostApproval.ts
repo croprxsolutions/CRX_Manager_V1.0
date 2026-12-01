@@ -123,14 +123,6 @@ export function parseBelowCostApprovalError(error: unknown): BelowCostApprovalEr
 }
 
 const APPROVAL_NOTE_PREFIX = 'Below-cost approved:';
-const SHOWN_MARKER = / \[shown:[0-9a-f]{32}\]$/;
-
-// The database reads the first approval line, so an older one left in the notes would win over this one (#2617).
-function appendApprovalNote(notes: unknown, reason: string): string {
-  const base = typeof notes === 'string' ? stripBelowCostApprovalNote(notes) ?? '' : '';
-  const marker = `${APPROVAL_NOTE_PREFIX} ${reason.replace(/\s+/g, ' ').trim()}`;
-  return base ? `${base}\n${marker}` : marker;
-}
 
 function addReasonToJson(value: unknown, reason: string): unknown {
   if (Array.isArray(value)) {
@@ -180,19 +172,16 @@ export function withBelowCostReason<T extends Record<string, unknown>>(
   args: T,
   reason: string | null,
 ): T {
-  if (!reason) {
-    // An older approval line already in the notes would be read as an approval nobody was shown (#2617).
-    const notesOperation = operation === 'create_direct_order' || operation === 'bulk_import_order';
-    return notesOperation && typeof args.p_notes === 'string' && args.p_notes.includes(APPROVAL_NOTE_PREFIX)
-      ? { ...args, p_notes: stripBelowCostApprovalNote(args.p_notes) } as T
+  if (operation === 'create_direct_order' || operation === 'bulk_import_order') {
+    // Order notes are saved where sales reps read them, so the reason (and its shown-list marker) travels in its own
+    // argument, and an older approval line is dropped from the notes so it cannot approve anything (#2742).
+    const notes = typeof args.p_notes === 'string' && args.p_notes.includes(APPROVAL_NOTE_PREFIX)
+      ? { ...args, p_notes: stripBelowCostApprovalNote(args.p_notes) }
       : args;
+    return (reason ? { ...notes, p_below_cost_reason: reason } : notes) as T;
   }
+  if (!reason) return args;
   switch (operation) {
-    case 'create_direct_order':
-    case 'bulk_import_order':
-      // The notes are saved where sales reps read them, and a stored fingerprint would let them test guesses at the
-      // admin-only cost, so these two send the reason unbound (old behaviour) until the database takes it apart (#2617).
-      return { ...args, p_notes: appendApprovalNote(args.p_notes, reason.replace(SHOWN_MARKER, '')) } as T;
     case 'create_rush_order':
     case 'update_order_items':
     case 'price_order':

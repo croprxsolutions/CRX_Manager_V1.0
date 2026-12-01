@@ -93,7 +93,7 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 vi.mock('../lib/notificationTriggers', () => ({
-  notifyDeliveryRemainder: vi.fn(), notifyDeliveryCompleted: mockNotifyCompleted,
+  notifySavedDeliveryCompletion: mockNotifyCompleted,
 }));
 vi.mock('../lib/connectivity', () => ({ hasSignal: () => Promise.resolve(true), NO_SIGNAL_MESSAGE: 'no signal' }));
 vi.mock('../lib/deliveryPdf', () => ({ downloadDeliveryPdf: vi.fn() }));

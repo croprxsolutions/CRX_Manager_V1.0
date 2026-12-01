@@ -1,0 +1,84 @@
+## 2026-11-29 — Field loads and stock (slice 2.1): follow-ups left for later slices
+
+**Severity:** LOW–MED. **Area:** field application loads and stock (`20270405120000_field_loads_and_stock.sql`). **Status:** OPEN.
+**Owner:** field application lanes (2.2, 2.5, 2.7, office lane); items marked Taha need him. **Tracked:** the slice 2.1 PR, "Follow-ups" section.
+
+None of these is live: the release switch `field_batch_stock_enabled` stays off in production, and batch jobs cannot be created until it is on.
+
+- **MED, pre-existing: `complete_job` replay and denied pages.** A keyed retry of `complete_job` returns before the role and Jobs-page check, as the deployed function already did. 2.1 adds only the batch refusal.
+- **MED, pre-existing: sales-rep retry after a product cost change.** A sales rep's new-job retry can be refused as "changed" if a product cost changed between the first try and the retry, as the deployed `save_job` already did.
+- **MED, slice 2.2: correction after a work entry.** Work entries do not exist yet. 2.2 adds the rule (crew refused, admin allowed).
+- **MED, follow-on PR: customer drop-off stock (Part B).** Grower-supplied product left at a CRX site is not tracked as stock yet (#2738).
+- **LOW: one false "changed since loaded" after apply.** The job edit version hash changes once when the migration applies, so a job page left open across the apply asks for one reload.
+- **LOW: regenerate `src/types/supabase.ts` after apply,** then add the deferred crew-view columns in the crew screen lane.
+- **LOW, office lane: the Customer vendor shows in office vendor pickers.** It is refused on purchase orders and bills, but the pickers still list it.
+- **MED: re-check readers under the "Normal CRX sale" rule (#2738).** Dispatch, shortfall, Load-Out (`get_load_out_snapshot` counts orders only, not open field-job needs) and job-to-invoice transfer should be re-read now that only Customer lines skip CRX stock.
+- **MED, slice 2.7 with Taha: `transfer_job_to_invoice` batch guard.** Batch jobs cannot reach completed in 2.1, so the transfer cannot run on them yet. 2.7 must route batch billing through field review together with Taha.
+- **MED, slices 2.5 and 2.7: field-review close must set the review marker** that the batch completion guard checks, or batch jobs can never close.
+- **LOW, at apply time: check live data.** Count live purchase orders whose text says "customer" and confirm the migration high-water mark before applying.
+
+Sol round 2 (2026-11-30, clean) notes, none blocking:
+
+- **MED, slice 2.5: batch blend-ticket application records check the Jobs page only.** Mason's rule (2026-11-30): require BOTH the Jobs and Blend Tickets pages.
+- **MED, own follow-up PR (Mason 2026-11-30): reordering two lines of the same product can swap their saved costs** (what CRX paid, not the customer price).
+- **MED: count units ("Ea", "Unit") are not refused on load inputs;** no screen sends them today.
+- **SKIPPED by Mason (2026-11-30): a brand-new product's first load can race an admin unit change in the same moment;** the unit-history guard closes it after the first movement.
+- **MED: the carried-mix concentration in the load summary uses fresh gallons only;** review display, stock is right (slice 2.5).
+- **MED: the mixer picker hides a carry whose job was invoiced, but confirm still takes it** (mixer screen).
+- **MED: two confirmations on one rig at the same instant can pick the wrong latest load for a carry.**
+- **MED: extra unplanned products do not raise the mix-differs flag;** they are still saved and drawn (slice 2.5 review checks).
+- **MED: a load line drawn from two warehouses cannot be corrected** (refused and rolled back).
+- **MED: adding the same product in an equivalent unit (fl oz after gal) is refused as a duplicate** (refused and rolled back).
+- **MED, at apply time: apply in a quiet window;** a job save during the apply can deadlock and one side retries, nothing half-commits.
+- **LOW: the stock ledger popup leaves the reference column blank for field-load rows** (office lane).
+
+New in Sol round 3 (2026-11-30, clean), none blocking:
+
+- **MED: a correction sent without its line ID can pick the wrong earlier line** when the same product has a CRX line and a Customer line at different rates and warehouses, so stock can be credited to the wrong source. The field screens should always send the line ID; the database should refuse the ambiguous case (slice 2.2 or the mixer screen).
+- **MED: a correction sent without its line ID drops the recipe-line link** on the new revision (same fix as above).
+- **MED: adding product to a load after its leftover was carried into the next load changes the next load's mix readout** (review display; stock is right).
+- **MED: a confirmation waiting for the rig lock does not recheck that the applicator is still active** when it resumes.
+- **MED, office lane: the Customer vendor can be added to a product in Product Master** and become its preferred supplier while batch mode is off.
+- **MED, at release: the frontend needs this migration applied first** (it reads `stock_path` and the new chemical columns). The release flow already applies migrations before the code merges.
+- **LOW: `Job.stock_path` is required in the type, but the crew read leaves it out.**
+
+Mason, 2026-11-30, on the Sol round 2 notes: also skipped the archived-vendor reuse note (per-job rule, settled at Luna r2). The apply-in-a-quiet-window note stays in the PR's release steps. A batch blend-ticket record filed before any load now warns (decision-log 2026-11-30-pr2769).
+
+New in Sol round 5 (2026-11-30, clean), none blocking:
+
+- **MED, before the switch is turned on: the current job editor does not send `chemicals_source_aware`,** so a new-job save would fail with the batch switch on. The switch stays off until the field screens ship (slice 2 release batch).
+- **MED: a correction can move a draw to a different warehouse** when the request's warehouse differs from the confirmed snapshot (the mixer screen should send the snapshot warehouse; the database should prefer it).
+- **MED, mixer screen: the first-load picker has no planned mix for a mixer not assigned to the job,** because crew access can hide that job's recipe lines.
+- **MED: the carry preview and confirmation can pick different loads** when an older load has an unclaimed carry and the newest ran dry.
+- **MED, slice 2.2: a first load leaves a scheduled job as scheduled** (it should move to in progress).
+- **MED: load reads check the job's own invoice but not an invoice linked through its blend ticket,** and a changed retry checks its receipt before rechecking load access.
+- **LOW: the migration's two file-wide review exemption markers cover every function in the file;** narrow them when the file is next edited.
+
+## Taha review of a46ae0e (2026-11-30)
+
+- **Fixed here (MED 1):** `complete_job` now takes the PO/stock advisory lock before its hold-sync trigger locks stock rows, so a booking completion cannot deadlock with PO receiving or a batch load. Proof case `T1-receive-vs-booking-completion` forces the overlap 10 times.
+- **Open before the switch turns on (MED 2, switch-on only):** after a load, a batch job's `job` hold and the purchasing plan still count the full planned demand while on-hand has already dropped, so the plan can re-buy what was loaded until field review closes the job (2.5/2.7). Needs either load-aware holds and demand, or Mason's explicit acceptance. Does not affect production while `field_batch_stock_enabled` is off.
+- **Stamp (LOW 3):** below staging's newest; merge-time restamp per ship.md 4b.
+
+## Sol round 6 (2026-11-30, head 83f4ba472): clean, MED notes
+
+No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or sharpened items for the 2.2-2.7 slices:
+- batch application record checks Jobs only, not Blend Tickets (already planned for 2.5: both pages)
+- changed-key retry on a load writer can return the saved response before the load-scope check
+- tablet load reader ignores live invoices linked through blend tickets (writers refuse correctly)
+- load writers check eligibility before waiting for the rig lock
+- carry composition divides by fresh gallons only; a consumed carry's composition follows later adds to its source
+- leftover picker and confirmation can choose different sources; rig order uses transaction start time
+- an all-carry load (no fresh input) is refused
+- correction matching: CRX vs Customer rows at different warehouses, warehouse override on a matched snapshot, and a two-warehouse line refused
+- top-up merge compares raw unit spelling; the dry-product check uses raw spelling, conversion uses normalized
+- an unplanned extra product does not raise `MIX_DIFFERS_FROM_RECIPE`
+- the blend-ticket warning treats a load corrected to zero as a load
+- the purchasing plan counts loaded demand again (same as Taha's MED 2, open before the switch turns on)
+- turning the switch on needs the Job Detail screen to send `chemicals_source_aware` (slice 2.3+)
+- the proof skips later-stamped staging migrations until the merge-time restamp
+
+## Sol round 7 (2026-11-30, head 65e6ceaf8)
+
+- **Fixed here (HIGH):** a sales rep could file another salesperson's approved batch blend ticket as an application record (which then locks that ticket). The batch path now applies the invoice rule from `20261015130000`: a rep files only their own or an unassigned ticket; admins are unrestricted. Proof case `R7-rep-own-ticket`.
+- **Pre-existing, follow-up:** the deployed `at_completion` path (`_create_app_record_from_bt_replay_impl_20261015`) still admits any admin or sales rep with no own-name test. Not changed here, because it is the deployed body this PR pins.

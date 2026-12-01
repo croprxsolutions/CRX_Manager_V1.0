@@ -1,4 +1,4 @@
--- 20270316160000: field loads are the only stock-taking event for batch-path jobs.
+-- 20270405120000: field loads are the only stock-taking event for batch-path jobs.
 -- Contract: docs/plans/field-application/CONTRACT-batch-stock.md, including D1-D5 and R1-R12.
 -- ROLLBACK: stop creating batch jobs by setting the switch to false. Once a batch job exists,
 -- reverting the migration is unsupported because it would restore completion-time deductions.
@@ -213,7 +213,7 @@ COMMENT ON COLUMN public.job_chemicals.customer_supplied IS
   'On at_completion jobs this remains the free grower-supplied tick. On batch jobs it is derived from the source vendor and is true only for the protected Customer vendor.';
 
 COMMENT ON COLUMN public.jobs.stock_path IS
-  'Immutable stock treatment chosen at job insert from field_batch_stock_enabled: at_completion or batch (20270316160000).';
+  'Immutable stock treatment chosen at job insert from field_batch_stock_enabled: at_completion or batch (20270405120000).';
 COMMENT ON COLUMN public.job_chemicals.source_vendor_id IS
   'Source label for a field product; on batch jobs NULL means CRX stock, the protected Customer vendor means customer-supplied, and any other vendor is a normal CRX sale.';
 
@@ -471,7 +471,7 @@ ALTER VIEW public.job_chemicals_crew OWNER TO postgres;
 REVOKE ALL ON public.job_chemicals_crew FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.job_chemicals_crew TO authenticated, service_role;
 COMMENT ON VIEW public.job_chemicals_crew IS
-  'Crew read path: job_chemicals without price_per_unit_cents or cost_per_unit_cents; source_vendor_id is included and source_label uses the current vendor name (20270316160000).';
+  'Crew read path: job_chemicals without price_per_unit_cents or cost_per_unit_cents; source_vendor_id is included and source_label uses the current vendor name (20270405120000).';
 
 CREATE TABLE public.field_loads (
   id uuid PRIMARY KEY,
@@ -771,6 +771,8 @@ DECLARE
   v_previous_input public.field_load_inputs%ROWTYPE;
   v_previous_match_count integer;
   v_previous_candidate_count integer;
+  v_previous_match_mode text;
+  v_previous_by_warehouse boolean;
   v_source_snapshot boolean := false;
   v_merged_add boolean;
   v_line record;
@@ -839,7 +841,10 @@ BEGIN
          AND i.rate_per_acre IS NOT DISTINCT FROM v_rate
          AND i.rate_unit IS NOT DISTINCT FROM v_rate_unit
          AND NOT i.is_carried_in;
+      v_previous_match_mode := 'rate';
+      v_previous_by_warehouse := false;
       IF v_previous_match_count = 0 THEN
+        v_previous_match_mode := 'any';
         SELECT count(*)::integer INTO v_previous_match_count
           FROM public.field_load_inputs i
          WHERE i.revision_id = v_previous_revision_id
@@ -850,6 +855,7 @@ BEGIN
       END IF;
       IF v_previous_match_count > 1 AND NULLIF(v_item->>'warehouse_id', '') IS NOT NULL THEN
         v_previous_candidate_count := v_previous_match_count;
+        v_previous_by_warehouse := true;
         SELECT count(*)::integer INTO v_previous_match_count
           FROM public.field_load_inputs i
          WHERE i.revision_id = v_previous_revision_id
@@ -857,6 +863,9 @@ BEGIN
            AND (v_requested_job_id IS NULL OR i.originating_job_id IS NOT DISTINCT FROM v_requested_job_id)
            AND i.substitute_for IS NULL
            AND i.warehouse_id = (v_item->>'warehouse_id')::uuid
+           -- Taha MED 4: narrow the rate-matched set by warehouse; never widen past the rate.
+           AND (v_previous_match_mode = 'any' OR (i.rate_per_acre IS NOT DISTINCT FROM v_rate
+                AND i.rate_unit IS NOT DISTINCT FROM v_rate_unit))
            AND NOT i.is_carried_in;
         IF v_previous_match_count = 0 THEN
           v_previous_match_count := v_previous_candidate_count;
@@ -872,11 +881,10 @@ BEGIN
            AND (v_requested_job_id IS NULL OR i.originating_job_id IS NOT DISTINCT FROM v_requested_job_id)
            AND i.substitute_for IS NULL
            AND NOT i.is_carried_in
-         ORDER BY (NULLIF(v_item->>'warehouse_id', '') IS NOT NULL
-                   AND i.warehouse_id = (v_item->>'warehouse_id')::uuid) DESC,
-                  (i.rate_per_acre IS NOT DISTINCT FROM v_rate
-                   AND i.rate_unit IS NOT DISTINCT FROM v_rate_unit) DESC
-         LIMIT 1;
+           -- Codex P2 (717dfd3cf): pick the one snapshot the count above validated, never another source.
+           AND (v_previous_match_mode = 'any' OR (i.rate_per_acre IS NOT DISTINCT FROM v_rate
+                AND i.rate_unit IS NOT DISTINCT FROM v_rate_unit))
+           AND (NOT v_previous_by_warehouse OR i.warehouse_id = (v_item->>'warehouse_id')::uuid);
         v_source_snapshot := true;
       END IF;
     ELSIF v_revision_kind = 'correct' AND v_previous_revision_id IS NOT NULL AND v_line_id IS NOT NULL THEN
@@ -2108,6 +2116,9 @@ BEGIN
       RAISE EXCEPTION 'BATCH_JOB_COMPLETION_FORBIDDEN: batch jobs close through field review';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtext('next_application_record_number'));
+    -- Taha review (a46ae0e) MED: take the PO/stock lock before the hold-sync trigger locks any stock
+    -- row, so receiving (73492009, then rows) and loads cannot invert against this completion.
+    PERFORM pg_advisory_xact_lock(73492009);
   END IF;
   PERFORM set_config('crx.complete_job_rpc', p_job_id::text, true);
   v_result := public._complete_job_replay_impl_20261015(p_job_id, p_applied_info, p_performed_by, p_idempotency_key);
@@ -2195,6 +2206,12 @@ BEGIN
       AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false)))) THEN
     RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales role with jobs access required for batch blend tickets';
   END IF;
+  -- Sol r7 HIGH: same own-name rule as create_invoice_from_blend_ticket (20261015130000): a rep files
+  -- only their own or an unassigned ticket; admins unrestricted.
+  IF v_ticket.salesman_id IS NOT NULL AND v_ticket.salesman_id IS DISTINCT FROM v_actor
+     AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = v_actor AND p.is_active AND p.role = 'admin') THEN
+    RAISE EXCEPTION 'SALESMAN_SCOPE_DENIED: this blend ticket belongs to another salesperson';
+  END IF;
   IF v_ticket.review_status <> 'approved' THEN
     RAISE EXCEPTION 'Blend ticket must be approved. Current status: %', v_ticket.review_status;
   END IF;
@@ -2245,7 +2262,10 @@ BEGIN
    WHERE btf.blend_ticket_id = p_blend_ticket_id ORDER BY btf.sort_order;
   INSERT INTO public.activity_feed(event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
   VALUES ('application_record_created',
-    'Application record ' || v_record_number || ' (' || v_record_id::text || ') created from blend ticket ' || v_ticket.ticket_number || ' (batch path; no inventory deducted)',
+    'Application record ' || v_record_number || ' (' || v_record_id::text || ') created from blend ticket ' || v_ticket.ticket_number || ' (batch path; no inventory deducted)'
+      -- Mason 2026-11-30 (Sol r4 HIGH, "warn now"): saved, but say when no load has taken this job's stock yet.
+      || CASE WHEN NOT EXISTS (SELECT 1 FROM public.field_load_jobs flj WHERE flj.job_id = v_job_id)
+              THEN '; warning: no field load entered yet for this job' ELSE '' END,
     v_actor, 'blend_ticket', p_blend_ticket_id, v_ticket.customer_id);
   PERFORM public.save_idempotency(p_idempotency_key, 'create_app_record_from_bt', to_jsonb(v_record_ids));
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'create_app_record_from_bt', v_fingerprint);

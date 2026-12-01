@@ -9,6 +9,7 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CRXMap from '../components/map/CRXMap';
+import MeasureTool from '../components/map/MeasureTool';
 import DrawLayer, { type DrawnPolygon } from '../components/map/DrawLayer';
 import AddressSearch from '../components/map/AddressSearch';
 import FieldBoundaryLayer from '../components/map/FieldBoundaryLayer';
@@ -230,6 +231,9 @@ function FieldSetupPage() {
   const [hasSavedBoundary, setHasSavedBoundary] = useState(false);
   const [mapCenter, setMapCenter] = useState<[number, number] | undefined>(undefined);
   const [mapZoom, setMapZoom] = useState<number | undefined>(undefined);
+  const [initialBounds, setInitialBounds] = useState<ReturnType<typeof computeBounds>>(null);
+  const [cameraTarget, setCameraTarget] = useState<{ center: [number, number]; zoom: number } | null>(null);
+  const [mapSearchFocused, setMapSearchFocused] = useState(false);
   const [overlayMapCenter, setOverlayMapCenter] = useState<[number, number]>([-89, 40]);
   const [otherFields, setOtherFields] = useState<FieldsGeojsonRow[]>([]);
   const [showOtherFieldBoundaries, setShowOtherFieldBoundaries] = useState(() => {
@@ -247,6 +251,7 @@ function FieldSetupPage() {
   const [csbLookupLoading, setCsbLookupLoading] = useState(false);
   const [pendingCsbFeature, setPendingCsbFeature] = useState<CsbFeature | null>(null);
   const [isBoundaryDrawing, setIsBoundaryDrawing] = useState(false);
+  const [measuring, setMeasuring] = useState(false);
   const csbLookupRequestRef = useRef(0);
 
   // Owner (customer) name shown by the owner search picker
@@ -259,11 +264,6 @@ function FieldSetupPage() {
   const [fsaOpen, setFsaOpen] = useState(false);
   const [billingOpen, setBillingOpen] = useState(false);
 
-  // Auto-zoom to existing boundary
-  const initialBounds = useMemo(() => {
-    if (!boundaryGeoJSON) return null;
-    return computeBounds([JSON.stringify(boundaryGeoJSON.geometry)]);
-  }, [boundaryGeoJSON]);
 
   const legalLookupPoint = useMemo(() => {
     const geometry = drawnPolygons[0]?.polygon ?? boundaryGeoJSON;
@@ -288,7 +288,7 @@ function FieldSetupPage() {
   );
 
   const canManageObstacles = profile?.role === 'admin' || profile?.role === 'sales_rep';
-  const markerPlacementAllowed = canManageObstacles && canEnterObstacleMode(isBoundaryDrawing) && !adoptCsbMode && !saving;
+  const markerPlacementAllowed = canManageObstacles && canEnterObstacleMode(isBoundaryDrawing) && !adoptCsbMode && !saving && !measuring;
   const markerField = id && !isNew && field.id === id ? { id, name: field.field_name || 'this field' } : null;
   const { forField, refresh: refreshMarkers, revokeField, forgetDeletedMarker } = useFieldMarkers(profile?.id, markerField ? [markerField.id] : []);
   const editor = useFieldMarkerEditor(profile?.id ?? '', canManageObstacles, forField, refreshMarkers,
@@ -425,6 +425,7 @@ function FieldSetupPage() {
         return false;
       }
       const geoRows = assertRpcResult<Array<{ boundary_geojson?: string; centroid_geojson?: string }>>(geoData, 'get_field_geojson');
+      setInitialBounds(null);
       if (geoRows && geoRows.length > 0) {
         const geo = geoRows[0];
         if (geo.boundary_geojson) {
@@ -433,6 +434,7 @@ function FieldSetupPage() {
             if (isBoundaryGeometry(parsed)) {
               loadedBoundary = { type: 'Feature', properties: {}, geometry: parsed };
               setBoundaryGeoJSON(loadedBoundary);
+              setInitialBounds(computeBounds([JSON.stringify(parsed)]));
             }
             if (geo.centroid_geojson) {
               const centroid = JSON.parse(geo.centroid_geojson);
@@ -982,10 +984,6 @@ function FieldSetupPage() {
       });
     }
     if (initialLoadDone.current) { setGeometryDirty(true); setIsDirty(true); }
-    if (polygons.length > 0) {
-      const center = turfCentroid(polygons[0].polygon);
-      setMapCenter([center.geometry.coordinates[0], center.geometry.coordinates[1]]);
-    }
   }, []);
 
   const checkCsbOverlap = useCallback((polygons: DrawnPolygon[]) => {
@@ -1052,8 +1050,7 @@ function FieldSetupPage() {
 
   // Address search handler — fly map to selected location
   const handleAddressSelect = useCallback((lng: number, lat: number) => {
-    setMapCenter([lng, lat]);
-    setMapZoom(16);
+    setCameraTarget({ center: [lng, lat], zoom: 16 });
   }, []);
 
   const clearCsbPreview = useCallback(() => {
@@ -1132,6 +1129,7 @@ function FieldSetupPage() {
   }, [checkCsbOverlap, clearCsbPreview, drawnPolygons, handlePolygonsChange, pendingCsbFeature, saving, toast]);
 
   const handleMapClick = (longitude: number, latitude: number) => {
+    if (measuring) return; // MeasureTool owns map taps while it is on
     if (adoptCsbMode) {
       void handleCsbMapClick(longitude, latitude);
       return;
@@ -1581,7 +1579,7 @@ function FieldSetupPage() {
                         size="sm"
                         icon={adoptCsbMode ? <X className="h-4 w-4" /> : <MousePointerSquareDashed className="h-4 w-4" />}
                         onClick={handleCsbModeToggle}
-                        disabled={isBoundaryDrawing || !!editor.draft}
+                        disabled={isBoundaryDrawing || !!editor.draft || measuring}
                         title={editor.draft ? 'Close the marker editor to adopt a boundary' : undefined}
                       >
                         {adoptCsbMode ? 'Cancel USDA' : 'Adopt USDA boundary'}
@@ -1609,12 +1607,15 @@ function FieldSetupPage() {
             <CRXMap
               center={mapCenter}
               zoom={mapZoom}
+              cameraTarget={cameraTarget}
               bounds={initialBounds}
               showLocateMe
+              showFollowMe
+              followMePaused={mapSearchFocused || isBoundaryDrawing || measuring || editor.placing || adoptCsbMode}
               showLayerToggle
               onMapMoveEnd={handleMapMoveEnd}
               onMapClick={handleMapClick}
-              className={`h-[400px] w-full ${isBoundaryDrawing ? 'crx-field-setup-drawing' : ''} ${editor.placing || adoptCsbMode ? 'cursor-crosshair' : ''}`}
+              className={`h-[400px] w-full ${isBoundaryDrawing ? 'crx-field-setup-drawing' : ''} ${editor.placing || adoptCsbMode || measuring ? 'cursor-crosshair' : ''}`}
             >
               {showOtherFieldBoundaries && (
                 <FieldBoundaryLayer fields={nearbyOverlayFields} showLabels />
@@ -1634,15 +1635,19 @@ function FieldSetupPage() {
                   />
                 </Source>
               )}
-              <AddressSearch onSelect={handleAddressSelect} />
+              <AddressSearch onSelect={handleAddressSelect} onFocusChange={setMapSearchFocused} />
+              <MeasureTool
+                disabled={isBoundaryDrawing || !!editor.draft || editor.placing || adoptCsbMode || saving}
+                onActiveChange={setMeasuring}
+              />
               <DrawLayer
                 initialPolygons={drawnPolygons}
                 onPolygonsChange={handlePolygonsChange}
                 allowRemoveSinglePart={canRemoveSingleBoundary(hasSavedBoundary)}
-                disabled={!!editor.draft || adoptCsbMode}
+                disabled={!!editor.draft || adoptCsbMode || measuring}
                 onDrawingStateChange={setIsBoundaryDrawing}
               />
-              <FieldObstacleLayer obstacles={obstaclesForMap} interactive={!editor.placing && !adoptCsbMode && !isBoundaryDrawing} />
+              <FieldObstacleLayer obstacles={obstaclesForMap} interactive={!editor.placing && !adoptCsbMode && !isBoundaryDrawing && !measuring} />
             </CRXMap>
             {adoptCsbMode && (
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">

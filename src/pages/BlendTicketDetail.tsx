@@ -34,6 +34,7 @@ import { withBelowCostReason } from '../lib/belowCostApproval';
 import type { BlendTicket, BlendTicketProduct, BlendTicketImage, Product, Field, UnitConversion } from '../types';
 import JobSearchPicker from '../components/jobs/JobSearchPicker';
 import { jobSearchLabel } from '../lib/recordLabels';
+import { batchAppRecordLoadWarning } from '../lib/jobSourcedFrom';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import UnitSelect from '../components/blendtickets/UnitSelect';
 import { useTicketWeights } from '../components/blendtickets/useTicketWeights';
@@ -877,17 +878,22 @@ export function BlendTicketDetail() {
         // (line, product, why it is $0, its cost, and the rate/acres/per-acre-price basis); if any
         // changed meanwhile the database refuses
         // (BELOW_COST_APPROVAL_STALE) instead of billing lines the admin never saw.
-        const { data, error } = await runWithBelowCostApproval((reason, detail) =>
-          supabase.rpc('create_invoice_from_blend_ticket', withBelowCostReason('create_invoice_from_blend_ticket', {
-            p_blend_ticket_id: ticket.id,
-            p_created_by: profile.id,
-            p_idempotency_key: key,
-            ...(reason ? {
-              p_approved_zero_lines: (detail?.zero_lines ?? []).map(({ line_id, product_id, kind, cost_cents, basis }) => ({
-                line_id, product_id, kind, cost_cents, basis,
-              })),
-            } : {}),
-          }, reason)));
+        // #2743: a ticket with $0 lines and other below-cost lines asks again with a list of every line, which
+        // carries no $0 list, so later retries in this click keep sending the $0 lines the first window approved.
+        type ApprovalDetail = Parameters<Parameters<typeof runWithBelowCostApproval>[0]>[1];
+        let approvedZeroLines: NonNullable<ApprovalDetail>['zero_lines'] = [];
+        const zeroLinesToSend = (detail: ApprovalDetail) => {
+          if (detail?.zero_lines?.length) approvedZeroLines = detail.zero_lines;
+          return approvedZeroLines.map(({ line_id, product_id, kind, cost_cents, basis }) => ({
+            line_id, product_id, kind, cost_cents, basis,
+          }));
+        };
+        const { data, error } = await runWithBelowCostApproval((reason, detail) => supabase.rpc('create_invoice_from_blend_ticket', withBelowCostReason('create_invoice_from_blend_ticket', {
+          p_blend_ticket_id: ticket.id,
+          p_created_by: profile.id,
+          p_idempotency_key: key,
+          ...(reason ? { p_approved_zero_lines: zeroLinesToSend(detail) } : {}),
+        }, reason)));
         if (error) {
           // U6 #91a: the ticket's job already has a live invoice — billing the ticket
           // too would double-charge. Give a plain-English reason instead of the raw token.
@@ -1022,7 +1028,9 @@ export function BlendTicketDetail() {
       // that the database trigger would reject.
       setHasApplicationRecord(true);
       logActivity({ event: 'application_record_created', description: `Application record created from blend ticket ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
-      toast('success', 'Application record created successfully');
+      const loadWarning = await batchAppRecordLoadWarning(ticket.job_id);
+      if (loadWarning) toast('warning', loadWarning);
+      else toast('success', 'Application record created successfully');
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_application_record_from_blend_ticket' } });
       toast('error', sanitizeError(err));

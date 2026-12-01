@@ -23,6 +23,10 @@ resetting the verified test database and regenerates the gateway settings from t
 before retiring its checkout. If a checkout was moved, use a fresh, uniquely named worktree. Its old settings
 still belong to the lane at the original path, where Docker keeps the saved data.
 
+After migrations it also loads `walkthrough-payment-fixtures.sql`: an invented farm, "Test Payment Farm (invented)",
+with two open invoices ($300 and $200), so Record Payments has something to pay. Rows that already exist, even if paid
+since, are kept on a later `seed`.
+
 Run the focused localhost-only feature proof with, for example,
 `node scripts/local-app/walkthrough.mjs test product-unit.spec.ts`. The command accepts one existing
 `*.spec.ts` file from `scripts/local-app/e2e/` and checks the checkout's recorded migrations match its test DB.

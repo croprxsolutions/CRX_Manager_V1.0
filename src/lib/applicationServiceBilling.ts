@@ -1,5 +1,5 @@
 import { assertRpcResult, supabase, supabaseUntyped } from './db';
-import { fetchAllRows, pageWithList } from './pagedRead';
+import { fetchAllRows, fetchAllRowsForIds, pageWithList } from './pagedRead';
 
 // The office UI stays read-only for these fields until the database lane confirms
 // the columns and RPC argument names against its merged migration.
@@ -19,9 +19,9 @@ const APPLICATION_SERVICE_BILLING_COLUMNS = [
 ].join(', ');
 
 export interface ApplicationServiceBillingWrite {
-  billsCustomer: boolean;
-  outsideVendorId: string | null;
-  clearOutsideVendor: boolean;
+  billsCustomer: boolean | null;
+  outsideVendorId?: string | null;
+  clearOutsideVendor?: boolean;
 }
 
 export interface ApplicationServiceBillingRow {
@@ -79,15 +79,21 @@ function parseBillingRow(value: Record<string, unknown>): ApplicationServiceBill
 export async function readApplicationServiceBilling(
   serviceIds: string[],
 ): Promise<ApplicationServiceBillingRead> {
-  if (serviceIds.length === 0) return { available: true, byServiceId: new Map() };
+  const uniqueServiceIds = [...new Set(serviceIds)];
+  if (uniqueServiceIds.length === 0) return { available: true, byServiceId: new Map() };
 
   let data: unknown;
   let error: unknown;
   try {
-    const result = await supabaseUntyped
-      .from('application_services')
-      .select(APPLICATION_SERVICE_BILLING_COLUMNS)
-      .in('id', serviceIds);
+    const result = await fetchAllRowsForIds(
+      uniqueServiceIds,
+      (idChunk, from, to) => pageWithList(supabaseUntyped
+        .from('application_services')
+        .select(APPLICATION_SERVICE_BILLING_COLUMNS, { count: 'exact' })
+        .in('id', idChunk)
+        .order('id')
+        .range(from, to)),
+    );
     data = result.data;
     error = result.error;
   } catch {
@@ -96,13 +102,18 @@ export async function readApplicationServiceBilling(
   if (error) return { available: false, byServiceId: new Map() };
 
   const rows = rowsFrom(data);
-  if (!rows) return { available: false, byServiceId: new Map() };
+  if (!rows || rows.length !== uniqueServiceIds.length) {
+    return { available: false, byServiceId: new Map() };
+  }
 
   const byServiceId = new Map<string, ApplicationServiceBillingRow>();
   for (const row of rows) {
     const parsed = parseBillingRow(row);
     if (!parsed) return { available: false, byServiceId: new Map() };
     byServiceId.set(parsed.serviceId, parsed);
+  }
+  if (byServiceId.size !== uniqueServiceIds.length || uniqueServiceIds.some((id) => !byServiceId.has(id))) {
+    return { available: false, byServiceId: new Map() };
   }
   return { available: true, byServiceId };
 }
@@ -169,17 +180,24 @@ export async function saveApplicationService(
     ...args,
     p_idempotency_key: idempotencyKey,
   };
-  if (billing && billing.outsideVendorId !== null && billing.clearOutsideVendor) {
+  if (
+    billing
+    && billing.outsideVendorId !== undefined
+    && billing.outsideVendorId !== null
+    && billing.clearOutsideVendor === true
+  ) {
     throw new Error('Cannot set an outside vendor and clear it in the same save.');
   }
   // A non-null billing value means the caller has confirmed it was read for an
   // existing service, or is a known default for a new service, and the DB lane is ready.
   if (databaseReady && billing !== null) {
-    Object.assign(rpcArgs, {
-      [TODO_CONFIRM_BILLS_CUSTOMER_RPC_ARGUMENT]: billing.billsCustomer,
-      [TODO_CONFIRM_OUTSIDE_VENDOR_ID_RPC_ARGUMENT]: billing.outsideVendorId,
-      [TODO_CONFIRM_CLEAR_OUTSIDE_VENDOR_RPC_ARGUMENT]: billing.clearOutsideVendor,
-    });
+    rpcArgs[TODO_CONFIRM_BILLS_CUSTOMER_RPC_ARGUMENT] = billing.billsCustomer;
+    if (billing.outsideVendorId !== undefined) {
+      rpcArgs[TODO_CONFIRM_OUTSIDE_VENDOR_ID_RPC_ARGUMENT] = billing.outsideVendorId;
+    }
+    if (billing.clearOutsideVendor !== undefined) {
+      rpcArgs[TODO_CONFIRM_CLEAR_OUTSIDE_VENDOR_RPC_ARGUMENT] = billing.clearOutsideVendor;
+    }
   }
 
   const { data, error } = await supabaseUntyped.rpc('admin_save_application_service', rpcArgs);

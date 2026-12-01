@@ -126,6 +126,35 @@ export async function loadJobStockPath(jobId: string): Promise<JobStockPathRead>
   return unavailableStockPath;
 }
 
+export const BATCH_APP_RECORD_NO_LOAD_WARNING =
+  'Application record saved. No field load has been entered for this job yet, so no stock has come out for it. Enter the load so inventory is right.';
+export const BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING =
+  'Application record saved. We could not check whether this job has a field load. If none was entered, inventory is still too high.';
+
+/**
+ * Mason 2026-11-30 (Sol r4, "warn now"): a blend-ticket application record on a batch job takes no
+ * stock, so say so when no confirmed load has drawn this job's stock yet. Never blocks the save.
+ */
+export async function batchAppRecordLoadWarning(jobId: string | null | undefined): Promise<string | null> {
+  if (!jobId) return null;
+  const stockPath = await loadJobStockPath(jobId);
+  // An unreadable stock path might be a batch job, so it gets the soft warning, never plain success.
+  if (!stockPath.available) return BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING;
+  if (stockPath.path !== 'batch') return null;
+  try {
+    const { supabaseUntyped } = await import('./db');
+    const { data, error } = await supabaseUntyped
+      .from('field_load_jobs')
+      .select('load_id')
+      .eq('job_id', jobId)
+      .limit(1);
+    if (error || !Array.isArray(data)) return BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING;
+    return data.length === 0 ? BATCH_APP_RECORD_NO_LOAD_WARNING : null;
+  } catch {
+    return BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING;
+  }
+}
+
 /** Reads the new column separately so a missing database migration never breaks the job load. */
 export async function loadJobChemicalSources(jobId: string | null): Promise<JobChemicalSourcesRead> {
   try {

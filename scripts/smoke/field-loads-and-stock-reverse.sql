@@ -1,4 +1,4 @@
--- Behavior rollback for 20270316160000_field_loads_and_stock.sql.
+-- Behavior rollback for 20270405120000_field_loads_and_stock.sql.
 -- This only stops new jobs from entering the batch path. It deliberately retains the load schema,
 -- immutable stock_path, completion guards and stock skips so existing batch jobs cannot be charged
 -- at completion if this behavior is rolled back. Dropping those objects is unsupported once any

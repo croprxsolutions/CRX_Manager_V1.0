@@ -426,6 +426,10 @@ export const RpcErrorCodes = {
   OFFLINE_ACTION_NOT_REVIEWABLE: 'OFFLINE_ACTION_NOT_REVIEWABLE',
   OFFLINE_ACTION_ALREADY_RESOLVED: 'OFFLINE_ACTION_ALREADY_RESOLVED',
   IDEMPOTENCY_ARGUMENT_MISMATCH: 'IDEMPOTENCY_ARGUMENT_MISMATCH',
+  // allocate_payment (20270316150000): the open invoices sent are no longer the customer's open invoices at those
+  // balances (nothing saved), or the list sent is malformed.
+  STALE_INVOICE_LIST: 'STALE_INVOICE_LIST',
+  STALE_INVOICE_LIST_INVALID: 'STALE_INVOICE_LIST_INVALID',
   // check_idempotency (20260714230000_gauntlet_core_guards.sql) — raised when a
   // key already on file was minted for a DIFFERENT operation string. RPCs whose
   // operation scope includes the payload (the EDIT path of

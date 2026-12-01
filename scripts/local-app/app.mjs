@@ -444,6 +444,8 @@ async function seedRegistrationPrerequisite(state) {
 async function seed(state) {
   await seedUsers(state);
   psql(readFileSync(path.join(HERE, 'seed.sql')));
+  // Posted invoices for Record Payments; screen walkthroughs only, so other test copies keep their data.
+  if (IS_SCREEN_WALK) psql(readFileSync(path.join(HERE, 'walkthrough-payment-fixtures.sql')), { user: 'supabase_admin' });
 }
 
 async function rebuild({ firstStart = false } = {}) {

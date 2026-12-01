@@ -150,6 +150,12 @@ interface LocalSection {
   field_id: string | null;
   timing?: BookingTiming | null;
   confidence?: BookingConfidence | null;
+  /** Set by the one-time switch-on (Mason, 2026-11-20 rule 7) until a rep changes or reviews the level. */
+  confidence_set_at_switch_on?: boolean;
+  /** The rep tapped Mark reviewed: the next save clears the switch-on tag. */
+  confidence_reviewed?: boolean;
+  /** The level as loaded: the tag shows only while the level is still that one (a changed level clears it on save). */
+  confidence_loaded?: BookingConfidence | null;
   items: LocalItem[];
 }
 
@@ -158,11 +164,22 @@ const TIMING_OPTIONS = [
   { value: 'in_season', label: 'In season' },
   { value: 'late_summer', label: 'Late summer' },
 ];
-const CONFIDENCE_OPTIONS = [
-  { value: 'firm', label: 'Firm' },
-  { value: 'likely', label: 'Likely' },
-  { value: 'maybe', label: 'Maybe' },
+// Booking levels (Mason, 2026-11-20): Firm, Maybe, or blank shown as Just quoting. Likely is gone.
+const CONFIDENCE_LEVELS: { value: BookingConfidence | null; label: string; help: string }[] = [
+  { value: 'firm', label: 'Firm', help: 'Buys and holds stock for this grower.' },
+  { value: 'maybe', label: 'Maybe', help: 'Counts in the Maybe planning total on Purchasing. Never holds or buys.' },
+  { value: null, label: 'Just quoting', help: 'Price only. Nothing is held or bought.' },
 ];
+const FIRM_DRAFT_HELP = 'Holds stock once this booking is sent. Nothing is held while it is a draft.';
+const confidenceLevel = (value: BookingConfidence | null | undefined) =>
+  CONFIDENCE_LEVELS.find((level) => level.value === (value ?? null)) ?? CONFIDENCE_LEVELS[2];
+const CONFIDENCE_BADGE: Record<string, 'success' | 'warning' | 'default'> = { firm: 'success', maybe: 'warning', quote: 'default' };
+// A section's level as saved: the picker's value, its saved baseline and the switch-on tag.
+const loadedLevel = (s: { confidence?: BookingConfidence | null; confidence_set_at_switch_on?: boolean }) => ({
+  confidence: s.confidence ?? null,
+  confidence_loaded: s.confidence ?? null,
+  confidence_set_at_switch_on: s.confidence_set_at_switch_on === true,
+});
 
 type CalcMode = 'rate_acres' | 'units_direct';
 
@@ -203,6 +220,18 @@ interface LocalItem {
   // neither, and a cleared field keeps its acres even when they equal the field's: the source
   // cannot be told apart, and guessing could delete typed acres.
   acres_source?: 'field' | 'typed';
+  // A new line's acres this page copied from the line above or the section's field, so the rep
+  // need not retype them (Mason, 2026-11-24). A one-time copy, so the hint says "Copied". Shown as a hint by the Acres box until the rep types
+  // there; not saved. A prefilled line with nothing else in it still counts as untouched.
+  // 'field_changed': the section's field changed or was cleared after these acres were set. Acres
+  // are never rewritten then, only flagged for the rep to check (Mason, 2026-11-27, #2713).
+  // 'product_changed': the line's product was swapped while it had acres, saved lines too, since
+  // a loaded line has no marker (Sol round 8, #2713).
+  // 'customer_changed': the quote's customer changed while the line had acres (Sol round 9, #2713).
+  acres_prefill?: 'line_above' | 'field' | 'field_changed' | 'product_changed' | 'customer_changed';
+  // The rep confirmed these flagged acres when saving: no longer highlighted. A later field change
+  // or product change flags them again (Mason, 2026-11-27, #2713).
+  acres_confirmed?: boolean;
   total_units_needed: number | null;
   unit_size: string | null;
   profit: number;
@@ -258,6 +287,50 @@ const UNIT_SELECT = 'w-auto! shrink-0 max-w-[60%] border-l border-gray-200 bg-cr
 // ProductOptionDetails shows, without their labels. Missing ones are left out.
 function productMetaLine(p: ProductOptionPresentationModel): string {
   return [p.sku, p.product_family?.name, productPackageText(p)].filter(Boolean).join(' · ');
+}
+
+/** A line's Acres box. Auto-filled acres stay highlighted, saying where they came from, until the
+ *  rep types there or confirms them when saving (Mason, #2445). */
+function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number | null) => void }) {
+  const hintId = `line-acres-hint-${item._key}`;
+  const unchecked = !!item.acres_prefill && !item.acres_confirmed;
+  return (
+    <>
+      <input
+        type="number"
+        value={item.acres ?? ''}
+        onChange={(e) => onAcres(e.target.value ? parseFloat(e.target.value) : null)}
+        aria-label="Acres"
+        aria-describedby={unchecked ? hintId : undefined}
+        className={`${LINE_INPUT} ${unchecked ? 'border-amber-400 bg-amber-50' : 'border-gray-300'}`}
+        step="any"
+        min={0}
+      />
+      {unchecked && (
+        <p id={hintId} className="mt-1 text-xs text-amber-800">
+          {item.acres_prefill === 'line_above' ? 'Copied from line above'
+            : item.acres_prefill === 'field_changed' ? 'Field changed'
+            : item.acres_prefill === 'product_changed' ? 'Product changed'
+            : item.acres_prefill === 'customer_changed' ? 'Customer changed' : 'Filled from field'}: check
+        </p>
+      )}
+    </>
+  );
+}
+
+/** Each unchecked auto-filled line as "Product: N ac", so the rep sees what they approve (Sol round 9, #2713). */
+function uncheckedAcresLines(sections: LocalSection[]): string[] {
+  const keys = uncheckedAcres(sections);
+  return sections.flatMap((sec) => sec.items)
+    .filter((i) => keys.has(i._key))
+    .map((i) => `${i.product?.product_name || 'An item'}: ${i.acres} ac`);
+}
+
+/** Each unchecked auto-filled line's key, with the acres the rep is asked about. */
+function uncheckedAcres(sections: LocalSection[]): Map<string, number | null> {
+  return new Map(sections.flatMap((sec) => sec.items)
+    .filter((i) => i.acres_prefill && !i.acres_confirmed && i.product_id && i.acres != null)
+    .map((i) => [i._key, i.acres]));
 }
 
 // The quote's totals: line sums, then rounded to the cent. The page's one totals rule.
@@ -342,7 +415,8 @@ function hasUserEnteredItemValues(item: LocalItem): boolean {
     || item.price_override !== null
     || item.actual_rate !== null
     || item.rate_unit !== null
-    || item.acres !== null
+    || (item.acres !== null && (!item.acres_prefill || item.acres_prefill === 'field_changed' || item.acres_prefill === 'product_changed'
+      || item.acres_prefill === 'customer_changed'))
     || item.total_units_needed !== null
     || item.unit_size !== null
     || item.price_unit !== null
@@ -767,6 +841,11 @@ export default function QuoteBuilder() {
   // decline/cancel set a terminal status (triggers release holds); un-accept/
   // reopen routes through the hardened admin-only revert_quote_status RPC.
   const [confirmDeclineOpen, setConfirmDeclineOpen] = useState(false);
+  // The open "check auto-filled acres" question and its answer's resolver (Mason, #2445).
+  const [acresCheck, setAcresCheck] = useState<{ lines: string[]; answer: (ok: boolean) => void } | null>(null);
+  const acresCheckRef = useLatestRef(acresCheck);
+  // Moving to another quote cancels an open check, so its answer can never save the quote left behind (Sol, #2445).
+  useEffect(() => () => acresCheckRef.current?.answer(false), [id, acresCheckRef]);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const [statusActionLoading, setStatusActionLoading] = useState(false);
   // Close a booking we fulfilled by APPLYING product (job applications), as
@@ -1073,13 +1152,22 @@ export default function QuoteBuilder() {
     return () => { cancelled = true; };
   }, [isAdmin, isEditing, quoteId, savedLineIdByKey]);
 
+  // Only the newest read may set the display: an older one (another booking, or before a save) is dropped.
+  const plannedHoldsReadRef = useRef(0);
+  const shownQuoteIdRef = useRef<string | null>(null);
+  useLayoutEffect(() => { shownQuoteIdRef.current = quoteId; }, [quoteId]);
   const loadActivePlannedHolds = useCallback(async (targetQuoteId: string) => {
+    // A late read for a booking no longer on screen (a save that finished after another booking
+    // opened) neither starts nor cancels the shown booking's read.
+    if (targetQuoteId !== shownQuoteIdRef.current) return;
+    const read = ++plannedHoldsReadRef.current;
     const { data, error } = await supabase
       .from('inventory_holds')
       .select('product_id, quantity, expires_at')
       .eq('hold_type', 'crop_program')
       .eq('source_id', targetQuoteId)
       .eq('is_active', true);
+    if (read !== plannedHoldsReadRef.current || targetQuoteId !== shownQuoteIdRef.current) return;
     if (error) {
       setActivePlannedHolds([]);
       return;
@@ -1087,13 +1175,17 @@ export default function QuoteBuilder() {
     setActivePlannedHolds((data || []) as ActivePlannedHold[]);
   }, []);
 
+  // Firm sections of a sent or revised booking hold stock (Planned or not), so every saved booking shows its holds.
   useEffect(() => {
-    if (!isPlanned || !quoteId) {
+    if (!quoteId) {
+      plannedHoldsReadRef.current += 1;
       setActivePlannedHolds([]);
       return;
     }
     void loadActivePlannedHolds(quoteId);
-  }, [isPlanned, quoteId, loadActivePlannedHolds]);
+  }, [quoteId, status, loadActivePlannedHolds]);
+  // Another booking shows no holds until its own read answers.
+  useEffect(() => { setActivePlannedHolds([]); }, [quoteId]);
 
   const loadQuoteEmailStatus = useCallback(async (targetQuoteNumber: string) => {
     // send-email records this quote reference as its attachment_name, not resource_id.
@@ -1472,7 +1564,7 @@ export default function QuoteBuilder() {
       needed_by_date: s.needed_by_date || null,
       field_id: s.field_id || null,
       timing: s.timing ?? null,
-      confidence: s.confidence ?? null,
+      ...loadedLevel(s),
       items: dbItems
         .filter((item) => item.section_id === s.id)
         .map((item) => {
@@ -1793,8 +1885,19 @@ export default function QuoteBuilder() {
       : { kind: 'none', customer: cust.farm_name, unusable: cust.default_commission_split != null }); // Sol LOW
   };
 
+  // A different customer may farm different acres: every line with acres is flagged, field or not,
+  // and never rewritten (Sol rounds 9-10, Mason, 2026-11-29, #2713).
+  const flagCustomerAcres = (sec: LocalSection): LocalSection => ({
+    ...sec,
+    items: sec.items.map((item) => ((item.acres ?? 0) > 0
+      ? { ...item, acres_prefill: item.acres_prefill ?? 'customer_changed', acres_confirmed: undefined }
+      : item)),
+  });
+
   const handleCustomerChange = (cust: QuoteCustomer | null): boolean => {
     if (!cust) {
+      // Clearing is the first half of a change: flag now, so clear-then-pick cannot skip the check (Sol round 10).
+      if (customerId) setSections((prev) => prev.map(flagCustomerAcres));
       setCustomerId('');
       setSplitNote(null);
       // A new quote's split that only came from that customer goes with them; a split changed by hand stays. With
@@ -1807,6 +1910,7 @@ export default function QuoteBuilder() {
       toast('error', 'Products are still loading. Try again in a moment.');
       return false;
     }
+    const customerChanged = !!customerId && customerId !== cust.id;
     customerPickedSinceLoadRef.current = true;
     setCustomerId(cust.id);
     setCustomerRow(cust);
@@ -1816,16 +1920,20 @@ export default function QuoteBuilder() {
     recalcAllForTier(cust.assigned_tier);
     // A section's field must belong to the quote's customer: clear any that does not. A saved
     // field still loading by id is kept; the unresolved-field check blocks saving until it loads.
-    // A field-filled acre count is dropped with the field; acres typed by hand are kept, so the
-    // user is told to check them (Luna, #1017).
+    // Every line keeps its acres and is flagged for the rep to check (Mason, 2026-11-27, #2713).
     const clearedSections = sections.filter((sec) => sec.field_id && fields[sec.field_id] && fields[sec.field_id].customer_id !== cust.id);
-    if (clearedSections.length > 0) {
-      setSections((prev) => prev.map((sec) => (
-        sec.field_id && fields[sec.field_id] && fields[sec.field_id].customer_id !== cust.id
+    if (clearedSections.length > 0 || customerChanged) {
+      setSections((prev) => prev.map((sec) => {
+        const kept = sec.field_id && fields[sec.field_id] && fields[sec.field_id].customer_id !== cust.id
           ? clearSectionField(sec)
-          : sec
-      )));
+          : sec;
+        return customerChanged ? flagCustomerAcres(kept) : kept;
+      }));
+    }
+    if (clearedSections.length > 0) {
       toast('warning', `The previous customer's field was removed from ${clearedSections.map((sec) => sec.section_name || 'a section').join(', ')}. Check those lines' acres.`);
+    } else if (customerChanged && sections.some((sec) => sec.items.some((item) => (item.acres ?? 0) > 0))) {
+      toast('warning', 'The customer changed. Check the acres highlighted in yellow.');
     }
     return true;
   };
@@ -1874,28 +1982,18 @@ export default function QuoteBuilder() {
     [products, getTierPrice, unitConversions, lineBasisFor]
   );
 
-  // Clearing a section's field drops the acres that field filled in this session, and keeps acres
-  // typed by hand. A line loaded from the database has no recorded source, so its acres are kept
-  // even when they equal the field's: guessing could overwrite typed acres and bill them (Sol,
-  // #1049). The callers warn the user to check those lines' acres.
-  // The line keeps its unit price (a customer change has already re-priced every line for the new
-  // tier), and nothing is converted: a rate line with no acres needs nothing (rate × no acres), and
-  // a units line's totals do not use acres, only its per-acre figures do. So this needs neither the
-  // product nor the unit conversions, which may still be loading.
-  const clearSectionField = (sec: LocalSection): LocalSection => {
-    const filledByField = (item: LocalItem) => item.acres != null && item.acres_source === 'field';
-    return {
-      ...sec,
-      field_id: null,
-      items: sec.items.map((item) => {
-        if (!filledByField(item)) return item;
-        const cleared: LocalItem = { ...item, acres: null, acres_source: undefined };
-        return item.calc_mode === 'units_direct'
-          ? { ...cleared, oz_per_acre: null, price_per_acre: null }
-          : { ...cleared, total_units_needed: 0, total_price: 0, profit: 0, net_margin: 0 };
-      }),
-    };
-  };
+  // Clearing a section's field never changes a line's acres, quantity or price: every line with
+  // acres is flagged instead, so the rep checks it before the next save or PDF (Mason, 2026-11-27,
+  // #2713: "flag, don't rewrite"). Dropping acres had let a cleared field export a $0 line, and a
+  // saved line's acres have no known source to drop by (Sol, #2713). Nothing is repriced, so this
+  // needs neither the product nor the unit conversions, which may still be loading.
+  const clearSectionField = (sec: LocalSection): LocalSection => ({
+    ...sec,
+    field_id: null,
+    items: sec.items.map((item) => ((item.acres ?? 0) > 0
+      ? { ...item, acres_prefill: item.acres_prefill ?? 'field_changed', acres_confirmed: undefined }
+      : item)),
+  });
   const clearSectionFieldRef = useLatestRef(clearSectionField);
   // The saved field ids whose by-id read has finished (loaded, missing or failed). Until it has, the
   // acres a field filled in cannot be told apart, so the section's field cannot be cleared or
@@ -2134,6 +2232,10 @@ export default function QuoteBuilder() {
             if (item._key !== itemKey) return item;
             const updated: LocalItem = {
               ...item,
+              // A new product's acres are checked again: the old product's check does not carry over (Sol, #2713).
+              acres_confirmed: undefined,
+              acres_prefill: item.product_id && item.product_id !== product.id && (item.acres ?? 0) > 0
+                ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
               product_id: product.id,
               product,
               notes: preferredQuoteNotes(product),
@@ -2195,6 +2297,15 @@ export default function QuoteBuilder() {
     }));
   };
 
+  // A new level clears the section's "set at switch-on" tag on save (the server does it); Mark reviewed
+  // clears it while keeping the level.
+  const setSectionConfidence = (key: string, value: BookingConfidence | null) => {
+    setSections((prev) => prev.map((s) => (s._key === key ? { ...s, confidence: value } : s)));
+  };
+  const markSectionConfidenceReviewed = (key: string) => {
+    setSections((prev) => prev.map((s) => (s._key === key ? { ...s, confidence_reviewed: true } : s)));
+  };
+
   const updateSectionField = (key: string, field: keyof LocalSection, value: string | null) => {
     setSections((prev) =>
       prev.map((s) => (s._key === key ? { ...s, [field]: value } : s))
@@ -2228,9 +2339,12 @@ export default function QuoteBuilder() {
     setSections((prev) =>
       prev.map((section) => {
         if (section._key !== sectionKey) return section;
-        // Clearing or replacing the field first drops the acres the old field filled in, as a
-        // customer change does; typed acres stay (Codex, #1049).
-        const cleared = section.field_id ? clearSectionField(section) : section;
+        // Picking the same field again changes nothing (Sol, #2713).
+        if ((field?.id ?? null) === (section.field_id ?? null)) return section;
+        // A new, replaced or cleared field never changes acres already on a line; those lines are
+        // flagged for the rep to check, and only lines with no acres take the new field's (Mason,
+        // 2026-11-27, #2713).
+        const cleared = clearSectionField(section);
         const withField = { ...cleared, field_id: field?.id ?? null };
         if (effectiveAcres == null) return withField;
         return {
@@ -2241,6 +2355,9 @@ export default function QuoteBuilder() {
               ...item,
               acres: effectiveAcres,
               acres_source: 'field',
+              // Filled without the rep typing, so it is checked before saving like a new line's (Sol, #2445).
+              acres_prefill: 'field',
+              acres_confirmed: undefined,
               calc_mode: item.calc_mode === 'units_direct' ? 'units_direct' : 'rate_acres',
             }, tier);
           }),
@@ -2264,10 +2381,32 @@ export default function QuoteBuilder() {
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
         newItem.sort_order = sec.items.length + 1;
-        return { ...sec, items: [...sec.items, newItem] };
+        return { ...sec, items: [...sec.items, { ...newItem, ...prefilledAcres(sec) }] };
       })
     );
     return newItem._key;
+  }
+
+  // A new line starts with the acres of the line above it in its section, or else its section's
+  // field's acres, so the rep need not retype them; the box stays editable. Only a new line is
+  // filled: existing lines and anything typed are never changed here.
+  function prefilledAcres(sec: LocalSection): Pick<LocalItem, 'acres' | 'acres_source' | 'acres_prefill'> | null {
+    const above = sec.items[sec.items.length - 1];
+    const field = sec.field_id ? fields[sec.field_id] : undefined;
+    const fieldAcres = field ? billableAcres(field.override_acres, field.measured_acres, field.total_acres) : null;
+    const fromField = { acres: fieldAcres, acres_source: 'field', acres_prefill: 'field' } as const;
+    if (above?.acres != null && above.acres > 0) {
+      // A saved line's acres have no known source: they may predate a field change (Taha, #2445) or
+      // be a partial-field treatment (Sol, #2445), so neither they nor the field's are guessed and
+      // the new line starts empty, as before.
+      if (above.acres_source === undefined) return null;
+      // A copy keeps the source of the acres it copied.
+      return { acres: above.acres, acres_source: above.acres_source, acres_prefill: 'line_above' };
+    }
+    // Acres typed as 0 on the line above mean "none here": the new line starts empty (Luna, #2445).
+    if (above?.acres != null) return null;
+    if (fieldAcres != null && fieldAcres > 0) return fromField;
+    return null;
   }
 
   const removeItem = (sectionKey: string, itemKey: string) => {
@@ -2374,6 +2513,24 @@ export default function QuoteBuilder() {
     })));
   };
 
+  // Auto-filled acres set the quantity, the price and a job's treated acres, so the rep checks
+  // them once before a save or a PDF (Mason, #2445: auto-fill, then confirm).
+  const confirmAutoAcres = async (): Promise<boolean> => {
+    const lines = uncheckedAcresLines(sections);
+    if (lines.length === 0) return true;
+    if (acresCheckRef.current) return false; // one question at a time; a second action waits for a new click (Luna, #2445)
+    const ok = await new Promise<boolean>((answer) => setAcresCheck({ lines, answer }));
+    setAcresCheck(null);
+    return ok;
+  };
+  // A successful save marks the acres the rep checked, and only those (same line, same acres), as
+  // checked: the highlight goes. A line added or changed meanwhile is still asked about (Luna, #2713).
+  const acceptAutoAcres = (checked: Map<string, number | null>) => setSections((prev) => prev.map((sec) => ({
+    ...sec,
+    items: sec.items.map((i) => (i.acres_prefill && checked.has(i._key) && checked.get(i._key) === i.acres
+      ? { ...i, acres_confirmed: true } : i)),
+  })));
+
   const saveQuote = async (newStatus?: QuoteStatus): Promise<string | null> => {
     // Fail closed when the loaded quote is not the quote the URL names. The
     // skeleton normally hides the form for the whole transition, but a load that
@@ -2422,6 +2579,8 @@ export default function QuoteBuilder() {
       return null;
     }
     if (!profile) return null;
+    const checkedAcres = uncheckedAcres(sections);
+    if (!(await confirmAutoAcres())) return null;
 
     // Validation: warn about empty sections
     const emptySections = sections.filter((sec) => sec.items.length === 0 || sec.items.every((i) => !i.product_id));
@@ -2600,6 +2759,7 @@ export default function QuoteBuilder() {
       field_id: sec.field_id || null,
       timing: sec.timing ?? null,
       confidence: sec.confidence ?? null,
+      ...(sec.confidence_reviewed ? { confidence_reviewed: true } : {}),
       items: sec.items
         .filter((item) => item.product_id)
         .map((item) => {
@@ -2846,10 +3006,18 @@ export default function QuoteBuilder() {
       const sectionIds = result.section_ids && typeof result.section_ids === 'object' && !Array.isArray(result.section_ids)
         ? result.section_ids
         : null;
+      // The saved level is now the baseline: a changed or reviewed level cleared its switch-on tag.
+      const saved = (sec: LocalSection): LocalSection => ({
+        ...sec,
+        confidence_loaded: sec.confidence ?? null,
+        confidence_set_at_switch_on: sec.confidence_set_at_switch_on === true && !sec.confidence_reviewed
+          && (sec.confidence ?? null) === (sec.confidence_loaded ?? null),
+        confidence_reviewed: false,
+      });
       setSections((prev) => prev.map((sec) => {
         const id = sectionIds?.[sec._key];
-        if (typeof id === 'string') return { ...sec, id };
-        return sectionIds ? sec : { ...sec, id: undefined };
+        if (typeof id === 'string') return saved({ ...sec, id });
+        return saved(sectionIds ? sec : { ...sec, id: undefined });
       }));
       // The save committed, but conversion and other chained actions must not
       // continue unless this tab can install the exact authoritative token.
@@ -2882,6 +3050,7 @@ export default function QuoteBuilder() {
         // Only Save Draft creates, and it opens the saved quote, which loads the stored prices.
         if (!quoteIdAtSend) {
           toast('warning', `The quote was saved, but ${repricedCount} priced at today's catalog price, which changed since this page loaded. Check the saved prices before sending it.`);
+          acceptAutoAcres(checkedAcres);
           return savedQuoteId;
         }
         quoteVersionRecoveryRequiredRef.current = true;
@@ -2893,6 +3062,8 @@ export default function QuoteBuilder() {
       if (isAdmin && savedLineIdsRef.current.size > 0) {
         await refreshSavedLineCosts(editingSessionChanged);
       }
+      // A rep who moved to another quote meanwhile never checked that quote's acres (Codex, #2713).
+      if (!editingSessionChanged()) acceptAutoAcres(checkedAcres);
       return savedQuoteId;
     } catch (err: unknown) {
       if (isBelowCostApprovalHandledError(err)) return null;
@@ -2947,11 +3118,11 @@ export default function QuoteBuilder() {
             Sentry.captureException(holdErr, { tags: { source: 'mutation', action: 'create_planned_holds' } });
             toast('error', `The quote was saved, but its inventory holds could not be confirmed: ${sanitizeError(holdErr)}`);
           }
-        } else if (!isPlanned && wasPlanned) {
-          // save_quote synchronizes planned holds in the same database transaction;
-          // no second client-side table mutation or not-yet-live RPC is needed.
-          setWasPlanned(false);
-          setActivePlannedHolds([]);
+        } else {
+          // save_quote synchronizes the booking's holds (its Firm sections) in the same transaction.
+          if (wasPlanned) setWasPlanned(false);
+          // Display only: the save is done, so it does not wait for this read.
+          void loadActivePlannedHolds(result);
         }
 
         if (!isEditing) {
@@ -3078,6 +3249,15 @@ export default function QuoteBuilder() {
 
   // === GAP FIX #1: Download Quote as PDF ===
   const handleDownloadPdf = async () => {
+    // A rate line with no acres prices at $0; Save refuses it, so the PDF does too (Sol, #2713).
+    const noAcres = sections.flatMap((sec) => sec.items).find((i) => i.product_id
+      && i.calc_mode !== 'units_direct' && (i.actual_rate ?? 0) > 0 && !((i.acres ?? 0) > 0));
+    if (noAcres) {
+      const prod = noAcres.product || products.find((p) => p.id === noAcres.product_id);
+      toast('error', `"${prod?.product_name || 'An item'}" has a rate but no acres. Add its acres before downloading the PDF.`);
+      return;
+    }
+    if (!(await confirmAutoAcres())) return;
     await runCriticalAction({
       action: async () => {
         await downloadQuotePdf(buildQuotePdfData(), customColumns || getTemplateColumns(selectedTemplateId));
@@ -3087,6 +3267,19 @@ export default function QuoteBuilder() {
       sentryTag: 'download_quote_pdf',
     });
   };
+
+  // Rule 8 (Mason, 2026-11-20): on Send or Revise, a section left Just quoting gets a reminder that
+  // it won't reserve or buy stock. It never blocks: Continue runs the action.
+  // The reminder belongs to the booking it opened on: another booking closes it, and Continue checks it.
+  const [levelReminder, setLevelReminder] = useState<{ verb: string; names: string[]; run: () => void; quoteId: string } | null>(null);
+  const withLevelReminder = (verb: string, run: () => void) => {
+    const names = sections
+      .filter((sec) => !sec.confidence && sec.items.some((item) => item.product_id))
+      .map((sec) => sec.section_name || 'Untitled section');
+    if (names.length === 0) run();
+    else setLevelReminder({ verb, names, run, quoteId: `${id ?? ''}|${quoteId ?? ''}` });
+  };
+  useEffect(() => { setLevelReminder(null); }, [id, quoteId]);
 
   const handleReviseQuote = async () => {
     if (!quoteId) return;
@@ -4581,7 +4774,7 @@ export default function QuoteBuilder() {
       onAction: () => { setRevertReason(''); setShowRevertModal(true); }, disabled: reverting,
     }] : []),
     // The phone top bar has no room for secondaries, so they join the menu there.
-    ...(isPhone && showRevise ? [{ id: 'revise', label: revising ? 'Revising…' : 'Revise quote', icon: <Pencil className="w-4 h-4" />, onAction: handleReviseQuote, disabled: revising }] : []),
+    ...(isPhone && showRevise ? [{ id: 'revise', label: revising ? 'Revising…' : 'Revise quote', icon: <Pencil className="w-4 h-4" />, onAction: () => withLevelReminder('Revise', () => { void handleReviseQuote(); }), disabled: revising }] : []),
     ...(isPhone && showCreateOrder && primary !== 'createOrder' ? createOrderItems.map((item) => ({ ...item, group: 'Draw from booking' })) : []),
     ...(canCloseApplied ? [{
       id: 'close-applied', label: 'Close as applied (we applied the product)', icon: <CheckCircle className="w-4 h-4" />, group: 'Close this booking',
@@ -4788,7 +4981,7 @@ export default function QuoteBuilder() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {showRevise && (
-                <Button variant="secondary" icon={<Pencil className="w-4 h-4" />} onClick={handleReviseQuote} loading={revising} className={tall}>
+                <Button variant="secondary" icon={<Pencil className="w-4 h-4" />} onClick={() => withLevelReminder('Revise', () => { void handleReviseQuote(); })} loading={revising} className={tall}>
                   Revise quote
                 </Button>
               )}
@@ -5008,12 +5201,12 @@ export default function QuoteBuilder() {
           <div className="flex items-start justify-between gap-3 self-start rounded-lg border border-gray-200 px-3.5 py-1">
             <Switch
               label="Planned program"
-              description="Holds product for a grower who hasn't committed yet."
+              description="Needed to schedule spray jobs. Stock is held by Firm sections."
               isSelected={isPlanned}
               onChange={setIsPlanned}
               isDisabled={formLocked || (!canEdit && isEditing)}
             />
-            <HelpTip text="Mark as Planned if the customer intends to buy but hasn't committed yet. This reserves inventory with a hold so it's not sold to someone else. Set the Needed By date so you can forecast when product will move." className="mt-2" />
+            <HelpTip text="Turn on to schedule spray jobs from this booking. It no longer holds stock: Firm sections of a sent booking do. Set the Needed By date so you can forecast when product will move." className="mt-2" />
           </div>
           <label className="flex flex-col gap-1 text-sm font-medium text-secondary">
             Note at the top of the quote
@@ -5370,24 +5563,19 @@ export default function QuoteBuilder() {
             </>
           );
           const acres = (
-            <input
-              type="number"
-              value={item.acres ?? ''}
-              onChange={(e) =>
+            <LineAcres
+              item={item}
+              onAcres={(value) =>
                 updateItem(sec._key, item._key, {
-                  acres: e.target.value
-                    ? parseFloat(e.target.value)
-                    : null,
+                  acres: value,
                   acres_source: 'typed',
+                  acres_prefill: undefined,
+                  acres_confirmed: undefined,
                   calc_mode: item.calc_mode === 'units_direct'
                     ? 'units_direct' // keep units_direct if typing acres alongside units
                     : 'rate_acres',
                 })
               }
-              aria-label="Acres"
-              className={`${LINE_INPUT} border-gray-300`}
-              step="any"
-              min={0}
             />
           );
           const quantity = (
@@ -5481,6 +5669,15 @@ export default function QuoteBuilder() {
                 className="min-w-0 flex-1 md:flex-none md:w-56 h-11 md:h-10 -ml-1.5 px-1.5 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                 placeholder="Section name"
               />
+              {/* The section's level, so a long booking can be scanned collapsed. Internal: hidden in Customer view. */}
+              {/* On a phone the badge gets its own row under the name, so the name keeps its width. */}
+              {!customerView && (
+                <div className="max-md:order-[9998] max-md:w-full max-md:pl-11">
+                  <Badge variant={CONFIDENCE_BADGE[sec.confidence ?? 'quote']} dot normalCase>
+                    {confidenceLevel(sec.confidence).label}
+                  </Badge>
+                </div>
+              )}
               <div className="order-last md:order-none w-full md:w-auto flex flex-wrap items-center gap-2">
                 <div className="flex w-full sm:w-auto items-center gap-2">
                   <span className="text-xs text-secondary whitespace-nowrap">Field</span>
@@ -5542,9 +5739,9 @@ export default function QuoteBuilder() {
                   Job {sectionJobs[sec.id].job_number} was scheduled from this section. Its products, quantities, prices, needed-by date and field stay as booked; a new name or notes here does not change the job, so change those on the job too.
                 </p>
               )}
-              {/* Planning picks feed the purchasing plan on every booking; only a Planned booking holds stock. */}
-              <div className="order-last w-full flex flex-wrap items-start gap-x-6 gap-y-1">
-                <div className="w-full sm:w-52">
+              {/* Planning picks feed the purchasing plan on every booking; Firm sections of a sent booking hold stock. */}
+              <div className="order-last w-full flex flex-wrap items-start gap-x-3 sm:gap-x-6 gap-y-2">
+                <div className="min-w-0 flex-1 basis-36 sm:flex-none sm:w-52">
                   <div className="mb-1 flex items-center gap-1 text-sm font-medium text-secondary">
                     Needed by
                     <HelpTip text="When the customer needs the product, not when the quote expires. Used for inventory forecasting and delivery scheduling." />
@@ -5556,7 +5753,7 @@ export default function QuoteBuilder() {
                     disabled={planningLocked || Boolean(sec.id && sectionJobs[sec.id] && sectionJobs[sec.id].status !== 'cancelled')}
                   />
                 </div>
-                <div className="w-full sm:w-40">
+                <div className="min-w-0 flex-1 basis-36 sm:flex-none sm:w-40">
                   <Select
                     id={`section-timing-${sec._key}`}
                     label="Timing"
@@ -5568,22 +5765,50 @@ export default function QuoteBuilder() {
                   />
                 </div>
                 {/* Internal rating: hidden in Customer view, like costs. */}
-                {!customerView && (
-                  <div className="w-full sm:w-40">
-                    <Select
-                      id={`section-confidence-${sec._key}`}
-                      label="Confidence"
-                      placeholder="Not set"
-                      options={CONFIDENCE_OPTIONS}
-                      value={sec.confidence ?? ''}
-                      onChange={(e) => updateSectionField(sec._key, 'confidence', e.target.value || null)}
-                      disabled={planningLocked}
-                    />
-                  </div>
-                )}
+                {!customerView && (() => {
+                  const level = confidenceLevel(sec.confidence);
+                  const help = level.value === 'firm' && currentStatus === 'draft' ? FIRM_DRAFT_HELP : level.help;
+                  const labelId = `section-confidence-label-${sec._key}`;
+                  const helpId = `section-confidence-help-${sec._key}`;
+                  const tagId = `section-confidence-tag-${sec._key}`;
+                  // Another rep may change a level once the booking is revised (Mason, 2026-11-20 rule 6).
+                  const locked = editLocked;
+                  return (
+                    <div className="w-full sm:w-auto sm:flex-1 sm:basis-72 sm:max-w-[360px]">
+                      <span id={labelId} className="mb-1 block text-sm font-medium text-secondary">Confidence</span>
+                      <div role="radiogroup" aria-labelledby={labelId} aria-describedby={helpId}
+                        className={`grid grid-cols-[1fr_1fr_1.3fr] rounded-lg border border-gray-400 bg-white ${locked ? 'opacity-60' : ''}`}>
+                        {CONFIDENCE_LEVELS.map((option) => {
+                          const checked = (sec.confidence ?? null) === option.value;
+                          return (
+                            <label key={option.label}
+                              className={`relative flex min-h-11 md:min-h-10 items-center justify-center whitespace-nowrap px-2 text-sm first:rounded-l-[7px] last:rounded-r-[7px] [&:not(:first-child)]:border-l [&:not(:first-child)]:border-gray-400 has-[:focus-visible]:z-[1] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-nav-dark ${checked ? 'bg-crx-green-light font-semibold text-crx-green shadow-[inset_0_0_0_2px_var(--color-crx-green)]' : 'font-medium text-nav-dark'} ${locked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                              <input type="radio" name={`section-confidence-${sec._key}`} className="absolute opacity-0 pointer-events-none"
+                                checked={checked} disabled={locked}
+                                onChange={() => setSectionConfidence(sec._key, option.value)} />
+                              <span>{option.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <p id={helpId} className={`mt-1 text-xs ${level.value === 'firm' && currentStatus === 'draft' ? 'text-amber-800' : 'text-secondary'}`}>{help}</p>
+                      {sec.confidence_set_at_switch_on && !sec.confidence_reviewed && (sec.confidence ?? null) === (sec.confidence_loaded ?? null) && (
+                        <div className="flex flex-wrap items-center gap-x-1 text-xs text-blue-800">
+                          <span id={tagId}>Set at switch-on.</span>
+                          <Button variant="ghost" size="sm" showChevron={false} disabled={locked}
+                            aria-describedby={tagId} aria-label={`Mark reviewed: ${sec.section_name || 'section'}`}
+                            onClick={() => markSectionConfidenceReviewed(sec._key)} className="min-h-11 md:min-h-10 text-xs">
+                            Mark reviewed
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {/* Holds have one row per quote item; this per-section view aggregates the quote's matching rows for each product. */}
-                {isPlanned && quoteId && activePlannedHolds.length > 0 && (
-                  <div className="sm:pt-8 flex flex-col items-start gap-0.5 text-xs text-secondary">
+                {/* Only Firm sections hold stock, so only they show the booking's holds. */}
+                {!customerView && quoteId && sec.confidence_loaded === 'firm' && activePlannedHolds.length > 0 && (
+                  <div className="sm:pt-7 flex flex-col items-start gap-0.5 text-xs text-secondary">
                     {Array.from(new Set(sec.items.map((item) => item.product_id).filter(Boolean))).map((productId) => {
                       const holds = activePlannedHolds.filter((candidate) => candidate.product_id === productId);
                       if (holds.length === 0) return null;
@@ -5596,7 +5821,7 @@ export default function QuoteBuilder() {
                       const isLapsed = earliestExpiry != null && earliestExpiry.slice(0, 10) <= localToday();
                       return (
                         <span key={productId}>
-                          Held: {heldQuantity}{unit ? ` ${unit}` : ''} &middot; {earliestExpiry ? (
+                          Held for this booking: {heldQuantity}{unit ? ` ${unit}` : ''} &middot; {earliestExpiry ? (
                             <>expires <span className={isLapsed ? 'text-red-600 font-medium' : undefined}>{parseLocalDate(earliestExpiry.slice(0, 10)).toLocaleDateString()}{isLapsed ? ' (lapsed)' : ''}</span></>
                           ) : 'no expiry (no needed-by date)'}
                         </span>
@@ -6320,7 +6545,7 @@ export default function QuoteBuilder() {
             <Button
               variant={previewNeedsSave ? 'secondary' : 'primary'}
               icon={<Send className="w-4 h-4" />}
-              onClick={handleEmailToGrower}
+              onClick={() => withLevelReminder('Email', () => { void handleEmailToGrower(); })}
               loading={emailingGrower}
               disabled={emailBlockedReason !== null}
               aria-describedby={emailBlockedReason ? 'quote-email-blocked-reason' : undefined}
@@ -6333,12 +6558,15 @@ export default function QuoteBuilder() {
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={async () => {
-                  setMarkingPresented(true);
-                  try { await handleMarkPresented(); } finally { setMarkingPresented(false); }
-                }}
+                onClick={() => withLevelReminder('Mark as presented', () => {
+                  void (async () => {
+                    setMarkingPresented(true);
+                    try { await handleMarkPresented(); } finally { setMarkingPresented(false); }
+                  })();
+                })}
                 loading={markingPresented}
-                disabled={status !== 'draft' && status !== 'revised'}
+                // One send at a time: an email in flight owns the quote's version (Sol r3 MED 5).
+                disabled={emailingGrower || (status !== 'draft' && status !== 'revised')}
                 className="min-h-11 flex-1 whitespace-nowrap md:min-h-10"
               >
                 {markingPresented ? 'Marking…' : 'Mark as presented'}
@@ -6560,6 +6788,34 @@ export default function QuoteBuilder() {
         variant="info"
         icon={ShoppingCart}
         loading={bookingAsOrder || converting}
+      />
+
+      <ConfirmModal
+        open={levelReminder !== null}
+        onClose={() => setLevelReminder(null)}
+        onConfirm={() => {
+          const pending = levelReminder;
+          setLevelReminder(null);
+          if (pending && pending.quoteId === `${id ?? ''}|${quoteId ?? ''}`) pending.run();
+        }}
+        title={`${levelReminder?.verb ?? 'Send'} with ${levelReminder?.names.length === 1 ? '1 section' : `${levelReminder?.names.length ?? 0} sections`} just quoting?`}
+        message={`${levelReminder?.names.length === 1 ? "This section is just a quote and won't reserve or buy stock" : "These sections are just a quote and won't reserve or buy stock"}: ${levelReminder?.names.join(', ') ?? ''}. Set ${levelReminder?.names.length === 1 ? 'it' : 'them'} to Firm or Maybe first if the grower is counting on ${levelReminder?.names.length === 1 ? 'it' : 'them'}.`}
+        confirmLabel={levelReminder?.verb ?? 'Continue'}
+        cancelLabel="Go back"
+        variant="warning"
+        icon={AlertTriangle}
+      />
+
+      <ConfirmModal
+        open={acresCheck !== null}
+        onClose={() => acresCheck?.answer(false)}
+        onConfirm={() => acresCheck?.answer(true)}
+        title="Check the auto-filled acres"
+        message={`${acresCheck?.lines.length === 1 ? '1 line has' : `${acresCheck?.lines.length ?? 0} lines have`} acres filled in automatically (highlighted in yellow): ${acresCheck?.lines.join('; ') ?? ''}. They can set the quantity, the price and the treated acres. Are they right?`}
+        confirmLabel="Yes, they're right"
+        cancelLabel="Let me check"
+        variant="warning"
+        icon={AlertTriangle}
       />
 
       <ConfirmModal

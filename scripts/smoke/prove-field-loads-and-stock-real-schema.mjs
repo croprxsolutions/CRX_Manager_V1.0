@@ -16,8 +16,7 @@ import {
   seedUsers, USERS,
 } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270316160000_field_loads_and_stock.sql';
-const FOLLOW_ON = '20270410110000_field_work_entries.sql';
+const CANDIDATE = '20270405120000_field_loads_and_stock.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = process.env.FIELD_LOADS_PROOF_DIR || 'C:\\CRX_wt\\field-db-proof\\2.1';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
@@ -33,10 +32,10 @@ function disallowedMigrationChanges() {
     if (!record) continue;
     const status = record.slice(0, 2);
     const file = record.slice(3);
-    if (file !== 'supabase/migrations/' + CANDIDATE && file !== 'supabase/migrations/' + FOLLOW_ON) changed.push(file);
+    if (file !== 'supabase/migrations/' + CANDIDATE) changed.push(file);
     if (status.includes('R') || status.includes('C')) {
       const source = records[++i] ?? '';
-      if (source && source !== 'supabase/migrations/' + CANDIDATE && source !== 'supabase/migrations/' + FOLLOW_ON) changed.push(source);
+      if (source && source !== 'supabase/migrations/' + CANDIDATE) changed.push(source);
     }
   }
   return [...new Set(changed)];
@@ -105,10 +104,6 @@ const WAREHOUSE_NAME = '2.1 Proof Warehouse';
 const MAIN = 'Main Warehouse';
 const q = (value) => `'${String(value).replaceAll("'", "''")}'`;
 const refuse = (statement) => harnessRefuse(statement.endsWith(';') ? statement : `${statement};`);
-// Direct jobs writes are revoked from authenticated; run trigger-only probes as
-// the table owner while keeping the request identity claims set by attempt().
-const refuseAsOwner = (statement) =>
-  `BEGIN ${statement.endsWith(';') ? statement : `${statement};`} t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;`;
 const cInput = (product, amount, extra = {}) => ({ product_id: product, amount, unit: 'gal', ...extra });
 const callSaveJob = (job, payload, fields, chemicals, actor, key) =>
   `public.save_job(${job ? `'${job}'::uuid` : 'NULL'}, ${q(JSON.stringify(payload))}::jsonb,
@@ -126,6 +121,10 @@ const callCorrect = (load, revision, inputs, key, reason = 'proof correction') =
   `public.correct_field_load('${load}'::uuid, '${revision}'::uuid, ${q(reason)}, ${q(JSON.stringify(inputs))}::jsonb, ${key === null ? 'NULL' : q(key)})`;
 const callLeftover = (load, revision, amount, disposition, key) =>
   `public.record_field_load_leftover('${load}'::uuid, '${revision}'::uuid, ${amount}, ${q(disposition)}, ${key === null ? 'NULL' : q(key)})`;
+// Any active applicator is in scope while a load has an open batch job; closing them (rolled back) leaves only assigned crew in scope.
+const closeLoadJobs = (load) => `PERFORM set_config('app.admin_override','true',true); FOR u IN SELECT job_id FROM public.field_load_jobs WHERE load_id='${load}' LOOP PERFORM set_config('crx.field_review_close',u::text,true); UPDATE public.jobs SET status='completed' WHERE id=u; END LOOP;`;
+// Direct table writes are revoked for authenticated; trigger guards are probed as the owner.
+const refuseAsOwner = (stmt) => `BEGIN ${stmt}; t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;`;
 const asUser = (stmt) => `SET LOCAL ROLE authenticated; ${stmt} RESET ROLE;`;
 
 function say(line) { OUT.push(line); console.log(line); }
@@ -179,7 +178,7 @@ function setupFixtures({ usersSeeded = false } = {}) {
       ('${C.missing}', '[UNDO] Missing Conversion Proof', 'liquid', 'bag', 'bag', 'bag', true),
       ('${C.poProduct}', '[UNDO] Legacy Customer PO Receipt Proof', 'liquid', 'gal', 'gal', 'gal', true),
       ('${C.billingProduct}', '[UNDO] Batch Billing Proof', 'liquid', 'gal', 'gal', 'gal', true);
-    UPDATE public.products SET current_cost=25 WHERE id='${C.billingProduct}';
+    UPDATE public.products SET current_cost = 25 WHERE id = '${C.billingProduct}';
     INSERT INTO public.products(id,product_name,sku,product_form,inventory_unit,unit_size,rate_unit,container_unit,
         current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup)
       VALUES ('${C.directInvoiceProduct}','[UNDO] Direct Invoice Proof','FL21-R10-DI','liquid','Gal','Gal','Gal','Gal',
@@ -421,8 +420,8 @@ function gitText(args) {
   assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
   return r.stdout;
 }
-function stagingTailMigrations(stagingCommit) {
-  const remoteFiles = gitText(['ls-tree', '-r', '--name-only', stagingCommit, 'supabase/migrations'])
+function stagingTailMigrations() {
+  const remoteFiles = gitText(['ls-tree', '-r', '--name-only', STAGING_REF, 'supabase/migrations'])
     .split(/\r?\n/).filter((x) => x.startsWith('supabase/migrations/') && x.endsWith('.sql'));
   const localNames = new Set(readdirSync(path.join(ROOT, 'supabase', 'migrations')).filter((x) => x.endsWith('.sql')));
   const tail = remoteFiles.filter((x) => !localNames.has(path.basename(x))).sort();
@@ -432,9 +431,9 @@ function stagingTailMigrations(stagingCommit) {
   assert.ok(stagingBeforeCandidate.every((x) => !latestLocalBeforeCandidate || x > latestLocalBeforeCandidate),
     `staging has a missing pre-candidate migration that cannot be replayed after the local prefix: ${stagingBeforeCandidate.join(', ')}`);
   const stagingAfterCandidate = tail.map((x) => path.basename(x)).filter((x) => x > CANDIDATE);
-  assert.ok(stagingAfterCandidate.every((x) => x < FOLLOW_ON),
-    `origin/staging has migration(s) after ${FOLLOW_ON} that are missing locally (${stagingAfterCandidate.join(', ')}); rebase onto origin/staging first`);
-  const branchDelta = gitText(['diff', '--name-status', 'HEAD', stagingCommit, '--', 'supabase/migrations'])
+  assert.equal(stagingAfterCandidate.length, 0,
+    `origin/staging has migration(s) after ${CANDIDATE} that are missing locally (${stagingAfterCandidate.join(', ')}); rebase onto origin/staging first`);
+  const branchDelta = gitText(['diff', '--name-status', 'HEAD', STAGING_REF, '--', 'supabase/migrations'])
     .split(/\r?\n/).filter(Boolean)
     .filter((x) => path.basename(x.slice(1).trim()) !== CANDIDATE); // the candidate is this branch's own addition
   assert.deepEqual(branchDelta.map((x) => x.slice(1).trim()).sort(), tail.sort(),
@@ -443,9 +442,9 @@ function stagingTailMigrations(stagingCommit) {
     'neither this worktree nor origin/staging includes the stated 20270313003100 migration');
   return tail;
 }
-function applyStagingTail(tail, stagingCommit) {
+function applyStagingTail(tail) {
   for (const file of tail) {
-    const sql = gitText(['show', `${stagingCommit}:${file}`]).replaceAll('\r\n', '\n');
+    const sql = gitText(['show', `${STAGING_REF}:${file}`]).replaceAll('\r\n', '\n');
     const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-1', '-v', 'ON_ERROR_STOP=1'], {
       input: sql, allowFailure: true,
     });
@@ -471,13 +470,13 @@ try {
   assert.equal(migrationList.status, 0, migrationList.stderr);
   const chain = migrationList.stdout.split(/\r?\n/).filter((x) => x.startsWith('supabase/migrations/')).map((x) => path.basename(x));
   const beforeCandidate = chain.filter((x) => x < CANDIDATE);
+  const stagingTail = stagingTailMigrations();
   const stagingCommit = gitText(['rev-parse', STAGING_REF]).trim();
-  const stagingTail = stagingTailMigrations(stagingCommit);
   assert.ok(chain.includes(CANDIDATE), `${CANDIDATE} missing from release-order migration list`);
   say(`BASELINE_CHAIN staging_ref=${STAGING_REF}@${stagingCommit}; production baseline + ${beforeCandidate.length} local pre-candidate migrations + ${stagingTail.length} staging-only migrations; both requested baselines resolve to this same ordered file set.`);
 
   buildContainer({ stopBefore: CANDIDATE, cpuLimit: 0.5 });
-  applyStagingTail(stagingTail.filter((x) => path.basename(x) < CANDIDATE), stagingCommit);
+  applyStagingTail(stagingTail);
   seedUsers();
   const baselineFiles = [...beforeCandidate, ...stagingTail.map((x) => path.basename(x))];
   assert.equal(scalar(`SELECT count(*) FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`), '0', 'switch must be absent before migration');
@@ -548,14 +547,6 @@ try {
   assert.match(reapply.output, /slice 2\.1 objects already exist/);
   say('REAPPLY_REFUSED');
   assert.equal(scalar(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`), 'false');
-
-  applyStagingTail(stagingTail.filter((x) => path.basename(x) > CANDIDATE), stagingCommit);
-  const followOn = readFileSync(path.join(ROOT, 'supabase', 'migrations', FOLLOW_ON), 'utf8').replaceAll('\r\n', '\n');
-  const followOnResult = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-1', '-v', 'ON_ERROR_STOP=1'], {
-    input: followOn, allowFailure: true,
-  });
-  assert.equal(followOnResult.status, 0, `2.2 follow-on migration failed before unchanged 2.1 cases:\n${followOnResult.stdout}\n${followOnResult.stderr}`);
-  say(`FOLLOW_ON_MIGRATION_APPLY_OK ${FOLLOW_ON}`);
 
   setupFixtures({ usersSeeded: true });
 
@@ -1186,13 +1177,13 @@ try {
     `${refuse(`PERFORM ${callLeftover(C.carrySource, carrySource.current_revision_id, 200, 'to_tote', 'field-consumed-carry-disposition-6')}`)} v:=t;`),
     'change disposition after carry was taken', 'FIELD_LOAD_CARRY_ALREADY_TAKEN');
   const carryConsumedOutOfScope = refused(attempt(USERS_EXTRA.applicator2,
-    `${refuse(`PERFORM ${callLeftover(C.carrySource, carrySource.current_revision_id, 100, 'carried', 'field-carry-consumed-out-of-scope-6')}`)} v:=t;`),
+    `${closeLoadJobs(C.carrySource)} ${refuse(`PERFORM ${callLeftover(C.carrySource, carrySource.current_revision_id, 100, 'carried', 'field-carry-consumed-out-of-scope-6')}`)} v:=t;`),
     'out-of-scope applicator edits a consumed carry', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE');
   const carryOldLoad = refused(attempt(USERS.applicator,
     `${refuse(`PERFORM ${callLeftover(C.load1, firstRevision, 200, 'carried', 'field-carry-nonlast-6')}`)} v:=t;`),
     'mark a non-latest rig load as carried', 'FIELD_LOAD_CARRY_REQUIRES_LAST');
   const carryOldLoadOutOfScope = refused(attempt(USERS_EXTRA.applicator2,
-    `${refuse(`PERFORM ${callLeftover(C.load1, firstRevision, 200, 'carried', 'field-carry-nonlast-out-of-scope-6')}`)} v:=t;`),
+    `${closeLoadJobs(C.load1)} ${refuse(`PERFORM ${callLeftover(C.load1, firstRevision, 200, 'carried', 'field-carry-nonlast-out-of-scope-6')}`)} v:=t;`),
     'out-of-scope applicator marks a non-latest rig load as carried', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE');
   recordCase('M5', 'consumed carry is immutable and only the rig latest load can carry',
     'after a later load takes a carry, changing its gallons/disposition is refused; an in-scope caller gets a carry-state or non-latest refusal, while an out-of-scope caller gets the scope refusal before either detail',
@@ -1325,11 +1316,11 @@ try {
   const batchVoidJobState = scalar(`SELECT status || ':' || COALESCE(invoice_id::text,'none') FROM public.jobs WHERE id='${C.batchBillingVoid}';`);
   const batchVoidedInvoiceStatus = scalar(`SELECT status FROM public.invoices WHERE id='${batchBillingInvoiceId}';`);
   recordCase('7b', 'S18 reviewed batch billing and invoice void',
-    'a field-reviewed batch job invoices through transfer_job_to_invoice; void_invoice succeeds without the review marker, voids the invoice, and restores the job to completed',
+    'a field-reviewed batch job invoices through transfer_job_to_invoice; void_invoice succeeds without the review marker, cancels the unposted invoice, and restores the job to completed',
     `invoice=${batchBillingInvoiceId}; bill=${batchBillingState}; void_marker=${batchVoidMarker}; job_after_void=${batchVoidJobState}; invoice_after_void=${batchVoidedInvoiceStatus}; transfer=${batchBilling.slice(0,100)}`,
     batchBilling.includes(batchBillingInvoiceId) && batchBillingState === 'invoiced:true'
       && batchVoidMarker === 'marker_unset' && batchVoidJobState === 'completed:none'
-      && batchVoidedInvoiceStatus === 'voided');
+      && batchVoidedInvoiceStatus === 'cancelled');
   const oldDirectInvoice = successful(attempt(USERS.admin,
     asUser(`SELECT public.create_invoice_from_blend_ticket('${C.directInvoiceOldTicket}'::uuid,'${USERS.admin}'::uuid,'field-r10-old-direct-invoice') INTO r;`) + ' v:=r::text;',
     { commit:true }), 'at-completion blend-ticket Direct Invoice');
@@ -1529,6 +1520,28 @@ try {
     'batch blend replay after jobs access is denied', 'INSUFFICIENT_ROLE');
   const batchReplayRecordState = scalar(`SELECT count(*)::text || ':' || bool_and(stock_deducted)::text
     FROM public.application_records WHERE source_type='blend_ticket' AND source_id='${C.blendTicket6}';`);
+  // Sol r7 HIGH: a rep with jobs access cannot file another salesperson's approved batch ticket.
+  const otherRepTicket = u('7fa');
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.profiles SET denied_pages=ARRAY[]::text[] WHERE id='${USERS_EXTRA.deniedRep}';
+    INSERT INTO public.blend_tickets (id,ticket_number,uploaded_by,customer_id,status,review_status,ticket_date,job_id,applicator_name,total_acres,total_volume,total_volume_unit,salesman_id)
+      VALUES ('${otherRepTicket}','FL21-BT-R7-OTHER','${USERS.admin}','${C.customer}','completed','approved',current_date,'${C.blendBatch}','[UNDO] Applicator',1,3,'gal','${USERS.admin}');
+    INSERT INTO public.blend_ticket_products (blend_ticket_id,product_id,product_name,quantity,unit,sequence_order)
+      VALUES ('${otherRepTicket}','${C.liquid}','[UNDO] Liquid Proof',3,'gal',0);
+    COMMIT;`);
+  const otherRepRefusal = refused(attempt(USERS_EXTRA.deniedRep,
+    `${refuse(`PERFORM public.create_application_record_from_blend_ticket('${otherRepTicket}'::uuid,'${USERS_EXTRA.deniedRep}'::uuid,'field-r7-other-rep-ticket')`)} v:=t;`),
+    'rep files another salesperson batch ticket', 'SALESMAN_SCOPE_DENIED');
+  const otherRepRecords = scalar(`SELECT count(*) FROM public.application_records WHERE source_type='blend_ticket' AND source_id='${otherRepTicket}';`);
+  const otherRepAdmin = successful(attempt(USERS.admin,
+    `${asUser(`SELECT to_jsonb(public.create_application_record_from_blend_ticket('${otherRepTicket}'::uuid,'${USERS.admin}'::uuid,'field-r7-other-rep-admin')) INTO r;`)} v:=r::text;`,
+    { commit:true }), 'admin files a named batch ticket');
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.profiles SET denied_pages=ARRAY['jobs'] WHERE id='${USERS_EXTRA.deniedRep}'; COMMIT;`);
+  recordCase('R7-rep-own-ticket', 'a rep files only their own or an unassigned batch blend ticket',
+    'a rep with jobs access is refused SALESMAN_SCOPE_DENIED on a ticket naming another salesperson and no record is written; an admin can still file it',
+    `refusal=${otherRepRefusal.slice(0,100)}; rep_records=${otherRepRecords}; admin=${otherRepAdmin.slice(0,60)}`,
+    otherRepRefusal.includes('SALESMAN_SCOPE_DENIED') && otherRepRecords === '0' && otherRepAdmin.startsWith('['));
   const batchLoad = JSON.parse(successful(attempt(USERS.applicator,
     `${asUser(`SELECT ${callConfirm({ load:C.loadBlendBatch, jobs:[C.blendBatch], inputs:[cInput(C.liquid,3,{job_id:C.blendBatch,job_chemical_id:C.lineBlendBatch})], key:'field-blend-load-8', finished:100 })} INTO r;`)} v:=r::text;`,
     { commit: true }), 'batch load between blend records'));
@@ -1549,6 +1562,11 @@ try {
   const relinkStockAfter = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${MAIN}';`);
   const batchRecordAfter = successful(attempt(USERS.admin, `${asUser(`SELECT to_jsonb(public.create_application_record_from_blend_ticket('${C.blendTicket2}'::uuid,'${USERS.admin}'::uuid,'field-blend-batch-after-8b')) INTO r;`)} v:=r::text;`, { commit: true }), 'batch blend record after load');
   const batchAfterFlag = scalar(`SELECT stock_deducted::text FROM public.application_records WHERE source_id='${C.blendTicket2}';`);
+  // Mason 2026-11-30 (Sol r4, "warn now"): the record still saves, and its activity says when no load has drawn the job's stock.
+  const noLoadWarnings = (ticket) => scalar(`SELECT count(*) FROM public.activity_feed WHERE event_type='application_record_created'
+    AND related_entity_id='${ticket}' AND strpos(description,'warning: no field load entered yet for this job')>0;`);
+  const warnBefore = noLoadWarnings(C.blendTicket1);
+  const warnAfter = noLoadWarnings(C.blendTicket2);
   const batchReverse = successful(attempt(USERS.admin, `${asUser(`SELECT public.reverse_application_record((SELECT id FROM public.application_records WHERE source_id='${C.blendTicket1}'),'field-blend-reverse-before-8a') INTO r;`)} v:=r::text;`, { commit: true }), 'batch blend reverse before load');
   const batchReplay = successful(attempt(USERS.admin, `${asUser(`SELECT public.reverse_application_record('${JSON.parse(batchReverse).application_record_id}'::uuid,'field-blend-reverse-before-8a') INTO r;`)} v:=r::text;`), 'batch blend reverse replay before load');
   const reverseOtherActor = refused(attempt(USERS_EXTRA.admin2,
@@ -1577,9 +1595,10 @@ try {
     relinkUpdateResult.code === 0 && relinkCreateResult.code === 0 && resultNotice(relinkUpdateResult).startsWith('ok|')
       && resultNotice(relinkCreateResult).startsWith('ok|') && relinkRecord.startsWith('false:')
       && relinkLedger === '0' && relinkStockAfter === relinkStockBefore);
-  recordCase(8, 'S19 batch and at-completion blend reversal', 'batch records created before and after a load deduct zero; keyed creation/reversal retries replay; the load alone deducts 3; old-path record deducts and its reversal restores 3',
-    `batch_flags=${batchStockFlag}/${batchAfterFlag}; before_create_replay=${batchRecordBeforeReplay===batchRecordBefore}; batch_stock=${beforeBlend}->${afterBatchLoad}->${afterBatchBlend}; load_revision=${batchLoad.current_revision_id}; second_reverse=${reverseNewKey.status}; batch_reverse_replays=${batchReplay===batchReverse}/${batchReverseAfterReplay===batchReverseAfter}; other_actor=${reverseOtherActor}; null_key=${reverseNullKey}; old=${beforeOldBlend}/${oldAfterDeduct}/${afterOldReverse}; old_create_replay=${oldRecordReplay===oldRecord}; old_reverse_replay=${oldReplay===oldReverse}`,
+  recordCase(8, 'S19 batch and at-completion blend reversal', 'batch records created before and after a load deduct zero (the one before a load saves with a no-load warning, the one after without); keyed creation/reversal retries replay; the load alone deducts 3; old-path record deducts and its reversal restores 3',
+    `batch_flags=${batchStockFlag}/${batchAfterFlag}; no_load_warning=${warnBefore}/${warnAfter}; before_create_replay=${batchRecordBeforeReplay===batchRecordBefore}; batch_stock=${beforeBlend}->${afterBatchLoad}->${afterBatchBlend}; load_revision=${batchLoad.current_revision_id}; second_reverse=${reverseNewKey.status}; batch_reverse_replays=${batchReplay===batchReverse}/${batchReverseAfterReplay===batchReverseAfter}; other_actor=${reverseOtherActor}; null_key=${reverseNullKey}; old=${beforeOldBlend}/${oldAfterDeduct}/${afterOldReverse}; old_create_replay=${oldRecordReplay===oldRecord}; old_reverse_replay=${oldReplay===oldReverse}`,
     batchStockFlag === 'false' && batchAfterFlag === 'false' && batchRecordBeforeReplay === batchRecordBefore
+      && warnBefore === '1' && warnAfter === '0'
       && Number(afterBatchLoad) === Number(beforeBlend) - 3 && afterBatchBlend === afterBatchLoad
       && Number(oldAfterDeduct) === Number(beforeOldBlend) - 3 && Number(afterOldReverse) === Number(beforeOldBlend)
       && batchReplay === batchReverse && reverseNewKey.status === 'already_reversed'
@@ -1935,12 +1954,78 @@ try {
     r8ReceiveLoadObservedOverlaps === 50 && r8ReceiveLoadDeadlocks === 0 && r8ReceiveLoadFailures === 0
       && r8ReceiveCounts.includes(`${C.liquid}:60`) && r8ReceiveCounts.includes(`${C.liquid2}:60`));
 
+  // Taha review (a46ae0e) MED: a booking completion pauses after its hold-sync trigger has locked stock
+  // rows (trigger names sort trg_release… < trg_s… < trg_zz…), then PO receiving starts. complete_job must
+  // already hold the PO/stock lock, so receiving waits on that advisory lock instead of deadlocking.
+  const tahaProduct = scalar(`SELECT jc.product_id::text FROM public.job_chemicals jc
+    WHERE jc.job_id='${quoteSibling.job_id}' AND jc.quantity > 0 AND jc.customer_supplied IS NOT TRUE ORDER BY jc.product_id LIMIT 1;`);
+  const tahaPoItem = u('7f9');
+  psql(`INSERT INTO public.purchase_order_items(id,purchase_order_id,product_id,quantity_ordered,quantity_received,unit_cost,unit_size)
+      VALUES ('${tahaPoItem}','${C.poRace}','${tahaProduct}',1000,0,1,'gal');
+    CREATE FUNCTION public._field_loads_proof_pause_taha_complete() RETURNS trigger
+      LANGUAGE plpgsql SET search_path=public,pg_temp AS $proof$
+      BEGIN
+        IF current_setting('application_name',true) LIKE 'field-taha-complete-%' THEN PERFORM pg_sleep(4); END IF;
+        RETURN NULL;
+      END
+      $proof$;
+    CREATE TRIGGER trg_s_field_loads_proof_pause_taha AFTER UPDATE OF status ON public.jobs
+      FOR EACH ROW EXECUTE FUNCTION public._field_loads_proof_pause_taha_complete();`);
+  let tahaDeadlocks = 0; let tahaFailures = 0; let tahaOverlaps = 0;
+  for (let i = 1; i <= 10; i += 1) {
+    psql(`BEGIN;
+        SET LOCAL session_replication_role=replica;
+        UPDATE public.jobs SET status='in_progress', completed_at=NULL WHERE id='${quoteSibling.job_id}';
+        COMMIT;
+        SELECT public._sync_job_holds('${quoteSibling.job_id}'::uuid,'${USERS.admin}'::uuid);
+        INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,quantity_on_order)
+          VALUES ('${tahaProduct}','${MAIN}',50,0,0) ON CONFLICT (product_id,location) DO UPDATE SET quantity_available=50;`);
+    const completeApp = `field-taha-complete-${i}`;
+    const completionPromise = startSql(prepareConcurrentSql(USERS.admin,
+      `v := public.complete_job('${quoteSibling.job_id}'::uuid,'{}'::jsonb,'${USERS.admin}'::uuid,'field-taha-complete-${i}');`,
+      `TAHA-COMPLETE-${i}`, 'authenticated', completeApp, 0));
+    const completionPaused = await waitForDatabaseSleep(completeApp, 8000);
+    const receivePayload = q(JSON.stringify([{po_item_id:tahaPoItem,quantity:1,condition:'good'}]));
+    const receivePromise = startSql(prepareConcurrentSql(USERS.admin,
+      `v := public.receive_po_items(${receivePayload}::jsonb,'${USERS.admin}'::uuid,'field-taha-receive-${i}',false);`,
+      `TAHA-RECEIVE-${i}`, 'authenticated', `field-taha-receive-${i}`, 0));
+    if (completionPaused && await waitForDatabaseAdvisoryLock(`field-taha-receive-${i}`)) tahaOverlaps += 1;
+    const [completion, receipt] = await Promise.all([completionPromise, receivePromise]);
+    const completionText = resultNotice(completion); const receiptText = resultNotice(receipt);
+    if (/deadlock detected/i.test(`${completionText} ${receiptText}`)) tahaDeadlocks += 1;
+    if (completion.code !== 0 || receipt.code !== 0 || !completionText.startsWith('ok|') || !receiptText.startsWith('ok|')) tahaFailures += 1;
+    say(`TAHA_RECEIVE_COMPLETE ${i}/10 completion=${completionText.slice(0,80)}; receipt=${receiptText.slice(0,80)}; overlaps=${tahaOverlaps}`);
+  }
+  psql(`DROP TRIGGER trg_s_field_loads_proof_pause_taha ON public.jobs;
+    DROP FUNCTION public._field_loads_proof_pause_taha_complete();`);
+  const tahaReceived = scalar(`SELECT quantity_received::text FROM public.purchase_order_items WHERE id='${tahaPoItem}';`);
+  recordCase('T1-receive-vs-booking-completion', 'PO receiving against a paused booking completion waits instead of deadlocking',
+    'in 10 forced overlaps the completion holds stock rows and the PO lock while paused; receiving waits on the advisory lock; both commit with zero deadlocks',
+    `product=${tahaProduct}; overlaps=${tahaOverlaps}/10; deadlocks=${tahaDeadlocks}; failures=${tahaFailures}; po_received=${tahaReceived}`,
+    tahaOverlaps === 10 && tahaDeadlocks === 0 && tahaFailures === 0 && tahaReceived === '10');
+
   // 10. Each load input uses its chosen warehouse, and a correction credits that same location.
   const whFirst = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${WAREHOUSE_NAME}';`);
   const mainBeforeWh = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${MAIN}';`);
   const whLoad = JSON.parse(successful(attempt(USERS.applicator, `${asUser(`SELECT ${callConfirm({ load: C.loadWarehouse, jobs: [C.warehouseJob], inputs: [cInput(C.liquid, 5, {job_id:C.warehouseJob,job_chemical_id:C.lineWarehouse,warehouse_id:C.warehouseId})], key:'field-warehouse-10', vehicle:C.vehicle, finished:100 })} INTO r;`)} v:=r::text;`, { commit: true }), 'warehouse confirm'));
   const whStockAfter = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${WAREHOUSE_NAME}';`);
   const mainAfterWh = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${MAIN}';`);
+  // R15 (Luna r10, refuted): a load that draws stock writes a movement, and the deployed stock-unit guard
+  // (20270201130000) then refuses any unit change, so a correction always compares like units.
+  const unitProduct = u('749'); const unitLoad = u('7ef');
+  psql(`INSERT INTO public.products (id, product_name, product_form, unit_size, inventory_unit, rate_unit, is_active)
+      VALUES ('${unitProduct}', '[UNDO] Unit Change Proof', 'liquid', 'Gal', 'Gal', 'Gal', true);
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, quantity_on_order)
+      VALUES ('${unitProduct}', '${WAREHOUSE_NAME}', 5, 0, 0);`);
+  const unitInput = cInput(unitProduct, 5, { job_id: C.warehouseJob, warehouse_id: C.warehouseId, rate_per_acre: 1 });
+  successful(attempt(USERS.admin, `${asUser(`SELECT ${callConfirm({ load: unitLoad, jobs: [C.warehouseJob], inputs: [unitInput], key: 'field-unit-change-confirm-r15', finished: 100 })} INTO r;`)} v:=r::text;`, { commit: true }), 'unit-change confirm');
+  const unitStockLoaded = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${unitProduct}' AND location='${WAREHOUSE_NAME}';`);
+  const unitChange = refused(attempt(USERS.admin, `${refuseAsOwner(`UPDATE public.products SET inventory_unit='Qt', unit_size='Qt' WHERE id='${unitProduct}'`)} v:=t;`),
+    'stock-unit change after a field load', 'PRODUCT_UNIT_HAS_HISTORY');
+  recordCase('R15-unit-change', 'a field load locks the product stock unit',
+    'confirm 5 Gal at zero-after stock, then a unit change to Qt is refused by the deployed history guard',
+    `after_load=${unitStockLoaded}; unit_change=${unitChange.slice(0, 120)}`,
+    Number(unitStockLoaded) === 0 && unitChange.includes('PRODUCT_UNIT_HAS_HISTORY'));
   const whCorrect = JSON.parse(successful(attempt(USERS.admin, `${asUser(`SELECT ${callCorrect(C.loadWarehouse, whLoad.current_revision_id, [cInput(C.liquid, 0, {job_id:C.warehouseJob,job_chemical_id:C.lineWarehouse,warehouse_id:C.warehouseId})], 'field-warehouse-correct-10')} INTO r;`)} v:=r::text;`, { commit: true }), 'warehouse correction'));
   const whStockRestored = scalar(`SELECT quantity_available FROM public.inventory WHERE product_id='${C.liquid}' AND location='${WAREHOUSE_NAME}';`);
   recordCase(10, 'two warehouses and correction location', 'selected warehouse loses 5 and correction credits the same warehouse; Main Warehouse unchanged',
@@ -2535,6 +2620,72 @@ try {
       && a5LedgerInitialRows === '1' && a5LedgerAfterCorrection === '2'
       && a5CustomerLedgerInitial === '0' && a5CustomerLedgerAfter === '0'
       && a5OutsideLedgerDirections === '0:0' && a5OutsideWarehouseDirections === '1:1');
+
+  // Codex P2 (717dfd3cf): an unlinked correction whose rate matches one snapshot and whose warehouse matches
+  // another keeps the rate-matched source; it never silently switches to the warehouse-matched one.
+  const p2Payload = { ...a5Payload, notes:'[UNDO] Codex P2 correction snapshot set' };
+  const p2Lines = [
+    { ...a5Lines[1], rate_per_acre:1, warehouse:undefined, sort_order:0 },
+    { ...a5Lines[0], product_id:C.liquid2, rate_per_acre:2, quantity:8, warehouse:WAREHOUSE_NAME, sort_order:1 },
+  ].map((line) => JSON.parse(JSON.stringify(line)));
+  const p2Job = JSON.parse(successful(saveJobAttempt(USERS.admin, null, p2Payload, a1Fields, p2Lines,
+    'field-p2-save', true), 'P2 two same-product lines'));
+  const p2LineIds = scalar(`SELECT string_agg(id::text, ',' ORDER BY sort_order) FROM public.job_chemicals WHERE job_id='${p2Job.job_id}';`).split(',');
+  const p2Stock = () => scalar(`SELECT string_agg(location || '=' || quantity_available::text, ',' ORDER BY location)
+    FROM public.inventory WHERE product_id='${C.liquid2}' AND location IN ('${MAIN}','${WAREHOUSE_NAME}');`);
+  const p2Before = p2Stock();
+  const p2Load = JSON.parse(successful(attempt(USERS.applicator,
+    `${asUser(`SELECT ${callConfirm({load:u('7f3'),jobs:[p2Job.job_id],inputs:[
+      cInput(C.liquid2,1,{job_id:p2Job.job_id,job_chemical_id:p2LineIds[0]}),
+      cInput(C.liquid2,1,{job_id:p2Job.job_id,job_chemical_id:p2LineIds[1]}),
+    ],key:'field-p2-load',finished:10})} INTO r;`)} v:=r::text;`, { commit:true }), 'P2 load draws Main and proof warehouse'));
+  const p2Snapshots = scalar(`SELECT string_agg(rate_per_acre::text || ':' || source_customer_supplied::text || '@' || COALESCE(warehouse_id::text,'none'), ',' ORDER BY rate_per_acre)
+    FROM public.field_load_inputs WHERE revision_id='${p2Load.current_revision_id}';`);
+  const p2AfterConfirm = p2Stock();
+  const p2Correct = JSON.parse(successful(attempt(USERS.admin,
+    `${asUser(`SELECT ${callCorrect(u('7f3'), p2Load.current_revision_id, [
+      cInput(C.liquid2,1,{job_id:p2Job.job_id,rate_per_acre:1,rate_unit:'gal',warehouse_id:C.warehouseId}),
+    ], 'field-p2-correct', 'keep only the rate-1 line')} INTO r;`)} v:=r::text;`, { commit:true }), 'P2 unlinked correction'));
+  const p2Corrected = scalar(`SELECT string_agg(rate_per_acre::text || ':' || source_customer_supplied::text, ',')
+    FROM public.field_load_inputs WHERE revision_id='${p2Correct.current_revision_id}';`);
+  const p2After = p2Stock();
+  const p2Qty = (str, loc) => Number(str.split(',').find((x) => x.startsWith(`${loc}=`))?.split('=')[1]);
+  recordCase('P2-correction-snapshot-set', 'an unlinked correction keeps the snapshot its rate matched',
+    'one product loaded twice: rate 1 from CRX stock, rate 2 Customer-supplied tied to the proof warehouse. Correcting to only the rate-1 line while naming the proof warehouse keeps the CRX source, so one gallon stays drawn from CRX stock (no credit without a matching draw)',
+    `snapshots=${p2Snapshots}; stock=${p2Before} -> ${p2AfterConfirm} -> ${p2After}; corrected=${p2Corrected}`,
+    p2Snapshots.includes(`2:true@${C.warehouseId}`) && p2Corrected === '1:false'
+      && p2Qty(p2After, MAIN) + p2Qty(p2After, WAREHOUSE_NAME) === p2Qty(p2Before, MAIN) + p2Qty(p2Before, WAREHOUSE_NAME) - 1);
+
+  // Taha MED 4 (d214b3336): two rate-matched snapshots plus a Customer snapshot at the named warehouse.
+  // The warehouse step narrows only the rate-matched set, so the correction is refused as ambiguous
+  // instead of switching to the Customer source.
+  const p4Lines = [
+    { ...a5Lines[1], rate_per_acre:1, warehouse:undefined, sort_order:0 },
+    { ...a5Lines[1], rate_per_acre:1, warehouse:undefined, sort_order:1 },
+    { ...a5Lines[0], product_id:C.liquid2, rate_per_acre:2, quantity:8, warehouse:WAREHOUSE_NAME, sort_order:2 },
+  ].map((line) => JSON.parse(JSON.stringify(line)));
+  const p4Job = JSON.parse(successful(saveJobAttempt(USERS.admin, null,
+    { ...a5Payload, notes:'[UNDO] Taha MED 4 rate-matched pair' }, a1Fields, p4Lines, 'field-p4-save', true), 'P4 job'));
+  const p4LineIds = scalar(`SELECT string_agg(id::text, ',' ORDER BY sort_order) FROM public.job_chemicals WHERE job_id='${p4Job.job_id}';`).split(',');
+  const p4Load = JSON.parse(successful(attempt(USERS.applicator,
+    `${asUser(`SELECT ${callConfirm({load:u('7f4'),jobs:[p4Job.job_id],inputs:p4LineIds.map((id) =>
+      cInput(C.liquid2,1,{job_id:p4Job.job_id,job_chemical_id:id})),key:'field-p4-load',finished:10})} INTO r;`)} v:=r::text;`,
+    { commit:true }), 'P4 load'));
+  const p4Snapshots = scalar(`SELECT string_agg(rate_per_acre::text || ':' || source_customer_supplied::text || '@' || COALESCE(warehouse_id::text,'none'), ',' ORDER BY rate_per_acre, source_customer_supplied)
+    FROM public.field_load_inputs WHERE revision_id='${p4Load.current_revision_id}';`);
+  const p4StockBefore = p2Stock();
+  const p4Refusal = refused(attempt(USERS.admin,
+    `${asUser(`SELECT ${callCorrect(u('7f4'), p4Load.current_revision_id, [
+      cInput(C.liquid2,1,{rate_per_acre:1,rate_unit:'gal',warehouse_id:C.warehouseId}),
+    ], 'field-p4-correct', 'one rate-1 line at the Customer warehouse')} INTO r;`)} v:=r::text;`, { commit:true }),
+    'P4 correction', 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS');
+  const p4Revision = scalar(`SELECT current_revision_id FROM public.field_loads WHERE id='${u('7f4')}';`);
+  const p4StockAfter = p2Stock();
+  recordCase('P4-correction-rate-then-warehouse', 'a named warehouse never widens an unlinked correction past its rate',
+    'two rate-1 CRX snapshots and one rate-2 Customer snapshot at the proof warehouse; an unlinked rate-1 correction naming that warehouse is refused as ambiguous, with no new revision and no stock change',
+    `snapshots=${p4Snapshots}; refusal=${p4Refusal.slice(0, 120)}; revision_unchanged=${p4Revision === p4Load.current_revision_id}; stock=${p4StockBefore} -> ${p4StockAfter}`,
+    p4Snapshots.includes(`2:true@${C.warehouseId}`) && p4Refusal.includes('FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS')
+      && p4Revision === p4Load.current_revision_id && p4StockAfter === p4StockBefore);
 
   const hashLine = `sha256  ${HASH}  ${CANDIDATE}\n`;
   writeFileSync(path.join(PROOF_DIR, 'migration.sha256'), hashLine, 'utf8');

@@ -49,3 +49,5 @@ FP-1 made split versions and payer notes office only. The applicator's extra-fie
 ## Review route and done
 
 Each item: plan-contract (the kit contracts count) → Docker proof as the real roles on two baselines (staging as it is; production plus pending staging migrations) → Luna until clean → Sol once (every item is on the Sol list) → PR into `staging` → READY line to the merge captain. Done when every item is VERIFIED on staging and the thin end-to-end check (`BUILD-PLAN.md`) passed. `field_batch_stock_enabled` stays off in production.
+
+2026-11-30: Luna r10 HIGH (correction re-converts in a new stock unit) refuted: a field load writes a stock movement and the deployed PRODUCT_UNIT_HAS_HISTORY guard then refuses any unit change; proof case R15-unit-change. The trial SQL fix was removed.

@@ -1,4 +1,4 @@
--- 20270410110000: batch-path work entries, field review, legal records and price snapshots.
+-- 20270410170000: batch-path work entries, field review, legal records and price snapshots.
 -- Contract: docs/plans/2026-11-29-field-work-entries-CONTRACT.md (including Re-check settlements v3).
 -- ROLLBACK: stop creating batch-path jobs by leaving field_batch_stock_enabled off. Existing batch
 -- jobs must finish through these RPCs; removing this migration would lose the only safe close path.

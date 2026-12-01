@@ -6,10 +6,10 @@ function rect(top: number, bottom: number) {
   return { top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
 }
 
-function openOn(mapTop: number, mapBottom: number, toggleTop: number, toggleBottom: number) {
+function openOn(mapTop: number, mapBottom: number, toggleTop: number, toggleBottom: number, googleAvailable = false) {
   const { container } = render(
     <div data-testid="map" style={{ position: 'relative' }}>
-      <LayerToggle activeLayer="satellite" mapboxAvailable onChange={vi.fn()} />
+      <LayerToggle activeLayer="satellite" mapboxAvailable googleAvailable={googleAvailable} onChange={vi.fn()} />
     </div>,
   );
   const root = container.querySelector('.crx-map-layer-toggle') as HTMLElement;
@@ -40,5 +40,10 @@ describe('LayerToggle menu placement', () => {
     const menu = openOn(0, 600, 100, 140);
     expect(menu.className).toContain('top-full');
     expect(menu.style.maxHeight).toBe('452px');
+  });
+
+  it.each([false, true])('offers Google only when available (%s)', (available) => {
+    openOn(0, 200, 100, 140, available);
+    expect(Boolean(screen.queryByRole('button', { name: 'Google satellite' }))).toBe(available);
   });
 });

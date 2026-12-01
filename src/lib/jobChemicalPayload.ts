@@ -1,8 +1,4 @@
-import {
-  FIELD_SOURCED_FROM_DB_READY,
-  isJobChemicalNonBillable,
-  type JobStockPathRead,
-} from './jobSourcedFrom';
+import { FIELD_SOURCED_FROM_DB_READY } from './jobSourcedFrom';
 import { centsTimesQuantity } from './money';
 
 export interface JobChemicalPayloadSource {
@@ -24,18 +20,12 @@ export interface JobChemicalPayloadSource {
   driver?: 'rate' | 'qty';
 }
 
+// Only a customer-supplied line is $0. A line from any other vendor bills normally (Mason, 2026-11-30).
 export function calculateJobChemicalTotals(
   rows: JobChemicalPayloadSource[],
-  featureReady: boolean,
-  stockPath: JobStockPathRead,
 ): { totalCostCents: number; totalPriceCents: number } {
   return rows.reduce((totals, row) => {
-    const isNonBillable = isJobChemicalNonBillable(
-      featureReady,
-      stockPath,
-      row.customer_supplied,
-      row.source_vendor_id,
-    );
+    const isNonBillable = row.customer_supplied;
     return {
       totalCostCents: totals.totalCostCents + (isNonBillable
         ? 0

@@ -193,39 +193,34 @@ describe('buildJobChemicalsPayload', () => {
   });
 
   describe('job chemical totals', () => {
-    const batchPath = { available: true, path: 'batch' } as const;
-
-    it('excludes a batch vendor-sourced line from both price and cost totals', () => {
+    it('bills a line from any vendor other than Customer normally (Mason, 2026-11-30)', () => {
       const vendorLine = row({
         quantity: '1',
         cost_per_unit_cents: '10000',
         price_per_unit_cents: '7500',
         source_vendor_id: 'vendor-1',
       });
-      expect(calculateJobChemicalTotals([vendorLine], true, batchPath)).toEqual({
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
+        totalCostCents: 10000,
+        totalPriceCents: 7500,
+      });
+    });
+
+    it('leaves a customer-supplied line out of both price and cost totals', () => {
+      const ownLine = row({
+        quantity: '1',
+        cost_per_unit_cents: '10000',
+        price_per_unit_cents: '7500',
+        customer_supplied: true,
+        source_vendor_id: 'customer-vendor-1',
+      });
+      expect(calculateJobChemicalTotals([ownLine])).toEqual({
         totalCostCents: 0,
         totalPriceCents: 0,
       });
     });
 
-    it('leaves vendor-line totals unchanged when sourcing is disabled or the path is old', () => {
-      const vendorLine = row({
-        quantity: '1',
-        cost_per_unit_cents: '10000',
-        price_per_unit_cents: '7500',
-        source_vendor_id: 'vendor-1',
-      });
-      expect(calculateJobChemicalTotals([vendorLine], false, batchPath)).toEqual({
-        totalCostCents: 10000,
-        totalPriceCents: 7500,
-      });
-      expect(calculateJobChemicalTotals([vendorLine], true, { available: true, path: 'at_completion' })).toEqual({
-        totalCostCents: 10000,
-        totalPriceCents: 7500,
-      });
-    });
-
-    it('sends vendor source and excludes totals on a new batch job only when ready', () => {
+    it('sends vendor source on a new batch job only when ready, and still bills the line', () => {
       const unavailable = { available: false, path: null } as const;
       const newJobPath = jobStockPathForSourcing(null, unavailable, {
         available: true,
@@ -241,16 +236,16 @@ describe('buildJobChemicalsPayload', () => {
       const readyPayload = buildJobChemicalsPayload([vendorLine], ready)[0];
       expect(readyPayload.source_vendor_id).toBe('vendor-1');
       expect(readyPayload).not.toHaveProperty('stock_path');
-      expect(calculateJobChemicalTotals([vendorLine], true, newJobPath)).toEqual({
-        totalCostCents: 0,
-        totalPriceCents: 0,
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
+        totalCostCents: 10000,
+        totalPriceCents: 7500,
       });
 
       const disabled = jobSupportsVendorSourcing(false, true, newJobPath);
       const disabledPayload = buildJobChemicalsPayload([vendorLine], disabled)[0];
       expect(disabledPayload).not.toHaveProperty('source_vendor_id');
       expect(disabledPayload).not.toHaveProperty('stock_path');
-      expect(calculateJobChemicalTotals([vendorLine], false, newJobPath)).toEqual({
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
         totalCostCents: 10000,
         totalPriceCents: 7500,
       });
@@ -273,7 +268,7 @@ describe('buildJobChemicalsPayload', () => {
       const payload = buildJobChemicalsPayload([vendorLine], false)[0];
       expect(payload).not.toHaveProperty('source_vendor_id');
       expect(payload).not.toHaveProperty('stock_path');
-      expect(calculateJobChemicalTotals([vendorLine], true, newJobPath)).toEqual({
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
         totalCostCents: 10000,
         totalPriceCents: 7500,
       });

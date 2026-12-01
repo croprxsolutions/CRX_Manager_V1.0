@@ -97,8 +97,18 @@ describe('Early-pay discount dialog (admin)', () => {
     fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '2.005' } });
     expect(screen.getByRole('alert')).toHaveTextContent('Enter a rate above 0 and below 100');
     fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '2' } });
-    expect(screen.getByRole('alert')).toHaveTextContent('The discount ($24.74) must be less than the balance still owed ($20.00).');
+    expect(screen.getByRole('alert')).toHaveTextContent('The discount ($24.74) is more than the balance still owed ($20.00).');
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+
+  it('lets an offer equal to the rest owed be saved: taken now if every payment was dated by then (Taha 2026-12-01)', async () => {
+    mockRpc.mockResolvedValue({ data: { offer_cents: 2474, taken_cents: 2474 }, error: null });
+    render(<EarlyPayDiscountDialog {...props} balanceCents={2474} current={{ offerCents: 1237, discountDate: '2026-12-11', ratePct: 1 }} />);
+    fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '2' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('The rest owed is the discount: saving takes $24.74 now if every payment was dated by Dec 11, 2026.');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_invoice_early_pay_discount', expect.objectContaining({ p_rate_pct: 2 })));
   });
 
   it('removes an offer with rate 0', async () => {

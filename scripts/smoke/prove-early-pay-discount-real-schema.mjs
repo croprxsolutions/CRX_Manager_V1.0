@@ -72,7 +72,7 @@ function copyDb(name) {
 }
 
 // Customers and invoices (fresh ids per run).
-const C = Object.fromEntries(['A', 'B', 'Cc', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U']
+const C = Object.fromEntries(['A', 'B', 'Cc', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X']
   .map((k) => [k, randomUUID()]));
 const I = {};
 let T; // Chicago today, YYYY-MM-DD
@@ -250,6 +250,30 @@ try {
   assert.equal(state('lateVoid'), 'paid|0|2474|1|0');
   console.log('[7c] a late $24.74 check and a timely $1,212.26 one: paid in full, no discount; the late check voided: the timely one takes the $24.74');
 
+  // 7d (Sol r2 HIGH 3): a discount already taken is judged again at commit; the timely check voided and replaced by a
+  // late one in the same transaction gives it back.
+  fixture(invoice('swap', 'V', 123700, { invDay: -10 }));
+  setOffer('swap', 2, -1, 'swap');
+  const swapSet = pay('V', 121226, 'swap1', 'swap', -2);
+  assert.equal(state('swap'), 'paid|0|2474|1|0');
+  sql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated;
+    SELECT public.void_payment('${swapSet}', 'replaced', '${ADMIN}', 'm5-swap-void-${RUN}');
+    SELECT public.allocate_payment('${C.V}', 121226, 'check', 'M5-swap2', 'M5-swap2', ${day(0)}, 'm5',
+      '[{"invoice_id":"${I.swap}","amount_cents":121226}]'::jsonb, '${ADMIN}', 'm5-pay-swap2-${RUN}');
+    COMMIT;`);
+  assert.equal(state('swap'), 'posted|2474|0|0|1');
+  assert.equal(AUDIT('swap', 'write_off_reversed'), '1');
+  console.log('[7d] taken by a timely $1,212.26 check; in one transaction that check voided and a $1,212.26 check dated after the date recorded: given back, $24.74 owed');
+
+  // 7e (Sol r2 HIGH 4): write_off_cents with no write-off row behind it (legacy or a hand edit) blocks it too.
+  fixture(invoice('ghost', 'W', 123700));
+  setOffer('ghost', 2, 5, 'ghost');
+  fixture(`UPDATE public.invoices SET write_off_cents = 121225 WHERE id = '${I.ghost}';`);
+  pay('W', 1, 'ghost', 'ghost');
+  assert.equal(state('ghost'), 'posted|2474|121225|0|0');
+  assert.equal(JSON.parse(as(ADMIN, `public.get_invoice_early_pay(ARRAY['${I.ghost}']::uuid[])`))[0].blocked, 'write_off');
+  console.log('[7e] $1,212.25 in write_off_cents with no write-off row, then a timely one-cent check: not taken; the read names why (write_off)');
+
   // 8. void_payment gives it back
   fixture(invoice('void', 'H', 123700));
   setOffer('void', 2, 5, 'void');
@@ -334,11 +358,22 @@ try {
   assert.equal(state('com'), 'paid|0|2474|1|0');
   assert.equal(val(`SELECT earned_cents || '|' || paid_count FROM public._report_commission_cents_20270203(${month});`), comBefore);
   assert.equal(val('SELECT public._commission_payouts_enabled();'), 'f');
-  // An offer of the whole balance can never be earned (Sol r1 LOW 24).
-  fixture(invoice('whole', 'P', 123700));
-  pay('P', 121226, 'whole', 'whole');
-  assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.whole}', 2, ${day(5)}, 'm5-whole-${RUN}')`), /EARLY_PAY_ABOVE_BALANCE/);
   console.log(`[14] commission: the billed-share figure for the month is unchanged by a discount (${comBefore}); payout batches stay off until M16`);
+
+  // 14b (Sol r2 HIGH 5; Taha 2026-12-01: an offer set after an on-time payment settles at once): the rest owed equals
+  // the new offer and every payment is dated by its date: taken now. A payment dated after it: refused, nothing kept.
+  fixture(invoice('whole', 'P', 123700) + invoice('wholeLate', 'X', 123700, { invDay: -10 }));
+  pay('P', 121226, 'whole', 'whole');
+  const settled = JSON.parse(setOffer('whole', 2, 5, 'whole'));
+  assert.deepEqual([settled.offer_cents, settled.taken_cents], [2474, 2474]);
+  assert.equal(state('whole'), 'paid|0|2474|1|0');
+  assert.equal(AUDIT('whole', 'write_off_applied'), '1');
+  assert.equal(val(`SELECT count(*) FROM public.financial_audit_log WHERE entity_id = '${I.whole}' AND new_values ->> 'kind' = 'early_pay_offer';`), '1');
+  pay('X', 121226, 'wholeLate', 'wholeLate', -2);
+  assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.wholeLate}', 2, ${day(-5)}, 'm5-wholelate-${RUN}')`), /EARLY_PAY_NOT_EARNED: .*dated after/);
+  assert.equal(state('wholeLate'), 'posted|2474|0|0|0');
+  assert.equal(val(`SELECT discount_earned_cents FROM public.invoices WHERE id = '${I.wholeLate}';`), '0');
+  console.log('[14b] $1,212.26 paid on time, then the admin sets 2% ($24.74, the rest owed): taken at once (paid, one write_off_applied row); the same with the payment dated after the new date: refused (EARLY_PAY_NOT_EARNED), no offer kept');
 
   // 15. who
   fixture(invoice('rep', 'Q', 123700, { salesman: REP }) + invoice('other', 'Q', 50000));
@@ -383,7 +418,7 @@ try {
   fixture(invoice('small', 'S', 1000));
   assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.small}', 0.01, ${day(5)}, 'm5-v8-${RUN}')`), /EARLY_PAY_AMOUNT_ZERO/);
   pay('S', 990, 'small', 'small');
-  assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.small}', 50, ${day(5)}, 'm5-v7-${RUN}')`), /EARLY_PAY_ABOVE_BALANCE/);
+  assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.small}', 50, ${day(5)}, 'm5-v7-${RUN}')`), /EARLY_PAY_ABOVE_BALANCE: .*more than the balance/);
   const removed = JSON.parse(setOffer('tax', 0, null, 'tax-rm'));
   assert.equal(removed.offer_cents, 0);
   assert.equal(val(`SELECT discount_earned_cents || '|' || COALESCE(discount_date::text, 'none') FROM public.invoices WHERE id = '${I.tax}';`), '0|none');

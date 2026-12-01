@@ -28,7 +28,7 @@
 --        (_early_pay_eligibility_20270410, Sol r1). A credit memo is not a payment. Writes the write-off row (booked today, an open month), adds it to
 --        write_off_cents, marks the invoice paid, and one financial_audit_log row (write_off_applied).
 --      GIVE BACK: an active early-pay row on an invoice whose balance is above $0 again (a voided or returned check, a
---        prepay or credit taken back), while the row's booked month (Chicago) is open: the row is reversed (who, when,
+--        prepay or credit taken back), or still $0 but no longer earned by dated payments alone (Sol r2), while the row's booked month (Chicago) is open: the row is reversed (who, when,
 --        why), write_off_cents drops, a paid invoice goes back to overdue or posted (reverse_write_off's rule), one
 --        write_off_reversed audit row. Booked month closed: left as it is (never write into a closed month; known
 --        limit, the M11-M13 follow-up records the give-back in the open month).
@@ -42,8 +42,9 @@
 --      discount), key required, replay-bound. A posted or overdue chemical sale in an open month, no discount taken.
 --      Rate above 0 and below 100 (two decimals) and a date on or after the invoice date: offer =
 --      round(rate x base) cents, half up, above $0 and not above the balance. Rate 0 or NULL removes the offer.
---      One invoice_updated audit row (old and new offer, rate, base). Then the rule runs (an invoice already paid
---      down to the new offer by the date takes it at once).
+--      One invoice_updated audit row (old and new offer, rate, base). Then the rule runs: an offer equal to the rest
+--      owed is taken at once when every payment is dated by its date (Taha 2026-12-01), else refused
+--      (EARLY_PAY_NOT_EARNED) and nothing is kept.
 --   7. get_invoice_early_pay(invoice_ids): read-only, for anyone who can read those invoices (invoices_select's rule,
 --      pinned) or the service role (the emailed PDF): offer, date, base, the rate last set, and the discount taken
 --      (amount and Chicago day). The screens and PDFs read the taken amount here, not from the admin-only write_offs
@@ -158,7 +159,8 @@ $function$;
 -- 4. Whether the money on an invoice can earn its discount -------------------------------------------------------
 -- Sol r1: only the payments the rule can date count. The invoice's cash must equal its active Record Payment lines
 -- (a voided or returned check excluded) and its prepay its prepay applications (not one a returned check took back);
--- any other money (a legacy payment, a hand edit) or a write-off on the invoice disqualifies it, so a write-off or an
+-- any other money (a legacy payment, a hand edit) or a write-off on the invoice (a write-off row, or write_off_cents
+-- beyond the early-pay row itself) disqualifies it, so a write-off or an
 -- undated amount can never supply part of "paid in full". reason: NULL (qualifies), 'write_off', 'unmatched_money',
 -- 'prepay' (Q2 no), 'late' or 'no_payment'. paid_on: the latest payment date counted.
 CREATE FUNCTION public._early_pay_eligibility_20270410(p_invoice_id uuid)
@@ -175,12 +177,15 @@ DECLARE
   v_count bigint;
   v_last date;
   v_other_write_offs bigint;
+  v_early_pay bigint;
 BEGIN
   SELECT paid_amount_cents, prepay_applied_cents, write_off_cents, discount_date INTO v_inv
     FROM public.invoices WHERE id = p_invoice_id;
-  SELECT COALESCE(sum(w.amount_cents), 0) INTO v_other_write_offs
+  SELECT COALESCE(sum(w.amount_cents) FILTER (WHERE w.kind = 'write_off'), 0),
+         COALESCE(sum(w.amount_cents) FILTER (WHERE w.kind = 'early_pay_discount'), 0)
+    INTO v_other_write_offs, v_early_pay
     FROM public.write_offs w
-   WHERE w.invoice_id = p_invoice_id AND w.reversed_at IS NULL AND w.kind = 'write_off';
+   WHERE w.invoice_id = p_invoice_id AND w.reversed_at IS NULL;
   SELECT COALESCE(sum(a.amount_cents), 0) INTO v_cash
     FROM public.invoice_line_allocations a
     JOIN public.allocation_sets s ON s.id = a.allocation_set_id
@@ -206,7 +211,8 @@ BEGIN
     ) m;
   paid_on := v_last;
   reason := CASE
-    WHEN v_other_write_offs > 0 THEN 'write_off'
+    -- Sol r2: write_off_cents with no row behind it (legacy or a hand edit) counts as a write-off too.
+    WHEN v_other_write_offs > 0 OR v_inv.write_off_cents <> v_early_pay THEN 'write_off'
     WHEN v_cash <> v_inv.paid_amount_cents OR v_prepay <> v_inv.prepay_applied_cents THEN 'unmatched_money'
     WHEN v_inv.prepay_applied_cents > 0 AND NOT public._early_pay_prepay_counts_20270410() THEN 'prepay'
     WHEN v_count = 0 THEN 'no_payment'
@@ -247,8 +253,12 @@ BEGIN
    WHERE invoice_id = p_invoice_id AND kind = 'early_pay_discount' AND reversed_at IS NULL;
 
   IF FOUND THEN
-    -- GIVE BACK: no longer paid in full, while the month the discount was booked in is open.
-    IF v_inv.status IN ('posted', 'overdue', 'paid') AND v_inv.balance_cents > 0 THEN
+    -- GIVE BACK: no longer paid in full, or still paid but no longer by dated payments alone (Sol r2: a timely check
+    -- voided and a late one recorded in the same transaction), while the month the discount was booked in is open.
+    IF v_inv.balance_cents = 0 THEN
+      SELECT e.reason INTO v_reason FROM public._early_pay_eligibility_20270410(p_invoice_id) e;
+    END IF;
+    IF v_inv.status IN ('posted', 'overdue', 'paid') AND (v_inv.balance_cents > 0 OR v_reason IS NOT NULL) THEN
       v_booked := (v_active.created_at AT TIME ZONE 'America/Chicago')::date;
       PERFORM public._lock_accounting_months(ARRAY[v_booked], false);
       IF EXISTS (SELECT 1 FROM public.accounting_periods
@@ -259,6 +269,7 @@ BEGIN
          SET reversed_at = now(), reversed_by = v_actor,
              reversed_reason = 'Early-pay discount given back: no longer paid in full by '
                                || to_char(v_inv.discount_date, 'MM/DD/YYYY')
+                               || CASE WHEN v_reason IS NOT NULL THEN ' (' || v_reason || ')' ELSE '' END
        WHERE id = v_active.id;
       v_status := CASE WHEN v_inv.status = 'paid'
                        THEN CASE WHEN v_inv.due_date IS NOT NULL AND v_inv.due_date < v_today THEN 'overdue' ELSE 'posted' END
@@ -271,7 +282,7 @@ BEGIN
       VALUES ('write_off_reversed', 'write_off', v_active.id, v_actor, (SELECT role FROM public.profiles WHERE id = v_actor),
               jsonb_build_object('kind', 'early_pay_discount', 'invoice_id', p_invoice_id, 'invoice_status', v_inv.status,
                                  'amount_cents', v_active.amount_cents),
-              jsonb_build_object('kind', 'early_pay_discount', 'invoice_status', v_status, 'reversed_at', now()),
+              jsonb_build_object('kind', 'early_pay_discount', 'invoice_status', v_status, 'reversed_at', now(), 'reason', v_reason),
               v_active.amount_cents,
               format('Early-pay discount of $%s on invoice %s given back: no longer paid in full by %s',
                      to_char(v_active.amount_cents / 100.0, 'FM999,999,990.00'), v_inv.invoice_number,
@@ -360,6 +371,7 @@ DECLARE
   v_date date;
   v_result jsonb;
   v_remove boolean := COALESCE(p_rate_pct, 0) = 0;
+  v_reason text;
 BEGIN
   -- IS NOT TRUE: a NULL from is_admin() refuses too.
   IF v_actor IS NULL OR public.is_admin() IS NOT TRUE THEN
@@ -401,8 +413,8 @@ BEGIN
     IF v_offer <= 0 THEN
       RAISE EXCEPTION 'EARLY_PAY_AMOUNT_ZERO: % of this invoice rounds to $0.00', p_rate_pct || '%' USING ERRCODE = '22023';
     END IF;
-    IF v_offer >= v_inv.balance_cents THEN
-      RAISE EXCEPTION 'EARLY_PAY_ABOVE_BALANCE: the discount ($%) must be less than the balance still owed ($%)',
+    IF v_offer > v_inv.balance_cents THEN
+      RAISE EXCEPTION 'EARLY_PAY_ABOVE_BALANCE: the discount ($%) is more than the balance still owed ($%)',
         to_char(v_offer / 100.0, 'FM999,999,990.00'), to_char(v_inv.balance_cents / 100.0, 'FM999,999,990.00')
         USING ERRCODE = '22023';
     END IF;
@@ -421,7 +433,22 @@ BEGIN
                ELSE format('Early-pay discount on invoice %s set to %s%% ($%s) if paid in full by %s', v_inv.invoice_number,
                            trim_scale(p_rate_pct), to_char(v_offer / 100.0, 'FM999,999,990.00'), to_char(v_date, 'MM/DD/YYYY')) END);
 
-  -- An invoice already paid down to the new offer by its date takes it now.
+  -- An invoice already paid down to the new offer by its date takes it now (Taha 2026-12-01: an offer set after an
+  -- on-time payment settles at once). One that cannot earn it is refused, so no offer is left that nothing can take.
+  IF NOT v_remove AND v_offer = v_inv.balance_cents THEN
+    SELECT e.reason INTO v_reason FROM public._early_pay_eligibility_20270410(v_inv.id) e;
+    IF v_reason IS NOT NULL THEN
+      RAISE EXCEPTION 'EARLY_PAY_NOT_EARNED: the balance still owed ($%) is this discount, but it cannot be taken: %',
+        to_char(v_offer / 100.0, 'FM999,999,990.00'),
+        CASE v_reason
+          WHEN 'late' THEN 'a payment on it is dated after ' || to_char(v_date, 'MM/DD/YYYY')
+          WHEN 'write_off' THEN 'part of it was written off'
+          WHEN 'unmatched_money' THEN 'part of its money has no dated payment'
+          WHEN 'prepay' THEN 'prepay does not count toward the discount'
+          ELSE 'nothing has been paid on it' END
+        USING ERRCODE = '22023';
+    END IF;
+  END IF;
   PERFORM public._early_pay_discount_sync_20270410(v_inv.id, true);
 
   v_result := jsonb_build_object('invoice_id', v_inv.id, 'offer_cents', v_offer, 'discount_date', v_date,

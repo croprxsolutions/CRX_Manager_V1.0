@@ -62,7 +62,7 @@ export default function EarlyPayDiscountDialog({
   const dateOk = !!date && date >= invoiceDate;
   const problem = !rateOk ? (rate.trim() === '' ? null : 'Enter a rate above 0 and below 100, with at most two decimals.')
     : offerCents <= 0 ? 'This rate rounds to $0.00 on this invoice.'
-      : offerCents >= balanceCents ? `The discount (${fmt(offerCents)}) must be less than the balance still owed (${fmt(balanceCents)}).`
+      : offerCents > balanceCents ? `The discount (${fmt(offerCents)}) is more than the balance still owed (${fmt(balanceCents)}).`
         : null;
 
   const save = async (remove: boolean) => {
@@ -151,13 +151,23 @@ export default function EarlyPayDiscountDialog({
         <p className="text-xs text-secondary">The rate applies to the total less sales tax: {fmt(baseCents)}.</p>
         {rateOk && dateOk && !problem && (
           <div role="status" className="rounded-lg bg-crx-green-light/40 p-3 ring-1 ring-inset ring-emerald-200">
-            <p className="text-sm text-nav-dark">
-              Discount <span className="font-semibold">{fmt(offerCents)}</span> · grower pays{' '}
-              <span className="font-semibold">{fmt(balanceCents - offerCents)}</span> by {formatEarlyPayDate(date as string)}
-            </p>
-            <p className="mt-0.5 text-xs text-secondary">
-              Any payment dated by then that pays the rest in full takes it, with no extra step. Reprint or re-email the invoice so the grower sees it.
-            </p>
+            {offerCents === balanceCents ? (
+              // Taha 2026-12-01: an offer set after an on-time payment settles at once (the database checks the dates).
+              <p className="text-sm text-nav-dark">
+                The rest owed is the discount: saving takes <span className="font-semibold">{fmt(offerCents)}</span> now if every
+                payment was dated by {formatEarlyPayDate(date as string)}.
+              </p>
+            ) : (
+              <>
+                <p className="text-sm text-nav-dark">
+                  Discount <span className="font-semibold">{fmt(offerCents)}</span> · grower pays{' '}
+                  <span className="font-semibold">{fmt(balanceCents - offerCents)}</span> by {formatEarlyPayDate(date as string)}
+                </p>
+                <p className="mt-0.5 text-xs text-secondary">
+                  Any payment dated by then that pays the rest in full takes it, with no extra step. Reprint or re-email the invoice so the grower sees it.
+                </p>
+              </>
+            )}
           </div>
         )}
       </div>

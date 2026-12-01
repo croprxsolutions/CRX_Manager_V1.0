@@ -1,12 +1,13 @@
 -- #2457 follow-up (known issue 2026-11-24-2457-job-invoice-first-epa): a job sprayed while a product had no EPA number
--- keeps a blank on its invoice, like its spray record, even after the product later gets a number.
--- Mason, 2026-12-01 ("3 dash"): the job's invoice shows a blank (dash) for that line, matching the spray record.
+-- keeps a dash on its invoice, like its spray record, even after the product later gets a number.
+-- Mason, 2026-12-01 ("3 dash", then "Yes, accept it" = option B): the line stores a real dash (U+2014) in its EPA field,
+-- not a blank, so it prints and emails as a dash everywhere with no new fallback (a dash is not blank to any reader).
 -- Contract: docs/plans/2026-12-01-job-invoice-kept-no-epa-CONTRACT.md.
 -- actor-binding-check: exempt -- no new caller-facing function; the transfer's public wrapper (transfer_job_to_invoice)
 -- keeps its actor binding and p_idempotency_key; the new helper and the line trigger function are not callable by API roles.
 --
 -- Written 2026-12-01. STATUS: NOT APPLIED (local candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270413120000_job_invoice_kept_no_epa_stays_blank.md. Re-read the live ledger before applying.
+-- docs/reference/migrations.d/20270413130000_job_invoice_kept_no_epa_prints_dash.md. Re-read the live ledger before applying.
 --
 -- WHY: _job_kept_epa returns NULL for "kept with no number" as well as for "Not recorded" and "nothing kept", so Create
 --   Invoice fell back to the catalog's current number, and _fill_invoice_line_epa fills any blank line from the catalog.
@@ -17,20 +18,20 @@
 --   1. New private _job_kept_no_epa(job, product): true when the job kept the product with no number (a kept row, not
 --      "Not recorded", number blank). Owner postgres, no API grant.
 --   2. _transfer_job_to_invoice_intent_impl_20260908 (re-emitted from 20270318110000, md5 pinned): both chemical reads
---      give a blank number for such a product; every other product reads as before (kept number, else the catalog's).
+--      give a dash for such a product; every other product reads as before (kept number, else the catalog's).
 --   3. _fill_invoice_line_epa (re-emitted from 20261207113000, md5 pinned): a blank line of an invoice made from a
---      job (or from a blend ticket's job) for a product that job kept with no number stays blank, instead of taking the
+--      job (or from a blend ticket's job) for a product that job kept with no number gets the dash, instead of taking the
 --      catalog's number. Every other line fills as before. This also gives blend-ticket invoices the same rule with no
 --      change to create_invoice_from_blend_ticket (its lines are written blank and reach this trigger).
 --   No row changes. A hand-typed number on a line is kept as typed.
 --
--- NOT CHANGED: _capture_invoice_line_rup and the restricted-use record (a blank line still captures the product's
---   current registration facts, as every blank line does); "Not recorded" jobs and products with no kept row (still the
+-- NOT CHANGED: _capture_invoice_line_rup and the restricted-use record (a dash line is read as an unknown number: restricted use if
+--   the product is now restricted, else "unknown", never "no"); "Not recorded" jobs and products with no kept row (still the
 --   catalog's number); invoices not made from a job; existing rows; printouts (they print the line's own number).
 --
 -- ROLLBACK (its own reviewed migration): re-emit the transfer body from 20270318110000 (md5
 --   90141e27397d1766be19d280bb9a046f) and the fill body from 20261207113000 (md5 b874d36678293c157e9d739b6db6c86f),
---   then drop _job_kept_no_epa. Lines written meanwhile stay blank.
+--   then drop _job_kept_no_epa. Lines written meanwhile keep their dash.
 --
 -- ORDERING: after 20270318110000 (whose transfer body this pins) and 20270314180000.
 
@@ -343,8 +344,8 @@ BEGIN
              jc.customer_supplied, jc.unit AS job_unit,
              p.product_name, COALESCE(NULLIF(btrim(jc.unit), ''), p.unit_size) AS unit_size,
              -- #2341: the EPA number the job kept for this product, else the catalog's. #2457 (Mason 2026-12-01): a product the job
-             -- kept with no number stays blank, however the catalog changed since. "Not recorded" and no kept row: the catalog's.
-             CASE WHEN public._job_kept_no_epa(p_job_id, jc.product_id) THEN NULL
+             -- kept with no number gets a dash, however the catalog changed since. "Not recorded" and no kept row: the catalog's.
+             CASE WHEN public._job_kept_no_epa(p_job_id, jc.product_id) THEN '—'
                   ELSE COALESCE(public._job_kept_epa(p_job_id, jc.product_id), p.epa_registration) END AS epa_registration, p.product_form,
              COALESCE(NULLIF(btrim(jc.rate_unit), ''), NULLIF(btrim(jc.unit), ''), p.unit_size) AS rate_unit
       FROM job_chemicals jc JOIN products p ON p.id = jc.product_id
@@ -657,8 +658,8 @@ BEGIN
            jc.quantity, jc.customer_supplied, jc.unit AS job_unit,
            p.product_name, COALESCE(NULLIF(btrim(jc.unit), ''), p.unit_size) AS unit_size,
              -- #2341: the EPA number the job kept for this product, else the catalog's. #2457 (Mason 2026-12-01): a product the job
-             -- kept with no number stays blank, however the catalog changed since. "Not recorded" and no kept row: the catalog's.
-             CASE WHEN public._job_kept_no_epa(p_job_id, jc.product_id) THEN NULL
+             -- kept with no number gets a dash, however the catalog changed since. "Not recorded" and no kept row: the catalog's.
+             CASE WHEN public._job_kept_no_epa(p_job_id, jc.product_id) THEN '—'
                   ELSE COALESCE(public._job_kept_epa(p_job_id, jc.product_id), p.epa_registration) END AS epa_registration, p.product_form,
            COALESCE(NULLIF(btrim(jc.rate_unit), ''), NULLIF(btrim(jc.unit), ''), p.unit_size) AS rate_unit
     FROM job_chemicals jc JOIN products p ON p.id = jc.product_id
@@ -932,10 +933,10 @@ BEGIN
     RETURN NEW;
   END IF;
   -- #2457 (Mason 2026-12-01): an invoice made from a job (or a blend ticket's job) that kept this product with no
-  -- number: the line stays blank, as the spray record is, however the catalog changed since.
+  -- number: the line gets a dash, as the spray record prints, however the catalog changed since.
   IF EXISTS (SELECT 1 FROM public.invoices i LEFT JOIN public.blend_tickets bt ON bt.id = i.blend_ticket_id
               WHERE i.id = NEW.invoice_id AND public._job_kept_no_epa(COALESCE(i.job_id, bt.job_id), NEW.product_id)) THEN
-    NEW.epa_registration := NULL;
+    NEW.epa_registration := '—';
     RETURN NEW;
   END IF;
   -- A line with no number, or a line moved to another product: the product's number.
@@ -948,7 +949,7 @@ $function$;
 DO $postflight$
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
-       WHERE p.oid = 'public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)'::regprocedure) IS DISTINCT FROM '8266a4205cabf75dffb26240f41afa35' THEN
+       WHERE p.oid = 'public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)'::regprocedure) IS DISTINCT FROM '4a5bbfc89bd4a5324dbbf0aab9394a9d' THEN
     RAISE EXCEPTION 'JOB_KEPT_NO_EPA_POSTFLIGHT: the transfer body is not this file''s';
   END IF;
   IF NOT COALESCE((SELECT p.prosecdef AND p.proowner = 'postgres'::regrole

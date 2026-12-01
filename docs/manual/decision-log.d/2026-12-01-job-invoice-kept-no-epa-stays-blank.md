@@ -1,5 +1,0 @@
-## 2026-12-01 — A product sprayed with no EPA number invoices with no number
-
-**Decision (Mason, 2026-12-01, "3 dash"):** when a job was sprayed with a product that had no EPA number at spray time and the product later gets one, the job's invoice shows a blank (dash) for that line, matching the spray record (`src/lib/jobEpa.ts`). A product the job recorded as "Not recorded" (no spray history) keeps today's behavior: the invoice takes the catalog's number.
-**Why:** the invoice and the spray record must agree on the number that was actually sprayed (known issue `2026-11-24-2457-job-invoice-first-epa`).
-**What this forbids/implies:** `_job_kept_no_epa` marks a kept row with no number; Create Invoice and the invoice line fill leave that line blank, and a blend-ticket invoice for the job follows the same rule. "Not recorded" and products with no kept row still take the catalog's number. The restricted-use capture of a blank line is unchanged (follow-up). Contract: `docs/plans/2026-12-01-job-invoice-kept-no-epa-CONTRACT.md`.

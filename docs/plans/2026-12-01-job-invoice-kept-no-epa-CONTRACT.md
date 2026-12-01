@@ -1,8 +1,8 @@
-# A job kept with no EPA number invoices with no number: behavior contract
+# A job kept with no EPA number invoices with a dash: behavior contract
 
 Read at `origin/staging` (2026-12-01). Source: known issue `2026-11-24-2457-job-invoice-first-epa`. Mason, 2026-12-01
-("3 dash"): when a job was sprayed with a product that had no EPA number at spray time and the product later gets one,
-the job's invoice shows a blank/dash for that line, matching the spray record (`src/lib/jobEpa.ts`). A product the job
+("3 dash", then "Yes, accept it" = option B): when a job was sprayed with a product that had no EPA number at spray time and the product later gets one,
+the job's invoice line stores a real dash ("—", U+2014) in its EPA field, not a blank, matching what the spray record prints (`src/lib/jobEpa.ts`). A product the job
 recorded as "Not recorded" keeps today's behavior. Reuses the settled #2341 contract
 (`docs/plans/2026-11-24-job-invoice-kept-epa-CONTRACT.md`); only what is new is below.
 
@@ -23,17 +23,17 @@ recorded as "Not recorded" keeps today's behavior. Reuses the settled #2341 cont
 ## Outcome
 
 On an invoice made from a job (Create Invoice, or a blend ticket linked to the job), a line for a product the job kept
-with no number carries no number, however the catalog changed after the spray. Nothing else changes: a product the job
+with no number carries a dash, however the catalog changed after the spray. Nothing else changes: a product the job
 kept a number for takes that number (#2341); "Not recorded" and a product with no kept row take the catalog's number; a
 number typed by hand is kept as typed; invoices not made from a job fill as before.
 
-Smallest change, one migration `20270413120000_job_invoice_kept_no_epa_stays_blank.sql`, no screen change:
+Smallest change, one migration `20270413130000_job_invoice_kept_no_epa_prints_dash.sql`, no screen change:
 
 1. New private `_job_kept_no_epa(job, product)`: a kept row, not "Not recorded", blank number.
-2. `_transfer_job_to_invoice_intent_impl_20260908` re-emitted: its two chemical reads give NULL when (1) is true, else
+2. `_transfer_job_to_invoice_intent_impl_20260908` re-emitted: its two chemical reads give the dash when (1) is true, else
    as before. Byte-identical otherwise (the proof checks).
 3. `_fill_invoice_line_epa` re-emitted with one early return: a blank line of an invoice whose job (`invoices.job_id`, else
-   the blend ticket's job) kept the product with no number stays blank. This is what keeps the line blank when the
+   the blend ticket's job) kept the product with no number gets the dash. This is what keeps the dash when the
    draft is edited or a line is added, and gives blend-ticket invoices the same rule with no change to
    `create_invoice_from_blend_ticket`.
 
@@ -42,25 +42,32 @@ Smallest change, one migration `20270413120000_job_invoice_kept_no_epa_stays_bla
 - Existing rows: none change. Lines already written under the catalog's number keep it (live had no kept rows when
   #2341 was written; any open draft is untouched, and a re-save sends the line's own number back).
 - A blank line on a posted invoice: unchanged (the trigger already left posted blank lines alone).
-- Restricted-use capture and records: unchanged. A blank line is captured from the product's current registration
-  facts, as every blank line is today; a product with no number at spray time and a restricted-use registration now
-  is therefore still recorded as restricted use (the safer direction). Named as a follow-up, not changed here.
+- Restricted-use capture and records: the capture code is unchanged. It reads the line's number as an unknown number
+  (no registration), so a product now restricted use is still recorded as restricted use and any other is "unknown",
+  never "no" (cautious). The stored dash also keeps the capture from being refilled from the catalog on a re-save.
+- Readers of the line's number treat the dash as a number, not a blank: the invoice PDF and email print it (no refill
+  from the catalog, so no Edge Function change), the year-end summary groups it as its own "—" row instead of under
+  the later number, and the parent EPA correction guard (blank lines only) no longer sees it as a blank line, so a
+  dash on a paid invoice cannot block a later parent correction.
 - Who may bill, prices, costs, quantities, approvals, idempotency and the actor check: unchanged.
 - Timing: the file locks `jobs` IN EXCLUSIVE MODE (as #2341). Residual: a transfer already inside the old body when the
   file runs finishes with the old body; apply outside office hours.
 - Rollback: a reviewed migration re-emitting the two predecessors (md5s in the migration header), then dropping the
-  helper. Lines written meanwhile stay blank.
-- Rollout: database only; the deployed app sends and reads nothing new. Printouts print the line's own number, so the
-  blank prints as the invoice already prints a blank number.
+  helper. Lines written meanwhile keep their dash.
+- Rollout: database only, no Edge Function deploy; the deployed app sends and reads nothing new. Printouts print the
+  line's own number, so the dash prints as a dash.
+- Split Billing: the dash is written by the same transfer for every owner's invoice, so each owner's line gets it.
 
 ## Proof cases (`scripts/smoke/prove-job-invoice-kept-no-epa-real-schema.mjs`, Docker, real migrated schema)
 
 Spray recorded while the product has no number, product numbered, then billed as the signed-in admin:
 
-- When billed for one owner or two, then the line has no number (before: the new number).
-- When the draft line is edited, or a line for the same product is added, then it stays blank.
+- When billed for one owner or two, then the line holds the dash (before: the new number).
+- When the draft line is edited, or a line for the same product is added, then it keeps the dash.
 - When a number is typed by hand, then it stays as typed.
-- When the job also has a product with a kept number, then that line takes the kept number and the other stays blank.
+- When the job also has a product with a kept number, then that line takes the kept number and the other holds the dash.
 - When the job is "Not recorded", or was never sprayed, then the line takes the catalog's number (unchanged).
 - When a blend ticket for the job is billed, then the same rule holds.
+- When the product later gets a restricted-use number, then the line holds the dash and the capture says restricted use.
+- The dash is not blank to `_epa_norm` (guard, year-end) and reads "unknown" to the restricted-use rule.
 - An invoice not made from a job fills as before. Grants and settings unchanged; a second apply stops at the preflight.

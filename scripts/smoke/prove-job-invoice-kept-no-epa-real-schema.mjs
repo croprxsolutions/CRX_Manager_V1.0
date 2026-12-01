@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270413120000_job_invoice_kept_no_epa_stays_blank (#2457 follow-up; contract
+ * Real-schema proof for 20270413130000_job_invoice_kept_no_epa_prints_dash (#2457 follow-up; contract
  * docs/plans/2026-12-01-job-invoice-kept-no-epa-CONTRACT.md). Container setup and replay copied from
  * prove-job-invoice-kept-epa-real-schema.mjs. Completed jobs go through transfer_job_to_invoice (and a blend ticket
  * through create_invoice_from_blend_ticket) as a signed-in admin, each case rolled back. The spray is recorded through
  * the real _job_epa_freeze while the product has no number; the product is then numbered; then the invoice is made.
  *   BEFORE:   the invoice line shows the NEW number (spray record: dash).
- *   AFTER:    the line stays blank for a product kept with no number (single owner, two owners, a blend ticket's
- *             job, an edit of the draft line, a line added later); a hand-typed number is kept; "Not recorded" and
+ *   AFTER:    the line stores a dash (U+2014, Mason option B) for a product kept with no number (single owner, two owners, a blend ticket's
+ *             job, an edit of the draft line, a line added later; a later restricted-use number is still recorded); a hand-typed number is kept; "Not recorded" and
  *             products with no kept row still take the catalog's number; an invoice not made from a job is unchanged.
  *
  * Run: node scripts/smoke/prove-job-invoice-kept-no-epa-real-schema.mjs   (needs Docker)
@@ -21,7 +21,7 @@ import { buildContainer, removeContainer, docker, psql, scalar, ROOT, NAME } fro
 
 const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270413120000_job_invoice_kept_no_epa_stays_blank.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270413130000_job_invoice_kept_no_epa_prints_dash.sql');
 const LIVE_UNIT_ROWS = "('3f5c3827-8523-4b42-9913-ad479588ff95'::uuid, 'Dry oz', 1, 'dry', '1 dry ounce'), ('5ed18e4b-c4d9-42fc-b85e-22babd3fc098'::uuid, 'Ea', 1, 'both', 'Each / unit'), ('f9e10e66-5027-464e-bb9e-ed9800875256'::uuid, 'fl oz', 1, 'liquid', '1 fluid ounce'), ('4406cacd-a7fe-42db-8c84-694e61bb937b'::uuid, 'g', 0.03527396, 'dry', '1 gram = 0.03527396 dry ounces (1000 mg)'), ('29d05e43-cb40-461b-a969-88ee299faca8'::uuid, 'Gal', 128, 'liquid', '1 gallon = 128 fluid ounces'), ('53997e31-d152-4ab6-b768-d1aa81b657bf'::uuid, 'Lb', 16, 'dry', '1 pound = 16 dry ounces'), ('fc5d349f-b58c-48f1-991d-fa0161fd3d01'::uuid, 'LB', 16, 'dry', '1 pound (capitalized alias)'), ('ddde7daf-8090-492b-aed9-c0b7f8ecfd34'::uuid, 'MG', 0.00003527396, 'dry', '1 milligram = 0.00003527396 dry ounces'), ('438d5f7b-f015-4319-b2b7-4f9a672cb350'::uuid, 'oz', 1, 'liquid', '1 fluid ounce (alias for fl oz)'), ('b69ddac6-68ed-4f1d-8e09-e63a7fa6635a'::uuid, 'Oz', 1, 'liquid', '1 fluid ounce (capitalized alias)'), ('a31f95a0-df80-4025-977f-f1fb4e5c8d53'::uuid, 'Pt', 16, 'liquid', '1 pint = 16 fluid ounces'), ('35532f45-2fd0-4400-87d8-3509a58377c0'::uuid, 'qt', 32, 'liquid', '1 quart lowercase (alias for Qt)'), ('915f25ff-8876-4a49-a375-940047e38313'::uuid, 'Qt', 32, 'liquid', '1 quart = 32 fluid ounces'), ('722e8d86-8e68-47d8-a940-209fad38c70e'::uuid, 'Unit', 1, 'both', 'Each / unit (alias for Ea)')";
 
 function psqlArgs(user = 'postgres') { return ['exec', '-i', NAME, 'psql', '-U', user, '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1']; }
@@ -50,7 +50,7 @@ function probe(sql, uid = null) {
 function okProbe(sql, uid) { const r = probe(sql, uid); assert.equal(r.status, 0, r.output); return r.last; }
 
 const id = (s) => `b5b5b5b5-2457-4000-8000-${String(s).padStart(12, '0')}`;
-const ADMIN = id('a1'), A = id('c1'), B = id('c2'), G = id('f1'), F = id('f2'), P = id('d1'), R = id('d2'), NONE = id('d3');
+const ADMIN = id('a1'), A = id('c1'), B = id('c2'), G = id('f1'), F = id('f2'), P = id('d1'), R = id('d2'), NONE = id('d3'), Q = id('d4');
 const IMPL = 'public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)';
 const CAPTURE = 'public._capture_invoice_line_rup()';
 const KEPT = 'public._job_kept_epa(uuid,uuid)';
@@ -61,6 +61,7 @@ const KEPT_NO = 'public._job_kept_no_epa(uuid,uuid)';
 const OLD_CAPTURE = '2b2710acf95efd3d2011aad64571a13d';  // 20270314180000 body, unchanged by the candidate
 const md5Of = (sig) => scalar(`SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = '${sig}'::regprocedure;`);
 const meta = (sig) => scalar(`SELECT concat_ws('|', prosecdef, proowner::regrole, proconfig::text, coalesce(proacl::text, '-')) FROM pg_proc WHERE oid = '${sig}'::regprocedure;`);
+const DASH = '—';
 const OLD_NUM = '100-1070', NEW_NUM = '100-2070', R_OLD = '100-1080', R_NEW = '100-2080', NONE_NEW = '100-2090';
 
 function seed() {
@@ -74,7 +75,8 @@ function seed() {
         current_cost, tier1_price, tier2_price, tier3_price, is_active, is_rup, epa_registration) VALUES
       ('${P}', '[PROVER] KEPT chem', 'KEPT-1', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 30, 50, 50, 50, true, false, '${OLD_NUM}'),
       ('${R}', '[PROVER] KEPT restricted chem', 'KEPT-2', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 30, 50, 50, 50, true, false, '${R_OLD}'),
-      ('${NONE}', '[PROVER] KEPT no-number chem', 'KEPT-3', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 30, 50, 50, 50, true, false, NULL);
+      ('${NONE}', '[PROVER] KEPT no-number chem', 'KEPT-3', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 30, 50, 50, 50, true, false, NULL),
+      ('${Q}', '[PROVER] KEPT later-restricted chem', 'KEPT-4', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 30, 50, 50, 50, true, false, NULL);
     INSERT INTO public.epa_registrations (epa_registration, rup_status, signal_word, created_by, updated_by) VALUES
       ('${R_OLD}', 'yes', 'Danger', '${ADMIN}', '${ADMIN}'), ('${R_NEW}', 'no', 'Caution', '${ADMIN}', '${ADMIN}'),
       ('${OLD_NUM}', 'no', 'Warning', '${ADMIN}', '${ADMIN}'), ('${NEW_NUM}', 'no', 'Caution', '${ADMIN}', '${ADMIN}');
@@ -180,7 +182,7 @@ const list = (xs) => xs.map((x) => `'${x}'`).join(',');
 const invoiceCase = ({ field = G, products = [P], before = 'spray', extra = '' }) => `${asAdmin}
 CREATE TEMP TABLE j AS SELECT kx.job('${field}', ARRAY[${list(products)}]::uuid[], false) AS id;
 ${before === 'spray' ? 'SELECT kx.spray((SELECT id FROM j));' : before === 'none' ? '' : 'SELECT kx.not_recorded((SELECT id FROM j));'}
-SELECT kx.set_epa('${P}', '${NEW_NUM}'), kx.set_epa('${NONE}', '${NONE_NEW}');
+SELECT kx.set_epa('${P}', '${NEW_NUM}'), kx.set_epa('${NONE}', '${NONE_NEW}'), kx.set_epa('${Q}', '${R_OLD}');
 SELECT public.transfer_job_to_invoice((SELECT id FROM j), '${ADMIN}', ${key()});
 ${extra}
 SELECT kx.epas((SELECT id FROM j));`;
@@ -188,7 +190,7 @@ const ticketCase = ({ products }) => `${asAdmin}
 CREATE TEMP TABLE j AS SELECT kx.job('${G}', ARRAY[${list(products)}]::uuid[], false) AS id;
 CREATE TEMP TABLE t AS SELECT kx.ticket((SELECT id FROM j), '${G}', ARRAY[${list(products)}]::uuid[]) AS id;
 SELECT kx.spray((SELECT id FROM j));
-SELECT kx.set_epa('${P}', '${NEW_NUM}'), kx.set_epa('${NONE}', '${NONE_NEW}');
+SELECT kx.set_epa('${P}', '${NEW_NUM}'), kx.set_epa('${NONE}', '${NONE_NEW}'), kx.set_epa('${Q}', '${R_OLD}');
 SELECT public.create_invoice_from_blend_ticket((SELECT id FROM t), '${ADMIN}', ${key()}, NULL, NULL);
 SELECT kx.ticket_epas((SELECT id FROM t));`;
 const editDraft = 'SELECT kx.edit_lines((SELECT id FROM j));';
@@ -197,24 +199,26 @@ const addLine = `SELECT kx.add_line((SELECT id FROM j), '${NONE}');`;
 
 // case -> [before the candidate, after it]. A product kept WITH a number already takes it before (#2341).
 const CASES = {
-  keptNoNumber: [invoiceCase({ products: [NONE] }), [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:-/${NONE_NEW}(unknown,-)`]],
+  keptNoNumber: [invoiceCase({ products: [NONE] }), [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:${DASH}/${NONE_NEW}(unknown,-)`]],
+  // Option B and the restricted-use record: the line prints a dash, yet the product's later restricted-use number is still captured.
+  laterRestricted: [invoiceCase({ products: [Q] }), [`A:4:${R_OLD}/${R_OLD}(yes,Danger)`, `A:4:${DASH}/${R_OLD}(yes,Danger)`]],
   twoOwnersNone: [invoiceCase({ field: F, products: [NONE] }),
-    [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-) B:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:-/${NONE_NEW}(unknown,-) B:3:-/${NONE_NEW}(unknown,-)`]],
+    [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-) B:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:${DASH}/${NONE_NEW}(unknown,-) B:3:${DASH}/${NONE_NEW}(unknown,-)`]],
   mixed: [invoiceCase({ products: [P, NONE] }),
-    [`A:1:${OLD_NUM}/${OLD_NUM}(no,Warning) A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:1:${OLD_NUM}/${OLD_NUM}(no,Warning) A:3:-/${NONE_NEW}(unknown,-)`]],
+    [`A:1:${OLD_NUM}/${OLD_NUM}(no,Warning) A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:1:${OLD_NUM}/${OLD_NUM}(no,Warning) A:3:${DASH}/${NONE_NEW}(unknown,-)`]],
   // An edit of the draft line must not refill it, and a line added later for the same product stays blank too.
-  editedDraft: [invoiceCase({ products: [NONE], extra: editDraft }), [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:-/${NONE_NEW}(unknown,-)`]],
+  editedDraft: [invoiceCase({ products: [NONE], extra: editDraft }), [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:${DASH}/${NONE_NEW}(unknown,-)`]],
   addedLine: [invoiceCase({ products: [NONE], extra: addLine }),
-    [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-) A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:-/${NONE_NEW}(unknown,-) A:3:-/${NONE_NEW}(unknown,-)`]],
+    [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-) A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:${DASH}/${NONE_NEW}(unknown,-) A:3:${DASH}/${NONE_NEW}(unknown,-)`]],
   // A number typed by hand is the office's own choice: kept on the line in both (its capture reads the catalog, as #2341 settled).
   typed: [invoiceCase({ products: [NONE], extra: typeNumber }), [`A:3:100-5555/${NONE_NEW}(unknown,-)`, `A:3:100-5555/${NONE_NEW}(unknown,-)`]],
   keptNumber: [invoiceCase({ products: [P] }), [`A:1:${OLD_NUM}/${OLD_NUM}(no,Warning)`, `A:1:${OLD_NUM}/${OLD_NUM}(no,Warning)`]],
   // Only a product kept with no number changes: "Not recorded" and no kept row stay the catalog's, as today.
   notRecorded: [invoiceCase({ products: [NONE], before: 'not_recorded' }), [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`]],
   noKeptRow: [invoiceCase({ products: [NONE], before: 'none' }), [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`]],
-  blendKeptNone: [ticketCase({ products: [NONE] }), [`3:${NONE_NEW}/${NONE_NEW}(unknown)`, `3:-/${NONE_NEW}(unknown)`]],
+  blendKeptNone: [ticketCase({ products: [NONE] }), [`3:${NONE_NEW}/${NONE_NEW}(unknown)`, `3:${DASH}/${NONE_NEW}(unknown)`]],
   blendKeptNumber: [ticketCase({ products: [P, NONE] }),
-    [`1:${OLD_NUM}/${OLD_NUM}(no) 3:${NONE_NEW}/${NONE_NEW}(unknown)`, `1:${OLD_NUM}/${OLD_NUM}(no) 3:-/${NONE_NEW}(unknown)`]],
+    [`1:${OLD_NUM}/${OLD_NUM}(no) 3:${NONE_NEW}/${NONE_NEW}(unknown)`, `1:${OLD_NUM}/${OLD_NUM}(no) 3:${DASH}/${NONE_NEW}(unknown)`]],
 };
 const plainLine = `${asAdmin}SELECT kx.set_epa('${NONE}', '${NONE_NEW}'); SELECT kx.plain_invoice_line('${NONE}', NULL);`;
 
@@ -257,26 +261,30 @@ async function main() {
   assert.equal(plainAfter, plainBefore, 'an invoice not made from a job fills as before');
   assert.equal(plainAfter, `${NONE_NEW}/${NONE_NEW}(unknown,-)`);
 
+  // Readers: a dash is a number, not blank, to the parent-correction guard and the year-end grouping (both use _epa_norm),
+  // and an unregistered number to the restricted-use rule (unknown, never "no").
+  assert.equal(scalar("SELECT public._epa_norm(chr(8212)) = chr(8212);"), 't', 'a dash is not blank to _epa_norm');
+  assert.equal(scalar(`SELECT rup_status FROM public._invoice_line_rup_facts('${NONE}'::uuid, chr(8212));`), 'unknown', 'a dash reads as an unknown number');
   // Negative controls: each new body is the old one with only the new rule taken out.
   const q = (s) => `$q$${s}$q$`;
   const src = 'replace(prosrc, chr(13), \'\')';
   const keptRead = "COALESCE(NULLIF(btrim(jc.unit), ''), p.unit_size) AS unit_size,\n"
     + "             -- #2341: the EPA number the job kept for this product, else the catalog's. #2457 (Mason 2026-12-01): a product the job\n"
-    + "             -- kept with no number stays blank, however the catalog changed since. \"Not recorded\" and no kept row: the catalog's.\n"
-    + "             CASE WHEN public._job_kept_no_epa(p_job_id, jc.product_id) THEN NULL\n"
+    + "             -- kept with no number gets a dash, however the catalog changed since. \"Not recorded\" and no kept row: the catalog's.\n"
+    + "             CASE WHEN public._job_kept_no_epa(p_job_id, jc.product_id) THEN '\u2014'\n"
     + "                  ELSE COALESCE(public._job_kept_epa(p_job_id, jc.product_id), p.epa_registration) END AS epa_registration, p.product_form,";
   const oldRead = "COALESCE(NULLIF(btrim(jc.unit), ''), p.unit_size) AS unit_size,\n"
     + "             -- #2341: the EPA number the job kept for this product, else the catalog's (as before).\n"
     + "             COALESCE(public._job_kept_epa(p_job_id, jc.product_id), p.epa_registration) AS epa_registration, p.product_form,";
   assert.equal(scalar(`SELECT (length(${src}) - length(replace(${src}, ${q(keptRead)}, ''))) / length(${q(keptRead)}) FROM pg_proc WHERE oid = '${IMPL}'::regprocedure;`),
-    '2', 'both chemical reads give a blank for a product kept with no number');
+    '2', 'both chemical reads give a dash for a product kept with no number');
   assert.equal(scalar(`SELECT md5(replace(${src}, ${q(keptRead)}, ${q(oldRead)})) FROM pg_proc WHERE oid = '${IMPL}'::regprocedure;`), OLD_IMPL,
     'apart from the EPA read, the transfer body (pricing, payer, split, cost, locks, checks) is byte-for-byte the pinned one');
   const block = "  -- #2457 (Mason 2026-12-01): an invoice made from a job (or a blend ticket's job) that kept this product with no\n"
-    + "  -- number: the line stays blank, as the spray record is, however the catalog changed since.\n"
+    + "  -- number: the line gets a dash, as the spray record prints, however the catalog changed since.\n"
     + "  IF EXISTS (SELECT 1 FROM public.invoices i LEFT JOIN public.blend_tickets bt ON bt.id = i.blend_ticket_id\n"
     + "              WHERE i.id = NEW.invoice_id AND public._job_kept_no_epa(COALESCE(i.job_id, bt.job_id), NEW.product_id)) THEN\n"
-    + "    NEW.epa_registration := NULL;\n    RETURN NEW;\n  END IF;\n";
+    + "    NEW.epa_registration := '\u2014';\n    RETURN NEW;\n  END IF;\n";
   assert.equal(scalar(`SELECT md5(replace(${src}, ${q(block)}, '')) FROM pg_proc WHERE oid = '${FILL}'::regprocedure;`), OLD_FILL,
     'apart from the new early return, the line fill is byte-for-byte the pinned one');
   console.log('[after] transfer body = pinned body with only the two EPA reads changed; line fill = pinned body plus one early return');

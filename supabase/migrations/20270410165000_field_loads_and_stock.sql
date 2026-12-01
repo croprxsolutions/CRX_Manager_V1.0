@@ -2195,13 +2195,22 @@ BEGIN
     RETURN ARRAY(SELECT jsonb_array_elements_text(v_replay->'result'))::uuid[];
   END IF;
 
-  -- Match the underlying writer's ticket-first lock order, then re-read the job link under it.
-  SELECT bt.* INTO v_ticket FROM public.blend_tickets bt WHERE bt.id = p_blend_ticket_id FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'Blend ticket not found: %', p_blend_ticket_id; END IF;
-  v_job_id := v_ticket.job_id;
+  -- Codex App P2: lock the job row before the ticket, the order Undo Filing and job completion use,
+  -- then recheck the ticket's job link under both locks.
+  SELECT bt.job_id INTO v_job_id FROM public.blend_tickets bt WHERE bt.id = p_blend_ticket_id;
   v_job_path := NULL; -- discard the unlocked pre-replay read; only the locked read decides the path
   IF v_job_id IS NOT NULL THEN
     SELECT j.stock_path INTO v_job_path FROM public.jobs j WHERE j.id = v_job_id FOR NO KEY UPDATE;
+  END IF;
+  SELECT bt.* INTO v_ticket FROM public.blend_tickets bt WHERE bt.id = p_blend_ticket_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Blend ticket not found: %', p_blend_ticket_id; END IF;
+  IF v_ticket.job_id IS DISTINCT FROM v_job_id THEN
+    -- Relinked while we waited (rare): the ticket lock now pins the link, so lock and read the new job.
+    v_job_id := v_ticket.job_id;
+    v_job_path := NULL;
+    IF v_job_id IS NOT NULL THEN
+      SELECT j.stock_path INTO v_job_path FROM public.jobs j WHERE j.id = v_job_id FOR NO KEY UPDATE;
+    END IF;
   END IF;
   IF v_job_path IS DISTINCT FROM 'batch' THEN
     -- The deployed implementation remains the complete at_completion path.

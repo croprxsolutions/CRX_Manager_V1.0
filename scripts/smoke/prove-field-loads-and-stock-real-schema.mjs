@@ -1578,6 +1578,30 @@ try {
     'cancel and soft-delete both refuse JOB_HAS_SPRAYED_ACRES and the job stays open; a zero-acre unloaded batch job still cancels (R12)',
     `cancel=${sprayedCancel.slice(0,90)}; delete=${sprayedDelete.slice(0,90)}; state=${sprayedJobState}`,
     sprayedCancel.includes('JOB_HAS_SPRAYED_ACRES') && sprayedDelete.includes('JOB_HAS_SPRAYED_ACRES') && sprayedJobState === 'in_progress:true');
+
+  // Codex App P2 (4b405e3d0): filing takes the job row before the ticket, the order Undo Filing uses
+  // (job FOR SHARE, then ticket). A session holding that order makes filing wait, not deadlock.
+  const lockOrderTicket = u('7f7');
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    INSERT INTO public.blend_tickets (id,ticket_number,uploaded_by,customer_id,status,review_status,ticket_date,job_id,applicator_name,total_acres,total_volume,total_volume_unit)
+      VALUES ('${lockOrderTicket}','FL21-BT-LOCK-ORDER','${USERS.admin}','${C.customer}','completed','approved',current_date,'${sprayedJob}','[UNDO] Applicator',1,3,'gal');
+    INSERT INTO public.blend_ticket_products (blend_ticket_id,product_id,product_name,quantity,unit,sequence_order)
+      VALUES ('${lockOrderTicket}','${C.liquid}','[UNDO] Liquid Proof',3,'gal',0);
+    COMMIT;`);
+  const undoOrderPromise = startSql(prepareConcurrentSql(USERS.admin,
+    `PERFORM 1 FROM public.jobs WHERE id='${sprayedJob}' FOR SHARE; PERFORM pg_sleep(0.8);
+     PERFORM 1 FROM public.blend_tickets WHERE id='${lockOrderTicket}' FOR UPDATE; v:='{}'::jsonb;`, 'UNDO-ORDER-FIRST', null));
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  const fileAfterUndoOrderPromise = startSql(prepareConcurrentSql(USERS.admin,
+    `v := to_jsonb(public.create_application_record_from_blend_ticket('${lockOrderTicket}'::uuid,'${USERS.admin}'::uuid,'field-lock-order-file'));`, 'FILE-AFTER-UNDO-ORDER'));
+  const [undoOrderFirst, fileAfterUndoOrder] = await Promise.all([undoOrderPromise, fileAfterUndoOrderPromise]);
+  const lockOrderRecords = scalar(`SELECT count(*) FROM public.application_records WHERE source_type='blend_ticket' AND source_id='${lockOrderTicket}';`);
+  recordCase('CX-file-undo-lock-order', 'filing waits behind Undo Filing lock order instead of deadlocking',
+    'a session holding the job FOR SHARE then the ticket FOR UPDATE (Undo Filing order) commits; filing the same ticket waits on the job row, then files one record; no deadlock',
+    `undo_order=${resultNotice(undoOrderFirst)}; file=${resultNotice(fileAfterUndoOrder).slice(0,90)}; records=${lockOrderRecords}`,
+    undoOrderFirst.code === 0 && fileAfterUndoOrder.code === 0
+      && resultNotice(undoOrderFirst).startsWith('ok|') && resultNotice(fileAfterUndoOrder).startsWith('ok|')
+      && !/deadlock/i.test(`${resultNotice(undoOrderFirst)} ${resultNotice(fileAfterUndoOrder)}`) && lockOrderRecords === '1');
   const batchLoad = JSON.parse(successful(attempt(USERS.applicator,
     `${asUser(`SELECT ${callConfirm({ load:C.loadBlendBatch, jobs:[C.blendBatch], inputs:[cInput(C.liquid,3,{job_id:C.blendBatch,job_chemical_id:C.lineBlendBatch})], key:'field-blend-load-8', finished:100 })} INTO r;`)} v:=r::text;`,
     { commit: true }), 'batch load between blend records'));

@@ -87,10 +87,10 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 
 - **Fixed here (HIGH):** the batch filing path now refuses a deleted blend ticket (`BLEND_TICKET_DELETED`), like the base writer. Proof case `R8-deleted-ticket`.
 - **Fixed here (HIGH):** a batch job with sprayed acres recorded can no longer be cancelled or deleted before its load is entered (`JOB_HAS_SPRAYED_ACRES`). Mason chose to block (2026-12-01). Proof case `R8-sprayed-cancel`.
+- **Fixed here (Sol MED, Codex App P2 on 4b405e3d0):** filing now locks the job row before the ticket, the order Undo Filing uses, so the two no longer deadlock. Proof case `CX-file-undo-lock-order`.
 - **Fixed here (LOW):** the migration doc now names the three-argument Undo Filing RPC and its browser caller.
 - Most MED/LOW notes repeat the items above. New ones, all switch-on or later-slice work:
   - a source-aware batch job save has no rep ownership check (the current screen does not send the batch-save marker), slice 2.3+
-  - Filing and Undo Filing take the ticket and job locks in opposite orders, so a simultaneous pair can fail one side and need a retry; nothing half-commits
   - an Undo Filing whose reply was lost before deploy cannot replay its old key after deploy (intent mismatch; the record is already removed)
   - batch filing does not repeat the same-customer stock check when a job's customer changed after the ticket was linked (needs a source-aware job edit)
   - the mixer picker reports acres left without subtracting Applied Info acres (slice 2.2)

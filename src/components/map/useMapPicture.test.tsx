@@ -157,6 +157,22 @@ describe('useMapPicture', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('does not trust the cache when returning to a Mapbox picture that now errors', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, deliverTile } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => deliverTile());
+      act(() => result.current.selectPicture('usda'));
+      map.isSourceLoaded.mockReturnValue(true);
+      act(() => result.current.selectPicture('satellite'));
+      act(() => result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } }));
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('falls back when every Mapbox tile failed fast, even though the source reports loaded', () => {
     vi.useFakeTimers();
     try {

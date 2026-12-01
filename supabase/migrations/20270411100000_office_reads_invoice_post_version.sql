@@ -21,15 +21,15 @@
 --   * Admin, sales rep (own invoices only), driver, applicator and entity recipient: unchanged.
 --   * Owner, SECURITY DEFINER, search_path, STABLE and the EXECUTE grants (authenticated, service_role) are kept.
 --
--- PINS: one md5 over body (CR stripped), security mode, strict, volatility, leakproof, cost, parallel, owner,
--- settings, argument list and sorted EXECUTE grants (with grant option and grantor): M8's fingerprint plus cost and
--- parallel. The preflight refuses unless invoice_postable_version is 20261120100000's and the private hash it returns,
+-- PINS: one md5 over body (CR stripped), kind, language, return type, planner support, security mode, strict,
+-- volatility, leakproof, cost, parallel, owner, settings, argument list and sorted EXECUTE grants (with grant option
+-- and grantor), the same in any session's search_path. The preflight refuses unless invoice_postable_version is 20261120100000's and the private hash it returns,
 -- _invoice_post_version(uuid) (20261022022000, not changed here), is the reviewed one; the postflight refuses unless
 -- the new definition is exactly this file's and the hash is still the reviewed one. The preflight also refuses unless
 -- M8 is in: the role list allows office and post_invoice, batch_post_invoices and post_invoice_group let office through.
--- Known limit (as accepted for M8 by Taha, 30 Nov): the checks run inside this transaction before the replacement,
--- so a definition another session commits in between would be replaced; the apply runs through the reviewed apply
--- script, one migration at a time.
+-- No check-to-replace window: both definitions are locked (a no-op ALTER of their catalog rows) before the checks
+-- read them, at READ COMMITTED, so another session's change is either seen and refused, or waits and then fails.
+-- The reverse does the same.
 --
 -- ROLLBACK (its own reviewed migration): scripts/smoke/office-reads-invoice-post-version-reverse.sql puts the
 -- 20261120100000 body back (pinned both ways). Office then reads NULL again and cannot post (B18 returns).
@@ -41,11 +41,15 @@ SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE office_post_version_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
 
--- One md5 over a function's body (CR stripped), security mode, strict, volatility, leakproof, cost, parallel, owner,
--- settings, argument list and sorted EXECUTE grants (with grant option and grantor). Catalog names are qualified so a
--- temporary relation cannot stand in for them. CREATE OR REPLACE: the forward file and its reverse can run in one session.
-CREATE OR REPLACE FUNCTION pg_temp.office_post_version_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE AS $fp$
-  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text
+-- One md5 over a function's body (CR stripped), kind, language, return type, planner support, security mode, strict,
+-- volatility, leakproof, cost, parallel, owner, settings, argument list and sorted EXECUTE grants (with grant option
+-- and grantor). Its own search_path and qualified catalog names keep the text the same in any session.
+-- CREATE OR REPLACE: the forward file and its reverse can run in one session.
+CREATE OR REPLACE FUNCTION pg_temp.office_post_version_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE
+SET search_path = public, pg_temp AS $fp$
+  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text || '|' || p.prolang::regproc::text || '|' || p.prolang::text
+    || '|' || p.prorettype::regtype::text || '|' || p.proretset::text || '|' || p.prosupport::text
+    || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text
     || '|' || p.proleakproof::text || '|' || p.procost::text || '|' || p.proparallel::text || '|' || p.proowner::regrole::text
     || '|' || COALESCE((SELECT string_agg(c, chr(31) ORDER BY c) FROM pg_catalog.unnest(p.proconfig) AS u(c)), '<none>')
     || '|' || pg_catalog.pg_get_function_arguments(p.oid)
@@ -55,7 +59,7 @@ CREATE OR REPLACE FUNCTION pg_temp.office_post_version_fingerprint(p_sig text) R
     FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure(p_sig)
 $fp$;
 
-DO $preflight$
+DO $guard$
 BEGIN
   -- Under autocommit the ON COMMIT DROP marker is already gone here: refuse before any change.
   IF to_regclass('pg_temp.office_post_version_tx') IS NULL THEN
@@ -64,10 +68,24 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.office_post_version_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_PREFLIGHT: run this file as one transaction (psql -1 or the apply script)';
   END IF;
-  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM '0d4980cafc69b9f54916ed4ea7a529da' THEN
+  -- Each check below reads the catalog afresh, after the locks: only READ COMMITTED does that.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_PREFLIGHT: run at READ COMMITTED (the checks must see every committed definition)';
+  END IF;
+END $guard$;
+
+-- Lock both definitions before checking them (Sol r2 HIGH): each no-op ALTER rewrites the function's catalog row with
+-- the setting it already has, so a change another session committed earlier is seen by the checks below, and one it
+-- tries later waits for this transaction and then fails ("tuple concurrently updated"), never replaced unseen.
+ALTER FUNCTION public.invoice_postable_version(public.invoices_postable) SET search_path = public, pg_temp;
+ALTER FUNCTION public._invoice_post_version(uuid) SET search_path = public, pg_temp;
+
+DO $preflight$
+BEGIN
+  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'a2db9299813f38642605af9c822e1820' THEN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_PREFLIGHT: invoice_postable_version is not the reviewed 20261120100000 definition (missing, drifted or already replaced)';
   END IF;
-  IF pg_temp.office_post_version_fingerprint('public._invoice_post_version(uuid)') IS DISTINCT FROM '16d9efbdd03ea5ef42c41111f2c1ebe2' THEN
+  IF pg_temp.office_post_version_fingerprint('public._invoice_post_version(uuid)') IS DISTINCT FROM '8163fca0257486d934a161d39a6e6b35' THEN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_PREFLIGHT: _invoice_post_version is not the reviewed 20261022022000 definition';
   END IF;
   -- M8 must be in: the role list allows office, and each post path the screens call lets an office caller through.
@@ -101,10 +119,10 @@ $fn$;
 
 DO $postflight$
 BEGIN
-  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'd7b2c91c6c1f15ce7729b86dce6366f9' THEN
+  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'cea37235fee765570241faebfe1f406d' THEN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_POSTFLIGHT: invoice_postable_version is not this file''s definition';
   END IF;
-  IF pg_temp.office_post_version_fingerprint('public._invoice_post_version(uuid)') IS DISTINCT FROM '16d9efbdd03ea5ef42c41111f2c1ebe2' THEN
+  IF pg_temp.office_post_version_fingerprint('public._invoice_post_version(uuid)') IS DISTINCT FROM '8163fca0257486d934a161d39a6e6b35' THEN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_POSTFLIGHT: _invoice_post_version changed';
   END IF;
 END $postflight$;

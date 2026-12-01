@@ -26,6 +26,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, seed, attempt, asUser, signIn, id, USERS, ROOT, NAME, docker, psql, scalar } from './undo-paths/harness.mjs';
 
@@ -34,6 +35,29 @@ const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'office-reads-invoice-post-version-reverse.sql'));
 // stdin as an explicit file action (-f -), so -1 wraps the whole file in one transaction.
+const runAsync = (sql, flags = []) => new Promise((resolve) => {
+  const c = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags, '-f', '-'], { cwd: ROOT });
+  let stderr = ''; c.stderr.on('data', (d) => { stderr += d; }); c.stdout.on('data', () => {});
+  c.on('close', (status) => resolve({ status, stderr })); c.stdin.end(sql);
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Sol r2 HIGH: another session changes the function after this file's checks and before its replacement. The file
+ * (paused 3 s after its checks) races `ALTER FUNCTION ... SET work_mem` sent 1 s in. The other session's change must
+ * never be wiped unseen: it either stays, or that session fails loudly. Returns 'lost' or 'safe: <how>'.
+ */
+async function race(fileText) {
+  assert.equal(fileText.split('END $preflight$;').length - 1, 1, 'one preflight block to pause after');
+  const paused = fileText.replace('END $preflight$;', 'END $preflight$;\nSELECT pg_sleep(3);');
+  const a = runAsync(paused, ['-1']);
+  await sleep(1000);
+  const b = await runAsync("ALTER FUNCTION public.invoice_postable_version(public.invoices_postable) SET work_mem = '64kB';");
+  const ra = await a;
+  const kept = scalar(`SELECT COALESCE(array_to_string(proconfig, ','), '') LIKE '%work_mem%' FROM pg_proc WHERE oid = 'public.invoice_postable_version(public.invoices_postable)'::regprocedure;`) === 't';
+  console.log(`[race] file ${ra.status === 0 ? 'applied' : `refused: ${ra.stderr.trim().split('\n').at(-1)}`}; other session ${b.status === 0 ? 'committed' : `failed: ${b.stderr.trim().split('\n').at(-1)}`}; its change ${kept ? 'kept' : 'gone'}`);
+  if (kept) assert.equal(run("ALTER FUNCTION public.invoice_postable_version(public.invoices_postable) RESET work_mem;").status, 0);
+  return b.status === 0 && !kept ? 'lost' : `safe: ${b.status === 0 ? 'kept' : 'other session failed loudly'}`;
+}
 const run = (sql, flags = []) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags, '-f', '-'], { input: sql, allowFailure: true });
 
 const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;
@@ -181,7 +205,7 @@ if (reuse && !/^crx-undo-paths-/.test(process.env.UNDO_PATHS_CONTAINER || '')) {
   throw new Error('OFFICE_POST_VERSION_REUSE needs UNDO_PATHS_CONTAINER naming a throwaway proof container (crx-undo-paths-*)');
 }
 
-function main() {
+async function main() {
   if (!reuse) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
   seedAll();
   // ---------- BEFORE (red: B18) ----------
@@ -208,6 +232,12 @@ function main() {
   const reversed = probeAll('After the reverse');
   check(reversed, OFFICE_BEFORE, 'after the reverse (B18 returns)');
   assert.match(run(reverse, ['-1']).stderr, /OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270411100000/, 'reverse refuses when not applied');
+  // The check-to-replace race (Sol r2 HIGH), on the old definition: the file locks before it checks.
+  const raced = await race(candidate);
+  assert.match(raced, /^safe: /, `a concurrent change was replaced unseen: ${raced}`);
+  if (scalar(`SELECT prosrc LIKE '%''office''%' FROM pg_proc WHERE oid = 'public.invoice_postable_version(public.invoices_postable)'::regprocedure;`) === 't') {
+    assert.equal(run(reverse, ['-1']).status, 0, 'back to the old definition after the race');
+  }
   // One session, apply then reverse (each its own transaction): the temporary fingerprint helper is re-created, not
   // duplicated (Sol r1 LOW 7).
   const oneSession = run(`BEGIN;\n${candidate}\nCOMMIT;\nBEGIN;\n${reverse}\nCOMMIT;\n`);
@@ -218,4 +248,4 @@ function main() {
   console.log('OFFICE_POST_VERSION_PROOF_PASS');
 }
 
-try { main(); } finally { if (!reuse && process.env.CRX_PROVER_KEEP_CONTAINER !== '1') removeContainer(); }
+try { await main(); } finally { if (!reuse && process.env.CRX_PROVER_KEEP_CONTAINER !== '1') removeContainer(); }

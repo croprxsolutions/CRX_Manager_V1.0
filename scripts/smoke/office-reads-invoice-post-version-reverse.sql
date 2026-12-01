@@ -10,8 +10,15 @@ CREATE TEMP TABLE office_post_version_reverse_tx ON COMMIT DROP AS SELECT pg_cur
 -- One md5 over a function's body (CR stripped), security mode, strict, volatility, leakproof, cost, parallel, owner,
 -- settings, argument list and sorted EXECUTE grants (with grant option and grantor). Catalog names are qualified so a
 -- temporary relation cannot stand in for them. CREATE OR REPLACE: the forward file and its reverse can run in one session.
-CREATE OR REPLACE FUNCTION pg_temp.office_post_version_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE AS $fp$
-  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text
+-- One md5 over a function's body (CR stripped), kind, language, return type, planner support, security mode, strict,
+-- volatility, leakproof, cost, parallel, owner, settings, argument list and sorted EXECUTE grants (with grant option
+-- and grantor). Its own search_path and qualified catalog names keep the text the same in any session.
+-- CREATE OR REPLACE: the forward file and its reverse can run in one session.
+CREATE OR REPLACE FUNCTION pg_temp.office_post_version_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE
+SET search_path = public, pg_temp AS $fp$
+  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text || '|' || p.prolang::regproc::text || '|' || p.prolang::text
+    || '|' || p.prorettype::regtype::text || '|' || p.proretset::text || '|' || p.prosupport::text
+    || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text
     || '|' || p.proleakproof::text || '|' || p.procost::text || '|' || p.proparallel::text || '|' || p.proowner::regrole::text
     || '|' || COALESCE((SELECT string_agg(c, chr(31) ORDER BY c) FROM pg_catalog.unnest(p.proconfig) AS u(c)), '<none>')
     || '|' || pg_catalog.pg_get_function_arguments(p.oid)
@@ -21,7 +28,7 @@ CREATE OR REPLACE FUNCTION pg_temp.office_post_version_fingerprint(p_sig text) R
     FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure(p_sig)
 $fp$;
 
-DO $preflight$
+DO $guard$
 BEGIN
   -- Under autocommit the ON COMMIT DROP marker is already gone here: refuse before any change.
   IF to_regclass('pg_temp.office_post_version_reverse_tx') IS NULL THEN
@@ -30,8 +37,25 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.office_post_version_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: run this file as one transaction (psql -1 or the apply script)';
   END IF;
-  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'd7b2c91c6c1f15ce7729b86dce6366f9' THEN
+  -- Each check below reads the catalog afresh, after the locks: only READ COMMITTED does that.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: run at READ COMMITTED (the checks must see every committed definition)';
+  END IF;
+END $guard$;
+
+-- Lock both definitions before checking them (Sol r2 HIGH): each no-op ALTER rewrites the function's catalog row with
+-- the setting it already has, so a change another session committed earlier is seen by the checks below, and one it
+-- tries later waits for this transaction and then fails ("tuple concurrently updated"), never replaced unseen.
+ALTER FUNCTION public.invoice_postable_version(public.invoices_postable) SET search_path = public, pg_temp;
+ALTER FUNCTION public._invoice_post_version(uuid) SET search_path = public, pg_temp;
+
+DO $preflight$
+BEGIN
+  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'cea37235fee765570241faebfe1f406d' THEN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270411100000 definition (changed since, or not applied)';
+  END IF;
+  IF pg_temp.office_post_version_fingerprint('public._invoice_post_version(uuid)') IS DISTINCT FROM '8163fca0257486d934a161d39a6e6b35' THEN
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: _invoice_post_version changed since 20270411100000';
   END IF;
 END $preflight$;
 
@@ -53,7 +77,7 @@ $fn$;
 
 DO $postflight$
 BEGIN
-  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM '0d4980cafc69b9f54916ed4ea7a529da' THEN
+  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'a2db9299813f38642605af9c822e1820' THEN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: the restored invoice_postable_version is not the 20261120100000 definition';
   END IF;
 END $postflight$;

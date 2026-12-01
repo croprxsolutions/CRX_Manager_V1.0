@@ -79,6 +79,30 @@ describe('useMapPicture', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('lets an in-progress Google switch finish when the old Mapbox picture times out', async () => {
+    vi.useFakeTimers();
+    const token = 'synthetic-mapbox';
+    window.localStorage.setItem(MAP_PICTURE_STORAGE_KEY, 'satellite');
+    const fetchMock = vi.fn((url: URL, _init?: RequestInit) => url.pathname.endsWith('createSession')
+      ? Promise.resolve(Response.json({ session: 'pending-switch', expiry: String(Math.floor(Date.now() / 1000) + 600), tileWidth: 256, tileHeight: 256 }))
+      : new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const { map } = fakeMap(token);
+    const positionedMap = {
+      ...map,
+      getBounds: () => ({ getNorth: () => 43, getSouth: () => 42, getEast: () => -92, getWest: () => -93 }),
+    };
+    const { result } = renderHook(() => useMapPicture({ token, googleToken: 'synthetic-pending-switch' }));
+    act(() => result.current.onMapLoad(positionedMap as never));
+    await act(() => vi.advanceTimersByTimeAsync(11_000));
+    await act(async () => result.current.selectPicture('google'));
+    const initialViewport = fetchMock.mock.calls.find(([url]) => url.pathname.endsWith('/viewport'))?.[1]?.signal;
+    expect(initialViewport?.aborted).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(initialViewport?.aborted).toBe(false);
+    expect(result.current.notice).toBe('Loading Google picture…');
+  });
+
   it('keeps Mapbox once the map has loaded, and gives the feedback link the position at click time', () => {
     vi.useFakeTimers();
     try {
@@ -116,14 +140,34 @@ describe('useMapPicture', () => {
   it('keeps a Mapbox picture whose tiles came back from cache with no new tile event', () => {
     vi.useFakeTimers();
     try {
-      const { map } = fakeMap('pk.test');
-      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      const { map, deliverTile } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
       act(() => result.current.onMapLoad(map as never));
+      act(() => deliverTile());
+      act(() => result.current.selectPicture('usda'));
       map.isSourceLoaded.mockReturnValue(true);
       act(() => result.current.selectPicture('satellite'));
       act(() => vi.advanceTimersByTime(60_000));
       expect(result.current.displayedPicture).toBe('satellite');
       expect(result.current.notice).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falls back when every Mapbox tile failed fast, even though the source reports loaded', () => {
+    vi.useFakeTimers();
+    try {
+      const { map } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      // MapLibre counts errored tiles as finished, so isSourceLoaded is true with no tile shown.
+      map.isSourceLoaded.mockReturnValue(true);
+      act(() => {
+        result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } });
+        result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } });
+      });
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+      expect(result.current.notice).toBe('Mapbox picture unavailable — showing USDA');
     } finally { vi.useRealTimers(); }
   });
 

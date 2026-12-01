@@ -210,7 +210,7 @@ export function fileProblems(stem, buf, { forRun = true } = {}) {
 // newer than everything already on the base branch (the target applies all of those). onMain: files that
 // are already on main, byte for byte (a back-merge into staging); those may be older, since main's own
 // check passed them and staging applies them out of order on purpose.
-export function stampProblems({ added, base, head, changed = [], onMain = [], mainFiles = [] }) {
+export function stampProblems({ added, base, head, changed = [], onMain = [], mainFiles = [], intoStaging = false }) {
   const stamp = (f) => f.slice(0, 14);
   const baseMax = base.filter((f) => NAME.test(f.replace(/\.sql$/, ''))).map(stamp).sort().at(-1) ?? '';
   // Into staging, also newer than main's newest: a hotfix can reach main (and live) before the back-merge, and a
@@ -220,7 +220,8 @@ export function stampProblems({ added, base, head, changed = [], onMain = [], ma
   for (const f of added) {
     if (!NAME.test(f.replace(/\.sql$/, '')) || !realStamp(stamp(f))) { problems.push(`${f}: name must be <14-digit stamp with a real date and time>_<lower_snake>.sql`); continue; }
     if (head.filter((h) => stamp(h) === stamp(f)).length > 1) problems.push(`${f}: shares its stamp with another migration`);
-    if (stamp(f) <= baseMax && !onMain.includes(f)) problems.push(`${f}: stamp is not newer than ${baseMax}, the newest migration already on the base branch (npm run next-migration-stamp)`);
+    // Into staging the merge captain restamps right before merging (ship.md 4b), so authors do not chase it.
+    if (stamp(f) <= baseMax && !onMain.includes(f)) problems.push(`${f}: stamp is not newer than ${baseMax}, the newest migration already on the base branch (${intoStaging ? 'leave this red; the merge captain re-stamps at merge (ship.md 4b)' : 'npm run next-migration-stamp'})`);
     else if (mainMax && stamp(f) <= mainMax && !onMain.includes(f)) problems.push(`${f}: stamp is not newer than ${mainMax}, the newest migration on main (a hotfix went live first; npm run next-migration-stamp)`);
   }
   return problems;
@@ -669,6 +670,7 @@ const commands = {
       base: names(git('ls-tree', '--name-only', `${baseRef}:supabase/migrations`)),
       head: names(git('ls-tree', '--name-only', 'HEAD:supabase/migrations')),
       mainFiles: mainRef ? names(git('ls-tree', '--name-only', `${mainRef}:supabase/migrations`)) : [],
+      intoStaging: Boolean(mainRef),
     });
     problems.push(...moved.problems);
     // The baseline high-water and the one-shot list decide what runs: they move only on purpose.

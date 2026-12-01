@@ -196,6 +196,9 @@ DECLARE
   v_replay jsonb;
   v_result jsonb;
 BEGIN
+  IF NOT (public.is_admin() OR public.is_sales_rep()) THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_ACCESS_DENIED' USING ERRCODE = 'insufficient_privilege';
+  END IF;
   PERFORM public._require_job_payer_program_access();
   IF p_field_id IS NULL OR p_payer_id IS NULL THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_PLAN_UNAVAILABLE';
@@ -339,7 +342,14 @@ BEGIN
       AND q.status NOT IN ('declined', 'expired', 'cancelled')
     GROUP BY q.id, c.farm_name, qs.id
   )
-  SELECT COALESCE(jsonb_agg(to_jsonb(result) ORDER BY result.customer_name, result.program_name), '[]'::jsonb)
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'customer_id', result.customer_id, 'customer_name', result.customer_name,
+    'quote_id', result.quote_id, 'quote_number', result.quote_number, 'section_id', result.section_id,
+    'program_name', result.program_name, 'needed_by_date', result.needed_by_date,
+    'planned_acres', result.planned_acres, 'completed_acres', result.completed_acres,
+    'completion_pct', result.completion_pct, 'status', result.status, 'job_count', result.job_count,
+    'blend_ticket_count', result.blend_ticket_count, 'invoiced_amount_cents', result.invoiced_amount_cents
+  ) ORDER BY result.customer_name, result.program_name), '[]'::jsonb)
   INTO v_result
   FROM (
     SELECT p.customer_id, p.customer_name, p.quote_id, p.quote_number, p.section_id,

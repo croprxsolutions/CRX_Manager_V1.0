@@ -10,6 +10,8 @@ DECLARE
   v_pricing jsonb;
   v_owner uuid;
   v_payer uuid;
+  v_wrong_payer uuid;
+  v_unavailable_payer uuid;
   v_field uuid;
   v_wrong_field uuid;
   v_job uuid;
@@ -65,6 +67,7 @@ BEGIN
 
   INSERT INTO public.customers (farm_name) VALUES ('QA owner ' || v_tag) RETURNING id INTO v_owner;
   INSERT INTO public.customers (farm_name) VALUES ('QA payer ' || v_tag) RETURNING id INTO v_payer;
+  INSERT INTO public.customers (farm_name) VALUES ('QA unbilled farm ' || v_tag) RETURNING id INTO v_wrong_payer;
   INSERT INTO public.fields (customer_id, field_name, total_acres)
     VALUES (v_owner, 'QA shared field ' || v_tag, 10) RETURNING id INTO v_field;
   INSERT INTO public.fields (customer_id, field_name, total_acres)
@@ -115,6 +118,14 @@ BEGIN
     BEGIN
       PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_unavailable_section,NULL,'wrong-' || v_tag);
       RAISE EXCEPTION 'SMOKE_FAIL unrelated plan accepted';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'PAYER_PROGRAM_PLAN_UNAVAILABLE' THEN RAISE; END IF;
+    END;
+  END LOOP;
+  FOREACH v_unavailable_payer IN ARRAY ARRAY[v_owner,v_wrong_payer] LOOP
+    BEGIN
+      PERFORM public.set_job_payer_program_link(v_job,v_field,v_unavailable_payer,v_payer_section,NULL,'wrong-payer-' || v_tag);
+      RAISE EXCEPTION 'SMOKE_FAIL an owner or unbilled farm was accepted as the payer';
     EXCEPTION WHEN raise_exception THEN
       IF SQLERRM <> 'PAYER_PROGRAM_PLAN_UNAVAILABLE' THEN RAISE; END IF;
     END;

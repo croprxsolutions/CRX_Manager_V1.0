@@ -19463,6 +19463,7 @@ export type Database = {
           p_lines_seen?: Json
           p_performed_by?: string
           p_quantities?: Json
+          p_record_completion_notice?: boolean
           p_signed_by: string
         }
         Returns: Json
@@ -21364,6 +21365,14 @@ export type Database = {
         }
         Returns: undefined
       }
+      notify_saved_delivery_completion: {
+        Args: {
+          p_completion_key: string
+          p_delivery_id: string
+          p_idempotency_key?: string
+        }
+        Returns: Json
+      }
       operational_dashboard_summary: { Args: never; Returns: Json }
       parse_payment_terms_days: { Args: { p_terms: string }; Returns: number }
       plpgsql_check_function:
@@ -22720,6 +22729,7 @@ export type Database = {
           p_lines_seen?: Json
           p_performed_by?: string
           p_quantities?: Json
+          p_record_completion_notice?: boolean
           p_signed_by: string
         }
         Returns: Json

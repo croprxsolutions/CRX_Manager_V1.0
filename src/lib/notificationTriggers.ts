@@ -12,7 +12,8 @@
  * Failed notifications are logged to `failed_notifications` table
  * for admin visibility and automatic retry.
  */
-import { supabase } from './db';
+import { assertRpcResult, supabase } from './db';
+import { isNetworkFailure } from './deliveryEvidence';
 import type { Json } from '../types/supabase';
 import { Sentry } from './sentry';
 import { createNotification, notifyAdmins } from './activityLogger';
@@ -280,121 +281,32 @@ export async function notifyCreditLimitExceeded(
   }
 }
 
-/**
- * Notify sales rep + admins when a delivery is completed with partial quantities.
- * Call this from DeliveryDetail after completing a delivery with remainders.
- */
-export async function notifyDeliveryRemainder(
-  deliveryId: string,
-  deliveryNumber: string,
-  orderNumber: string,
-  remainderItems: Array<{ product: string; ordered: number; delivered: number }>,
-  createdBy?: string
-) {
-  if (!remainderItems || remainderItems.length === 0) return;
+/** Send ordinary completion and remainder notices from the original saved interactive receipt. */
+export async function notifySavedDeliveryCompletion(deliveryId: string, completionKey: string, noticeKey: string) {
+  const operation = 'notify_saved_delivery_completion';
+  const args = {
+    p_delivery_id: deliveryId,
+    p_completion_key: completionKey,
+    p_idempotency_key: noticeKey,
+  };
 
   try {
-    const summary = remainderItems
-      .map((i) => `${i.product}: ${i.delivered}/${i.ordered}`)
-      .join(', ');
-
-    const title = 'Delivery Completed with Remainders';
-    const message = `Delivery ${deliveryNumber} (Order ${orderNumber}) had partial quantities: ${summary}`;
-
-    // Notify admins
-    await notifyAdmins(title, message, 'delivery_remainder', 'delivery', deliveryId);
-
-    // Also notify the order creator if provided and not an admin
-    // PR-07 follow-up: read role via profile_public_view (see notifyAdmins).
-    if (createdBy) {
-      const { data: profile } = await supabase
-        .from('profile_public_view')
-        .select('role')
-        .eq('id', createdBy)
-        .maybeSingle();
-
-      if (profile && profile.role !== 'admin') {
-        await createNotification(createdBy, title, message, 'delivery_remainder', 'delivery', deliveryId);
+    for (const attempt of [1, 2]) {
+      let result: { status?: string };
+      try {
+        const { data, error } = await supabase.rpc('notify_saved_delivery_completion', args);
+        if (error) throw new Error(error.message);
+        result = assertRpcResult<{ status?: string }>(data, 'notify_saved_delivery_completion');
+      } catch (error) {
+        if (attempt === 1 && isNetworkFailure(error)) continue;
+        throw error;
       }
+
+      if (result.status === 'sent') return;
+      if (result.status !== 'pending') throw new Error('Unexpected saved delivery notice result');
     }
-  } catch (err) {
-    await logNotificationFailure('delivery_remainder', err, 'delivery', deliveryId, {
-      context: 'notifyDeliveryRemainder',
-      deliveryNumber,
-      orderNumber,
-    });
-  }
-}
-
-/**
- * Notify driver, admins, and sales rep when a delivery is completed.
- * Call this from DeliveryDetail after completing a delivery.
- */
-export async function notifyDeliveryCompleted(
-  deliveryId: string,
-  deliveryNumber: string,
-  customerName: string,
-  driverUserId: string | null,
-  orderId: string | null,
-  isPartial: boolean
-) {
-  const label = isPartial ? '(partial)' : '';
-  const title = `Delivery Completed ${label}`.trim();
-  const message = `Delivery ${deliveryNumber} for ${customerName} has been completed${isPartial ? ' with partial quantities' : ''}.`;
-
-  try {
-    // Notify admins
-    await notifyAdmins(title, message, 'delivery_completed', 'delivery', deliveryId);
-
-    // Notify the assigned driver (confirmation their delivery is recorded)
-    if (driverUserId) {
-      await createNotification(
-        driverUserId,
-        title,
-        message,
-        'delivery_completed',
-        'delivery',
-        deliveryId
-      );
-    }
-
-    // Notify sales rep from the linked order's commissions
-    if (orderId) {
-      const { data: commissions } = await supabase
-        .from('commissions')
-        .select('recipient')
-        .eq('order_id', orderId)
-        .neq('status', 'cancelled');
-
-      if (commissions && commissions.length > 0) {
-        const uniqueRecipients = [...new Set(commissions.map((c) => c.recipient))];
-        for (const recipientId of uniqueRecipients) {
-          // Skip if recipient is the driver (already notified) or an admin (already notified)
-          if (recipientId === driverUserId) continue;
-          // PR-07 follow-up: read role via profile_public_view (see notifyAdmins).
-          const { data: recipientProfile } = await supabase
-            .from('profile_public_view')
-            .select('role')
-            .eq('id', recipientId)
-            .maybeSingle();
-          if (recipientProfile?.role === 'admin') continue;
-
-          await createNotification(
-            recipientId,
-            title,
-            `Your customer ${customerName} received delivery ${deliveryNumber}${isPartial ? ' (partial)' : ''}.`,
-            'delivery_completed',
-            'delivery',
-            deliveryId
-          );
-        }
-      }
-    }
-  } catch (err) {
-    await logNotificationFailure('delivery_completed', err, 'delivery', deliveryId, {
-      context: 'notifyDeliveryCompleted',
-      deliveryNumber,
-      customerName,
-    });
+    throw new Error('Saved delivery notices remain pending after retry');
+  } catch (error) {
+    await logNotificationFailure('delivery_completed', error, 'delivery', deliveryId, { context: operation });
   }
 }

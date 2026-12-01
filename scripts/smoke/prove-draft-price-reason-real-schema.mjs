@@ -48,8 +48,11 @@
  *               GENERATED_INVOICE_LINEAGE_LINE_REQUIRED, after PRODUCT_ALREADY_ON_ORDER), the line keeps its order line
  *  23 old tab   No loaded price: a raise is refused INVOICE_SCREEN_OUT_OF_DATE; after a newer $42.00, an old tab putting $40.00
  *               back is refused and $42.00 stays; a note-only save (prices as stored) saves (before: all saved)
- *  24 old added A draft carrying a line added for Adjuvant before this change: a note-only save keeps it; repricing it is
- *               refused PRODUCT_ALREADY_ON_ORDER (before: saved)
+ *  24 old added A draft carrying a line added for Adjuvant before this change: a note-only save keeps it; repricing it, or
+ *               changing its quantity (Sol r4 HIGH 3), is refused PRODUCT_ALREADY_ON_ORDER (before: saved)
+ *  25 remedy    That line removed and all 20 put back on the order line: saved, one line of 20 on its order line (Sol r4
+ *               HIGH 4), every phase
+ *  26 charge    A charge line naming a product on the order is not refused by the new rule (Sol r4 MED 6), every phase
  * Case 19 before the candidate (asserted): the rep's $39.00 is refused against today's cost, so the return credits $80.00
  * at the order price; a raise was already credited at the billed price (20270106100000's restore kept its order line).
  * Plus the d8/15 smoke chain (fails before, passes after) and every registered chain covering the invoice save and
@@ -257,7 +260,7 @@ function runAll(phase) {
   const t = (k) => `${phase}-${k}-${RUN}`;
   seedProducts(phase);
   const keys = ['raise', 'noreason', 'raise41', 'down', 'drop', 'office', 'admin', 'hidden', 'added', 'h1', 'legacy', 'upper', 'stale',
-    'retdown', 'retup', 'scope', 'remove', 'oldtab', 'legacyadd'];
+    'retdown', 'retup', 'scope', 'remove', 'oldtab', 'legacyadd', 'legacyfix'];
   const b = Object.fromEntries(keys.map((k) => [k, booking(t(k))]));
   // 15 (Sol r1 HIGH 1): an order line an admin approved under cost, at $30.00 (set as the owner, triggers lifted).
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -265,11 +268,14 @@ function runAll(phase) {
   const twoLoads = booking(t('two'));
   const inv = Object.fromEntries(keys.map((k) => [k, deliver(b[k], t(k))]));
   const first = deliver(twoLoads, t('two-1'), { [twoLoads.herb]: 4 });
-  // 24: a draft that already carries a line added for Adjuvant before this change (2 of the 20 at $9.00), set as the owner.
-  psql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.invoice_items SET quantity = 18, extended_cents = 14400 WHERE invoice_id = '${inv.legacyadd}' AND product_id = '${P.adj}';
-    INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order, unit_size)
-      VALUES ('${inv.legacyadd}', '${P.adj}', 'Added before d8/15', 2, 900, 1800, 500, 9, 'gal'); COMMIT;`);
+  // 24 + 25: drafts that already carry a line added for Adjuvant before this change (2 of the 20 at $9.00), set as the owner.
+  for (const k of ['legacyadd', 'legacyfix']) {
+    psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.invoice_items SET quantity = 18, extended_cents = 14400 WHERE invoice_id = '${inv[k]}' AND product_id = '${P.adj}';
+      INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order, unit_size)
+        VALUES ('${inv[k]}', '${P.adj}', 'Added before d8/15', 2, 900, 1800, 500, 9, 'gal');
+      UPDATE public.invoices SET total_amount_cents = total_amount_cents + 200 WHERE id = '${inv[k]}'; COMMIT;`);
+  }
   setCost(P.herb, '41.47', t('rise'));
   const out = { delivered: herbLine(inv.raise) };
 
@@ -389,6 +395,27 @@ function runAll(phase) {
     const r = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit(items.map((i) => (i.product_id === P.adj && !i.order_item_id
       ? { ...i, unit_price_cents: 950, extended_cents: 1900, price_change_reason: 'Legacy reprice' } : i)))}, 'd815-${t('legacyadd-2')}');`);
     out.legacyadd.reprice = r.status === 0 ? { ok: true } : { ok: false, error: err(r) }; }
+  // Sol r4 HIGH 3: its quantity is frozen too: 2 -> 4 with the order line 18 -> 16 is refused (before: saved).
+  { const { hdr, items } = payload(inv.legacyadd);
+    const r = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit(items.map((i) => (i.product_id !== P.adj ? i
+      : i.order_item_id ? { ...i, quantity: 16, extended_cents: Math.round(i.unit_price_cents * 16) }
+        : { ...i, quantity: 4, extended_cents: Math.round(i.unit_price_cents * 4) })))}, 'd815-${t('legacyadd-3')}');`);
+    out.legacyadd.qty = r.status === 0 ? { ok: true } : { ok: false, error: err(r) }; }
+  // 25 (Sol r4 HIGH 4): the documented remedy, the line added before this change removed and all 20 put back on the
+  // order line: saved, one Adjuvant line of 20 on its order line.
+  { const { hdr, items } = payload(inv.legacyfix);
+    const r = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit(items.filter((i) => !(i.product_id === P.adj && !i.order_item_id))
+      .map((i) => (i.product_id === P.adj ? { ...i, quantity: 20, extended_cents: Math.round(i.unit_price_cents * 20) } : i)))}, 'd815-${t('legacyfix')}');`);
+    out.legacyfix = { r: r.status === 0 ? { ok: true } : { ok: false, error: err(r) },
+      adj: JSON.parse(scalar(`SELECT jsonb_agg(jsonb_build_array(quantity, order_item_id IS NOT NULL)) FROM public.invoice_items
+        WHERE invoice_id = '${inv.legacyfix}' AND product_id = '${P.adj}';`)) };
+  }
+  // 26 (Sol r4 MED 6): a charge line naming a product on the order is not the new rule's to refuse (charge lines carry no
+  // product; the table's own check refuses it).
+  { const { hdr, items } = payload(inv.legacyfix);
+    const r = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit([...items, { charge_type: 'freight', product_id: P.adj,
+      description: 'Freight', quantity: 1, unit_price_cents: 500, extended_cents: 500, cost_cents: 0, sort_order: 20 }])}, 'd815-${t('charge')}');`);
+    out.charge = r.status === 0 ? { ok: true } : { ok: false, error: err(r) }; }
   // 16 (Sol r1 HIGH 2): an old order line with no dollar cost (0) but the draft keeps $36.47; today's cost falls to
   // $30.00. The rep's $35.00 is under the kept cost. Last in the phase: it changes today's cost.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -424,7 +451,9 @@ function show(label, r) {
   console.log(`[d815] ${label} 18 stale view: first ${e(r.stale.first)} | second ${e(r.stale.second)}; line ${r.stale.line.price}`);
   console.log(`[d815] ${label} 20 another rep, wrong loaded price ${e(r.scope.wrong)} | right ${e(r.scope.right)}`);
   console.log(`[d815] ${label} 21 linked line dropped, product re-added at $40: ${e(r.remove.readd)}; nothing written ${r.remove.same}; line ${JSON.stringify(r.remove.line)}`);
-  console.log(`[d815] ${label} 24 line added before d8/15: note ${e(r.legacyadd.note)} | reprice ${e(r.legacyadd.reprice)}`);
+  console.log(`[d815] ${label} 24 line added before d8/15: note ${e(r.legacyadd.note)} | reprice ${e(r.legacyadd.reprice)} | quantity ${e(r.legacyadd.qty)}`);
+  console.log(`[d815] ${label} 25 old added line removed, 20 back on the order line: ${e(r.legacyfix.r)}; Adjuvant ${JSON.stringify(r.legacyfix.adj)}`);
+  console.log(`[d815] ${label} 26 a charge line naming a product on the order: ${e(r.charge)}`);
   console.log(`[d815] ${label} 23 old tab: raise ${e(r.oldtab.raise)} | $40 back after $42 ${e(r.oldtab.back)} (line ${r.oldtab.line.price}) | note ${e(r.oldtab.note)}`);
   console.log(`[d815] ${label} 14 log read: rep ${r.read.rep}, admin ${r.read.admin}`);
 }
@@ -450,6 +479,9 @@ function assertSame(r, when) {
   assert.deepEqual([r.added.post, r.added.ret, r.added.credit.cents, r.added.credit.sources], ['posted', 'credited', 1800, [r.added.line]],
     `${when}: the return of 2 repriced Adjuvant credits the billed $18.00 from its order line`);
   assert.equal(r.legacyadd.note.ok, true, `${when}: a note-only save keeps a line added before d8/15 ${r.legacyadd.note.error}`);
+  assert.equal(r.legacyfix.r.ok, true, `${when}: removing the old added line and putting 20 back on the order line saves ${r.legacyfix.r.error}`);
+  assert.deepEqual(r.legacyfix.adj, [[20, true]], `${when}: one Adjuvant line of 20 on its order line`);
+  assert.doesNotMatch(r.charge.error ?? '', /^PRODUCT_ALREADY_ON_ORDER/, `${when}: a charge line is not refused by the order-product rule`);
   assert.match(r.h1.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: a raise still under the kept cost needs an admin`);
   assert.equal(r.stale.first.ok, true, `${when}: first view ${r.stale.first.error}`);
   assert.equal(r.read.rep, 0, `${when}: a rep reads no audit row`);
@@ -480,6 +512,7 @@ function assertBroken(r, when) {
   assert.equal(r.added.add.ok, true, `${when}: a line added for a product on the order saves`);
   assert.equal(r.added.logs.length, 0, `${when}: nothing is logged`);
   assert.equal(r.legacyadd.reprice.ok, true, `${when}: an added line's reprice saves`);
+  assert.equal(r.legacyadd.qty.ok, true, `${when}: an added line's quantity change saves`);
   assert.equal(r.legacy.ok, true, `${when}: the old $0 line is judged against today's $30.00 and saves at $35.00`);
   assert.equal(r.upper.ok, true, `${when}: a raise saves with no reason`);
   assert.equal(r.oldtab.raise.ok, true, `${when}: an old tab's raise saves`);
@@ -524,6 +557,7 @@ function assertFixed(r) {
     "the order line's own reprice is logged");
   assert.match(r.remove.readd.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'the re-added product is refused first');
   assert.match(r.legacyadd.reprice.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'a line added before d8/15 cannot be repriced');
+  assert.match(r.legacyadd.qty.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'nor can its quantity change (Sol r4 HIGH 3)');
   assert.match(r.legacy.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, 'judged against the $36.47 the draft keeps (Sol r1 HIGH 2)');
   assert.match(r.upper.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'any id spelling is checked (Sol r1 HIGH 3)');
   assert.match(r.stale.second.error ?? '', /^INVOICE_PRICE_STALE:/, 'a save from an older view is refused (Sol r1 HIGH 5)');

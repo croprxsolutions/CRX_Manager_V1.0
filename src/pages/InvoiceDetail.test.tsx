@@ -2833,22 +2833,22 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     { id: 'line-added', order_item_id: null, product_id: 'prod-sticker', product: { product_name: 'Spreader sticker' }, description: 'Spreader sticker',
       quantity: 1, unit_price_cents: 1200, extended_cents: 1200, cost_cents: 500, sort_order: 2, unit_size: 'qt', order_item: null },
   ];
+  const invoice = {
+    id: 'inv-d815', invoice_number: 'INV-D815', invoice_type: 'chemical_sale', status: 'draft', customer_id: 'cust-1',
+    order_id: 'ord-1', delivery_id: 'del-1', invoice_date: '2026-12-01', due_date: null, payment_terms: null,
+    total_amount_cents: 48700, balance_cents: 48700, header_notes: '', footer_notes: '', purchase_order_ref: '',
+    created_at: '2026-12-01T00:00:00Z',
+  };
   const setup = (rpc: (name: string, args: Record<string, unknown>) => { data: unknown; error: unknown } = () => ({ data: 'inv-d815', error: null }),
     extraLines: unknown[] = []) => {
     let invoiceCalls = 0;
-    const invoice = {
-      id: 'inv-d815', invoice_number: 'INV-D815', invoice_type: 'chemical_sale', status: 'draft', customer_id: 'cust-1',
-      order_id: 'ord-1', delivery_id: 'del-1', invoice_date: '2026-12-01', due_date: null, payment_terms: null,
-      total_amount_cents: 48700, balance_cents: 48700, header_notes: '', footer_notes: '', purchase_order_ref: '',
-      created_at: '2026-12-01T00:00:00Z',
-    };
     mockFrom.mockImplementation((table: string) => {
       if (table === 'invoices') {
         invoiceCalls += 1;
         return buildChain({ data: invoiceCalls <= 2 ? invoice : [], error: null });
       }
       if (table === 'invoice_items') return buildChain({ data: [...lines(), ...extraLines], error: null });
-      // The sale's prices per product (for a line added on the invoice).
+      // The products on the sale's order (a line added for one before Option A is read-only).
       if (table === 'order_items') {
         return buildChain({ data: [{ product_id: 'prod-herb', price_per_unit: 40, quote_item_id: 'qi-herb' },
           { product_id: 'prod-oil', price_per_unit: 15, quote_item_id: null }], error: null });
@@ -2983,18 +2983,51 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     expect(mockToast).not.toHaveBeenCalledWith('success', 'Invoice saved');
   });
 
-  it('a line added on the invoice (no order line) shows no booked price and asks no reason (Option A: the server refuses a product on the order)', async () => {
+  it('a line added before Option A for a product on the order is read-only: no price or quantity box, still removable (Sol r4 MED 9)', async () => {
     setup(undefined, [{ id: 'line-oil-added', order_item_id: null, product_id: 'prod-oil', product: { product_name: 'Crop oil concentrate' },
-      description: 'Crop oil concentrate', quantity: 1, unit_price_cents: 1500, extended_cents: 1500, cost_cents: 900, sort_order: 3,
+      description: 'Crop oil concentrate', quantity: 1, unit_price_cents: 1700, extended_cents: 1700, cost_cents: 900, sort_order: 3,
       unit_size: 'gal', order_item: null }]);
     renderInvoiceDetail('inv-d815');
     await loaded();
-    const boxes = screen.getAllByRole('textbox', { name: 'Unit price for Crop oil concentrate' });
-    expect(boxes).toHaveLength(2);
-    expect(boxes[1]).not.toHaveAccessibleDescription('Ordered at $15.00');
-    fireEvent.change(boxes[1], { target: { value: '17.00' } });
-    fireEvent.blur(boxes[1]);
-    expect(screen.queryByRole('textbox', { name: 'Why $17.00, not the ordered $15.00?' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('textbox', { name: 'Unit price for Crop oil concentrate' })).toHaveLength(1);
+    expect(screen.getAllByRole('spinbutton', { name: 'Quantity for Crop oil concentrate' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Remove Crop oil concentrate' })).toHaveLength(2);
+    expect(price('Spreader sticker')).toBeInTheDocument();
+  });
+
+  it("an earlier invoice's refusal that lands after moving to the next invoice shows nothing there (Sol r4 MED 7)", async () => {
+    let finish: (r: { data: unknown; error: unknown }) => void = () => undefined;
+    const held = new Promise<{ data: unknown; error: unknown }>((resolve) => { finish = resolve; });
+    setup();
+    const base = mockFrom.getMockImplementation() as (table: string) => Record<string, unknown>;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = base(table);
+      if (table !== 'invoices') return chain;
+      const eq = chain.eq as (column: string, value: unknown) => Record<string, unknown>;
+      chain.eq = (column: string, value: unknown) => (column === 'id' && value === 'inv-d815-b'
+        ? buildChain({ data: { ...invoice, id: 'inv-d815-b', invoice_number: 'INV-D815-B' }, error: null })
+        : eq(column, value));
+      return chain;
+    });
+    mockRpc.mockImplementation((name: string) => (name === 'save_invoice' ? held
+      : Promise.resolve(name === 'idempotency_intent_binding_enabled' ? { data: true, error: null } : { data: null, error: null })));
+    render(
+      <MemoryRouter initialEntries={['/invoices/inv-d815']}>
+        <Link to="/invoices/inv-d815-b">Invoice B</Link>
+        <Routes><Route path="/invoices/:id" element={<InvoiceDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    await loaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('link', { name: 'Invoice B' }));
+    await waitFor(() => expect(screen.getAllByText('INV-D815-B').length).toBeGreaterThan(0));
+    await act(async () => {
+      finish({ data: null, error: { code: 'P0001', message: 'PRODUCT_ALREADY_ON_ORDER: Crop oil concentrate is already on the order.' } });
+      await held;
+    });
+    expect(mockToast).not.toHaveBeenCalledWith('error',
+      'This product is already on the order. Change its price or quantity on its line. Nothing was saved.');
   });
 
   it('a product already on the order cannot be added as another line: the refusal says to change its own line', async () => {

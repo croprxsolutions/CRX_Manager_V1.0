@@ -1276,6 +1276,20 @@
         "regression"
       ]
     },
+    "draft_price_reason": {
+      "chain": "smoke-draft-price-reason.sql",
+      "container_prover": "prove-draft-price-reason-real-schema.mjs",
+      "description": "Migration 20270410170000 (decisions 8 + 15; Mason 2026-11-22/23: a draft invoice price change shows the booked price, needs a reason up or down, and is logged; below cost still needs an admin). A booking with Herbicide 10 gal at $40.00 (kept cost $36.47) is converted and delivered; its catalog cost rises to $41.47. On the draft, the rep's raise to $42.00 with no reason is refused PRICE_CHANGE_REASON_REQUIRED with no cost; $41.00 with a reason saves on its order line at $36.47 and writes one financial_audit_log row (rep, 4000 -> 4100, booked 4000, the reason); $39.00 with a reason saves (judged against the kept cost, not today's); $35.00 is refused for an admin with no cost shown; a note-only re-save logs nothing. Fails before the migration; terminal rollback.",
+      "covers": [
+        "save_invoice",
+        "_enforce_below_cost_line"
+      ],
+      "area": [
+        "billing",
+        "pricing",
+        "regression"
+      ]
+    },
     "invoice_resave_keeps_cost": {
       "chain": "smoke-invoice-resave-keeps-cost.sql",
       "description": "Migration 20261106140000 (#13): a $36.65 draft invoice delivered from a booking at a $6.00 cost; after the product's cost rises to $8.00 (above the $7.33 price) through the governed pricing path, re-saving the draft with only a note changed is accepted and keeps the $6.00 invoiced cost and $36.65 total (it was refused below cost); re-saving it with the price lowered to $5.00, with the saved line sent twice, with the line lowered to 3 gal and later raised to 4 gal, or with the line repriced to $9.00 and lowered back to $7.33 is still refused by the below-cost check; after a second cost rise to $10.00, a note-only re-save keeps the $9.00 line and its cost, and repricing it to $9.50 is refused. Terminal rollback.",

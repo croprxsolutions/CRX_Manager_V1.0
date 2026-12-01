@@ -177,6 +177,7 @@ vi.mock('../components/invoices/InvoicePrintDialog', () => ({
 }));
 
 import InvoiceDetail from './InvoiceDetail';
+import { BelowCostApprovalProvider } from '../contexts/BelowCostApprovalContext';
 import { loadBillSplitPayers } from '../lib/invoicePdf';
 
 function renderInvoiceDetail(id = 'inv-123') {
@@ -2815,5 +2816,174 @@ describe('InvoiceDetail — one main action per status, same actions and people 
     expect(await screen.findByText('Split invoice 1 of 3')).toBeInTheDocument();
     expect(screen.getByText(/Maple Hollow Farms pays 33\.33%/)).toBeInTheDocument();
     expect(screen.queryByText(/33\.333/)).not.toBeInTheDocument();
+  });
+});
+
+// Decisions 8 + 15 (Mason, 2026-11-22: "the screen shows the booked/order price beside it and requires a short reason
+// when they differ"; 2026-11-23: "A logged reason is enough, up or down. ... Below cost still needs an admin.").
+describe('InvoiceDetail — a draft price change shows the booked price and needs a reason (decisions 8 + 15)', () => {
+  const REASON_TOAST = 'Add a reason for each price that differs from the booked or ordered price. Nothing was saved.';
+  const lines = () => [
+    { id: 'line-herb', order_item_id: 'oi-herb', product_id: 'prod-herb', product: { product_name: 'Atrazine 4L' }, description: 'Atrazine 4L',
+      quantity: 10, unit_price_cents: 4000, extended_cents: 40000, cost_cents: 3647, sort_order: 0, unit_size: 'gal',
+      order_item: { price_per_unit: 40, quote_item_id: 'qi-herb' } },
+    { id: 'line-oil', order_item_id: 'oi-oil', product_id: 'prod-oil', product: { product_name: 'Crop oil concentrate' }, description: 'Crop oil concentrate',
+      quantity: 5, unit_price_cents: 1500, extended_cents: 7500, cost_cents: 900, sort_order: 1, unit_size: 'gal',
+      order_item: { price_per_unit: 15, quote_item_id: null } },
+    { id: 'line-added', order_item_id: null, product_id: 'prod-sticker', product: { product_name: 'Spreader sticker' }, description: 'Spreader sticker',
+      quantity: 1, unit_price_cents: 1200, extended_cents: 1200, cost_cents: 500, sort_order: 2, unit_size: 'qt', order_item: null },
+  ];
+  const setup = (rpc: (name: string, args: Record<string, unknown>) => { data: unknown; error: unknown } = () => ({ data: 'inv-d815', error: null })) => {
+    let invoiceCalls = 0;
+    const invoice = {
+      id: 'inv-d815', invoice_number: 'INV-D815', invoice_type: 'chemical_sale', status: 'draft', customer_id: 'cust-1',
+      order_id: 'ord-1', delivery_id: 'del-1', invoice_date: '2026-12-01', due_date: null, payment_terms: null,
+      total_amount_cents: 48700, balance_cents: 48700, header_notes: '', footer_notes: '', purchase_order_ref: '',
+      created_at: '2026-12-01T00:00:00Z',
+    };
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'invoices') {
+        invoiceCalls += 1;
+        return buildChain({ data: invoiceCalls <= 2 ? invoice : [], error: null });
+      }
+      if (table === 'invoice_items') return buildChain({ data: lines(), error: null });
+      return buildChain({ data: [], error: null });
+    });
+    mockRpc.mockImplementation((name: string, args: Record<string, unknown>) => Promise.resolve(
+      name === 'idempotency_intent_binding_enabled' ? { data: true, error: null }
+        : name === 'save_invoice' ? rpc(name, args) : { data: null, error: null }));
+  };
+  const renderWithApproval = () => render(
+    <BelowCostApprovalProvider>
+      <MemoryRouter initialEntries={['/invoices/inv-d815']}>
+        <Routes><Route path="/invoices/:id" element={<InvoiceDetail />} /></Routes>
+      </MemoryRouter>
+    </BelowCostApprovalProvider>,
+  );
+  const price = (name: string) => screen.getByRole('textbox', { name: `Unit price for ${name}` });
+  const typePrice = (name: string, value: string) => {
+    fireEvent.change(price(name), { target: { value } });
+    fireEvent.blur(price(name));
+  };
+  const saveCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'save_invoice');
+  const loaded = async () => { await waitFor(() => expect(screen.getAllByText('INV-D815').length).toBeGreaterThan(0)); };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    intentKeys.clear();
+    nextIntentKey.value = 0;
+    authRole.value = 'sales_rep';
+  });
+  afterEach(() => { authRole.value = 'admin'; });
+
+  it('shows the booked or ordered price under each order-linked price box, and nothing under an added line', async () => {
+    setup();
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    expect(screen.getByText('Booked at $40.00')).toBeInTheDocument();
+    expect(screen.getByText('Ordered at $15.00')).toBeInTheDocument();
+    expect(price('Atrazine 4L')).toHaveAccessibleDescription('Booked at $40.00');
+    expect(price('Spreader sticker')).not.toHaveAccessibleDescription();
+    expect(screen.queryByRole('textbox', { name: /^Why / })).not.toBeInTheDocument();
+  });
+
+  it('asks why once the price box is left, and refuses Save without a reason (a raise)', async () => {
+    setup();
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    fireEvent.change(price('Atrazine 4L'), { target: { value: '42.00' } });
+    // Not while typing: the box appears when the price box is left.
+    expect(screen.queryByRole('textbox', { name: /^Why / })).not.toBeInTheDocument();
+    fireEvent.blur(price('Atrazine 4L'));
+    const why = screen.getByRole('textbox', { name: 'Why $42.00, not the booked $40.00?' });
+    expect(why).toBeRequired();
+    expect(why).toHaveAccessibleDescription('Logged with your name and both prices.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', REASON_TOAST));
+    expect(saveCalls()).toHaveLength(0);
+    expect(why).toHaveAttribute('aria-invalid', 'true');
+    expect(why).toHaveAccessibleDescription('Add a reason to save this price.');
+    expect(why).toHaveFocus();
+  });
+
+  it('a lower price needs a reason too (decision 15: up or down), and the reason goes on that line only', async () => {
+    setup();
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    typePrice('Atrazine 4L', '39.00');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why $39.00, not the booked $40.00?' }), { target: { value: '  Damaged jugs  ' } });
+    typePrice('Crop oil concentrate', '16.00');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why $16.00, not the ordered $15.00?' }), { target: { value: 'Volume price' } });
+    typePrice('Spreader sticker', '13.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    const items = saveCalls()[0][1].p_items as Array<Record<string, unknown>>;
+    expect(items[0]).toEqual(expect.objectContaining({ id: 'line-herb', unit_price_cents: 3900, price_change_reason: 'Damaged jugs' }));
+    expect(items[1]).toEqual(expect.objectContaining({ id: 'line-oil', unit_price_cents: 1600, price_change_reason: 'Volume price' }));
+    // An added line has no booked price: no box and no reason.
+    expect(items[2]).toEqual(expect.objectContaining({ id: 'line-added', unit_price_cents: 1300 }));
+    expect(items[2]).not.toHaveProperty('price_change_reason');
+  });
+
+  it('a price put back to the booked price needs no reason', async () => {
+    setup();
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    typePrice('Atrazine 4L', '42.00');
+    expect(screen.getByRole('textbox', { name: /^Why \$42\.00/ })).toBeInTheDocument();
+    typePrice('Atrazine 4L', '40.00');
+    expect(screen.queryByRole('textbox', { name: /^Why / })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    expect((saveCalls()[0][1].p_items as Array<Record<string, unknown>>)[0]).not.toHaveProperty('price_change_reason');
+  });
+
+  it('the server refusal (PRICE_CHANGE_REASON_REQUIRED) marks the line and says nothing was saved', async () => {
+    setup(() => ({ data: null, error: { code: 'P0001', message: 'PRICE_CHANGE_REASON_REQUIRED:{"lines": [{"line_id": "line-oil", "product_name": "Crop oil concentrate", "booked_price_cents": 1500, "old_price_cents": 1500, "new_price_cents": 1600}]}' } }));
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    typePrice('Crop oil concentrate', '16.00');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why $16.00, not the ordered $15.00?' }), { target: { value: ' ' } });
+    // A blank reason is caught on the screen; send one the server then refuses (a screen that skipped the check).
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why $16.00, not the ordered $15.00?' }), { target: { value: 'x' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', REASON_TOAST));
+    expect(screen.getByRole('textbox', { name: 'Why $16.00, not the ordered $15.00?' })).toHaveAttribute('aria-invalid', 'true');
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'Invoice saved');
+  });
+
+  it("a rep's below-cost refusal keeps a red Needs an admin note on the line until the price changes", async () => {
+    setup(() => ({ data: null, error: { code: 'P0001', message: 'BELOW_COST_ADMIN_REQUIRED:{"operation": "save_invoice", "entity_type": "invoice", "product_id": "prod-herb", "product_name": "Atrazine 4L", "unit_price_cents": 3500}' } }));
+    renderWithApproval();
+    await loaded();
+    typePrice('Atrazine 4L', '35.00');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why $35.00, not the booked $40.00?' }), { target: { value: "Matching a competitor's quote" } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Below-cost price requires an admin. Ask an active admin to complete this save for Atrazine 4L.'));
+    expect(price('Atrazine 4L')).toHaveAccessibleDescription('Needs an admin');
+    expect(price('Atrazine 4L')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('textbox', { name: 'Why $35.00, not the booked $40.00?' })).toHaveValue("Matching a competitor's quote");
+    typePrice('Atrazine 4L', '38.00');
+    expect(price('Atrazine 4L')).toHaveAccessibleDescription('Booked at $40.00');
+  });
+
+  it("the admin's below-cost prompt opens with the line's price reason filled in", async () => {
+    authRole.value = 'admin';
+    let calls = 0;
+    setup(() => {
+      calls += 1;
+      return calls === 1
+        ? { data: null, error: { code: 'P0001', message: 'BELOW_COST_REASON_REQUIRED:{"lines": [{"product_name": "Atrazine 4L", "unit_price_cents": 3500, "locked_unit_cost_cents": 3647, "quantity": 10, "line_shortfall_cents": 1470}]}' } }
+        : { data: 'inv-d815', error: null };
+    });
+    renderWithApproval();
+    await loaded();
+    typePrice('Atrazine 4L', '35.00');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why $35.00, not the booked $40.00?' }), { target: { value: 'Price match for Hillcrest' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Approve a below-cost price?' });
+    expect(within(dialog).getByLabelText('Approval reason (required)')).toHaveValue('Price match for Hillcrest');
   });
 });

@@ -780,14 +780,27 @@ async function prove() {
       JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE r.job_id='${X.gauge}')||':'||
     COALESCE((SELECT leftover_disposition FROM public.field_loads WHERE id='${X.loadGauge}'),'null')||':'||
     (SELECT (work_ever_linked_at IS NULL)::text FROM public.field_loads WHERE id='${X.loadGauge}');`);
+  const { disposition: _omitDisposition, ...gaugeNoDisposition } = gauge;
+  const missingDisposition = refuseRpc(FIELD_APP,
+    savePass(X.gauge, passPayload({ field: X.fieldGauge, acres: 2, segments: [saveSegment(X.loadGauge, 2)] }),
+      'fw22-gauge-missing-disposition', null, null, gaugeNoDisposition), 'FIELD_LOAD_LEFTOVER_INVALID');
+  const nanWeather = refuseRpc(FIELD_APP,
+    savePass(X.gauge, passPayload({ field: X.fieldGauge, acres: 2, segments: [saveSegment(X.loadGauge, 2)], start_weather: { temp_f: 'NaN' } }),
+      'fw22-gauge-nan-weather'), 'FIELD_WORK_NUMBER_INVALID');
   const gaugePass = createPass(X.gauge, X.fieldGauge, 2, [saveSegment(X.loadGauge, 2)], 'fw22-gauge-pass', FIELD_APP, { at: DATE2 }, gauge);
   const gaugeReplay = rpc(FIELD_APP, savePass(X.gauge, gaugePass.payload, 'fw22-gauge-pass', null, null, gauge));
   const gaugeState = scalar(`SELECT leftover_disposition||':'||leftover_recorded_revision_id::text FROM public.field_loads WHERE id='${X.loadGauge}';`);
+  const { segments: _omitSegments, ...gaugeNoSegments } = gaugePass.payload;
+  const editWithoutSegments = refuseRpc(FIELD_APP,
+    savePass(X.gauge, gaugeNoSegments, 'fw22-gauge-edit-no-segments', gaugePass.result.record_id, 1), 'FIELD_PASS_SEGMENTS_REQUIRED');
+  const segmentsKept = scalar(`SELECT count(*) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id='${gaugePass.result.record_id}';`);
   caseResult(13, 'gauge and pass save atomically and exact retry returns the same result',
-    'NaN leftover gallons refuse without a pass, segment, or load update; valid gauge/pass records leftover ran_dry for observed revision; retry replays identical result',
-    `invalid_gauge=${invalidGauge}; invalid_writes=${invalidGaugeWrites}; pass=${gaugePass.raw}; retry_equal=${gaugeReplay === gaugePass.raw}; load=${gaugeState}`,
+    'NaN leftover gallons, a missing disposition and NaN weather refuse without a pass, segment, or load update; an edit omitting segments refuses and keeps the segment; valid gauge/pass records leftover ran_dry for observed revision; retry replays identical result',
+    `invalid_gauge=${invalidGauge}; invalid_writes=${invalidGaugeWrites}; pass=${gaugePass.raw}; retry_equal=${gaugeReplay === gaugePass.raw}; load=${gaugeState}; missing_disposition=${missingDisposition}; nan_weather=${nanWeather}; edit_without_segments=${editWithoutSegments}; segments_kept=${segmentsKept}`,
     invalidGauge.includes('FIELD_WORK_NUMBER_INVALID') && invalidGaugeWrites === '0:0:null:true'
-      && gaugePass.raw.startsWith('ok|') && gaugeReplay === gaugePass.raw && gaugeState === `ran_dry:${gaugeRev}`);
+      && gaugePass.raw.startsWith('ok|') && gaugeReplay === gaugePass.raw && gaugeState === `ran_dry:${gaugeRev}`
+      && missingDisposition.includes('FIELD_LOAD_LEFTOVER_INVALID') && nanWeather.includes('FIELD_WORK_NUMBER_INVALID')
+      && editWithoutSegments.includes('FIELD_PASS_SEGMENTS_REQUIRED') && segmentsKept === '1');
 
   // 14. Legacy JAR, JARF, crew, segment, and save RPC paths are fenced for batch jobs.
   const oldSave = refuseRpc(FIELD_APP,

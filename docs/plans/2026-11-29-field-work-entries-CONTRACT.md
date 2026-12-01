@@ -137,3 +137,5 @@ Re-check: `C:\CRX_wt\field-db-proof\2.2\astra-recheck.md` (25 findings). No furt
 
 - `correct_field_load` lets any active applicator correct an unlinked open load: deliberate 2.1 rule (CONTRACT-batch-stock D4: any active mixer while the load is open); 2.2 makes correction admin-only once work links to the load.
 - `get_job_proof_data` does not check `denied_pages`: pre-existing live gate (20270225193000 checks admin/sales_rep only, unchanged here); field invoice page callers are not the jobs page. Deferred as a separate follow-up, not 2.2 scope.
+- `correct_field_load` amounts of NaN/Infinity: already refused by 2.1's `_field_load_store_inputs` (`FIELD_LOAD_INPUT_AMOUNT_INVALID`, 20270405120000), which `_field_load_create_revision` calls for every correction.
+- Extra-field eligibility reads the job's current `job_fields`: "original planned fields" (Q2) means the job's planned fields as opposed to extras, as the office currently plans them; each saved extra stores its payer (`extra_added_under_customer_id`) at save, so a later plan edit never re-bills a saved extra.

@@ -847,6 +847,11 @@ BEGIN
   END IF;
   IF v_acres_left < 0 THEN RAISE EXCEPTION 'FIELD_PASS_ACRES_INVALID: Acres left must be zero or greater.'; END IF;
   v_segments := COALESCE(p_pass->'segments','[]'::jsonb);
+  -- An edit that omits segments would otherwise delete the pass's load attribution; require them explicitly.
+  IF p_record_id IS NOT NULL AND NOT (p_pass ? 'segments') AND EXISTS(SELECT 1 FROM public.job_applied_record_segments s
+      JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id=p_record_id) THEN
+    RAISE EXCEPTION 'FIELD_PASS_SEGMENTS_REQUIRED: Send this pass''s load segments with the edit.';
+  END IF;
   IF jsonb_typeof(v_segments) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'FIELD_PASS_SEGMENTS_INVALID: Segments must be a JSON array.'; END IF;
   IF p_pass ? 'rup_values' AND jsonb_typeof(p_pass->'rup_values') IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: Restricted-use answers must be an array.';
@@ -943,12 +948,12 @@ BEGIN
     VALUES (p_job_id,NULLIF(p_pass->>'applicator_id','')::uuid,NULLIF(p_pass->>'vehicle_id','')::uuid,
       v_spray_date,v_spray_date,v_start,v_end,v_acres,NULLIF(p_pass->>'notes',''),v_actor,
       CASE WHEN public._field_work_is_office(v_actor) THEN 'office' ELSE 'phone' END,
-      NULLIF(p_pass#>>'{start_weather,time}','')::time,NULLIF(p_pass#>>'{start_weather,temp_f}','')::numeric,
-      NULLIF(p_pass#>>'{start_weather,wind_direction}',''),NULLIF(p_pass#>>'{start_weather,wind_mph}','')::numeric,
-      NULLIF(p_pass#>>'{start_weather,humidity_pct}','')::numeric,NULLIF(p_pass#>>'{start_weather,source}',''),
-      NULLIF(p_pass#>>'{end_weather,time}','')::time,NULLIF(p_pass#>>'{end_weather,temp_f}','')::numeric,
-      NULLIF(p_pass#>>'{end_weather,wind_direction}',''),NULLIF(p_pass#>>'{end_weather,wind_mph}','')::numeric,
-      NULLIF(p_pass#>>'{end_weather,humidity_pct}','')::numeric,NULLIF(p_pass#>>'{end_weather,source}',''),
+      NULLIF(p_pass#>>'{start_weather,time}','')::time,public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{start_weather,temp_f}','')),
+      NULLIF(p_pass#>>'{start_weather,wind_direction}',''),public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{start_weather,wind_mph}','')),
+      public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{start_weather,humidity_pct}','')),NULLIF(p_pass#>>'{start_weather,source}',''),
+      NULLIF(p_pass#>>'{end_weather,time}','')::time,public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,temp_f}','')),
+      NULLIF(p_pass#>>'{end_weather,wind_direction}',''),public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,wind_mph}','')),
+      public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,humidity_pct}','')),NULLIF(p_pass#>>'{end_weather,source}',''),
       NULLIF(p_pass->>'beginning_tach','')::numeric,NULLIF(p_pass->>'end_tach','')::numeric)
     RETURNING id INTO v_record_id;
   ELSE
@@ -961,12 +966,12 @@ BEGIN
       applicator_id=NULLIF(p_pass->>'applicator_id','')::uuid,
       vehicle_id=NULLIF(p_pass->>'vehicle_id','')::uuid, application_date=v_spray_date,spray_date=v_spray_date,
       start_at=v_start,end_at=v_end,applied_acres=v_acres,notes=NULLIF(p_pass->>'notes',''),
-      start_weather_time=NULLIF(p_pass#>>'{start_weather,time}','')::time,start_temp_f=NULLIF(p_pass#>>'{start_weather,temp_f}','')::numeric,
-      start_wind_direction=NULLIF(p_pass#>>'{start_weather,wind_direction}',''),start_wind_mph=NULLIF(p_pass#>>'{start_weather,wind_mph}','')::numeric,
-      start_humidity_pct=NULLIF(p_pass#>>'{start_weather,humidity_pct}','')::numeric,start_weather_source=NULLIF(p_pass#>>'{start_weather,source}',''),
-      end_weather_time=NULLIF(p_pass#>>'{end_weather,time}','')::time,end_temp_f=NULLIF(p_pass#>>'{end_weather,temp_f}','')::numeric,
-      end_wind_direction=NULLIF(p_pass#>>'{end_weather,wind_direction}',''),end_wind_mph=NULLIF(p_pass#>>'{end_weather,wind_mph}','')::numeric,
-      end_humidity_pct=NULLIF(p_pass#>>'{end_weather,humidity_pct}','')::numeric,end_weather_source=NULLIF(p_pass#>>'{end_weather,source}',''),
+      start_weather_time=NULLIF(p_pass#>>'{start_weather,time}','')::time,start_temp_f=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{start_weather,temp_f}','')),
+      start_wind_direction=NULLIF(p_pass#>>'{start_weather,wind_direction}',''),start_wind_mph=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{start_weather,wind_mph}','')),
+      start_humidity_pct=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{start_weather,humidity_pct}','')),start_weather_source=NULLIF(p_pass#>>'{start_weather,source}',''),
+      end_weather_time=NULLIF(p_pass#>>'{end_weather,time}','')::time,end_temp_f=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,temp_f}','')),
+      end_wind_direction=NULLIF(p_pass#>>'{end_weather,wind_direction}',''),end_wind_mph=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,wind_mph}','')),
+      end_humidity_pct=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,humidity_pct}','')),end_weather_source=NULLIF(p_pass#>>'{end_weather,source}',''),
       beginning_tach=NULLIF(p_pass->>'beginning_tach','')::numeric,end_tach=NULLIF(p_pass->>'end_tach','')::numeric,
       entry_version=entry_version+1,
       review_decision=CASE WHEN v_current_field IS DISTINCT FROM v_field_id OR v_current_date IS DISTINCT FROM v_spray_date
@@ -1018,7 +1023,7 @@ BEGIN
     END IF;
     v_segment_acres := public._field_work_parse_finite_numeric(NULLIF(p_load_finished->>'leftover_gallons',''));
     IF v_segment_acres IS NULL OR v_segment_acres < 0
-       OR p_load_finished->>'disposition' NOT IN ('ran_dry','carried','to_tote','none') THEN
+       OR COALESCE(p_load_finished->>'disposition','') NOT IN ('ran_dry','carried','to_tote','none') THEN
       RAISE EXCEPTION 'FIELD_LOAD_LEFTOVER_INVALID: Enter a valid leftover amount and disposition.';
     END IF;
     IF (p_load_finished->>'disposition'='none' AND (v_gauge_load.water_gallons<>0 OR v_segment_acres<>0))

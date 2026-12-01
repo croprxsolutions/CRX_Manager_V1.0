@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** Taha's option A (1 Dec), after Sol on the order rep screens: `20270412130000_order_create_takes_rep.sql` (SQL sha256: `3220ed1d694ee193a2ad737c9979b00415055843249458d44be462e5bdb63fdf`). New Order saves the sale's rep with the sale.
+**LOCAL CANDIDATE — NOT APPLIED.** Taha's option A (1 Dec), after Sol on the order rep screens: `20270412130000_order_create_takes_rep.sql` (SQL sha256: `106642130f53448fe863cebe60d646e4184c4aecb791d8868f80d50b3b4469fc`). New Order saves the sale's rep with the sale.
 
 - **Why:** New Order set the rep in a second call after the create (`set_order_salesman`). A reload, or an invoice drafted on the new sale in between, lost the pick or blocked it, and Office could not set a rep at all (`set_order_salesman` is admin-only; M8 Q5).
 - **What:** `create_direct_order` and `create_rush_order` are re-created from their latest bodies (20270409140000, 20261016140000) with one more argument, `p_salesman_id uuid DEFAULT NULL`. Same owner, grants, SECURITY DEFINER and search_path; nothing else in either body changes. Two internal helpers (owner only):

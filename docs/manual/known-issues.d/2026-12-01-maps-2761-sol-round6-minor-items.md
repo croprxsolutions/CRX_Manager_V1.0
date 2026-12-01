@@ -1,7 +1,7 @@
 ## 2026-12-01 — Minor map items left over from #2761 Sol round 6
 
 **Severity:** LOW. **Area:** Maps and Field Setup. **Status:** OPEN.
-**Owner:** unassigned. **Tracked:** deferred from #2761 Sol round 6 (MED/LOW findings); the hang cases are in `2026-11-30-map-picture-fallback-edge-cases.md` and the stale acres preview in `2026-11-29-field-setup-part-acres-stale-after-overlap-save.md`.
+**Owner:** unassigned. **Tracked:** deferred from #2761 Sol round 6 (MED/LOW findings); the hang cases were fixed (map picture fallback edge cases) and the stale acres preview in `2026-11-29-field-setup-part-acres-stale-after-overlap-save.md`.
 
 None of these changes saved data or acres:
 

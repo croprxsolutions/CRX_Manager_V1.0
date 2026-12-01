@@ -128,7 +128,8 @@ export default function CRXMap({
   const { mapboxAvailable, displayedPicture, notice } = mapPicture;
   useEffect(() => {
     const fellBackToUsda = mapboxAvailable && displayedPicture === 'usda' && !!notice;
-    if (fellBackToUsda) setMapStatus((status) => (status === 'loading' ? 'ready' : status));
+    // Only once the map itself has a loaded style; otherwise the spinner stays until the real load.
+    if (fellBackToUsda && mapRef.current?.getMap().isStyleLoaded()) setMapStatus((status) => (status === 'loading' ? 'ready' : status));
   }, [mapboxAvailable, displayedPicture, notice]);
 
   // Re-fit bounds when they change after initial load

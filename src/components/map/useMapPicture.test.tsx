@@ -17,6 +17,7 @@ function fakeMap(token: string) {
     container,
     // The map reporting one loaded Mapbox picture tile.
     deliverTile: () => sourceData.forEach((handler) => handler({ sourceId: 'crx-mapbox-picture', tile: {} })),
+    deliverUsdaTile: () => sourceData.forEach((handler) => handler({ sourceId: 'crx-usda-picture', tile: {} })),
     map: {
       getLayer: vi.fn((id: string) => id),
       getSource: vi.fn(() => source),
@@ -68,6 +69,49 @@ describe('useMapPicture', () => {
       act(() => vi.advanceTimersByTime(1_000));
       expect(result.current.displayedPicture).toBe('usda');
     } finally { hidden.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('ignores a late tile from the Mapbox picture just left', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, deliverTile } = fakeMap('pk.test'); // source still carries the satellite address
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => result.current.selectPicture('roads'));
+      act(() => deliverTile());
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falls back from USDA to Mapbox when USDA tiles hang without an error', () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      act(() => vi.advanceTimersByTime(11_000));
+      expect(result.current.displayedPicture).toBe('usda');
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      expect(result.current.notice).toBe('USDA picture unavailable — showing Mapbox');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps USDA when it delivers a tile, or when nothing else is left to show', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, deliverUsdaTile } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => deliverUsdaTile());
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useMapPicture({}));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
   });
 
   it('falls back when the initial map never loads', () => {
@@ -338,16 +382,16 @@ describe('useMapPicture', () => {
     expect(nextMapPicture(choice, failed, true, true)).toBeNull();
   });
 
-  it.each(['usda'] as const)('keeps a slow first %s picture selected until a provider reports errors', (baseLayer) => {
+  it('falls back from a first USDA picture that never delivers a tile, keeping the map style', () => {
     vi.useFakeTimers();
     const token = 'synthetic-slow-picture';
     const { map } = fakeMap(token);
-    const { result } = renderHook(() => useMapPicture({ token, baseLayer }));
+    const { result } = renderHook(() => useMapPicture({ token, baseLayer: 'usda' }));
     const style = result.current.mapStyle;
     act(() => result.current.onMapLoad(map as never));
     act(() => vi.advanceTimersByTime(60_000));
-    expect(result.current.displayedPicture).toBe(baseLayer);
-    expect(result.current.notice).toBeNull();
+    expect(result.current.displayedPicture).toBe('satellite');
+    expect(result.current.notice).toBe('USDA picture unavailable — showing Mapbox');
     expect(result.current.mapStyle).toBe(style);
   });
 

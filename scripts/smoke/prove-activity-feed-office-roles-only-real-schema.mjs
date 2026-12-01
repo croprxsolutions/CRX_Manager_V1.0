@@ -81,6 +81,15 @@ try {
   assert.equal(policy(), oldHash);
   console.log('[extra policy] refused by the preflight; policy unchanged');
 
+  // RLS OFF: the policy would be moot, so the preflight refuses.
+  psql('ALTER TABLE public.activity_feed DISABLE ROW LEVEL SECURITY;');
+  const noRls = applyFile(MIGRATION, 'norls.sql');
+  assert.notEqual(noRls.status, 0);
+  assert.match(noRls.out, /ACTIVITY_FEED_POLICY_PRECHECK_FAIL/);
+  psql('ALTER TABLE public.activity_feed ENABLE ROW LEVEL SECURITY;');
+  assert.equal(policy(), oldHash);
+  console.log('[rls off] refused by the preflight; policy unchanged');
+
   // APPLY.
   const applied = applyFile(MIGRATION, 'migration.sql');
   assert.equal(applied.status, 0, applied.out);

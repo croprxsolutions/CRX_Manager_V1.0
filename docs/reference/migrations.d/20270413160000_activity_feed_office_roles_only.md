@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** Applicator crew lockdown follow-up (known-issue item 10): `20270413160000_activity_feed_office_roles_only.sql` (SQL sha256: `3013f45e44f21260231ea006c5398bfe89c1971bc49788d71d96bb87560825ee`). Narrows who can read `activity_feed` from every active profile to active admins, sales reps and office profiles, so applicators, dispatched crew, drivers and entity recipients no longer see invoice and payment dollar amounts in the feed text.
+**LOCAL CANDIDATE — NOT APPLIED.** Applicator crew lockdown follow-up (known-issue item 10): `20270413160000_activity_feed_office_roles_only.sql` (SQL sha256: `f48af0710444d202893d091a8fbdcd0f8c054074679687f8ec3b89d15dd4a626`). Narrows who can read `activity_feed` from every active profile to active admins, sales reps and office profiles, so applicators, dispatched crew, drivers and entity recipients no longer see invoice and payment dollar amounts in the feed text.
 
 ## What changes
 

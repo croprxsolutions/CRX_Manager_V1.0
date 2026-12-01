@@ -33,7 +33,8 @@ BEGIN
     WHERE schemaname = 'public' AND tablename = 'activity_feed' AND policyname = 'activity_select'
       AND cmd = 'SELECT' AND permissive = 'PERMISSIVE' AND roles = ARRAY['authenticated']::name[]
       AND regexp_replace(replace(qual, 'public.', ''), '\s+', '', 'g') = '(SELECTis_active_profile()ASis_active_profile)'
-  ) OR EXISTS (
+  ) OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = 'public.activity_feed'::regclass AND relrowsecurity) -- RLS off would make any policy moot
+  OR EXISTS (
     SELECT 1 FROM pg_catalog.pg_policies
     WHERE schemaname = 'public' AND tablename = 'activity_feed' AND policyname <> 'activity_select'
       AND cmd IN ('SELECT', 'ALL')
@@ -55,6 +56,7 @@ DO $postflight$
 BEGIN
   IF (SELECT count(*) FROM pg_catalog.pg_policies
        WHERE schemaname = 'public' AND tablename = 'activity_feed' AND cmd IN ('SELECT', 'ALL')) <> 1
+     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = 'public.activity_feed'::regclass AND relrowsecurity)
      OR NOT EXISTS (
        SELECT 1 FROM pg_catalog.pg_policies
         WHERE schemaname = 'public' AND tablename = 'activity_feed' AND policyname = 'activity_select'

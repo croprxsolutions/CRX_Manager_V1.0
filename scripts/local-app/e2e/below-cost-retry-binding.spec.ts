@@ -124,7 +124,7 @@ test('a new order approval is bound to the list shown and kept out of the notes,
 
   const sent: Array<{ key: string; notes: string; reason: string }> = [];
   page.on('request', (request) => {
-    if (request.url().endsWith('/rpc/create_direct_order') && request.method() === 'POST') {
+    if (request.url().endsWith('/rpc/create_direct_order_with_credit_notice') && request.method() === 'POST') {
       const body = request.postDataJSON() ?? {};
       sent.push({ key: String(body.p_idempotency_key ?? ''), notes: String(body.p_notes ?? ''), reason: String(body.p_below_cost_reason ?? '') });
     }

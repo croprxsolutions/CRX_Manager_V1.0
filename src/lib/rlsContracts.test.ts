@@ -313,7 +313,7 @@ const RLS_ACCESS_MATRIX: TableRLSContract[] = [
       sales_rep: { SELECT: 'all', INSERT: 'own', UPDATE: 'none', DELETE: 'none' },
       driver:    { SELECT: 'all', INSERT: 'own', UPDATE: 'none', DELETE: 'none' },
     },
-    notes: 'Activity feed is append-only. Live reads (20270413140000): admin, sales rep and office only, because invoice and payment rows carry dollar amounts; the driver SELECT here stays all only because this model cannot say write-only.',
+    notes: 'Activity feed is append-only. Live reads (20270413160000): admin, sales rep and office only, because invoice and payment rows carry dollar amounts; the driver SELECT here stays all only because this model cannot say write-only.',
   },
   {
     table: 'notifications',

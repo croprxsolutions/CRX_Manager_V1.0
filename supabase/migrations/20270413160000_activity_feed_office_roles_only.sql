@@ -1,6 +1,6 @@
 -- Migration: activity feed readable by admin, sales rep and office only
 -- STATUS: NOT APPLIED
--- Record: docs/reference/migrations.d/20270413140000_activity_feed_office_roles_only.md
+-- Record: docs/reference/migrations.d/20270413160000_activity_feed_office_roles_only.md
 -- Contract: docs/plans/2026-12-01-activity-feed-hides-money-from-crew-CONTRACT.md
 --
 -- WHAT: activity_select let every active profile read every activity_feed row. Invoice-post, payment and

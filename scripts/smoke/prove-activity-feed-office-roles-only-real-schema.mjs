@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270413140000_activity_feed_office_roles_only.sql (applicator crew lockdown follow-up, item 10:
+ * Real-schema proof for 20270413160000_activity_feed_office_roles_only.sql (applicator crew lockdown follow-up, item 10:
  * invoice and payment dollar amounts in activity_feed must not reach applicators or dispatched crew).
  *
  * Builds the production baseline plus every post-baseline migration before the candidate in a network-disabled
@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, docker, psql, scalar, USERS, ROOT, NAME, id, claims } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270413140000_activity_feed_office_roles_only.sql';
+const CANDIDATE = '20270413160000_activity_feed_office_roles_only.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const OFFICE = id('b5');
 const RECIPIENT = id('b6');

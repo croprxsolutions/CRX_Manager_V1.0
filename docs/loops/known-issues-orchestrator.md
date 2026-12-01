@@ -49,7 +49,7 @@ The orchestrator runs in a clean worktree on current `origin/staging` (check `gi
 
 A BLOCKED reply from the captain that needs code goes to a new worker with this fix-up brief instead (no new branch, no new PR):
 
-> Fix PR #<N>'s blocker in CRX Manager: <reason>. Read `AGENTS.md` and `.claude/commands/ship.md` first. `git fetch origin && git switch -c ki/<slug> --track origin/ki/<slug>` (the PR's own branch, at its head). Fix only the blocker, verify as `ship.md` Steps 2–7 require, rerun the same review the PR had (Terra, or Luna then Sol for a Sol-list change), and push to that branch with `git push`. Never merge or apply anything. Your last message is exactly one line: `READY #<N> <full head sha>` or `BLOCKED <slug>: <reason>`, then at most five lines of proof.
+> Fix PR #<N>'s blocker in CRX Manager: <reason>. Read `AGENTS.md` and `.claude/commands/ship.md` first. `git fetch origin && git switch -C ki/<slug> --track origin/ki/<slug>` (the PR's own branch, at its head; `-C` works whether or not the branch already exists here). Fix only the blocker, verify as `ship.md` Steps 2–7 require, rerun the same review the PR had (Terra, or Luna then Sol for a Sol-list change), and push to that branch with `git push`. Never merge or apply anything. Your last message is exactly one line: `READY #<N> <full head sha>` or `BLOCKED <slug>: <reason>`, then at most five lines of proof.
 
 ## Definition of done
 

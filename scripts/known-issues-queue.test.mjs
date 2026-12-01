@@ -26,6 +26,7 @@ assert.equal(entry("**Severity:** MEDIUM. **Area:** Maps. **Status:** OPEN.").se
 assert.equal(entry("**Severity:** odd. **Area:** Maps. **Status:** OPEN.").severity, "HIGH");
 assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** NOT FIXED.")), "SKIP");
 assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN, awaiting a decision.")), "SKIP");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN — blocked pending vendor confirmation.")), "SKIP");
 assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN.", "Assigned to Taha")), "SKIP");
 // Body text counts: a hidden purchasing topic or a pending Mason decision skips it.
 const withBody = (body) => parseEntry("x.md", `## T\n\n**Severity:** LOW. **Area:** Orders. **Status:** OPEN.\n**Owner:** unassigned.\n\n${body}\n`);

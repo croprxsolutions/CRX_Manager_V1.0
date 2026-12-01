@@ -52,6 +52,7 @@ export function classify(entry, inFlightPrs = []) {
   if (TAHA_ONLY.test(`${topic}\n${text}`) || isTahaLanePath(`src/${topic}`)) return { lane: "SKIP", reason: "Taha's lane until 2026-12-15" };
   if (/decision|accepted|will fix|handoff from mason|^mason$/i.test(owner) || WAITS_ON_MASON.test(`${statusText}\n${text}`)) return { lane: "SKIP", reason: `waits on a Mason decision (owner: ${owner || "none"})` };
   if (NOT_CODE.test(`${topic} ${owner} ${statusText}\n${text}`)) return { lane: "SKIP", reason: "release, rollout or pilot step, not a code fix" };
+  if (/\b(blocked|pending|waiting|depends on|after)\b/i.test(statusText)) return { lane: "SKIP", reason: `status is qualified (${statusText}); check it by hand` };
   if (status === "UNVERIFIED") return { lane: "SKIP", reason: "a live check to watch, not a code fix" };
   if (inFlightPrs.length) return { lane: "SKIP", reason: `already in PR ${inFlightPrs.map((n) => `#${n}`).join(", ")}` };
   return { lane: "WORK", reason: "" };
@@ -99,7 +100,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   } else {
     const work = queue.filter((q) => q.lane === "WORK");
     console.log(`Read from ${REF}. WORK (${work.length}), highest severity first:`);
-    for (const q of work) console.log(`  [${q.severity}] ${q.slug} — ${q.title}`);
+    for (const q of work) console.log(`  [${q.severity}] ${q.slug} — ${q.title}\n        Area: ${q.area || "(none)"}`);
     console.log(`\nSKIPPED (${queue.length - work.length}):`);
     for (const q of queue.filter((x) => x.lane === "SKIP")) console.log(`  ${q.slug} — ${q.reason}`);
     if (args.includes("--offline")) console.log("\n(--offline: open PRs were not checked, so in-flight items may show as WORK)");

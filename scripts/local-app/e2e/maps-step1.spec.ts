@@ -361,7 +361,7 @@ ${error.stack ?? ''}`)}`);
     // The credit line alone says USDA even when no USDA picture arrives; require a real USDA tile to load.
     const usdaTilesLoaded: number[] = [];
     failurePage.on('response', (response) => {
-      if (new URL(response.url()).pathname.startsWith(usdaTilePath)) usdaTilesLoaded.push(response.status());
+      if (new URL(response.url()).pathname.startsWith(usdaTilePath)) usdaTilesLoaded.push(response.status() === 200 && (response.headers()['content-type'] ?? '').startsWith('image/') ? 200 : 0);
     });
     await failurePage.goto('/fields/new');
     await expect(failurePage.getByText('Mapbox picture unavailable — showing USDA')).toBeVisible({ timeout: 20_000 });

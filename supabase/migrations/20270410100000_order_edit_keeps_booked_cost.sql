@@ -17,7 +17,7 @@
 --      fails on a product whose catalog cost is unusable. A kept cost that is missing, zero or not whole cents (old
 --      data) takes today's cost; but a line with cost_per_unit 0 and a valid cost_at_time_cents keeps that snapshot and
 --      sets cost_per_unit from it (Taha, 1 Dec, Q-B), unless it is a rush line still waiting for a price, which takes
---      today's cost when it is priced (Q2). An INSERT (a new line) or a changed product (a swap) takes today's locked
+--      today's cost when it is priced (Q2). A rush line still waiting for a price never keeps any cost (desk check on #2805). An INSERT (a new line) or a changed product (a swap) takes today's locked
 --      cost, as before.
 --   2. Judging (Taha, Q1): a kept line is judged against its kept cost. A line saved back unchanged (same product, same
 --      price, no more quantity) is not re-judged, the rule order-linked invoice lines got in #13 (20261106140000).
@@ -27,7 +27,7 @@
 --   shown only to admins, grants, triggers. No backfill of lines already re-costed (Q3).
 --
 -- PINS: preflight pins the 20270315073100 body (0efb1da15a45b26a0d7f11b879744833), its header and its EXECUTE grantees;
---   postflight pins this body (b70ee9e9b4f6d3547b2cc8caec12112b), its header and the unchanged grants. md5 over the CR-stripped
+--   postflight pins this body (cc4e268b5f03883056c6918bd94284c8), its header and the unchanged grants. md5 over the CR-stripped
 --   source. Preflight also pins the trigger's timing, events and columns, and takes an advisory lock so two applies
 --   (or this and its reverse) never interleave. Mason's open #2798 also pins 0efb1da...: if A1 lands first, #2798
 --   re-pins to this body.
@@ -186,16 +186,18 @@ BEGIN
     -- snapshot keeps the snapshot, unless it is a rush line still waiting for a price (priced at today's cost, Q2).
     -- Any other missing, zero or fractional cost (old data) leaves v_kept_cents NULL: today's cost, as before. A new
     -- line, a swap, a new order, an import and price_order (Q2) take today's cost too.
+    -- Desk #2805: a rush line still waiting for a price keeps no cost at all (a $0 pending line can carry a caller-written
+    -- cost the stamp below never judged); it takes today's cost when it is priced (Q2).
     IF v_operation = 'update_order_items'
        AND TG_OP = 'UPDATE'
-       AND NEW.product_id IS NOT DISTINCT FROM OLD.product_id THEN
+       AND NEW.product_id IS NOT DISTINCT FROM OLD.product_id
+       AND NOT COALESCE(OLD.pricing_pending, false) THEN
       IF OLD.cost_per_unit > 0
          AND OLD.cost_per_unit < 'Infinity'::numeric
          AND OLD.cost_per_unit = round(OLD.cost_per_unit, 2) THEN
         v_kept_cents := round(OLD.cost_per_unit * 100)::bigint;
       ELSIF COALESCE(OLD.cost_per_unit, 0) = 0
-            AND OLD.cost_at_time_cents > 0
-            AND NOT COALESCE(OLD.pricing_pending, false) THEN
+            AND OLD.cost_at_time_cents > 0 THEN
         v_kept_cents := OLD.cost_at_time_cents;
       END IF;
     END IF;
@@ -536,7 +538,7 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.oid = 'public._enforce_below_cost_line()'::regprocedure
-         AND md5(replace(p.prosrc, chr(13), '')) = 'b70ee9e9b4f6d3547b2cc8caec12112b'
+         AND md5(replace(p.prosrc, chr(13), '')) = 'cc4e268b5f03883056c6918bd94284c8'
          AND p.proowner = 'postgres'::regrole AND p.prosecdef
          AND p.provolatile = 'v' AND p.proparallel = 'u' AND NOT p.proisstrict AND NOT p.proleakproof AND NOT p.proretset
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]) <> 1 THEN

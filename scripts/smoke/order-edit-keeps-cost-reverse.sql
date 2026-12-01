@@ -18,7 +18,7 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.pronamespace = 'public'::regnamespace
          AND p.proname = '_enforce_below_cost_line'
-         AND md5(replace(p.prosrc, chr(13), '')) = 'b70ee9e9b4f6d3547b2cc8caec12112b'
+         AND md5(replace(p.prosrc, chr(13), '')) = 'cc4e268b5f03883056c6918bd94284c8'
          AND p.pronargs = 0 AND p.proowner = 'postgres'::regrole AND p.prosecdef
          AND p.provolatile = 'v' AND p.proparallel = 'u' AND NOT p.proisstrict AND NOT p.proleakproof
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

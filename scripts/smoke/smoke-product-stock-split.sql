@@ -19,6 +19,9 @@ DECLARE
   v_g uuid;                    -- Player only, 2.5 Gal drum (other container type)
   v_h uuid;                    -- "Player" under another EPA number, 2.5 Gal jug (a different product)
   v_i uuid;                    -- Player 100-1 plus a Derecho with no EPA number (not the same brands as A)
+  v_j uuid;                    -- the same as I under another parent (blank EPA numbers never match each other)
+  v_k uuid;                    -- whole-item (Ea) stock in a 2.5 Ea container, twice: a split would leave a fraction
+  v_l uuid;
   v_po uuid;
   v_line uuid;
   v_customer uuid;
@@ -55,7 +58,7 @@ BEGIN
   FOR v_spec IN SELECT * FROM (VALUES
       ('A', 'liquid', 2.5, 'Jug'), ('B', 'liquid', 2.5, 'Jug'), ('C', 'liquid', 2.5, 'Jug'), ('D', 'liquid', 1, 'Jug'),
       ('E', 'dry', 2.5, 'Jug'), ('F', 'liquid', 2.5, 'Jug'), ('G', 'liquid', 2.5, 'Drum'), ('H', 'liquid', 2.5, 'Jug'),
-      ('I', 'liquid', 2.5, 'Jug')) AS s(k, form, size, ctype) LOOP
+      ('I', 'liquid', 2.5, 'Jug'), ('J', 'liquid', 2.5, 'Jug')) AS s(k, form, size, ctype) LOOP
     v_p := public.create_product_with_parent(
       jsonb_build_object('name', 'Split Smoke ' || v_spec.k || ' ' || v_tag, 'product_form', v_spec.form, 'category', 'Herbicide'),
       jsonb_build_object('product_name', 'Split Smoke ' || v_spec.k || ' ' || v_tag || ' ' || v_spec.size || ' gal',
@@ -78,10 +81,21 @@ BEGIN
       WHEN 'F' THEN v_f := (v_p->>'product_id')::uuid;
       WHEN 'G' THEN v_g := (v_p->>'product_id')::uuid;
       WHEN 'H' THEN v_h := (v_p->>'product_id')::uuid;
-      WHEN 'I' THEN v_i := (v_p->>'product_id')::uuid;
-        PERFORM public.upsert_parent_brand((v_p->>'parent_id')::uuid, v_i, 'Derecho', NULL, 'Invented Manufacturer', true,
-          NULL, NULL, p_idempotency_key => v_tag || '-brand-I-Derecho');
+      WHEN 'I', 'J' THEN
+        IF v_spec.k = 'I' THEN v_i := (v_p->>'product_id')::uuid; ELSE v_j := (v_p->>'product_id')::uuid; END IF;
+        PERFORM public.upsert_parent_brand((v_p->>'parent_id')::uuid, (v_p->>'product_id')::uuid, 'Derecho', NULL,
+          'Invented Manufacturer', true, NULL, NULL, p_idempotency_key => v_tag || '-brand-' || v_spec.k || '-Derecho');
     END CASE;
+  END LOOP;
+  FOR v_spec IN SELECT * FROM (VALUES ('K'), ('L')) AS s(k) LOOP
+    v_p := public.create_product_with_parent(
+      jsonb_build_object('name', 'Split Smoke ' || v_spec.k || ' ' || v_tag, 'product_form', 'dry', 'category', 'Herbicide'),
+      jsonb_build_object('product_name', 'Split Smoke ' || v_spec.k || ' ' || v_tag || ' 2.5 ea', 'sku', 'SPLIT-' || v_spec.k || '-' || v_tag,
+        'inventory_unit', 'Ea', 'container_size', 2.5, 'container_unit', 'Ea', 'container_type', 'Jug'),
+      v_tag || '-product-' || v_spec.k);
+    PERFORM public.upsert_parent_brand((v_p->>'parent_id')::uuid, (v_p->>'product_id')::uuid, 'Player', '100-1',
+      'Invented Manufacturer', true, NULL, NULL, p_idempotency_key => v_tag || '-brand-' || v_spec.k);
+    IF v_spec.k = 'K' THEN v_k := (v_p->>'product_id')::uuid; ELSE v_l := (v_p->>'product_id')::uuid; END IF;
   END LOOP;
   PERFORM public.upsert_parent_brand(v_a_parent, v_a, 'Derecho', '200-2', 'Invented Manufacturer', true, NULL, NULL,
     p_idempotency_key => v_tag || '-brand-A-Derecho');
@@ -166,11 +180,20 @@ BEGIN
       IF SQLERRM NOT LIKE v_spec.code || '%' THEN RAISE EXCEPTION 'SMOKE_FAIL: expected %, got %', v_spec.code, SQLERRM; END IF;
     END;
     BEGIN
-      PERFORM public.split_product_stock(v_a, v_spec.target, v_spec.n, NULL, 'refusal', '{"x":1}'::jsonb,
+      PERFORM public.split_product_stock(v_a, v_spec.target, v_spec.n, NULL, 'refusal', '{"preview_hash":"x"}'::jsonb,
         v_tag || '-refuse-' || v_spec.code || v_spec.n || v_spec.target);
       RAISE EXCEPTION 'SMOKE_FAIL: split % x % not refused', v_spec.target, v_spec.n;
     EXCEPTION WHEN raise_exception THEN
       IF SQLERRM NOT LIKE v_spec.code || '%' THEN RAISE EXCEPTION 'SMOKE_FAIL: split expected %, got %', v_spec.code, SQLERRM; END IF;
+    END;
+  END LOOP;
+  -- Two blank EPA numbers under different parents never match; whole-item stock in a 2.5 Ea container is refused.
+  FOR v_spec IN SELECT * FROM (VALUES (v_i, v_j, 'STOCK_SPLIT_BRANDS_DIFFER'), (v_k, v_l, 'STOCK_SPLIT_PACKAGING')) AS s(src, target, code) LOOP
+    BEGIN
+      PERFORM public.preview_product_stock_split(v_spec.src, v_spec.target, 2);
+      RAISE EXCEPTION 'SMOKE_FAIL: % -> % not refused', v_spec.src, v_spec.target;
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM NOT LIKE v_spec.code || '%' THEN RAISE EXCEPTION 'SMOKE_FAIL: expected %, got %', v_spec.code, SQLERRM; END IF;
     END;
   END LOOP;
   -- Fractional containers never reach the server as a number of containers: integer only.
@@ -339,10 +362,10 @@ BEGIN
   SET LOCAL ROLE authenticated;
 
   -- Split back: B (Player only) into A (Player + Derecho) is allowed; B 60 -> 0, A 40 -> 100. I (Player + a Derecho
-  -- with no EPA number) also contains B's brands, so it is offered too.
+  -- with no EPA number) and J (the same under another parent) also contain B's brands, so they are offered too.
   v_pre := public.preview_product_stock_split(v_b, NULL, NULL);
   IF (SELECT array_agg(x->>'product_id' ORDER BY x->>'product_id') FROM jsonb_array_elements(v_pre->'targets') x)
-       IS DISTINCT FROM (SELECT array_agg(t ORDER BY t) FROM unnest(ARRAY[v_a::text, v_i::text]) t) THEN
+       IS DISTINCT FROM (SELECT array_agg(t ORDER BY t) FROM unnest(ARRAY[v_a::text, v_i::text, v_j::text]) t) THEN
     RAISE EXCEPTION 'SMOKE_FAIL: split-back target list %', v_pre;
   END IF;
   v_pre := public.preview_product_stock_split(v_b, v_a, 24);

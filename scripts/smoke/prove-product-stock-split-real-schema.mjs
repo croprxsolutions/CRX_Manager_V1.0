@@ -145,8 +145,11 @@ try {
   [r1, r2] = await Promise.all([session(call), pause(500).then(() => session(call))]);
   assert.equal(r1.status, 0, r1.out);
   assert.equal(r2.status, 0, r2.out);
-  assert.ok(Math.max(r1.ms, r2.ms) >= 1000, 'double submit: neither call waited for the other');
-  assert.deepEqual([r1.out, r2.out].map((o) => o.trim().split(/\r?\n/).find((l) => l === 'true' || l === 'false')).sort(), ['false', 'true']);
+  const flag = (o) => o.trim().split(/\r?\n/).find((l) => l === 'true' || l === 'false');
+  assert.deepEqual([flag(r1.out), flag(r2.out)].sort(), ['false', 'true']);
+  // The replay waited for the first call's commit (about 1.5 s) before its own 2 s pause.
+  const replay = flag(r1.out) === 'true' ? r1 : r2;
+  assert.ok(replay.ms >= 3000, `double submit: the replay did not wait for the first call (${replay.ms} ms)`);
   assert.equal(scalar(`SELECT quantity_available FROM public.inventory WHERE product_id = '${p.a}'`), '90');
   assert.equal(scalar(`SELECT count(*) FROM public.product_stock_splits WHERE idempotency_key = 'race-3-same'`), '1');
   console.log('[split] double-submit pass');

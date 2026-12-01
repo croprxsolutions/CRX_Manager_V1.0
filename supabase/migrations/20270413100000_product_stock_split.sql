@@ -85,12 +85,12 @@ ALTER FUNCTION public._product_stock_split_actor() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._product_stock_split_actor() FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
 -- Active brands of a product's parent as `name|EPA registration` (lower-cased, EPA spaces removed), sorted; NULL when the
--- size has no active parent. A brand without an EPA number counts as `name|` (empty), so it matches only another
--- blank-EPA brand of the same name and is never silently dropped (live: all 156 have one).
+-- size has no active parent. A brand without an EPA number is kept as `name|no-epa:<parent id>`, so it matches only
+-- itself (a size of the same parent), never another parent's brand, and is never silently dropped (live: all 156 have one).
 CREATE FUNCTION public._product_stock_split_brands(p_product_id uuid) RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $function$
-  SELECT COALESCE(array_agg(DISTINCT lower(btrim(b.brand_name)) || '|' || lower(regexp_replace(COALESCE(b.epa_registration, ''), '\s', '', 'g'))
-                             ORDER BY lower(btrim(b.brand_name)) || '|' || lower(regexp_replace(COALESCE(b.epa_registration, ''), '\s', '', 'g')))
+  SELECT COALESCE(array_agg(DISTINCT lower(btrim(b.brand_name)) || '|' || COALESCE(NULLIF(lower(regexp_replace(COALESCE(b.epa_registration, ''), '\s', '', 'g')), ''), 'no-epa:' || b.parent_id::text)
+                             ORDER BY lower(btrim(b.brand_name)) || '|' || COALESCE(NULLIF(lower(regexp_replace(COALESCE(b.epa_registration, ''), '\s', '', 'g')), ''), 'no-epa:' || b.parent_id::text))
                     FILTER (WHERE b.id IS NOT NULL AND NULLIF(btrim(b.brand_name), '') IS NOT NULL), '{}'::text[])
     FROM public.product_parent_members m
     JOIN public.product_parents p ON p.id = m.parent_id AND p.is_active
@@ -130,13 +130,15 @@ BEGIN
      OR lower(btrim(t.inventory_unit)) IS DISTINCT FROM lower(btrim(s.inventory_unit))
      OR lower(btrim(t.container_unit)) IS DISTINCT FROM lower(btrim(s.container_unit))
      OR lower(btrim(t.container_type)) IS DISTINCT FROM lower(btrim(s.container_type))
-     OR t.container_size IS DISTINCT FROM s.container_size THEN
+     OR t.container_size IS DISTINCT FROM s.container_size
+     -- Whole-item stock (Ea/Unit, _assert_whole_item_quantity) needs a whole container, or a split would leave a fraction.
+     OR (lower(btrim(s.inventory_unit)) IN ('ea', 'unit') AND s.container_size <> trunc(s.container_size)) THEN
     RETURN 'STOCK_SPLIT_PACKAGING: both products must be stocked in the same unit and the same container';
   END IF;
   sb := public._product_stock_split_brands(p_source);
   tb := public._product_stock_split_brands(p_target);
   IF sb IS NULL OR tb IS NULL OR cardinality(sb) = 0 OR cardinality(tb) = 0 THEN
-    RETURN 'STOCK_SPLIT_BRANDS_REQUIRED: both products need an active parent with at least one active brand that has an EPA number';
+    RETURN 'STOCK_SPLIT_BRANDS_REQUIRED: both products need an active parent with at least one active brand';
   END IF;
   IF NOT (tb <@ sb OR sb <@ tb) THEN
     RETURN 'STOCK_SPLIT_BRANDS_DIFFER: one product''s brands (name and EPA number) must include all of the other''s';
@@ -253,7 +255,8 @@ BEGIN
       'value_change_cents', CASE WHEN s.current_cost IS NULL OR t.current_cost IS NULL THEN NULL
                                  ELSE round(v_qty * (t.current_cost - s.current_cost) * 100)::bigint END);
   END IF;
-  RETURN v_result;
+  -- The writer compares this hash, not the numbers, so a browser that rounds a long decimal still matches.
+  RETURN v_result || jsonb_build_object('preview_hash', encode(sha256(convert_to(v_result::text, 'UTF8')), 'hex'));
 END;
 $function$;
 ALTER FUNCTION public._product_stock_split_preview(uuid, uuid, integer) OWNER TO postgres;
@@ -324,7 +327,7 @@ BEGIN
   v_lot := NULLIF(btrim(COALESCE(p_lot_number, '')), '');
   IF length(v_lot) > 100 THEN RAISE EXCEPTION 'LOT_TOO_LONG: keep the lot number to 100 characters'; END IF;
   v_fp := encode(sha256(convert_to(jsonb_build_object('source', p_source_product_id, 'target', p_target_product_id,
-    'containers', p_containers, 'lot', v_lot, 'reason', v_reason, 'expected', p_expected)::text, 'UTF8')), 'hex');
+    'containers', p_containers, 'lot', v_lot, 'reason', v_reason)::text, 'UTF8')), 'hex');
 
   -- An identical retry sent while the first is still running waits here, then finds the saved row.
   PERFORM pg_advisory_xact_lock(hashtext('crx.product_stock_split:' || p_idempotency_key));
@@ -339,7 +342,7 @@ BEGIN
     RETURN public._product_stock_split_receipt(v_existing) || jsonb_build_object('replayed', true);
   END IF;
 
-  IF p_expected IS NULL OR jsonb_typeof(p_expected) <> 'object' THEN
+  IF p_expected IS NULL OR jsonb_typeof(p_expected) <> 'object' OR jsonb_typeof(p_expected->'preview_hash') IS DISTINCT FROM 'string' THEN
     RAISE EXCEPTION 'STOCK_SPLIT_PREVIEW_REQUIRED: send the preview you confirmed';
   END IF;
   -- The checks after the locks need fresh statement snapshots, as in move_product_size.
@@ -364,7 +367,7 @@ BEGIN
   IF public._product_stock_split_actor() IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
 
   v_now := public._product_stock_split_preview(p_source_product_id, p_target_product_id, p_containers);
-  IF v_now IS DISTINCT FROM p_expected THEN
+  IF v_now->>'preview_hash' IS DISTINCT FROM p_expected->>'preview_hash' THEN
     RAISE EXCEPTION 'STOCK_SPLIT_PREVIEW_CHANGED: stock, bookings, brands or products changed since the preview; preview again'
       USING DETAIL = v_now::text;
   END IF;

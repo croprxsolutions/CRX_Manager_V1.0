@@ -18,6 +18,10 @@ assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** UNVERIFI
 assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN.", "Taha (A1)")), "SKIP");
 assert.equal(lane(entry("**Severity:** LOW. **Area:** order completion / chemical invoices. **Status:** OPEN.", "Mason's agents (Taha reviews)")), "SKIP");
 assert.equal(lane(entry("**Severity:** LOW. **Area:** Quote Builder acres. **Status:** OPEN.")), "SKIP");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Quote Builder field pricing. **Status:** OPEN.")), "SKIP");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** BLOCKED.")), "SKIP");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps.")), "SKIP");
+assert.equal(entry("**Severity:** High. **Area:** Maps. **Status:** OPEN.").severity, "HIGH");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Field Setup. **Status:** PARTIAL.", "Mason decision")), "SKIP");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Vehicles. **Status:** OPEN.", "Claude, at the rollout handoff from Mason")), "SKIP");
 assert.equal(lane(open, [2900]), "SKIP");

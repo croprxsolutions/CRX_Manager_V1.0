@@ -33,7 +33,7 @@ The orchestrator runs in a clean worktree on current `origin/staging` (check `gi
 ## Worker brief (fill the slug, file and title; send exactly this)
 
 > You fix one logged follow-up in CRX Manager: `<file>` ("<title>"). Read it, `AGENTS.md`, `docs/reference/coding-guidelines.md` and `.claude/commands/ship.md` first.
-> 1. `git fetch origin && git switch -c ki/<slug> origin/staging`. Confirm the problems in the file still exist in current code; drop any already fixed (say so in the PR).
+> 1. `git fetch origin && git switch -c ki/<slug> origin/staging`. Confirm the problems in the file still exist in current code; drop any already fixed (say so in the PR). Then check no open PR already fixes them: `gh pr list --state open --search "<key words from the title>"` and `gh pr list --state open --json number,files` for PRs touching the same files. If one does, stop and report `BLOCKED <slug>: already in #<N>`.
 > 2. If any item needs a business decision (who pays, what customers see, whether to block or warn) or touches quotes, bookings, purchasing, chemical invoices or billing, stop and report `NEEDS MASON <slug>: <plain question + your recommended answer>` without building it. A money, stock, data, permission or lifecycle change follows `plan-contract` first.
 > 3. Fix every item at the smallest complete scope, following `ship.md` Steps 0.5–7: tests, `npx tsc --noEmit`, lint, and observed behavior (the local app or a script run, with what you ran and saw). A new migration takes `npm run next-migration-stamp` and its `docs/changelog.d/` record.
 > 4. When every item is fixed, delete the known-issues file and say so in the changelog note. Any item you leave goes back into that file with its reason, or into a new `known-issues.d/` file.
@@ -47,7 +47,9 @@ The orchestrator runs in a clean worktree on current `origin/staging` (check `gi
 
 > `#<N> READY <full head sha> · KI <slug> · Sol-list <yes/no> · from known-issues orchestrator`. Watch it through Step 8 items 2–4b (ready, checks, comments, Taha hold, restamp) and merge into staging when its gates pass. Send me `#<N> MERGED <sha>` or `#<N> BLOCKED <reason>`.
 
-A BLOCKED reply from the captain that needs code goes back to a new worker for that PR's branch (same brief, "fix PR #N's blocker: <reason>", no new PR).
+A BLOCKED reply from the captain that needs code goes to a new worker with this fix-up brief instead (no new branch, no new PR):
+
+> Fix PR #<N>'s blocker in CRX Manager: <reason>. Read `AGENTS.md` and `.claude/commands/ship.md` first. `git fetch origin && git switch -c ki/<slug> --track origin/ki/<slug>` (the PR's own branch, at its head). Fix only the blocker, verify as `ship.md` Steps 2–7 require, rerun the same review the PR had (Terra, or Luna then Sol for a Sol-list change), and push to that branch with `git push`. Never merge or apply anything. Your last message is exactly one line: `READY #<N> <full head sha>` or `BLOCKED <slug>: <reason>`, then at most five lines of proof.
 
 ## Definition of done
 
@@ -58,7 +60,7 @@ Every WORK row is handed to the captain, merged, `BLOCKED` with a reason, or `NE
 - Workers never merge; only the captain merges, and only into `staging`. Nothing goes to `main` (Taha or Mason merges releases).
 - No live migration apply, Edge Function deploy, data change or deletion from this loop. Migrations reach production only through a release, under the captain and `ship.md` Step 5.
 - Never touch Taha's PRs or lanes; never weaken a hook, gate or review to get a PR through.
-- Mason's "stop", "pause" or "hold on" halts every worker launch at once; tell running workers to stop (`TaskStop`).
+- Mason's "stop", "pause" or "hold on" halts every worker launch at once: stop running workers (`TaskStop`) and send the merge captain `HOLD: Mason said stop; do not merge any PR from the known-issues orchestrator until I say Mason lifted it`, then confirm its reply.
 - Marathon cap: at the session-size cap, hand the orchestrator role to a fresh session with this doc, the log below and the list of running workers and captain hand-offs (`run-loop.md` › Model & Context Budget).
 
 ## Log

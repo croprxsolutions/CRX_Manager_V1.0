@@ -14,7 +14,9 @@ const SEVERITY_RANK = { HIGH: 0, MED: 1, LOW: 2 };
 
 // Taha owns quotes, bookings, purchasing holds and chemical invoices/billing to 2026-12-15
 // (AGENTS.md, Taha's lanes). Field/job/blend billing is Mason's and stays workable.
-const TAHA_LANE = /\b(quote|booking|purchas|prepay|chemical invoice|invoice|billing|returned check|bounced check|order edit|commission)/i;
+// Quotes, bookings and the like are Taha's even when the entry also mentions a field.
+const TAHA_ONLY = /\b(quote|booking|purchas|prepay|chemical invoice|returned check|bounced check|order edit|commission)/i;
+const BILLING = /\b(invoice|billing)/i;
 const MASON_FIELD_WORK = /\b(field|job|blend|application|applicator|spray)/i;
 
 function field(text, label) {
@@ -26,8 +28,10 @@ function field(text, label) {
 export function parseEntry(name, text) {
   const title = (text.match(/^##\s+(?:\d{4}-\d{2}-\d{2}\s+[—-]\s+)?(.+)$/m) || [, name])[1].trim();
   const severityText = field(text, "Severity");
-  const severity = (severityText.match(/\b(HIGH|MED|LOW)\b/) || [, "LOW"])[1];
-  const status = (field(text, "Status").match(/\b(OPEN|PARTIAL|UNVERIFIED|ACCEPTED|FIXED)\b/i) || [, "OPEN"])[1].toUpperCase();
+  const severity = (severityText.match(/\b(HIGH|MED|LOW)\b/i) || [, "LOW"])[1].toUpperCase();
+  // An unrecognised or missing status is kept as-is so classify() skips it instead of guessing OPEN.
+  const statusText = field(text, "Status");
+  const status = (statusText.match(/\b(OPEN|PARTIAL|UNVERIFIED|ACCEPTED|FIXED)\b/i) || [, statusText || "MISSING"])[1].toUpperCase();
   return { file: `${DIR}/${name}`, slug: name.replace(/\.md$/, ""), title, severity, status,
     area: field(text, "Area"), owner: field(text, "Owner") };
 }
@@ -37,9 +41,10 @@ export function classify(entry, inFlightPrs = []) {
   const { status, owner, area, title } = entry;
   if (status === "FIXED") return { lane: "SKIP", reason: "already fixed; its file should be deleted by the fixing PR" };
   if (status === "ACCEPTED") return { lane: "SKIP", reason: "accepted as-is" };
+  if (!["OPEN", "PARTIAL", "UNVERIFIED"].includes(status)) return { lane: "SKIP", reason: `status not recognised (${status}); fix the entry` };
   if (/^taha\b/i.test(owner)) return { lane: "SKIP", reason: "Taha owns it" };
   const topic = `${title} ${area}`;
-  if (TAHA_LANE.test(topic) && !MASON_FIELD_WORK.test(topic)) return { lane: "SKIP", reason: "Taha's lane (quotes/bookings/billing) until 2026-12-15" };
+  if (TAHA_ONLY.test(topic) || (BILLING.test(topic) && !MASON_FIELD_WORK.test(topic))) return { lane: "SKIP", reason: "Taha's lane (quotes/bookings/billing) until 2026-12-15" };
   if (/decision|accepted|will fix|handoff from mason|^mason$/i.test(owner)) return { lane: "SKIP", reason: `waits on Mason (owner: ${owner})` };
   if (/roll ?out|goes live|production hold|release hold|pilot owner/i.test(`${topic} ${owner}`)) return { lane: "SKIP", reason: "release, rollout or pilot step, not a code fix" };
   if (status === "UNVERIFIED") return { lane: "SKIP", reason: "a live check to watch, not a code fix" };
@@ -52,10 +57,14 @@ export function inFlight(entry, prs) {
     || `${pr.title}\n${pr.body}`.includes(entry.slug)).map((pr) => pr.number);
 }
 
+const PR_LIMIT = 1000;
 function openPrs() {
-  const r = spawnSync("gh", ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,title,body,files"], { encoding: "utf8" });
+  const r = spawnSync("gh", ["pr", "list", "--state", "open", "--limit", String(PR_LIMIT), "--json", "number,title,body,files"], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`gh pr list failed (rerun with --offline to skip the in-flight check): ${r.stderr}`);
-  return JSON.parse(r.stdout);
+  const prs = JSON.parse(r.stdout);
+  // A full page may hide more open PRs, so the in-flight check would be incomplete: refuse.
+  if (prs.length >= PR_LIMIT) throw new Error(`${prs.length} open PRs hit the ${PR_LIMIT} limit; in-flight check incomplete`);
+  return prs;
 }
 
 export function buildQueue(entries, prs) {

@@ -85,7 +85,8 @@ export default function LocateMe({ onLocate, showFollow = false, paused = false 
     // Only a person's drag, scroll or pinch carries originalEvent; our ease and react-map-gl's
     // internal camera syncs do not, so they never pause following.
     const onMoveStart = (event: object) => {
-      if ((event as { originalEvent?: unknown }).originalEvent) stopWatch('paused');
+      const movement = event as { originalEvent?: unknown; crxSearchMove?: boolean };
+      if (movement.originalEvent || movement.crxSearchMove) stopWatch('paused');
     };
     // Editing a saved boundary (select to move it, or open its corners) disables map panning, so
     // no movestart fires: pause as soon as a shape is picked for editing.

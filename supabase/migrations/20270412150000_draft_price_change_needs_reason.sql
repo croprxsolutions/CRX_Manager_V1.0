@@ -27,7 +27,8 @@
 --      (GENERATED_INVOICE_LINEAGE_LINE_REQUIRED), so its order line is kept.
 --      Option A (decided by Taha, 2026-12-01; Mason told in the 2 Dec note): on a sale's draft, a line added for a
 --      product already on the order is refused PRODUCT_ALREADY_ON_ORDER; its price and quantity change on its order line.
---      A line added before this file may stay as saved; changing it is refused too. A reason of only spaces is none.
+--      Checked on what the save stored, after its own checks. A line added before this file may stay as saved (product,
+--      price and quantity); changing it is refused too. Charge lines are not this rule's. A reason of only spaces is none.
 --   2. _save_invoice_lineage_unaware_impl_20260827 (from 20270408120000): a saved order-linked line written back as
 --      the same product and unit at no larger quantity keeps its order line and kept cost even when its price changed
 --      (before: only at its saved price).
@@ -163,9 +164,9 @@ BEGIN
      WHERE ii.invoice_id = v_invoice_id
        AND ii.order_item_id IS NOT NULL
        AND ii.quantity > 0;
-    -- A line the editor added for a product on this sale (no order line): its product and price before the save.
-    SELECT COALESCE(jsonb_object_agg(ii.id::text, jsonb_build_object('product_id', ii.product_id, 'price', ii.unit_price_cents)),
-             '{}'::jsonb)
+    -- Each saved line with no order line (not a charge): its product, price and quantity before the save (Option A).
+    SELECT COALESCE(jsonb_object_agg(ii.id::text, jsonb_build_object('product_id', ii.product_id, 'price', ii.unit_price_cents,
+             'quantity', ii.quantity)), '{}'::jsonb)
       INTO v_before_added
       FROM public.invoice_items ii
      WHERE ii.invoice_id = v_invoice_id
@@ -208,34 +209,6 @@ BEGIN
           ERRCODE = 'P0001',
           MESSAGE = 'INVOICE_SCREEN_OUT_OF_DATE: this copy of CRX is out of date and did not send the price each line had when you opened the invoice. Tap Reload on the new-version notice (or close CRX and open it again), then make your change again.';
       END IF;
-      -- Option A (Taha, 2026-12-01; Sol r1-r3 on added lines): on a sale's draft, a product already on the order is billed
-      -- on its order line only. A line added for it is refused; its price and quantity change on its order line, where
-      -- the reason and the log apply. A line added before this change may stay as it was saved (its item names it, same
-      -- product and price); changing it is refused too. Any spelling of the product id the save accepts is read.
-      IF v_order_id IS NOT NULL THEN
-        SELECT COALESCE(NULLIF(btrim(p.product_name), ''), 'This product')
-          INTO v_product_name
-          FROM jsonb_array_elements(v_items) AS x(e)
-          CROSS JOIN LATERAL (
-            SELECT CASE WHEN jsonb_typeof(e) = 'object'
-                         AND (e->>'id') ~* '^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$'
-                        THEN (e->>'id')::uuid::text END AS id,
-                   CASE WHEN jsonb_typeof(e) = 'object'
-                         AND length(regexp_replace(COALESCE(e->>'product_id', ''), '[^0-9A-Fa-f]', '', 'g')) = 32
-                        THEN regexp_replace(e->>'product_id', '[^0-9A-Fa-f]', '', 'g')::uuid END AS product_id) k
-          JOIN public.order_items oi ON oi.order_id = v_order_id AND oi.product_id = k.product_id
-          LEFT JOIN public.products p ON p.id = k.product_id
-         WHERE NOT COALESCE(v_before ? k.id, false)
-           AND NOT COALESCE(v_before_added->k.id->>'product_id' = k.product_id::text
-                            AND CASE WHEN (e->>'unit_price_cents') ~ '^\s*[0-9]{1,19}\s*$'
-                                     THEN (e->>'unit_price_cents')::numeric = (v_before_added->k.id->>'price')::numeric END, false)
-         LIMIT 1;
-        IF FOUND THEN
-          RAISE EXCEPTION USING
-            ERRCODE = 'P0001',
-            MESSAGE = 'PRODUCT_ALREADY_ON_ORDER: ' || v_product_name || ' is already on the order. Change its price or quantity on its line.';
-        END IF;
-      END IF;
     END IF;
   END IF;
 
@@ -248,6 +221,37 @@ BEGIN
   END IF;
 
   IF v_invoice_id IS NOT NULL AND v_result IS NOT DISTINCT FROM v_invoice_id THEN
+    -- Option A (Taha, 2026-12-01, after Sol r1-r3 on added lines): on a sale's draft, a product already on the order is
+    -- billed on its order line(s) only; its price and quantity change there, where the reason and the log apply. Checked
+    -- on what the save stored, after the save's own checks: a line with no order line (not a charge) for a product on the
+    -- order is refused unless the draft already had one with the same product, price and quantity (a line added before
+    -- this file, kept as saved; Sol r4: its quantity is frozen too).
+    IF v_order_id IS NOT NULL THEN
+      SELECT COALESCE(NULLIF(btrim(p.product_name), ''), 'This product')
+        INTO v_product_name
+        FROM (SELECT ii.product_id, ii.unit_price_cents, ii.quantity, count(*) AS n
+                FROM public.invoice_items ii
+               WHERE ii.invoice_id = v_invoice_id
+                 AND ii.order_item_id IS NULL
+                 AND ii.product_id IS NOT NULL
+                 AND ii.charge_type IS NULL
+                 AND EXISTS (SELECT 1 FROM public.order_items oi WHERE oi.order_id = v_order_id AND oi.product_id = ii.product_id)
+               GROUP BY ii.product_id, ii.unit_price_cents, ii.quantity) a
+        LEFT JOIN (SELECT (b.value->>'product_id')::uuid AS product_id, (b.value->>'price')::bigint AS unit_price_cents,
+                          (b.value->>'quantity')::numeric AS quantity, count(*) AS n
+                     FROM jsonb_each(v_before_added) AS b
+                    GROUP BY 1, 2, 3) s
+          ON s.product_id = a.product_id AND s.unit_price_cents = a.unit_price_cents AND s.quantity = a.quantity
+        LEFT JOIN public.products p ON p.id = a.product_id
+       WHERE a.n > COALESCE(s.n, 0)
+       LIMIT 1;
+      IF FOUND THEN
+        RAISE EXCEPTION USING
+          ERRCODE = 'P0001',
+          MESSAGE = 'PRODUCT_ALREADY_ON_ORDER: ' || v_product_name || ' is already on the order. Change its price or quantity on its line.';
+      END IF;
+    END IF;
+
     -- 1. Each order-linked line whose stored price this save changed. Its booked price is its order line's price
     -- (Taha, 2026-12-01, Q3). Its reason is read only from that line's own price_change_reason key (#2755's lesson).
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -1256,7 +1260,7 @@ BEGIN
   END IF;
   FOR v_pin IN
     SELECT * FROM (VALUES
-      ('public.save_invoice(jsonb,jsonb,text)', 'a79683c650b800fd1a96fd90a969712d'),
+      ('public.save_invoice(jsonb,jsonb,text)', '7fe39dce133e85b55af9ca6dfc10b79c'),
       ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '583101c1540c5f4964c4aa0038595f99'),
       ('public._enforce_below_cost_line()', '94913d21a556ff3595ae588c1af4c1b4')
     ) AS t(sig, body_md5)

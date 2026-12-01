@@ -44,8 +44,8 @@
  *               INVOICE_PRICE_STALE, the $42.00 stays
  *  20 scope     Another rep saves the rep's draft with a wrong and with the right loaded price: INVOICE_SCOPE_DENIED both
  *               times (Sol r2: the scope check runs before the row lock and the price checks), every phase
- *  21 remove    The repriced linked line dropped and the product re-added at $40.00: refused (before
- *               GENERATED_INVOICE_LINEAGE_LINE_REQUIRED, after PRODUCT_ALREADY_ON_ORDER), the line keeps its order line
+ *  21 remove    The repriced linked line dropped and the product re-added at $40.00: refused by the save's own
+ *               GENERATED_INVOICE_LINEAGE_LINE_REQUIRED (Option A is checked after it), the line keeps its order line
  *  23 old tab   No loaded price: a raise is refused INVOICE_SCREEN_OUT_OF_DATE; after a newer $42.00, an old tab putting $40.00
  *               back is refused and $42.00 stays; a note-only save (prices as stored) saves (before: all saved)
  *  24 old added A draft carrying a line added for Adjuvant before this change: a note-only save keeps it; repricing it, or
@@ -78,7 +78,7 @@ const CANDIDATE = '20270412150000_draft_price_change_needs_reason.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'draft-price-reason-reverse.sql');
 const OWN_CHAIN = 'smoke-draft-price-reason.sql';
 const OLD = { save: '4b4e529948e1c91a44951a50cf16da76', lin: '21347d1638dfaa77e1e9d3631f3f4dab', trg: 'cc4e268b5f03883056c6918bd94284c8' };
-const NEW = { save: 'a79683c650b800fd1a96fd90a969712d', lin: '583101c1540c5f4964c4aa0038595f99', trg: '94913d21a556ff3595ae588c1af4c1b4' };
+const NEW = { save: '7fe39dce133e85b55af9ca6dfc10b79c', lin: '583101c1540c5f4964c4aa0038595f99', trg: '94913d21a556ff3595ae588c1af4c1b4' };
 const { admin: ADMIN, rep: REP } = USERS;
 const OFFICE = '7c7a0000-0000-4000-8000-0000000000a8';
 const SECOND_ADMIN = '7c7a0000-0000-4000-8000-0000000000a6';
@@ -359,8 +359,8 @@ function runAll(phase) {
   };
   out.scope.line = herbLine(inv.scope);
   // 21 (Sol r2 HIGH 4): Herbicide raised to $42.00 with a reason, then the linked line left out and the product added
-  // back at $40.00: refused (before: GENERATED_INVOICE_LINEAGE_LINE_REQUIRED; after: PRODUCT_ALREADY_ON_ORDER first), the
-  // line keeps its order line and $42.00.
+  // back at $40.00: refused by the save's own GENERATED_INVOICE_LINEAGE_LINE_REQUIRED, the line keeps its order line and
+  // $42.00.
   out.remove = { raise: save(REP, inv.remove, t('remove-1'), { unit_price_cents: 4200, price_change_reason: 'Volume price' }) };
   {
     const s0 = state(inv.remove);
@@ -555,7 +555,6 @@ function assertFixed(r) {
   assert.equal(r.added.same, true, 'the refusal wrote nothing');
   assert.deepEqual(r.added.logs.map((l) => [l.old, l.new, l.booked, l.reason]), [[800, 900, 800, 'Adjuvant volume']],
     "the order line's own reprice is logged");
-  assert.match(r.remove.readd.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'the re-added product is refused first');
   assert.match(r.legacyadd.reprice.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'a line added before d8/15 cannot be repriced');
   assert.match(r.legacyadd.qty.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'nor can its quantity change (Sol r4 HIGH 3)');
   assert.match(r.legacy.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, 'judged against the $36.47 the draft keeps (Sol r1 HIGH 2)');

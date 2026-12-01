@@ -1,13 +1,14 @@
 /** Payment History's M9 parts: the ⋯ menu (Mark check as returned, Void payment last), status, phone card, dialog. */
 import type { ReactNode } from 'react';
-import { Ban, Lock, RotateCcw } from 'lucide-react';
+import { Ban, DollarSign, Lock, RotateCcw, XCircle } from 'lucide-react';
+import Card from '../ui/Card';
 import ActionMenu, { type ActionMenuItem } from '../ui/ActionMenu';
 import Badge from '../ui/Badge';
 import RefundOrReturnDialog from './RefundOrReturnDialog';
 import { alreadyReturnedReason, RETURN_NOT_CHECK_REASON } from '../../lib/m9Reversals';
 import { formatCents as fmt, formatCentsMinus } from '../../lib/money';
 import { parseLocalDate } from '../../lib/dateUtils';
-import type { ReceivedRow } from '../../lib/paymentsReceived';
+import { receivedNote, type ReceivedRow, type ReceivedTotals } from '../../lib/paymentsReceived';
 
 export interface PaymentRow {
   id: string;
@@ -89,5 +90,52 @@ export function ReturnCheckDialog({ payment, onClose, onRecorded }: { payment: P
   return (
     <RefundOrReturnDialog key={payment.id} open onClose={onClose} onRecorded={onRecorded} customerId={payment.customer_id}
       farmName={payment.farm_name} allocationSetId={payment.id} fromLabel="Payment History" />
+  );
+}
+
+/** The Prepay Credits note: how many checks entered there the totals include, and any that came back. */
+function prepayNote(count: number, cents: number, cameBack: number): string | null {
+  if (count === 0 && cameBack === 0) return null;
+  const back = cameBack === 1 ? ' One came back: its Returned check row is listed.'
+    : cameBack > 1 ? ` ${cameBack} came back: their Returned check rows are listed.` : '';
+  return `Totals include ${count} check(s) entered on Prepay Credits (${fmt(cents)}), not listed below.${back} Export CSV lists each one.`;
+}
+
+function SummaryCard({ icon, tint, label, children }: { icon: ReactNode; tint: string; label: string; children: ReactNode }) {
+  return (
+    <Card>
+      <div className="flex items-center gap-3 mb-2">
+        <div className={`w-10 h-10 rounded-lg ${tint} flex items-center justify-center`}>{icon}</div>
+        <span className="text-sm text-secondary">{label}</span>
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+/** X3/X7: Payments Received (as Month-End counts it), Total Payments, Voided Payments and the Prepay Credits note. */
+export function PaymentHistoryCards({ totals, listed, voided, caption, cameBack }: {
+  totals: ReceivedTotals; listed: number; voided: number; caption: string; cameBack: number;
+}) {
+  const note = prepayNote(totals.prepayCount, totals.prepayCents, cameBack);
+  return (
+    <>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <SummaryCard icon={<DollarSign className="w-5 h-5 text-crx-green" />} tint="bg-crx-green-light" label="Payments Received">
+          <p className={`text-2xl font-semibold font-heading ${totals.cents < 0 ? 'text-red-700' : 'text-crx-green'}`}>{formatCentsMinus(totals.cents)}</p>
+          <p className="text-xs font-medium text-nav-dark mt-1">{receivedNote(totals.count, totals.returnedCount, totals.returnedCents)}</p>
+          <p className="text-xs text-secondary">{caption}</p>
+        </SummaryCard>
+        <SummaryCard icon={<DollarSign className="w-5 h-5 text-blue-600" />} tint="bg-blue-50" label="Total Payments">
+          <p className="text-2xl font-semibold font-heading text-blue-600">{listed + totals.prepayCount + totals.legacyCount}</p>
+          <p className="text-xs text-secondary mt-1">{caption}</p>
+        </SummaryCard>
+        <SummaryCard icon={<XCircle className="w-5 h-5 text-red-600" />} tint="bg-red-50" label="Voided Payments">
+          <p className="text-2xl font-semibold font-heading text-red-600">{voided}</p>
+          <p className="text-xs text-secondary mt-1">payments dated {caption}</p>
+        </SummaryCard>
+      </div>
+      {note && <p className="text-sm text-secondary">{note}</p>}
+    </>
   );
 }

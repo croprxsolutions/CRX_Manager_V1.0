@@ -4,6 +4,8 @@
  * and returned-check rows, so both screens count the same payments on the same days.
  */
 import { supabase, assertRpcResult } from './db';
+import { fetchAllRows, pageWithList } from './pagedRead';
+import { exportToCSV, fmtCSV } from './csvExport';
 import { isDayInRange, isRangeBackwards } from './paymentDateRange';
 import { formatCentsMinus } from './money';
 import { parseLocalDate } from './dateUtils';
@@ -31,7 +33,7 @@ export interface ReceivedRow {
 }
 
 /** Every row, all dates: the screen filters by customer and dates, as it does its list. */
-export async function fetchPaymentsReceived(): Promise<ReceivedRow[]> {
+async function fetchPaymentsReceived(): Promise<ReceivedRow[]> {
   const { data, error } = await supabase.rpc('get_payments_received', {});
   if (error) throw error;
   const rows = assertRpcResult<ReceivedRow[]>(data, 'get_payments_received');
@@ -49,7 +51,7 @@ export async function fetchPaymentsReceived(): Promise<ReceivedRow[]> {
  * Payment is listed, active, on the same day, customer and amount, and every active, dated payment listed is counted.
  * Another user's payment or void between the two reads makes them differ (Sol r1 HIGH 1); the screen then reads again.
  */
-export function samePayments(
+function samePayments(
   list: ReadonlyArray<{
     id: string; customer_id: string | null; is_active: boolean; payment_date: string | null;
     total_payment_cents: number | null; total_allocated_cents: number | null;
@@ -128,4 +130,75 @@ export function paymentRowNote(returnOf: ReceivedRow | undefined, paymentDate: s
   // Across a year, each month says its year.
   const month = (ymd: string) => (paymentDate.slice(0, 4) === returnedOn.slice(0, 4) ? monthOf(ymd) : `${monthOf(ymd)} ${ymd.slice(0, 4)}`);
   return `Counted in ${month(paymentDate)} · taken off ${slashDay(returnedOn)} (Returned check row in ${month(returnedOn)})`;
+}
+
+/**
+ * Payment History's list (Record Payments only, as Month-End counts them) and then the received rows. The second read
+ * sees any return recorded during the first, so a returned check never shows as Active (Sol r2 HIGH 2). Read again
+ * (up to twice) while another user's payment or void lands between the two reads.
+ */
+export async function readPaymentHistory() {
+  for (let attempt = 1; ; attempt += 1) {
+    const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
+      .from('allocation_sets')
+      .select(`
+        id, customer_id, total_payment_cents, total_allocated_cents,
+        payment_method, check_number, reference_number, payment_date,
+        season, is_active, notes, created_at,
+        customers!allocation_sets_customer_id_fkey ( farm_name )
+      `, { count: 'exact' })
+      .eq('entity_type', 'payment')
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(from, to)));
+    if (error || !data) return { data: null, rows: null, failed: error };
+    const { rows, failed } = await fetchPaymentsReceived()
+      .then((r) => ({ rows: r, failed: null as unknown }), (err: unknown) => ({ rows: null, failed: err }));
+    if (!rows) return { data: null, rows: null, failed };
+    if (samePayments(data, rows)) return { data, rows, failed: null };
+    if (attempt === 3) return { data: null, rows: null, failed: new Error('payment history kept changing between its two reads') };
+  }
+}
+
+type ListedPayment = {
+  id: string; payment_date: string | null; farm_name: string; payment_method: string | null;
+  check_number: string | null; reference_number: string | null; total_payment_cents: number; total_allocated_cents: number;
+};
+
+/**
+ * Payment History's CSV: the listed Record Payments, then Prepay Credits checks, old-table payments and returned checks
+ * (negative). Active = counted in Payments Received, so the Active lines add up to the card.
+ */
+export function exportPaymentHistory(
+  payments: ReadonlyArray<ListedPayment>, received: ReadonlyArray<ReceivedRow>,
+  returnedOn: ReadonlyMap<string, string>, counted: ReadonlySet<string | null>,
+) {
+  const source = { prepay_check: 'Prepay Credits', legacy: 'Payments (old)', returned_check: 'Returned check', payment: '' };
+  exportToCSV(
+    [
+      // Same Check # as the table: a typed reference when there is no check number. A returned check's invoice
+      // payments were reversed, so nothing of it is allocated any more (as the table). A payment with no payment
+      // date is listed but not counted.
+      ...payments.map((p) => ({
+        ...p, check_number: p.check_number || p.reference_number, source: 'Record Payments',
+        total_allocated_cents: returnedOn.has(p.id) ? 0 : p.total_allocated_cents, is_active: counted.has(p.id),
+      })),
+      // The old payments table's method is not in the list: left blank rather than guessed.
+      ...received.filter((r) => r.kind !== 'payment').map((r) => ({
+        payment_date: r.day, farm_name: r.farm_name || 'Unknown', payment_method: r.kind === 'legacy' ? '' : 'check',
+        check_number: r.reference, total_payment_cents: r.cents, total_allocated_cents: 0, is_active: true, source: source[r.kind],
+      })),
+    ] as unknown as Record<string, unknown>[],
+    [
+      { key: 'source', header: 'Entered On' },
+      { key: 'payment_date', header: 'Date' },
+      { key: 'farm_name', header: 'Customer' },
+      { key: 'payment_method', header: 'Method' },
+      { key: 'check_number', header: 'Check #' },
+      { key: 'total_payment_cents', header: 'Total ($)', format: (v: unknown) => fmtCSV((Number(v) || 0) / 100) },
+      { key: 'total_allocated_cents', header: 'Allocated ($)', format: (v: unknown) => fmtCSV((Number(v) || 0) / 100) },
+      { key: 'is_active', header: 'Active' },
+    ],
+    'payment-history',
+  );
 }

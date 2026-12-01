@@ -5,9 +5,9 @@
  */
 import { useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { DollarSign, XCircle, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react';
+import { XCircle, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react';
 import {
-  PaymentActions, PaymentMobileRow, PaymentStatus, PaymentTotal, ReturnCheckDialog, type PaymentRow,
+  PaymentActions, PaymentHistoryCards, PaymentMobileRow, PaymentStatus, PaymentTotal, ReturnCheckDialog, type PaymentRow,
 } from '../components/prepay/PaymentHistoryParts';
 import { Sentry } from '../lib/sentry';
 import { toSentryError } from '../lib/sentryError';
@@ -22,12 +22,10 @@ import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
-import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import {
-  fetchPaymentsReceived, paymentRowNote, receivedNote, receivedShown, receivedTotals, samePayments, type ReceivedRow,
+  exportPaymentHistory, paymentRowNote, readPaymentHistory, receivedShown, receivedTotals, type ReceivedRow,
 } from '../lib/paymentsReceived';
 import { runCriticalAction } from '../lib/criticalAction';
-import { exportToCSV, fmtCSV } from '../lib/csvExport';
 import { parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import {
   dateRangeCaption,
@@ -41,7 +39,7 @@ import {
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useCustomerParam } from '../hooks/useCustomerParam';
 import { getIdempotencyBindingRejection } from '../lib/idempotency';
-import { formatCents as fmt, formatCentsMinus } from '../lib/money';
+import { formatCents as fmt } from '../lib/money';
 
 interface AllocationSet extends PaymentRow {
   [k: string]: unknown;
@@ -129,33 +127,6 @@ function PaymentDateFilter({ customerBox, fromDate, toDate, onChange }: {
 
 const isAdminProfile = (p: { role?: string | null } | null | undefined) => p?.role === 'admin';
 
-/**
- * Payment History's list (Record Payments only, as Month-End counts them) and then the received rows. The second read
- * sees any return recorded during the first, so a returned check never shows as Active (Sol r2 HIGH 2). Read again
- * (up to twice) while another user's payment or void lands between the two reads.
- */
-async function readPaymentHistory() {
-  for (let attempt = 1; ; attempt += 1) {
-    const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
-      .from('allocation_sets')
-      .select(`
-        id, customer_id, total_payment_cents, total_allocated_cents,
-        payment_method, check_number, reference_number, payment_date,
-        season, is_active, notes, created_at,
-        customers!allocation_sets_customer_id_fkey ( farm_name )
-      `, { count: 'exact' })
-      .eq('entity_type', 'payment')
-      .order('created_at', { ascending: false })
-      .order('id')
-      .range(from, to)));
-    if (error || !data) return { data: null, rows: null, failed: error };
-    const { rows, failed } = await fetchPaymentsReceived()
-      .then((r) => ({ rows: r, failed: null as unknown }), (err: unknown) => ({ rows: null, failed: err }));
-    if (!rows) return { data: null, rows: null, failed };
-    if (samePayments(data, rows)) return { data, rows, failed: null };
-    if (attempt === 3) return { data: null, rows: null, failed: new Error('payment history kept changing between its two reads') };
-  }
-}
 
 /** A returned check's negative row, shaped like a listed payment (no expand, no menu). */
 function returnRow(r: ReceivedRow): AllocationSet {
@@ -172,13 +143,6 @@ function byDayDesc(rows: AllocationSet[]): AllocationSet[] {
   return rows.map((r, i) => ({ r, i })).sort((a, b) => day(b.r).localeCompare(day(a.r)) || a.i - b.i).map((x) => x.r);
 }
 
-/** The Prepay Credits note: how many checks entered there the totals include, and any that came back. */
-function prepayNote(count: number, cents: number, cameBack: number): string | null {
-  if (count === 0 && cameBack === 0) return null;
-  const back = cameBack === 1 ? ' One came back: its Returned check row is listed.'
-    : cameBack > 1 ? ` ${cameBack} came back: their Returned check rows are listed.` : '';
-  return `Totals include ${count} check(s) entered on Prepay Credits (${fmt(cents)}), not listed below.${back} Export CSV lists each one.`;
-}
 
 // What the empty list says, by which filters are set.
 function emptyListText(customerChosen: boolean, datesChosen: boolean): { title: string; description: string } {
@@ -505,39 +469,7 @@ export default function PaymentHistory() {
             size="sm"
             // A failed or unfinished load must not export as if it were the whole list.
             disabled={loadFailed || loading}
-            onClick={() =>
-              exportToCSV(
-                [
-                  // Same Check # as the table: a typed reference when there is no check number.
-                  // A returned check's invoice payments were reversed: nothing of it is allocated any more (as the table).
-                  // Active = counted in Payments Received (a payment with no payment date is listed but not counted).
-                  ...shownPayments.map((p) => ({
-                    ...p, check_number: p.check_number || p.reference_number, source: 'Record Payments',
-                    total_allocated_cents: returnedOn.has(p.id) ? 0 : p.total_allocated_cents,
-                    is_active: counted.has(p.id),
-                  })),
-                  // Prepay Credits checks, old-table payments and returned checks (negative): with the active Record
-                  // Payments, the Active lines add up to Payments Received.
-                  ...shownReceived.filter((r) => r.kind !== 'payment').map((r) => ({
-                    // The old payments table's method is not in the list: left blank rather than guessed.
-                    payment_date: r.day, farm_name: r.farm_name || 'Unknown', payment_method: r.kind === 'legacy' ? '' : 'check', check_number: r.reference,
-                    total_payment_cents: r.cents, total_allocated_cents: 0, is_active: true,
-                    source: { prepay_check: 'Prepay Credits', legacy: 'Payments (old)', returned_check: 'Returned check', payment: '' }[r.kind],
-                  })),
-                ] as unknown as Record<string, unknown>[],
-                [
-                  { key: 'source', header: 'Entered On' },
-                  { key: 'payment_date', header: 'Date' },
-                  { key: 'farm_name', header: 'Customer' },
-                  { key: 'payment_method', header: 'Method' },
-                  { key: 'check_number', header: 'Check #' },
-                  { key: 'total_payment_cents', header: 'Total ($)', format: (v: unknown) => fmtCSV((Number(v) || 0) / 100) },
-                  { key: 'total_allocated_cents', header: 'Allocated ($)', format: (v: unknown) => fmtCSV((Number(v) || 0) / 100) },
-                  { key: 'is_active', header: 'Active' },
-                ],
-                'payment-history',
-              )
-            }
+            onClick={() => exportPaymentHistory(shownPayments, shownReceived, returnedOn, counted)}
           >
             Export CSV
           </Button>
@@ -568,44 +500,7 @@ export default function PaymentHistory() {
 
       {/* Summary Cards: hidden while loading, after a failed load, and for an impossible range, where $0 would read as "no payments". */}
       {!loadFailed && !loading && !rangeInvalid && (
-      <>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card>
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-10 h-10 rounded-lg bg-crx-green-light flex items-center justify-center">
-              <DollarSign className="w-5 h-5 text-crx-green" />
-            </div>
-            <span className="text-sm text-secondary">Payments Received</span>
-          </div>
-          <p className={`text-2xl font-semibold font-heading ${totals.cents < 0 ? 'text-red-700' : 'text-crx-green'}`}>{formatCentsMinus(totals.cents)}</p>
-          <p className="text-xs font-medium text-nav-dark mt-1">{receivedNote(totals.count, totals.returnedCount, totals.returnedCents)}</p>
-          <p className="text-xs text-secondary">{rangeCaption}</p>
-        </Card>
-        <Card>
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center">
-              <DollarSign className="w-5 h-5 text-blue-600" />
-            </div>
-            <span className="text-sm text-secondary">Total Payments</span>
-          </div>
-          <p className="text-2xl font-semibold font-heading text-blue-600">{shownPayments.length + totals.prepayCount + totals.legacyCount}</p>
-          <p className="text-xs text-secondary mt-1">{rangeCaption}</p>
-        </Card>
-        <Card>
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-10 h-10 rounded-lg bg-red-50 flex items-center justify-center">
-              <XCircle className="w-5 h-5 text-red-600" />
-            </div>
-            <span className="text-sm text-secondary">Voided Payments</span>
-          </div>
-          <p className="text-2xl font-semibold font-heading text-red-600">{voidedCount}</p>
-          <p className="text-xs text-secondary mt-1">payments dated {rangeCaption}</p>
-        </Card>
-      </div>
-      {prepayNote(totals.prepayCount, totals.prepayCents, prepayCameBack) && (
-        <p className="text-sm text-secondary">{prepayNote(totals.prepayCount, totals.prepayCents, prepayCameBack)}</p>
-      )}
-      </>
+      <PaymentHistoryCards totals={totals} listed={shownPayments.length} voided={voidedCount} caption={rangeCaption} cameBack={prepayCameBack} />
       )}
 
       {/* Data Table */}

@@ -129,7 +129,8 @@ export default function CRXMap({
   useEffect(() => {
     const fellBackToUsda = mapboxAvailable && displayedPicture === 'usda' && !!notice;
     // Only once the map itself has a loaded style; otherwise the spinner stays until the real load.
-    if (fellBackToUsda && mapRef.current?.getMap().isStyleLoaded()) setMapStatus((status) => (status === 'loading' ? 'ready' : status));
+    // getStyle() is undefined until the style JSON loads; unlike isStyleLoaded() it ignores tiles, so a hung tile cannot pin the spinner.
+    if (fellBackToUsda && mapRef.current?.getMap().getStyle()) setMapStatus((status) => (status === 'loading' ? 'ready' : status));
   }, [mapboxAvailable, displayedPicture, notice]);
 
   // Re-fit bounds when they change after initial load

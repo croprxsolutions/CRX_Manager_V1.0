@@ -121,10 +121,13 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     const mine = ++request.current;
     setOpen(true);
     setTargets(null);
-    setTarget('');
-    setContainers('');
-    setLot('');
-    setReason('');
+    // Keep the last choice until a split succeeds: reopening after a lost reply must reuse the same key.
+    if (done) {
+      setTarget('');
+      setContainers('');
+      setLot('');
+      setReason('');
+    }
     setPreview(null);
     setDone(null);
     setError('');
@@ -146,10 +149,11 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     setOpen(false);
   }
 
-  async function loadPreview() {
+  async function loadPreview(keepError = false) {
     const mine = ++request.current;
     setBusy(true);
     setPreview(null);
+    if (!keepError) setError('');
     try {
       const reply = await supabaseUntyped.rpc('preview_product_stock_split', {
         p_source_product_id: productId, p_target_product_id: target, p_containers: Number(containers),
@@ -188,7 +192,7 @@ export default function ProductStockSplit({ productId, productName, profileId, d
       const code = fail(err, 'product_stock_split_confirm');
       setBusy(false);
       // Show the new numbers; the next confirm reuses the same key.
-      if (code === 'STOCK_SPLIT_PREVIEW_CHANGED') await loadPreview();
+      if (code === 'STOCK_SPLIT_PREVIEW_CHANGED') await loadPreview(true);
       return;
     }
     setBusy(false);

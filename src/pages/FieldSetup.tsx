@@ -578,7 +578,8 @@ function FieldSetupPage() {
   const billable = billableAcres(field.override_acres, measuredPreview, field.total_acres);
 
   // Duplicate field name check
-  // Only the latest check may set the warning; an older, slower reply is dropped.
+  // Only the latest check may set the warning; an older, slower reply is dropped. Typing clears the warning and cancels
+  // any check in flight, so a reply for the old name cannot show under a new one; blur re-checks.
   const duplicateCheckRef = useRef(0);
   const checkDuplicate = useCallback(async (name: string, customerId: string) => {
     const requestId = ++duplicateCheckRef.current;
@@ -1224,7 +1225,7 @@ function FieldSetupPage() {
                 label="Field Name"
                 required
                 value={field.field_name || ''}
-                onChange={(e) => { update('field_name', e.target.value); if (!e.target.value) checkDuplicate('', field.customer_id || ''); }}
+                onChange={(e) => { update('field_name', e.target.value); checkDuplicate('', field.customer_id || ''); }}
                 onBlur={() => checkDuplicate(field.field_name || '', field.customer_id || '')}
                 placeholder="e.g. North 80"
               />

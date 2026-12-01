@@ -160,7 +160,7 @@ function referencePrice(item: LineItem, orderPrices: OrderPrices): { booked: num
 /**
  * Decisions 8 + 15: a line whose price now differs from its booked price, and from the price it was saved at, needs a
  * reason, up or down. A price put back to the booked price, or left at a price saved earlier, needs none. A line added
- * on the invoice for a product on the sale counts too (the server's rule, 20270410170000).
+ * on the invoice for a product on the sale counts too (the server's rule, 20270412150000).
  */
 function needsPriceReason(item: LineItem, orderPrices: OrderPrices): boolean {
   const ref = referencePrice(item, orderPrices);

@@ -1,4 +1,4 @@
--- 20270410170000: a draft invoice price change shows the booked price, needs a reason and is logged (decisions 8 + 15).
+-- 20270412150000: a draft invoice price change shows the booked price, needs a reason and is logged (decisions 8 + 15).
 --
 -- WHY (Mason, 2026-11-22, decision 8, "Changing a price on a draft invoice": "Allowed, but the screen shows the
 --   booked/order price beside it and requires a short reason when they differ; who, old, new and why are logged.

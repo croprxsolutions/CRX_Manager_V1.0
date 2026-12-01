@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270410170000_draft_price_change_needs_reason (decisions 8 + 15; Mason, 2026-11-22: "the
+ * Real-schema proof for 20270412150000_draft_price_change_needs_reason (decisions 8 + 15; Mason, 2026-11-22: "the
  * screen shows the booked/order price beside it and requires a short reason when they differ; who, old, new and why are
  * logged. Below-cost still needs an admin"; 2026-11-23: "A logged reason is enough, up or down"; Taha, 2026-12-01: Q1
  * kept cost, Q2 one reason per line, Q3 booked = the order line's price, Q4 financial_audit_log, Q5 order edits out).
@@ -60,7 +60,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-d815-${process.pid}-${Date.now().toStr
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270410170000_draft_price_change_needs_reason.sql';
+const CANDIDATE = '20270412150000_draft_price_change_needs_reason.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'draft-price-reason-reverse.sql');
 const OWN_CHAIN = 'smoke-draft-price-reason.sql';
 const OLD = { save: '4b4e529948e1c91a44951a50cf16da76', lin: '21347d1638dfaa77e1e9d3631f3f4dab', trg: 'cc4e268b5f03883056c6918bd94284c8' };

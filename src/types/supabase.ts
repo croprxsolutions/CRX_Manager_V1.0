@@ -19858,6 +19858,7 @@ export type Database = {
           p_order_date: string
           p_order_name?: string
           p_performed_by?: string
+          p_salesman_id?: string
         }
         Returns: Json
       }
@@ -20039,6 +20040,7 @@ export type Database = {
           p_items?: Json
           p_notes?: string
           p_performed_by?: string
+          p_salesman_id?: string
         }
         Returns: Json
       }

@@ -1,6 +1,7 @@
 -- Rollback for 20270412130000_order_create_takes_rep.sql (its own reviewed migration when needed): roll back the
 -- screen that sends p_salesman_id first. Re-creates create_direct_order (20270409140000's body) and create_rush_order
--- (20261016140000's body) with their old arguments and grants, and drops the two helpers. Sales reps already set stay.
+-- (20261016140000's body) and create_direct_order_with_credit_notice (20270409140000's body) with their old arguments
+-- and grants, and drops the two helpers. Sales reps already set stay.
 -- Known limit: a create receipt written with a rep keeps that fingerprint, so a retry of it through the old function
 -- (within the 24 h replay window) is refused as a different request; the sale itself was created once.
 -- Proven by scripts/smoke/prove-order-create-takes-rep-real-schema.mjs (the old bodies' md5s come back).
@@ -24,7 +25,8 @@ BEGIN
     SELECT 1
     FROM (VALUES
       ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '995763b1b1050aa825b08d978aad64f8'),
-      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', 'c7ecf86ffbb2ceefc783a7933735a7a0')
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', 'c7ecf86ffbb2ceefc783a7933735a7a0'),
+      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', 'b08f1c507998fb7854bc55787b13a49d')
     ) AS expected(signature, body_hash)
     LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)
     WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash
@@ -34,6 +36,7 @@ BEGIN
 END;
 $preflight$;
 
+DROP FUNCTION public.create_direct_order_with_credit_notice(uuid, date, text, text, jsonb, uuid, text, text, text, uuid);
 DROP FUNCTION public.create_direct_order(uuid, date, text, text, jsonb, uuid, text, text, text, uuid);
 DROP FUNCTION public.create_rush_order(uuid, jsonb, text, text, uuid, text, uuid);
 
@@ -157,5 +160,71 @@ GRANT EXECUTE ON FUNCTION public.create_direct_order(uuid, date, text, text, jso
 REVOKE ALL ON FUNCTION public.create_rush_order(uuid, jsonb, text, text, uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_rush_order(uuid, jsonb, text, text, uuid, text) TO authenticated, service_role;
 
+CREATE FUNCTION public.create_direct_order_with_credit_notice(
+  p_customer_id uuid,
+  p_order_date date,
+  p_order_name text DEFAULT NULL,
+  p_notes text DEFAULT NULL,
+  p_items jsonb DEFAULT '[]'::jsonb,
+  p_performed_by uuid DEFAULT NULL,
+  p_idempotency_key text DEFAULT NULL,
+  p_customer_po_number text DEFAULT NULL,
+  p_below_cost_reason text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_has_receipt boolean;
+  v_result jsonb;
+BEGIN
+  IF p_idempotency_key IS NULL OR p_idempotency_key !~ '[^[:space:]]' THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: create_direct_order requires p_idempotency_key' USING ERRCODE = '22023';
+  END IF;
+
+  -- Share the canonical save lock so a legacy save cannot race into this workflow.
+  PERFORM pg_advisory_xact_lock(hashtextextended('crx:idempotency:' || p_idempotency_key, 0));
+  SELECT EXISTS (
+    SELECT 1 FROM public.idempotency_keys
+    WHERE idempotency_key = p_idempotency_key AND operation = 'create_direct_order'
+      AND expires_at >= now()
+  ) INTO v_has_receipt;
+
+  v_result := public.create_direct_order(
+    p_customer_id, p_order_date, p_order_name, p_notes, p_items,
+    p_performed_by, p_idempotency_key, p_customer_po_number, p_below_cost_reason
+  );
+  IF NOT v_has_receipt AND v_result->>'order_id' IS NOT NULL THEN
+    BEGIN
+      UPDATE public.idempotency_keys
+      SET result = result || jsonb_build_object(
+        '_direct_order_credit_notice', jsonb_build_object('customer_id', p_customer_id)
+      )
+      WHERE idempotency_key = p_idempotency_key AND operation = 'create_direct_order'
+        AND request_actor_id = auth.uid() AND request_fingerprint IS NOT NULL
+        AND result->>'order_id' = v_result->>'order_id';
+
+      IF NOT FOUND THEN RAISE EXCEPTION 'DIRECT_ORDER_CREDIT_NOTICE_RECEIPT_MISSING'; END IF;
+    EXCEPTION WHEN query_canceled OR OTHERS THEN
+      RAISE LOG 'Could not authorize a direct order credit notice (SQLSTATE %)', SQLSTATE;
+      RETURN v_result || jsonb_build_object('notice_marker_failed', true);
+    END;
+  END IF;
+
+  RETURN v_result - '_direct_order_credit_notice';
+END;
+$function$;
+
+ALTER FUNCTION public.create_direct_order_with_credit_notice(uuid, date, text, text, jsonb, uuid, text, text, text) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.create_direct_order_with_credit_notice(uuid, date, text, text, jsonb, uuid, text, text, text)
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.create_direct_order_with_credit_notice(uuid, date, text, text, jsonb, uuid, text, text, text) TO authenticated;
+COMMENT ON FUNCTION public.create_direct_order_with_credit_notice(uuid, date, text, text, jsonb, uuid, text, text, text) IS
+  'Ordinary order save with caller-bound authority for the existing post-save credit notice.';
+
 DROP FUNCTION public._order_create_set_rep_20270412(uuid, uuid);
 DROP FUNCTION public._order_create_rep_check_20270412(uuid);
+
+NOTIFY pgrst, 'reload schema';

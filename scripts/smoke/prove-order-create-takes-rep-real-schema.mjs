@@ -40,6 +40,8 @@ const RUN = Date.now().toString(36);
 const OLD_DIRECT = '17b893b20a3c90c931e6d13a358338da';
 const OLD_RUSH = '8cea53b8f0a37e6f1a4aa3092007dad9';
 const SET_REP = 'e3e779eb6d262640f30b7e3bd00f2ede';
+const OLD_WRAPPER = 'c157da324c16dd8ab9555fd72145a1ee'; // create_direct_order_with_credit_notice, 20270409140000
+const WRAPPER_SIG = 'public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text)';
 const md5 = (sig) => `SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}');`;
 const PSQL = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
 const run = (sql, extra = []) => docker([...PSQL, ...extra], { input: sql, allowFailure: true });
@@ -71,6 +73,9 @@ const RUSH_ITEMS = `jsonb_build_array(jsonb_build_object('product_id', '${PRODUC
 const rep = (r) => (r ? `'${r}'::uuid` : 'NULL::uuid');
 const direct = (uid, key, salesman) => `r := public.create_direct_order(p_customer_id => '${CUSTOMER}', p_order_date => CURRENT_DATE,
   p_order_name => '[OCR] ${key}', p_items => ${ITEMS}, p_performed_by => '${uid}', p_idempotency_key => '${key}-${RUN}', p_salesman_id => ${rep(salesman)});`;
+// New Order's direct save after #2790 (Taha, 1 Dec: the wrapper takes the rep too).
+const wrapper = (uid, key, salesman) => `r := public.create_direct_order_with_credit_notice(p_customer_id => '${CUSTOMER}', p_order_date => CURRENT_DATE,
+  p_order_name => '[OCR] ${key}', p_items => ${ITEMS}, p_performed_by => '${uid}', p_idempotency_key => '${key}-${RUN}', p_salesman_id => ${rep(salesman)});`;
 const rush = (uid, key, salesman) => `r := public.create_rush_order(p_customer_id => '${CUSTOMER}', p_items => ${RUSH_ITEMS},
   p_performed_by => '${uid}', p_idempotency_key => '${key}-${RUN}', p_salesman_id => ${rep(salesman)});`;
 // v = "<sale's rep or blank>|<audit rows for it>"
@@ -97,14 +102,17 @@ try {
     'before: create_direct_order takes no rep');
   assert.equal(scalar(md5('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text)')), OLD_DIRECT, 'staging body is the pinned one');
   assert.equal(scalar(md5('public.create_rush_order(uuid,jsonb,text,text,uuid,text)')), OLD_RUSH, 'staging rush body is the pinned one');
+  assert.equal(scalar(md5(WRAPPER_SIG)), OLD_WRAPPER, 'staging credit-notice wrapper body is the pinned one');
+  assert.match(attempt(ADMIN, `${asUser(wrapper(ADMIN, 'before-w', REP2))} ${READ}`), /function public\.create_direct_order_with_credit_notice\(.*\) does not exist/,
+    'before: the credit-notice wrapper takes no rep');
 
   // APPLY: autocommit refused; the rollback script restores the old bodies; then the real apply; a second is refused.
   const auto = run(candidate);
   assert.notEqual(auto.status, 0); assert.match(auto.stderr, /ORDER_CREATE_REP_NOT_IN_TRANSACTION/, 'autocommit is refused');
-  const rev = run(`BEGIN;\n${candidate}\n${reverse}\n${md5('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text)')}\n${md5('public.create_rush_order(uuid,jsonb,text,text,uuid,text)')}
+  const rev = run(`BEGIN;\n${candidate}\n${reverse}\n${md5('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text)')}\n${md5('public.create_rush_order(uuid,jsonb,text,text,uuid,text)')}\n${md5(WRAPPER_SIG)}
     SELECT count(*) FROM pg_proc WHERE proname IN ('_order_create_rep_check_20270412', '_order_create_set_rep_20270412');\nROLLBACK;`, ['-A', '-t']);
   assert.equal(rev.status, 0, rev.stderr);
-  assert.deepEqual(rev.stdout.trim().split(/\r?\n/).filter(Boolean).slice(-3), [OLD_DIRECT, OLD_RUSH, '0'], 'the rollback brings back the old bodies');
+  assert.deepEqual(rev.stdout.trim().split(/\r?\n/).filter(Boolean).slice(-4), [OLD_DIRECT, OLD_RUSH, OLD_WRAPPER, '0'], 'the rollback brings back the old bodies');
   roundTwo('the rollback refuses autocommit', () => { const r = run(reverse); assert.notEqual(r.status, 0); assert.match(r.stderr, /ORDER_CREATE_REP_REVERSE_NOT_IN_TRANSACTION/); });
   roundTwo('the rollback refuses bodies it did not write', () => assert.match(run(`BEGIN;\n${reverse}\nROLLBACK;`).stderr, /ORDER_CREATE_REP_REVERSE_PREFLIGHT/));
   // Sol r2 MED 5: a rep trigger set to fire only on replicas does not count as there.
@@ -123,6 +131,14 @@ try {
   ok('admin rush, a picked rep', ADMIN, rush(ADMIN, 'a3', REP2), `${REP2}|1`);
   ok('Office direct, a picked rep (Q5: the screen fills the customer\'s)', OFFICE, direct(OFFICE, 'o1', REP2), `${REP2}|1`);
   ok('Office direct, no rep', OFFICE, direct(OFFICE, 'o2', null), 'blank|0');
+  // Taha, 1 Dec: New Order's direct save goes through the credit-notice wrapper after #2790; it passes the rep through.
+  roundTwo('wrapper: admin with a rep saves it, logged once', () => ok('wrapper admin, a picked rep', ADMIN, wrapper(ADMIN, 'w1', REP2), `${REP2}|1`));
+  roundTwo('wrapper: Office with a rep saves it', () => ok('wrapper Office, a picked rep', OFFICE, wrapper(OFFICE, 'w2', REP2), `${REP2}|1`));
+  roundTwo('wrapper: no rep is unchanged (blank)', () => ok('wrapper admin, no rep', ADMIN, wrapper(ADMIN, 'w3', null), 'blank|0'));
+  roundTwo('wrapper: a rep naming another rep is refused, nothing created', () => {
+    const res = attempt(REP, `n := (SELECT count(*) FROM public.orders); ${refuse(wrapper(REP, 'w4', REP2))} v := t || '|' || ((SELECT count(*) FROM public.orders) - n);`);
+    assert.match(res, /^ok\|SALESMAN_SCOPE_DENIED.*\|0$/);
+  });
   ok('rep direct, themselves', REP, direct(REP, 'r1', REP), `${REP}|0`);
   ok('rep direct, none = themselves', REP, direct(REP, 'r2', null), `${REP}|0`);
   ok('rep rush, themselves', REP, rush(REP, 'r3', REP), `${REP}|0`);

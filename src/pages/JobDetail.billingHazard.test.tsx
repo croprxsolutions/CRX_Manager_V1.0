@@ -286,7 +286,7 @@ function mountWith(
       });
       query.select = (columns: unknown) => {
         // The crew snapshot check re-reads only id and updated_at; it is not one of the screen's selects.
-        if (columns === 'id, updated_at') return buildChain({ data: [{ id: job.id, updated_at: job.updated_at ?? null }], error: null });
+        if (columns === 'id, updated_at') return buildChain({ data: [{ id: job.id, updated_at: 'unchanged' }], error: null });
         jobSelects.push({ table, columns });
         return query;
       };

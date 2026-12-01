@@ -53,6 +53,9 @@ BEGIN
   PERFORM allocate_payment(v_cust, 50000, 'check', 'SM5-2', 'SM5-2', v_today, 'smoke',
     jsonb_build_array(jsonb_build_object('invoice_id', v_inv2, 'amount_cents', 50000)), v_admin, 'smoke-m5-pay2-' || v_suffix);
   RESET ROLE;
+  -- The discount trigger runs at commit; this rolled-back smoke fires it here, as each RPC's commit would.
+  SET CONSTRAINTS ALL IMMEDIATE;
+  SET CONSTRAINTS ALL DEFERRED;
 
   -- A
   SELECT status || '|' || balance_cents || '|' || write_off_cents INTO v_state FROM invoices WHERE id = v_inv1;
@@ -69,6 +72,8 @@ BEGIN
   SET LOCAL ROLE authenticated;
   PERFORM void_payment(v_set, 'smoke', v_admin, 'smoke-m5-void-' || v_suffix);
   RESET ROLE;
+  SET CONSTRAINTS ALL IMMEDIATE;
+  SET CONSTRAINTS ALL DEFERRED;
   SELECT status || '|' || balance_cents || '|' || write_off_cents INTO v_state FROM invoices WHERE id = v_inv1;
   IF v_state <> 'posted|123700|0'
      OR (SELECT count(*) FROM write_offs WHERE invoice_id = v_inv1 AND kind = 'early_pay_discount' AND reversed_at IS NOT NULL) <> 1 THEN

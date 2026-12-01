@@ -32,9 +32,9 @@
 --        why), write_off_cents drops, a paid invoice goes back to overdue or posted (reverse_write_off's rule), one
 --        write_off_reversed audit row. Booked month closed: left as it is (never write into a closed month; known
 --        limit, the M11-M13 follow-up records the give-back in the open month).
---   5. Trigger invoices_early_pay_discount_20270410: AFTER UPDATE OF paid_amount_cents, prepay_applied_cents,
---      credit_applied_cents on a chemical-sale invoice that has an offer or a write-off; takes only when cash or
---      prepay went up. No payment writer is re-emitted: allocate_payment, the four prepay applies, credit apply,
+--   5. Trigger invoices_early_pay_discount_20270410: a DEFERRABLE INITIALLY DEFERRED constraint trigger, AFTER UPDATE OF
+--      paid_amount_cents, prepay_applied_cents, credit_applied_cents on a chemical-sale invoice that has an offer or a
+--      write-off, so it judges the writer's finished rows at commit; takes only when cash or prepay changed. No payment writer is re-emitted: allocate_payment, the four prepay applies, credit apply,
 --      void_payment and record_returned_check all end in that one UPDATE. Its own write sets only write_off_cents,
 --      status and updated_at, so it never fires itself; both are columns the M7 lock lets a closed-month invoice
 --      change, so an October invoice paid on time in November still gets its discount.
@@ -329,8 +329,12 @@ BEGIN
 END;
 $function$;
 
-CREATE TRIGGER invoices_early_pay_discount_20270410
+-- Deferred to commit: a writer that changes the invoice before its payment rows (void_payment marks the set inactive
+-- after the invoice) is judged on its finished rows, not halfway (prover case 7c). It fires once per change and the
+-- rule reads the invoice as it is then, so several changes in one transaction give one answer.
+CREATE CONSTRAINT TRIGGER invoices_early_pay_discount_20270410
   AFTER UPDATE OF paid_amount_cents, prepay_applied_cents, credit_applied_cents ON public.invoices
+  DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW
   WHEN (NEW.invoice_type = 'chemical_sale'
         AND (NEW.discount_earned_cents > 0 OR NEW.write_off_cents > 0)

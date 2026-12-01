@@ -734,6 +734,19 @@ function FieldSetupPage() {
   useEffect(() => { setStaleWarning(null); }, [id]); // the warning belongs to the field it was found on
 
   // ack: the newer version and note texts the user chose to replace; a later change still warns.
+  // The server merges overlapping parts on a boundary save, so the part acres and the billed total on screen
+  // may be stale: re-read the saved parts. A failed read leaves the (correct) saved acres alone.
+  const refreshSavedParts = async (fieldId: string, editsAtSave: number) => {
+    try {
+      const { data, error } = await supabase.rpc('get_field_polygons', { p_field_id: fieldId });
+      if (error) throw error;
+      const rows = assertRpcResult<SavedPartRow[]>(data, 'get_field_polygons');
+      if (rows.length > 0 && partEditsRef.current === editsAtSave) setDrawnPolygons(savedPartsToDrawn(rows));
+    } catch (partError) {
+      Sentry.captureException(toSentryError(partError), { tags: { source: 'fetch', action: 'reload_field_polygons_after_save' } });
+    }
+  };
+
   const handleSave = async (ack?: SaveAck) => {
     if (!field.field_name) {
       toast('error', 'Field name is required');
@@ -871,16 +884,7 @@ function FieldSetupPage() {
               loadedHadBoundaryRef.current = true; // a newly persisted boundary cannot be removed in this editor
               setHasSavedBoundary(true);
               setGeometryDirty(false);   // boundary persisted — don't re-measure on a later attribute-only save
-              // The server merges overlapping parts, so the part acres and the billed total on screen
-              // may be stale: re-read the saved parts. A failed read leaves the (correct) saved acres alone.
-              try {
-                const { data: partData, error: partErr } = await supabase.rpc('get_field_polygons', { p_field_id: savedFieldId });
-                if (partErr) throw partErr;
-                const rows = assertRpcResult<SavedPartRow[]>(partData, 'get_field_polygons');
-                if (rows.length > 0 && partEditsRef.current === partEditsAtSave) setDrawnPolygons(savedPartsToDrawn(rows));
-              } catch (partError) {
-                Sentry.captureException(toSentryError(partError), { tags: { source: 'fetch', action: 'reload_field_polygons_after_save' } });
-              }
+              await refreshSavedParts(savedFieldId, partEditsAtSave);
             } catch (geoError) {
               Sentry.captureException(toSentryError(geoError), { tags: { source: 'critical_action', action: 'set_field_boundary' } });
               toast('error', 'Field saved but the boundary could not be measured. Please re-draw and save.');

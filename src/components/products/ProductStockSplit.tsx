@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
+import { formatCents, formatCentsMinus } from '../../lib/money';
 import { Sentry } from '../../lib/sentry';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
@@ -28,6 +29,10 @@ interface SplitPreview {
   source_free_before: number;
   target_before: number;
   target_after: number;
+  /** Admins only (catalog cost, never changed by a split); null when a product has no cost. */
+  source_cost_cents?: number | null;
+  target_cost_cents?: number | null;
+  value_change_cents?: number | null;
 }
 
 interface SplitReceipt { quantity: number; stock_unit: string; source_after: number; target_after: number; replayed: boolean }
@@ -45,7 +50,21 @@ function SplitPreviewDetails({ preview }: { preview: SplitPreview }) {
       <dd>{preview.source_free_before} {preview.stock_unit} ({preview.source_prebooked} booked, {preview.source_held} held)</dd>
       <dt className="text-secondary">{preview.target_name}</dt>
       <dd>{preview.target_before} → {preview.target_after} {preview.stock_unit}</dd>
+      {'source_cost_cents' in preview && <SplitCostRows preview={preview} />}
     </dl>
+  );
+}
+
+const cost = (cents: number | null | undefined) => (cents == null ? 'none' : formatCents(cents));
+
+function SplitCostRows({ preview }: { preview: SplitPreview }) {
+  return (
+    <>
+      <dt className="text-secondary">Catalog cost per {preview.stock_unit} (not changed)</dt>
+      <dd>{cost(preview.source_cost_cents)} → {cost(preview.target_cost_cents)}</dd>
+      <dt className="text-secondary">Stock value change</dt>
+      <dd>{preview.value_change_cents == null ? 'Not known (a product has no cost)' : formatCentsMinus(preview.value_change_cents)}</dd>
+    </>
   );
 }
 
@@ -60,7 +79,8 @@ function SplitDone({ done, productName, targetName }: { done: SplitReceipt; prod
   );
 }
 
-const WHOLE = /^[1-9][0-9]{0,8}$/;
+const MAX_CONTAINERS = 2147483647;
+const isWhole = (value: string) => /^[1-9][0-9]*$/.test(value) && Number(value) <= MAX_CONTAINERS;
 
 function SplitChoice({ targets, loading, locked, target, containers, lot, reason, onTarget, onContainers, onLot, onReason }: {
   targets: SplitTarget[] | null; loading: boolean; locked: boolean; target: string; containers: string; lot: string; reason: string;
@@ -75,7 +95,7 @@ function SplitChoice({ targets, loading, locked, target, containers, lot, reason
         options={targets.map((option) => ({ value: option.product_id, label: option.product_name }))}
         onChange={(event) => onTarget(event.target.value)} />
       <Input id="split-containers" label="Containers to move" inputMode="numeric" value={containers}
-        error={containers !== '' && !WHOLE.test(containers) ? 'Enter a whole number, 1 or more' : undefined}
+        error={containers !== '' && !isWhole(containers) ? 'Enter a whole number, 1 or more' : undefined}
         onChange={(event) => onContainers(event.target.value.trim())} />
       <Input id="split-lot" label="Lot number (optional)" maxLength={100} value={lot} onChange={(event) => onLot(event.target.value)} />
       <ReasonField id="split-reason" label="Reason" value={reason} onChange={onReason} />
@@ -204,7 +224,7 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     setBusy(false);
   }
 
-  const choiceReady = target !== '' && WHOLE.test(containers);
+  const choiceReady = target !== '' && isWhole(containers);
   const canConfirm = preview != null && reason.trim() !== '' && !busy;
   const changeChoice = (apply: () => void) => { apply(); setPreview(null); setError(''); };
 

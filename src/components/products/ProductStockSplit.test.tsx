@@ -85,6 +85,23 @@ describe('Split stock', () => {
     expect(keys[0]).toBe(keys[1]);
   });
 
+  it('shows an admin the catalog costs from the preview, and Office none', async () => {
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    fireEvent.change(await screen.findByLabelText('Move stock to'), { target: { value: 't1' } });
+    fireEvent.change(screen.getByLabelText('Containers to move'), { target: { value: '2' } });
+    rpc.mockResolvedValueOnce({ data: { ...preview, source_cost_cents: 1000, target_cost_cents: 1250, value_change_cents: 1250 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(await screen.findByText('$10.00 → $12.50')).toBeVisible();
+    expect(screen.getByText('$12.50')).toBeVisible();
+  });
+
+  it('hides costs when the preview has none (Office)', async () => {
+    await fillAndPreview();
+    expect(screen.queryByText(/Catalog cost/)).toBeNull();
+  });
+
   it('starts clean when reopened after a cancel', async () => {
     await fillAndPreview();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));

@@ -55,7 +55,7 @@ async function scrollPhoneMapIntoView(page: Page) {
 async function expectDesktopFieldSetupControlsToFit(page: Page) {
   const selectors = [
     '.mapbox-gl-draw_ctrl-draw-btn',
-    '.crx-map-locate-control button',
+    '.crx-map-locate-control button[aria-label="Locate me"]',
     'input[placeholder="Search address or coordinates..."]',
     '.maplibregl-ctrl-zoom-in',
     '.maplibregl-ctrl-zoom-out',
@@ -358,8 +358,14 @@ ${error.stack ?? ''}`)}`);
     await failurePage.route('https://api.mapbox.com/**', (route) => route.fulfill({ status: 401, body: 'Unauthorized' }));
     await failurePage.route('https://basemap.nationalmap.gov/**', (route) =>
       new URL(route.request().url()).pathname.startsWith(usdaTilePath) ? route.continue() : route.abort());
+    // The credit line alone says USDA even when no USDA picture arrives; require a real USDA tile to load.
+    const usdaTilesLoaded: number[] = [];
+    failurePage.on('response', (response) => {
+      if (new URL(response.url()).pathname.startsWith(usdaTilePath)) usdaTilesLoaded.push(response.status() === 200 && (response.headers()['content-type'] ?? '').startsWith('image/') ? 200 : 0);
+    });
     await failurePage.goto('/fields/new');
     await expect(failurePage.getByText('Mapbox picture unavailable — showing USDA')).toBeVisible({ timeout: 20_000 });
+    await expect.poll(() => usdaTilesLoaded.filter((status) => status === 200).length, { timeout: 15_000 }).toBeGreaterThan(0);
     await expect(failurePage.locator('.maplibregl-ctrl-attrib')).toContainText('USDA, USGS The National Map');
     await failurePage.close();
   }
@@ -448,7 +454,7 @@ ${error.stack ?? ''}`)}`);
     for (const point of remaining) await page.mouse.click(point.x, point.y);
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.getByRole('button', { name: 'Add another section' })).toBeVisible();
-    await drawPolygon(page, 130);
+    await drawPolygon(page, 160);
   } else {
     await expect(page.getByRole('status').filter({ hasText: 'Mapbox picture unavailable — showing USDA' })).toBeVisible();
     const toggle = page.locator('.crx-map-layer-toggle');
@@ -463,7 +469,7 @@ ${error.stack ?? ''}`)}`);
     await zoomToFieldScale(page, usdaTileZooms);
     await panMapAwayFromExistingFields(page);
     await drawPolygon(page, 0);
-    await drawPolygon(page, 130);
+    await drawPolygon(page, 160);
   }
 
   await expect(page.getByText('Part 1 of 2')).toBeVisible();
@@ -596,6 +602,10 @@ ${error.stack ?? ''}`)}`);
     const labels = await Promise.all([/Part 1 of 2/, /Part 2 of 2/].map((part) => page.getByText(part).textContent()));
     return Math.abs(labels.reduce((sum, label) => sum + Number(/([\d.]+) ac/.exec(label ?? '')?.[1] ?? NaN), 0) - measuredAfterCornerEdit);
   }).toBeLessThanOrEqual(0.02);
+  // The page's own labels and the stored total could agree while both being wrong, so also measure the
+  // saved parts in the database itself (merged, in acres).
+  const databaseAcres = Number(localSql(`SELECT round((ST_Area(ST_Union(ST_SetSRID(ST_GeomFromGeoJSON(polygon_geojson::text), 4326))::geography) / 4046.8564224)::numeric, 2) FROM public.field_polygons WHERE field_id = '${fieldId}';`).trim());
+  expect(Math.abs(databaseAcres - measuredAfterCornerEdit)).toBeLessThanOrEqual(0.02);
   await screenshot(page, 'field-setup-corner-edit-saved-reloaded');
   if (fakeToken) {
     await editToggle.getByRole('button', { name: 'Roads', exact: true }).click();

@@ -30,6 +30,7 @@ import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import { getRecognizedInvoiceCustomerIds } from '../lib/recognizedInvoiceCustomers';
 import { toSentryError } from '../lib/sentryError';
 import { fetchPrepayTie, type PrepayTie } from '../lib/m9Reversals';
+import { receivedNote } from '../lib/paymentsReceived';
 
 interface PeriodInfo {
   id?: string;
@@ -96,15 +97,19 @@ function closeRefusal(err: unknown): 'changed' | 'review' | 'reload' | 'reopened
 /** Money moved this month: payments received, returned checks or refunds paid outside CRX (M9, audit X2). */
 const moneyMoved = (m: MonthlySummary) => m.payments.count > 0 || (m.returned_checks?.count ?? 0) > 0 || (m.refunds?.count ?? 0) > 0;
 
+/** Payments Received's note, in Payment History's words (X3/X7): "11 payments, less 3 returned checks ($3,100.00)". */
+const paymentsNote = (m: MonthlySummary) => receivedNote(m.payments.count, m.returned_checks?.count ?? 0, m.returned_checks?.total_cents ?? 0);
+
 function paymentsReviewDetail(m: MonthlySummary): string {
   if (!moneyMoved(m)) return 'No payments this period';
-  const parts = [
-    // The count includes checks entered on Prepay Credits, which Payment History's list does not show.
-    m.payments.count > 0 ? `${m.payments.count} payments totaling ${fmt(m.payments.total_cents)} (includes checks entered on Prepay Credits)` : '',
-    m.returned_checks?.count ? `${m.returned_checks.count} returned check${m.returned_checks.count === 1 ? '' : 's'} (${fmt(m.returned_checks.total_cents)})` : '',
-    m.refunds?.count ? `${m.refunds.count} refund${m.refunds.count === 1 ? '' : 's'} paid outside CRX (${fmt(m.refunds.total_cents)})` : '',
-  ].filter(Boolean);
-  return `${parts.join(' and ')}. Verify and check the box to confirm.`;
+  const received = m.payments.count > 0 || m.returned_checks?.count
+    // The count includes checks entered on Prepay Credits; Payment History lists them in its note and CSV.
+    ? `${paymentsNote(m)}, totaling ${fmt(m.payments.total_cents)}${m.payments.count > 0 ? ' (includes checks entered on Prepay Credits)' : ''}.`
+    : '';
+  const refunds = m.refunds?.count
+    ? `${received ? 'Also ' : ''}${m.refunds.count} refund${m.refunds.count === 1 ? '' : 's'} paid outside CRX (${fmt(m.refunds.total_cents)}).`
+    : '';
+  return `${[received, refunds].filter(Boolean).join(' ')} Verify and check the box to confirm.`;
 }
 
 // A9: period for an arbitrary (year, month) so month-end can view/close ANY month,
@@ -712,7 +717,7 @@ export default function MonthEndClose() {
               <SummaryFigure label="Recognized Invoices" value={fmt(summary.invoices.total_amount_cents)} note={`${summary.invoices.posted_count} invoice${summary.invoices.posted_count === 1 ? '' : 's'}`} />
               <SummaryFigure label="Cost of Goods" value={fmt(summary.invoices.total_cost_cents)} />
               <SummaryFigure label="Gross Margin" value={fmt(summary.invoices.total_amount_cents - summary.invoices.total_cost_cents)} valueClass="text-crx-green" />
-              <SummaryFigure label="Payments Received" value={fmt(summary.payments.total_cents)} note={`${summary.payments.count} payment${summary.payments.count === 1 ? '' : 's'}`} />
+              <SummaryFigure label="Payments Received" value={fmt(summary.payments.total_cents)} note={paymentsNote(summary)} />
             </dl>
             <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-dashed border-gray-200 pt-3 @min-[44rem]:grid-cols-3 @min-[64rem]:grid-cols-5">
               <SummaryDetail label="Orders" value={`${summary.orders.count} · ${fmt(summary.orders.total_cents)}`} />

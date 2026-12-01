@@ -21028,6 +21028,10 @@ export type Database = {
       get_parent_chemistry: { Args: { p_parent_id: string }; Returns: Json }
       get_parent_draft_rates: { Args: { p_parent_id: string }; Returns: Json }
       get_parent_mode_groups: { Args: { p_parent_id: string }; Returns: Json }
+      get_payments_received: {
+        Args: { p_customer_id?: string; p_from?: string; p_to?: string }
+        Returns: Json
+      }
       get_prepay_balance_check: {
         Args: { p_customer_id?: string }
         Returns: Json

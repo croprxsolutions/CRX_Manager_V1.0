@@ -388,6 +388,14 @@ async function fetchCrewJobDetailRows(jobId: string) {
   return { chemicals, shares, payerLabels: payers === null ? null : payerLabels };
 }
 
+// Crew read the job and its rows in two requests; they are read together and read again if an office save landed between.
+async function readCrewJobDetail(jobId: string) {
+  return readCrewJobsUnchanged([jobId], async () => {
+    const record = await fetchJobDetailRecord(jobId, false);
+    return { record, rows: record.error ? undefined : await fetchCrewJobDetailRows(jobId) };
+  });
+}
+
 async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
   const shares: ShareRow[] = (job.job_field_shares || []).map((share) => ({
     field_id: share.field_id,
@@ -2306,17 +2314,11 @@ export default function JobDetail() {
       }
     };
     let before = await readVersion();
-    // Crew read the job and its rows in two requests; they are read together and re-read if an office save landed between.
-    const crewRead: { rows?: Awaited<ReturnType<typeof fetchCrewJobDetailRows>> } = {};
+    let crewRows: Awaited<ReturnType<typeof fetchCrewJobDetailRows>> | undefined;
     let loaded: Awaited<ReturnType<typeof fetchJobDetailRecord>>;
     try {
-      loaded = isEditable
-        ? await fetchJobDetailRecord(id!, isEditable)
-        : await readCrewJobsUnchanged([id!], async () => {
-          const record = await fetchJobDetailRecord(id!, false);
-          crewRead.rows = record.error ? undefined : await fetchCrewJobDetailRows(id!);
-          return record;
-        });
+      if (isEditable) loaded = await fetchJobDetailRecord(id!, true);
+      else ({ record: loaded, rows: crewRows } = await readCrewJobDetail(id!));
     } catch (crewErr) {
       if (!isCurrentLoad()) return false;
       baselineSettleGuardRef.current = false;
@@ -2354,7 +2356,7 @@ export default function JobDetail() {
     const j = data as unknown as JobDbRow;
     let crewPayerLabels: Map<string, string> | null | undefined;
     if (isCrew) {
-      const { chemicals, shares, payerLabels } = crewRead.rows ?? await fetchCrewJobDetailRows(id!);
+      const { chemicals, shares, payerLabels } = crewRows ?? await fetchCrewJobDetailRows(id!);
       if (!isCurrentLoad()) return false;
       if (chemicals.error || shares.error) {
         baselineSettleGuardRef.current = false;

@@ -138,8 +138,9 @@ function useMapboxTileWait(
         // that for a picture that already delivered a tile: MapLibre also counts failed tiles as loaded.
         const cached = lastTiledPictureRef.current === displayedPicture
           && !!map?.getSource(MAPBOX_PICTURE_SOURCE_ID) && map.isSourceLoaded(MAPBOX_PICTURE_SOURCE_ID);
-        if (document.hidden) wait();
-        else if (!googleIntent.current && displayedRef.current === displayedPicture && !cached) failMapbox();
+        // A pending Google switch keeps the wait alive, so Mapbox still falls back if that switch is abandoned.
+        if (document.hidden || googleIntent.current) wait();
+        else if (displayedRef.current === displayedPicture && !cached) failMapbox();
       }, 12_000);
     };
     wait();

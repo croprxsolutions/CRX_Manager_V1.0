@@ -101,6 +101,10 @@ describe('useMapPicture', () => {
     await act(() => vi.advanceTimersByTimeAsync(1_000));
     expect(initialViewport?.aborted).toBe(false);
     expect(result.current.notice).toBe('Loading Google picture…');
+    // Abandoning the Google switch still leaves the hung Mapbox picture a fallback.
+    await act(async () => result.current.selectPicture('satellite'));
+    await act(() => vi.advanceTimersByTimeAsync(12_000));
+    expect(result.current.displayedPicture).toBe('usda');
   });
 
   it('keeps Mapbox once the map has loaded, and gives the feedback link the position at click time', () => {

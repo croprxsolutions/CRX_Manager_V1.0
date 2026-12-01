@@ -1,10 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync as fstatNumberSync, fsyncSync, ftruncateSync, lstatSync as lstatNumberSync, openSync, readSync, realpathSync, renameSync, statSync as statNumberSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Exact 64-bit file IDs: Number stats round Windows file IDs above 2^53, so a different directory can look identical.
+const lstatSync = file => lstatNumberSync(file, { bigint: true });
+const statSync = file => statNumberSync(file, { bigint: true });
+const fstatSync = fd => fstatNumberSync(fd, { bigint: true });
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const PRE_STAGE_A_SNAPSHOT_NAME = '2026-07-22-supplier-pricing-phase3-product-snapshot.json';
 export const PRE_STAGE_A_MANIFEST_NAME = '2026-07-22-supplier-pricing-phase3-proposed-classification-manifest.json';
@@ -48,8 +52,8 @@ function sameFile(left, right) { return left.dev === right.dev && left.ino === r
 function sameStatIdentity(left, right) {
   return sameFile(left, right)
     && left.size === right.size
-    && left.mtimeMs === right.mtimeMs
-    && left.ctimeMs === right.ctimeMs
+    && left.mtimeNs === right.mtimeNs
+    && left.ctimeNs === right.ctimeNs
     && left.nlink === right.nlink
     && left.mode === right.mode;
 }
@@ -130,7 +134,7 @@ function assertRegularSingleLink(file, label) {
   assert(entry.isFile(), `${label} must be a regular file`);
   const followed = statSync(file);
   assert(followed.isFile() && sameFile(entry, followed), `${label} changed during validation`);
-  assert(entry.nlink === 1 && followed.nlink === 1, `${label} must not be hard-linked`);
+  assert(entry.nlink === 1n && followed.nlink === 1n, `${label} must not be hard-linked`);
   return entry;
 }
 
@@ -164,7 +168,7 @@ function assertOpenedArtifactMatchesPath(fd, resolved, expectedBasename, label, 
   catch (_error) { throw new Error(`${label} changed during validation`); }
   assert(descriptor.isFile() && entry.isFile() && followed.isFile(), `${label} must be a regular file`);
   assert(!entry.isSymbolicLink(), `${label} must not be a symbolic link or reparse point`);
-  assert(descriptor.nlink === 1 && entry.nlink === 1 && followed.nlink === 1, `${label} must not be hard-linked`);
+  assert(descriptor.nlink === 1n && entry.nlink === 1n && followed.nlink === 1n, `${label} must not be hard-linked`);
   assert(sameStatIdentity(descriptor, entry) && sameStatIdentity(descriptor, followed), `${label} changed during validation`);
   assert(exactPathEqual(realpathSync(resolved), resolved), `${label} must not be a symlink or junction alias`);
   return descriptor;
@@ -200,15 +204,15 @@ export function readValidatedPrivateArtifact(file, expectedBasename, repoRoot = 
     const before = assertOpenedArtifactMatchesPath(fd, resolved, expectedBasename, 'private artifact path', repoRoot, options);
     beforeRead?.({ fd, path: resolved });
     assertOpenedArtifactMatchesPath(fd, resolved, expectedBasename, 'private artifact path', repoRoot, options);
-    const first = readExactDescriptor(fd, before.size, 'private artifact descriptor');
+    const first = readExactDescriptor(fd, Number(before.size), 'private artifact descriptor');
     afterFirstRead?.({ fd, path: resolved });
     const between = fstatSync(fd);
     assert(sameStatIdentity(before, between), 'private artifact descriptor changed during read');
     assertOpenedArtifactMatchesPath(fd, resolved, expectedBasename, 'private artifact path', repoRoot, options);
-    const second = readExactDescriptor(fd, before.size, 'private artifact descriptor');
+    const second = readExactDescriptor(fd, Number(before.size), 'private artifact descriptor');
     afterRead?.({ fd, path: resolved });
     const after = fstatSync(fd);
-    assert(sameStatIdentity(before, after) && after.isFile() && after.nlink === 1, 'private artifact descriptor changed during read');
+    assert(sameStatIdentity(before, after) && after.isFile() && after.nlink === 1n, 'private artifact descriptor changed during read');
     assert(first.equals(second), 'private artifact bytes changed during read');
     assertOpenedArtifactMatchesPath(fd, resolved, expectedBasename, 'private artifact path', repoRoot, options);
     return { path: resolved, text: decodeExactUtf8(first, 'private artifact') };
@@ -345,7 +349,7 @@ function assertOpenedArtifactMatchesHeldParent(fd, basename, label, parentFd) {
   catch (_error) { throw new Error(`${label} changed during publication`); }
   assert(descriptor.isFile() && entry.isFile() && followed.isFile(), `${label} must be a regular file`);
   assert(!entry.isSymbolicLink(), `${label} must not be a symbolic link or reparse point`);
-  assert(descriptor.nlink === 1 && entry.nlink === 1 && followed.nlink === 1, `${label} must not be hard-linked`);
+  assert(descriptor.nlink === 1n && entry.nlink === 1n && followed.nlink === 1n, `${label} must not be hard-linked`);
   assert(sameStatIdentity(descriptor, entry) && sameStatIdentity(descriptor, followed), `${label} changed during publication`);
   return descriptor;
 }
@@ -363,7 +367,7 @@ function safeUnlinkOwnedTempInHeldParent(temporaryBasename, fd, expectedBasename
     assert(path.basename(temporaryBasename) === temporaryBasename && temporaryBasename.startsWith(`.${expectedBasename}.`), 'private temporary path changed during cleanup');
     assertHeldPublicationDirectory(parentFd, 'private artifact parent');
     const descriptor = fstatSync(fd); const entry = lstatSync(temporaryBasename); const followed = statSync(temporaryBasename);
-    if (entry.isFile() && !entry.isSymbolicLink() && sameFile(descriptor, entry) && sameFile(descriptor, followed) && (!expectedIdentity || sameFile(expectedIdentity, descriptor)) && entry.nlink === 1) { unlinkSync(temporaryBasename); return true; }
+    if (entry.isFile() && !entry.isSymbolicLink() && sameFile(descriptor, entry) && sameFile(descriptor, followed) && (!expectedIdentity || sameFile(expectedIdentity, descriptor)) && entry.nlink === 1n) { unlinkSync(temporaryBasename); return true; }
   } catch (_error) { /* A swapped path is deliberately left untouched. */ }
   return false;
 }
@@ -372,7 +376,7 @@ function safeUnlinkClosedOwnedTempInHeldParent(temporaryBasename, expectedBasena
     assert(path.basename(temporaryBasename) === temporaryBasename && temporaryBasename.startsWith(`.${expectedBasename}.`), 'private temporary path changed during cleanup');
     assertHeldPublicationDirectory(parentFd, 'private artifact parent');
     const entry = lstatSync(temporaryBasename); const followed = statSync(temporaryBasename);
-    if (entry.isFile() && !entry.isSymbolicLink() && sameStatIdentity(entry, followed) && sameFile(expectedIdentity, entry) && entry.nlink === 1) { unlinkSync(temporaryBasename); return true; }
+    if (entry.isFile() && !entry.isSymbolicLink() && sameStatIdentity(entry, followed) && sameFile(expectedIdentity, entry) && entry.nlink === 1n) { unlinkSync(temporaryBasename); return true; }
   } catch (_error) { /* A swapped path is deliberately left untouched. */ }
   return false;
 }
@@ -394,7 +398,7 @@ function scrubOwnedPublicationDescriptor(fd, expectedIdentity) {
     if (!descriptor.isFile() || !sameFile(expectedIdentity, descriptor)) return false;
     ftruncateSync(fd, 0);
     fsyncSync(fd);
-    return fstatSync(fd).size === 0;
+    return fstatSync(fd).size === 0n;
   } catch (_error) { return false; }
 }
 function readPublishedArtifactBytes(expectedBasename, intended, parentFd) {
@@ -402,8 +406,8 @@ function readPublishedArtifactBytes(expectedBasename, intended, parentFd) {
   const fd = openSync(expectedBasename, constants.O_RDONLY | noFollow);
   try {
     const descriptor = assertOpenedArtifactMatchesHeldParent(fd, expectedBasename, 'private artifact path', parentFd);
-    assert(descriptor.size === intended.length, 'private artifact bytes changed during publication');
-    assert(readExactDescriptor(fd, descriptor.size, 'private artifact descriptor').equals(intended), 'private artifact bytes changed during publication');
+    assert(descriptor.size === BigInt(intended.length), 'private artifact bytes changed during publication');
+    assert(readExactDescriptor(fd, Number(descriptor.size), 'private artifact descriptor').equals(intended), 'private artifact bytes changed during publication');
     assertOpenedArtifactMatchesHeldParent(fd, expectedBasename, 'private artifact path', parentFd);
   } finally { closeSync(fd); }
 }

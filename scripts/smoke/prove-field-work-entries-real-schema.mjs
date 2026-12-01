@@ -555,6 +555,25 @@ async function prove() {
       && historyGuardEdit.includes('FIELD_WORK_REVIEW_HISTORY_APPEND_ONLY')
       && historyGuardDelete.includes('FIELD_WORK_REVIEW_HISTORY_APPEND_ONLY'));
 
+  // 6b. Mason 2026-12-01 "A: No, review first": a planned field with recorded spraying cannot leave the job plan
+  // until its passes are removed in review; a job save that deletes and re-inserts the field list still passes (all rolled back).
+  const dupField = `DELETE FROM public.job_fields WHERE job_id='${X.duplicate}' AND field_id='${X.fieldDup}';`;
+  const removeWorked = attempt(USERS.admin, `${dupField} SET CONSTRAINTS ALL IMMEDIATE; v:='removed';`);
+  const rewriteWorked = attempt(USERS.admin, `${dupField} INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order)
+    VALUES ('${X.duplicate}','${X.fieldDup}',100,0); SET CONSTRAINTS ALL IMMEDIATE; v:='rewritten';`);
+  const removeAfterReview = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.duplicate}',true);
+    UPDATE public.job_applied_records SET review_decision='removed',review_by='${USERS.admin}',review_at=now(),review_reason='wrong field'
+     WHERE job_id='${X.duplicate}';
+    ${dupField} SET CONSTRAINTS ALL IMMEDIATE;
+    ${asUser(`SELECT public.review_field_work_pass('${d2.result.record_id}'::uuid,'clear',NULL,
+      (SELECT entry_version FROM public.job_applied_records WHERE id='${d2.result.record_id}'),'fw22-restore-unplanned') INTO r;`)}
+    v:='restored';`);
+  caseResult('6b', 'a worked planned field cannot leave the job until its passes are removed in review',
+    'deleting the worked field refuses FIELD_PLAN_FIELD_HAS_WORK; delete-and-reinsert of the same field passes; after every pass is removed the field can leave, and restoring a pass on the now-unplanned field refuses',
+    `remove=${removeWorked}; rewrite=${rewriteWorked}; after_review_restore=${removeAfterReview}`,
+    removeWorked.includes('FIELD_PLAN_FIELD_HAS_WORK') && rewriteWorked === 'ok|rewritten'
+      && removeAfterReview.includes('FIELD_PLAN_FIELD_HAS_WORK') && removeAfterReview.includes('Put this field back'));
+
   // 7. Role, scope, and editing rules.
   const attributionReject = refuseRpc(FIELD_APP,
     savePass(X.extras, passPayload({ field: null, acres: 0, note: 'A cannot name B', applicator: X.applicator2 }), 'fw22-attribution-a-names-b'),

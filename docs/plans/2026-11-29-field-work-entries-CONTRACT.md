@@ -22,6 +22,7 @@ Read at `624d609fb` (2.1 head). Sources: `docs/plans/field-application/SPEC.md` 
 - **Mason 2026-11-29 (via orchestrator): "Yes, allow it"** — applicators may add an extra field (GR6).
 - Mason field rule: flags and notes, not blocks; no extra crew/office steps.
 - Answered by Mason "Yes, as recommended" (orchestrator chat, 2026-11-30): Q1 only the office may undo an accidental Job done; Q2 job payers for the extra-field picker = job customer + anyone with a share on the job's original planned fields, and with no split on the spray date the field bills 100% to the job's customer if they pay on that field, else the field's owner; Q3 the named applicator, or whoever typed it, may edit an office-typed entry until office close.
+- **Mason 2026-12-01 (orchestrator chat): "A: No, review first"** — once a crew has recorded spraying on a planned field, the office cannot remove that field from the job until that pass is removed in review; adding fields stays allowed. Enforced by a deferred check on the job field list (no change to the job-save writer); restoring a removed pass on a field no longer planned is refused. Closes Luna r2/r3/r5/r6 plan-edit findings.
 
 ## 1. Outcome and authority
 

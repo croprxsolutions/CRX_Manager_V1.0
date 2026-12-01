@@ -1131,6 +1131,11 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
   SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
   IF v_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before reviewing.'; END IF;
+  IF p_decision IN ('kept','clear') AND EXISTS(SELECT 1 FROM public.job_applied_record_fields f WHERE f.application_record_id=p_record_id
+      AND f.field_id IS NOT NULL AND NOT f.extra_field
+      AND NOT EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=v_job_id AND jf.field_id=f.field_id)) THEN
+    RAISE EXCEPTION 'FIELD_PLAN_FIELD_HAS_WORK: Put this field back on the job before restoring the pass.';
+  END IF;
   PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
   UPDATE public.job_applied_records SET review_decision=CASE WHEN p_decision='clear' THEN NULL ELSE p_decision END,
     review_by=CASE WHEN p_decision='clear' THEN NULL ELSE v_actor END,
@@ -1750,6 +1755,28 @@ GRANT EXECUTE ON FUNCTION public.get_field_job_work(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_field_extra_field_choices(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_field_spray_record(uuid,uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.save_restricted_use_state_prompt(text,text,text,integer,boolean,text) TO authenticated;
+
+-- Mason 2026-12-01 ("A: No, review first"): once a crew has recorded spraying on a planned field, the office
+-- cannot remove that field from the job until the pass is removed in review. Deferred so a job save that
+-- deletes and re-inserts its field list still passes when the field comes back. Adding fields stays allowed.
+CREATE FUNCTION public._field_work_refuse_worked_field_removal()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.jobs j WHERE j.id=OLD.job_id AND j.stock_path='batch')
+     AND NOT EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id=OLD.job_id AND jf.field_id=OLD.field_id)
+     AND EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+       WHERE r.job_id=OLD.job_id AND f.field_id=OLD.field_id AND NOT f.extra_field
+         AND r.review_decision IS DISTINCT FROM 'removed') THEN
+    RAISE EXCEPTION 'FIELD_PLAN_FIELD_HAS_WORK: Spraying is recorded on this field. Remove that pass in review before taking the field off the job.';
+  END IF;
+  RETURN NULL;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_refuse_worked_field_removal() FROM PUBLIC, anon, authenticated, service_role;
+CREATE CONSTRAINT TRIGGER job_fields_refuse_worked_field_removal
+  AFTER DELETE OR UPDATE OF job_id, field_id ON public.job_fields
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public._field_work_refuse_worked_field_removal();
 
 DO $postflight$
 BEGIN

@@ -21,3 +21,5 @@ Luna round 4 (2026-11-30): remaining-acre closures may not exceed the larger of 
 Luna round 5 (2026-11-30): catalog prices that are not whole cents refuse price capture (FIELD_PRICE_NOT_WHOLE_CENTS) instead of rounding; editing a saved extra keeps its extra flag and stored payer after the field is planned; the closure limit uses the same latest-pass ordering as close.
 
 Fix (2026-11-30): repaired the dollar-quote tags on `_field_work_price_cents`.
+
+Mason 2026-12-01 ("A: No, review first"): deferred constraint trigger `job_fields_refuse_worked_field_removal` refuses removing a planned field with active recorded spraying from a batch job (FIELD_PLAN_FIELD_HAS_WORK); `review_field_work_pass` refuses keep/clear on a pass whose planned field was taken off the job.

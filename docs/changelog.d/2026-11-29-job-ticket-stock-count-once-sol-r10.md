@@ -1,0 +1,6 @@
+## 2026-11-29 - Blend tickets: Undo Filing is refused when the ticket's job is already invoiced (#2679, Sol round 10)
+
+- **Fixed (HIGH):** Undo Filing could unlink a filed ticket from a job that was already invoiced; the ticket then looked unbilled and could be invoiced a second time for the same spray. The database now refuses the undo while the job has an active invoice, and Blend Ticket Detail says the job is already invoiced and must be corrected through billing (void the invoice first). A job invoice in progress finishes before the check runs.
+- **Fixed (MED):** a deleted blend ticket can no longer be filed from an old tab or browser history.
+- **Proof:** the Docker database proof now covers an invoiced job (undo refused, link and stock unchanged; works again once the invoice is cancelled), a sales rep being refused, and a deleted ticket being refused.
+- **Deferred (accepted limits, Mason 2026-11-26):** cross-device retry after a lost reply; a cycle count between filing and undo; old hand-restored pairs; a filing already running during the migration; numbers undone before rollout; the database-only rollback window; refresh-after-undo timing; the duplicate receipt lookup; the wrong-ticket check on an already-deleted record (moves no stock).

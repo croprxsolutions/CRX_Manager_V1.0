@@ -131,6 +131,10 @@ describe('Field Setup — FP-1 split versions', () => {
     expect(screen.getByRole('button', { name: /Default Billing/ })).toHaveAttribute('aria-expanded', 'true'); // still open
     expect(screen.getByRole('button', { name: /Default Billing/ }).closest('h3')).not.toBeNull(); // button inside heading, not heading inside button
     expect(screen.getByRole('button', { name: /FSA/ }).closest('h3')).not.toBeNull();
+    const fsa = screen.getByRole('button', { name: /FSA/ });
+    expect(fsa).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(fsa);
+    expect(fsa).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
     await waitFor(() => expect(calls('set_field_billing_split')).toHaveLength(1));
     const sent = calls('set_field_billing_split')[0];

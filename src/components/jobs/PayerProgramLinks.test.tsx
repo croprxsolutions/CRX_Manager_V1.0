@@ -28,7 +28,7 @@ const link = {
   ],
 };
 
-function loadedLink(row = link) {
+function loadedLink(row: Omit<typeof link, 'section_id'> & { section_id: string | null } = link) {
   return { data: [row], error: null };
 }
 
@@ -50,11 +50,11 @@ describe('paying-farm plan picker', () => {
   });
 
   it('restores the saved selection after a rejected choice disappears', async () => {
-    const picker = await tryOtherPlan('PAYER_PROGRAM_PLAN_UNAVAILABLE', {
+    await tryOtherPlan('PAYER_PROGRAM_PLAN_UNAVAILABLE', {
       ...link, options: link.options.slice(0, 1),
     });
 
-    await waitFor(() => expect(picker).toHaveValue('saved'));
+    await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('saved'));
     expect(screen.queryByRole('option', { name: 'Other plan' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save plan link' })).toBeDisabled();
     expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining('refreshed choices'));
@@ -63,13 +63,17 @@ describe('paying-farm plan picker', () => {
 
   it('discards a draft choice no longer available after refresh', async () => {
     rpc.mockResolvedValueOnce(loadedLink())
-      .mockResolvedValueOnce(loadedLink({ ...link, options: link.options.slice(0, 1) }));
+      .mockResolvedValueOnce(loadedLink({ ...link, options: link.options.slice(0, 1) }))
+      .mockResolvedValueOnce(loadedLink());
     render(<PayerProgramLinks jobId="job" actorId="actor" />);
     const picker = await screen.findByRole('combobox', { name: 'Paying Farm · North Field' });
     fireEvent.change(picker, { target: { value: 'other' } });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh plans' })));
 
-    expect(picker).toHaveValue('saved');
+    expect(screen.getByRole('combobox')).toHaveValue('saved');
+    expect(screen.getByRole('button', { name: 'Save plan link' })).toBeDisabled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh plans' })));
+    expect(screen.getByRole('combobox')).toHaveValue('saved');
     expect(screen.getByRole('button', { name: 'Save plan link' })).toBeDisabled();
   });
 
@@ -102,6 +106,20 @@ describe('paying-farm plan picker', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save plan link' })).toBeEnabled());
     expect(picker).toHaveValue('other');
     expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining('Try again'));
+  });
+
+  it('prevents refreshing or editing another row during a save', async () => {
+    rpc.mockResolvedValueOnce({
+      data: [link, { ...link, payer_id: 'another', payer_name: 'Another Farm' }], error: null,
+    }).mockImplementationOnce(() => new Promise(() => {}));
+    render(<PayerProgramLinks jobId="job" actorId="actor" />);
+    const picker = await screen.findByRole('combobox', { name: 'Paying Farm · North Field' });
+    fireEvent.change(picker, { target: { value: 'other' } });
+    fireEvent.submit(picker.closest('form')!);
+
+    expect(screen.getByRole('button', { name: 'Refresh plans' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Another Farm · North Field' })).toBeDisabled();
+    expect(rpc).toHaveBeenCalledTimes(2);
   });
 
   it('can link and then remove a saved plan through the same picker', async () => {

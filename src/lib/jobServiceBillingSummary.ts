@@ -12,9 +12,9 @@ export interface ApplicationServiceBilling {
 export async function loadApplicationServiceBilling(
   serviceId: string,
 ): Promise<{ available: boolean; billing: ApplicationServiceBilling | null }> {
-  const read = await readApplicationServiceBilling([serviceId]);
-  const row = read.byServiceId.get(serviceId);
-  if (!read.available || !row) return { available: false, billing: null };
+  const read = await readApplicationServiceBilling([serviceId]).catch(() => null);
+  const row = read?.byServiceId.get(serviceId);
+  if (!read?.available || !row) return { available: false, billing: null };
   return {
     available: true,
     billing: { billsCustomer: row.billsCustomer, outsideCompanyName: row.outsideVendorName },

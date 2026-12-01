@@ -39,6 +39,12 @@ describe('application service billing details', () => {
     await expect(loadApplicationServiceBilling('service-1')).resolves.toEqual({ available: false, billing: null });
   });
 
+  it('fails soft when the read throws', async () => {
+    mockFrom.mockImplementation(() => { throw new Error('network down'); });
+    await expect(loadApplicationServiceBilling('service-1')).resolves.toEqual({ available: false, billing: null });
+    mockFrom.mockReset();
+  });
+
   it('reads the selected service billing and outside company details', async () => {
     mockFrom.mockReturnValue(resultChain({
       data: [{ id: 'service-1', bills_customer: true, outside_vendor_id: 'vendor-1', outside_vendor: { name: 'Spray Partner' } }],

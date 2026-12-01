@@ -25,6 +25,8 @@
  *               BELOW_COST_ADMIN_REQUIRED).
  *  10 no cost   Herbicide's catalog cost becomes NULL; the admin changes only the Adjuvant: saves, $36.47 kept (before:
  *               COST_BASIS_REQUIRED).
+ *  11 Q-B      A line with cost_per_unit 0 and a 3647 cents snapshot: an edit of another line keeps 3647 and sets $36.47
+ *               (before: $41.47). A rush line still waiting for a price, priced by an edit: today's $41.47, every phase.
  *   9 guards    price_order on a rush order takes today's $41.47; Cancel Remaining after a partial delivery keeps
  *               $36.47; a line with an old zero cost takes today's $41.47 on an edit. Same in every phase.
  * Plus the A1 smoke chain (fails before, passes after) and every registered chain covering the order-edit and below-cost
@@ -194,6 +196,10 @@ function runAll(phase) {
     .map((k) => [k, booking(t(k))]));
   b.untouched = booking(t('untouched'), 40);
   b.zerorep = booking(t('zerorep'), 40);
+  b.snapshot = booking(t('snapshot'));
+  // Q-B: a rush line still waiting for a price, made while Herbicide costs $36.47 (its snapshot is 3647).
+  const rushEarly = JSON.parse(ok(as(ADMIN, `SELECT public.create_rush_order('${customer}', ${lit([{ product_id: P.herb, qty: 4 }])},
+    '[A1] rush early', NULL, '${ADMIN}', 'a1-rush-early-${t('rush')}');`), 'early rush order').split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{')).at(-1));
   const out = { converted: line(b.mason.herb) };
   setCost(P.herb, '41.47', t('rise'));
 
@@ -264,8 +270,16 @@ function runAll(phase) {
     psql(`BEGIN; SET LOCAL session_replication_role = replica;
       UPDATE public.order_items SET cost_per_unit = 0, cost_at_time_cents = NULL WHERE id = '${b.zerorep.herb}'; COMMIT;`);
     const zeroRep = edit(REP, b.zerorep, t('zerorep'), setLine(b.zerorep.adj, { total_units_needed: 25 }));
+    // Q-B (Taha, 1 Dec): a line with no dollar cost but a valid cents snapshot keeps the snapshot on an edit...
+    psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.order_items SET cost_per_unit = 0 WHERE id = '${b.snapshot.herb}'; COMMIT;`);
+    const snapshot = edit(ADMIN, b.snapshot, t('snapshot'), setLine(b.snapshot.adj, { total_units_needed: 25 }));
+    // ...except a rush line still waiting for a price: priced on an edit, it takes today's cost.
+    const rushPendingLine = scalar(`SELECT id FROM public.order_items WHERE order_id = '${rushEarly.order_id}';`);
+    const rushPending = edit(ADMIN, { order: rushEarly.order_id }, t('rush-pending'), setLine(rushPendingLine, { price_per_unit: 50 }));
     out.guards = { priced: priced.status === 0 ? 'priced' : err(priced), rush: line(rushLine),
       cancel: cancel.status === 0 ? 'closed' : err(cancel), cancelled: line(b.cancel.herb), zero, zeroLine: line(b.zero.herb), zeroRep,
+      snapshot, snapshotLine: line(b.snapshot.herb), rushPending, rushPendingLine: line(rushPendingLine),
       closedOrder: scalar(`SELECT status || '/' || (SELECT trim_scale(sum(quantity_remaining)) FROM public.order_items WHERE order_id = '${b.cancel.order}')
         FROM public.orders WHERE id = '${b.cancel.order}';`) };
   }
@@ -293,6 +307,7 @@ function show(label, r) {
   console.log(`[a1] ${label} 7 deliver: ${e(r.deliver.r)}; invoice cost ${r.deliver.invoiced}; re-save ${r.deliver.resave} -> ${r.deliver.resaved}`);
   console.log(`[a1] ${label} 8 commission: $${r.mason.after.commission} (was $${r.mason.before.commission})`);
   console.log(`[a1] ${label} 9 guards: price_order ${r.guards.priced} at $${r.guards.rush.cost}; Cancel Remaining ${r.guards.cancel}, Herbicide $${r.guards.cancelled.cost}; zero-cost line ${e(r.guards.zero)} -> $${r.guards.zeroLine.cost}; zero-cost $40.00 line (rep) ${e(r.guards.zeroRep)}`);
+  console.log(`[a1] ${label} 11 Q-B: $0 line with a 3647 snapshot ${e(r.guards.snapshot)} -> $${r.guards.snapshotLine.cost} (${r.guards.snapshotLine.cents}); pending rush line priced on an edit ${e(r.guards.rushPending)} -> $${r.guards.rushPendingLine.cost} (${r.guards.rushPendingLine.cents})`);
 }
 
 /** What every phase shares (new lines, swaps, price_order, bookkeeping, the rep's refusal). */
@@ -311,6 +326,10 @@ function assertSame(r, when) {
   assert.equal(r.deliver.resaved, r.deliver.invoiced, `${when}: a note-only re-save keeps the invoiced cost`);
   assert.deepEqual([r.guards.priced, r.guards.rush.cost, r.guards.rush.cents], ['priced', '41.47', 4147], `${when}: price_order takes today's cost (Q2)`);
   assert.deepEqual([r.guards.cancel, r.guards.cancelled.cost, r.guards.cancelled.cents], ['closed', '36.47', 3647], `${when}: Cancel Remaining keeps the cost`);
+  assert.equal(r.guards.snapshot.ok, true, `${when}: snapshot edit ${r.guards.snapshot.error}`);
+  assert.equal(r.guards.rushPending.ok, true, `${when}: pending rush edit ${r.guards.rushPending.error}`);
+  assert.deepEqual([r.guards.rushPendingLine.cost, r.guards.rushPendingLine.cents], ['41.47', 4147],
+    `${when}: a rush line waiting for a price takes today's cost when an edit prices it (Q-B exception)`);
   assert.match(r.guards.zeroRep.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: an old zero-cost line filled with today's cost is judged`);
   assert.equal(r.guards.closedOrder, 'fulfilled/0', `${when}: Cancel Remaining closed the order with nothing remaining`);
   assert.deepEqual([r.mason.after.commission_amount, r.mason.after.commission], [r.mason.after.total_profit, r.mason.after.total_profit],
@@ -331,6 +350,7 @@ function assertBroken(r, when) {
   assert.equal(r.deliver.invoiced, 4147, `${when}: the invoice bills the re-costed line`);
   assert.match(r.drop.resave.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: the approved line is judged again on the rep's save`);
   assert.match(r.nocost.r.error ?? '', /^COST_BASIS_REQUIRED:/, `${when}: an unusable catalog cost stops every edit`);
+  assert.deepEqual([r.guards.snapshotLine.cost, r.guards.snapshotLine.cents], ['41.47', 4147], `${when}: a $0 line is re-costed despite its snapshot`);
   assertSame(r, when);
 }
 function assertFixed(r) {
@@ -352,6 +372,8 @@ function assertFixed(r) {
   assert.equal(r.drop.resave.ok, true, `an approved line saved back unchanged is not re-judged: ${r.drop.resave.error}`);
   assert.equal(r.nocost.r.ok, true, `a kept line needs no catalog cost: ${r.nocost.r.error}`);
   assert.deepEqual([r.nocost.herb.cost, r.nocost.herb.cents], ['36.47', 3647]);
+  assert.deepEqual([r.guards.snapshotLine.cost, r.guards.snapshotLine.cents], ['36.47', 3647],
+    'Q-B: a $0 line with a valid 3647 snapshot keeps it, and its dollar cost is set from it');
   assertSame(r, 'AFTER');
 }
 

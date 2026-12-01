@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest';
+import { earlyPayLine, earlyPayMatch, earlyPayPdfLines, earlyPayTotal, formatEarlyPayDate } from './earlyPay';
+
+// CS-2026-0037: $1,237.00 owed, $24.74 off if paid in full by Dec 11, 2026 (M5, the approved mockup).
+const base = { invoiceType: 'chemical_sale', balanceCents: 123700, offerCents: 2474, discountDate: '2026-12-11', paymentDate: '2026-12-09' };
+
+describe('earlyPayLine (Record Payment, one line per invoice)', () => {
+  it('offers the discounted amount when nothing is allocated', () => {
+    expect(earlyPayLine({ ...base, allocatedCents: 0, unallocatedCents: 200000 }))
+      .toEqual({ kind: 'offer', offerCents: 2474, discountDate: '2026-12-11', fillCents: 121226, canFill: true });
+  });
+  it('says the check is used up when Fill would over-allocate', () => {
+    expect(earlyPayLine({ ...base, allocatedCents: 0, unallocatedCents: 0 })).toMatchObject({ kind: 'offer', canFill: false });
+  });
+  it('is filled when the allocation is exactly the discounted amount', () => {
+    expect(earlyPayLine({ ...base, allocatedCents: 121226, unallocatedCents: 0 }))
+      .toEqual({ kind: 'filled', offerCents: 2474, filledCents: 121226 });
+  });
+  it('warns on a near miss and on paying the full price', () => {
+    expect(earlyPayLine({ ...base, allocatedCents: 123000, unallocatedCents: 0 }))
+      .toEqual({ kind: 'near_miss', offerCents: 2474, owingCents: 700, fillCents: 121226, toPrepayCents: 1774 });
+    expect(earlyPayLine({ ...base, allocatedCents: 123700, unallocatedCents: 0 }))
+      .toMatchObject({ kind: 'near_miss', owingCents: 0, toPrepayCents: 2474 });
+  });
+  it('names the rest on a part payment', () => {
+    expect(earlyPayLine({ ...base, allocatedCents: 50000, unallocatedCents: 0 }))
+      .toEqual({ kind: 'part', restCents: 71226, discountDate: '2026-12-11' });
+  });
+  it('ends when the payment date is after the discount date', () => {
+    expect(earlyPayLine({ ...base, paymentDate: '2026-12-12', allocatedCents: 121226, unallocatedCents: 0 }))
+      .toEqual({ kind: 'ended', discountDate: '2026-12-11', paymentDate: '2026-12-12' });
+    expect(earlyPayLine({ ...base, paymentDate: '2026-12-11', allocatedCents: 0, unallocatedCents: 999999 }).kind).toBe('offer');
+  });
+  it('shows nothing without a usable offer or on another invoice type', () => {
+    expect(earlyPayLine({ ...base, offerCents: 0, allocatedCents: 0, unallocatedCents: 0 }).kind).toBe('none');
+    expect(earlyPayLine({ ...base, discountDate: null, allocatedCents: 0, unallocatedCents: 0 }).kind).toBe('none');
+    expect(earlyPayLine({ ...base, invoiceType: 'field_application', allocatedCents: 0, unallocatedCents: 0 }).kind).toBe('none');
+    // An offer equal to the balance left can no longer be reached by a payment.
+    expect(earlyPayLine({ ...base, balanceCents: 2474, allocatedCents: 0, unallocatedCents: 9999 }).kind).toBe('none');
+  });
+});
+
+describe('earlyPayMatch and earlyPayTotal', () => {
+  const rows = [
+    { id: 'a', number: 'CS-2026-0029', ...base, offerCents: 0, allocatedCents: 0 },
+    { id: 'b', number: 'CS-2026-0037', ...base, allocatedCents: 64000 },
+  ];
+  it('finds the one invoice the check pays in full with its discount, unless already filled', () => {
+    expect(earlyPayMatch(121226, rows)).toEqual({ id: 'b', number: 'CS-2026-0037', fillCents: 121226 });
+    expect(earlyPayMatch(121226, [{ ...rows[1], allocatedCents: 121226 }])).toBeNull();
+    expect(earlyPayMatch(121226, [{ ...rows[1], paymentDate: '2026-12-12' }])).toBeNull();
+    expect(earlyPayMatch(100, rows)).toBeNull();
+  });
+  it('totals the discounts the filled rows will take', () => {
+    expect(earlyPayTotal([{ ...rows[1], allocatedCents: 121226 }, rows[0]])).toBe(2474);
+  });
+});
+
+describe('PDF wording', () => {
+  it('offers before payment, ends after the date, names the discount once taken', () => {
+    const d = { offerCents: 2474, discountDate: '2026-12-11', balanceCents: 123700, takenCents: 0, takenOn: null };
+    expect(earlyPayPdfLines(d, '2026-12-09')).toEqual({ note: 'Early-pay discount: $24.74 if paid in full by 12/11/2026 (pay $1,212.26).', row: null });
+    expect(earlyPayPdfLines(d, '2026-12-12')).toEqual({ note: 'Early-pay discount ended 12/11/2026.', row: null });
+    expect(earlyPayPdfLines({ ...d, balanceCents: 0, takenCents: 2474, takenOn: '2026-12-09' }, '2026-12-20'))
+      .toEqual({ note: null, row: { label: 'Early-pay discount (paid 12/9, by 12/11)', cents: 2474 } });
+    expect(earlyPayPdfLines({ ...d, offerCents: 0, discountDate: null }, '2026-12-09')).toEqual({ note: null, row: null });
+  });
+  it('formats dates for screens', () => {
+    expect(formatEarlyPayDate('2026-12-11')).toBe('Dec 11, 2026');
+  });
+});

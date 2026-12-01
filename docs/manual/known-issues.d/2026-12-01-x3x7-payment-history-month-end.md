@@ -13,3 +13,8 @@ Left as is, both screens alike: a Record Payment always has a payment date (vali
 the migration refuses to apply while any row breaks that, and the NOT VALID check `payments_amount_whole_cents_20270410`
 refuses new ones; nothing is rewritten. Payment History reads all dates on every load
 (measured about 285-450 ms for 6,128 rows); if history grows past that, it can ask for the shown dates only.
+
+**Accepted by Taha, 1 Dec (Sol round 5 HIGH):** Month-End's "N payments, less M returned checks ($X)" line reads the
+returned-checks total as a browser number, so it can be off by a cent only above $90 trillion of returned checks in one
+month (2^53 cents). Month-End's other figures have shared this limit since before X3/X7. Payment History adds its own
+totals in exact (bigint) cents.

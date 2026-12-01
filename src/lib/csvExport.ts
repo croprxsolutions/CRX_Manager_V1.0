@@ -68,7 +68,7 @@ export function fmtCSV(n: unknown): string {
 
 /**
  * Whole cents as exact dollars ("1234.56", "-1000.00"): integer arithmetic only, never floating-point dollars. Takes a
- * bigint, a whole number a browser holds exactly, or a string of digits; empty is 0.00. Anything else is refused
+ * bigint, a whole number a browser holds exactly, or a string of digits; empty (null or '') is 0.00. Anything else is refused
  * loudly rather than written as a wrong amount.
  */
 export function fmtCentsCSV(cents: unknown): string {
@@ -78,7 +78,7 @@ export function fmtCentsCSV(cents: unknown): string {
 }
 
 function toBigCents(v: unknown): bigint {
-  if (v == null) return 0n;
+  if (v == null || v === '') return 0n;
   if (typeof v === 'bigint') return v;
   if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);
   if (typeof v === 'string' && /^-?\d+$/.test(v)) return BigInt(v);

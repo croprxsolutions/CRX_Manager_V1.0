@@ -9,3 +9,9 @@
 **Decision (Taha, 2026-12-01, chat, on #2817):** Payment History lists Record Payment rows only (`allocation_sets.entity_type = 'payment'`), not order or invoice allocation entries.
 **Why:** it is what makes Payment History and Month-End count the same rows (Month-End never counted the other entity types); order and invoice allocation entries still show on Customer Transactions.
 **What this forbids/implies:** do not add non-payment allocation sets back to Payment History's list, totals or CSV; plan section 4's "the table keeps its allocation_sets list" now reads "the table keeps its Record Payments list".
+
+## 2026-12-01 — Month-End's returned-checks note keeps browser-number precision (X3/X7, #2817)
+
+**Decision (Taha, 2026-12-01, chat, on #2817):** accept Sol round 5's HIGH as a known limit: Month-End's returned-checks note can lose a cent only above $90 trillion of returned checks in one month.
+**Why:** unreachable for this business; Month-End's other figures already share the same limit; Payment History adds in exact bigint cents.
+**What this forbids/implies:** no further precision work on Month-End in X3/X7; if Month-End ever needs exact cents beyond 2^53, carry them as strings or bigint end to end in a separate change.

@@ -333,7 +333,11 @@ try {
   }
   assert.equal(val(`BEGIN; INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, recorded_by)
     VALUES ('${C.E}', DATE '2026-12-01', 10.01, 'check', '${ADMIN}') RETURNING amount; ROLLBACK;`), '10.01');
-  assert.equal(val("SELECT conrelid::regclass || '|' || convalidated FROM pg_constraint WHERE conname = 'payments_amount_whole_cents_20270410';"), 'payments|false');
+  // Another table may legally reuse the constraint name: the lookup is scoped to public.payments (Sol r5 LOW 8).
+  sql("CREATE TABLE public.x3x7_same_name (a int CONSTRAINT payments_amount_whole_cents_20270410 CHECK (a > 0));");
+  assert.equal(val(`SELECT conrelid::regclass || '|' || convalidated FROM pg_constraint
+    WHERE conrelid = 'public.payments'::regclass AND conname = 'payments_amount_whole_cents_20270410';`), 'payments|false');
+  sql('DROP TABLE public.x3x7_same_name;');
   console.log('[10] whole cents: new sub-cent, NaN, infinite and over-$10-trillion writes refused (NOT VALID check on public.payments; the preflight already refused any such old row); a whole-cents write is kept');
 
   // 11. A Record Payment with no payment date cannot exist (validated CHECK allocation_sets_payment_has_date, live since

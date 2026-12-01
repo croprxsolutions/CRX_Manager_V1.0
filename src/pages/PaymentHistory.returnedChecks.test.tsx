@@ -206,6 +206,8 @@ describe('Payment History counts payments the way Month-End does (X3/X7)', () =>
     expect(allocated('12345', {})).toBe('123.45');
     expect(allocated(12345n, {})).toBe('123.45');
     expect(allocated(null, {})).toBe('0.00');
+    // A blank cell is 0.00, as before (Sol r5 LOW 6).
+    expect(allocated('', {})).toBe('0.00');
   });
 
   it('reads again when another payment lands between its two reads, so the card and the rows agree (Sol r1 HIGH 1)', async () => {

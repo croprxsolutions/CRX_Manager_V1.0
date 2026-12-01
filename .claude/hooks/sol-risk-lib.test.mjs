@@ -144,14 +144,20 @@ check("staging is frozen for agents while a release PR is open (#1838 MED 2, wid
   const list = /pulls\?base=main&state=open/;
   const run = (answers) => releaseFreezeProblem({ repo: "o/r", gh: gh(answers) });
   assert.equal(run([[list, ""]]), null, "no release PR open");
-  assert.match(run([[list, "77\n"]]), /release PR #77 .*is open.*frozen for agents/, "an open release PR freezes staging from the moment it opens, no comment needed");
-  assert.match(run([[list, "77\n78"]]), /#77, #78/, "every open release PR is named");
+  assert.match(run([[list, "77 false\n"]]), /release PR #77 .*is open.*frozen for agents/, "an open release PR freezes staging from the moment it opens, no comment needed");
+  assert.match(run([[list, "77 false\n78 false"]]), /#77, #78/, "every open release PR is named");
+  assert.equal(run([[list, "77 true\n"]]), null, "a draft release PR is not open for the freeze (Mason, 2026-11-24)");
+  assert.match(run([[list, "77 true\n78 false"]]), /release PR #78 .*is open/, "a ready release PR still freezes next to a draft");
+  assert.doesNotMatch(run([[list, "77 true\n78 false"]]), /#77/, "the draft is not named");
   assert.match(run([[list, new Error("HTTP 502")]]), /fail closed/);
   assert.match(run([[list, "77 abc"]]), /fail closed/, "an unreadable answer refuses");
-  assert.match(run([[list, "0"]]), /fail closed/, "#0 is not a PR number");
+  assert.match(run([[list, "77"]]), /fail closed/, "a missing draft flag refuses");
+  assert.match(run([[list, "77 null"]]), /fail closed/, "a null draft flag refuses");
+  assert.match(run([[list, "0 false"]]), /fail closed/, "#0 is not a PR number");
   let query = "";
   releaseFreezeProblem({ repo: "o/r", gh: (args) => { query = args.join(" "); return ""; } });
   assert.match(query, /\.head\.repo\.full_name == \.base\.repo\.full_name/, "a fork's release/next branch freezes nothing");
+  assert.match(query, /\\\(\.number\) \\\(\.draft\)/, "the query returns each release PR's draft flag");
 });
 
 check("a destructive migration no longer stops a staging merge (Mason, 2026-11-20; live still needs his yes)", () => {

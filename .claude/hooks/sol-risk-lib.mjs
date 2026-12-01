@@ -211,23 +211,25 @@ export function prApprovalProblem(text) {
 // Release freeze (#1838 MED 2; widened 2026-11-20 after #2024–#2042 and #2093): while a release PR (release/next
 // into main) is open, the "Refresh release PR" job re-cuts release/next on every staging merge, which moves the
 // release head and voids its Sol proof and Taha's "Ready to merge". So an agent merges nothing into staging while
-// one is open. Taha's and Mason's own GitHub clicks are not hooked. null when none is open; never throws; an
-// unreadable answer refuses (fail closed).
+// one is open. A draft release PR doesn't count as open (Mason, 2026-11-24): it isn't ready, so there is no proof
+// to void yet. Taha's and Mason's own GitHub clicks are not hooked. null when none is open; never throws; an
+// unreadable answer (a missing or non-boolean draft flag too) refuses (fail closed).
 export function releaseFreezeProblem({ repo, gh }) {
   const repoPath = ghApiRepoPath(repo);
   if (!repoPath) return "the pull request's repository could not be read";
   const show = (error) => sanitizeForMessage(String(error?.message || error).split(/\r?\n/)[0]);
   let numbers;
   try {
-    numbers = String(gh(["api", "--paginate", `${repoPath}/pulls?base=main&state=open&per_page=100`, "--jq", '.[] | select(.head.ref == "release/next" and .head.repo.full_name == .base.repo.full_name) | .number']))
-      .split(/\r?\n/).filter(Boolean).map((l) => (/^[1-9]\d*$/.test(l.trim()) ? Number(l) : NaN));
-    if (numbers.some((n) => !Number.isInteger(n))) throw new Error("not a PR number");
+    const rows = String(gh(["api", "--paginate", `${repoPath}/pulls?base=main&state=open&per_page=100`, "--jq", '.[] | select(.head.ref == "release/next" and .head.repo.full_name == .base.repo.full_name) | "\\(.number) \\(.draft)"']))
+      .split(/\r?\n/).filter(Boolean).map((l) => /^([1-9]\d*) (true|false)$/.exec(l.trim()));
+    if (rows.some((m) => !m)) throw new Error("not a PR number and draft flag");
+    numbers = rows.filter((m) => m[2] === "false").map((m) => Number(m[1]));
   } catch (error) {
     return `the open release PR could not be read (${show(error)}), so an open release can't be ruled out (fail closed)`;
   }
   if (!numbers.length) return null;
   const list = numbers.map((n) => `#${n}`).join(", ");
-  return `release PR ${list} (release/next into main) is open, and a staging merge now would re-cut release/next, moving the release head and voiding its Sol proof and Taha's "Ready to merge". Staging is frozen for agents until the release merges or closes; retry then (Taha or Mason may merge by hand; ship.md › Staging)`;
+  return `release PR ${list} (release/next into main) is open, and a staging merge now would re-cut release/next, moving the release head and voiding its Sol proof and Taha's "Ready to merge". Staging is frozen for agents until the release merges, closes or goes back to draft; retry then (Taha or Mason may merge by hand; ship.md › Staging)`;
 }
 
 // A destructive migration no longer stops a staging merge (Mason, 2026-11-20): staging holds test data, and

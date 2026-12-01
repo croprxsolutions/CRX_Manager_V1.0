@@ -619,6 +619,11 @@ async function prove() {
   const splitFallbackPayer = attempt(USERS.admin, `r:=public._set_field_billing_split_20270303('${X.fieldExtraIneligible}'::uuid,'2026-01-01'::date,
     ${q(JSON.stringify([{ customer_id: X.thirdCustomer, product_share_micro_pct: 100000000, application_share_micro_pct: 100000000 }]))}::jsonb,NULL,'split fallback probe','${USERS.admin}'::uuid,true);
     v:=COALESCE(public._field_work_extra_payer('${X.noteLink}'::uuid,'${X.fieldExtraIneligible}'::uuid,'2026-06-01'::date)::text,'NULL');`);
+  // If the office later plans a field that already has a saved extra, the extra stays on its stored payer's proof (rolled back).
+  const laterPlannedProof = attempt(USERS.admin, `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.noteLink}','${X.fieldExtraIneligible}',15,9);
+    ${asUser(`SELECT public.get_job_proof_data('${X.noteLink}'::uuid,'${X.otherCustomer}'::uuid) INTO r;`)} v:=r::text;`);
+  const laterPlannedOk = laterPlannedProof.startsWith('ok|')
+    && JSON.parse(laterPlannedProof.slice(3)).fields.some((f) => f.field_id === X.fieldExtraIneligible && f.acres_source === 'applied');
   const extraLoad = confirmLoad(X.extras, X.loadExtras, { product: X.productX, amount: 1, finished: 10 });
   assert.ok(extraLoad.startsWith('ok|'), extraLoad);
   const plannedExtraPass = createOnePass(X.extras, X.loadExtras, X.fieldExtraPlan, 10, 'fw22-extra-planned');
@@ -632,10 +637,10 @@ async function prove() {
   const noShareData = JSON.stringify(extraChoices).includes('customer_id') || JSON.stringify(extraChoices).includes('share') || JSON.stringify(extraChoices).includes('price');
   caseResult(8, 'extra-field payer eligibility, spray-date fallback, note-only and office link',
     'eligible current payer group field attaches; no split on spray date stores field owner B for an office-linked note; a split naming no job payer stores that split payer, never NULL, so customer proof shows it to B and not job customer A; NULL link version refuses; ineligible and chained crew extras refuse',
-    `planned_split=${plannedPayerSplit}; later_split=${laterTargetSplit}; choices=${JSON.stringify(extraChoices)}; eligible=${eligiblePass.raw}; eligible_stored=${eligibleStored}; ineligible=${ineligiblePass}; note=${notePass.raw}; null_link_version=${nullLinkVersion}; office_link=${officeLink}; linked=${linkedExtra}; owner_proof=${JSON.stringify(linkedCustomerProof.fields)}; job_customer_proof=${JSON.stringify(nonPayerProof.fields)}; chained=${chainedExtra}; split_fallback_payer=${splitFallbackPayer}; load=${extraLoad}; planned=${plannedExtraPass.raw}; segmented_extra=${eligiblePassWithSegment}; close=${extraClose}; closed_fields=${JSON.stringify(extraCloseState)}; private_fields=${noShareData}`,
+    `planned_split=${plannedPayerSplit}; later_split=${laterTargetSplit}; choices=${JSON.stringify(extraChoices)}; eligible=${eligiblePass.raw}; eligible_stored=${eligibleStored}; ineligible=${ineligiblePass}; note=${notePass.raw}; null_link_version=${nullLinkVersion}; office_link=${officeLink}; linked=${linkedExtra}; owner_proof=${JSON.stringify(linkedCustomerProof.fields)}; job_customer_proof=${JSON.stringify(nonPayerProof.fields)}; chained=${chainedExtra}; split_fallback_payer=${splitFallbackPayer}; later_planned_owner_proof=${laterPlannedOk ? 'kept' : laterPlannedProof.slice(0, 300)}; load=${extraLoad}; planned=${plannedExtraPass.raw}; segmented_extra=${eligiblePassWithSegment}; close=${extraClose}; closed_fields=${JSON.stringify(extraCloseState)}; private_fields=${noShareData}`,
     eligiblePass.raw.startsWith('ok|') && eligibleStored === `${X.fieldExtraEligible}:true:${X.thirdCustomer}` && ineligiblePass.includes('FIELD_EXTRA_NOT_ELIGIBLE')
       && notePass.raw.startsWith('ok|') && nullLinkVersion.includes('FIELD_PASS_CHANGED') && officeLink.startsWith('ok|') && chainedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE')
-      && linkedExtra === `${X.fieldExtraIneligible}:true:${X.otherCustomer}` && splitFallbackPayer === `ok|${X.thirdCustomer}`
+      && linkedExtra === `${X.fieldExtraIneligible}:true:${X.otherCustomer}` && splitFallbackPayer === `ok|${X.thirdCustomer}` && laterPlannedOk
       && linkedCustomerProof.fields.some((f) => f.field_id === X.fieldExtraIneligible)
       && !nonPayerProof.fields.some((f) => f.field_id === X.fieldExtraIneligible)
       && extraChoices.some((v) => v.field_id === X.fieldExtraEligible) && !extraChoices.some((v) => v.field_id === X.fieldExtraIneligible)
@@ -784,6 +789,9 @@ async function prove() {
   const missingDisposition = refuseRpc(FIELD_APP,
     savePass(X.gauge, passPayload({ field: X.fieldGauge, acres: 2, segments: [saveSegment(X.loadGauge, 2)] }),
       'fw22-gauge-missing-disposition', null, null, gaugeNoDisposition), 'FIELD_LOAD_LEFTOVER_INVALID');
+  const infiniteTach = refuseRpc(FIELD_APP,
+    savePass(X.gauge, { ...passPayload({ field: X.fieldGauge, acres: 2, segments: [saveSegment(X.loadGauge, 2)] }), beginning_tach: 'Infinity' },
+      'fw22-gauge-infinite-tach'), 'FIELD_WORK_NUMBER_INVALID');
   const nanWeather = refuseRpc(FIELD_APP,
     savePass(X.gauge, passPayload({ field: X.fieldGauge, acres: 2, segments: [saveSegment(X.loadGauge, 2)], start_weather: { temp_f: 'NaN' } }),
       'fw22-gauge-nan-weather'), 'FIELD_WORK_NUMBER_INVALID');
@@ -796,10 +804,10 @@ async function prove() {
   const segmentsKept = scalar(`SELECT count(*) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id='${gaugePass.result.record_id}';`);
   caseResult(13, 'gauge and pass save atomically and exact retry returns the same result',
     'NaN leftover gallons, a missing disposition and NaN weather refuse without a pass, segment, or load update; an edit omitting segments refuses and keeps the segment; valid gauge/pass records leftover ran_dry for observed revision; retry replays identical result',
-    `invalid_gauge=${invalidGauge}; invalid_writes=${invalidGaugeWrites}; pass=${gaugePass.raw}; retry_equal=${gaugeReplay === gaugePass.raw}; load=${gaugeState}; missing_disposition=${missingDisposition}; nan_weather=${nanWeather}; edit_without_segments=${editWithoutSegments}; segments_kept=${segmentsKept}`,
+    `invalid_gauge=${invalidGauge}; invalid_writes=${invalidGaugeWrites}; pass=${gaugePass.raw}; retry_equal=${gaugeReplay === gaugePass.raw}; load=${gaugeState}; missing_disposition=${missingDisposition}; nan_weather=${nanWeather}; infinite_tach=${infiniteTach}; edit_without_segments=${editWithoutSegments}; segments_kept=${segmentsKept}`,
     invalidGauge.includes('FIELD_WORK_NUMBER_INVALID') && invalidGaugeWrites === '0:0:null:true'
       && gaugePass.raw.startsWith('ok|') && gaugeReplay === gaugePass.raw && gaugeState === `ran_dry:${gaugeRev}`
-      && missingDisposition.includes('FIELD_LOAD_LEFTOVER_INVALID') && nanWeather.includes('FIELD_WORK_NUMBER_INVALID')
+      && missingDisposition.includes('FIELD_LOAD_LEFTOVER_INVALID') && nanWeather.includes('FIELD_WORK_NUMBER_INVALID') && infiniteTach.includes('FIELD_WORK_NUMBER_INVALID')
       && editWithoutSegments.includes('FIELD_PASS_SEGMENTS_REQUIRED') && segmentsKept === '1');
 
   // 14. Legacy JAR, JARF, crew, segment, and save RPC paths are fenced for batch jobs.

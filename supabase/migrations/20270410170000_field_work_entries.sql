@@ -696,7 +696,7 @@ BEGIN
         LEFT JOIN LATERAL (SELECT bool_or(true) AS any_pass,
           sum(CASE WHEN r.review_decision IS DISTINCT FROM 'removed' THEN rf.applied_acres ELSE 0 END) AS active_acres
           FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
-          WHERE r.job_id=p_job_id AND rf.field_id=f.id) passes ON true
+          WHERE r.job_id=p_job_id AND rf.field_id=f.id AND NOT rf.extra_field) passes ON true
         LEFT JOIN LATERAL (SELECT COALESCE(c.acres_closed,0)>=COALESCE(jf.acres_to_treat,0) AS fully_closed
           FROM public.field_job_acre_closures c WHERE c.job_id=p_job_id AND c.field_id=f.id
           ORDER BY c.closed_at DESC,c.id DESC LIMIT 1) closures ON true
@@ -716,7 +716,7 @@ BEGIN
           JOIN public.fields f ON f.id=rf.field_id
         WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND rf.extra_field AND rf.field_id IS NOT NULL
           AND (p_customer_id IS NULL OR rf.extra_added_under_customer_id=p_customer_id)
-          AND NOT EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=f.id)
+          -- A saved extra keeps its stored payer even if the office later adds the field to the plan.
         GROUP BY f.id,f.field_name,f.county,f.state,f.centroid,f.boundary_geom,f.boundary
       ) rows
     ) fields;
@@ -954,7 +954,7 @@ BEGIN
       NULLIF(p_pass#>>'{end_weather,time}','')::time,public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,temp_f}','')),
       NULLIF(p_pass#>>'{end_weather,wind_direction}',''),public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,wind_mph}','')),
       public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,humidity_pct}','')),NULLIF(p_pass#>>'{end_weather,source}',''),
-      NULLIF(p_pass->>'beginning_tach','')::numeric,NULLIF(p_pass->>'end_tach','')::numeric)
+      public._field_work_parse_finite_numeric(NULLIF(p_pass->>'beginning_tach','')),public._field_work_parse_finite_numeric(NULLIF(p_pass->>'end_tach','')))
     RETURNING id INTO v_record_id;
   ELSE
     v_record_id := p_record_id;
@@ -972,7 +972,7 @@ BEGIN
       end_weather_time=NULLIF(p_pass#>>'{end_weather,time}','')::time,end_temp_f=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,temp_f}','')),
       end_wind_direction=NULLIF(p_pass#>>'{end_weather,wind_direction}',''),end_wind_mph=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,wind_mph}','')),
       end_humidity_pct=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,humidity_pct}','')),end_weather_source=NULLIF(p_pass#>>'{end_weather,source}',''),
-      beginning_tach=NULLIF(p_pass->>'beginning_tach','')::numeric,end_tach=NULLIF(p_pass->>'end_tach','')::numeric,
+      beginning_tach=public._field_work_parse_finite_numeric(NULLIF(p_pass->>'beginning_tach','')),end_tach=public._field_work_parse_finite_numeric(NULLIF(p_pass->>'end_tach','')),
       entry_version=entry_version+1,
       review_decision=CASE WHEN v_current_field IS DISTINCT FROM v_field_id OR v_current_date IS DISTINCT FROM v_spray_date
                                   OR v_current_acres IS DISTINCT FROM v_acres THEN NULL ELSE review_decision END,
@@ -1212,6 +1212,12 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_remaining_acres',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  -- Re-check scope under the job lock: a plan edit may have removed the field while we waited.
+  IF NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=p_job_id AND field_id=p_field_id)
+    AND NOT EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND f.extra_field AND r.review_decision IS DISTINCT FROM 'removed') THEN
+    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_FIELD: This field is not in the job close scope.';
+  END IF;
   INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by)
     VALUES(p_job_id,p_field_id,p_acres,btrim(p_reason),v_actor) RETURNING id INTO v_id;
   v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'field_id',p_field_id,'closure_id',v_id,'acres_closed',p_acres);

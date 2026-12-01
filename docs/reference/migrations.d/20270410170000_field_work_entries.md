@@ -13,3 +13,5 @@ RPCs: `save_field_work_pass`, `set_field_job_done`, `review_field_work_pass`, `l
 Rollback: `scripts/smoke/field-work-entries-reverse.sql` turns `field_batch_stock_enabled` off. Keep this schema and its close path while any batch job exists; do not drop these objects. The production switch remains off until 2.5 review checks, the slice 3 billing engine, and the corrections route are live.
 
 Luna round 2 (2026-11-30): weather numbers go through the finite-number parser; a gauge without a disposition is refused; an edit omitting segments is refused (FIELD_PASS_SEGMENTS_REQUIRED); office link on a split field with no job payer stores the split payer.
+
+Luna round 3 (2026-11-30): the batch proof reader keeps a saved extra on its stored payer even if the field is later planned (planned rows count only planned passes); remaining-acre closure re-checks field scope under the job lock; tach readings use the finite-number parser; the office applied-records list shows a note-only pass's note.

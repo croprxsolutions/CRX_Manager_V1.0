@@ -92,6 +92,60 @@ ok(checkDangerousCommand("git reset --hard HEAD~1"), "hard reset blocked");
 ok(checkDangerousCommand("git checkout ."), "discard-all checkout blocked");
 ok(checkDangerousCommand("git clean -fd"), "git clean -f blocked");
 ok(checkDangerousCommand("npm test -- --no-verify"), "--no-verify blocked");
+// The flag is blocked anywhere and in any spelling the shell turns back into it;
+// the one exception is a single-quoted grep pattern that holds the text after
+// other characters (2026-11-30 retro, Mason).
+for (const command of [
+  "git commit --no-verify -m x",
+  "git -C x push --no-verify origin HEAD",
+  "git push --dry-run --no-verify origin HEAD",
+  "git push '--no-verify' origin HEAD",
+  'git commit "--no-verify" -m x',
+  "git commit --no-verify=true -m x",
+  'bash -c "git push --no-verify"',
+  "echo ok; git commit --no-verify",
+  "(git push --no-verify)",
+  "git commit -m x --no-verify",
+  // Spellings the shell turns back into the flag (Terra HIGH on 341cc1cbe).
+  'git commit --no-verify"" -m x',
+  "git commit --no-verify'' -m x",
+  'git commit --no-ver""ify -m x',
+  "git push \"--no-\"verify origin HEAD",
+  "git push $'--no-verify' origin HEAD",
+  "git commit --no-verif\\y -m x",
+  "git commit \\--no-verify -m x",
+  // A redirect or an empty expansion right after or before it (Terra HIGH on a234611a0).
+  "git commit --no-verify>out.txt -m x",
+  "git commit --no-verify$EMPTY -m x",
+  "git commit $EMPTY--no-verify -m x",
+  "git commit ${E}--no-verify -m x",
+  // The grep exception never covers a command that is not grep, nor grep running a command.
+  "x='a--no-verify'; git commit ${x#a}",
+  "grep 'a' f; git commit --no-verify",
+  `grep "$(x='a--no-verify'; git commit \${x#a})" f`,
+  "grep '--no-verify' f",
+  'grep "a--no-verify" f; git commit --no-verify',
+  "rg 'a--no-verify' docs",
+  // A comment's quote can fold later lines into the grep (Codex P1 on 8482d849e).
+  "grep 'x' f # it's\ngit commit --no-verify -m 'a--no-verify'",
+  "grep 'a--no-verify' f\ngit commit --no-verify",
+  "grep 'a--no-verify' f # note; git commit --no-verify",
+  // Quoting the splitter could misread (Codex P1 on f7924c28d).
+  "grep $'it\\'s' f; git commit --no-verify -m 'a--no-verify'",
+  "grep \"it's\" f; git commit --no-verify; echo 'a--no-verify'",
+  "grep it\\'s f; git commit --no-verify; echo 'a--no-verify'",
+  "grep 'a--no-verify' $(git commit --no-verify)",
+  "npm install --no-verify-ssl",
+  // Spans PowerShell or cmd.exe read differently (Codex P1 on 2df3c8663): a
+  // smart quote is a quote to PowerShell; cmd.exe does not quote with `'`.
+  "grep ‘a’ f; git commit --no-verify; echo 'a--no-verify'",
+  "grep 'a & git commit --no-verify & x--no-verify' f",
+  `grep -o '"command":"x--no-verify' t.jsonl`,
+]) ok(checkDangerousCommand(command), `--no-verify blocked: ${command}`);
+for (const command of [
+  "cd /c/x; cat note.md; grep -o 'command.{0,200}x--no-verify.{0,120}' t.jsonl | head -3",
+  "grep -rln 'never-use--no-verify-here' docs | head",
+]) ok(!checkDangerousCommand(command), `--no-verify in a grep pattern allowed: ${command}`);
 ok(checkDangerousCommand("rm -rf src"), "rm -rf src blocked");
 ok(checkDangerousCommand("rm -rf supabase"), "rm -rf supabase blocked");
 ok(checkDangerousCommand("git add file.txt .env"), "staging .env blocked");

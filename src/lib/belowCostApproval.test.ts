@@ -111,7 +111,7 @@ describe('parseBelowCostApprovalError', () => {
 describe('withBelowCostReason', () => {
   it('uses the exact wrapper-specific reason transport', () => {
     expect(withBelowCostReason('create_direct_order', { p_notes: 'Deliver south' }, ' price match '))
-      .toEqual({ p_notes: 'Deliver south\nBelow-cost approved: price match' });
+      .toEqual({ p_notes: 'Deliver south', p_below_cost_reason: ' price match ' });
     expect(withBelowCostReason('update_order_items', { p_items: [{ id: 'line-1' }] }, 'approved'))
       .toEqual({ p_items: [{ id: 'line-1', below_cost_reason: 'approved' }] });
     expect(withBelowCostReason('save_quote', { p_sections: [{ section_name: 'A' }] }, 'approved'))
@@ -135,14 +135,14 @@ describe('reasonBoundToShownList (#2617)', () => {
   });
 });
 
-describe('order-note approval line (#2617, contract item 21)', () => {
-  it('replaces every older approval line, so the database reads only the fresh one', () => {
+describe('order-note approval line (#2617, #2742)', () => {
+  it('sends the marked reason in its own argument and never in the notes reps read', () => {
     const notes = 'Deliver Tuesday\nBelow-cost approved: old unmarked reason\nGate code 12\n  Below-cost approved: older still';
-    const sent = withBelowCostReason('create_direct_order', { p_notes: notes }, 'new reason [shown:0123456789abcdef0123456789abcdef]');
-    // The fingerprint never goes into notes reps can read (Sol round 1): these two paths stay unbound.
-    expect(sent.p_notes).toBe('Deliver Tuesday\nGate code 12\nBelow-cost approved: new reason');
-    const lines = sent.p_notes.split('\n').filter((line) => line.trimStart().startsWith('Below-cost approved:'));
-    expect(lines).toHaveLength(1);
+    const marked = 'new reason [shown:0123456789abcdef0123456789abcdef]';
+    for (const operation of ['create_direct_order', 'bulk_import_order'] as const) {
+      expect(withBelowCostReason(operation, { p_notes: notes }, marked))
+        .toEqual({ p_notes: 'Deliver Tuesday\nGate code 12', p_below_cost_reason: marked });
+    }
   });
 
   it('keeps the shown marker on every other transport', () => {
@@ -153,8 +153,8 @@ describe('order-note approval line (#2617, contract item 21)', () => {
 
   it('treats a lone carriage return as a line end, as PostgreSQL does', () => {
     expect(stripBelowCostApprovalNote('Gate 12\rBelow-cost approved: stale\rCall first')).toBe('Gate 12\nCall first');
-    expect(withBelowCostReason('bulk_import_order', { p_notes: 'Gate 12\r\nBelow-cost approved: stale' }, 'fresh').p_notes)
-      .toBe('Gate 12\nBelow-cost approved: fresh');
+    expect(withBelowCostReason('bulk_import_order', { p_notes: 'Gate 12\r\nBelow-cost approved: stale' }, 'fresh'))
+      .toEqual({ p_notes: 'Gate 12', p_below_cost_reason: 'fresh' });
   });
 
   it('drops an older approval line from the first send too, so it cannot approve before any prompt', () => {
@@ -165,9 +165,9 @@ describe('order-note approval line (#2617, contract item 21)', () => {
     expect(withBelowCostReason('save_invoice', { p_items: [] }, null)).toEqual({ p_items: [] });
   });
 
-  it('writes only the approval line when the notes held nothing else', () => {
-    expect(withBelowCostReason('bulk_import_order', { p_notes: 'Below-cost approved: stale' }, 'fresh').p_notes)
-      .toBe('Below-cost approved: fresh');
+  it('leaves the notes empty when they held only an older approval line', () => {
+    expect(withBelowCostReason('bulk_import_order', { p_notes: 'Below-cost approved: stale' }, 'fresh'))
+      .toEqual({ p_notes: null, p_below_cost_reason: 'fresh' });
   });
 });
 

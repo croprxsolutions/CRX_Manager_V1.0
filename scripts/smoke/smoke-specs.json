@@ -20,6 +20,13 @@
       "description": "Confirmed program acreage on a migrated database. Saved passes, field and quote-season attribution, excluded ticket-only and removed plans, unchanged invoice cents, and office role boundaries. Invented records roll back.",
       "covers": ["get_program_completion"]
     },
+    "set_job_payer_program_link": {
+      "chain": "smoke-job-payer-program-links.sql",
+      "psql_only": true,
+      "area": ["regression", "security", "idempotency"],
+      "description": "Confirmed payer plan acres on a disposable migrated database. Verifies saved split eligibility, booking ownership, separate Today and Tracker access, attribution changes, exact retries, private history and rolled-back test records.",
+      "covers": ["get_job_payer_program_links", "set_job_payer_program_link", "get_payer_program_completion", "get_program_progress_summary"]
+    },
     "split_staging_fixture_stock": {
       "chain": "smoke-staging-fixture-stock-split.sql",
       "container_only": true,
@@ -1252,6 +1259,20 @@
       ],
       "area": [
         "security",
+        "regression"
+      ]
+    },
+    "order_edit_keeps_cost": {
+      "chain": "smoke-order-edit-keeps-cost.sql",
+      "container_prover": "prove-order-edit-keeps-cost-real-schema.mjs",
+      "description": "Migration 20270410100000 (A1; Mason 2026-11-25: an edit never re-costs a line). A booking with Herbicide at $36.47 (10 gal at $45.00) and Adjuvant at $5.00 is converted to an order; Herbicide's cost rises to $41.47 through the governed pricing path. Changing only the Adjuvant quantity keeps Herbicide at $36.47 (3647, profit $85.30) and the order profit and pending commission at $160.30 (it was re-costed to $41.47); editing Herbicide itself to 12 gal at $46.00 keeps $36.47 (profit $114.36); a $1.00 cost sent by the screen is ignored and a new line takes today's $3.00; a product swap takes today's cost; a rep lowering the kept line to $35.00 is refused for an admin with no cost shown. Fails before the migration; terminal rollback.",
+      "covers": [
+        "update_order_items",
+        "_enforce_below_cost_line",
+        "convert_quote_to_order"
+      ],
+      "area": [
+        "pricing",
         "regression"
       ]
     },

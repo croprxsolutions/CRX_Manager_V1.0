@@ -95,7 +95,7 @@ function listenForViewportUpdates(map: MapLibreMap, update: () => void): () => v
 function listenForPictureEvents(map: MapLibreMap, settled: MutableRefObject<(event: { sourceId?: string; tile?: unknown }) => void>) {
   map.on('sourcedata', (event) => settled.current(event));
   // "Improve this map" gets the position when it is pressed; a move listener here broke corner
-  // drags. mousedown covers middle-click and the right-click menu; click covers the keyboard.
+  // drags. mousedown covers middle-click and the right-click menu; click, contextmenu and focusin cover the keyboard.
   const setFeedbackHref = (event: Event) => {
     const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a.crx-mapbox-feedback');
     if (!link) return;
@@ -104,6 +104,9 @@ function listenForPictureEvents(map: MapLibreMap, settled: MutableRefObject<(eve
   };
   map.getContainer().addEventListener('mousedown', setFeedbackHref);
   map.getContainer().addEventListener('click', setFeedbackHref);
+  // The keyboard context menu fires contextmenu with no mouse position; Tab focus does not bubble, so use focusin.
+  map.getContainer().addEventListener('contextmenu', setFeedbackHref);
+  map.getContainer().addEventListener('focusin', setFeedbackHref);
 }
 
 interface TileWaitContext {
@@ -188,7 +191,7 @@ function useMapboxTileWait(displayedPicture: MapPicture | null, context: TileWai
       pictureSettledRef.current = () => {};
     };
   }, [displayedPicture, displayedRef, failPicture, googleIntent, mapRef, mapboxError, mapboxToken, choice, failedProviders, mapboxAvailable, googleAvailable]);
-  return { mapboxError, mapboxTileSeenRef, pictureSettledRef };
+  return { mapboxError, mapboxTileSeenRef, pictureSettledRef, usdaTiledRef };
 }
 
 export function useMapPicture({ token, googleToken, baseLayer = 'satellite', printMode = false }: UseMapPictureOptions): UseMapPictureResult {
@@ -243,7 +246,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
     setDisplayedPicture(displayedRef.current);
     setNotice(loadsGoogle ? `${PROVIDER_NAMES[failed]} picture unavailable — loading Google` : fallbackNotice.current);
   }, [googleAvailable, mapboxAvailable, stopWatching]);
-  const { mapboxError, mapboxTileSeenRef, pictureSettledRef } = useMapboxTileWait(displayedPicture, { displayedRef, mapRef, failPicture, googleIntent, mapboxToken, choice, failedProviders, mapboxAvailable, googleAvailable });
+  const { mapboxError, mapboxTileSeenRef, pictureSettledRef, usdaTiledRef } = useMapboxTileWait(displayedPicture, { displayedRef, mapRef, failPicture, googleIntent, mapboxToken, choice, failedProviders, mapboxAvailable, googleAvailable });
 
   const pictureReady = useCallback((provider: PictureProvider) => { if (provider === 'google') renewedGoogle.current = false; }, []);
 
@@ -330,15 +333,16 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
     if (event.sourceId === GOOGLE_PICTURE_SOURCE_ID) return onGoogleTileError(event.error);
     if (event.sourceId === 'crx-usda-picture') {
       if (displayedRef.current !== 'usda' || ((googleAvailable || mapboxAvailable) && !isUsdaRequestFailure(event.error))) return;
+      // A past USDA success must not hide a later hang: cached tiles can no longer be trusted.
+      usdaTiledRef.current = false;
       if (recordRecentError(usdaErrorsRef.current)) {
-        if (googleAvailable || mapboxAvailable) failPicture('usda');
-        else setNotice(USDA_UNAVAILABLE_NOTICE);
+        if (googleAvailable || mapboxAvailable) failPicture('usda'); else setNotice(USDA_UNAVAILABLE_NOTICE);
       }
       return;
     }
     // Any 3 Mapbox errors inside a rolling 10 s window, before or after load, while Mapbox is shown.
     if (isActiveMapboxError(event, displayedRef.current, mapboxTileSeenRef.current)) mapboxError(recordRecentError(mapboxErrorsRef.current));
-  }, [failPicture, googleAvailable, mapboxAvailable, mapboxError, mapboxTileSeenRef, onGoogleTileError]);
+  }, [failPicture, googleAvailable, mapboxAvailable, mapboxError, mapboxTileSeenRef, onGoogleTileError, usdaTiledRef]);
 
   const selectPicture = useCallback((picture: MapPicture) => {
     if (printMode || (picture === 'google' ? !googleAvailable : picture !== 'usda' && !mapboxAvailable)) return;

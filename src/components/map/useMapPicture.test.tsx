@@ -114,6 +114,23 @@ describe('useMapPicture', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('does not let a past USDA success hide a later USDA hang after a USDA error', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, deliverUsdaTile, deliverTile } = fakeMap('pk.test');
+      map.isSourceLoaded.mockReturnValue(true);
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => deliverUsdaTile());
+      act(() => { for (let i = 0; i < 2; i++) result.current.onError({ sourceId: 'crx-usda-picture', error: { status: 503 } }); });
+      act(() => result.current.selectPicture('satellite'));
+      act(() => deliverTile());
+      act(() => result.current.selectPicture('usda'));
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('falls back when the initial map never loads', () => {
     vi.useFakeTimers();
     try {
@@ -168,6 +185,13 @@ describe('useMapPicture', () => {
       map.getCenter.mockReturnValue({ lng: -90, lat: 41 });
       link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 1 }));
       expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-90/41/14');
+      // Keyboard context menu and Tab focus carry no mouse click, so they refresh the link too.
+      map.getCenter.mockReturnValue({ lng: -91, lat: 42 });
+      link.dispatchEvent(new Event('contextmenu', { bubbles: true }));
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-91/42/14');
+      map.getCenter.mockReturnValue({ lng: -92, lat: 43 });
+      link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-92/43/14');
     } finally { vi.useRealTimers(); }
   });
 

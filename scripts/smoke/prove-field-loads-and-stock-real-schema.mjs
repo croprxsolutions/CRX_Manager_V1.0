@@ -1633,6 +1633,30 @@ try {
     `cancel=${filedCancel.slice(0,90)}; delete=${filedDelete.slice(0,90)}; after_undo=${cancelAfterUndo}; state=${filedJobState}`,
     filedCancel.includes('JOB_HAS_FILED_BLEND_TICKET') && filedDelete.includes('JOB_HAS_FILED_BLEND_TICKET')
       && cancelAfterUndo === 'ok|NOT REFUSED' && filedJobState === 'cancelled');
+
+  // Codex App P2 (a7487492e): a ticket linked to a cancelled or deleted batch job cannot be filed.
+  const endedTicket = u('7ec'); const deletedJob = u('7ed'); const deletedJobTicket = u('7e9');
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    INSERT INTO public.jobs (id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,created_by,stock_path,deleted_at)
+      VALUES ('${deletedJob}','FL21-CX-DELETED','${C.customer}',current_date,'scheduled','${USERS.applicator}','${C.vehicle}',100,'${USERS.admin}','batch',now());
+    INSERT INTO public.blend_tickets (id,ticket_number,uploaded_by,customer_id,status,review_status,ticket_date,job_id,applicator_name,total_acres,total_volume,total_volume_unit) VALUES
+      ('${endedTicket}','FL21-BT-CX-CANCELLED','${USERS.admin}','${C.customer}','completed','approved',current_date,'${filedJob}','[UNDO] Applicator',1,3,'gal'),
+      ('${deletedJobTicket}','FL21-BT-CX-DELETED-JOB','${USERS.admin}','${C.customer}','completed','approved',current_date,'${deletedJob}','[UNDO] Applicator',1,3,'gal');
+    INSERT INTO public.blend_ticket_products (blend_ticket_id,product_id,product_name,quantity,unit,sequence_order) VALUES
+      ('${endedTicket}','${C.liquid}','[UNDO] Liquid Proof',3,'gal',0),
+      ('${deletedJobTicket}','${C.liquid}','[UNDO] Liquid Proof',3,'gal',0);
+    COMMIT;`);
+  const cancelledJobFiling = refused(attempt(USERS.admin,
+    `${refuse(`PERFORM public.create_application_record_from_blend_ticket('${endedTicket}'::uuid,'${USERS.admin}'::uuid,'field-cx-cancelled-job-file')`)} v:=t;`),
+    'file a ticket on a cancelled batch job', 'BATCH_JOB_ENDED');
+  const deletedJobFiling = refused(attempt(USERS.admin,
+    `${refuse(`PERFORM public.create_application_record_from_blend_ticket('${deletedJobTicket}'::uuid,'${USERS.admin}'::uuid,'field-cx-deleted-job-file')`)} v:=t;`),
+    'file a ticket on a deleted batch job', 'BATCH_JOB_ENDED');
+  const endedJobRecords = scalar(`SELECT count(*) FROM public.application_records WHERE source_type='blend_ticket' AND source_id IN ('${endedTicket}','${deletedJobTicket}');`);
+  recordCase('CX-ended-job-filing', 'a blend ticket on a cancelled or deleted batch job cannot be filed',
+    'filing refuses BATCH_JOB_ENDED for both a cancelled and a soft-deleted batch job and writes no application record',
+    `cancelled=${cancelledJobFiling.slice(0,90)}; deleted=${deletedJobFiling.slice(0,90)}; records=${endedJobRecords}`,
+    cancelledJobFiling.includes('BATCH_JOB_ENDED') && deletedJobFiling.includes('BATCH_JOB_ENDED') && endedJobRecords === '0');
   const batchLoad = JSON.parse(successful(attempt(USERS.applicator,
     `${asUser(`SELECT ${callConfirm({ load:C.loadBlendBatch, jobs:[C.blendBatch], inputs:[cInput(C.liquid,3,{job_id:C.blendBatch,job_chemical_id:C.lineBlendBatch})], key:'field-blend-load-8', finished:100 })} INTO r;`)} v:=r::text;`,
     { commit: true }), 'batch load between blend records'));

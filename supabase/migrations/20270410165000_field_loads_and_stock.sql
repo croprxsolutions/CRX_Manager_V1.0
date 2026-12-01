@@ -2242,6 +2242,11 @@ BEGIN
   IF v_ticket.deleted_at IS NOT NULL THEN
     RAISE EXCEPTION 'BLEND_TICKET_DELETED: blend ticket % was deleted; nothing was filed', p_blend_ticket_id;
   END IF;
+  -- Codex App P2 (a7487492e): the job row is locked, so a cancelled or deleted batch job cannot take a filing
+  -- whose load could then never be entered (the mirror of the cancel guard).
+  IF EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = v_job_id AND (j.status = 'cancelled' OR j.deleted_at IS NOT NULL)) THEN
+    RAISE EXCEPTION 'BATCH_JOB_ENDED: this blend ticket''s batch job was cancelled or deleted; nothing was filed';
+  END IF;
   IF v_ticket.review_status <> 'approved' THEN
     RAISE EXCEPTION 'Blend ticket must be approved. Current status: %', v_ticket.review_status;
   END IF;

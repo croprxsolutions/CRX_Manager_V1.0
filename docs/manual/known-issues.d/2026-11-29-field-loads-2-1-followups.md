@@ -105,3 +105,4 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
   - filing now locks the job before the ticket (Codex App P2), so a filing racing a ticket relink can fail one side and need a retry; nothing half-commits
   - a typo in a late leftover entry on an ended job cannot be corrected through the screens (slice 2.2 correction flow)
   - a count-stock product (`Ea`) can be entered on a load as a fraction (mixer screen should send whole items; same family as the count-unit note)
+- **Fixed here (Codex App P2 on a7487492e):** a blend ticket on a cancelled or deleted batch job can no longer be filed (`BATCH_JOB_ENDED`), the mirror of the cancel guard. Proof case `CX-ended-job-filing`.

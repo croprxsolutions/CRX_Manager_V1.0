@@ -134,7 +134,11 @@ test('isNoTransaction needs the marker alone on the first line', () => {
 test('stampProblems: new files need a valid, unique stamp newer than the base branch; existing files never change', () => {
   const base = f(['20261101000000_a', '20261222110000_future']);
   assert.deepEqual(stampProblems({ added: f(['20261223000000_new']), base, head: [...base, ...f(['20261223000000_new'])] }), []);
-  assert.match(stampProblems({ added: f(['20261201000000_old']), base, head: [...base, ...f(['20261201000000_old'])] })[0], /not newer than 20261222110000/);
+  assert.match(stampProblems({ added: f(['20261201000000_old']), base, head: [...base, ...f(['20261201000000_old'])] })[0], /not newer than 20261222110000.*npm run next-migration-stamp/);
+  // Into staging the author leaves it red: the merge captain restamps at merge (ship.md 4b).
+  const intoStaging = stampProblems({ added: f(['20261201000000_old']), base, head: [...base, ...f(['20261201000000_old'])], intoStaging: true })[0];
+  assert.match(intoStaging, /not newer than 20261222110000.*leave this red; the merge captain re-stamps at merge \(ship\.md 4b\)/);
+  assert.doesNotMatch(intoStaging, /next-migration-stamp/);
   assert.match(stampProblems({ added: f(['20261223000000_x']), base, head: [...base, ...f(['20261223000000_x', '20261223000000_y'])] })[0], /shares its stamp/);
   assert.match(stampProblems({ added: ['2026_bad.sql'], base, head: base })[0], /name must be/);
   assert.match(stampProblems({ added: [], changed: ['20261101000000_a.sql'], base, head: base })[0], /edited, renamed or deleted/);

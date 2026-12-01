@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
 
-// Whole-item follow-ups (20270314100000): on an Ea product, 0.5 typed on the stock adjustment, cycle count,
+// Whole-item follow-ups (20270412110000): on an Ea product, 0.5 typed on the stock adjustment, cycle count,
 // return and PO receiving screens is refused with the server's sentence, and a whole figure is accepted.
 const ID = (k: string) => `md5('wif-${k}')::uuid`;
 const NAME = '[WIF] Seed Bag';
@@ -38,7 +38,7 @@ COMMIT;`);
 
 test.beforeAll(() => {
   if (localSql(`SELECT count(*) FROM pg_proc WHERE proname = '_assert_whole_item_quantity'`) === '0') {
-    throw new Error('The local copy lacks 20270314100000. Rebuild it: node scripts/local-app/walkthrough.mjs rebuild.');
+    throw new Error('The local copy lacks 20270412110000. Rebuild it: node scripts/local-app/walkthrough.mjs rebuild.');
   }
   if (localSql(`SELECT count(*) FROM public.products WHERE id = ${ID('product')}`) !== '0') {
     throw new Error('Invented WIF rows are already in the local copy; if no run is going, run CLEAN from this file.');

@@ -1,4 +1,4 @@
--- Rollback for supabase/migrations/20270314100000_whole_item_quantities_followups.sql.
+-- Rollback for supabase/migrations/20270412110000_whole_item_quantities_followups.sql.
 -- Run as one transaction (psql -1). Restores #2675's trigger body (20270313003100), adjust_inventory (20270201140000)
 -- and _manual_inventory_add_replay_impl_20261015 (20261102200000), drops the four follow-up triggers and the helper.
 -- Refuses unless the three bodies are exactly the follow-up's, so it cannot overwrite later work or run twice.

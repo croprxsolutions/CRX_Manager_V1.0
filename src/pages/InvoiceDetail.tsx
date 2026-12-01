@@ -920,8 +920,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
       if (isStale()) return;
       if (epError) throw epError;
-      if (!Array.isArray(epData)) throw new Error('The early-pay read returned no list');
-      const ep = epData[0] as { offer_cents: number; discount_date: string | null; base_cents: number; rate_pct: number | string | null; taken_cents: number; taken_on: string | null } | undefined;
+      const epRows = assertRpcResult<unknown[]>(epData, 'get_invoice_early_pay');
+      if (!Array.isArray(epRows)) throw new Error('The early-pay read returned no list');
+      const ep = epRows[0] as { offer_cents: number; discount_date: string | null; base_cents: number; rate_pct: number | string | null; taken_cents: number; taken_on: string | null } | undefined;
       if (ep) {
         earlyPayView = {
           offerCents: ep.offer_cents, discountDate: ep.discount_date, baseCents: ep.base_cents,

@@ -666,8 +666,11 @@ export default function PaymentAllocation() {
     const offered = invoices.filter((inv) => invoiceIds.includes(inv.invoice_id) && (inv.discount_earned_cents ?? 0) > 0);
     if (offered.length === 0) return;
     const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: offered.map((inv) => inv.invoice_id) });
-    if (error || !Array.isArray(data) || !mountedRef.current) return;
-    setDiscountsTaken((data as Array<{ invoice_id: string; taken_cents: number }>)
+    if (error || !mountedRef.current) return;
+    let rows: Array<{ invoice_id: string; taken_cents: number }>;
+    try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
+    if (!Array.isArray(rows)) return;
+    setDiscountsTaken(rows
       .filter((d) => d.taken_cents > 0)
       .map((d) => ({ number: offered.find((inv) => inv.invoice_id === d.invoice_id)?.invoice_number ?? '', cents: d.taken_cents })));
   };

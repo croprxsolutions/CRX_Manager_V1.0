@@ -253,7 +253,7 @@ export async function notifyDamagedReceiving(
 
 /**
  * Notify admins when a customer's credit limit is exceeded by a new order.
- * Call this from NewOrder after order creation.
+ * Browser sender for Quote Builder and Quotes. New Order sends through send_direct_order_credit_notice instead.
  */
 export async function notifyCreditLimitExceeded(
   customerName: string,

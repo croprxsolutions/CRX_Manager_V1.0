@@ -738,7 +738,7 @@ export default function OfficeCockpit() {
     // Kept OUT of Promise.all: the assertRpcResult coverage checker only
     // counts `= await supabase.rpc(...)` captures (see assertRpcCoverage.test.ts).
     const morningSummaryRes = await supabase.rpc('operational_dashboard_summary');
-    const programCompletionRes = await supabase.rpc('get_program_completion');
+    const programCompletionRes = await supabase.rpc('get_program_progress_summary');
 
     const rawLapsedPlannedHolds = (lapsedPlannedHoldsRes.data || []) as RawLapsedPlannedHold[];
     const lapsedSourceIds = [...new Set(
@@ -789,20 +789,18 @@ export default function OfficeCockpit() {
     let programCompletionPct: number | null = null;
     if (!programCompletionRes.error) {
       try {
-        const programs = assertRpcResult<Array<{ completion_pct: number | string }>>(
+        const summary = assertRpcResult<{ completion_pct: number }>(
           programCompletionRes.data,
-          'get_program_completion'
+          'get_program_progress_summary'
         );
-        if (programs.length > 0) {
-          const totalPct = programs.reduce((sum, program) => sum + Math.min(Number(program.completion_pct) || 0, 100), 0);
-          programCompletionPct = Math.round(totalPct / programs.length);
-        } else {
-          programCompletionPct = 0;
+        if (!Number.isInteger(summary.completion_pct) || summary.completion_pct < 0 || summary.completion_pct > 100) {
+          throw new Error('Invalid program completion percentage');
         }
+        programCompletionPct = summary.completion_pct;
       } catch (error) {
         programCompletionValidationError = error instanceof Error
           ? error
-          : new Error('Invalid get_program_completion response');
+          : new Error('Invalid get_program_progress_summary response');
       }
     }
     let nextMorningSummary = emptyMorningSummary;

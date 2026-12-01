@@ -74,11 +74,8 @@ vi.mock('../lib/db', async () => ({
     || error?.message?.startsWith(`${code}:`) === true
     || error?.message?.startsWith(`${code} `) === true
   ),
-  RpcErrorCodes: {
-    AUTH_REQUIRED: 'AUTH_REQUIRED',
-    ACTOR_MISMATCH: 'ACTOR_MISMATCH',
-    INSUFFICIENT_ROLE: 'INSUFFICIENT_ROLE',
-  },
+  // The real codes: a partial map made unknown tokens `undefined`, so a null error "matched" them.
+  RpcErrorCodes: (await vi.importActual<typeof import('../lib/db')>('../lib/db')).RpcErrorCodes,
 }));
 const authRole = vi.hoisted(() => ({ current: 'admin' }));
 vi.mock('../contexts/AuthContext', () => ({

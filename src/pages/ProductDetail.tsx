@@ -1526,6 +1526,7 @@ export default function ProductDetail() {
               rateUnitOptions={rateUnitOptionsForProduct(unitConversions, parent.product_form, product.inventory_unit).map((uc) => uc.unit)}
               // Its edit windows offer these pick lists, so they wait for them too.
               busy={isDirty || reloadRequired || saving || !unitsReady || !categoriesReady || !timingsReady || !cropsReady}
+              onStockChanged={() => setStockReload((n) => n + 1)}
               onChanged={() => {
                 setParentReload((current) => current + 1);
                 loadRateLock();

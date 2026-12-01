@@ -1,0 +1,66 @@
+# MISSION: known-issues orchestrator
+
+One orchestrator session works through the logged follow-ups in `docs/manual/known-issues.d/`. It hands each fixable item to a worker subagent, and when a worker's PR is clean it hands the PR to the merge captain, who merges it into `staging`. Written 2026-12-01 for Mason ("built a orchestrator to use subagents to go through and fix known issues we have logged for follow ups").
+
+Launch: `/run-loop docs/loops/known-issues-orchestrator.md`, or Mason in plain words ("work through the known issues", "fix the logged follow-ups").
+
+## Driver
+
+- **Orchestrator** (this session): picks the work, writes each worker's brief, reads reports, hands clean PRs to the merge captain, reports to Mason. It never writes app code itself and never merges (Mason, 2026-11-29: the captain's thread stays clear; the orchestrator's does too).
+- **Workers**: one Agent-tool subagent per item, launched with `isolation: "worktree"` and `run_in_background: true`, on the session's model (never a cheaper one: most items touch money, field data or permissions). Each fixes one item and opens one PR.
+- **Merge captain**: the running merge-captain session (`mcp__ccd_session_mgmt__list_sessions` {"linked": true}, or ask Mason which session it is). If none is running, start one (`start_session`, fresh, brief: "merge captain for staging; follow `.claude/commands/ship.md` Step 8; READY PRs arrive from the known-issues orchestrator").
+- The next cycle starts when a worker reports, never on a timer.
+
+## Granularity
+
+One `known-issues.d/` file = one worker = one branch `ki/<slug>` from current `origin/staging` = one PR. At most **3 workers at once**, and never two on the same Area (two map items run one after the other, so they never edit the same files).
+
+## Worktree
+
+The orchestrator runs in a clean worktree on current `origin/staging` (check `git status --short --branch`; one writer per checkout). Each worker gets its own throwaway worktree from the Agent tool; it creates `ki/<slug>` there. The orchestrator's own checkout stays clean.
+
+## Cycle
+
+1. `git fetch origin` and confirm this checkout matches `origin/staging`.
+2. `npm run known-issues-queue`. It decides the lanes in code (`scripts/known-issues-queue.mjs`): only **WORK** rows are eligible. It skips accepted and fixed items, Taha's items and lanes (quotes, bookings, purchasing, chemical invoices and billing, until 2026-12-15; field, job and blend billing are Mason's and stay workable), items waiting on a Mason decision, rollouts and pilots, live-watch items, and items already in an open PR. Never hand-pick a skipped item; a wrong skip is a script fix.
+3. Take WORK rows top-down (highest severity first), skipping any whose Area matches a running worker. Launch each with the worker brief below.
+4. When a worker reports:
+   - `READY #N <sha>` → re-check the PR yourself (`npm run pr-readiness -- <N>`: open, head matches, not draft unless Sol-list); then hand it to the captain (message below) and log it.
+   - `BLOCKED <slug>: <reason>` → log it, leave the item, move on (never stall the queue on one item).
+   - `NEEDS MASON <slug>: <question>` → collect it for Mason's report; move on.
+5. Go back to step 2 until the queue has no WORK rows left that are not running, handed off, blocked or waiting on Mason.
+
+## Worker brief (fill the slug, file and title; send exactly this)
+
+> You fix one logged follow-up in CRX Manager: `<file>` ("<title>"). Read it, `AGENTS.md`, `docs/reference/coding-guidelines.md` and `.claude/commands/ship.md` first.
+> 1. `git fetch origin && git switch -c ki/<slug> origin/staging`. Confirm the problems in the file still exist in current code; drop any already fixed (say so in the PR).
+> 2. If any item needs a business decision (who pays, what customers see, whether to block or warn) or touches quotes, bookings, purchasing, chemical invoices or billing, stop and report `NEEDS MASON <slug>: <plain question + your recommended answer>` without building it. A money, stock, data, permission or lifecycle change follows `plan-contract` first.
+> 3. Fix every item at the smallest complete scope, following `ship.md` Steps 0.5–7: tests, `npx tsc --noEmit`, lint, and observed behavior (the local app or a script run, with what you ran and saw). A new migration takes `npm run next-migration-stamp` and its `docs/changelog.d/` record.
+> 4. When every item is fixed, delete the known-issues file and say so in the changelog note. Any item you leave goes back into that file with its reason, or into a new `known-issues.d/` file.
+> 5. Review per `ship.md` Step 6: Terra once for code off the Sol list; Luna until clean, then Sol once, for a Sol-list change. The `AGENTS.md` round caps apply: hitting one means `BLOCKED`.
+> 6. Commit, `git push -u origin ki/<slug>`, `gh pr create --base staging` (`--draft` for a Sol-list change), body ending in `## Follow-ups`. Never merge, never apply a migration live, never push to anyone else's branch or PR.
+> 7. Your last message is exactly one line: `READY #<N> <full head sha>`, `BLOCKED <slug>: <reason>`, or `NEEDS MASON <slug>: <question>`, then at most five lines of proof (what you ran and saw).
+
+## Hand-off to the merge captain
+
+`SendMessage` to the captain's `local_…` id, one PR per message:
+
+> `#<N> READY <full head sha> · KI <slug> · Sol-list <yes/no> · from known-issues orchestrator`. Watch it through Step 8 items 2–4b (ready, checks, comments, Taha hold, restamp) and merge into staging when its gates pass. Send me `#<N> MERGED <sha>` or `#<N> BLOCKED <reason>`.
+
+A BLOCKED reply from the captain that needs code goes back to a new worker for that PR's branch (same brief, "fix PR #N's blocker: <reason>", no new PR).
+
+## Definition of done
+
+Every WORK row is handed to the captain, merged, `BLOCKED` with a reason, or `NEEDS MASON` with a question, and the final report is sent. The report leads with the outcome: merged PRs (in staging, not live yet), PRs with the captain, blocked items with reasons, and the Mason questions, each with a recommended answer and a `NEEDS MASON - DECISION REQUIRED` line.
+
+## Delivery gate
+
+- Workers never merge; only the captain merges, and only into `staging`. Nothing goes to `main` (Taha or Mason merges releases).
+- No live migration apply, Edge Function deploy, data change or deletion from this loop. Migrations reach production only through a release, under the captain and `ship.md` Step 5.
+- Never touch Taha's PRs or lanes; never weaken a hook, gate or review to get a PR through.
+- Mason's "stop", "pause" or "hold on" halts every worker launch at once; tell running workers to stop (`TaskStop`).
+- Marathon cap: at the session-size cap, hand the orchestrator role to a fresh session with this doc, the log below and the list of running workers and captain hand-offs (`run-loop.md` › Model & Context Budget).
+
+## Log
+
+The orchestrator keeps a short log in its reply to Mason (not a file): `<slug> → worker started / READY #N / handed to captain / MERGED / BLOCKED / NEEDS MASON`.

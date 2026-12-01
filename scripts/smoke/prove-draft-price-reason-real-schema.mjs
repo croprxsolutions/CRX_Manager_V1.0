@@ -326,7 +326,9 @@ function assertBroken(r, when) {
   assert.match(r.raise41.r.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: a raise to $41.00 asks for an admin (today's $41.47)`);
   assert.match(r.down.none.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: $39.00 asks for an admin`);
   assert.match(r.admin.none.error ?? '', /^BELOW_COST_REASON_REQUIRED:.*"locked_unit_cost_cents": 4147/, `${when}: judged against today's cost`);
-  assert.deepEqual(r.admin.approvals, [[4147, 3500]], `${when}: approval logged against today's cost`);
+  // Before: the line left its order line in the rebuild, was judged on insert and again when its order line was put back.
+  assert.ok(r.admin.approvals.length >= 1 && r.admin.approvals.every(([cost, price]) => cost === 4147 && price === 3500),
+    `${when}: approval logged against today's cost: ${JSON.stringify(r.admin.approvals)}`);
   assert.equal(r.hidden.ok, true, `${when}: a raise with the reason only in its notes saves`);
   assert.match(r.back.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: putting the booked $40.00 back asks for an admin (today's $41.47)`);
 }
@@ -351,7 +353,7 @@ function assertFixed(r) {
   assert.deepEqual(r.down.logs.map((l) => [l.old, l.new, l.reason, l.impact]), [[4000, 3900, 'Damaged jugs', -1000]]);
   assert.deepEqual(r.office.logs.map((l) => l.role), ['office'], 'Office is logged as Office');
   assert.match(r.admin.none.error ?? '', /^BELOW_COST_REASON_REQUIRED:.*"locked_unit_cost_cents": 3647/, 'judged against the kept $36.47 (Q1)');
-  assert.deepEqual(r.admin.approvals, [[3647, 3500]], 'the approval is logged at the kept cost');
+  assert.deepEqual(r.admin.approvals, [[3647, 3500]], 'the approval is logged once, at the kept cost');
   assert.equal(r.admin.logs.length, 1, "the admin's price change is logged");
   assert.match(r.hidden.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'a reason only in the notes or description does not count');
   assert.equal(r.read.admin, 2, 'the admin reads the raise and the change back');

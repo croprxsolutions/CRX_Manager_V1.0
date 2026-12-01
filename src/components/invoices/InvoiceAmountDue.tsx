@@ -112,6 +112,25 @@ function CostAndMargin({ costCents, marginCents, marginPct, dirty }: NonNullable
   );
 }
 
+/** What came off the total (money in, the early-pay discount, write-offs, credit) and the balance still owed. */
+function PaidRows({ paidCents, prepayCents, earlyPayTakenCents, writtenOffCents, creditAppliedCents, balanceCents }: {
+  paidCents: number; prepayCents: number; earlyPayTakenCents: number; writtenOffCents: number; creditAppliedCents: number; balanceCents: number;
+}) {
+  return (
+    <>
+      <Row label="Paid" cents={paidCents} />
+      {prepayCents > 0 && <Row label="Prepay applied" cents={prepayCents} />}
+      {earlyPayTakenCents > 0 && <Row label="Early-pay discount" cents={earlyPayTakenCents} className="text-secondary [&>span:last-child]:text-emerald-800" />}
+      {writtenOffCents - earlyPayTakenCents > 0 && <Row label="Written off" cents={writtenOffCents - earlyPayTakenCents} />}
+      {creditAppliedCents !== 0 && <Row label="Credit applied" cents={creditAppliedCents} />}
+      <div className="flex justify-between gap-3 text-lg font-semibold text-nav-dark">
+        <span>Balance due</span>
+        <span className={`whitespace-nowrap tabular-nums ${balanceCents > 0 ? 'text-red-600' : 'text-crx-green'}`}>{fmt(balanceCents)}</span>
+      </div>
+    </>
+  );
+}
+
 /** What the invoice adds up to (products, charges, discount, tax) and what is still owed. */
 export default function InvoiceAmountDue({
   breakdown, totalCents, dirty = false, firstLabel = 'Products', writtenOffCents = 0, paidCents, prepayCents, creditAppliedCents = 0, balanceCents, admin, discountControl,
@@ -139,17 +158,8 @@ export default function InvoiceAmountDue({
         </div>
         {dirty && <p className="text-xs text-secondary">Totals update when you save</p>}
         {paidCents !== null && (
-          <>
-            <Row label="Paid" cents={paidCents} />
-            {prepayCents > 0 && <Row label="Prepay applied" cents={prepayCents} />}
-            {earlyPayTakenCents > 0 && <Row label="Early-pay discount" cents={earlyPayTakenCents} className="text-secondary [&>span:last-child]:text-emerald-800" />}
-            {writtenOffCents - earlyPayTakenCents > 0 && <Row label="Written off" cents={writtenOffCents - earlyPayTakenCents} />}
-            {creditAppliedCents !== 0 && <Row label="Credit applied" cents={creditAppliedCents} />}
-            <div className="flex justify-between gap-3 text-lg font-semibold text-nav-dark">
-              <span>Balance due</span>
-              <span className={`whitespace-nowrap tabular-nums ${balanceCents > 0 ? 'text-red-600' : 'text-crx-green'}`}>{fmt(balanceCents)}</span>
-            </div>
-          </>
+          <PaidRows paidCents={paidCents} prepayCents={prepayCents} earlyPayTakenCents={earlyPayTakenCents}
+            writtenOffCents={writtenOffCents} creditAppliedCents={creditAppliedCents} balanceCents={balanceCents} />
         )}
         {admin && <CostAndMargin {...admin} dirty={dirty} />}
         {earlyPay && <EarlyPayBlock view={earlyPay} balanceCents={balanceCents} action={earlyPayAction} />}

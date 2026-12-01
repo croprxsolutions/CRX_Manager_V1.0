@@ -34,6 +34,14 @@ function rateHundredths(text: string): number | null {
   return Number(whole) * 100 + Number(frac.padEnd(2, '0'));
 }
 
+/** Why the typed rate can't be saved (null when it can, or nothing is typed yet). */
+function offerProblem(rate: string, rateOk: boolean, offerCents: number, balanceCents: number): string | null {
+  if (!rateOk) return rate.trim() === '' ? null : 'Enter a rate above 0 and below 100, with at most two decimals.';
+  if (offerCents <= 0) return 'This rate rounds to $0.00 on this invoice.';
+  if (offerCents > balanceCents) return `The discount (${fmt(offerCents)}) is more than the balance still owed (${fmt(balanceCents)}).`;
+  return null;
+}
+
 /**
  * Admin's early-pay discount on one posted chemical-sale invoice (M5; Mason 2026-11-04: "editable on each sale").
  * The database works out the amount (set_invoice_early_pay_discount); the preview here uses the same half-up rule.
@@ -60,10 +68,10 @@ export default function EarlyPayDiscountDialog({
   // Whole cents, half up, exactly (BigInt): the database's own rule.
   const offerCents = rateOk ? Number((2n * BigInt(baseCents) * BigInt(hundredths) + 10000n) / 20000n) : 0;
   const dateOk = !!date && date >= invoiceDate;
-  const problem = !rateOk ? (rate.trim() === '' ? null : 'Enter a rate above 0 and below 100, with at most two decimals.')
-    : offerCents <= 0 ? 'This rate rounds to $0.00 on this invoice.'
-      : offerCents > balanceCents ? `The discount (${fmt(offerCents)}) is more than the balance still owed (${fmt(balanceCents)}).`
-        : null;
+  const problem = offerProblem(rate, rateOk, offerCents, balanceCents);
+  // Taha 2026-12-01: an offer set after an on-time payment settles at once; the database decides (Sol r3: no promise),
+  // and past exact whole numbers the comparison is not trusted.
+  const settlesNow = offerCents === balanceCents && Number.isSafeInteger(balanceCents) && Number.isSafeInteger(offerCents);
 
   const save = async (remove: boolean) => {
     const scope = remove ? `${invoiceId}:remove` : `${invoiceId}:${hundredths}:${date}`;
@@ -151,9 +159,7 @@ export default function EarlyPayDiscountDialog({
         <p className="text-xs text-secondary">The rate applies to the total less sales tax: {fmt(baseCents)}.</p>
         {rateOk && dateOk && !problem && (
           <div role="status" className="rounded-lg bg-crx-green-light/40 p-3 ring-1 ring-inset ring-emerald-200">
-            {/* Taha 2026-12-01: an offer set after an on-time payment settles at once; the database decides (Sol r3:
-                no promise), and past exact whole numbers the comparison is not trusted. */}
-            {offerCents === balanceCents && Number.isSafeInteger(balanceCents) && Number.isSafeInteger(offerCents) ? (
+            {settlesNow ? (
               <p className="text-sm text-nav-dark">
                 The rest owed is the discount (<span className="font-semibold">{fmt(offerCents)}</span>). If every payment was dated
                 by {formatEarlyPayDate(date as string)}, saving takes it now; if not, nothing is saved and the reason is shown.

@@ -10,7 +10,7 @@ const PROTECTED = ['total_price_cents', 'total_cost_cents', 'internal_memo', 'co
 // `rate`) is still caught, because crew replies are also scanned for the numbers themselves, in cents and in dollars.
 const [TOTAL_PRICE, TOTAL_COST, CHEM_PRICE, CHEM_COST] = [1234567, 567891, 2503, 1507];
 const PROTECTED_VALUES = [TOTAL_PRICE, TOTAL_COST, CHEM_PRICE, CHEM_COST].flatMap(cents => [String(cents), (cents / 100).toFixed(2)]);
-const hasNumber = (text: string, value: string) => new RegExp(`(?<![0-9A-Za-z.])${value.replace('.', '\\.')}(?![0-9A-Za-z])`).test(text.replace(/(?<=\d),(?=\d{3})/g, "")); // "1,234.56" counts as 1234.56
+const hasNumber = (text: string, value: string) => new RegExp(`(?<![0-9A-Za-z.])${value.replace('.', '\\.')}${value.includes('.') ? '0*' : ''}(?![0-9A-Za-z])`).test(text.replace(/(?<=\d),(?=\d{3})/g, "")); // "1,234.56" counts as 1234.56
 
 async function signIn(page: Page) {
   await page.addLocatorHandler(page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),

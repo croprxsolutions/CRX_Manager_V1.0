@@ -111,11 +111,19 @@ function useMapboxTileWait(
   displayedRef: MutableRefObject<MapPicture | null>,
   mapRef: MutableRefObject<MapLibreMap | null>,
   failPicture: (provider: PictureProvider) => void,
+  googleIntent: MutableRefObject<boolean>,
 ) {
   // Once the Mapbox picture on screen has delivered a tile, a no-status error is patchy signal, not a dead host.
   const mapboxTileSeenRef = useRef(false);
+  // The last Mapbox picture that delivered a tile; returning to it may reuse cached tiles with no new event.
+  const lastTiledPictureRef = useRef<MapPicture | null>(null);
   // Ends the wait for the Mapbox picture now on screen; a map created later wires it on first sight.
   const pictureSettledRef = useRef<(event: { sourceId?: string; tile?: unknown }) => void>(() => {});
+  // Any real Mapbox error means the picture can no longer be trusted from cache.
+  const mapboxError = useCallback((fallBack: boolean) => {
+    lastTiledPictureRef.current = null;
+    if (fallBack) failPicture('mapbox');
+  }, [failPicture]);
   // Each Mapbox picture must deliver a tile within 12 s, at first load or after a switch; tiles
   // that hang without an error then fall back instead of staying blank. Panning does not count
   // against it: any arriving Mapbox tile ends the wait. A hidden tab loads no tiles, so the wait
@@ -127,10 +135,13 @@ function useMapboxTileWait(
     const wait = () => {
       timer = setTimeout(() => {
         const map = mapRef.current;
-        // Tiles reused from cache (e.g. Satellite -> USDA -> Satellite) send no new tile event.
-        const loaded = !!map?.getSource(MAPBOX_PICTURE_SOURCE_ID) && map.isSourceLoaded(MAPBOX_PICTURE_SOURCE_ID);
-        if (document.hidden) wait();
-        else if (displayedRef.current === displayedPicture && !loaded) failPicture('mapbox');
+        // Tiles reused from cache (e.g. Satellite -> USDA -> Satellite) send no new tile event. Only trust
+        // that for a picture that already delivered a tile: MapLibre also counts failed tiles as loaded.
+        const cached = lastTiledPictureRef.current === displayedPicture
+          && !!map?.getSource(MAPBOX_PICTURE_SOURCE_ID) && map.isSourceLoaded(MAPBOX_PICTURE_SOURCE_ID);
+        // A pending Google switch keeps the wait alive, so Mapbox still falls back if that switch is abandoned.
+        if (document.hidden || googleIntent.current) wait();
+        else if (displayedRef.current === displayedPicture && !cached) mapboxError(true);
       }, 12_000);
     };
     wait();
@@ -143,6 +154,7 @@ function useMapboxTileWait(
     pictureSettledRef.current = (event) => {
       if (event.sourceId !== MAPBOX_PICTURE_SOURCE_ID || !event.tile) return;
       mapboxTileSeenRef.current = true;
+      lastTiledPictureRef.current = displayedPicture;
       clearTimeout(timer);
     };
     return () => {
@@ -150,8 +162,8 @@ function useMapboxTileWait(
       document.removeEventListener('visibilitychange', onVisible);
       pictureSettledRef.current = () => {};
     };
-  }, [displayedPicture, displayedRef, failPicture, mapRef]);
-  return { mapboxTileSeenRef, pictureSettledRef };
+  }, [displayedPicture, displayedRef, googleIntent, mapRef, mapboxError]);
+  return { mapboxError, mapboxTileSeenRef, pictureSettledRef };
 }
 
 export function useMapPicture({ token, googleToken, baseLayer = 'satellite', printMode = false }: UseMapPictureOptions): UseMapPictureResult {
@@ -206,7 +218,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
     setDisplayedPicture(displayedRef.current);
     setNotice(loadsGoogle ? `${PROVIDER_NAMES[failed]} picture unavailable — loading Google` : fallbackNotice.current);
   }, [googleAvailable, mapboxAvailable, stopWatching]);
-  const { mapboxTileSeenRef, pictureSettledRef } = useMapboxTileWait(displayedPicture, displayedRef, mapRef, failPicture);
+  const { mapboxError, mapboxTileSeenRef, pictureSettledRef } = useMapboxTileWait(displayedPicture, displayedRef, mapRef, failPicture, googleIntent);
 
   const pictureReady = useCallback((provider: PictureProvider) => { if (provider === 'google') renewedGoogle.current = false; }, []);
 
@@ -300,8 +312,8 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
       return;
     }
     // Any 3 Mapbox errors inside a rolling 10 s window, before or after load, while Mapbox is shown.
-    if (isActiveMapboxError(event, displayedRef.current, mapboxTileSeenRef.current) && recordRecentError(mapboxErrorsRef.current)) failPicture('mapbox');
-  }, [failPicture, googleAvailable, mapboxAvailable, mapboxTileSeenRef, onGoogleTileError]);
+    if (isActiveMapboxError(event, displayedRef.current, mapboxTileSeenRef.current)) mapboxError(recordRecentError(mapboxErrorsRef.current));
+  }, [failPicture, googleAvailable, mapboxAvailable, mapboxError, mapboxTileSeenRef, onGoogleTileError]);
 
   const selectPicture = useCallback((picture: MapPicture) => {
     if (printMode || (picture === 'google' ? !googleAvailable : picture !== 'usda' && !mapboxAvailable)) return;

@@ -35,6 +35,12 @@ assert.equal(lane(withBody("Mason must decide whether customers pay this fee."))
 assert.equal(lane(withBody("Waiting for the pilot rollout before making this change.")), "SKIP");
 assert.equal(lane(entry("**Severity:** LOW. **Area:** Field job / chemical billing. **Status:** OPEN.")), "SKIP");
 assert.equal(lane(withBody("A plain map bug.")), "WORK");
+// The merge gate's lane words count too (Taha's review of #2825, MED 2), and below-cost is his (MED 1).
+assert.equal(lane(entry("**Severity:** LOW. **Area:** payments. **Status:** OPEN.")), "SKIP");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Month-End close. **Status:** OPEN.")), "SKIP");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** customer statements. **Status:** OPEN.")), "SKIP");
+assert.equal(lane(entry("**Severity:** MED. **Area:** invoices / below-cost approval. **Status:** OPEN.")), "SKIP");
+assert.equal(lane(withBody("Blend draft: the shared below-cost list misses the grower split.")), "SKIP");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Field Setup. **Status:** PARTIAL.", "Mason decision")), "SKIP");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Vehicles. **Status:** OPEN.", "Claude, at the rollout handoff from Mason")), "SKIP");
 assert.equal(lane(open, [2900]), "SKIP");

@@ -7,6 +7,7 @@
 // edits, pushes or merges. Items in the curated docs/manual/KNOWN_ISSUES.md are out of scope.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isTahaLanePath } from "../.claude/hooks/taha-lane-lib.mjs";
 
 const DIR = "docs/manual/known-issues.d";
 const REF = "origin/staging";
@@ -14,10 +15,11 @@ const SEVERITY_RANK = { HIGH: 0, MED: 1, LOW: 2 };
 
 // Taha owns quotes, bookings, purchasing holds and chemical invoices/billing to 2026-12-15
 // (AGENTS.md, Taha's lanes). Field/job/blend billing is Mason's and stays workable.
-// These words anywhere in the entry put it in Taha's lane, even beside a field word.
-const TAHA_ONLY = /\b(quote|booking|purchas|prepay|chemical (?:invoice|billing)|returned check|bounced check|order edit|commission)/i;
-const BILLING = /\b(invoice|billing)/i;
-const MASON_FIELD_WORK = /\b(field|job|blend|application|applicator|spray)/i;
+// The title and Area go through the merge gate's own lane words (payments, statements, credits,
+// month-end, AR, tax, discount, write-off…, with its field-billing exemption), so the two cannot drift.
+// These words anywhere in the entry put it in Taha's lane, even beside a field word; below-cost
+// sign-off is shared with chemical sales and is his too (#2804; Taha's review of #2825, MED 1).
+const TAHA_ONLY = /\b(quote|booking|purchas|prepay|chemical (?:invoice|billing)|returned check|bounced check|order edit|commission|below[- ]cost)/i;
 const WAITS_ON_MASON = /\bmason('s)? (decision|call|to decide|will fix)|\b(waits?|waiting|awaits?|awaiting) (on |for )?(a |an )?(mason|owner|decision)|needs mason|owner decision|decision (is )?pending|mason (must|has to|needs to|should) (decide|choose|confirm)/i;
 const NOT_CODE = /roll ?out|goes live|production hold|release hold|pilot owner/i;
 
@@ -46,10 +48,10 @@ export function classify(entry, inFlightPrs = []) {
   if (!["OPEN", "PARTIAL", "UNVERIFIED"].includes(status)) return { lane: "SKIP", reason: `status not recognised (${status}); fix the entry` };
   if (/\btaha\b(?! review)/i.test(owner)) return { lane: "SKIP", reason: "Taha owns it" };
   const topic = `${title} ${area}`;
-  if (TAHA_ONLY.test(`${topic}\n${text}`) || (BILLING.test(topic) && !MASON_FIELD_WORK.test(topic))) return { lane: "SKIP", reason: "Taha's lane (quotes/bookings/billing) until 2026-12-15" };
+  // A fake src/ path lets the gate judge the words alone (its path prefixes cannot match free text).
+  if (TAHA_ONLY.test(`${topic}\n${text}`) || isTahaLanePath(`src/${topic}`)) return { lane: "SKIP", reason: "Taha's lane until 2026-12-15" };
   if (/decision|accepted|will fix|handoff from mason|^mason$/i.test(owner) || WAITS_ON_MASON.test(`${statusText}\n${text}`)) return { lane: "SKIP", reason: `waits on a Mason decision (owner: ${owner || "none"})` };
-  if (NOT_CODE.test(`${topic} ${owner} ${statusText}
-${text}`)) return { lane: "SKIP", reason: "release, rollout or pilot step, not a code fix" };
+  if (NOT_CODE.test(`${topic} ${owner} ${statusText}\n${text}`)) return { lane: "SKIP", reason: "release, rollout or pilot step, not a code fix" };
   if (status === "UNVERIFIED") return { lane: "SKIP", reason: "a live check to watch, not a code fix" };
   if (inFlightPrs.length) return { lane: "SKIP", reason: `already in PR ${inFlightPrs.map((n) => `#${n}`).join(", ")}` };
   return { lane: "WORK", reason: "" };

@@ -96,3 +96,12 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
   - the mixer picker reports acres left without subtracting Applied Info acres (slice 2.2)
   - the blend-ticket warning can check a stale job if the ticket is relinked after the screen loads
   - the stock ledger and load inputs check revision and load IDs separately, not as a pair (no writer sends a mismatched pair today)
+
+## Sol round 9 (2026-12-01, head fce389efc)
+
+- **Fixed here (HIGH):** a batch job with a filed blend ticket could still be cancelled or deleted before its load. Mason (2026-12-01): block cancel/delete once any work is recorded (load, sprayed acres, or filed ticket). Proof case `R9-filed-ticket-cancel`.
+- **Fixed here (LOW):** the migration's caller note now names Undo Filing's browser caller.
+- New MED notes, all switch-on or later-slice work (the rest repeat earlier rounds):
+  - filing now locks the job before the ticket (Codex App P2), so a filing racing a ticket relink can fail one side and need a retry; nothing half-commits
+  - a typo in a late leftover entry on an ended job cannot be corrected through the screens (slice 2.2 correction flow)
+  - a count-stock product (`Ea`) can be entered on a load as a fraction (mixer screen should send whole items; same family as the count-unit note)

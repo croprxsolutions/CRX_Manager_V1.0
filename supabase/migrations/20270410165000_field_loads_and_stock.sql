@@ -7,7 +7,7 @@
 -- caller-analysis: complete_job :: REVOKE is from PUBLIC/anon only; authenticated is re-granted, so FieldView.tsx, JobDetail.tsx and src/lib/offlineSync.ts callers are unaffected
 -- caller-analysis: create_application_record_from_blend_ticket :: REVOKE is from PUBLIC/anon only; authenticated is re-granted, so BlendTicketDetail.tsx is unaffected
 -- caller-analysis: save_job :: REVOKE is from PUBLIC/anon only; authenticated is re-granted, so JobDetail.tsx is unaffected
--- caller-analysis: reverse_application_record :: no caller in src/ or supabase/functions/; the authenticated RPC remains available to admins
+-- caller-analysis: reverse_application_record :: Undo Filing in BlendTicketDetail.tsx calls the single 3-arg form with p_expected_source_id; authenticated keeps EXECUTE
 
 SET LOCAL lock_timeout = '5s';
 
@@ -2053,6 +2053,15 @@ BEGIN
      AND (COALESCE(OLD.applied_acres, 0) > 0
           OR EXISTS (SELECT 1 FROM public.job_applied_records r WHERE r.job_id = OLD.id AND r.applied_acres > 0)) THEN
     RAISE EXCEPTION 'JOB_HAS_SPRAYED_ACRES: this batch job has sprayed acres recorded; enter its load instead of cancelling or deleting it';
+  END IF;
+  -- Sol r9 HIGH: a filed blend ticket is recorded work too; Undo Filing removes the record first.
+  IF ((NEW.status = 'cancelled' AND OLD.status IS DISTINCT FROM 'cancelled')
+      OR (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL))
+     AND OLD.stock_path = 'batch'
+     AND EXISTS (SELECT 1 FROM public.application_records ar
+                   JOIN public.blend_tickets bt ON bt.id = ar.source_id
+                  WHERE ar.source_type = 'blend_ticket' AND bt.job_id = OLD.id) THEN
+    RAISE EXCEPTION 'JOB_HAS_FILED_BLEND_TICKET: this batch job has a filed blend ticket; enter its load, or undo the filing, before cancelling or deleting it';
   END IF;
   RETURN NEW;
 END;

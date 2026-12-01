@@ -1,0 +1,219 @@
+import { useRef, useState } from 'react';
+import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { assertRpcResult, supabaseUntyped } from '../../lib/db';
+import { Sentry } from '../../lib/sentry';
+import Button from '../ui/Button';
+import Input from '../ui/Input';
+import Modal from '../ui/Modal';
+import Select from '../ui/Select';
+import { ReasonField } from './ProductParentPanel';
+import { isKnownSplitRefusal, splitErrorMessage } from './productStockSplitMessages';
+
+interface SplitTarget { product_id: string; product_name: string }
+
+interface SplitPreview {
+  preview_hash: string;
+  source_name: string;
+  target_name: string;
+  stock_unit: string;
+  container_size: number;
+  container_unit: string;
+  container_type: string;
+  containers: number;
+  quantity: number;
+  source_before: number;
+  source_after: number;
+  source_prebooked: number;
+  source_held: number;
+  source_free_before: number;
+  target_before: number;
+  target_after: number;
+}
+
+interface SplitReceipt { quantity: number; stock_unit: string; source_after: number; target_after: number; replayed: boolean }
+
+const WHOLE = /^[1-9][0-9]{0,8}$/;
+
+/**
+ * Split stock (#2835): moves whole containers at Main Warehouse from this size to a size whose brands
+ * (name and EPA number) match. The database previews, checks the preview again under its locks, and posts
+ * both ledger rows; this screen only collects the choice and shows the result.
+ */
+export default function ProductStockSplit({ productId, productName, profileId, disabled, disabledReason, onStockChanged }: {
+  productId: string;
+  productName: string;
+  profileId: string;
+  disabled: boolean;
+  disabledReason?: string;
+  onStockChanged: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [targets, setTargets] = useState<SplitTarget[] | null>(null);
+  const [target, setTarget] = useState('');
+  const [containers, setContainers] = useState('');
+  const [lot, setLot] = useState('');
+  const [reason, setReason] = useState('');
+  const [preview, setPreview] = useState<SplitPreview | null>(null);
+  const [done, setDone] = useState<SplitReceipt | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const request = useRef(0);
+  // Same choice, same key: a retry after a lost reply returns the saved split instead of moving it twice.
+  const { getKey, resetKey } = useIdempotencyKey('split_product_stock', profileId,
+    JSON.stringify([productId, target, containers, lot.trim(), reason.trim()]));
+
+  const fail = (err: unknown, context: string) => {
+    const { code, message } = splitErrorMessage(err);
+    if (!isKnownSplitRefusal(code)) Sentry.captureException(err, { extra: { context } });
+    setError(message);
+    return code;
+  };
+
+  async function openDialog() {
+    const mine = ++request.current;
+    setOpen(true);
+    setTargets(null);
+    setTarget('');
+    setContainers('');
+    setLot('');
+    setReason('');
+    setPreview(null);
+    setDone(null);
+    setError('');
+    setBusy(true);
+    try {
+      const reply = await supabaseUntyped.rpc('preview_product_stock_split', { p_source_product_id: productId });
+      if (reply.error) throw reply.error;
+      const data = assertRpcResult<{ targets: SplitTarget[] }>(reply.data, 'preview_product_stock_split');
+      if (mine === request.current) setTargets(data.targets);
+    } catch (err) {
+      if (mine === request.current) fail(err, 'product_stock_split_targets');
+    } finally {
+      if (mine === request.current) setBusy(false);
+    }
+  }
+
+  function close() {
+    request.current++;
+    setOpen(false);
+  }
+
+  async function loadPreview() {
+    const mine = ++request.current;
+    setBusy(true);
+    setPreview(null);
+    try {
+      const reply = await supabaseUntyped.rpc('preview_product_stock_split', {
+        p_source_product_id: productId, p_target_product_id: target, p_containers: Number(containers),
+      });
+      if (reply.error) throw reply.error;
+      const data = assertRpcResult<SplitPreview>(reply.data, 'preview_product_stock_split');
+      if (typeof data.preview_hash !== 'string') throw new Error('Unexpected split preview');
+      if (mine === request.current) setPreview(data);
+    } catch (err) {
+      if (mine === request.current) fail(err, 'product_stock_split_preview');
+    } finally {
+      if (mine === request.current) setBusy(false);
+    }
+  }
+
+  async function confirm() {
+    if (!preview || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const reply = await supabaseUntyped.rpc('split_product_stock', {
+        p_source_product_id: productId,
+        p_target_product_id: target,
+        p_containers: Number(containers),
+        p_lot_number: lot.trim() || null,
+        p_reason: reason.trim(),
+        p_expected: { preview_hash: preview.preview_hash },
+        p_idempotency_key: getKey(),
+      });
+      if (reply.error) throw reply.error;
+      const receipt = assertRpcResult<SplitReceipt>(reply.data, 'split_product_stock');
+      resetKey();
+      setDone(receipt);
+      onStockChanged();
+    } catch (err) {
+      const code = fail(err, 'product_stock_split_confirm');
+      setBusy(false);
+      // Show the new numbers; the next confirm reuses the same key.
+      if (code === 'STOCK_SPLIT_PREVIEW_CHANGED') await loadPreview();
+      return;
+    }
+    setBusy(false);
+  }
+
+  const choiceReady = target !== '' && WHOLE.test(containers);
+  const canConfirm = preview != null && reason.trim() !== '' && !busy;
+  const changeChoice = (apply: () => void) => { apply(); setPreview(null); setError(''); };
+
+  return (
+    <>
+      <Button type="button" size="sm" variant="secondary" showChevron={false} disabled={disabled || open} title={disabledReason}
+        onClick={() => void openDialog()}>
+        Split stock…
+      </Button>
+      <Modal open={open} onClose={close} closeDisabled={busy} size="large" title={`Split stock: ${productName}`}
+        footer={<>
+          <Button type="button" variant="secondary" disabled={busy} onClick={close}>{done ? 'Done' : 'Cancel'}</Button>
+          {!done && (preview
+            ? <Button type="button" loading={busy} disabled={!canConfirm} onClick={() => void confirm()}>Confirm split</Button>
+            : <Button type="button" variant="secondary" loading={busy} disabled={!choiceReady || busy || !targets?.length} onClick={() => void loadPreview()}>Preview</Button>)}
+        </>}
+      >
+        <div className="space-y-3 text-sm">
+          <p className="text-secondary">
+            Moves whole containers at Main Warehouse from this product to a product with matching brands (name and EPA number).
+            Total stock, cost and receipts stay as they are; both products&apos; stock history shows the move.
+          </p>
+          <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-amber-900">
+            Before you reverse the receipt or cancel the return this stock came from, split it back first. Otherwise total stock will be overstated.
+          </p>
+          {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+          {done ? (
+            <div role="status" className="space-y-1">
+              <p className="font-medium">
+                Split {done.replayed ? 'already recorded' : 'complete'}: {done.quantity} {done.stock_unit} moved to {preview?.target_name}.
+              </p>
+              <p>{productName} now has {done.source_after} {done.stock_unit}; {preview?.target_name} has {done.target_after} {done.stock_unit}.</p>
+            </div>
+          ) : (
+            <fieldset disabled={busy} className="space-y-3">
+              {targets === null && busy && <p role="status" className="text-secondary">Loading matching products…</p>}
+              {targets?.length === 0 && <p className="text-secondary">No other active product has matching brands, form and container, so this stock cannot be split.</p>}
+              {targets && targets.length > 0 && (
+                <>
+                  <Select id="split-target" label="Move stock to" value={target} placeholder="Choose a product"
+                    options={targets.map((option) => ({ value: option.product_id, label: option.product_name }))}
+                    onChange={(event) => changeChoice(() => setTarget(event.target.value))} />
+                  <Input id="split-containers" label="Containers to move" inputMode="numeric" value={containers}
+                    error={containers !== '' && !WHOLE.test(containers) ? 'Enter a whole number, 1 or more' : undefined}
+                    onChange={(event) => changeChoice(() => setContainers(event.target.value.trim()))} />
+                  <Input id="split-lot" label="Lot number (optional)" maxLength={100} value={lot} onChange={(event) => setLot(event.target.value)} />
+                  <ReasonField id="split-reason" label="Reason" value={reason} onChange={setReason} />
+                </>
+              )}
+              {preview && (
+                <dl className="grid grid-cols-2 gap-2 rounded-lg border border-gray-200 p-3" data-testid="split-preview">
+                  <dt className="text-secondary">Moving</dt>
+                  <dd className="font-medium">
+                    {preview.containers} × {preview.container_size} {preview.container_unit} {preview.container_type} = {preview.quantity} {preview.stock_unit}
+                  </dd>
+                  <dt className="text-secondary">{preview.source_name}</dt>
+                  <dd>{preview.source_before} → {preview.source_after} {preview.stock_unit}</dd>
+                  <dt className="text-secondary">Free before the split</dt>
+                  <dd>{preview.source_free_before} {preview.stock_unit} ({preview.source_prebooked} booked, {preview.source_held} held)</dd>
+                  <dt className="text-secondary">{preview.target_name}</dt>
+                  <dd>{preview.target_before} → {preview.target_after} {preview.stock_unit}</dd>
+                </dl>
+              )}
+            </fieldset>
+          )}
+        </div>
+      </Modal>
+    </>
+  );
+}

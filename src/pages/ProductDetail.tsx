@@ -1518,6 +1518,7 @@ export default function ProductDetail() {
               parent={parent}
               productId={id!}
               isAdmin={isAdmin}
+              canSplitStock={isAdmin || role === 'office'}
               profileId={profile.id}
               ratesLocked={rateLock ? rateLock.is_locked : null}
               categoryOptions={categoryOptions}

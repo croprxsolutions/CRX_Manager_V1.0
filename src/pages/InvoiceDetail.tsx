@@ -141,6 +141,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const { runWithBelowCostApproval } = useBelowCostApproval();
   const isAdmin = profile?.role === 'admin';
   const isAdminOrRep = isAdmin || profile?.role === 'sales_rep';
+  // Office (M8) drafts, posts and takes payments, with an admin's customer scope and no cost; never unposts or voids.
+  const isOffice = profile?.role === 'office';
   const saveIdem = useIdempotencyKey(
     'save_invoice',
     `${profile?.id || ''}:${routeArea || 'all'}:${id || 'unknown'}`,
@@ -2053,7 +2055,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   // generic page strictly read-only for them so a save can't cascade away their line
   // shares (Codex P1 #6). Paired with the hard guard in handleSave.
   const isSplitInvoice = !!(invoice as { field_app_billing_set_id?: string | null }).field_app_billing_set_id;
-  const canEdit = isAdminOrRep;
+  const canEdit = isAdminOrRep || isOffice;
   const showVendors = invoice.invoice_type === 'chemical_sale' && !isFromScratch;
   const editable = canEdit && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
   // The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here.
@@ -2184,7 +2186,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         {/* Every action keeps today's condition and handler; the bar only groups them. */}
         <InvoiceActionsBar
           save={editable ? { onClick: handleSave, loading: saving, disabled: addingProduct || postFlowBusy } : undefined}
-          post={!isNew && editable && isAdminOrRep
+          post={!isNew && editable && (isAdminOrRep || isOffice)
             ? { onClick: () => void openPostConfirm(), loading: postFlowBusy, dirty: hasUnsavedChanges }
             : undefined}
           // #27: reverse Transfer to Scheduling — only for an editable (draft/unposted) field invoice that came
@@ -2207,7 +2209,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           ) ? { onClick: () => void handleEmailInvoice(), loading: emailing } : undefined}
           // U1 (#41): posted OR overdue — an overdue invoice is the one a check most often arrives for;
           // allocate_payment and apply_write_off both accept it.
-          recordPayment={!isNew && (invoice.status === 'posted' || invoice.status === 'overdue') && isAdmin ? {
+          recordPayment={!isNew && (invoice.status === 'posted' || invoice.status === 'overdue') && (isAdmin || isOffice) ? {
             disabled: payingInvoice,
             onClick: () => {
               // The retry key stays across opens: an earlier attempt's outcome may be unknown.

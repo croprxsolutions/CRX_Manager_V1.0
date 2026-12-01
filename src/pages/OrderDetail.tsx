@@ -1394,7 +1394,7 @@ export default function OrderDetail() {
       : { text: `Draft invoice ${named}bills this sale to one customer. To change who pays, remove that draft first.`, href, linkLabel: n };
   })();
 
-  const canPostInvoices = role === 'admin' || role === 'sales_rep';
+  const canPostInvoices = role === 'admin' || role === 'sales_rep' || role === 'office';
   // A fully delivered sale split by field, not yet billed: Create split invoices bills it (see the button below).
   const splitInvoicesReady = hasAllocations && order.status === 'fulfilled' && !hasActiveInvoice && !hasPendingDelivery;
   // Who each invoice bills, and the payer's share of the card when every line follows it.

@@ -13,7 +13,7 @@ Launch: `/run-loop docs/loops/known-issues-orchestrator.md`, or Mason in plain w
 
 ## Granularity
 
-One `known-issues.d/` file = one worker = one branch `ki/<slug>` from current `origin/staging` = one PR. At most **3 workers at once**, and never two on the same Area (two map items run one after the other, so they never edit the same files).
+One `known-issues.d/` file = one worker = one branch `ki/<slug>` from current `origin/staging` = one PR. At most **3 workers at once**, and never two on the same Area until the first one's PR has merged (two map items run one after the other, so they never edit the same files).
 
 ## Worktree
 
@@ -21,9 +21,9 @@ The orchestrator runs in a clean worktree on current `origin/staging` (check `gi
 
 ## Cycle
 
-1. `git fetch origin` and confirm this checkout matches `origin/staging`.
+1. Check Mason has not said stop. (This checkout needs no update: the queue reads `origin/staging` itself.)
 2. `npm run known-issues-queue`. It fetches and reads the entries from `origin/staging` itself (not this checkout), and decides the lanes in code (`scripts/known-issues-queue.mjs`): only **WORK** rows are eligible. It skips accepted and fixed items, Taha's items and lanes (quotes, bookings, purchasing, chemical invoices and billing, until 2026-12-15; field, job and blend billing are Mason's and stay workable), items waiting on a Mason decision, rollouts and pilots, live-watch items, and items already in an open PR. When unsure it skips. Never hand-pick a skipped item; a wrong skip is a script fix.
-3. Take WORK rows top-down (highest severity first), skipping any whose Area matches a running worker. Launch each with the worker brief below.
+3. Take WORK rows top-down (highest severity first), skipping any whose Area matches an item still running or handed off but not yet merged (so two PRs never change the same files from different bases). Launch each with the worker brief below.
 4. When a worker reports:
    - `READY #N <sha>` → re-check the PR yourself (`npm run pr-readiness -- <N>`: open, head matches, not draft unless Sol-list); then hand it to the captain (message below) and log it.
    - `BLOCKED <slug>: <reason>` → log it, leave the item, move on (never stall the queue on one item).

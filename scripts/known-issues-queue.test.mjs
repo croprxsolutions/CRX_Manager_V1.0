@@ -31,6 +31,9 @@ assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN.", 
 const withBody = (body) => parseEntry("x.md", `## T\n\n**Severity:** LOW. **Area:** Orders. **Status:** OPEN.\n**Owner:** unassigned.\n\n${body}\n`);
 assert.equal(lane(withBody("The purchasing hold breaks here.")), "SKIP");
 assert.equal(lane(withBody("Waiting on Mason's decision before building.")), "SKIP");
+assert.equal(lane(withBody("Mason must decide whether customers pay this fee.")), "SKIP");
+assert.equal(lane(withBody("Waiting for the pilot rollout before making this change.")), "SKIP");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Field job / chemical billing. **Status:** OPEN.")), "SKIP");
 assert.equal(lane(withBody("A plain map bug.")), "WORK");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Field Setup. **Status:** PARTIAL.", "Mason decision")), "SKIP");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Vehicles. **Status:** OPEN.", "Claude, at the rollout handoff from Mason")), "SKIP");

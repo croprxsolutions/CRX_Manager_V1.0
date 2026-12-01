@@ -112,7 +112,7 @@ export default function PayerProgramLinks({ jobId, actorId }: { jobId: string; a
   const [savingLink, setSavingLink] = useState<string | null>(null);
   const links = useLoad(accessDenied ? null : jobId, () => readPayerPrograms(jobId));
   const accessUnavailable = accessDenied || (links.status === 'loaded' && links.data === null);
-  const visibleLinks = links.status === 'loaded' && !links.stale ? links.data : null;
+  const visibleLinks = !accessUnavailable && links.status === 'loaded' && !links.stale ? links.data : null;
   const busy = savingLink !== null || (links.status === 'loaded' && links.refreshing);
   return (
     <div className="mt-5">

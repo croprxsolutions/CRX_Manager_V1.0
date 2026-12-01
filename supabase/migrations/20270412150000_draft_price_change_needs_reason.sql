@@ -127,6 +127,8 @@ DECLARE
   v_missing jsonb;
   v_added record;
   v_e jsonb;
+  v_n bigint;
+  v_used bigint[] := ARRAY[]::bigint[];
   v_item_id text;
   v_old bigint;
   v_reason text;
@@ -255,14 +257,15 @@ BEGIN
        AND ii.unit_price_cents IS DISTINCT FROM (v_before->(ii.id::text)->>'price')::bigint;
 
     -- 2. Sol r1: a line the editor added for a product on this sale (no order line) is a price change too. Sol r2: each
-    -- added line reads only its own item (the save writes each line at its item's position), so one reason covers one
-    -- line. It is unchanged when it was saved before (its item names that line) at the same price, or, when new, at the
+    -- added line reads only its own item, so one reason covers one line: in order, the k-th added line of a product and
+    -- price takes the k-th unused item of that product and price that is not an order-linked line (the save writes the
+    -- lines in item order). It is unchanged when it was saved before (its item names that line) at the same price, or, when new, at the
     -- price its product's order line on this invoice had (a split at that price), or at one of the product's order
     -- prices when no order line of that product is on this invoice. A split from a repriced order line at another price
     -- (back to booked too) is logged from that line's price.
     IF v_order_id IS NOT NULL THEN
       FOR v_added IN
-        SELECT ii.id, ii.product_id, ii.unit_price_cents, ii.quantity, ii.extended_cents, ii.sort_order,
+        SELECT ii.id, ii.product_id, ii.unit_price_cents, ii.quantity, ii.extended_cents,
                COALESCE(NULLIF(btrim(p.product_name), ''), NULLIF(btrim(ii.description), ''), 'Product') AS product_name,
                op.prices, op.from_booking,
                (SELECT array_agg(DISTINCT (b.value->>'price')::bigint ORDER BY (b.value->>'price')::bigint)
@@ -282,7 +285,23 @@ BEGIN
            AND ii.quantity > 0
          ORDER BY ii.sort_order, ii.id
       LOOP
-        SELECT x.e INTO v_e FROM jsonb_array_elements(v_items) WITH ORDINALITY AS x(e, n) WHERE x.n = v_added.sort_order + 1;
+        v_e := NULL;
+        v_n := NULL;
+        SELECT x.e, x.n INTO v_e, v_n
+          FROM jsonb_array_elements(v_items) WITH ORDINALITY AS x(e, n)
+         WHERE jsonb_typeof(x.e) = 'object'
+           AND NOT (x.n = ANY (v_used))
+           AND lower(regexp_replace(COALESCE(x.e->>'product_id', ''), '[^0-9A-Fa-f]', '', 'g'))
+               = replace(v_added.product_id::text, '-', '')
+           AND CASE WHEN (x.e->>'unit_price_cents') ~ '^\s*[0-9]{1,18}\s*$'
+                    THEN (x.e->>'unit_price_cents')::numeric = v_added.unit_price_cents END
+           AND NOT COALESCE(v_before ? (CASE WHEN (x.e->>'id') ~* '^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$'
+                                             THEN (x.e->>'id')::uuid::text END), false)
+         ORDER BY x.n
+         LIMIT 1;
+        IF v_n IS NOT NULL THEN
+          v_used := v_used || v_n;
+        END IF;
         v_item_id := CASE WHEN jsonb_typeof(v_e) = 'object'
                            AND (v_e->>'id') ~* '^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$'
                           THEN (v_e->>'id')::uuid::text END;
@@ -1289,7 +1308,7 @@ BEGIN
   END IF;
   FOR v_pin IN
     SELECT * FROM (VALUES
-      ('public.save_invoice(jsonb,jsonb,text)', '881433fb56d4b3951d3830da2a51cad1'),
+      ('public.save_invoice(jsonb,jsonb,text)', '65942ac995ebae4e029e85cb0a8fe03c'),
       ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '583101c1540c5f4964c4aa0038595f99'),
       ('public._enforce_below_cost_line()', '94913d21a556ff3595ae588c1af4c1b4')
     ) AS t(sig, body_md5)

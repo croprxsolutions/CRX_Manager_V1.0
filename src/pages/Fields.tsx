@@ -274,7 +274,7 @@ export default function Fields() {
       const code = (err as { code?: string } | null)?.code;
       const msg = (err as { message?: string } | null)?.message ?? '';
       if (code === '23503' || /update or delete on table .* violates foreign key/i.test(msg)) {
-        toast('error', 'Cannot delete: one or more selected fields are still in use by jobs, application records, blend tickets, or other records. Remove those references first.');
+        toast('error', 'Cannot delete: one or more selected fields are still in use by jobs, application records, blend tickets, who-pays history, or other records. None of the selected fields were deleted. Mark a field Inactive instead, or deselect it and delete the rest.');
       } else {
         toast('error', sanitizeError(err));
       }

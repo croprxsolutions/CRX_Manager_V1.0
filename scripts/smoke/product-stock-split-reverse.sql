@@ -1,4 +1,4 @@
--- Reverse of 20270412100000_product_stock_split.sql. Run as one transaction.
+-- Reverse of 20270413100000_product_stock_split.sql. Run as one transaction.
 -- Drops the Split stock functions and record table ONLY while no split has been recorded. Once a split exists,
 -- undo it by splitting back (the record and both ledger rows stay); never delete product_stock_splits rows.
 DO $reverse$

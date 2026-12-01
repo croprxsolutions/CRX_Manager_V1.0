@@ -1,5 +1,5 @@
 -- Disposable migrated database only (scripts/smoke/prove-product-stock-split-real-schema.mjs).
--- Proves 20270412100000_product_stock_split.sql against the contract's proof cases; the final sentinel rolls back
+-- Proves 20270413100000_product_stock_split.sql against the contract's proof cases; the final sentinel rolls back
 -- every fixture row.
 DO $smoke$
 DECLARE

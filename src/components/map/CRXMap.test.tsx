@@ -1,9 +1,9 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import CRXMap from './CRXMap';
 
-const { jumpTo, onMapLoad, picture, styleLoaded } = vi.hoisted(() => ({
-  jumpTo: vi.fn(), onMapLoad: vi.fn(), picture: { value: {} as Record<string, unknown> }, styleLoaded: { value: true },
+const { jumpTo, once, onMapLoad, picture, styleLoaded } = vi.hoisted(() => ({
+  jumpTo: vi.fn(), once: vi.fn(), onMapLoad: vi.fn(), picture: { value: {} as Record<string, unknown> }, styleLoaded: { value: true },
 }));
 vi.mock('./maplibreSetup', () => ({}));
 vi.mock('./useMapPicture', () => ({
@@ -11,7 +11,7 @@ vi.mock('./useMapPicture', () => ({
 }));
 vi.mock('react-map-gl/maplibre', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
-  const map = { getMap: () => ({ jumpTo, getStyle: () => (styleLoaded.value ? {} : undefined), isStyleLoaded: () => false }) };
+  const map = { getMap: () => ({ jumpTo, once, off: vi.fn(), getStyle: () => (styleLoaded.value ? {} : undefined), isStyleLoaded: () => false }) };
   const MockMap = forwardRef<typeof map, { longitude: number; latitude: number; zoom: number }>(
     ({ longitude, latitude, zoom }, ref) => {
       useImperativeHandle(ref, () => map, []);
@@ -61,5 +61,14 @@ describe('CRXMap loading spinner after a picture fallback', () => {
     styleLoaded.value = false;
     render(<CRXMap center={[-89, 40]} />);
     expect(screen.getByText('Loading map...')).toBeInTheDocument();
+  });
+
+  it('clears when the style arrives after the fallback', () => {
+    picture.value = fellBack;
+    styleLoaded.value = false;
+    render(<CRXMap center={[-89, 40]} />);
+    const handler = once.mock.calls.at(-1)?.[1] as () => void;
+    act(() => handler());
+    expect(screen.queryByText('Loading map...')).toBeNull();
   });
 });

@@ -106,15 +106,20 @@ function listenForPictureEvents(map: MapLibreMap, settled: MutableRefObject<(eve
   map.getContainer().addEventListener('click', setFeedbackHref);
 }
 
-function useMapboxTileWait(
-  displayedPicture: MapPicture | null,
-  displayedRef: MutableRefObject<MapPicture | null>,
-  mapRef: MutableRefObject<MapLibreMap | null>,
-  failPicture: (provider: PictureProvider) => void,
-  googleIntent: MutableRefObject<boolean>,
-  mapboxToken: string | undefined,
-  usdaHasFallback: () => boolean,
-) {
+interface TileWaitContext {
+  displayedRef: MutableRefObject<MapPicture | null>;
+  mapRef: MutableRefObject<MapLibreMap | null>;
+  failPicture: (provider: PictureProvider) => void;
+  googleIntent: MutableRefObject<boolean>;
+  mapboxToken: string | undefined;
+  choice: MutableRefObject<MapPicture>;
+  failedProviders: MutableRefObject<Set<PictureProvider>>;
+  mapboxAvailable: boolean;
+  googleAvailable: boolean;
+}
+
+function useMapboxTileWait(displayedPicture: MapPicture | null, context: TileWaitContext) {
+  const { displayedRef, mapRef, failPicture, googleIntent, mapboxToken, choice, failedProviders, mapboxAvailable, googleAvailable } = context;
   // Once the Mapbox picture on screen has delivered a tile, a no-status error is patchy signal, not a dead host.
   const mapboxTileSeenRef = useRef(false);
   // The last Mapbox picture that delivered a tile; returning to it may reuse cached tiles with no new event.
@@ -151,7 +156,8 @@ function useMapboxTileWait(
         if (document.hidden || googleIntent.current) wait();
         else if (displayedRef.current !== displayedPicture || cached) return;
         else if (!isUsda) mapboxError(true);
-        else if (usdaHasFallback()) failPicture('usda');
+        // USDA only falls back when something else is left to show; otherwise a slow USDA stays up.
+        else if (nextMapPicture(choice.current, new Set([...failedProviders.current, 'usda']), mapboxAvailable, googleAvailable)) failPicture('usda');
       }, 12_000);
     };
     wait();
@@ -180,7 +186,7 @@ function useMapboxTileWait(
       document.removeEventListener('visibilitychange', onVisible);
       pictureSettledRef.current = () => {};
     };
-  }, [displayedPicture, displayedRef, failPicture, googleIntent, mapRef, mapboxError, mapboxToken, usdaHasFallback]);
+  }, [displayedPicture, displayedRef, failPicture, googleIntent, mapRef, mapboxError, mapboxToken, choice, failedProviders, mapboxAvailable, googleAvailable]);
   return { mapboxError, mapboxTileSeenRef, pictureSettledRef };
 }
 
@@ -236,9 +242,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
     setDisplayedPicture(displayedRef.current);
     setNotice(loadsGoogle ? `${PROVIDER_NAMES[failed]} picture unavailable — loading Google` : fallbackNotice.current);
   }, [googleAvailable, mapboxAvailable, stopWatching]);
-  // USDA only falls back when something else is left to show; otherwise a slow USDA stays up.
-  const usdaHasFallback = useCallback(() => nextMapPicture(choice.current, new Set([...failedProviders.current, 'usda']), mapboxAvailable, googleAvailable) !== null, [googleAvailable, mapboxAvailable]);
-  const { mapboxError, mapboxTileSeenRef, pictureSettledRef } = useMapboxTileWait(displayedPicture, displayedRef, mapRef, failPicture, googleIntent, mapboxToken, usdaHasFallback);
+  const { mapboxError, mapboxTileSeenRef, pictureSettledRef } = useMapboxTileWait(displayedPicture, { displayedRef, mapRef, failPicture, googleIntent, mapboxToken, choice, failedProviders, mapboxAvailable, googleAvailable });
 
   const pictureReady = useCallback((provider: PictureProvider) => { if (provider === 'google') renewedGoogle.current = false; }, []);
 

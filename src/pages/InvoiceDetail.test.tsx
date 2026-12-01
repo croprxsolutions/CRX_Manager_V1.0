@@ -2979,11 +2979,11 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     await loaded();
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
-      'A line price on this invoice changed since you opened it. Reload the invoice, then make your change again.'));
+      'This copy of CRX is out of date. Reload the invoice, then make your change again. Nothing was saved.'));
     expect(mockToast).not.toHaveBeenCalledWith('success', 'Invoice saved');
   });
 
-  it('a line added on the invoice for a product on the sale shows the sale price and needs a reason at another price', async () => {
+  it('a line added on the invoice (no order line) shows no booked price and asks no reason (Option A: the server refuses a product on the order)', async () => {
     setup(undefined, [{ id: 'line-oil-added', order_item_id: null, product_id: 'prod-oil', product: { product_name: 'Crop oil concentrate' },
       description: 'Crop oil concentrate', quantity: 1, unit_price_cents: 1500, extended_cents: 1500, cost_cents: 900, sort_order: 3,
       unit_size: 'gal', order_item: null }]);
@@ -2991,14 +2991,20 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     await loaded();
     const boxes = screen.getAllByRole('textbox', { name: 'Unit price for Crop oil concentrate' });
     expect(boxes).toHaveLength(2);
-    expect(boxes[1]).toHaveAccessibleDescription('Ordered at $15.00');
+    expect(boxes[1]).not.toHaveAccessibleDescription('Ordered at $15.00');
     fireEvent.change(boxes[1], { target: { value: '17.00' } });
     fireEvent.blur(boxes[1]);
-    fireEvent.change(screen.getByRole('textbox', { name: 'Why $17.00, not the ordered $15.00?' }), { target: { value: 'Last jug' } });
+    expect(screen.queryByRole('textbox', { name: 'Why $17.00, not the ordered $15.00?' })).not.toBeInTheDocument();
+  });
+
+  it('a product already on the order cannot be added as another line: the refusal says to change its own line', async () => {
+    setup(() => ({ data: null, error: { code: 'P0001', message: 'PRODUCT_ALREADY_ON_ORDER: Crop oil concentrate is already on the order.' } }));
+    renderInvoiceDetail('inv-d815');
+    await loaded();
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(saveCalls()).toHaveLength(1));
-    expect((saveCalls()[0][1].p_items as Array<Record<string, unknown>>)[3])
-      .toEqual(expect.objectContaining({ product_id: 'prod-oil', unit_price_cents: 1700, price_change_reason: 'Last jug' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      'This product is already on the order. Change its price or quantity on its line. Nothing was saved.'));
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'Invoice saved');
   });
 
   it('a new price asks for a fresh reason', async () => {

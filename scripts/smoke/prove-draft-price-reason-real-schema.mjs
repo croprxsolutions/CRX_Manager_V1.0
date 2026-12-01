@@ -30,8 +30,9 @@
  *               Herbicide at $40.00 (A4 carry-over), every phase
  *  11 replay    Case 1's save sent again under its key: the same answer, still one log row
  *  12 hidden    A reason only in the line's notes or description: PRICE_CHANGE_REASON_REQUIRED (#2755's lesson)
- *  13 added     2 of the 20 Adjuvant ($8.00) moved to a line added on the draft at $9.00: needs a reason (before: saved,
- *               no log); with one, saved and logged; a note-only re-save logs nothing; repriced to $9.50, logged again
+ *  13 added     2 of the 20 Adjuvant ($8.00) moved to a line added on the draft at $9.00, with a reason: refused
+ *               PRODUCT_ALREADY_ON_ORDER, nothing written (Option A, Taha 1 Dec; before: saved, no log). The order line's
+ *               own reprice to $9.00 with a reason is logged; posted, 2 returned: the credit is the billed $18.00 from it
  *  14 read      The rep reads no financial_audit_log row; the admin reads them
  *  15 under     A $30.00 order line (approved under cost) raised to $31.00 by the rep: needs an admin (kept $36.47)
  *  16 legacy    An old order line with a $0 dollar cost whose draft keeps $36.47; today's cost $30.00: the rep's $35.00
@@ -43,13 +44,12 @@
  *               INVOICE_PRICE_STALE, the $42.00 stays
  *  20 scope     Another rep saves the rep's draft with a wrong and with the right loaded price: INVOICE_SCOPE_DENIED both
  *               times (Sol r2: the scope check runs before the row lock and the price checks), every phase
- *  21 remove    The repriced linked line dropped and the product re-added at $40.00: GENERATED_INVOICE_LINEAGE_LINE_REQUIRED,
- *               the line keeps its order line, every phase. Adjuvant raised to $9.00, then 2 split onto an added line at the
- *               booked $8.00: logged 900 -> 800, no reason needed (before: no log)
- *  22 pair      Two added lines at $9.00 with one reason: PRICE_CHANGE_REASON_REQUIRED naming the second only; a reason each:
- *               two log rows, each its own reason (before: saved, no log)
+ *  21 remove    The repriced linked line dropped and the product re-added at $40.00: refused (before
+ *               GENERATED_INVOICE_LINEAGE_LINE_REQUIRED, after PRODUCT_ALREADY_ON_ORDER), the line keeps its order line
  *  23 old tab   No loaded price: a raise is refused INVOICE_SCREEN_OUT_OF_DATE; after a newer $42.00, an old tab putting $40.00
  *               back is refused and $42.00 stays; a note-only save (prices as stored) saves (before: all saved)
+ *  24 old added A draft carrying a line added for Adjuvant before this change: a note-only save keeps it; repricing it is
+ *               refused PRODUCT_ALREADY_ON_ORDER (before: saved)
  * Case 19 before the candidate (asserted): the rep's $39.00 is refused against today's cost, so the return credits $80.00
  * at the order price; a raise was already credited at the billed price (20270106100000's restore kept its order line).
  * Plus the d8/15 smoke chain (fails before, passes after) and every registered chain covering the invoice save and
@@ -169,7 +169,8 @@ function booking(tag) {
   ok(as(ADMIN, `SELECT public.create_quote_version('${q}', '${ADMIN}', 'presented', 'd815-send-${tag}', ${v()});`), 'send booking');
   ok(as(ADMIN, `SELECT public.convert_quote_to_order('${q}', '${ADMIN}', 'd815-convert-${tag}', ${v()});`), 'convert booking');
   const order = scalar(`SELECT id FROM public.orders WHERE quote_id = '${q}' AND deleted_at IS NULL;`);
-  return { order, herb: scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}' AND product_id = '${P.herb}';`) };
+  return { order, herb: scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}' AND product_id = '${P.herb}';`),
+    adj: scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}' AND product_id = '${P.adj}';`) };
 }
 /** Deliver `qty` per order line (all remaining when omitted) and complete it; returns the delivery's draft invoice. */
 function deliver(b, tag, qty = {}) {
@@ -225,12 +226,38 @@ const approvals = (inv) => JSON.parse(scalar(`SELECT coalesce(jsonb_agg(jsonb_bu
 const state = (inv) => ({ line: herbLine(inv), logs: logs(inv).length,
   total: Number(scalar(`SELECT total_amount_cents FROM public.invoices WHERE id = '${inv}';`)) });
 
+/** Posts the draft and returns `qty` of the order line `orderItem` (product `product`) as the admin; the credit's cents and
+ * the lines it names. */
+function postAndReturn(inv, order, orderItem, product, qty, tag) {
+  const r = {};
+  const post = as(ADMIN, `SELECT public.post_invoice('${inv}', '${scalar(`SELECT public._invoice_post_version('${inv}');`)}', 'd815-post-${tag}');`);
+  r.post = post.status === 0 ? 'posted' : err(post);
+  const ret = psql(`BEGIN; ${claims(ADMIN)}
+    DO $r$
+    DECLARE v_ret uuid;
+    BEGIN
+      v_ret := (public.create_return(jsonb_build_object('customer_id', '${customer}', 'order_id', '${order}', 'reason', 'damaged'),
+        jsonb_build_array(jsonb_build_object('order_item_id', '${orderItem}', 'quantity', ${qty}, 'condition', 'unopened', 'restock', false)),
+        'd815-ret-${tag}') ->> 'return_id')::uuid;
+      PERFORM public.approve_return(v_ret, '${ADMIN}', 'd815-ap-${tag}');
+      PERFORM public.receive_return(v_ret, '${ADMIN}', 'd815-rc-${tag}');
+      PERFORM public.issue_return_credit(v_ret, '${ADMIN}', 'd815-ic-${tag}');
+    END $r$;
+    COMMIT;`, { allowFailure: true });
+  r.ret = ret.status === 0 ? 'credited' : err(ret);
+  r.credit = JSON.parse(scalar(`SELECT coalesce(jsonb_build_object('cents', abs(sum(ii.extended_cents)),
+      'sources', jsonb_agg(DISTINCT ii.return_credit_source_item_id)), '{}')
+    FROM public.returns rt JOIN public.invoice_items ii ON ii.invoice_id = rt.credit_invoice_id
+    WHERE rt.order_id = '${order}' AND ii.product_id = '${product}';`) || '{}');
+  return r;
+}
+
 /** One phase: every case's fixture fresh; report what happened. */
 function runAll(phase) {
   const t = (k) => `${phase}-${k}-${RUN}`;
   seedProducts(phase);
   const keys = ['raise', 'noreason', 'raise41', 'down', 'drop', 'office', 'admin', 'hidden', 'added', 'h1', 'legacy', 'upper', 'stale',
-    'retdown', 'retup', 'scope', 'remove', 'split', 'pair', 'oldtab'];
+    'retdown', 'retup', 'scope', 'remove', 'oldtab', 'legacyadd'];
   const b = Object.fromEntries(keys.map((k) => [k, booking(t(k))]));
   // 15 (Sol r1 HIGH 1): an order line an admin approved under cost, at $30.00 (set as the owner, triggers lifted).
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -238,6 +265,11 @@ function runAll(phase) {
   const twoLoads = booking(t('two'));
   const inv = Object.fromEntries(keys.map((k) => [k, deliver(b[k], t(k))]));
   const first = deliver(twoLoads, t('two-1'), { [twoLoads.herb]: 4 });
+  // 24: a draft that already carries a line added for Adjuvant before this change (2 of the 20 at $9.00), set as the owner.
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.invoice_items SET quantity = 18, extended_cents = 14400 WHERE invoice_id = '${inv.legacyadd}' AND product_id = '${P.adj}';
+    INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order, unit_size)
+      VALUES ('${inv.legacyadd}', '${P.adj}', 'Added before d8/15', 2, 900, 1800, 500, 9, 'gal'); COMMIT;`);
   setCost(P.herb, '41.47', t('rise'));
   const out = { delivered: herbLine(inv.raise) };
 
@@ -282,23 +314,18 @@ function runAll(phase) {
   // 12: a reason hidden in the notes or description only.
   out.hidden = save(REP, inv.hidden, t('hidden'), { unit_price_cents: 4200, notes: 'price_change_reason: grower asked',
     description: 'Reason: grower asked' });
-  // 13 (Sol r1 HIGH 4): 2 of the 20 Adjuvant (ordered at $8.00) moved to a line added on the draft at $9.00, without and
-  // then with a reason; a note-only re-save; the added line repriced to $9.50 with a reason.
-  const addedLine = { product_id: P.adj, description: 'Added', quantity: 2, unit_price_cents: 900, extended_cents: 1800,
-    cost_cents: 500, sort_order: 9, unit_size: 'gal' };
-  out.added = { none: save(REP, inv.added, t('added-none'), {}, [addedLine], { quantity: 18 }) };
-  out.added.add = out.added.none.ok ? out.added.none
-    : save(REP, inv.added, t('added'), {}, [{ ...addedLine, price_change_reason: 'Split pricing on the last jugs' }], { quantity: 18 });
-  out.added.resave = save(REP, inv.added, t('added-resave'), { notes: 'Note only' });
-  out.added.resaveLogs = logs(inv.added).length;
-  { // reprice the added line (the rebuild gives it a new id each save): every line, the added one at $9.50.
-    const { hdr, items } = payload(inv.added);
-    const r = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit(items.map((i) => (i.product_id === P.adj && !i.order_item_id
-      ? { ...i, unit_price_cents: 950, extended_cents: 1900, price_change_reason: 'Last jugs repriced' } : i)))}, 'd815-${t('added-3')}');`);
-    out.added.price = Number(scalar(`SELECT unit_price_cents FROM public.invoice_items WHERE invoice_id = '${inv.added}' AND product_id = '${P.adj}' AND order_item_id IS NULL;`));
-    out.added.reprice = r.status === 0 ? { ok: true } : { ok: false, error: err(r) };
-  }
+  // 13 (Option A, Taha 1 Dec): 2 of the 20 Adjuvant moved to a line added on the draft at $9.00, with a reason: refused,
+  // Adjuvant is already on the order, nothing written (before: saved, no log). The order line's own reprice to $9.00 with
+  // a reason is logged; posted and 2 returned, the credit is the billed $18.00 from that line.
+  { const s0 = state(inv.added);
+    out.added = { add: save(REP, inv.added, t('added'), {}, [{ product_id: P.adj, description: 'Added', quantity: 2,
+      unit_price_cents: 900, extended_cents: 1800, cost_cents: 500, sort_order: 9, unit_size: 'gal', price_change_reason: 'Split pricing' }],
+    { quantity: 18 }) };
+    out.added.same = JSON.stringify(state(inv.added)) === JSON.stringify(s0); }
+  out.added.reprice = save(REP, inv.added, t('added-2'), {}, [], { unit_price_cents: 900, price_change_reason: 'Adjuvant volume' });
   out.added.logs = logs(inv.added);
+  out.added.line = scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv.added}' AND order_item_id = '${b.added.adj}';`);
+  Object.assign(out.added, postAndReturn(inv.added, b.added.order, b.added.adj, P.adj, 2, t('added')));
   // 15 (Sol r1 HIGH 1): the rep raises the $30.00 line to $31.00, above its order price but under the kept $36.47.
   out.h1 = save(REP, inv.h1, t('h1'), { unit_price_cents: 3100, price_change_reason: 'Small raise' });
   // 17 (Sol r1 HIGH 3): the invoice id spelled in capitals, a raise with no reason.
@@ -314,27 +341,8 @@ function runAll(phase) {
   // The credit is the billed cents and names the posted line (before: the line had left its order line).
   for (const [k, cents] of [['retdown', 3900], ['retup', 4200]]) {
     const r = { save: save(REP, inv[k], t(k), { unit_price_cents: cents, price_change_reason: 'Return case' }) };
-    const line = scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv[k]}' AND product_id = '${P.herb}';`);
-    const post = as(ADMIN, `SELECT public.post_invoice('${inv[k]}', '${scalar(`SELECT public._invoice_post_version('${inv[k]}');`)}', 'd815-post-${t(k)}');`);
-    r.post = post.status === 0 ? 'posted' : err(post);
-    const ret = psql(`BEGIN; ${claims(ADMIN)}
-      DO $r$
-      DECLARE v_ret uuid;
-      BEGIN
-        v_ret := (public.create_return(jsonb_build_object('customer_id', '${customer}', 'order_id', '${b[k].order}', 'reason', 'damaged'),
-          jsonb_build_array(jsonb_build_object('order_item_id', '${b[k].herb}', 'quantity', 2, 'condition', 'unopened', 'restock', false)),
-          'd815-ret-${t(k)}') ->> 'return_id')::uuid;
-        PERFORM public.approve_return(v_ret, '${ADMIN}', 'd815-ap-${t(k)}');
-        PERFORM public.receive_return(v_ret, '${ADMIN}', 'd815-rc-${t(k)}');
-        PERFORM public.issue_return_credit(v_ret, '${ADMIN}', 'd815-ic-${t(k)}');
-      END $r$;
-      COMMIT;`, { allowFailure: true });
-    r.ret = ret.status === 0 ? 'credited' : err(ret);
-    r.credit = JSON.parse(scalar(`SELECT coalesce(jsonb_build_object('cents', abs(sum(ii.extended_cents)),
-        'sources', jsonb_agg(DISTINCT ii.return_credit_source_item_id)), '{}')
-      FROM public.returns rt JOIN public.invoice_items ii ON ii.invoice_id = rt.credit_invoice_id
-      WHERE rt.order_id = '${b[k].order}' AND ii.product_id = '${P.herb}';`) || '{}');
-    r.line = line;
+    r.line = scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv[k]}' AND product_id = '${P.herb}';`);
+    Object.assign(r, postAndReturn(inv[k], b[k].order, b[k].herb, P.herb, 2, t(k)));
     out[k] = r;
   }
   // 20 (Sol r2 HIGH 2): a second rep saves the first rep's draft with a wrong and with the right loaded price. Both are
@@ -345,9 +353,8 @@ function runAll(phase) {
   };
   out.scope.line = herbLine(inv.scope);
   // 21 (Sol r2 HIGH 4): Herbicide raised to $42.00 with a reason, then the linked line left out and the product added
-  // back at the booked $40.00: refused, the line keeps its order line and $42.00. Then Adjuvant ($8.00) raised to $9.00
-  // with a reason and split: 18 stay on the order line at $9.00, 2 go on an added line at the booked $8.00. The 2 moved
-  // from $9.00 to $8.00 are logged (back to booked, no reason needed).
+  // back at $40.00: refused (before: GENERATED_INVOICE_LINEAGE_LINE_REQUIRED; after: PRODUCT_ALREADY_ON_ORDER first), the
+  // line keeps its order line and $42.00.
   out.remove = { raise: save(REP, inv.remove, t('remove-1'), { unit_price_cents: 4200, price_change_reason: 'Volume price' }) };
   {
     const s0 = state(inv.remove);
@@ -360,20 +367,6 @@ function runAll(phase) {
     out.remove.same = JSON.stringify(state(inv.remove)) === JSON.stringify(s0);
     out.remove.line = herbLine(inv.remove);
   }
-  out.split = { raise: save(REP, inv.split, t('split-1'), {}, [], { unit_price_cents: 900, price_change_reason: 'Adjuvant volume' }) };
-  out.split.r = save(REP, inv.split, t('split-2'), {}, [{ product_id: P.adj, description: 'Split', quantity: 2, unit_price_cents: 800,
-    extended_cents: 1600, cost_cents: 500, sort_order: 9, unit_size: 'gal' }], { quantity: 18 });
-  out.split.logs = logs(inv.split);
-  // 22 (Sol r2 HIGH 5): two added Adjuvant lines at $9.00 (ordered at $8.00), a reason on the first only: refused, the
-  // second named; then a reason on each: two log rows, each with its own reason.
-  const pairLine = (n, reason) => ({ product_id: P.adj, description: `Pair ${n}`, quantity: 2, unit_price_cents: 900,
-    extended_cents: 1800, cost_cents: 500, sort_order: 8 + n, unit_size: 'gal', ...(reason ? { price_change_reason: reason } : {}) });
-  { const s0 = state(inv.pair);
-    out.pair = { one: save(REP, inv.pair, t('pair-1'), {}, [pairLine(1, 'First pair reason'), pairLine(2)], { quantity: 16 }) };
-    out.pair.same = JSON.stringify(state(inv.pair)) === JSON.stringify(s0); }
-  out.pair.both = out.pair.one.ok ? out.pair.one
-    : save(REP, inv.pair, t('pair-2'), {}, [pairLine(1, 'First pair reason'), pairLine(2, 'Second pair reason')], { quantity: 16 });
-  out.pair.logs = logs(inv.pair);
   // 23 (Sol r2 HIGH 6): an older screen sends no loaded price. A raise from it is refused; after a newer screen saved
   // $42.00, an old tab putting $40.00 back is refused and $42.00 stays; a note-only save from it (prices as stored) saves.
   { const s0 = state(inv.oldtab);
@@ -389,6 +382,13 @@ function runAll(phase) {
     const note = items.map((i) => { const { loaded_price_cents, ...rest } = i; return { ...rest, notes: 'Old tab note' }; });
     const n = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit(note)}, 'd815-${t('oldtab-4')}');`);
     out.oldtab.note = n.status === 0 ? { ok: true } : { ok: false, error: err(n) }; }
+  // 24 (Option A): a line added for Adjuvant before this change stays as it is: a note-only save keeps it; repricing it
+  // to $9.50 is refused (before: saved).
+  out.legacyadd = { note: save(REP, inv.legacyadd, t('legacyadd-1'), { notes: 'Note only' }) };
+  { const { hdr, items } = payload(inv.legacyadd);
+    const r = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit(items.map((i) => (i.product_id === P.adj && !i.order_item_id
+      ? { ...i, unit_price_cents: 950, extended_cents: 1900, price_change_reason: 'Legacy reprice' } : i)))}, 'd815-${t('legacyadd-2')}');`);
+    out.legacyadd.reprice = r.status === 0 ? { ok: true } : { ok: false, error: err(r) }; }
   // 16 (Sol r1 HIGH 2): an old order line with no dollar cost (0) but the draft keeps $36.47; today's cost falls to
   // $30.00. The rep's $35.00 is under the kept cost. Last in the phase: it changes today's cost.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -416,15 +416,15 @@ function show(label, r) {
   console.log(`[d815] ${label} 10 two loads: first ${e(r.two.r)}; second draft ${JSON.stringify(r.two.second)}`);
   console.log(`[d815] ${label} 11 replay: ${e(r.raise.replay)}; logs ${r.raise.replayLogs}`);
   console.log(`[d815] ${label} 12 reason hidden in notes: ${e(r.hidden)}`);
-  console.log(`[d815] ${label} 13 added line: no reason ${e(r.added.none)} | with reason ${e(r.added.add)}; note re-save ${e(r.added.resave)} (logs ${r.added.resaveLogs}); reprice ${e(r.added.reprice)} -> ${r.added.price}; logs ${JSON.stringify(r.added.logs.map((l) => [l.old, l.new, l.booked, l.reason]))}`);
+  console.log(`[d815] ${label} 13 added Adjuvant line: ${e(r.added.add)} (nothing written ${r.added.same}); order line reprice ${e(r.added.reprice)}; logs ${JSON.stringify(r.added.logs.map((l) => [l.old, l.new, l.reason]))}; ${r.added.post}, return ${r.added.ret}; credit ${JSON.stringify(r.added.credit)} (line ${r.added.line})`);
   console.log(`[d815] ${label} 15 $30.00 order line raised to $31.00 (kept $36.47): ${e(r.h1)}`);
   console.log(`[d815] ${label} 16 old $0 order line, draft keeps $36.47, today $30.00, rep $35.00: ${e(r.legacy)}`);
   console.log(`[d815] ${label} 17 id in capitals, raise with no reason: ${e(r.upper)}`);
   for (const k of ['retdown', 'retup']) console.log(`[d815] ${label} 19 ${k}: save ${e(r[k].save)}, ${r[k].post}, return ${r[k].ret}; credit ${JSON.stringify(r[k].credit)} (line ${r[k].line})`);
   console.log(`[d815] ${label} 18 stale view: first ${e(r.stale.first)} | second ${e(r.stale.second)}; line ${r.stale.line.price}`);
   console.log(`[d815] ${label} 20 another rep, wrong loaded price ${e(r.scope.wrong)} | right ${e(r.scope.right)}`);
-  console.log(`[d815] ${label} 21 linked line dropped, product re-added at $40: ${e(r.remove.readd)}; nothing written ${r.remove.same}; line ${JSON.stringify(r.remove.line)} | split ${e(r.split.r)}; logs ${JSON.stringify(r.split.logs.map((l) => [l.old, l.new, l.booked, l.reason]))}`);
-  console.log(`[d815] ${label} 22 two added lines, one reason: ${e(r.pair.one)} (nothing written ${r.pair.same}) | both ${e(r.pair.both)}; logs ${JSON.stringify(r.pair.logs.map((l) => [l.old, l.new, l.reason]))}`);
+  console.log(`[d815] ${label} 21 linked line dropped, product re-added at $40: ${e(r.remove.readd)}; nothing written ${r.remove.same}; line ${JSON.stringify(r.remove.line)}`);
+  console.log(`[d815] ${label} 24 line added before d8/15: note ${e(r.legacyadd.note)} | reprice ${e(r.legacyadd.reprice)}`);
   console.log(`[d815] ${label} 23 old tab: raise ${e(r.oldtab.raise)} | $40 back after $42 ${e(r.oldtab.back)} (line ${r.oldtab.line.price}) | note ${e(r.oldtab.note)}`);
   console.log(`[d815] ${label} 14 log read: rep ${r.read.rep}, admin ${r.read.admin}`);
 }
@@ -446,10 +446,10 @@ function assertSame(r, when) {
   assert.equal(r.resave.ok, true, `${when}: note re-save ${r.resave.error}`);
   assert.equal(r.two.r.ok, true, `${when}: first load reprice ${r.two.r.error}`);
   assert.deepEqual([r.two.second.price, r.two.second.extended], [4000, 24000], `${when}: the second load bills $40.00 (A4 carry-over)`);
-  assert.equal(r.added.add.ok, true, `${when}: added line ${r.added.add.error}`);
-  assert.equal(r.added.resave.ok, true, `${when}: added line note re-save ${r.added.resave.error}`);
-  assert.equal(r.added.reprice.ok, true, `${when}: added line reprice ${r.added.reprice.error}`);
-  assert.equal(r.added.price, 950, `${when}: the added line is repriced`);
+  assert.equal(r.added.reprice.ok, true, `${when}: the Adjuvant order line's reprice ${r.added.reprice.error}`);
+  assert.deepEqual([r.added.post, r.added.ret, r.added.credit.cents, r.added.credit.sources], ['posted', 'credited', 1800, [r.added.line]],
+    `${when}: the return of 2 repriced Adjuvant credits the billed $18.00 from its order line`);
+  assert.equal(r.legacyadd.note.ok, true, `${when}: a note-only save keeps a line added before d8/15 ${r.legacyadd.note.error}`);
   assert.match(r.h1.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: a raise still under the kept cost needs an admin`);
   assert.equal(r.stale.first.ok, true, `${when}: first view ${r.stale.first.error}`);
   assert.equal(r.read.rep, 0, `${when}: a rep reads no audit row`);
@@ -458,12 +458,9 @@ function assertSame(r, when) {
   }
   assert.equal(r.scope.line.price, 4000, `${when}: the other rep changed nothing`);
   assert.equal(r.remove.raise.ok, true, `${when}: remove case raise ${r.remove.raise.error}`);
-  assert.match(r.remove.readd.error ?? '', /^GENERATED_INVOICE_LINEAGE_LINE_REQUIRED/, `${when}: an order-linked line cannot be dropped and re-added (Sol r2 HIGH 4)`);
+  assert.match(r.remove.readd.error ?? '', /^(GENERATED_INVOICE_LINEAGE_LINE_REQUIRED|PRODUCT_ALREADY_ON_ORDER)/, `${when}: an order-linked line cannot be dropped and re-added (Sol r2 HIGH 4)`);
   assert.equal(r.remove.same, true, `${when}: the refused drop wrote nothing`);
   assert.deepEqual([r.remove.line.price, r.remove.line.linked], [4200, true], `${when}: the line keeps its order line and $42.00`);
-  assert.equal(r.split.raise.ok, true, `${when}: split case raise ${r.split.raise.error}`);
-  assert.equal(r.split.r.ok, true, `${when}: the split saves ${r.split.r.error}`);
-  assert.equal(r.pair.both.ok, true, `${when}: two added lines with a reason each ${r.pair.both.error}`);
   assert.equal(r.oldtab.newer.ok, true, `${when}: the newer screen saves ${r.oldtab.newer.error}`);
   assert.equal(r.oldtab.note.ok, true, `${when}: a note-only save from an old tab saves ${r.oldtab.note.error}`);
 }
@@ -480,12 +477,11 @@ function assertBroken(r, when) {
     `${when}: approval logged against today's cost: ${JSON.stringify(r.admin.approvals)}`);
   assert.equal(r.hidden.ok, true, `${when}: a raise with the reason only in its notes saves`);
   assert.match(r.back.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: putting the booked $40.00 back asks for an admin (today's $41.47)`);
-  assert.equal(r.added.none.ok, true, `${when}: an added line at another price saves with no reason`);
+  assert.equal(r.added.add.ok, true, `${when}: a line added for a product on the order saves`);
   assert.equal(r.added.logs.length, 0, `${when}: nothing is logged`);
+  assert.equal(r.legacyadd.reprice.ok, true, `${when}: an added line's reprice saves`);
   assert.equal(r.legacy.ok, true, `${when}: the old $0 line is judged against today's $30.00 and saves at $35.00`);
   assert.equal(r.upper.ok, true, `${when}: a raise saves with no reason`);
-  assert.equal(r.split.logs.length, 0, `${when}: the split logs nothing`);
-  assert.equal(r.pair.one.ok, true, `${when}: two added lines save with one reason`);
   assert.equal(r.oldtab.raise.ok, true, `${when}: an old tab's raise saves`);
   assert.equal(r.oldtab.back.ok, true, `${when}: an old tab puts $40.00 back over a newer $42.00`);
   // 19 (#2180), asserted red: the rep cannot lower the line before ($39.00 is judged against today's $41.47), so the return
@@ -522,24 +518,16 @@ function assertFixed(r) {
   assert.equal(r.admin.logs.length, 1, "the admin's price change is logged");
   assert.match(r.hidden.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'a reason only in the notes or description does not count');
   assert.equal(r.read.admin, 2, 'the admin reads the raise and the change back');
-  assert.match(r.added.none.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'an added line at another price needs a reason (Sol r1 HIGH 4)');
-  assert.deepEqual(r.added.logs.map((l) => [l.old, l.new, l.booked, l.reason]),
-    [[800, 900, 800, 'Split pricing on the last jugs'], [900, 950, 800, 'Last jugs repriced']],
-    'the added line is logged when added and when repriced, not on the note re-save');
-  assert.equal(r.added.resaveLogs, 1, 'a note-only re-save of the added line logs nothing');
+  assert.match(r.added.add.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'a line added for a product on the order is refused (Option A)');
+  assert.equal(r.added.same, true, 'the refusal wrote nothing');
+  assert.deepEqual(r.added.logs.map((l) => [l.old, l.new, l.booked, l.reason]), [[800, 900, 800, 'Adjuvant volume']],
+    "the order line's own reprice is logged");
+  assert.match(r.remove.readd.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'the re-added product is refused first');
+  assert.match(r.legacyadd.reprice.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'a line added before d8/15 cannot be repriced');
   assert.match(r.legacy.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, 'judged against the $36.47 the draft keeps (Sol r1 HIGH 2)');
   assert.match(r.upper.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'any id spelling is checked (Sol r1 HIGH 3)');
   assert.match(r.stale.second.error ?? '', /^INVOICE_PRICE_STALE:/, 'a save from an older view is refused (Sol r1 HIGH 5)');
   assert.equal(r.stale.line.price, 4200, 'the newer price stays');
-  assert.deepEqual(r.split.logs.map((l) => [l.old, l.new, l.booked, l.reason]), [[800, 900, 800, 'Adjuvant volume'], [900, 800, 800, null]],
-    'the 2 split off at the booked $8.00 are logged, from $9.00 (Sol r2 HIGH 4)');
-  assert.match(r.pair.one.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'one reason does not cover two added lines (Sol r2 HIGH 5)');
-  assert.equal(JSON.parse(r.pair.one.error.slice('PRICE_CHANGE_REASON_REQUIRED:'.length).replace(/\n[\s\S]*$/, '')).lines.length, 1,
-    'only the line with no reason is named');
-  assert.equal(r.pair.same, true, 'the refusal wrote nothing');
-  assert.deepEqual(r.pair.logs.map((l) => [l.old, l.new, l.reason]).sort((x, y) => String(x[2]).localeCompare(String(y[2]))),
-    [[800, 900, 'First pair reason'], [800, 900, 'Second pair reason']],
-    'each added line is logged with its own reason');
   assert.match(r.oldtab.raise.error ?? '', /^INVOICE_SCREEN_OUT_OF_DATE:/, 'a price change from an older screen is refused (Sol r2 HIGH 6)');
   assert.equal(r.oldtab.same, true, 'the old-tab refusal wrote nothing');
   assert.match(r.oldtab.back.error ?? '', /^INVOICE_SCREEN_OUT_OF_DATE:/, 'an old tab cannot put $40.00 back over $42.00');

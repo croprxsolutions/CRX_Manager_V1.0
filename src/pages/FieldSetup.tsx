@@ -741,8 +741,10 @@ function FieldSetupPage() {
       const { data, error } = await supabase.rpc('get_field_polygons', { p_field_id: fieldId });
       if (error) throw error;
       const rows = assertRpcResult<SavedPartRow[]>(data, 'get_field_polygons');
-      if (rows.length > 0 && partEditsRef.current === editsAtSave) setDrawnPolygons(savedPartsToDrawn(rows));
+      if (rows.length === 0) throw new Error('get_field_polygons returned no parts after a boundary save');
+      if (partEditsRef.current === editsAtSave) setDrawnPolygons(savedPartsToDrawn(rows));
     } catch (partError) {
+      toast('warning', 'Boundary saved. The part acres on screen may be out of date until you reload the page.');
       Sentry.captureException(toSentryError(partError), { tags: { source: 'fetch', action: 'reload_field_polygons_after_save' } });
     }
   };
@@ -883,7 +885,8 @@ function FieldSetupPage() {
               saveFieldBoundaryIdem.resetKey();
               loadedHadBoundaryRef.current = true; // a newly persisted boundary cannot be removed in this editor
               setHasSavedBoundary(true);
-              setGeometryDirty(false);   // boundary persisted — don't re-measure on a later attribute-only save
+              // boundary persisted — don't re-measure on a later attribute-only save; a part edited mid-save stays unsaved
+              setGeometryDirty(partEditsRef.current !== partEditsAtSave);
               await refreshSavedParts(savedFieldId, partEditsAtSave);
             } catch (geoError) {
               Sentry.captureException(toSentryError(geoError), { tags: { source: 'critical_action', action: 'set_field_boundary' } });

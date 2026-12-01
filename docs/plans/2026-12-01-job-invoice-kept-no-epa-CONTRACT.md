@@ -27,7 +27,7 @@ with no number carries a dash, however the catalog changed after the spray. Noth
 kept a number for takes that number (#2341); "Not recorded" and a product with no kept row take the catalog's number; a
 number typed by hand is kept as typed; invoices not made from a job fill as before.
 
-Smallest change, one migration `20270413130000_job_invoice_kept_no_epa_prints_dash.sql`, no screen change:
+Smallest change, one migration `20270413150000_job_invoice_kept_no_epa_prints_dash.sql`, no screen change:
 
 1. New private `_job_kept_no_epa(job, product)`: a kept row, not "Not recorded", blank number.
 2. `_transfer_job_to_invoice_intent_impl_20260908` re-emitted: its two chemical reads give the dash when (1) is true, else

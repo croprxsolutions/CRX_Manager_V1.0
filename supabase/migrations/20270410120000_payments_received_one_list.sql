@@ -17,7 +17,7 @@
 --    receipts cannot move).
 -- 3. get_payments_received(p_from, p_to, p_customer_id): the same rows plus the farm name, for admin and Office
 --    (require_billing_staff); everyone else is refused. Read-only; no reasons, no cost. Payment History reads it.
--- No row, table, trigger or policy change.
+-- 4. A NOT VALID check on payments.amount (whole cents, finite) for new writes only. No row, trigger or policy change.
 --
 -- ROLLBACK: scripts/smoke/payments-received-one-list-reverse.sql restores the 20270301180000 body and drops the two
 -- new functions, proven by scripts/smoke/prove-payments-received-one-list-real-schema.mjs.
@@ -41,7 +41,8 @@ BEGIN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: _month_payments_received_20270208 changed (not the 20270301180000 body, or its header or grants changed)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-              AND proname IN ('_payments_received_rows_20270410', 'get_payments_received')) THEN
+              AND proname IN ('_payments_received_rows_20270410', 'get_payments_received'))
+     OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_amount_whole_cents_20270410') THEN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: already applied';
   END IF;
   IF to_regprocedure('public.require_billing_staff()') IS NULL THEN
@@ -51,10 +52,11 @@ BEGIN
   -- financial_audit_log too: its Prepay Credits audit rows decide how buckets group into checks.
   LOCK TABLE public.allocation_sets, public.prepay_credits, public.payments, public.money_reversals,
              public.financial_audit_log IN SHARE MODE;
-  -- The list adds whole cents per row; Month-End rounded the old payments table once per month. A sub-cent row (none
-  -- expected: that writer is retired) could change a customer's figure even where a month's total stays equal.
-  IF EXISTS (SELECT 1 FROM public.payments p WHERE p.deleted_at IS NULL AND p.amount * 100 <> round(p.amount * 100)) THEN
-    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row has a fraction of a cent; fix it first';
+  -- An old payments-table amount that is not a finite number (NaN or infinity) already breaks Month-End's old body for
+  -- its month; say so plainly rather than fail inside the comparison below. Nothing is rewritten.
+  IF EXISTS (SELECT 1 FROM public.payments p
+              WHERE p.deleted_at IS NULL AND p.amount::text IN ('NaN', 'Infinity', '-Infinity')) THEN
+    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row is not a finite amount; fix it first';
   END IF;
   PERFORM set_config('crx.x3x7_xid', pg_current_xact_id()::text, true);
   PERFORM set_config('crx.x3x7_acl', (SELECT coalesce(proacl::text, '') FROM pg_proc
@@ -112,13 +114,16 @@ AS $function$
             (SELECT fal.id FROM public.financial_audit_log fal
               WHERE fal.operation_type = 'prepay_credit_created' AND fal.new_values -> 'credit_ids' ? pc.id::text LIMIT 1)
   UNION ALL
-  -- Legacy payments table (none live), not deleted. Whole cents per row, so Payment History and Month-End add the same
-  -- numbers; Month-End used to round once on the month's total, so a sub-cent row would differ and the postflight
-  -- would stop this apply.
+  -- Legacy payments table (none live), not deleted. Whole cents per row, rounded exactly (numeric) on the server, so
+  -- Payment History and Month-End add the same numbers; Month-End used to round once on the month's total, so where
+  -- old sub-cent rows would change a month the postflight stops this apply. An amount that is not a finite number or
+  -- does not fit in whole cents (NaN, infinity, huge) is left out rather than breaking every total; new writes of such
+  -- amounts are refused by payments_amount_whole_cents_20270410 below.
   SELECT 'legacy', p.payment_date, p.customer_id, NULLIF(p.reference_number, ''), round(p.amount * 100)::bigint, true, NULL::uuid, NULL::uuid,
          p.payment_date, NULL::date
     FROM public.payments p
    WHERE p.deleted_at IS NULL
+     AND p.amount * 100 BETWEEN -9007199254740991 AND 9007199254740991  -- false for NaN and infinities
      AND p.payment_date BETWEEN COALESCE(p_start, '-infinity'::date) AND COALESCE(p_end, 'infinity'::date)
   UNION ALL
   -- A returned (bounced) check comes off the day it was recorded in CRX (always an open month), never the month it was
@@ -139,6 +144,11 @@ REVOKE ALL ON FUNCTION public._payments_received_rows_20270410(date, date) FROM 
 GRANT EXECUTE ON FUNCTION public._payments_received_rows_20270410(date, date) TO service_role;
 COMMENT ON FUNCTION public._payments_received_rows_20270410(date, date) IS
   'X3/X7: every payment received and returned check, one row each, as Month-End counts them (_month_payments_received_20270208 sums this list). Empty dates mean an open end. Internal; read through get_payments_received.';
+
+-- New old-payments-table writes must be whole cents, finite and within what a browser adds exactly (the writer is
+-- retired: LEGACY_PAYMENT_PATH_DISABLED). NOT VALID: existing rows are neither checked nor rewritten.
+ALTER TABLE public.payments ADD CONSTRAINT payments_amount_whole_cents_20270410
+  CHECK (amount = round(amount, 2) AND amount BETWEEN -10000000000000 AND 10000000000000) NOT VALID;
 
 CREATE OR REPLACE FUNCTION public._month_payments_received_20270208(p_start date, p_end date)
  RETURNS TABLE(payment_count bigint, total_cents bigint)
@@ -194,6 +204,10 @@ BEGIN
          AND p.proowner = 'postgres'::regrole AND NOT p.prosecdef AND p.provolatile = 's'
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]) <> 1 THEN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_POSTFLIGHT: _month_payments_received_20270208 is not the body this file installs';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.payments'::regclass
+                  AND conname = 'payments_amount_whole_cents_20270410' AND contype = 'c' AND NOT convalidated) THEN
+    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_POSTFLIGHT: payments_amount_whole_cents_20270410 is missing or was validated';
   END IF;
   IF (SELECT coalesce(proacl::text, '') FROM pg_proc WHERE oid = 'public._month_payments_received_20270208(date,date)'::regprocedure)
      IS DISTINCT FROM current_setting('crx.x3x7_acl', true) THEN

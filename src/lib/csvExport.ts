@@ -66,6 +66,13 @@ export function fmtCSV(n: unknown): string {
   return `$${num.toFixed(2)}`;
 }
 
+/** Whole cents as exact dollars ("1234.56", "-1000.00"): integer arithmetic only, never floating-point dollars. */
+export function fmtCentsCSV(cents: unknown): string {
+  const n = typeof cents === 'bigint' ? cents : BigInt(Number.isSafeInteger(cents) ? (cents as number) : 0);
+  const abs = n < 0n ? -n : n;
+  return `${n < 0n ? '-' : ''}${abs / 100n}.${(abs % 100n).toString().padStart(2, '0')}`;
+}
+
 /** Like fmtCSV, but a missing price stays blank instead of a false $0.00. */
 export function formatProductMoneyCSV(value: unknown): string {
   return value == null ? '' : fmtCSV(value);

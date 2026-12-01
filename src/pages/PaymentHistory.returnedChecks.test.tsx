@@ -162,14 +162,30 @@ describe('Payment History counts payments the way Month-End does (X3/X7)', () =>
     expect(H.rpc).toHaveBeenCalledWith('get_payments_received', {});
   });
 
-  it('the CSV adds a negative line per returned check, so its Active lines add up to the card', async () => {
+  it('the CSV adds a negative "Returned" line per returned check; its Active and Returned lines add up to the card, in exact cents', async () => {
     renderAt('2026-11-01', '2026-11-30');
     await screen.findByText('6311');
     fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
-    const [rows] = H.csv.mock.calls[0] as [Row[]];
-    const active = rows.filter((r) => r.is_active === true);
-    expect(active.reduce((s, r) => s + Number(r.total_payment_cents), 0)).toBe(80000);
-    expect(rows.filter((r) => r.source === 'Returned check').map((r) => r.total_payment_cents)).toEqual([-100000, -170000, -40000]);
+    const [rows, columns] = H.csv.mock.calls[0] as [Row[], { key: string; format?: (v: unknown, r: Row) => string }[]];
+    const counted = rows.filter((r) => r.is_active === true || r.is_active === 'Returned');
+    expect(counted.reduce((s, r) => s + Number(r.total_payment_cents), 0)).toBe(80000);
+    const returns = rows.filter((r) => r.source === 'Returned check');
+    expect(returns.map((r) => r.total_payment_cents)).toEqual([-100000, -170000, -40000]);
+    expect(returns.every((r) => r.is_active === 'Returned')).toBe(true);
+    // Money is written from whole cents, never through floating-point dollars (Sol r3 HIGH 3).
+    const total = columns.find((c) => c.key === 'total_payment_cents')!.format!;
+    expect(total(-100000, returns[0])).toBe('-1000.00');
+    expect(total(9007199254740987, {})).toBe('90071992547409.87');
+    expect(total(5, {})).toBe('0.05');
+  });
+
+  it('fails the load with a clear message when amounts are too large to add exactly, never a wrong total (Sol r3 HIGH 2)', async () => {
+    const big = 9007199254740000;
+    H.received = [...H.received, row({ kind: 'prepay_check', day: '2026-11-05', reference: 'BIG', cents: big, paid_on: '2026-11-05' }),
+      row({ kind: 'prepay_check', day: '2026-11-06', reference: 'BIG2', cents: big, paid_on: '2026-11-06' })];
+    render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load payment history: an amount is too large to add exactly'));
+    expect(screen.queryByText('Payments Received')).not.toBeInTheDocument();
   });
 
   it('reads again when another payment lands between its two reads, so the card and the rows agree (Sol r1 HIGH 1)', async () => {

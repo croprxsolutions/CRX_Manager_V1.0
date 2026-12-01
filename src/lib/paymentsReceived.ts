@@ -5,7 +5,7 @@
  */
 import { supabase, assertRpcResult } from './db';
 import { fetchAllRows, pageWithList } from './pagedRead';
-import { exportToCSV, fmtCSV } from './csvExport';
+import { exportToCSV, fmtCentsCSV } from './csvExport';
 import { isDayInRange, isRangeBackwards } from './paymentDateRange';
 import { formatCentsMinus } from './money';
 import { parseLocalDate } from './dateUtils';
@@ -32,17 +32,25 @@ export interface ReceivedRow {
   bank_returned_on: string | null;
 }
 
+const AMOUNTS_TOO_LARGE = 'an amount is too large to add exactly';
+
+/** What the screen says when its read fails: the reason when it is one a person can act on. */
+export const loadFailedMessage = (err: unknown) => (err instanceof Error && err.message === AMOUNTS_TOO_LARGE
+  ? `Failed to load payment history: ${AMOUNTS_TOO_LARGE}` : 'Failed to load payment history');
+
 /** Every row, all dates: the screen filters by customer and dates, as it does its list. */
 async function fetchPaymentsReceived(): Promise<ReceivedRow[]> {
   const { data, error } = await supabase.rpc('get_payments_received', {});
   if (error) throw error;
   const rows = assertRpcResult<ReceivedRow[]>(data, 'get_payments_received');
-  // Cents arrive as JSON numbers: refuse any a browser number cannot hold exactly (Sol r2 HIGH 6).
-  let total = 0;
+  // Cents arrive as JSON numbers. Every amount must be a whole, safe number, and the sum of all of them (sizes only)
+  // must be too: then every total the screen adds (any customer, dates or subtotal) is exact (Sol r2 HIGH 6, r3 HIGH 2).
+  let bound = 0n;
   for (const r of rows) {
-    total += r.cents;
-    if (!Number.isSafeInteger(r.cents) || !Number.isSafeInteger(total)) throw new Error('get_payments_received: an amount is too large to add exactly');
+    if (!Number.isSafeInteger(r.cents)) throw new Error(AMOUNTS_TOO_LARGE);
+    bound += BigInt(Math.abs(r.cents));
   }
+  if (bound > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(AMOUNTS_TOO_LARGE);
   return rows;
 }
 
@@ -66,7 +74,9 @@ function samePayments(
       || (s.total_payment_cents ?? s.total_allocated_cents ?? 0) !== r.cents) return false;
     counted.add(r.payment_id);
   }
-  return [...active.values()].every((s) => !s.payment_date || counted.has(s.id));
+  // A Record Payment always has a payment date (validated CHECK allocation_sets_payment_has_date), so every active
+  // one listed must be counted (Sol r3 MED 4: no undated payment can slip past this).
+  return [...active.values()].every((s) => counted.has(s.id));
 }
 
 /** The rows for the chosen customer and dates (inclusive); none for a backwards range. */
@@ -186,7 +196,9 @@ export function exportPaymentHistory(
       // The old payments table's method is not in the list: left blank rather than guessed.
       ...received.filter((r) => r.kind !== 'payment').map((r) => ({
         payment_date: r.day, farm_name: r.farm_name || 'Unknown', payment_method: r.kind === 'legacy' ? '' : 'check',
-        check_number: r.reference, total_payment_cents: r.cents, total_allocated_cents: 0, is_active: true, source: source[r.kind],
+        // A returned check is a negative line, not a payment: Active says "Returned".
+        check_number: r.reference, total_payment_cents: r.cents, total_allocated_cents: 0,
+        is_active: r.kind === 'returned_check' ? 'Returned' : true, source: source[r.kind],
       })),
     ] as unknown as Record<string, unknown>[],
     [
@@ -195,8 +207,8 @@ export function exportPaymentHistory(
       { key: 'farm_name', header: 'Customer' },
       { key: 'payment_method', header: 'Method' },
       { key: 'check_number', header: 'Check #' },
-      { key: 'total_payment_cents', header: 'Total ($)', format: (v: unknown) => fmtCSV((Number(v) || 0) / 100) },
-      { key: 'total_allocated_cents', header: 'Allocated ($)', format: (v: unknown) => fmtCSV((Number(v) || 0) / 100) },
+      { key: 'total_payment_cents', header: 'Total ($)', format: fmtCentsCSV },
+      { key: 'total_allocated_cents', header: 'Allocated ($)', format: fmtCentsCSV },
       { key: 'is_active', header: 'Active' },
     ],
     'payment-history',

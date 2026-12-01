@@ -23,7 +23,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import {
-  exportPaymentHistory, paymentRowNote, readPaymentHistory, receivedShown, receivedTotals, type ReceivedRow,
+  exportPaymentHistory, loadFailedMessage, paymentRowNote, readPaymentHistory, receivedShown, receivedTotals, type ReceivedRow,
 } from '../lib/paymentsReceived';
 import { runCriticalAction } from '../lib/criticalAction';
 import { parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
@@ -206,7 +206,7 @@ export default function PaymentHistory() {
     // Either read failing leaves totals short (or a returned check showing as Active), so both fail together.
     if (!data || !receivedRows) {
       if (failed) Sentry.captureException(toSentryError(failed), { extra: { context: 'payment_history_received' } });
-      toast('error', 'Failed to load payment history');
+      toast('error', loadFailedMessage(failed));
       // An older list, or none, would look current under zero totals.
       setPayments([]);
       setReceived([]);

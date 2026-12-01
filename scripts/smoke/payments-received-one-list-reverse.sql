@@ -1,6 +1,6 @@
 -- Reverse of 20270410120000_payments_received_one_list.sql (X3/X7). Apply as ONE transaction (psql -1 -v ON_ERROR_STOP=1).
 -- Puts back the 20270301180000 (M9) body of _month_payments_received_20270208 (md5 ddcb4852..., CR stripped) and drops the
--- two functions the migration added. Payment History then needs its pre-X3/X7 build (it calls get_payments_received).
+-- two functions and the payments.amount check the migration added. Payment History then needs its pre-X3/X7 build (it calls get_payments_received).
 -- Proven by scripts/smoke/prove-payments-received-one-list-real-schema.mjs (ROLLBACK restores BEFORE).
 
 SET LOCAL lock_timeout = '5s';
@@ -70,6 +70,7 @@ $function$;
 
 DROP FUNCTION public.get_payments_received(date, date, uuid);
 DROP FUNCTION public._payments_received_rows_20270410(date, date);
+ALTER TABLE public.payments DROP CONSTRAINT payments_amount_whole_cents_20270410;
 
 DO $check$
 BEGIN

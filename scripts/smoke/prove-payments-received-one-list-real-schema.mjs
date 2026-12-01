@@ -117,7 +117,10 @@ function seedFixtures() {
       VALUES ('${C.E}', DATE '2026-02-10', 123.45, 'check', 'OLD-1', '${ADMIN}');
     INSERT INTO public.allocation_sets (entity_type, entity_id, customer_id, is_active, created_by, payment_date, total_payment_cents, total_allocated_cents)
       VALUES ('invoice', gen_random_uuid(), '${C.E}', true, '${ADMIN}', DATE '2026-02-11', 5000, 5000),
-             ('payment', gen_random_uuid(), '${C.E}', true, '${ADMIN}', DATE '2026-02-12', NULL, 7700);`);
+             ('payment', gen_random_uuid(), '${C.E}', true, '${ADMIN}', DATE '2026-02-12', NULL, 7700);
+    -- Case 10: an old payments-table row of $10.005 (a fraction of a cent), alone in July 2024.
+    INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
+      VALUES ('${C.E}', DATE '2024-07-01', 10.005, 'check', 'SUBCENT-1', '${ADMIN}');`);
   // October is closed (the review ticked) before any check comes back.
   asAdmin(`SELECT public.close_accounting_period(DATE '2026-10-31', '${ADMIN}', 'x3x7-close-oct-${RUN}',
     public.get_monthly_summary(DATE '2026-10-01', DATE '2026-10-31') ->> 'review_token', true, true);`);
@@ -221,14 +224,14 @@ try {
   assert.match(auto.out, /apply this file as ONE transaction/);
   assert.equal(newFunctions(), '0');
   assert.equal(md5(), OLD_MD5);
-  // An old payments-table row with a fraction of a cent is refused up front (Sol r2 HIGH 5: per-customer figures could
-  // change while a month's total stays equal), and nothing applies.
+  // An old payments-table row that is not a finite amount (NaN; Month-End's old body cannot add it either) is refused
+  // up front with a clear message, and nothing applies (Sol r3 HIGH 1). The row is never rewritten.
   sql(`INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
-    VALUES ('${C.E}', DATE '2024-07-01', 10.005, 'check', 'SUBCENT-1', '${ADMIN}');`);
-  const subCent = applyFile(MIGRATION, 'migration.sql');
-  sql("DELETE FROM public.payments WHERE reference_number LIKE 'SUBCENT-%';");
-  assert.notEqual(subCent.status, 0);
-  assert.match(subCent.out, /PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row has a fraction of a cent/);
+    VALUES ('${C.E}', DATE '2024-08-01', 'NaN', 'check', 'NAN-1', '${ADMIN}');`);
+  const notFinite = applyFile(MIGRATION, 'migration.sql');
+  sql("DELETE FROM public.payments WHERE reference_number = 'NAN-1';");
+  assert.notEqual(notFinite.status, 0);
+  assert.match(notFinite.out, /PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row is not a finite amount/);
   assert.equal(newFunctions(), '0');
   // Taha Q1: the apply stops if any month would differ. The postflight is shown to catch a difference by giving the
   // candidate a list that leaves out returned checks (a stand-in for a wrong body): November then differs.
@@ -239,7 +242,7 @@ try {
   assert.match(differs.out, /PAYMENTS_RECEIVED_LIST_POSTFLIGHT: Month-End payments changed: .*2026-11-01: was 0 payments -140000 cents, now 0 payments 0 cents/);
   assert.equal(newFunctions(), '0');
   assert.equal(md5(), OLD_MD5);
-  console.log('[apply] refused, nothing changed: the rollback over the old body; an autocommit run (before any DDL); a sub-cent old payment (preflight); a body whose months differ (postflight: November -$1,400.00 vs $0.00)');
+  console.log('[apply] refused, nothing changed: the rollback over the old body; an autocommit run (before any DDL); a NaN old payment (preflight, clear message); a body whose months differ (postflight: November -$1,400.00 vs $0.00)');
   const once = applyFile(MIGRATION, 'migration.sql');
   assert.equal(once.status, 0, once.out);
   assert.match(once.out, /PAYMENTS_RECEIVED_LIST_POSTFLIGHT_OK/);
@@ -320,6 +323,38 @@ try {
   assert.equal(val("SELECT payment_count || '|' || total_cents FROM public._month_payments_received_20270208(NULL, DATE '2026-11-30');"), '0|0');
   console.log('[9] edge rows: an old payments-table row ($123.45) counts; a non-payment allocation set does not; a payment with no total counts its allocated $77.00; Month-End with an empty bound is still 0');
 
+  // 10. Whole cents on the old payments table (Sol r3 HIGH 1): new writes of a fraction of a cent, NaN or infinity are
+  // refused; the old $10.005 row is left as it was and shown as $10.01 in both places; a non-finite row that got in
+  // anyway (constraint dropped, rolled back) is left out instead of breaking the total.
+  for (const amount of ['10.005', "'NaN'", "'Infinity'"]) {
+    const bad = sql(`BEGIN; INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, recorded_by)
+      VALUES ('${C.E}', DATE '2026-12-01', ${amount}, 'check', '${ADMIN}'); ROLLBACK;`, { allowFailure: true });
+    assert.notEqual(bad.status, 0, `${amount} must be refused`);
+    assert.match(bad.stderr, /payments_amount_whole_cents_20270410/, amount);
+  }
+  assert.equal(val(`BEGIN; INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, recorded_by)
+    VALUES ('${C.E}', DATE '2026-12-01', 10.01, 'check', '${ADMIN}') RETURNING amount; ROLLBACK;`), '10.01');
+  assert.equal(val("SELECT amount FROM public.payments WHERE reference_number = 'SUBCENT-1';"), '10.005');
+  assert.equal(val("SELECT convalidated FROM pg_constraint WHERE conname = 'payments_amount_whole_cents_20270410';"), 'f');
+  assert.equal(listOf('2024-07', 'E'), '1|1001|0|0');
+  assert.equal(monthEnd('2024-07'), '1|1001');
+  assert.equal(val(`BEGIN; ALTER TABLE public.payments DROP CONSTRAINT payments_amount_whole_cents_20270410;
+    INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
+      VALUES ('${C.E}', DATE '2024-07-02', 'NaN', 'check', 'NAN-2', '${ADMIN}');
+    SELECT (SELECT payment_count || '|' || total_cents FROM public._month_payments_received_20270208(DATE '2024-07-01', DATE '2024-07-31'))
+      || '|' || (SELECT count(*) FROM public._payments_received_rows_20270410(NULL, NULL) WHERE reference = 'NAN-2'); ROLLBACK;`), '1|1001|0');
+  console.log('[10] whole cents: new $10.005, NaN and infinity writes refused (NOT VALID check, old rows not validated or rewritten); the old $10.005 row shows as $10.01 on both screens; a NaN row is left out, never breaking the total');
+
+  // 11. A Record Payment with no payment date cannot exist (validated CHECK allocation_sets_payment_has_date, live since
+  // 20270224120000), so Payment History never has an undated payment to drop or misplace (Sol r3 MED 4).
+  const undated = sql(`BEGIN; INSERT INTO public.allocation_sets (entity_type, entity_id, customer_id, is_active, created_by, payment_date, total_payment_cents)
+    VALUES ('payment', gen_random_uuid(), '${C.E}', true, '${ADMIN}', NULL, 30000); ROLLBACK;`, { allowFailure: true });
+  assert.notEqual(undated.status, 0);
+  assert.match(undated.stderr, /allocation_sets_payment_has_date/);
+  assert.equal(val("SELECT convalidated FROM pg_constraint WHERE conname = 'allocation_sets_payment_has_date';"), 't');
+  assert.equal(val("SELECT count(*) FROM public.allocation_sets WHERE entity_type = 'payment' AND payment_date IS NULL;"), '0');
+  console.log('[11] an undated Record Payment is refused by the validated CHECK allocation_sets_payment_has_date; none exist, so none can drop out or land in the wrong month');
+
   // ---------------- SPEED ----------------
   const s = speed();
   console.log(`[speed] all-dates read on ${s.listRows} list rows (5,000 payments, 1,000 Prepay Credits checks in 2,000 buckets, 100 returns, 21,000 audit rows): before ${s.before} ms (three table reads) · after ${s.after} ms (get_payments_received)`);
@@ -333,6 +368,7 @@ try {
   assert.equal(back.status, 0, back.out);
   assert.equal(md5(), OLD_MD5);
   assert.equal(val("SELECT count(*) FROM pg_proc WHERE proname IN ('get_payments_received', '_payments_received_rows_20270410');"), '0');
+  assert.equal(val("SELECT count(*) FROM pg_constraint WHERE conname = 'payments_amount_whole_cents_20270410';"), '0');
   assert.equal(val(OCT), octClosed);
   const sweep = ['2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-10', '2026-11'];
   for (const m of sweep) assert.equal(monthEnd(m), beforeMonths[m], `${m} after rollback`);

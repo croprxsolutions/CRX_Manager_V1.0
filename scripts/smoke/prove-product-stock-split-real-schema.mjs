@@ -50,13 +50,13 @@ function racePair(tag) {
       jsonb_build_object('product_name','Race A ${tag} 2.5 gal','sku','RACE-A-${tag}','inventory_unit','Gal','container_size',2.5,
         'container_unit','Gal','container_type','Jug'), '${tag}-a');
     a := (v->>'product_id')::uuid;
-    PERFORM public.upsert_parent_brand((v->>'parent_id')::uuid, a, 'Player', NULL, 'Invented', true, NULL, NULL, p_idempotency_key => '${tag}-ba1');
-    PERFORM public.upsert_parent_brand((v->>'parent_id')::uuid, a, 'Derecho', NULL, 'Invented', true, NULL, NULL, p_idempotency_key => '${tag}-ba2');
+    PERFORM public.upsert_parent_brand((v->>'parent_id')::uuid, a, 'Player', '100-1', 'Invented', true, NULL, NULL, p_idempotency_key => '${tag}-ba1');
+    PERFORM public.upsert_parent_brand((v->>'parent_id')::uuid, a, 'Derecho', '200-2', 'Invented', true, NULL, NULL, p_idempotency_key => '${tag}-ba2');
     v := public.create_product_with_parent(jsonb_build_object('name','Race B ${tag}','product_form','liquid','category','Herbicide'),
       jsonb_build_object('product_name','Race B ${tag} 2.5 gal','sku','RACE-B-${tag}','inventory_unit','Gal','container_size',2.5,
         'container_unit','Gal','container_type','Jug'), '${tag}-b');
     b := (v->>'product_id')::uuid;
-    PERFORM public.upsert_parent_brand((v->>'parent_id')::uuid, b, 'Player', NULL, 'Invented', true, NULL, NULL, p_idempotency_key => '${tag}-bb1');
+    PERFORM public.upsert_parent_brand((v->>'parent_id')::uuid, b, 'Player', '100-1', 'Invented', true, NULL, NULL, p_idempotency_key => '${tag}-bb1');
     po := (public.save_purchase_order(NULL, jsonb_build_object('vendor','Invented Race Vendor ${tag}','status','draft'),
       jsonb_build_array(jsonb_build_object('product_id',a,'product_name','Race A ${tag} 2.5 gal','quantity_ordered',100,
         'unit_cost_cents',1000,'unit_size','Gal')), '${USERS.admin}', '${tag}-po')->>'po_id')::uuid;
@@ -128,7 +128,8 @@ try {
     COMMIT;`);
   [r1, r2] = await Promise.all([first, second]);
   assert.equal(r1.status, 0, r1.out);
-  assert.match(r2.out, /STOCK_SPLIT_PREVIEW_CHANGED/, r2.out);
+  // Either name is right: the hold made the split ineligible (NOT_FREE) before the preview comparison.
+  assert.match(r2.out, /STOCK_SPLIT_(PREVIEW_CHANGED|NOT_FREE)/, r2.out);
   assert.equal(scalar(`SELECT quantity_available FROM public.inventory WHERE product_id = '${p.a}'`), '100');
   assert.equal(scalar(`SELECT count(*) FROM public.inventory WHERE product_id = '${p.b}'`), '0');
   console.log('[split] hold/split races pass');

@@ -49,7 +49,7 @@ COMMENT ON TABLE public.product_stock_splits IS
 ALTER TABLE public.product_stock_splits ENABLE ROW LEVEL SECURITY;
 CREATE POLICY product_stock_splits_select ON public.product_stock_splits
   FOR SELECT TO authenticated USING ((SELECT public.is_admin()) OR (SELECT public.is_office()));
-REVOKE ALL ON TABLE public.product_stock_splits FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON TABLE public.product_stock_splits FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 GRANT SELECT ON TABLE public.product_stock_splits TO authenticated;
 
 CREATE FUNCTION public.refuse_product_stock_split_mutation() RETURNS trigger
@@ -59,7 +59,7 @@ BEGIN
 END;
 $function$;
 ALTER FUNCTION public.refuse_product_stock_split_mutation() OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.refuse_product_stock_split_mutation() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.refuse_product_stock_split_mutation() FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 CREATE TRIGGER product_stock_splits_append_only
   BEFORE UPDATE OR DELETE ON public.product_stock_splits
   FOR EACH ROW EXECUTE FUNCTION public.refuse_product_stock_split_mutation();
@@ -82,13 +82,16 @@ BEGIN
 END;
 $function$;
 ALTER FUNCTION public._product_stock_split_actor() OWNER TO postgres;
-REVOKE ALL ON FUNCTION public._product_stock_split_actor() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._product_stock_split_actor() FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
--- Active brand names of a product's parent, lower-cased and sorted; NULL when the size has no active parent.
+-- Active brands of a product's parent as `name|EPA registration` (lower-cased, EPA spaces removed), sorted; NULL when the
+-- size has no active parent. A brand without an EPA number is left out, so it never matches (live: all 156 have one).
 CREATE FUNCTION public._product_stock_split_brands(p_product_id uuid) RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $function$
-  SELECT COALESCE(array_agg(DISTINCT lower(btrim(b.brand_name)) ORDER BY lower(btrim(b.brand_name)))
-                    FILTER (WHERE b.id IS NOT NULL), '{}'::text[])
+  SELECT COALESCE(array_agg(DISTINCT lower(btrim(b.brand_name)) || '|' || lower(regexp_replace(b.epa_registration, '\s', '', 'g'))
+                             ORDER BY lower(btrim(b.brand_name)) || '|' || lower(regexp_replace(b.epa_registration, '\s', '', 'g')))
+                    FILTER (WHERE b.id IS NOT NULL AND NULLIF(btrim(b.brand_name), '') IS NOT NULL
+                              AND NULLIF(regexp_replace(b.epa_registration, '\s', '', 'g'), '') IS NOT NULL), '{}'::text[])
     FROM public.product_parent_members m
     JOIN public.product_parents p ON p.id = m.parent_id AND p.is_active
     LEFT JOIN public.product_parent_brands b ON b.parent_id = m.parent_id AND b.status = 'active'
@@ -96,7 +99,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $funct
   HAVING count(*) > 0;
 $function$;
 ALTER FUNCTION public._product_stock_split_brands(uuid) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public._product_stock_split_brands(uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._product_stock_split_brands(uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
 -- NULL when stock may move between the two sizes as catalogued; otherwise the named refusal.
 CREATE FUNCTION public._product_stock_split_pair_refusal(p_source uuid, p_target uuid) RETURNS text
@@ -133,16 +136,16 @@ BEGIN
   sb := public._product_stock_split_brands(p_source);
   tb := public._product_stock_split_brands(p_target);
   IF sb IS NULL OR tb IS NULL OR cardinality(sb) = 0 OR cardinality(tb) = 0 THEN
-    RETURN 'STOCK_SPLIT_BRANDS_REQUIRED: both products need an active parent with at least one active brand';
+    RETURN 'STOCK_SPLIT_BRANDS_REQUIRED: both products need an active parent with at least one active brand that has an EPA number';
   END IF;
   IF NOT (tb <@ sb OR sb <@ tb) THEN
-    RETURN 'STOCK_SPLIT_BRANDS_DIFFER: one product''s brand list must include all of the other''s';
+    RETURN 'STOCK_SPLIT_BRANDS_DIFFER: one product''s brands (name and EPA number) must include all of the other''s';
   END IF;
   RETURN NULL;
 END;
 $function$;
 ALTER FUNCTION public._product_stock_split_pair_refusal(uuid, uuid) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public._product_stock_split_pair_refusal(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._product_stock_split_pair_refusal(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
 -- A product's signed history total, by the stock-matches-history rule (sweep predicate and reconciliation.ts),
 -- and its row count. The five historical prebook-only `adjusted` rows are skipped as there.
@@ -161,7 +164,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $funct
    WHERE t.product_id = p_product_id;
 $function$;
 ALTER FUNCTION public._product_stock_split_history(uuid) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public._product_stock_split_history(uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._product_stock_split_history(uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
 -- The split as it would be recorded now; raises a named refusal for anything that may not move.
 -- split_product_stock compares this, under its locks, with what the user confirmed.
@@ -183,7 +186,7 @@ DECLARE
 BEGIN
   v_refusal := public._product_stock_split_pair_refusal(p_source, p_target);
   IF v_refusal IS NOT NULL THEN RAISE EXCEPTION '%', v_refusal; END IF;
-  IF p_containers IS NULL OR p_containers < 1 OR p_containers > 100000 THEN
+  IF p_containers IS NULL OR p_containers < 1 THEN
     RAISE EXCEPTION 'STOCK_SPLIT_CONTAINERS_INVALID: move one or more whole containers';
   END IF;
   SELECT * INTO s FROM public.products WHERE id = p_source;
@@ -207,6 +210,8 @@ BEGIN
       trim_scale(COALESCE(v_src.quantity_prebooked, 0)), trim_scale(v_holds);
   END IF;
   -- A count in progress adds its saved variance to on-hand when completed, so it would undo or double the move.
+  -- A count opened while a split is running is safe: saving a counted line re-reads on-hand FOR SHARE (20270203120000),
+  -- so it waits for the split and compares with the new balance.
   IF EXISTS (SELECT 1 FROM public.cycle_count_items i JOIN public.cycle_counts c ON c.id = i.cycle_count_id
               WHERE c.status = 'in_progress' AND i.product_id IN (p_source, p_target)) THEN
     RAISE EXCEPTION 'STOCK_SPLIT_COUNT_OPEN: finish or cancel the stock count that includes these products first';
@@ -252,7 +257,7 @@ BEGIN
 END;
 $function$;
 ALTER FUNCTION public._product_stock_split_preview(uuid, uuid, integer) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public._product_stock_split_preview(uuid, uuid, integer) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._product_stock_split_preview(uuid, uuid, integer) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
 CREATE FUNCTION public._product_stock_split_receipt(p_row public.product_stock_splits) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $function$
@@ -264,7 +269,7 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $function$
     'created_at', p_row.created_at);
 $function$;
 ALTER FUNCTION public._product_stock_split_receipt(public.product_stock_splits) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public._product_stock_split_receipt(public.product_stock_splits) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._product_stock_split_receipt(public.product_stock_splits) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
 -- ---------------------------------------------------------------------------------------------
 -- Public functions
@@ -290,7 +295,7 @@ BEGIN
 END;
 $function$;
 ALTER FUNCTION public.preview_product_stock_split(uuid, uuid, integer) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.preview_product_stock_split(uuid, uuid, integer) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.preview_product_stock_split(uuid, uuid, integer) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 GRANT EXECUTE ON FUNCTION public.preview_product_stock_split(uuid, uuid, integer) TO authenticated;
 
 CREATE FUNCTION public.split_product_stock(p_source_product_id uuid, p_target_product_id uuid, p_containers integer,
@@ -318,11 +323,13 @@ BEGIN
   v_reason := public._product_parent_reason(p_reason, 'reason', true);
   v_lot := NULLIF(btrim(COALESCE(p_lot_number, '')), '');
   IF length(v_lot) > 100 THEN RAISE EXCEPTION 'LOT_TOO_LONG: keep the lot number to 100 characters'; END IF;
-  v_fp := md5(jsonb_build_object('source', p_source_product_id, 'target', p_target_product_id,
-    'containers', p_containers, 'lot', v_lot, 'reason', v_reason, 'expected', p_expected)::text);
+  v_fp := encode(sha256(convert_to(jsonb_build_object('source', p_source_product_id, 'target', p_target_product_id,
+    'containers', p_containers, 'lot', v_lot, 'reason', v_reason, 'expected', p_expected)::text, 'UTF8')), 'hex');
 
   -- An identical retry sent while the first is still running waits here, then finds the saved row.
   PERFORM pg_advisory_xact_lock(hashtext('crx.product_stock_split:' || p_idempotency_key));
+  -- check_idempotency's own key lock, so a same-key call to another operation waits and save_idempotency refuses it.
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_idempotency_key, 0));
   SELECT * INTO v_existing FROM public.product_stock_splits WHERE idempotency_key = p_idempotency_key;
   IF FOUND THEN
     IF v_existing.performed_by IS DISTINCT FROM v_actor OR v_existing.request_fingerprint IS DISTINCT FROM v_fp THEN
@@ -398,7 +405,7 @@ BEGIN
 END;
 $function$;
 ALTER FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 GRANT EXECUTE ON FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text) TO authenticated;
 
 NOTIFY pgrst, 'reload schema';

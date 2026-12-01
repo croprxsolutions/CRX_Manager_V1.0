@@ -17,6 +17,7 @@ DECLARE
   v_e uuid;                    -- Player only, dry
   v_f uuid;                    -- Player only, 2.5 Gal jug, made inactive
   v_g uuid;                    -- Player only, 2.5 Gal drum (other container type)
+  v_h uuid;                    -- "Player" under another EPA number, 2.5 Gal jug (a different product)
   v_po uuid;
   v_line uuid;
   v_customer uuid;
@@ -52,7 +53,7 @@ BEGIN
   -- Fixtures through the app's own writers.
   FOR v_spec IN SELECT * FROM (VALUES
       ('A', 'liquid', 2.5, 'Jug'), ('B', 'liquid', 2.5, 'Jug'), ('C', 'liquid', 2.5, 'Jug'), ('D', 'liquid', 1, 'Jug'),
-      ('E', 'dry', 2.5, 'Jug'), ('F', 'liquid', 2.5, 'Jug'), ('G', 'liquid', 2.5, 'Drum')) AS s(k, form, size, ctype) LOOP
+      ('E', 'dry', 2.5, 'Jug'), ('F', 'liquid', 2.5, 'Jug'), ('G', 'liquid', 2.5, 'Drum'), ('H', 'liquid', 2.5, 'Jug')) AS s(k, form, size, ctype) LOOP
     v_p := public.create_product_with_parent(
       jsonb_build_object('name', 'Split Smoke ' || v_spec.k || ' ' || v_tag, 'product_form', v_spec.form, 'category', 'Herbicide'),
       jsonb_build_object('product_name', 'Split Smoke ' || v_spec.k || ' ' || v_tag || ' ' || v_spec.size || ' gal',
@@ -63,7 +64,8 @@ BEGIN
         'container_type', v_spec.ctype),
       v_tag || '-product-' || v_spec.k);
     PERFORM public.upsert_parent_brand((v_p->>'parent_id')::uuid, (v_p->>'product_id')::uuid,
-      CASE v_spec.k WHEN 'C' THEN 'Roundup' ELSE 'Player' END, NULL, 'Invented Manufacturer', true, NULL, NULL,
+      CASE v_spec.k WHEN 'C' THEN 'Roundup' ELSE 'Player' END,
+      CASE v_spec.k WHEN 'C' THEN '300-3' WHEN 'H' THEN '999-9' ELSE '100-1' END, 'Invented Manufacturer', true, NULL, NULL,
       p_idempotency_key => v_tag || '-brand-' || v_spec.k);
     CASE v_spec.k
       WHEN 'A' THEN v_a := (v_p->>'product_id')::uuid; v_a_parent := (v_p->>'parent_id')::uuid;
@@ -73,9 +75,10 @@ BEGIN
       WHEN 'E' THEN v_e := (v_p->>'product_id')::uuid;
       WHEN 'F' THEN v_f := (v_p->>'product_id')::uuid;
       WHEN 'G' THEN v_g := (v_p->>'product_id')::uuid;
+      WHEN 'H' THEN v_h := (v_p->>'product_id')::uuid;
     END CASE;
   END LOOP;
-  PERFORM public.upsert_parent_brand(v_a_parent, v_a, 'Derecho', NULL, 'Invented Manufacturer', true, NULL, NULL,
+  PERFORM public.upsert_parent_brand(v_a_parent, v_a, 'Derecho', '200-2', 'Invented Manufacturer', true, NULL, NULL,
     p_idempotency_key => v_tag || '-brand-A-Derecho');
 
   -- 100 Gal of A received the normal way (PO, submit, receive), so stock equals history.
@@ -100,7 +103,7 @@ BEGIN
   INSERT INTO public.customers (farm_name) VALUES ('Invented Split Farm ' || v_tag) RETURNING id INTO v_customer;
   SET LOCAL ROLE authenticated;
 
-  -- Target list: only B (Player-only, same packaging). C, D, E, F, G are not offered.
+  -- Target list: only B (Player-only, same packaging). C, D, E, F, G, H are not offered.
   v_pre := public.preview_product_stock_split(v_a);
   IF (SELECT array_agg(x->>'product_id' ORDER BY x->>'product_id') FROM jsonb_array_elements(v_pre->'targets') x)
        IS DISTINCT FROM ARRAY[v_b::text] THEN
@@ -146,7 +149,7 @@ BEGIN
 
   -- Each ineligible pair or amount is refused by name.
   FOR v_spec IN SELECT * FROM (VALUES
-      (v_c, 16, 'STOCK_SPLIT_BRANDS_DIFFER'), (v_d, 16, 'STOCK_SPLIT_PACKAGING'), (v_g, 16, 'STOCK_SPLIT_PACKAGING'),
+      (v_c, 16, 'STOCK_SPLIT_BRANDS_DIFFER'), (v_h, 16, 'STOCK_SPLIT_BRANDS_DIFFER'), (v_d, 16, 'STOCK_SPLIT_PACKAGING'), (v_g, 16, 'STOCK_SPLIT_PACKAGING'),
       (v_e, 16, 'STOCK_SPLIT_FORM'), (v_f, 16, 'STOCK_SPLIT_INACTIVE'), (v_a, 16, 'STOCK_SPLIT_SAME_PRODUCT'),
       (v_b, 0, 'STOCK_SPLIT_CONTAINERS_INVALID'), (v_b, -1, 'STOCK_SPLIT_CONTAINERS_INVALID'),
       (v_b, 41, 'STOCK_SPLIT_NOT_FREE')) AS s(target, n, code) LOOP
@@ -173,7 +176,8 @@ BEGIN
   BEGIN
     PERFORM public.split_product_stock(v_a, v_b, 16, NULL, '   ', '{"x":1}'::jsonb, v_tag || '-blank-reason');
     RAISE EXCEPTION 'SMOKE_FAIL: blank reason accepted';
-  EXCEPTION WHEN raise_exception THEN NULL;
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM public.split_product_stock(v_a, v_b, 16, NULL, 'no key', '{"x":1}'::jsonb, NULL);
@@ -354,7 +358,7 @@ BEGIN
 
   -- A brand edit after the preview is caught.
   v_pre := public.preview_product_stock_split(v_a, v_b, 1);
-  PERFORM public.upsert_parent_brand(v_b_parent, v_b, 'Derecho', NULL, 'Invented Manufacturer', true, NULL, NULL,
+  PERFORM public.upsert_parent_brand(v_b_parent, v_b, 'Derecho', '200-2', 'Invented Manufacturer', true, NULL, NULL,
     p_idempotency_key => v_tag || '-brand-B-Derecho');
   BEGIN
     PERFORM public.split_product_stock(v_a, v_b, 1, NULL, 'brand changed', v_pre, v_tag || '-brand-changed');

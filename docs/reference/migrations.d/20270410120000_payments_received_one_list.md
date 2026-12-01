@@ -1,0 +1,9 @@
+**LOCAL CANDIDATE — NOT APPLIED.** X3/X7: `20270410120000_payments_received_one_list.sql` (SQL sha256: `ea1db87700728baf9f3a7680ea44c615e59dea515c924129f45daa9b53a0415f`). Adds `_payments_received_rows_20270410(date,date)`, the one list of payments received and returned checks (Month-End's four branches, unchanged, one row each), re-emits `_month_payments_received_20270208` as a count and sum over it (same numbers, proven per month by the postflight), and adds the read-only `get_payments_received(date,date,uuid)` for admin and Office, which Payment History reads. No data change. Rollback: `scripts/smoke/payments-received-one-list-reverse.sql`.
+
+**Preflight** pins `_month_payments_received_20270208` as the 20270301180000 (M9) body (md5 `ddcb4852…`, CR stripped), its owner, SECURITY INVOKER, STABLE, LANGUAGE sql, result, search_path and grants (no PUBLIC, anon or authenticated EXECUTE), and refuses a second apply. It then snapshots Month-End's payments figure for every month that has a Record Payment, a Prepay Credits check, an old payments row or a returned check.
+
+**Postflight** pins the new body (md5 `a1953fc1…`), checks the grants did not change, recomputes every snapshot month and stops the apply on any difference (so review tokens and close receipts cannot move), and checks the preflight ran in the same transaction.
+
+**Grants:** the list is service_role only (as the old body); `get_payments_received` is SECURITY DEFINER, `search_path = public, pg_temp`, gated by `require_billing_staff()` (active admin or Office), EXECUTE for authenticated and service_role. It returns no reasons and no cost.
+
+**Proof:** `scripts/smoke/prove-payments-received-one-list-real-schema.mjs` (plan section 7 cases 1-9, speed, rollback); smoke chain `get_payments_received` (`scripts/smoke/smoke-payments-received-one-list.sql`).

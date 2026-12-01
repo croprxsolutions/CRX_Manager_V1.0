@@ -132,14 +132,14 @@ describe('Payment History', () => {
 
     expect(await screen.findByText('This list could not be loaded')).toBeInTheDocument();
     expect(screen.queryByText('No payments yet')).not.toBeInTheDocument();
-    expect(screen.queryByText('Active Payments')).not.toBeInTheDocument();
+    expect(screen.queryByText('Payments Received')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Export CSV/ })).toBeDisabled();
 
     H.failing.delete('allocation_sets');
     H.tables.allocation_sets = [payment];
     fireEvent.click(screen.getByRole('button', { name: /Try again/ }));
     expect(await screen.findByText('CHK-77')).toBeInTheDocument();
-    expect(screen.getByText('Active Payments')).toBeInTheDocument();
+    expect(screen.getByText('Payments Received')).toBeInTheDocument();
   });
 
   it("a failed allocations read never shows the previously opened payment's invoices", async () => {

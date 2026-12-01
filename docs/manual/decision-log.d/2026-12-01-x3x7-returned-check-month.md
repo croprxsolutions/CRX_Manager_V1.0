@@ -1,0 +1,5 @@
+## 2026-12-01 — A returned check stays in the month it was paid and comes off in the month it bounced (X3/X7)
+
+**Decision (Mason, 2026-12-01, Slack):** "On the returned check: go with Month-End's way. The check stays in October (the month it was paid) and comes off in November (the month it bounced). A closed month should never change, same as the Close Month lock. Please make Payment History match."
+**Why:** Month-End, the customer statement, Transaction Review and the M7 lock already date a return on the day it was recorded in CRX (always an open month); Payment History was the odd one out.
+**What this forbids/implies:** Payment History and Month-End read one database list (`_payments_received_rows_20270410`; Taha, 1 Dec, plan Q1). The bounce month is the return's `entry_date`; the bank's return date is shown as text only (Q3). Payment History shows a negative "Returned check" row on that day, including for a Prepay Credits check, and the card line "N payments, less M returned checks ($X)" with no "before returns" total (Q2, design Q1/Q2). Month-End uses the same words, text only (Q4). Office sees admin's numbers, still with no ⋯ menu.

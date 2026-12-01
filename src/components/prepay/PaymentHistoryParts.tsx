@@ -5,8 +5,9 @@ import ActionMenu, { type ActionMenuItem } from '../ui/ActionMenu';
 import Badge from '../ui/Badge';
 import RefundOrReturnDialog from './RefundOrReturnDialog';
 import { alreadyReturnedReason, RETURN_NOT_CHECK_REASON } from '../../lib/m9Reversals';
-import { formatCents as fmt } from '../../lib/money';
+import { formatCents as fmt, formatCentsMinus } from '../../lib/money';
 import { parseLocalDate } from '../../lib/dateUtils';
+import type { ReceivedRow } from '../../lib/paymentsReceived';
 
 export interface PaymentRow {
   id: string;
@@ -19,6 +20,8 @@ export interface PaymentRow {
   total_payment_cents: number;
   payment_date: string | null;
   created_at: string;
+  /** X3/X7: a returned check's negative row on the day it was recorded (no expand, no menu). */
+  returnOf?: ReceivedRow;
 }
 
 const reference = (r: PaymentRow) => r.check_number || r.reference_number || '';
@@ -46,21 +49,35 @@ export function PaymentActions<T extends PaymentRow>({ r, returnedOn, onReturn, 
   );
 }
 
-export function PaymentStatus({ r, returned }: { r: PaymentRow; returned: boolean }) {
-  if (returned) return <Badge variant="danger">Returned</Badge>;
+const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const longDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString();
+
+/** returnedOn: the day its return was recorded ("Returned Nov 20"). A return row says "Returned check". */
+export function PaymentStatus({ r, returnedOn }: { r: PaymentRow; returnedOn: string | undefined }) {
+  if (r.returnOf) {
+    return <Badge variant="danger" normalCase className="gap-1 lg:whitespace-nowrap"><RotateCcw className="h-3 w-3" aria-hidden="true" />Returned check</Badge>;
+  }
+  if (returnedOn) return <Badge variant="danger" normalCase className="lg:whitespace-nowrap">Returned {shortDay(returnedOn)}</Badge>;
   return r.is_active ? <Badge variant="success">Active</Badge> : <Badge variant="danger">Voided</Badge>;
 }
 
-/** Phone: each payment is a card (customer and total, then date, method, status and the ⋯ menu). */
-export function PaymentMobileRow({ r, status, actions }: { r: PaymentRow; status: ReactNode; actions: ReactNode }) {
-  const day = r.payment_date ? parseLocalDate(r.payment_date).toLocaleDateString() : new Date(r.created_at).toLocaleDateString();
+/** A total: a true minus and red when negative (a returned check). */
+export function PaymentTotal({ cents }: { cents: number }) {
+  return <span className={`font-medium tabular-nums whitespace-nowrap ${cents < 0 ? 'text-red-700' : ''}`}>{formatCentsMinus(cents)}</span>;
+}
+
+/** Phone: each payment is a card (customer and total, then date, method, status and the ⋯ menu, then its note). */
+export function PaymentMobileRow({ r, status, actions, note }: { r: PaymentRow; status: ReactNode; actions: ReactNode; note: string | null }) {
+  const day = r.payment_date ? longDay(r.payment_date) : new Date(r.created_at).toLocaleDateString();
   return (
-    <div className="px-4 py-3.5">
-      <div className="flex items-baseline justify-between gap-3"><b className="text-nav-dark">{r.farm_name}</b><b className="tabular-nums">{fmt(r.total_payment_cents || 0)}</b></div>
+    <div className={`px-4 py-3.5 ${r.returnOf ? 'border-l-[3px] border-red-200 bg-red-50/55' : ''}`}>
+      <div className="flex items-baseline justify-between gap-3"><b className="text-nav-dark">{r.farm_name}</b><b><PaymentTotal cents={r.total_payment_cents || 0} /></b></div>
       <div className="mt-1 flex items-center justify-between gap-3 text-xs text-secondary">
-        <span>{day} · <span className="capitalize">{r.payment_method || '—'}</span> {reference(r)}</span>
-        <span className="flex items-center gap-2">{status}{actions}</span>
+        {/* A check number and a status never break across lines. */}
+        <span>{day} · <span className="whitespace-nowrap"><span className="capitalize">{r.payment_method || '—'}</span> {reference(r)}</span></span>
+        <span className="flex shrink-0 items-center gap-2 whitespace-nowrap">{status}{actions}</span>
       </div>
+      {note && <p className="mt-1 text-xs text-secondary">{note}</p>}
     </div>
   );
 }

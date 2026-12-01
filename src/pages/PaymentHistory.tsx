@@ -6,8 +6,9 @@
 import { useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { DollarSign, XCircle, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react';
-import { loadReturnedCheckCredits, loadReturnedPayments } from '../lib/m9Reversals';
-import { PaymentActions, PaymentMobileRow, PaymentStatus, ReturnCheckDialog } from '../components/prepay/PaymentHistoryParts';
+import {
+  PaymentActions, PaymentMobileRow, PaymentStatus, PaymentTotal, ReturnCheckDialog, type PaymentRow,
+} from '../components/prepay/PaymentHistoryParts';
 import { Sentry } from '../lib/sentry';
 import { toSentryError } from '../lib/sentryError';
 import Card from '../components/ui/Card';
@@ -18,12 +19,13 @@ import DataTable, { type Column } from '../components/ui/DataTable';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import Modal from '../components/ui/Modal';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
-import PrepayChecksNote from '../components/prepay/PrepayChecksNote';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
-import { fetchPrepayChecks, prepayChecksShown, type PrepayCheck } from '../lib/prepayChecks';
+import {
+  fetchPaymentsReceived, paymentRowNote, receivedNote, receivedShown, receivedTotals, type ReceivedRow,
+} from '../lib/paymentsReceived';
 import { runCriticalAction } from '../lib/criticalAction';
 import { exportToCSV, fmtCSV } from '../lib/csvExport';
 import { parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
@@ -39,9 +41,9 @@ import {
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useCustomerParam } from '../hooks/useCustomerParam';
 import { getIdempotencyBindingRejection } from '../lib/idempotency';
-import { formatCents as fmt } from '../lib/money';
+import { formatCents as fmt, formatCentsMinus } from '../lib/money';
 
-interface AllocationSet {
+interface AllocationSet extends PaymentRow {
   [k: string]: unknown;
   id: string;
   customer_id: string;
@@ -127,6 +129,29 @@ function PaymentDateFilter({ customerBox, fromDate, toDate, onChange }: {
 
 const isAdminProfile = (p: { role?: string | null } | null | undefined) => p?.role === 'admin';
 
+/** A returned check's negative row, shaped like a listed payment (no expand, no menu). */
+function returnRow(r: ReceivedRow): AllocationSet {
+  return {
+    id: `returned-${r.payment_id ?? r.credit_id}`, customer_id: r.customer_id, farm_name: r.farm_name || 'Unknown',
+    total_payment_cents: r.cents, total_allocated_cents: 0, payment_method: 'check', check_number: r.reference,
+    reference_number: null, payment_date: r.day, season: null, is_active: true, notes: null, created_at: r.day, returnOf: r,
+  };
+}
+
+/** Newest day first; on one day a returned check's row comes first, then the list's order (newest entered first). */
+function byDayDesc(rows: AllocationSet[]): AllocationSet[] {
+  const day = (r: AllocationSet) => paymentBusinessDate(r.payment_date, r.created_at);
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => day(b.r).localeCompare(day(a.r)) || a.i - b.i).map((x) => x.r);
+}
+
+/** The Prepay Credits note: how many checks entered there the totals include, and any that came back. */
+function prepayNote(count: number, cents: number, cameBack: number): string | null {
+  if (count === 0 && cameBack === 0) return null;
+  const back = cameBack === 1 ? ' One came back: its Returned check row is listed.'
+    : cameBack > 1 ? ` ${cameBack} came back: their Returned check rows are listed.` : '';
+  return `Totals include ${count} check(s) entered on Prepay Credits (${fmt(cents)}), not listed below.${back} Export CSV lists each one.`;
+}
+
 // What the empty list says, by which filters are set.
 function emptyListText(customerChosen: boolean, datesChosen: boolean): { title: string; description: string } {
   if (customerChosen) {
@@ -147,8 +172,8 @@ export default function PaymentHistory() {
   const voidPaymentIdem = useIdempotencyKey('void_payment', profile?.id || '');
 
   const [payments, setPayments] = useState<AllocationSet[]>([]);
-  // Payments received also include checks entered on Prepay Credits; they count in the totals and export.
-  const [prepayChecks, setPrepayChecks] = useState<PrepayCheck[]>([]);
+  // X3/X7: what Month-End counts (payments, Prepay Credits checks, returned checks), for admin and Office alike.
+  const [received, setReceived] = useState<ReceivedRow[]>([]);
   const [loading, setLoading] = useState(true);
   // The last list read failed: no rows or totals, so it never reads as "No payments yet".
   const [loadFailed, setLoadFailed] = useState(false);
@@ -166,10 +191,7 @@ export default function PaymentHistory() {
   const [voidReason, setVoidReason] = useState('');
   const [savingVoid, setSavingVoid] = useState(false);
 
-  // M9: returned checks (payment id -> the day the return was recorded) and the one being marked returned.
-  const [returnedOn, setReturnedOn] = useState<Map<string, string>>(new Map());
-  // Prepay Credits check buckets that were returned (M9): they leave the received totals too.
-  const [returnedCredits, setReturnedCredits] = useState<ReadonlySet<string>>(new Set());
+  // The payment being marked returned (M9).
   const [returnPayment, setReturnPayment] = useState<AllocationSet | null>(null);
   const isAdmin = isAdminProfile(profile);
   // Date filter (Chicago business days, inclusive). Empty = all dates, as before. A link may
@@ -186,7 +208,8 @@ export default function PaymentHistory() {
   const fetchPayments = useCallback(async () => {
     const seq = ++fetchSeq.current;
     setLoading(true);
-    const prepayRead = fetchPrepayChecks();
+    // A failed read is caught here so the list read below always settles first.
+    const receivedRead = fetchPaymentsReceived().then((rows) => ({ rows, failed: null }), (err: unknown) => ({ rows: null, failed: err }));
     const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
       .from('allocation_sets')
       .select(`
@@ -198,15 +221,16 @@ export default function PaymentHistory() {
       .order('created_at', { ascending: false })
       .order('id')
       .range(from, to)));
-    const { data: prepayRows, error: prepayError } = await prepayRead;
+    const { rows: receivedRows, failed } = await receivedRead;
     if (seq !== fetchSeq.current) return;
 
-    // Either read failing leaves totals short, so both fail together.
-    if (error || !data || prepayError || !prepayRows) {
+    // Either read failing leaves totals short (or a returned check showing as Active), so both fail together.
+    if (error || !data || !receivedRows) {
+      if (failed) Sentry.captureException(toSentryError(failed), { extra: { context: 'payment_history_received' } });
       toast('error', 'Failed to load payment history');
       // An older list, or none, would look current under zero totals.
       setPayments([]);
-      setPrepayChecks([]);
+      setReceived([]);
       setLoadFailed(true);
       // Close the open payment too: its allocations may have changed (a void) and it is no longer listed.
       allocSeq.current += 1;
@@ -223,34 +247,11 @@ export default function PaymentHistory() {
       ...(row as AllocationSet),
       farm_name: (row.customers as { farm_name: string } | null)?.farm_name || 'Unknown',
     }));
-
-    // Which of them came back (admin read), before the list shows: a returned check must never show as Active
-    // with Void and Return offered (Sol r1 MED 7). A failed read fails the list, as the list read does.
-    let returned = new Map<string, string>();
-    let returnedCreditIds: ReadonlySet<string> = new Set();
-    if (isAdmin) {
-      try {
-        returned = await loadReturnedPayments(mapped.map((p) => p.id));
-        returnedCreditIds = await loadReturnedCheckCredits();
-      } catch (err) {
-        Sentry.captureException(toSentryError(err), { extra: { context: 'payment_history_returned' } });
-        if (seq !== fetchSeq.current) return;
-        toast('error', 'Failed to load payment history');
-        setPayments([]);
-        setLoadFailed(true);
-        setVoidPayment(null);
-        setLoading(false);
-        return;
-      }
-    }
-    if (seq !== fetchSeq.current) return;
     setLoadFailed(false);
-    setReturnedOn(returned);
-    setReturnedCredits(returnedCreditIds);
     setPayments(mapped);
-    setPrepayChecks(prepayRows);
+    setReceived(receivedRows);
     setLoading(false);
-  }, [toast, isAdmin]);
+  }, [toast]);
 
   useEffect(() => {
     fetchPayments();
@@ -364,6 +365,14 @@ export default function PaymentHistory() {
     ? []
     : payments.filter((p) => (!customerId || p.customer_id === customerId)
       && isDayInRange(paymentBusinessDate(p.payment_date, p.created_at), fromDate, toDate));
+  // Money received in the range exactly as Month-End Close counts it (one database list, X3/X7): a returned check
+  // stays counted on the day it was paid and comes off, as its own negative row, on the day it was recorded.
+  const shownReceived = receivedShown(received, customerId, fromDate, toDate);
+  const totals = receivedTotals(shownReceived);
+  const shownReturns = shownReceived.filter((r) => r.kind === 'returned_check');
+  const tableRows = byDayDesc([...shownReturns.map(returnRow), ...shownPayments]);
+  // Each returned Record Payment: the day its return was recorded (its status, note and menu).
+  const returnedOn = new Map(received.filter((r) => r.kind === 'returned_check' && r.payment_id).map((r) => [r.payment_id as string, r.day]));
   // A payment the filters now hide must not keep its allocations open under another customer.
   const openId = shownExpandedId(expandedId, shownPayments);
   useEffect(() => {
@@ -373,28 +382,31 @@ export default function PaymentHistory() {
   const rangeCaption = dateRangeCaption(fromDate, toDate) + customerCaption;
   const emptyText = emptyListText(!!customerId, isFiltered);
 
-  // Money received in the range, as Month-End Close counts it: Record Payments plus Prepay Credits checks. A
-  // returned check never brought money in (M9), so it is not an active payment, whichever way it was entered.
-  const shownPrepayChecks = prepayChecksShown(prepayChecks, customerId, fromDate, toDate)
-    .filter((c) => !c.ids.some((id) => returnedCredits.has(id)));
-  const prepayCheckCents = shownPrepayChecks.reduce((s, c) => s + c.cents, 0);
-  const counted = shownPayments.filter((p) => p.is_active && !returnedOn.has(p.id));
-  const totalPayments = counted.reduce((s, p) => s + (p.total_payment_cents || 0), 0) + prepayCheckCents;
-  const activeCount = counted.length + shownPrepayChecks.length;
   const voidedCount = shownPayments.filter((p) => !p.is_active).length;
+  const prepayCameBack = shownReturns.filter((r) => r.credit_id).length;
+  // Tablets (768–1023 px): Method folds into the Check # cell and cells pad less, so Customer keeps its width.
+  const tight = 'md:max-lg:px-2';
 
-  // M9: the ⋯ menu (Mark check as returned, then Void payment last), the status and the phone card.
-  const actionsFor = (r: AllocationSet) => (isAdmin
+  // M9: the ⋯ menu (Mark check as returned, then Void payment last), admin only; a return row has none.
+  const actionsFor = (r: AllocationSet) => (isAdmin && !r.returnOf
     ? <PaymentActions r={r} returnedOn={returnedOn.get(r.id)} onReturn={setReturnPayment} onVoid={openVoid} /> : null);
-  const statusBadge = (r: AllocationSet) => <PaymentStatus r={r} returned={returnedOn.has(r.id)} />;
-  const mobileRow = (r: AllocationSet) => <PaymentMobileRow r={r} status={statusBadge(r)} actions={actionsFor(r)} />;
+  const statusBadge = (r: AllocationSet) => <PaymentStatus r={r} returnedOn={returnedOn.get(r.id)} />;
+  const mobileRow = (r: AllocationSet) => (
+    <PaymentMobileRow r={r} status={statusBadge(r)} actions={actionsFor(r)} note={paymentRowNote(r.returnOf, r.payment_date, returnedOn.get(r.id))} />
+  );
 
   const columns: Column<AllocationSet>[] = [
     {
       key: 'payment_date',
       header: 'Date',
       sortable: true,
-      render: (r) => (
+      className: tight,
+      render: (r) => (r.returnOf ? (
+        // A return row has nothing to expand; the gap keeps its date under the others.
+        <span className="flex items-center gap-2 font-medium text-nav-dark whitespace-nowrap">
+          <span className="w-4" aria-hidden="true" />{parseLocalDate(r.returnOf.day).toLocaleDateString()}
+        </span>
+      ) : (
         <button
           onClick={(e) => { e.stopPropagation(); toggleExpand(r.id); }}
           className="flex items-center gap-2 text-nav-dark hover:text-crx-green transition-colors text-left"
@@ -404,31 +416,50 @@ export default function PaymentHistory() {
             {r.payment_date ? parseLocalDate(r.payment_date).toLocaleDateString() : new Date(r.created_at).toLocaleDateString()}
           </span>
         </button>
-      ),
+      )),
     },
-    { key: 'farm_name', header: 'Customer', sortable: true, render: (r) => <span className="font-medium">{r.farm_name}</span> },
-    { key: 'payment_method', header: 'Method', render: (r) => <span className="capitalize">{r.payment_method || '—'}</span> },
-    { key: 'check_number', header: 'Check #', render: (r) => r.check_number || r.reference_number || '—' },
+    {
+      key: 'farm_name',
+      header: 'Customer',
+      sortable: true,
+      className: tight,
+      render: (r) => {
+        const note = paymentRowNote(r.returnOf, r.payment_date, returnedOn.get(r.id));
+        return <><span className="font-medium">{r.farm_name}</span>{note && <span className="mt-0.5 block text-xs text-secondary">{note}</span>}</>;
+      },
+    },
+    { key: 'payment_method', header: 'Method', className: 'hidden lg:table-cell', render: (r) => <span className="capitalize">{r.payment_method || '—'}</span> },
+    {
+      key: 'check_number',
+      header: 'Check #',
+      className: tight,
+      // A check number never breaks; on a tablet the folded-in method may sit on its own line.
+      render: (r) => <><span className="capitalize lg:hidden">{r.payment_method ? `${r.payment_method} ` : ''}</span><span className="whitespace-nowrap">{r.check_number || r.reference_number || '—'}</span></>,
+    },
     {
       key: 'total_payment_cents',
       header: 'Total',
       sortable: true,
-      render: (r) => <span className="font-medium">{fmt(r.total_payment_cents || 0)}</span>,
+      className: tight,
+      render: (r) => <PaymentTotal cents={r.total_payment_cents || 0} />,
     },
     {
       key: 'total_allocated_cents',
       header: 'Allocated',
+      className: tight,
       // A returned check's invoice payments were reversed, so nothing of it is allocated any more.
-      render: (r) => <span>{fmt(returnedOn.has(r.id) ? 0 : r.total_allocated_cents || 0)}</span>,
+      render: (r) => <span>{r.returnOf ? '—' : fmt(returnedOn.has(r.id) ? 0 : r.total_allocated_cents || 0)}</span>,
     },
     {
       key: 'is_active',
       header: 'Status',
+      className: tight,
       render: (r) => statusBadge(r),
     },
     {
       key: 'id',
       header: '',
+      className: tight,
       render: (r) => actionsFor(r),
     },
   ];
@@ -461,9 +492,12 @@ export default function PaymentHistory() {
                 [
                   // Same Check # as the table: a typed reference when there is no check number.
                   ...shownPayments.map((p) => ({ ...p, check_number: p.check_number || p.reference_number, source: 'Record Payments' })),
-                  ...shownPrepayChecks.map((c) => ({
-                    payment_date: c.day, farm_name: c.farm_name, payment_method: 'check', check_number: c.reference,
-                    total_payment_cents: c.cents, total_allocated_cents: 0, is_active: true, source: 'Prepay Credits',
+                  // Prepay Credits checks, old-table payments and returned checks (negative): with the active Record
+                  // Payments, the Active lines add up to Payments Received.
+                  ...shownReceived.filter((r) => r.kind !== 'payment').map((r) => ({
+                    payment_date: r.day, farm_name: r.farm_name || 'Unknown', payment_method: 'check', check_number: r.reference,
+                    total_payment_cents: r.cents, total_allocated_cents: 0, is_active: true,
+                    source: { prepay_check: 'Prepay Credits', legacy: 'Payments (old)', returned_check: 'Returned check', payment: '' }[r.kind],
                   })),
                 ] as unknown as Record<string, unknown>[],
                 [
@@ -516,10 +550,11 @@ export default function PaymentHistory() {
             <div className="w-10 h-10 rounded-lg bg-crx-green-light flex items-center justify-center">
               <DollarSign className="w-5 h-5 text-crx-green" />
             </div>
-            <span className="text-sm text-secondary">Active Payments</span>
+            <span className="text-sm text-secondary">Payments Received</span>
           </div>
-          <p className="text-2xl font-semibold font-heading text-crx-green">{fmt(totalPayments)}</p>
-          <p className="text-xs text-secondary mt-1">{activeCount} payment(s) {rangeCaption}</p>
+          <p className={`text-2xl font-semibold font-heading ${totals.cents < 0 ? 'text-red-700' : 'text-crx-green'}`}>{formatCentsMinus(totals.cents)}</p>
+          <p className="text-xs font-medium text-nav-dark mt-1">{receivedNote(totals.count, totals.returnedCount, totals.returnedCents)}</p>
+          <p className="text-xs text-secondary">{rangeCaption}</p>
         </Card>
         <Card>
           <div className="flex items-center gap-3 mb-2">
@@ -528,7 +563,7 @@ export default function PaymentHistory() {
             </div>
             <span className="text-sm text-secondary">Total Payments</span>
           </div>
-          <p className="text-2xl font-semibold font-heading text-blue-600">{shownPayments.length + shownPrepayChecks.length}</p>
+          <p className="text-2xl font-semibold font-heading text-blue-600">{shownPayments.length + totals.prepayCount}</p>
           <p className="text-xs text-secondary mt-1">{rangeCaption}</p>
         </Card>
         <Card>
@@ -542,7 +577,9 @@ export default function PaymentHistory() {
           <p className="text-xs text-secondary mt-1">payments dated {rangeCaption}</p>
         </Card>
       </div>
-      <PrepayChecksNote count={shownPrepayChecks.length} cents={prepayCheckCents} />
+      {prepayNote(totals.prepayCount, totals.prepayCents, prepayCameBack) && (
+        <p className="text-sm text-secondary">{prepayNote(totals.prepayCount, totals.prepayCents, prepayCameBack)}</p>
+      )}
       </>
       )}
 
@@ -550,11 +587,12 @@ export default function PaymentHistory() {
       <Card padding={false}>
         <div className="p-5">
           <DataTable
-            data={shownPayments as unknown as Record<string, unknown>[]}
+            data={tableRows as unknown as Record<string, unknown>[]}
             columns={columns as unknown as Column<Record<string, unknown>>[]}
             searchable
             searchPlaceholder="Search by customer or check #"
             mobileRow={mobileRow as unknown as (row: Record<string, unknown>) => React.ReactNode}
+            rowClassName={(row) => (row.returnOf ? 'bg-red-50/55! [&>td:first-child]:shadow-[inset_3px_0_0_var(--color-red-200)]' : '')}
             searchKeys={['farm_name', 'check_number', 'reference_number', 'payment_method']}
             emptyTitle={emptyText.title}
             emptyDescription={emptyText.description}

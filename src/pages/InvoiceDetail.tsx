@@ -392,6 +392,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
   // Parent order context
   const [parentOrder, setParentOrder] = useState<{ id: string; order_number: string; status?: string } | null>(null);
+  // Option A (Taha, 1 Dec): the products on the sale's order. A line added for one before this rule is read-only (Sol r4).
+  const [orderProductIds, setOrderProductIds] = useState<ReadonlySet<string>>(() => new Set());
   // The invoice on screen, so a late save answer never marks the lines of another invoice opened since.
   const invoiceIdRef = useRef(id);
   useEffect(() => { invoiceIdRef.current = id; }, [id]);
@@ -796,7 +798,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
     // Fetch parent order for breadcrumb + related deliveries for cross-link
     if (data.order_id) {
-      const [orderRes, delRes, invRes] = await Promise.all([
+      const [orderRes, delRes, invRes, orderLinesRes] = await Promise.all([
         supabase
           .from('orders')
           .select('id, order_number, quote_id, status')
@@ -814,9 +816,15 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           .eq('order_id', data.order_id)
           .not('status', 'in', '("voided","cancelled")')
           .order('invoice_number'),
+        supabase
+          .from('order_items')
+          .select('product_id')
+          .eq('order_id', data.order_id),
       ]);
       if (isStale()) return;
       setParentOrder(orderRes.data as { id: string; order_number: string; status?: string } | null);
+      setOrderProductIds(new Set(((Array.isArray(orderLinesRes?.data) ? orderLinesRes.data : []) as Array<{ product_id?: unknown }>)
+        .map((row) => row.product_id).filter((productId): productId is string => typeof productId === 'string')));
 
       // PR-07 follow-up: resolve driver names via profile_public_view.
       const delDriverIds = [...new Set(
@@ -857,6 +865,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       } else { setParentQuote(null); }
     } else {
       setParentOrder(null);
+      setOrderProductIds(new Set());
       setRelatedDeliveries([]);
       setSiblingInvoices([]);
       setParentQuote(null);
@@ -1443,6 +1452,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             }
             return 'reconciled';
           }
+          // Sol r4: a refusal for an invoice no longer on screen says nothing on the one that is.
+          if (invoiceIdRef.current !== savingInvoiceId && (isPriceStale(error) || priceReasonRefusal(error)
+            || /^(INVOICE_SCREEN_OUT_OF_DATE|PRODUCT_ALREADY_ON_ORDER)/.test(errorMessage(error)))) return 'blocked';
           if (isPriceStale(error)) {
             toast('error', PRICE_STALE_TOAST);
             return 'blocked';
@@ -2200,6 +2212,10 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const editable = canEdit && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
   // The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here.
   const rowEditable = (item: LineItem) => editable && !isComputedChargeLine(item.charge_type);
+  // Option A: a saved line with no order line for a product on the order keeps its price and quantity (the server
+  // refuses a change); it can still be removed.
+  const frozenLine = (item: LineItem) => Boolean(item.id) && !item.order_item_id && !item.charge_type
+    && Boolean(item.product_id) && orderProductIds.has(item.product_id as string);
   const storedTotalCostCents = (invoice as { total_cost_cents?: number | null }).total_cost_cents;
   // Total Cost / Margin:
   // - Split invoice (Codex r5 P2): chemical items store PER-UNIT cost, but the header
@@ -2775,7 +2791,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                         )}
                         <td className="flex flex-col gap-1 xl:table-cell xl:px-3 xl:py-3 xl:align-top">
                           {lineLabel('Qty')}
-                          {rowEditable(item) && !item.billing_line_id && !item.charge_type && !(takesCharges && !item.product_id) ? (
+                          {rowEditable(item) && !item.billing_line_id && !item.charge_type && !(takesCharges && !item.product_id) && !frozenLine(item) ? (
                             <input
                               type="number"
                               aria-label={`Quantity for ${name || 'line'}`}
@@ -2791,7 +2807,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                         </td>
                         <td className="flex flex-col gap-1 xl:table-cell xl:px-3 xl:py-3 xl:align-top">
                           {lineLabel('Unit price')}
-                          {rowEditable(item) && !item.billing_line_id ? (
+                          {rowEditable(item) && !item.billing_line_id && !frozenLine(item) ? (
                             <PriceInput
                               label={`Unit price for ${name || 'line'}`}
                               cents={item.unit_price_cents}

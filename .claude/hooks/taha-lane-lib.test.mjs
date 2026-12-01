@@ -244,6 +244,30 @@ for (const fn of ["create_direct_order", "_create_rush_order_below_cost_impl_202
 for (const fn of ["complete_job", "job_transfer_below_cost_whole_line", "guard_below_cost_job_transfer","save_field_app_invoice", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {
   ok(!isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `${fn} stays out of his list`);
 }
+// Mason, 2026-12-01 (#2804 LOW 2): changing the below-cost approvals' immutable trigger is Taha's.
+for (const sql of [
+  "DROP TRIGGER a_below_cost_approvals_immutable ON public.below_cost_approvals;",
+  "DROP TRIGGER IF EXISTS \"a_below_cost_approvals_immutable\" ON public.below_cost_approvals;",
+  "ALTER TABLE public.below_cost_approvals DISABLE TRIGGER a_below_cost_approvals_immutable;",
+  "ALTER TABLE ONLY public.below_cost_approvals ENABLE TRIGGER a_below_cost_approvals_immutable;",
+  "ALTER TABLE public.below_cost_approvals DISABLE TRIGGER ALL;",
+  "ALTER TABLE \"public\".\"below_cost_approvals\" DISABLE TRIGGER USER;",
+  "CREATE OR REPLACE TRIGGER a_below_cost_approvals_immutable BEFORE UPDATE ON public.below_cost_approvals FOR EACH ROW EXECUTE FUNCTION public.x();",
+  "ALTER TRIGGER a_below_cost_approvals_immutable ON public.below_cost_approvals RENAME TO z;",
+  "EXECUTE 'DROP TRIGGER ' || 'a_below_cost_approvals_immutable ON public.below_cost_approvals';",
+]) {
+  ok(isTahaLaneSql(sql), `trigger change is Taha's: ${sql}`);
+}
+for (const sql of [
+  // Mason's blend migrations edit the table's operation check: the table stays shared.
+  "ALTER TABLE public.below_cost_approvals DROP CONSTRAINT below_cost_approvals_operation_check;",
+  "SELECT 1 FROM pg_trigger WHERE tgname = 'a_below_cost_approvals_immutable';",
+  "-- DROP TRIGGER a_below_cost_approvals_immutable ON public.below_cost_approvals;\nSELECT 1;",
+  "DROP TRIGGER a_below_cost_approvals_immutable_v0 ON public.other_table;",
+  "ALTER TABLE public.jobs DISABLE TRIGGER ALL;",
+]) {
+  ok(!isTahaLaneSql(sql), `not Taha's: ${sql}`);
+}
 // Advisory Sol on #2382: ONLY after a comma, and function prefixes end at a name boundary.
 ok(isTahaLaneSql("TRUNCATE TABLE ONLY deliveries, ONLY invoices;"), "ONLY on a later list item");
 ok(!isTahaLaneSql("CREATE FUNCTION public.void_ordering_cache() RETURNS void AS $$ SELECT 1 $$;"), "void_ordering_cache is not void_order");

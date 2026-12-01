@@ -388,8 +388,16 @@ export function isTahaLaneSql(sql, { fieldBilling = false, productUnits = false 
   if ([text, joined].some((t) => write.test(t) || PREBOOKED_RE.test(t) || PREBOOKED_MORE_RE.test(t) || PREBOOKED_RE.test(withoutParens(t)))) return true;
   // A row lock in the same statement as a read of his tables counts (Taha's review of #2382, LOW 9).
   if (text.split(";").some((statement) => ROW_LOCK_RE.test(statement) && read.test(statement))) return true;
+  if ([text, joined].some((t) => t.split(";").some((statement) =>
+    BELOW_COST_APPROVAL_TRIGGER_RE.test(statement) || BELOW_COST_APPROVAL_ALL_TRIGGERS_RE.test(statement)))) return true;
   return functionNames(text).some(isLaneFunction);
 }
+
+// The trigger that keeps recorded below-cost approvals unchangeable is Taha's (Mason, 2026-12-01, #2804 LOW 2):
+// creating, replacing, altering, dropping, enabling or disabling it counts; reading pg_trigger does not.
+// The table itself stays shared (Mason's blend migrations edit its operation check).
+const BELOW_COST_APPROVAL_TRIGGER_RE = /\bTRIGGER\s+(?:IF\s+EXISTS\s+)?"?a_below_cost_approvals_immutable"?(?![\w$])/i;
+const BELOW_COST_APPROVAL_ALL_TRIGGERS_RE = /\bALTER\s+TABLE\b[^;]*\bbelow_cost_approvals"?\s+(?:ENABLE|DISABLE)\s+TRIGGER\s+(?:ALL|USER)\b/i;
 
 /**
  * Why this merge is refused, or null. `files`: GitHub compare entries

@@ -23,3 +23,5 @@ Luna round 5 (2026-11-30): catalog prices that are not whole cents refuse price 
 Fix (2026-11-30): repaired the dollar-quote tags on `_field_work_price_cents`.
 
 Mason 2026-12-01 ("A: No, review first"): deferred constraint trigger `job_fields_refuse_worked_field_removal` refuses removing a planned field with active recorded spraying from a batch job (FIELD_PLAN_FIELD_HAS_WORK); `review_field_work_pass` refuses keep/clear on a pass whose planned field was taken off the job.
+
+Luna round 7 (2026-12-01): editing a planned-field pass onto an eligible extra field no longer re-reads the old payer after computing the extra's payer; a shared-load input originated by one job now still captures a `load_add` price snapshot on every other linked batch job whose recipe lacks the product; the worked-field removal check counts only passes with applied acres above zero (a zero-acre pass is not recorded spraying). Proof cases 6b and 8b cover all three.

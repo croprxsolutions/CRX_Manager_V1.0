@@ -561,6 +561,11 @@ async function prove() {
   const removeWorked = attempt(USERS.admin, `${dupField} SET CONSTRAINTS ALL IMMEDIATE; v:='removed';`);
   const rewriteWorked = attempt(USERS.admin, `${dupField} INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order)
     VALUES ('${X.duplicate}','${X.fieldDup}',100,0); SET CONSTRAINTS ALL IMMEDIATE; v:='rewritten';`);
+  // Luna r7: a zero-acre pass is not recorded spraying, so it does not hold the field on the plan (rolled back).
+  const removeZeroAcre = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.duplicate}',true);
+    UPDATE public.job_applied_record_fields f SET applied_acres=0 FROM public.job_applied_records r
+     WHERE r.id=f.application_record_id AND r.job_id='${X.duplicate}';
+    ${dupField} SET CONSTRAINTS ALL IMMEDIATE; v:='removed';`);
   const removeAfterReview = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.duplicate}',true);
     UPDATE public.job_applied_records SET review_decision='removed',review_by='${USERS.admin}',review_at=now(),review_reason='wrong field'
      WHERE job_id='${X.duplicate}';
@@ -570,8 +575,8 @@ async function prove() {
     v:='restored';`);
   caseResult('6b', 'a worked planned field cannot leave the job until its passes are removed in review',
     'deleting the worked field refuses FIELD_PLAN_FIELD_HAS_WORK; delete-and-reinsert of the same field passes; after every pass is removed the field can leave, and restoring a pass on the now-unplanned field refuses',
-    `remove=${removeWorked}; rewrite=${rewriteWorked}; after_review_restore=${removeAfterReview}`,
-    removeWorked.includes('FIELD_PLAN_FIELD_HAS_WORK') && rewriteWorked === 'ok|rewritten'
+    `remove=${removeWorked}; zero_acre=${removeZeroAcre}; rewrite=${rewriteWorked}; after_review_restore=${removeAfterReview}`,
+    removeWorked.includes('FIELD_PLAN_FIELD_HAS_WORK') && removeZeroAcre === 'ok|removed' && rewriteWorked === 'ok|rewritten'
       && removeAfterReview.includes('FIELD_PLAN_FIELD_HAS_WORK') && removeAfterReview.includes('Put this field back'));
 
   // 7. Role, scope, and editing rules.
@@ -650,6 +655,25 @@ async function prove() {
   const extraLoad = confirmLoad(X.extras, X.loadExtras, { product: X.productX, amount: 1, finished: 10 });
   assert.ok(extraLoad.startsWith('ok|'), extraLoad);
   const plannedExtraPass = createOnePass(X.extras, X.loadExtras, X.fieldExtraPlan, 10, 'fw22-extra-planned');
+  // 8b. Luna r7: moving a planned-field pass to an eligible extra stores the extra's payer, not the job customer (rolled back).
+  const planToExtra = attempt(FIELD_APP, `${asUser(`SELECT ${savePass(X.extras, passPayload({ field: X.fieldExtraEligible, acres: 10, segments: [saveSegment(X.loadExtras, 10)] }),
+    'fw22-plan-to-extra', plannedExtraPass.result.record_id, 1)} INTO r;`)}
+    v:=(SELECT extra_field||':'||extra_added_under_customer_id FROM public.job_applied_record_fields WHERE application_record_id='${plannedExtraPass.result.record_id}');`);
+  // Luna r7: a product another linked job originated still gets a load-add snapshot on a linked job whose recipe lacks it (rolled back).
+  const sharedLoadAdd = attempt(USERS.admin, `INSERT INTO public.field_load_jobs(load_id,job_id) VALUES ('${X.loadExtras}','${X.noteLink}') ON CONFLICT DO NOTHING;
+    v:=(SELECT p.id::text FROM public.products p WHERE p.id IN ('${X.productX}','${X.productY}','${X.productDry}')
+      AND NOT EXISTS (SELECT 1 FROM public.field_job_price_snapshots s WHERE s.job_id='${X.noteLink}' AND s.product_id=p.id)
+      AND NOT EXISTS (SELECT 1 FROM public.job_chemicals jc WHERE jc.job_id='${X.noteLink}' AND jc.product_id=p.id) ORDER BY p.id LIMIT 1);
+    IF v IS NULL THEN RAISE EXCEPTION 'PROBE_NO_FREE_PRODUCT'; END IF;
+    INSERT INTO public.field_load_inputs(load_id,revision_id,product_id,product_name,input_amount,input_unit,stock_amount,stock_unit,originating_job_id,originating_job_chemical_id)
+      VALUES ('${X.loadExtras}',(SELECT current_revision_id FROM public.field_loads WHERE id='${X.loadExtras}'),v::uuid,'[UNDO] shared probe',1,'gal',1,'gal',
+        '${X.extras}',(SELECT id FROM public.job_chemicals WHERE job_id='${X.extras}' ORDER BY id LIMIT 1));
+    v:=COALESCE((SELECT source FROM public.field_job_price_snapshots WHERE job_id='${X.noteLink}' AND product_id=v::uuid),'none');`);
+  caseResult('8b', 'plan-to-extra edit keeps the extra payer; shared-load originated product still snapshots other linked jobs',
+    'editing a planned pass onto an eligible extra stores payer C (third customer); a shared load input originated by job A creates a load_add snapshot for linked job B whose recipe lacks it',
+    `plan_to_extra=${planToExtra}; shared_load_add=${sharedLoadAdd}`,
+    planToExtra === `ok|true:${X.thirdCustomer}` && sharedLoadAdd === 'ok|load_add');
+
   const eligiblePassWithSegment = rpc(FIELD_APP,
     savePass(X.extras, passPayload({ field: X.fieldExtraEligible, acres: 2, segments: [saveSegment(X.loadExtras,2)] }),
       'fw22-extra-eligible-segmented', eligiblePass.result.record_id, 1), { commit: true });

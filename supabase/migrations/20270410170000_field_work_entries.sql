@@ -411,7 +411,7 @@ RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_t
 AS $function$
 DECLARE v_job record; v_customer_tier integer; v_capture_date date;
 BEGIN
-  IF NEW.substitute_for IS NULL AND NEW.originating_job_chemical_id IS NOT NULL THEN RETURN NEW; END IF;
+  -- Every linked job whose own recipe lacks this product gets a load-add snapshot, even when another job originated it.
   SELECT (l.confirmed_at AT TIME ZONE 'America/Chicago')::date INTO v_capture_date
     FROM public.field_loads l WHERE l.id = NEW.load_id;
   FOR v_job IN SELECT j.id, j.customer_id FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
@@ -970,11 +970,7 @@ BEGIN
       public._field_work_parse_finite_numeric(NULLIF(p_pass->>'beginning_tach','')),public._field_work_parse_finite_numeric(NULLIF(p_pass->>'end_tach','')))
     RETURNING id INTO v_record_id;
   ELSE
-    v_record_id := p_record_id;
-    SELECT f.field_id, r.spray_date, f.applied_acres, f.extra_added_under_customer_id
-      INTO v_current_field,v_current_date,v_current_acres,v_added_under
-      FROM public.job_applied_record_fields f JOIN public.job_applied_records r ON r.id=f.application_record_id
-     WHERE f.application_record_id=p_record_id;
+    v_record_id := p_record_id; -- v_current_* and v_added_under were read under the row lock above; never re-read here.
     UPDATE public.job_applied_records SET
       applicator_id=NULLIF(p_pass->>'applicator_id','')::uuid,
       vehicle_id=NULLIF(p_pass->>'vehicle_id','')::uuid, application_date=v_spray_date,spray_date=v_spray_date,
@@ -1766,7 +1762,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.jobs j WHERE j.id=OLD.job_id AND j.stock_path='batch')
      AND NOT EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id=OLD.job_id AND jf.field_id=OLD.field_id)
      AND EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-       WHERE r.job_id=OLD.job_id AND f.field_id=OLD.field_id AND NOT f.extra_field
+       WHERE r.job_id=OLD.job_id AND f.field_id=OLD.field_id AND NOT f.extra_field AND f.applied_acres > 0
          AND r.review_decision IS DISTINCT FROM 'removed') THEN
     RAISE EXCEPTION 'FIELD_PLAN_FIELD_HAS_WORK: Spraying is recorded on this field. Remove that pass in review before taking the field off the job.';
   END IF;

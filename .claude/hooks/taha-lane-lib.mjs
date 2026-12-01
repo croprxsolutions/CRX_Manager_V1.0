@@ -397,7 +397,7 @@ export function isTahaLaneSql(sql, { fieldBilling = false, productUnits = false 
 // creating, replacing, altering, dropping, enabling or disabling it counts; reading pg_trigger does not.
 // The table itself stays shared (Mason's blend migrations edit its operation check).
 const BELOW_COST_APPROVAL_TRIGGER_RE = /\bTRIGGER\s+(?:IF\s+EXISTS\s+)?"?a_below_cost_approvals_immutable"?(?![\w$])/i;
-const BELOW_COST_APPROVAL_ALL_TRIGGERS_RE = /\bALTER\s+TABLE\b[^;]*\bbelow_cost_approvals"?\s+(?:ENABLE|DISABLE)\s+TRIGGER\s+(?:ALL|USER)\b/i;
+const BELOW_COST_APPROVAL_ALL_TRIGGERS_RE = /\bALTER\s+TABLE\b[^;]*\bbelow_cost_approvals"?\s+(?:ENABLE(?:\s+(?:REPLICA|ALWAYS))?|DISABLE)\s+TRIGGER\s+(?:ALL|USER)\b/i;
 
 /**
  * Why this merge is refused, or null. `files`: GitHub compare entries

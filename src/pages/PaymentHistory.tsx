@@ -129,25 +129,29 @@ function PaymentDateFilter({ customerBox, fromDate, toDate, onChange }: {
 
 const isAdminProfile = (p: { role?: string | null } | null | undefined) => p?.role === 'admin';
 
-/** Payment History's list (every allocation set) and the received rows, read again (up to twice) while another
- * user's payment or void lands between the two reads, so the cards and the rows describe the same payments. */
+/**
+ * Payment History's list (Record Payments only, as Month-End counts them) and then the received rows. The second read
+ * sees any return recorded during the first, so a returned check never shows as Active (Sol r2 HIGH 2). Read again
+ * (up to twice) while another user's payment or void lands between the two reads.
+ */
 async function readPaymentHistory() {
   for (let attempt = 1; ; attempt += 1) {
-    // A failed read is caught here so the list read below always settles first.
-    const receivedRead = fetchPaymentsReceived().then((rows) => ({ rows, failed: null as unknown }), (err: unknown) => ({ rows: null, failed: err }));
     const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
       .from('allocation_sets')
       .select(`
-        id, entity_type, customer_id, total_payment_cents, total_allocated_cents,
+        id, customer_id, total_payment_cents, total_allocated_cents,
         payment_method, check_number, reference_number, payment_date,
         season, is_active, notes, created_at,
         customers!allocation_sets_customer_id_fkey ( farm_name )
       `, { count: 'exact' })
+      .eq('entity_type', 'payment')
       .order('created_at', { ascending: false })
       .order('id')
       .range(from, to)));
-    const { rows, failed } = await receivedRead;
-    if (error || !data || !rows) return { data: null, rows: null, failed: failed ?? error };
+    if (error || !data) return { data: null, rows: null, failed: error };
+    const { rows, failed } = await fetchPaymentsReceived()
+      .then((r) => ({ rows: r, failed: null as unknown }), (err: unknown) => ({ rows: null, failed: err }));
+    if (!rows) return { data: null, rows: null, failed };
     if (samePayments(data, rows)) return { data, rows, failed: null };
     if (attempt === 3) return { data: null, rows: null, failed: new Error('payment history kept changing between its two reads') };
   }
@@ -386,6 +390,7 @@ export default function PaymentHistory() {
   const tableRows = byDayDesc([...shownReturns.map(returnRow), ...shownPayments]);
   // Each returned Record Payment: the day its return was recorded (its status, note and menu).
   const returnedOn = new Map(received.filter((r) => r.kind === 'returned_check' && r.payment_id).map((r) => [r.payment_id as string, r.day]));
+  const counted = new Set(received.filter((r) => r.kind === 'payment').map((r) => r.payment_id));
   // A payment the filters now hide must not keep its allocations open under another customer.
   const openId = shownExpandedId(expandedId, shownPayments);
   useEffect(() => {
@@ -505,9 +510,11 @@ export default function PaymentHistory() {
                 [
                   // Same Check # as the table: a typed reference when there is no check number.
                   // A returned check's invoice payments were reversed: nothing of it is allocated any more (as the table).
+                  // Active = counted in Payments Received (a payment with no payment date is listed but not counted).
                   ...shownPayments.map((p) => ({
                     ...p, check_number: p.check_number || p.reference_number, source: 'Record Payments',
                     total_allocated_cents: returnedOn.has(p.id) ? 0 : p.total_allocated_cents,
+                    is_active: counted.has(p.id),
                   })),
                   // Prepay Credits checks, old-table payments and returned checks (negative): with the active Record
                   // Payments, the Active lines add up to Payments Received.

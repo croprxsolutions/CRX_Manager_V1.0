@@ -34,22 +34,37 @@ export interface ReceivedRow {
 export async function fetchPaymentsReceived(): Promise<ReceivedRow[]> {
   const { data, error } = await supabase.rpc('get_payments_received', {});
   if (error) throw error;
-  return assertRpcResult<ReceivedRow[]>(data, 'get_payments_received');
+  const rows = assertRpcResult<ReceivedRow[]>(data, 'get_payments_received');
+  // Cents arrive as JSON numbers: refuse any a browser number cannot hold exactly (Sol r2 HIGH 6).
+  let total = 0;
+  for (const r of rows) {
+    total += r.cents;
+    if (!Number.isSafeInteger(r.cents) || !Number.isSafeInteger(total)) throw new Error('get_payments_received: an amount is too large to add exactly');
+  }
+  return rows;
 }
 
 /**
- * Whether the Record Payments list and the received rows (two reads, two database snapshots) show the same payments:
- * every counted Record Payment is listed and active, and every active, dated payment listed is counted. Another
- * user's payment or void between the two reads makes them differ (Sol r1 HIGH 1); the screen then reads again.
+ * Whether the Record Payments list and the received rows (two reads) show the same payments: every counted Record
+ * Payment is listed, active, on the same day, customer and amount, and every active, dated payment listed is counted.
+ * Another user's payment or void between the two reads makes them differ (Sol r1 HIGH 1); the screen then reads again.
  */
 export function samePayments(
-  list: ReadonlyArray<{ id: string; entity_type?: unknown; is_active: boolean; payment_date: string | null }>,
+  list: ReadonlyArray<{
+    id: string; customer_id: string | null; is_active: boolean; payment_date: string | null;
+    total_payment_cents: number | null; total_allocated_cents: number | null;
+  }>,
   rows: ReadonlyArray<ReceivedRow>,
 ): boolean {
-  const active = new Set(list.filter((s) => s.is_active).map((s) => s.id));
-  const counted = new Set(rows.filter((r) => r.kind === 'payment').map((r) => r.payment_id));
-  return [...counted].every((id) => !!id && active.has(id))
-    && list.every((s) => !(s.entity_type === 'payment' && s.is_active && s.payment_date) || counted.has(s.id));
+  const active = new Map(list.filter((s) => s.is_active).map((s) => [s.id, s]));
+  const counted = new Set<string | null>();
+  for (const r of rows.filter((x) => x.kind === 'payment')) {
+    const s = r.payment_id ? active.get(r.payment_id) : undefined;
+    if (!s || s.payment_date !== r.day || s.customer_id !== r.customer_id
+      || (s.total_payment_cents ?? s.total_allocated_cents ?? 0) !== r.cents) return false;
+    counted.add(r.payment_id);
+  }
+  return [...active.values()].every((s) => !s.payment_date || counted.has(s.id));
 }
 
 /** The rows for the chosen customer and dates (inclusive); none for a backwards range. */

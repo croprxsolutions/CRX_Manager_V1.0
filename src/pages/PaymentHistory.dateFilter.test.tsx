@@ -45,7 +45,7 @@ import PaymentHistory from './PaymentHistory';
 const NOW = new Date('2026-11-25T03:30:00Z');
 
 const payment = (id: string, cents: number, extra: Partial<Row>): Row => ({
-  id, customer_id: 'c1', total_payment_cents: cents, total_allocated_cents: cents, payment_method: 'check',
+  id, entity_type: 'payment', customer_id: 'c1', total_payment_cents: cents, total_allocated_cents: cents, payment_method: 'check',
   check_number: `CHK-${id}`, reference_number: null, payment_date: null, season: 2027, is_active: true, notes: null,
   created_at: '2026-01-01T12:00:00Z', customers: { farm_name: 'Big Farm' }, ...extra,
 });

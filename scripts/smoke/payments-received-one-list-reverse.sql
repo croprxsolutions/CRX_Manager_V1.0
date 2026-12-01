@@ -8,12 +8,22 @@ SET LOCAL lock_timeout = '5s';
 -- Only over the body 20270410120000 installed: a later migration's body is never overwritten.
 DO $guard$
 BEGIN
+  PERFORM set_config('crx.x3x7_reverse_xid', pg_current_xact_id()::text, true);
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public._month_payments_received_20270208(date,date)'::regprocedure)
      IS DISTINCT FROM 'cc39c3a6cb0b647950e361bd02de3753' THEN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_REVERSE: _month_payments_received_20270208 is not the 20270410120000 body; re-check before rolling back';
   END IF;
 END
 $guard$;
+
+-- ONE transaction: under autocommit the setting above is gone, so this stops before anything is replaced.
+DO $one_transaction$
+BEGIN
+  IF current_setting('crx.x3x7_reverse_xid', true) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_REVERSE: apply this file as ONE transaction (psql -1 -v ON_ERROR_STOP=1)';
+  END IF;
+END
+$one_transaction$;
 
 CREATE OR REPLACE FUNCTION public._month_payments_received_20270208(p_start date, p_end date)
  RETURNS TABLE(payment_count bigint, total_cents bigint)

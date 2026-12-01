@@ -52,13 +52,17 @@ BEGIN
     END IF;
     -- Row by row: kind, day, customer, reference, cents, counted and payment/credit, not only the totals.
     IF (SELECT string_agg(t, ',' ORDER BY t) FROM (
-          SELECT concat_ws('|', r.kind, r.day, r.customer_id, r.reference, r.cents, r.counts, r.payment_id, r.credit_id) AS t
+          SELECT concat_ws('|', r.kind, r.day, r.customer_id, r.farm_name, r.reference, r.cents, r.counts, r.payment_id, r.credit_id,
+                           r.paid_on, r.bank_returned_on) AS t
             FROM jsonb_to_recordset(public.get_payments_received(v_m, (v_m + interval '1 month - 1 day')::date))
-              AS r(kind text, day date, customer_id uuid, reference text, cents bigint, counts boolean, payment_id uuid, credit_id uuid)) x)
+              AS r(kind text, day date, customer_id uuid, farm_name text, reference text, cents bigint, counts boolean,
+                   payment_id uuid, credit_id uuid, paid_on date, bank_returned_on date)) x)
        IS DISTINCT FROM
        (SELECT string_agg(t, ',' ORDER BY t) FROM (
-          SELECT concat_ws('|', l.kind, l.day, l.customer_id, l.reference, l.cents, l.counts, l.payment_id, l.credit_id) AS t
-            FROM public._payments_received_rows_20270410(v_m, (v_m + interval '1 month - 1 day')::date) l) y) THEN
+          SELECT concat_ws('|', l.kind, l.day, l.customer_id, c.farm_name, l.reference, l.cents, l.counts, l.payment_id, l.credit_id,
+                           l.paid_on, l.bank_returned_on) AS t
+            FROM public._payments_received_rows_20270410(v_m, (v_m + interval '1 month - 1 day')::date) l
+            LEFT JOIN public.customers c ON c.id = l.customer_id) y) THEN
       RAISE EXCEPTION 'SMOKE_FAIL: R2 % get_payments_received rows differ from the list', v_m;
     END IF;
   END LOOP;

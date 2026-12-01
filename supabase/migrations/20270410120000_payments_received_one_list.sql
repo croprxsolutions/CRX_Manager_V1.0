@@ -48,7 +48,14 @@ BEGIN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: require_billing_staff() is missing (M8 Office first)';
   END IF;
   -- Writers to the four sources wait (seconds) until this commits, so the before and after figures read the same rows.
-  LOCK TABLE public.allocation_sets, public.prepay_credits, public.payments, public.money_reversals IN SHARE MODE;
+  -- financial_audit_log too: its Prepay Credits audit rows decide how buckets group into checks.
+  LOCK TABLE public.allocation_sets, public.prepay_credits, public.payments, public.money_reversals,
+             public.financial_audit_log IN SHARE MODE;
+  -- The list adds whole cents per row; Month-End rounded the old payments table once per month. A sub-cent row (none
+  -- expected: that writer is retired) could change a customer's figure even where a month's total stays equal.
+  IF EXISTS (SELECT 1 FROM public.payments p WHERE p.deleted_at IS NULL AND p.amount * 100 <> round(p.amount * 100)) THEN
+    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row has a fraction of a cent; fix it first';
+  END IF;
   PERFORM set_config('crx.x3x7_xid', pg_current_xact_id()::text, true);
   PERFORM set_config('crx.x3x7_acl', (SELECT coalesce(proacl::text, '') FROM pg_proc
     WHERE oid = 'public._month_payments_received_20270208(date,date)'::regprocedure), true);

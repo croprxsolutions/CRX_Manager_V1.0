@@ -29,7 +29,7 @@ vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 import PaymentHistory from './PaymentHistory';
 
 const set = (id: string, method: string, ref: string, day: string, cents: number, extra: Row = {}) => ({
-  id, customer_id: 'c1', total_payment_cents: cents, total_allocated_cents: cents, payment_method: method, check_number: method === 'check' ? ref : null,
+  id, entity_type: 'payment', customer_id: 'c1', total_payment_cents: cents, total_allocated_cents: cents, payment_method: method, check_number: method === 'check' ? ref : null,
   reference_number: ref, payment_date: day, season: 2026, is_active: true, notes: null, created_at: `${day}T15:00:00Z`,
   customers: { farm_name: 'Prairie Ridge Farms' }, ...extra,
 });
@@ -180,6 +180,22 @@ describe('Payment History counts payments the way Month-End does (X3/X7)', () =>
     await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(2));
     expect(card()).toHaveTextContent('$800.00');
     expect(card()).toHaveTextContent('4 payments, less 3 returned checks ($3,100.00)');
+  });
+
+  it('reads again when a listed payment is missing from the received rows (a void or payment between the reads)', async () => {
+    H.rpc.mockResolvedValueOnce({ data: (H.received as ReceivedRow[]).filter((r) => r.payment_id !== 's-6311' || r.kind !== 'payment'), error: null });
+    renderAt('2026-11-01', '2026-11-30');
+    await screen.findByText('6311');
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(2));
+    expect(card()).toHaveTextContent('$800.00');
+  });
+
+  it('gives up after three reads that never agree, rather than showing totals that do not match the rows', async () => {
+    H.rpc.mockResolvedValue({ data: [], error: null });
+    render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load payment history'));
+    expect(H.rpc).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText('Payments Received')).not.toBeInTheDocument();
   });
 
   it('a payment saved with no total shows the allocated amount it counts with', async () => {

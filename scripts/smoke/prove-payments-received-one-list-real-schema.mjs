@@ -180,9 +180,6 @@ try {
     buildContainer({ stopBefore: CANDIDATE });
     seedUsers();
   }
-  sql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ('${OFFICE}', 'x3x7-office@example.invalid',
-    '{"full_name":"[X3X7] Office","role":"office"}'::jsonb) ON CONFLICT (id) DO NOTHING;`, { db: 'postgres' });
-  assert.equal(val(`SELECT role FROM public.profiles WHERE id = '${OFFICE}';`, { db: 'postgres' }), 'office');
   // A copy needs no other session on the source: stop pg_cron's and pg_net's workers (they restart) right before it.
   for (let i = 0; ; i += 1) {
     // Only background workers: a person's open session on the source makes this stop instead (Sol r1 MED 12).
@@ -193,6 +190,10 @@ try {
     assert.ok(i < 20 && /being accessed by other users/.test(r.stderr), r.stderr);
   }
   dbMade = true;
+  // The Office user lives only in this run's copy (a reused container's database is left as it was).
+  sql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ('${OFFICE}', 'x3x7-office@example.invalid',
+    '{"full_name":"[X3X7] Office","role":"office"}'::jsonb) ON CONFLICT (id) DO NOTHING;`);
+  assert.equal(val(`SELECT role FROM public.profiles WHERE id = '${OFFICE}';`), 'office');
   assert.equal(md5(), OLD_MD5, 'the database is not at the state just before this migration');
 
   // ---------------- BEFORE (red) ----------------
@@ -220,17 +221,25 @@ try {
   assert.match(auto.out, /apply this file as ONE transaction/);
   assert.equal(newFunctions(), '0');
   assert.equal(md5(), OLD_MD5);
-  // Taha Q1: the apply stops if any month would differ. Two old payments-table rows of $10.005 come to $20.01 on
-  // Month-End's old body (rounded once) and $20.02 in whole cents per row, so July 2024 differs and nothing applies.
+  // An old payments-table row with a fraction of a cent is refused up front (Sol r2 HIGH 5: per-customer figures could
+  // change while a month's total stays equal), and nothing applies.
   sql(`INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
-    VALUES ('${C.E}', DATE '2024-07-01', 10.005, 'check', 'SUBCENT-1', '${ADMIN}'), ('${C.E}', DATE '2024-07-02', 10.005, 'check', 'SUBCENT-2', '${ADMIN}');`);
-  const differs = applyFile(MIGRATION, 'migration.sql');
+    VALUES ('${C.E}', DATE '2024-07-01', 10.005, 'check', 'SUBCENT-1', '${ADMIN}');`);
+  const subCent = applyFile(MIGRATION, 'migration.sql');
   sql("DELETE FROM public.payments WHERE reference_number LIKE 'SUBCENT-%';");
+  assert.notEqual(subCent.status, 0);
+  assert.match(subCent.out, /PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row has a fraction of a cent/);
+  assert.equal(newFunctions(), '0');
+  // Taha Q1: the apply stops if any month would differ. The postflight is shown to catch a difference by giving the
+  // candidate a list that leaves out returned checks (a stand-in for a wrong body): November then differs.
+  const wrong = MIGRATION.replace("WHERE mr.kind = 'returned_check'\n     AND mr.entry_date BETWEEN", "WHERE mr.kind = 'not_a_kind'\n     AND mr.entry_date BETWEEN");
+  assert.notEqual(wrong, MIGRATION, 'mutation applied');
+  const differs = applyFile(wrong, 'wrong.sql');
   assert.notEqual(differs.status, 0);
-  assert.match(differs.out, /PAYMENTS_RECEIVED_LIST_POSTFLIGHT: Month-End payments changed: 2024-07-01: was 2 payments 2001 cents, now 2 payments 2002 cents/);
+  assert.match(differs.out, /PAYMENTS_RECEIVED_LIST_POSTFLIGHT: Month-End payments changed: .*2026-11-01: was 0 payments -140000 cents, now 0 payments 0 cents/);
   assert.equal(newFunctions(), '0');
   assert.equal(md5(), OLD_MD5);
-  console.log('[apply] refused, nothing changed: the rollback over the old body; an autocommit run (before any DDL); a month that would differ (sub-cent old payments: $20.01 vs $20.02)');
+  console.log('[apply] refused, nothing changed: the rollback over the old body; an autocommit run (before any DDL); a sub-cent old payment (preflight); a body whose months differ (postflight: November -$1,400.00 vs $0.00)');
   const once = applyFile(MIGRATION, 'migration.sql');
   assert.equal(once.status, 0, once.out);
   assert.match(once.out, /PAYMENTS_RECEIVED_LIST_POSTFLIGHT_OK/);
@@ -316,6 +325,10 @@ try {
   console.log(`[speed] all-dates read on ${s.listRows} list rows (5,000 payments, 1,000 Prepay Credits checks in 2,000 buckets, 100 returns, 21,000 audit rows): before ${s.before} ms (three table reads) · after ${s.after} ms (get_payments_received)`);
 
   // ---------------- ROLLBACK ----------------
+  const autoBack = applyFile(REVERSE, 'reverse.sql', { oneTransaction: false });
+  assert.notEqual(autoBack.status, 0);
+  assert.match(autoBack.out, /PAYMENTS_RECEIVED_LIST_REVERSE: apply this file as ONE transaction/);
+  assert.equal(md5(), NEW_MD5);
   const back = applyFile(REVERSE, 'reverse.sql');
   assert.equal(back.status, 0, back.out);
   assert.equal(md5(), OLD_MD5);
@@ -326,7 +339,7 @@ try {
   const reapply = applyFile(MIGRATION, 'migration.sql');
   assert.equal(reapply.status, 0, reapply.out);
   assert.equal(md5(), NEW_MD5);
-  console.log('[rollback] reverse restores the M9 body (md5 ddcb4852...), drops both functions; October and every fixture month equal BEFORE; the migration then applies again');
+  console.log('[rollback] refused under autocommit (nothing changed); as one transaction it restores the M9 body (md5 ddcb4852...), drops both functions; October and every fixture month equal BEFORE; the migration then applies again');
 
   console.log('\nPAYMENTS_RECEIVED_ONE_LIST_PROOF_PASS');
 } finally {

@@ -72,10 +72,11 @@ export function PaymentMobileRow({ r, status, actions, note }: { r: PaymentRow; 
   return (
     <div className={`px-4 py-3.5 ${r.returnOf ? 'border-l-[3px] border-red-200 bg-red-50/55' : ''}`}>
       <div className="flex items-baseline justify-between gap-3"><b className="text-nav-dark">{r.farm_name}</b><b><PaymentTotal cents={r.total_payment_cents || 0} /></b></div>
-      <div className="mt-1 flex items-center justify-between gap-3 text-xs text-secondary">
+      {/* On a narrow phone a long reference pushes the status and menu to their own line, never off the card. */}
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-secondary">
         {/* A check number and a status never break across lines. */}
         <span>{day} · <span className="whitespace-nowrap"><span className="capitalize">{r.payment_method || '—'}</span> {reference(r)}</span></span>
-        <span className="flex shrink-0 items-center gap-2 whitespace-nowrap">{status}{actions}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">{status}{actions}</span>
       </div>
       {note && <p className="mt-1 text-xs text-secondary">{note}</p>}
     </div>

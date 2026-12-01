@@ -64,6 +64,8 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
         : null;
       const parsed = parseBelowCostApprovalError(responseError);
       if (!parsed) return result;
+      // A late answer for a screen that has left neither toasts nor takes over the prompt of the one on screen.
+      if (options?.isCurrent && !options.isCurrent()) throw new BelowCostApprovalHandledError();
 
       const product = parsed.detail?.product_name || 'this product';
       if (parsed.kind === 'admin') {
@@ -86,6 +88,8 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
       }
       const typed = await requestReason(parsed.detail, options?.initialReason?.(parsed.detail) ?? '');
       if (!typed) throw new BelowCostApprovalHandledError();
+      // An approval confirmed after its save's screen left never retries that save.
+      if (options?.isCurrent && !options.isCurrent()) throw new BelowCostApprovalHandledError();
       detail = parsed.detail;
       reason = reasonBoundToShownList(typed, detail);
     }

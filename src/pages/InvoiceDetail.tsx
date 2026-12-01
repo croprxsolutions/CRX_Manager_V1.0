@@ -1428,6 +1428,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                 ? { ...it, needs_admin: true } : it));
             });
           },
+          // Sol final HIGH 4: once another invoice is open, this save's answer shows and retries nothing there.
+          isCurrent: () => invoiceIdRef.current === savingInvoiceId,
           // Only the reasons typed for the lines the prompt lists (Sol r1).
           initialReason: (detail) => {
             const names = new Set((detail?.lines ?? []).map((line) => line.product_name).filter(Boolean));

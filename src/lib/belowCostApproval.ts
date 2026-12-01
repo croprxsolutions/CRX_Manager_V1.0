@@ -166,6 +166,8 @@ export type BelowCostApprovalRunner = <T>(
 export interface BelowCostApprovalOptions {
   onAdminRequired?: (detail: BelowCostApprovalDetail | null) => void;
   initialReason?: (detail: BelowCostApprovalDetail | null) => string | null;
+  /** False once the save's screen has left (another invoice opened): its answer then shows and retries nothing. */
+  isCurrent?: () => boolean;
 }
 
 /**

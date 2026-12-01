@@ -579,6 +579,13 @@ async function prove() {
     removeWorked.includes('FIELD_PLAN_FIELD_HAS_WORK') && removeZeroAcre === 'ok|removed' && rewriteWorked === 'ok|rewritten'
       && removeAfterReview.includes('FIELD_PLAN_FIELD_HAS_WORK') && removeAfterReview.includes('Put this field back'));
 
+  // 10b. Luna r8: a planned field with blank plan acres uses the field's own acreage in the close and closure checks (rolled back).
+  const blankPlanAcres = attempt(USERS.admin, `UPDATE public.job_fields SET acres_to_treat=NULL WHERE job_id='${X.duplicate}' AND field_id='${X.fieldDup}';
+    v:=public._field_work_planned_acres('${X.duplicate}'::uuid,'${X.fieldDup}'::uuid)::text;`);
+  caseResult('10b', 'blank plan acres fall back to the field acreage',
+    'a job field with NULL acres_to_treat on a 100-acre field counts 100 planned acres, not 0',
+    `planned=${blankPlanAcres}`, Number(blankPlanAcres.slice(3)) === 100 && blankPlanAcres.startsWith('ok|'));
+
   // 7. Role, scope, and editing rules.
   const attributionReject = refuseRpc(FIELD_APP,
     savePass(X.extras, passPayload({ field: null, acres: 0, note: 'A cannot name B', applicator: X.applicator2 }), 'fw22-attribution-a-names-b'),

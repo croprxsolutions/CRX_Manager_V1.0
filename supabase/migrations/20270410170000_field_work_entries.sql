@@ -333,6 +333,16 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_extra_eligible(uuid,uuid,date) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Planned acres for a job field: the plan amount, else the field's own acreage (matches get_field_job_work).
+CREATE FUNCTION public._field_work_planned_acres(p_job_id uuid,p_field_id uuid)
+RETURNS numeric LANGUAGE sql STABLE SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE(jf.acres_to_treat,f.override_acres,f.measured_acres,f.total_acres,0)
+    FROM public.job_fields jf JOIN public.fields f ON f.id=jf.field_id
+   WHERE jf.job_id=p_job_id AND jf.field_id=p_field_id;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_planned_acres(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public._field_work_extra_payer(p_job_id uuid,p_field_id uuid,p_on_date date)
 RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp
 AS $function$
@@ -709,7 +719,7 @@ BEGIN
           sum(CASE WHEN r.review_decision IS DISTINCT FROM 'removed' THEN rf.applied_acres ELSE 0 END) AS active_acres
           FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
           WHERE r.job_id=p_job_id AND rf.field_id=f.id AND NOT rf.extra_field) passes ON true
-        LEFT JOIN LATERAL (SELECT COALESCE(c.acres_closed,0)>=COALESCE(jf.acres_to_treat,0) AS fully_closed
+        LEFT JOIN LATERAL (SELECT COALESCE(c.acres_closed,0)>=public._field_work_planned_acres(jf.job_id,jf.field_id) AS fully_closed
           FROM public.field_job_acre_closures c WHERE c.job_id=p_job_id AND c.field_id=f.id
           ORDER BY c.closed_at DESC,c.id DESC LIMIT 1) closures ON true
         WHERE jf.job_id=p_job_id AND (
@@ -1233,7 +1243,7 @@ BEGIN
     RAISE EXCEPTION 'FIELD_WORK_CLOSURE_FIELD: This field is not in the job close scope.';
   END IF;
   -- A closure settles planned acres (field with no pass) or the latest reported acres left; it may not exceed both.
-  IF p_acres>GREATEST(COALESCE((SELECT jf.acres_to_treat FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=p_field_id),0),
+  IF p_acres>GREATEST(COALESCE(public._field_work_planned_acres(p_job_id,p_field_id),0),
       COALESCE((SELECT rf.acres_left FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
         WHERE r.job_id=p_job_id AND rf.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed'
         ORDER BY r.start_at DESC NULLS LAST,r.id DESC LIMIT 1),0)) THEN
@@ -1365,7 +1375,7 @@ BEGIN
       AND NOT EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
                        WHERE r.job_id=p_job_id AND f.field_id=jf.field_id AND r.review_decision IS DISTINCT FROM 'removed')
       AND COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=p_job_id AND c.field_id=jf.field_id
-                     ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)<COALESCE(jf.acres_to_treat,0)) THEN
+                     ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)<public._field_work_planned_acres(jf.job_id,jf.field_id)) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_MISSING_FIELD: Every planned field needs a pass or a full-acre closure.';
   END IF;
   IF EXISTS (
@@ -1479,10 +1489,10 @@ BEGIN
   SELECT j.id,j.job_number,c.farm_name,
     COALESCE((SELECT array_agg(f.field_name ORDER BY f.field_name) FROM public.job_fields jf JOIN public.fields f ON f.id=jf.field_id WHERE jf.job_id=j.id),'{}'),
     j.vehicle_id,v.vehicle_name,
-    COALESCE(j.total_acres,(SELECT sum(jf.acres_to_treat) FROM public.job_fields jf WHERE jf.job_id=j.id),0),
+    COALESCE(j.total_acres,(SELECT sum(public._field_work_planned_acres(jf.job_id,jf.field_id)) FROM public.job_fields jf WHERE jf.job_id=j.id),0),
     COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
        WHERE r.job_id=j.id AND r.review_decision IS DISTINCT FROM 'removed'),0),
-    GREATEST(0,COALESCE(j.total_acres,(SELECT sum(jf.acres_to_treat) FROM public.job_fields jf WHERE jf.job_id=j.id),0)
+    GREATEST(0,COALESCE(j.total_acres,(SELECT sum(public._field_work_planned_acres(jf.job_id,jf.field_id)) FROM public.job_fields jf WHERE jf.job_id=j.id),0)
        -COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
           WHERE r.job_id=j.id AND r.review_decision IS DISTINCT FROM 'removed'),0)
        -COALESCE((SELECT sum(latest.acres_closed) FROM (SELECT DISTINCT ON(c.field_id) c.field_id,c.acres_closed
@@ -1579,7 +1589,7 @@ BEGIN
     'job_id',v_job.id,'job_number',v_job.job_number,'status',v_job.status,
     'ready_for_review',(v_job.status='in_progress' AND v_job.field_work_done_at IS NOT NULL),
     'field_work_done_at',v_job.field_work_done_at,
-    'planned_acres',COALESCE((SELECT sum(jf.acres_to_treat) FROM public.job_fields jf WHERE jf.job_id=v_job.id),0),
+    'planned_acres',COALESCE((SELECT sum(public._field_work_planned_acres(jf.job_id,jf.field_id)) FROM public.job_fields jf WHERE jf.job_id=v_job.id),0),
     'applied_acres',COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
        WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed'),0),
     'fields',COALESCE((SELECT jsonb_agg(jsonb_build_object('field_id',x.field_id,'field_name',x.field_name,
@@ -1629,7 +1639,7 @@ BEGIN
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=v_job.id AND NOT EXISTS(
         SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
          WHERE r.job_id=v_job.id AND f.field_id=jf.field_id AND r.review_decision IS DISTINCT FROM 'removed')
-        AND COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=v_job.id AND c.field_id=jf.field_id ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)<COALESCE(jf.acres_to_treat,0))
+        AND COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=v_job.id AND c.field_id=jf.field_id ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)<public._field_work_planned_acres(jf.job_id,jf.field_id))
         THEN 'A planned field needs a pass or a full-acre closure.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id WHERE lj.job_id=v_job.id
         AND (l.leftover_disposition IS NULL OR l.leftover_recorded_revision_id IS DISTINCT FROM l.current_revision_id)) THEN 'A load needs a current leftover disposition.' END),

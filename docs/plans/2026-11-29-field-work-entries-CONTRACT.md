@@ -132,3 +132,8 @@ Re-check: `C:\CRX_wt\field-db-proof\2.2\astra-recheck.md` (25 findings). No furt
 23. **Booking balance (proof 17):** record actual hold, draw and sibling numbers for an unsprayed and a sprayed close; send them to Taha for expected values (his code; no patch here). Release dependency, not a 2.2 build blocker.
 24. **EPA:** the legal record snapshots each product's catalog EPA at close; preview and stored match at close; a later catalog change does not alter the stored row.
 25. **PROGRESS.md:** this PR adds the release-dependency line (switch stays off in production until 2.5, the slice 3 engine and corrections are live).
+
+## Settled for Luna
+
+- `correct_field_load` lets any active applicator correct an unlinked open load: deliberate 2.1 rule (CONTRACT-batch-stock D4: any active mixer while the load is open); 2.2 makes correction admin-only once work links to the load.
+- `get_job_proof_data` does not check `denied_pages`: pre-existing live gate (20270225193000 checks admin/sales_rep only, unchanged here); field invoice page callers are not the jobs page. Deferred as a separate follow-up, not 2.2 scope.

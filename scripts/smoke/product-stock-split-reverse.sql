@@ -1,0 +1,29 @@
+-- Reverse of 20270412100000_product_stock_split.sql. Run as one transaction.
+-- Drops the Split stock functions and record table ONLY while no split has been recorded. Once a split exists,
+-- undo it by splitting back (the record and both ledger rows stay); never delete product_stock_splits rows.
+DO $reverse$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.product_stock_splits) THEN
+    RAISE EXCEPTION 'PRODUCT_STOCK_SPLITS_EXIST: splits are recorded; split back instead of reversing the migration';
+  END IF;
+END;
+$reverse$;
+LOCK TABLE public.product_stock_splits IN ACCESS EXCLUSIVE MODE;
+DO $recheck$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.product_stock_splits) THEN
+    RAISE EXCEPTION 'PRODUCT_STOCK_SPLITS_EXIST: splits are recorded; split back instead of reversing the migration';
+  END IF;
+END;
+$recheck$;
+DROP FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text);
+DROP FUNCTION public.preview_product_stock_split(uuid, uuid, integer);
+DROP FUNCTION public._product_stock_split_receipt(public.product_stock_splits);
+DROP FUNCTION public._product_stock_split_preview(uuid, uuid, integer);
+DROP FUNCTION public._product_stock_split_history(uuid);
+DROP FUNCTION public._product_stock_split_pair_refusal(uuid, uuid);
+DROP FUNCTION public._product_stock_split_brands(uuid);
+DROP FUNCTION public._product_stock_split_actor();
+DROP TABLE public.product_stock_splits;
+DROP FUNCTION public.refuse_product_stock_split_mutation();
+NOTIFY pgrst, 'reload schema';

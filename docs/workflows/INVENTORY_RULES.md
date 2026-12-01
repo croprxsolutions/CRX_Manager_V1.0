@@ -135,10 +135,12 @@ Admins fill totes from the tote's product page (Tote Fill card, with history and
   `reverse_receiving_record` / the `receiving_records` delete trigger subtract
   the full reversed quantity so the ledger always equals the applied change; a
   negative snapshot is surfaced for reconciliation rather than silently clamped.
-- **Split back before reversing a receipt** (Mason, 2026-12-01: a written rule, not a block):
-  if stock received onto the wrong product was later moved with Split stock, split
-  it back first, then reverse and re-receive. Reversing alone leaves the split
-  quantity counted on both products; nothing refuses it.
+- **Split back before reversing a receipt or cancelling a return** (Mason, 2026-12-01: a
+  written rule, not a block): if stock from a receipt or a received customer return was
+  later moved with Split stock, split it back first, then reverse the receipt (and
+  re-receive) or cancel the return. Doing it alone leaves the split quantity counted on
+  the other product; nothing refuses it. Known issue:
+  `docs/manual/known-issues.d/2026-12-01-split-stock-then-reverse-receipt-or-return.md`.
 
 ### Blend tickets take stock through application records only (KI-93, `20261107050000`)
 

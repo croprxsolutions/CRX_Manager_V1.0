@@ -7094,6 +7094,111 @@ export type Database = {
         }
         Relationships: []
       }
+      job_payer_program_link_events: {
+        Row: {
+          created_at: string
+          description: string
+          field_id: string
+          id: string
+          job_id: string
+          payer_id: string
+          performed_by: string
+          previous_section_id: string | null
+          section_id: string | null
+        }
+        Insert: {
+          created_at?: string
+          description: string
+          field_id: string
+          id?: string
+          job_id: string
+          payer_id: string
+          performed_by: string
+          previous_section_id?: string | null
+          section_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          description?: string
+          field_id?: string
+          id?: string
+          job_id?: string
+          payer_id?: string
+          performed_by?: string
+          previous_section_id?: string | null
+          section_id?: string | null
+        }
+        Relationships: []
+      }
+      job_payer_program_links: {
+        Row: {
+          id: string
+          job_id: string
+          field_id: string
+          payer_id: string
+          quote_id: string
+          section_id: string
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          job_id: string
+          field_id: string
+          payer_id: string
+          quote_id: string
+          section_id: string
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          job_id?: string
+          field_id?: string
+          payer_id?: string
+          quote_id?: string
+          section_id?: string
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "job_payer_program_links_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "jobs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_payer_program_links_field_id_fkey"
+            columns: ["field_id"]
+            isOneToOne: false
+            referencedRelation: "fields"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_payer_program_links_payer_id_fkey"
+            columns: ["payer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_payer_program_links_quote_id_fkey"
+            columns: ["quote_id"]
+            isOneToOne: false
+            referencedRelation: "quotes"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_payer_program_links_saved_split_fk"
+            columns: ["job_id", "field_id", "payer_id"]
+            isOneToOne: false
+            referencedRelation: "job_field_shares"
+            referencedColumns: ["job_id", "field_id", "customer_id"]
+          },
+        ]
+      }
       job_field_shares: {
         Row: {
           created_at: string
@@ -20969,6 +21074,20 @@ export type Database = {
         }[]
       }
       get_program_completion: { Args: { p_season?: number }; Returns: Json }
+      get_job_payer_program_links: { Args: { p_job_id: string }; Returns: Json }
+      get_program_progress_summary: { Args: never; Returns: Json }
+      get_payer_program_completion: { Args: { p_season?: number }; Returns: Json }
+      set_job_payer_program_link: {
+        Args: {
+          p_job_id: string
+          p_field_id: string
+          p_payer_id: string
+          p_section_id: string | null
+          p_expected_section_id: string | null
+          p_idempotency_key: string
+        }
+        Returns: Json
+      }
       get_purchasing_plan: { Args: { p_months_ahead?: number }; Returns: Json }
       get_quote_cost_alerts: {
         Args: { p_quote_id: string }

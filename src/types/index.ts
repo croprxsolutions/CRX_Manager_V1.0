@@ -4790,6 +4790,9 @@ export interface PaymentAllocationEntry {
   /** M5: the early-pay offer printed on the invoice (invoices.discount_earned_cents) and its date. */
   discount_earned_cents?: number;
   discount_date?: string | null;
+  /** M5: get_invoice_early_pay's reason the offer can no longer be earned, and a discount already taken. */
+  early_pay_blocked?: string | null;
+  early_pay_taken_cents?: number;
 }
 
 export interface PaymentAllocationResult {

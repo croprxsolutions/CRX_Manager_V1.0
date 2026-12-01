@@ -36,7 +36,7 @@ import { useVendorNames } from '../lib/useVendorNames';
 import type { DuplicatePayment, Invoice, InvoiceChargeType, InvoiceType, InvoiceStatus, Product, Customer, InvoiceShare, InvoicePrintOptions } from '../types';
 import { CHARGE_TYPE_OPTIONS, chargeTypeLabel, fromScratchLinesProblem, invoiceBreakdown, invoiceMarginCents, isChargeLine, isComputedChargeLine, isFromScratchInvoice } from '../lib/invoiceChargeLines';
 import { assertInvoiceLinesLoaded, isBillSplitInvoice, loadBillSplitPayers, readsBillSplitPayers, type BillSplitPayer, downloadInvoicePdf, deriveFieldAppAppliedAcres, groupReturnCreditDisplayItems, InvoiceDetailsUnavailableError, mapInvoicePdfItem, type InvoicePdfData } from '../lib/invoicePdf';
-import { formatCents as fmt, formatCentsMinus, centsTimesQuantity } from '../lib/money';
+import { formatCents as fmt, formatCentsMinus, centsTimesQuantity, centsToDollarInput } from '../lib/money';
 import { formatSharePct, invoiceStatusBadge, statusLabel } from '../lib/statusLabel';
 import { getTierPrice } from '../lib/quoteCalc';
 import { ilikeOrPattern } from '../lib/recordSearch';
@@ -267,6 +267,11 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   // M5: the early-pay offer and the discount taken (get_invoice_early_pay), and admin's Change… dialog.
   const [earlyPay, setEarlyPay] = useState<EarlyPayView | null>(null);
   const [showEarlyPayDialog, setShowEarlyPayDialog] = useState(false);
+  // The invoice on screen now: a save that finishes after a move to another invoice reloads nothing (Sol r1).
+  const routeIdRef = useRef(id);
+  useEffect(() => { routeIdRef.current = id; setShowEarlyPayDialog(false); }, [id]);
+  // What the payment box held before an early-pay Fill, so Undo puts it back.
+  const earlyPayPriorAmount = useRef('');
   const [showReverseWoModal, setShowReverseWoModal] = useState(false);
   const [reverseWoTarget, setReverseWoTarget] = useState<{ id: string; amount_cents: number } | null>(null);
   const [reverseWoReason, setReverseWoReason] = useState('');
@@ -905,7 +910,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     // Fetch write-offs
     const { data: woData, error: woError } = await supabase
       .from('write_offs')
-      .select('id, amount_cents, reason, created_at, reversed_at, kind')
+      // '*': kind exists only once the M5 migration is applied (Sol r1); before it, the rows simply have no kind.
+      .select('*')
       .eq('invoice_id', invoiceId)
       .order('created_at');
     if (isStale()) return;
@@ -928,15 +934,21 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       if (earlyPayView.offerCents > 0 || Number(loadedInvoice.write_off_cents ?? 0) > 0) {
         const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
         if (isStale()) return;
-        if (epError) throw epError;
-        const epRows = assertRpcResult<unknown[]>(epData, 'get_invoice_early_pay');
-        if (!Array.isArray(epRows)) throw new Error('The early-pay read returned no list');
-        const ep = epRows[0] as { offer_cents: number; discount_date: string | null; base_cents: number; rate_pct: number | string | null; taken_cents: number; taken_on: string | null } | undefined;
-        if (ep) {
-          earlyPayView = {
-            ...earlyPayView, offerCents: ep.offer_cents, discountDate: ep.discount_date, baseCents: ep.base_cents,
-            ratePct: ep.rate_pct == null ? null : Number(ep.rate_pct), takenCents: ep.taken_cents, takenOn: ep.taken_on,
-          };
+        // Before the M5 migration is applied the read does not exist: the invoice loads without the discount block.
+        if (epError && (epError as { code?: string }).code === 'PGRST202') {
+          earlyPayView = null;
+        } else {
+          if (epError) throw epError;
+          const epRows = assertRpcResult<unknown[]>(epData, 'get_invoice_early_pay');
+          if (!Array.isArray(epRows)) throw new Error('The early-pay read returned no list');
+          const ep = epRows[0] as { offer_cents: number; discount_date: string | null; base_cents: number; rate_pct: number | string | null; taken_cents: number; taken_on: string | null; paid_on: string | null; blocked: string | null } | undefined;
+          if (ep) {
+            earlyPayView = {
+              ...earlyPayView, offerCents: ep.offer_cents, discountDate: ep.discount_date, baseCents: ep.base_cents,
+              ratePct: ep.rate_pct == null ? null : Number(ep.rate_pct), takenCents: ep.taken_cents,
+              takenOn: ep.paid_on ?? ep.taken_on, blocked: ep.blocked,
+            };
+          }
         }
       }
     }
@@ -2974,6 +2986,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       {/* M5: admin sets or changes the early-pay discount on this invoice. */}
       {earlyPay && invoice.id && (
         <EarlyPayDiscountDialog
+          key={invoice.id}
           open={showEarlyPayDialog}
           onClose={() => setShowEarlyPayDialog(false)}
           invoiceId={invoice.id}
@@ -2983,7 +2996,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           balanceCents={invoice.balance_cents || 0}
           baseCents={earlyPay.baseCents}
           current={{ offerCents: earlyPay.offerCents, discountDate: earlyPay.discountDate, ratePct: earlyPay.ratePct }}
-          onSaved={() => fetchInvoice(invoice.id as string)}
+          onSaved={(savedId) => { if (routeIdRef.current === savedId) void fetchInvoice(savedId); }}
         />
       )}
 
@@ -3009,12 +3022,13 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             const typed = parseDollarsToCents(payAmount);
             const line = earlyPayLine({
               invoiceType: invoice.invoice_type, balanceCents: invoice.balance_cents || 0, offerCents: earlyPay.takenCents > 0 ? 0 : earlyPay.offerCents,
-              discountDate: earlyPay.discountDate, paymentDate: todayInBusinessTz(),
+              discountDate: earlyPay.discountDate, paymentDate: todayInBusinessTz(), blocked: earlyPay.blocked ?? null,
               allocatedCents: Math.min(typed ?? 0, invoice.balance_cents || 0), unallocatedCents: Number.MAX_SAFE_INTEGER,
             });
             return (
-              <EarlyPayLine id="invoice-pay-early-pay" state={line} invoiceNumber={invoice.invoice_number ?? ''} disabled={payingInvoice}
-                onFill={(cents) => setPayAmount((cents / 100).toFixed(2))} onUndo={() => setPayAmount(((invoice.balance_cents || 0) / 100).toFixed(2))} />
+              <EarlyPayLine id="invoice-pay-early-pay" state={line} invoiceNumber={invoice.invoice_number ?? ''} disabled={payingInvoice} showPrepay={false}
+                onFill={(cents) => { earlyPayPriorAmount.current = payAmount; setPayAmount(centsToDollarInput(cents)); }}
+                onUndo={() => setPayAmount(earlyPayPriorAmount.current)} />
             );
           })()}
           <div>

@@ -39,7 +39,7 @@ describe('Amount due: early-pay discount block', () => {
     const card = screen.getByRole('region', { name: 'Amount due' });
     expect(within(card).getByText('Early-pay discount', { selector: 'span' }).parentElement).toHaveTextContent('$24.74');
     expect(within(card).queryByText('Written off')).not.toBeInTheDocument();
-    expect(screen.getByRole('region', { name: 'Early-pay discount' })).toHaveTextContent('Taken Dec 9, 2026: paid in full by Dec 11, 2026.');
+    expect(screen.getByRole('region', { name: 'Early-pay discount' })).toHaveTextContent('Taken: paid in full on Dec 9, 2026, by Dec 11, 2026.');
   });
 
   it('keeps a real write-off on its own row beside the discount', () => {
@@ -51,6 +51,13 @@ describe('Amount due: early-pay discount block', () => {
   it('says an untaken offer ended once the date has passed', () => {
     render(<InvoiceAmountDue {...base} paidCents={0} balanceCents={123700} earlyPay={{ ...offer, today: '2026-12-12' }} />);
     expect(screen.getByRole('region', { name: 'Early-pay discount' })).toHaveTextContent('Ended Dec 11, 2026: not paid in full by then.');
+  });
+
+  it('says an offer is not taken on an invoice paid at full price, and why one can no longer be taken', () => {
+    const { rerender } = render(<InvoiceAmountDue {...base} paidCents={123700} balanceCents={0} earlyPay={offer} />);
+    expect(screen.getByRole('region', { name: 'Early-pay discount' })).toHaveTextContent('Not taken: paid without the discount.');
+    rerender(<InvoiceAmountDue {...base} paidCents={2474} balanceCents={121226} earlyPay={{ ...offer, blocked: 'late' }} />);
+    expect(screen.getByRole('region', { name: 'Early-pay discount' })).toHaveTextContent('can no longer be taken: an earlier payment was dated after it.');
   });
 
   it('shows the action only when given (admin)', () => {
@@ -90,7 +97,7 @@ describe('Early-pay discount dialog (admin)', () => {
     fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '2.005' } });
     expect(screen.getByRole('alert')).toHaveTextContent('Enter a rate above 0 and below 100');
     fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '2' } });
-    expect(screen.getByRole('alert')).toHaveTextContent('The discount ($24.74) is more than the balance still owed ($20.00).');
+    expect(screen.getByRole('alert')).toHaveTextContent('The discount ($24.74) must be less than the balance still owed ($20.00).');
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 

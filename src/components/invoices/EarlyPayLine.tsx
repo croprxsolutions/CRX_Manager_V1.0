@@ -13,6 +13,8 @@ interface Props {
   onFill: (cents: number) => void;
   /** Takes a fill back out. */
   onUndo?: () => void;
+  /** Record Payment: what a near-miss Fill frees goes to prepay. The single-invoice form replaces the amount instead. */
+  showPrepay?: boolean;
 }
 
 const btn = 'min-h-11 shrink-0 md:min-h-0';
@@ -23,7 +25,7 @@ const btn = 'min-h-11 shrink-0 md:min-h-0';
  * The ref lands on the line's button so focus can follow Fill / Undo.
  */
 const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
-  { id, state, invoiceNumber, disabled = false, onFill, onUndo },
+  { id, state, invoiceNumber, disabled = false, onFill, onUndo, showPrepay = true },
   ref,
 ) {
   if (state.kind === 'none') return null;
@@ -31,6 +33,19 @@ const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
   const text = 'flex min-w-0 flex-[1_1_16rem] items-start gap-1.5';
   const tag = <Tag aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-crx-green" />;
 
+  if (state.kind === 'blocked') {
+    const why = state.reason === 'late' ? `an earlier payment on this invoice was dated after ${formatEarlyPayDate(state.discountDate)}`
+      : state.reason === 'write_off' ? 'part of this invoice was written off'
+        : 'this invoice has money the discount cannot count';
+    return (
+      <div id={id} className={row}>
+        <span className={text}>
+          <Tag aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-gray-400" />
+          <span>No early-pay discount: {why}.</span>
+        </span>
+      </div>
+    );
+  }
   if (state.kind === 'ended') {
     return (
       <div id={id} className={row}>
@@ -76,7 +91,7 @@ const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
             <span className="font-semibold text-nav-dark">
               {state.owingCents > 0 ? `Leaves ${fmt(state.owingCents)} owing, so no early-pay discount.` : 'Pays the full price, so no early-pay discount.'}
             </span>{' '}
-            Fill {fmt(state.fillCents)} to take {fmt(state.offerCents)} ({fmt(state.toPrepayCents)} of the check goes to prepay).
+            Fill {fmt(state.fillCents)} to take {fmt(state.offerCents)}{showPrepay && state.toPrepayCents > 0 ? ` (${fmt(state.toPrepayCents)} of the check goes to prepay)` : ''}.
           </span>
         </span>
         <Button ref={ref} variant="secondary" size="sm" showChevron={false} className={btn} disabled={disabled}

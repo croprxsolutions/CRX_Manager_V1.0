@@ -221,6 +221,10 @@ export default function PaymentAllocation() {
   const [discountsTaken, setDiscountsTaken] = useState<Array<{ number: string; cents: number }>>([]);
   // Fill / Undo move the focus to the line's other button: the payment box can be off-screen in the table.
   const earlyPayFocus = useRef<string | null>(null);
+  // What each invoice held before a Fill, so Undo puts it back.
+  const earlyPayPrior = useRef(new Map<string, number>());
+  // Only the newest saved check's discount read may set the success card.
+  const discountReadSeq = useRef(0);
 
   // A refused edited retry: stays on screen until the next attempt, a toast is too short for it.
   const [retryRefused, setRetryRefused] = useState(false);
@@ -296,6 +300,25 @@ export default function PaymentAllocation() {
       discount_earned_cents: inv.discount_earned_cents ?? 0,
       discount_date: inv.discount_date,
     }));
+
+    // M5: what the database says about each offer (an earlier late payment, a write-off, a discount already taken), so
+    // the screen never promises a discount the rule will refuse (Sol r1). Read in pages of 500. Before the migration
+    // the read does not exist; on any failed read no early-pay line shows (the database still decides).
+    const offered = mapped.filter((inv) => inv.invoice_type === 'chemical_sale' && (inv.discount_earned_cents ?? 0) > 0);
+    for (let i = 0; i < offered.length; i += 500) {
+      const ids = offered.slice(i, i + 500).map((inv) => inv.invoice_id);
+      const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: ids });
+      if (seq !== invoiceLoadSeq.current) return;
+      let rows: Array<{ invoice_id: string; blocked: string | null; taken_cents: number }> | null = null;
+      if (!epError) { try { rows = assertRpcResult(epData, 'get_invoice_early_pay'); } catch { rows = null; } }
+      for (const inv of mapped) {
+        if (!ids.includes(inv.invoice_id)) continue;
+        const ep = Array.isArray(rows) ? rows.find((row) => row.invoice_id === inv.invoice_id) : undefined;
+        if (!ep) { inv.discount_earned_cents = 0; continue; }
+        inv.early_pay_blocked = ep.blocked;
+        inv.early_pay_taken_cents = ep.taken_cents;
+      }
+    }
 
     const prev = invoicesRef.current;
     const unchanged = prev.length === mapped.length
@@ -473,8 +496,10 @@ export default function PaymentAllocation() {
     discountDate: inv.discount_date ?? null,
     paymentDate: paymentDate ?? businessToday,
     allocatedCents: inv.allocated_cents,
+    blocked: inv.early_pay_blocked ?? null,
+    takenCents: inv.early_pay_taken_cents ?? 0,
   }));
-  const earlyPayLines = new Map(earlyPayRows.map((r) => [r.id, earlyPayLine({ ...r, unallocatedCents: Math.max(checkCents - totalAllocated, 0) })]));
+  const earlyPayLines = new Map(earlyPayRows.map((r) => [r.id, earlyPayLine({ ...r, unallocatedCents: checkCents - totalAllocated })]));
   const earlyPayDiscountCents = earlyPayTotal(earlyPayRows);
   const earlyPayCheckMatch = checkCents > 0 ? earlyPayMatch(checkCents, earlyPayRows) : null;
   // One polite announcement when a discount will be taken or has ended (the rows themselves are not live regions).
@@ -484,11 +509,19 @@ export default function PaymentAllocation() {
     if (line?.kind === 'ended') return [`${r.number}: early-pay discount ended (payment date ${formatEarlyPayDate(line.paymentDate)}).`];
     return [];
   }).join(' ');
-  // only: the check goes to this invoice alone (the "check matches" hint).
+  // only: the check goes to this invoice alone (the "check matches" hint). Undo puts back what Fill replaced.
   const fillEarlyPay = (invoiceId: string, cents: number, only = false) => {
     earlyPayFocus.current = invoiceId;
+    earlyPayPrior.current = new Map(invoices.map((inv) => [inv.invoice_id, inv.allocated_cents]));
     setInvoices((prev) => prev.map((inv) => (inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents }
       : only ? { ...inv, allocated_cents: 0 } : inv)));
+  };
+  const undoEarlyPay = (invoiceId: string) => {
+    earlyPayFocus.current = invoiceId;
+    const prior = earlyPayPrior.current;
+    earlyPayPrior.current = new Map();
+    setInvoices((prev) => prev.map((inv) => (prior.has(inv.invoice_id) ? { ...inv, allocated_cents: prior.get(inv.invoice_id) ?? 0 }
+      : inv.invoice_id === invoiceId ? { ...inv, allocated_cents: 0 } : inv)));
   };
   const focusEarlyPayButton = (invoiceId: string) => (el: HTMLButtonElement | null) => {
     if (el && earlyPayFocus.current === invoiceId) {
@@ -626,7 +659,8 @@ export default function PaymentAllocation() {
       allocatePaymentIdem.resetKey();
       saveUnresolvedRef.current = false;
       setLastResult(result);
-      void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id));
+      void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id), earlyPayRows
+        .filter((r) => earlyPayLines.get(r.id)?.kind === 'filled').map((r) => r.id));
 
       const parts = [`Applied ${fmt(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
       if (result.prepay_created_cents > 0) {
@@ -661,12 +695,14 @@ export default function PaymentAllocation() {
 
   // M5: which of the paid invoices took their early-pay discount (the database decides; a failed read only drops
   // the phrase from the success card).
-  const readDiscountsTaken = async (invoiceIds: string[]) => {
+  // Only the invoices this check was filled to take a discount on (Sol r1: not a discount an earlier check earned).
+  const readDiscountsTaken = async (invoiceIds: string[], filledIds: string[]) => {
+    const seq = ++discountReadSeq.current;
     setDiscountsTaken([]);
-    const offered = invoices.filter((inv) => invoiceIds.includes(inv.invoice_id) && (inv.discount_earned_cents ?? 0) > 0);
+    const offered = invoices.filter((inv) => invoiceIds.includes(inv.invoice_id) && filledIds.includes(inv.invoice_id)).slice(0, 500);
     if (offered.length === 0) return;
     const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: offered.map((inv) => inv.invoice_id) });
-    if (error || !mountedRef.current) return;
+    if (error || !mountedRef.current || seq !== discountReadSeq.current) return;
     let rows: Array<{ invoice_id: string; taken_cents: number }>;
     try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
     if (!Array.isArray(rows)) return;
@@ -976,7 +1012,7 @@ export default function PaymentAllocation() {
                       <Tag aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-crx-green" />
                       <span>
                         This check matches <span className="font-semibold text-nav-dark">{earlyPayCheckMatch.number}</span> with its early-pay discount.
-                        {hasAllocations && ' Auto-Allocate filled the oldest invoices instead.'}
+                        {hasAllocations && ' It is allocated to other invoices now.'}
                       </span>
                     </span>
                     <Button variant="secondary" size="sm" showChevron={false} className="min-h-11 shrink-0 md:min-h-0" disabled={submitting}
@@ -1078,7 +1114,7 @@ export default function PaymentAllocation() {
                                       invoiceNumber={inv.invoice_number}
                                       disabled={submitting}
                                       onFill={(cents) => fillEarlyPay(inv.invoice_id, cents)}
-                                      onUndo={() => fillEarlyPay(inv.invoice_id, 0)}
+                                      onUndo={() => undoEarlyPay(inv.invoice_id)}
                                     />
                                   </div>
                                 </td>

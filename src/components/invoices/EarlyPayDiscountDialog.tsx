@@ -22,7 +22,8 @@ interface Props {
   /** What the rate applies to: the invoice total less sales tax (get_invoice_early_pay's base_cents). */
   baseCents: number;
   current: { offerCents: number; discountDate: string | null; ratePct: number | null };
-  onSaved: () => void | Promise<void>;
+  /** Called with the invoice the save was for. */
+  onSaved: (invoiceId: string) => void | Promise<void>;
 }
 
 /** A rate typed with at most two decimals, as hundredths of a percent; null if not a valid rate. */
@@ -52,19 +53,21 @@ export default function EarlyPayDiscountDialog({
     if (!open) return;
     setRate(current.ratePct != null && current.offerCents > 0 ? String(current.ratePct) : '');
     setDate(current.offerCents > 0 ? current.discountDate : null);
-  }, [open, current.ratePct, current.offerCents, current.discountDate]);
+  }, [open, invoiceId, current.ratePct, current.offerCents, current.discountDate]);
 
   const hundredths = rateHundredths(rate);
   const rateOk = hundredths !== null && hundredths > 0 && hundredths < 10000;
-  const offerCents = rateOk ? Math.round((baseCents * hundredths) / 10000) : 0;
+  // Whole cents, half up, exactly (BigInt): the database's own rule.
+  const offerCents = rateOk ? Number((2n * BigInt(baseCents) * BigInt(hundredths) + 10000n) / 20000n) : 0;
   const dateOk = !!date && date >= invoiceDate;
   const problem = !rateOk ? (rate.trim() === '' ? null : 'Enter a rate above 0 and below 100, with at most two decimals.')
     : offerCents <= 0 ? 'This rate rounds to $0.00 on this invoice.'
-      : offerCents > balanceCents ? `The discount (${fmt(offerCents)}) is more than the balance still owed (${fmt(balanceCents)}).`
+      : offerCents >= balanceCents ? `The discount (${fmt(offerCents)}) must be less than the balance still owed (${fmt(balanceCents)}).`
         : null;
 
   const save = async (remove: boolean) => {
     const scope = remove ? `${invoiceId}:remove` : `${invoiceId}:${hundredths}:${date}`;
+    if (!remove && (hundredths === null || !date)) return;
     setSaving(true);
     try {
       const { data, error } = await supabase.rpc('set_invoice_early_pay_discount', {
@@ -80,12 +83,16 @@ export default function EarlyPayDiscountDialog({
         : result.taken_cents > 0 ? `Early-pay discount ${fmt(result.taken_cents)} taken: ${invoiceNumber} was already paid in full by that date`
           : `Early-pay discount set: ${fmt(result.offer_cents)} if paid in full by ${formatEarlyPayDate(date as string)}`);
       onClose();
-      await onSaved();
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'set_invoice_early_pay_discount' } });
       toast('error', sanitizeError(err));
-    } finally {
       setSaving(false);
+      return;
+    }
+    setSaving(false);
+    // The save is confirmed; a failed reload is the page's own load error, never a second save (Sol r1).
+    try { await onSaved(invoiceId); } catch (err: unknown) {
+      Sentry.captureException(toSentryError(err), { extra: { context: 'set_invoice_early_pay_discount reload' } });
     }
   };
 

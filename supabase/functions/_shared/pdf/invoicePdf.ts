@@ -618,10 +618,11 @@ export async function buildInvoicePdfDataFromRow(
       .then((r) => r, () => ({ data: null, error: { code: 'fetch' } }));
     const missing = (epError as { code?: string } | null)?.code === 'PGRST202';
     if ((epError && !missing) || (!epError && !Array.isArray(ep))) throw new InvoiceDetailsUnavailableError();
-    const row = Array.isArray(ep) ? ep[0] as { offer_cents: number; discount_date: string | null; taken_cents: number; taken_on: string | null } | undefined : undefined;
+    const row = Array.isArray(ep) ? ep[0] as { offer_cents: number; discount_date: string | null; taken_cents: number; taken_on: string | null; paid_on?: string | null } | undefined : undefined;
     if (row) {
+      // "paid 12/9": the last payment date counted, not the day the discount was booked (Sol r1).
       earlyPay = earlyPayPdfLines({ offerCents: row.offer_cents, discountDate: row.discount_date, balanceCents: inv.balance_cents || 0,
-        takenCents: row.taken_cents, takenOn: row.taken_on }, chicagoToday());
+        takenCents: row.taken_cents, takenOn: row.paid_on ?? row.taken_on }, chicagoToday());
     }
   }
   // #2: diluent rate. Caller-supplied (in-editor live form) wins; a list caller omits

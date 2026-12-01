@@ -124,8 +124,7 @@ try {
   console.log('[before] red: set_invoice_early_pay_discount and get_invoice_early_pay do not exist; B23\'s shape ($24.74 offer typed on the invoice, $1,212.26 paid by the date) leaves posted with $24.74 owed');
   if (RED_ONLY) {
     console.log('\nRED_ONLY: stopped after BEFORE');
-    process.exit(0);
-  }
+  } else {
 
   // ---------------------------------------------------------------- APPLY
   const MIGRATION = readFileSync(MIGRATION_PATH, 'utf8').replaceAll('\r\n', '\n');
@@ -164,6 +163,10 @@ try {
   assert.equal(AUDIT('b23', 'write_off_applied'), '1');
   assert.equal(val(`SELECT reason || '|' || created_by FROM public.write_offs WHERE invoice_id = '${I.b23}';`),
     `Early-pay discount: paid in full by ${val(`SELECT to_char(${day(5)}, 'MM/DD/YYYY');`)}|${ADMIN}`);
+  const read1 = JSON.parse(as(ADMIN, `public.get_invoice_early_pay(ARRAY['${I.b23}']::uuid[])`))[0];
+  assert.equal(read1.paid_on, T);
+  assert.equal(read1.taken_cents, 2474);
+  assert.equal(read1.blocked, null);
   console.log('[1] B23: admin sets 2% = $24.74 by today+5; a $1,212.26 check dated today: paid, $0.00 owed, one early-pay write-off row ($24.74, reason names the date, who), one write_off_applied audit row');
 
   // 2. part payment
@@ -222,6 +225,30 @@ try {
   sql(`UPDATE public.invoices SET credit_applied_cents = 121226 WHERE id = '${I.cm}';`); // triggers on, no money in
   assert.equal(state('cm'), 'posted|2474|0|0|0');
   console.log('[7] a write-off down to $24.74 and a credit applied down to $24.74 (no money in): not taken');
+
+  // 7b (Sol r1 HIGH 1, 2): a write-off or money the rule cannot date never supplies part of "paid in full"
+  fixture(invoice('wo1', 'G', 123700) + invoice('legacy', 'G', 123700));
+  setOffer('wo1', 2, 5, 'wo1');
+  setOffer('legacy', 2, 5, 'legacy');
+  as(ADMIN, `public.apply_write_off('${I.wo1}', 121225, 'bad debt', '${ADMIN}', 'm5-wo1-${RUN}')`);
+  pay('G', 1, 'wo1', 'wo1');
+  assert.equal(state('wo1'), 'posted|2474|121225|0|0');
+  fixture(`UPDATE public.invoices SET paid_amount_cents = 50000 WHERE id = '${I.legacy}';`);
+  pay('G', 71226, 'legacy', 'legacy');
+  assert.equal(state('legacy'), 'posted|2474|0|0|0');
+  const blocked = JSON.parse(as(ADMIN, `public.get_invoice_early_pay(ARRAY['${I.wo1}', '${I.legacy}']::uuid[])`));
+  assert.deepEqual(blocked.map((b) => b.blocked).sort(), ['unmatched_money', 'write_off']);
+  console.log('[7b] a $1,212.25 write-off then a one-cent check, and $500.00 of money with no payment row (legacy or hand edit) then a timely $712.26: not taken; the read names why (write_off, unmatched_money)');
+
+  // 7c (Sol r1 MED 6): voiding the late payment that spoiled it lets the timely one earn it
+  fixture(invoice('lateVoid', 'G', 123700, { invDay: -10 }));
+  setOffer('lateVoid', 2, -1, 'lateVoid');
+  const lateSet = pay('G', 2474, 'lateVoid1', 'lateVoid', 0);
+  pay('G', 121226, 'lateVoid2', 'lateVoid', -2);
+  assert.equal(state('lateVoid'), 'paid|0|0|0|0');
+  as(ADMIN, `public.void_payment('${lateSet}', 'entered by mistake', '${ADMIN}', 'm5-latevoid-${RUN}')`);
+  assert.equal(state('lateVoid'), 'paid|0|2474|1|0');
+  console.log('[7c] a late $24.74 check and a timely $1,212.26 one: paid in full, no discount; the late check voided: the timely one takes the $24.74');
 
   // 8. void_payment gives it back
   fixture(invoice('void', 'H', 123700));
@@ -307,6 +334,10 @@ try {
   assert.equal(state('com'), 'paid|0|2474|1|0');
   assert.equal(val(`SELECT earned_cents || '|' || paid_count FROM public._report_commission_cents_20270203(${month});`), comBefore);
   assert.equal(val('SELECT public._commission_payouts_enabled();'), 'f');
+  // An offer of the whole balance can never be earned (Sol r1 LOW 24).
+  fixture(invoice('whole', 'P', 123700));
+  pay('P', 121226, 'whole', 'whole');
+  assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.whole}', 2, ${day(5)}, 'm5-whole-${RUN}')`), /EARLY_PAY_ABOVE_BALANCE/);
   console.log(`[14] commission: the billed-share figure for the month is unchanged by a discount (${comBefore}); payout batches stay off until M16`);
 
   // 15. who
@@ -346,6 +377,7 @@ try {
   assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.tax}', 100, ${day(5)}, 'm5-v2-${RUN}')`), /EARLY_PAY_RATE_INVALID/);
   assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.tax}', 2, ${day(-30)}, 'm5-v3-${RUN}')`), /EARLY_PAY_DATE_BEFORE_INVOICE/);
   assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.tax}', 2, NULL, 'm5-v4-${RUN}')`), /EARLY_PAY_DATE_REQUIRED/);
+  assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.tax}', 2, 'infinity'::date, 'm5-v9-${RUN}')`), /EARLY_PAY_DATE_REQUIRED/);
   assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.tax}', 0.0001, ${day(5)}, 'm5-v5-${RUN}')`), /EARLY_PAY_RATE_INVALID/);
   assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.b23}', 3, ${day(5)}, 'm5-v6-${RUN}')`), /EARLY_PAY_INVOICE_NOT_OPEN/);
   fixture(invoice('small', 'S', 1000));
@@ -394,6 +426,7 @@ try {
   console.log('[rollback] refused while early-pay rows exist and under autocommit; on a clean copy it drops the column, index, trigger and functions; the migration then applies again');
 
   console.log('\nEARLY_PAY_DISCOUNT_PROOF_PASS');
+  }
 } finally {
   for (const db of made) sql(`DROP DATABASE IF EXISTS ${db} WITH (FORCE);`, { db: 'template1', user: 'supabase_admin', allowFailure: true });
   if (!REUSE && process.env.KEEP_CONTAINER !== '1') removeContainer();

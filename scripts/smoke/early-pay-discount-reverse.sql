@@ -32,6 +32,7 @@ DROP FUNCTION public._early_pay_discount_on_money_20270410();
 DROP FUNCTION public.set_invoice_early_pay_discount(uuid, numeric, date, text);
 DROP FUNCTION public.get_invoice_early_pay(uuid[]);
 DROP FUNCTION public._early_pay_discount_sync_20270410(uuid, boolean);
+DROP FUNCTION public._early_pay_eligibility_20270410(uuid);
 DROP FUNCTION public._early_pay_prepay_counts_20270410();
 DROP FUNCTION public._early_pay_discount_base_cents_20270410(uuid);
 DROP INDEX public.write_offs_one_active_early_pay;

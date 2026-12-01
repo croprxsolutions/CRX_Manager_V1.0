@@ -22,6 +22,14 @@ describe('earlyPayLine (Record Payment, one line per invoice)', () => {
     expect(earlyPayLine({ ...base, allocatedCents: 123700, unallocatedCents: 0 }))
       .toMatchObject({ kind: 'near_miss', owingCents: 0, toPrepayCents: 2474 });
   });
+  it('omits the prepay promise when the check does not cover what is allocated', () => {
+    expect(earlyPayLine({ ...base, allocatedCents: 123000, unallocatedCents: -23000 })).toMatchObject({ kind: 'near_miss', toPrepayCents: 0 });
+  });
+  it('says why when the database has ruled the offer out, and offers nothing once taken', () => {
+    expect(earlyPayLine({ ...base, blocked: 'late', allocatedCents: 0, unallocatedCents: 999999 }))
+      .toEqual({ kind: 'blocked', reason: 'late', discountDate: '2026-12-11' });
+    expect(earlyPayLine({ ...base, takenCents: 2474, allocatedCents: 0, unallocatedCents: 999999 }).kind).toBe('none');
+  });
   it('names the rest on a part payment', () => {
     expect(earlyPayLine({ ...base, allocatedCents: 50000, unallocatedCents: 0 }))
       .toEqual({ kind: 'part', restCents: 71226, discountDate: '2026-12-11' });
@@ -49,6 +57,9 @@ describe('earlyPayMatch and earlyPayTotal', () => {
     expect(earlyPayMatch(121226, rows)).toEqual({ id: 'b', number: 'CS-2026-0037', fillCents: 121226 });
     expect(earlyPayMatch(121226, [{ ...rows[1], allocatedCents: 121226 }])).toBeNull();
     expect(earlyPayMatch(121226, [{ ...rows[1], paymentDate: '2026-12-12' }])).toBeNull();
+    // Two invoices the check could pay: no single match, even after one is filled.
+    expect(earlyPayMatch(121226, [{ ...rows[1], allocatedCents: 121226 }, { ...rows[1], id: 'c', number: 'CS-2026-0038', allocatedCents: 0 }])).toBeNull();
+    expect(earlyPayMatch(121226, [{ ...rows[1], blocked: 'late' }])).toBeNull();
     expect(earlyPayMatch(100, rows)).toBeNull();
   });
   it('totals the discounts the filled rows will take', () => {

@@ -11,7 +11,9 @@ export type EarlyPayLineState =
   | { kind: 'filled'; offerCents: number; filledCents: number }
   | { kind: 'near_miss'; offerCents: number; owingCents: number; fillCents: number; toPrepayCents: number }
   | { kind: 'part'; restCents: number; discountDate: string }
-  | { kind: 'ended'; discountDate: string; paymentDate: string };
+  | { kind: 'ended'; discountDate: string; paymentDate: string }
+  /** The database says the offer can no longer be earned (get_invoice_early_pay's blocked reason). */
+  | { kind: 'blocked'; reason: string; discountDate: string };
 
 export interface EarlyPayRowInput {
   invoiceType: string;
@@ -22,18 +24,28 @@ export interface EarlyPayRowInput {
   /** The payment date typed (YYYY-MM-DD, Chicago business day). */
   paymentDate: string;
   allocatedCents: number;
+  /** get_invoice_early_pay: why the offer can no longer be earned (an earlier late payment, a write-off…). */
+  blocked?: string | null;
+  /** get_invoice_early_pay: a discount already taken (none is offered again). */
+  takenCents?: number;
 }
 
-/** The line under one open invoice on Record Payment. unallocatedCents = check amount not yet allocated. */
+/**
+ * The line under one open invoice on Record Payment. unallocatedCents = check amount not yet allocated (negative when
+ * over-allocated).
+ */
 export function earlyPayLine(r: EarlyPayRowInput & { unallocatedCents: number }): EarlyPayLineState {
-  if (r.invoiceType !== 'chemical_sale' || !(r.offerCents > 0) || !r.discountDate) return { kind: 'none' };
+  if (r.invoiceType !== 'chemical_sale' || !(r.offerCents > 0) || !r.discountDate || (r.takenCents ?? 0) > 0) return { kind: 'none' };
   const fillCents = r.balanceCents - r.offerCents;
   if (fillCents <= 0) return { kind: 'none' };
+  if (r.blocked) return { kind: 'blocked', reason: r.blocked, discountDate: r.discountDate };
   if (r.paymentDate > r.discountDate) return { kind: 'ended', discountDate: r.discountDate, paymentDate: r.paymentDate };
   const a = r.allocatedCents;
   if (a === fillCents) return { kind: 'filled', offerCents: r.offerCents, filledCents: fillCents };
   if (a > fillCents) {
-    return { kind: 'near_miss', offerCents: r.offerCents, owingCents: Math.max(r.balanceCents - a, 0), fillCents, toPrepayCents: a - fillCents };
+    // What Fill frees goes to prepay only if the check covers what is allocated now.
+    const toPrepayCents = r.unallocatedCents >= 0 ? a - fillCents : 0;
+    return { kind: 'near_miss', offerCents: r.offerCents, owingCents: Math.max(r.balanceCents - a, 0), fillCents, toPrepayCents };
   }
   if (a > 0) return { kind: 'part', restCents: fillCents - a, discountDate: r.discountDate };
   return { kind: 'offer', offerCents: r.offerCents, discountDate: r.discountDate, fillCents, canFill: r.unallocatedCents + a >= fillCents };
@@ -46,10 +58,10 @@ export function earlyPayMatch(
 ): { id: string; number: string; fillCents: number } | null {
   const hits = rows.filter((r) => {
     const line = earlyPayLine({ ...r, unallocatedCents: checkCents });
-    return line.kind !== 'none' && line.kind !== 'ended' && r.balanceCents - r.offerCents === checkCents
-      && r.allocatedCents !== checkCents;
+    return ['offer', 'filled', 'near_miss', 'part'].includes(line.kind) && r.balanceCents - r.offerCents === checkCents;
   });
-  return hits.length === 1 ? { id: hits[0].id, number: hits[0].number, fillCents: checkCents } : null;
+  // One match only, and not already filled with this check.
+  return hits.length === 1 && hits[0].allocatedCents !== checkCents ? { id: hits[0].id, number: hits[0].number, fillCents: checkCents } : null;
 }
 
 /** The discounts the filled rows will take when the payment is applied. */

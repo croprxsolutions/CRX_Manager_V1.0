@@ -36,23 +36,33 @@ export interface EarlyPayView {
   baseCents: number;
   ratePct: number | null;
   takenCents: number;
+  /** The day the discount was earned: the last payment date counted (get_invoice_early_pay's paid_on). */
   takenOn: string | null;
+  /** Why an untaken offer can no longer be earned (get_invoice_early_pay's blocked), or null. */
+  blocked?: string | null;
   /** Chicago business day, to say when an untaken offer has ended. */
   today: string;
 }
 
 /** The early-pay block at the foot of Amount due: the offer, or what was taken, or that it ended. */
 function EarlyPayBlock({ view, balanceCents, action }: { view: EarlyPayView; balanceCents: number; action?: ReactNode }) {
-  const { offerCents, discountDate, baseCents, ratePct, takenCents, takenOn, today } = view;
+  const { offerCents, discountDate, baseCents, ratePct, takenCents, takenOn, blocked, today } = view;
   let body: ReactNode;
   if (takenCents > 0) {
     body = (
       <p className="text-emerald-800">
-        Taken{takenOn ? ` ${formatEarlyPayDate(takenOn)}` : ''}: paid in full{discountDate ? ` by ${formatEarlyPayDate(discountDate)}` : ''}.
+        Taken: paid in full{takenOn ? ` on ${formatEarlyPayDate(takenOn)}` : ''}{discountDate ? `, by ${formatEarlyPayDate(discountDate)}` : ''}.
       </p>
     );
   } else if (offerCents > 0 && discountDate) {
-    body = today > discountDate && balanceCents > 0 ? (
+    body = balanceCents <= 0 ? (
+      <p className="text-secondary">Not taken: paid without the discount.</p>
+    ) : blocked ? (
+      <p className="text-secondary">
+        {formatEarlyPayDate(discountDate)} offer can no longer be taken: {blocked === 'late' ? 'an earlier payment was dated after it'
+          : blocked === 'write_off' ? 'part of this invoice was written off' : 'this invoice has money the discount cannot count'}.
+      </p>
+    ) : today > discountDate ? (
       <p className="text-secondary">Ended {formatEarlyPayDate(discountDate)}: not paid in full by then.</p>
     ) : (
       <>

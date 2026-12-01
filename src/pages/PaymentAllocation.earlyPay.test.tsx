@@ -100,10 +100,17 @@ async function pickCustomer() {
   fireEvent.click(await screen.findByRole('option', { name: /Hartley Farms/ }));
 }
 
+// get_invoice_early_pay as the database answers it on load: offers still open unless a test says otherwise.
+function earlyPayRead(overrides: Record<string, { blocked?: string | null; taken_cents?: number }> = {}) {
+  return (ids: string[]) => ({ data: ids.map((id) => ({ invoice_id: id, blocked: null, taken_cents: 0, ...(overrides[id] ?? {}) })), error: null });
+}
+
 describe('Record Payment: early-pay discount (M5)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: null }));
+    const read = earlyPayRead();
+    mockRpc.mockImplementation((name: string, args?: { p_invoice_ids?: string[] }) => Promise.resolve(name === 'get_invoice_early_pay'
+      ? read(args?.p_invoice_ids ?? []) : { data: null, error: null }));
   });
   afterEach(() => cleanup());
 
@@ -123,6 +130,36 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByRole('status')).toHaveTextContent('CS-2026-0037: early-pay discount $24.74 will be taken.');
     fireEvent.click(undo);
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
+  });
+
+  it('Undo puts back what Fill replaced', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1230' } });
+    fireEvent.change(screen.getByLabelText('Allocate to CS-2026-0037'), { target: { value: '1230' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' }));
+    expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('1230.00');
+  });
+
+  it('never offers a discount the database has ruled out or already took (Sol r1)', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 71226, 2474, '2099-12-11'), inv('i-38', 'CS-2026-0038', 121226, 2474, '2099-12-11')]);
+    const read = earlyPayRead({ 'i-37': { blocked: 'late' }, 'i-38': { taken_cents: 2474 } });
+    mockRpc.mockImplementation((name: string, args?: { p_invoice_ids?: string[] }) => Promise.resolve(name === 'get_invoice_early_pay'
+      ? read(args?.p_invoice_ids ?? []) : { data: null, error: null }));
+    await pickCustomer();
+    expect(await screen.findByText(/No early-pay discount: an earlier payment on this invoice was dated after Dec 11, 2099\./)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Fill/ })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Allocate to CS-2026-0038')).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('shows no early-pay line when the read is missing (before the migration)', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'not found' } }));
+    await pickCustomer();
+    expect(await screen.findByLabelText('Allocate to CS-2026-0037')).not.toHaveAttribute('aria-describedby');
+    expect(screen.queryByText(/Early-pay discount/)).not.toBeInTheDocument();
   });
 
   it('turns Fill off when the check is used up, and warns on a near miss with the discounted amount', async () => {
@@ -154,7 +191,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
     await screen.findByText(/Early-pay discount/);
     fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
     fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
-    expect(screen.getByText(/This check matches/)).toHaveTextContent('This check matches CS-2026-0037 with its early-pay discount. Auto-Allocate filled the oldest invoices instead.');
+    expect(screen.getByText(/This check matches/)).toHaveTextContent('This check matches CS-2026-0037 with its early-pay discount. It is allocated to other invoices now.');
     fireEvent.click(screen.getByRole('button', { name: 'Fill CS-2026-0037' }));
     expect(screen.getByLabelText('Allocate to CS-2026-0029')).toHaveValue('');
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('1212.26');
@@ -165,7 +202,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'allocate_payment'
       ? { data: { success: true, allocation_set_id: 'set-1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null }
-      : name === 'get_invoice_early_pay' ? { data: [{ invoice_id: 'i-37', taken_cents: 2474 }], error: null }
+      : name === 'get_invoice_early_pay' ? { data: [{ invoice_id: 'i-37', taken_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 2474 : 0, blocked: null }], error: null }
         : { data: null, error: null }));
     await pickCustomer();
     await screen.findByText(/Early-pay discount/);

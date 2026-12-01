@@ -7153,6 +7153,13 @@ export type Database = {
             referencedRelation: "quotes"
             referencedColumns: ["id"]
           },
+          {
+            foreignKeyName: "job_payer_program_links_saved_split_fk"
+            columns: ["job_id", "field_id", "payer_id"]
+            isOneToOne: false
+            referencedRelation: "job_field_shares"
+            referencedColumns: ["job_id", "field_id", "customer_id"]
+          },
         ]
       }
       job_field_shares: {

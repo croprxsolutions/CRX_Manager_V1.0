@@ -100,5 +100,6 @@ REVOKE EXECUTE ON FUNCTION public.get_program_completion(integer) FROM PUBLIC, a
 GRANT EXECUTE ON FUNCTION public.get_program_completion(integer) TO authenticated, service_role;
 REVOKE EXECUTE ON FUNCTION public.set_job_payer_program_link(uuid, uuid, uuid, uuid, uuid, text) FROM authenticated;
 REVOKE EXECUTE ON FUNCTION public.get_program_progress_summary() FROM authenticated;
+ALTER TABLE public.job_payer_program_links DROP CONSTRAINT job_payer_program_links_saved_split_fk;
 END;
 $reverse$;

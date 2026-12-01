@@ -13,6 +13,11 @@ DECLARE
   v_field uuid;
   v_wrong_field uuid;
   v_job uuid;
+  v_standalone_job uuid;
+  v_save_payload jsonb;
+  v_fields_payload jsonb;
+  v_owner_only jsonb;
+  v_constraint text;
   v_record uuid;
   v_owner_quote uuid;
   v_payer_quote uuid;
@@ -241,7 +246,7 @@ BEGIN
     PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,v_other_section,v_payer_section,'another-rep-' || v_tag);
     RAISE EXCEPTION 'SMOKE_FAIL another sales rep changed the booking attribution';
   EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM <> 'BOOKING_NOT_YOURS' THEN RAISE; END IF;
+    IF SQLERRM <> 'PAYER_PROGRAM_NOT_OWNER' THEN RAISE; END IF;
   END;
   PERFORM set_config('request.jwt.claim.sub', v_booking_rep::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_booking_rep,'role','authenticated')::text, true);
@@ -351,17 +356,89 @@ BEGIN
   END IF;
   RESET ROLE;
   UPDATE public.quotes SET deleted_at = NULL WHERE id = v_payer_quote;
-  DELETE FROM public.job_field_shares WHERE job_id = v_job AND field_id = v_field AND customer_id = v_payer;
+  UPDATE public.profiles SET denied_pages = ARRAY['program-tracker'] WHERE id = v_rep;
+  v_fields_payload := jsonb_build_array(jsonb_build_object('field_id',v_field,'acres_to_treat',10));
+  v_owner_only := jsonb_build_array(jsonb_build_object('field_id',v_field,'customer_id',v_owner,'split_pct',100,'is_primary',true));
+  v_save_payload := jsonb_build_object('customer_id',v_owner,'job_date',v_today,'total_acres',10,
+    'field_shares', jsonb_build_array(
+      jsonb_build_object('field_id',v_field,'customer_id',v_owner,'split_pct',60,'is_primary',true),
+      jsonb_build_object('field_id',v_field,'customer_id',v_payer,'split_pct',40,'is_primary',false)));
   SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub',v_rep::text,true);
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_rep,'role','authenticated')::text,true);
+  PERFORM public.save_job(v_job,v_save_payload,v_fields_payload,'[]',v_rep,'keep-split-' || v_tag);
+  SET CONSTRAINTS job_payer_program_links_saved_split_fk IMMEDIATE;
+  SET CONSTRAINTS job_payer_program_links_saved_split_fk DEFERRED;
+  BEGIN
+    PERFORM public.save_job(v_job,jsonb_set(v_save_payload,'{field_shares}',v_owner_only),v_fields_payload,
+      '[]',v_rep,'refused-split-' || v_tag);
+    SET CONSTRAINTS job_payer_program_links_saved_split_fk IMMEDIATE;
+    RAISE EXCEPTION 'SMOKE_FAIL job save removed a payer while its link was active';
+  EXCEPTION WHEN foreign_key_violation THEN
+    GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
+    IF v_constraint <> 'job_payer_program_links_saved_split_fk' THEN RAISE; END IF;
+  END;
+  PERFORM set_config('request.jwt.claim.sub',v_actor::text,true);
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_actor,'role','authenticated')::text,true);
+  IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+      'section_id',v_payer_section,'completed_acres',4))) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL refused split save removed payer plan credit';
+  END IF;
+  PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,NULL,v_payer_section,'unlink-' || v_tag);
+  PERFORM set_config('request.jwt.claim.sub',v_rep::text,true);
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_rep,'role','authenticated')::text,true);
+  PERFORM public.save_job(v_job,jsonb_set(v_save_payload,'{field_shares}',v_owner_only),v_fields_payload,
+    '[]',v_rep,'refused-split-' || v_tag);
+  SET CONSTRAINTS job_payer_program_links_saved_split_fk IMMEDIATE;
+  PERFORM set_config('request.jwt.claim.sub',v_actor::text,true);
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_actor,'role','authenticated')::text,true);
   SELECT item INTO STRICT v_result FROM jsonb_array_elements(public.get_program_completion(v_season)) AS rows(item)
     WHERE item->>'section_id' = v_payer_section::text;
   IF NOT (v_result @> '{"completed_acres":0,"job_count":0,"status":"not_started"}') THEN
     RAISE EXCEPTION 'SMOKE_FAIL a removed payer retained credit: %',v_result;
   END IF;
-  PERFORM public.set_job_payer_program_link(v_job,v_field,v_payer,NULL,v_payer_section,'unlink-' || v_tag);
   IF public.get_job_payer_program_links(v_job) <> '[]'::jsonb THEN
-    RAISE EXCEPTION 'SMOKE_FAIL inactive link did not clear';
+    RAISE EXCEPTION 'SMOKE_FAIL unlinked payer did not leave the job';
   END IF;
+
+  RESET ROLE;
+  UPDATE public.profiles SET denied_pages = '{}' WHERE id = v_rep;
+  INSERT INTO public.jobs (job_number,customer_id,status,job_date,season,total_acres,created_by)
+    VALUES ('SMOKE-STANDALONE-' || v_tag,v_owner,'scheduled',v_today,v_season,10,v_booking_rep)
+    RETURNING id INTO v_standalone_job;
+  INSERT INTO public.job_fields (job_id,field_id,acres_to_treat) VALUES (v_standalone_job,v_field,10);
+  INSERT INTO public.job_field_shares (job_id,field_id,customer_id,split_pct,is_primary)
+    VALUES (v_standalone_job,v_field,v_owner,60,true),(v_standalone_job,v_field,v_payer,40,false);
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub',v_booking_rep::text,true);
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_booking_rep,'role','authenticated')::text,true);
+  IF NOT (public.get_job_payer_program_links(v_standalone_job) @> '[{"can_edit":true}]') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL standalone creator could not edit';
+  END IF;
+  PERFORM public.set_job_payer_program_link(v_standalone_job,v_field,v_payer,v_payer_section,NULL,'standalone-link-' || v_tag);
+  PERFORM set_config('request.jwt.claim.sub',v_rep::text,true);
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_rep,'role','authenticated')::text,true);
+  IF NOT (public.get_job_payer_program_links(v_standalone_job) @> '[{"can_edit":false}]') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL another rep could edit a standalone job link';
+  END IF;
+  FOREACH v_unavailable_section IN ARRAY ARRAY[NULL::uuid,v_other_section] LOOP
+    BEGIN
+      PERFORM public.set_job_payer_program_link(v_standalone_job,v_field,v_payer,v_unavailable_section,
+        v_payer_section,'standalone-peer-' || v_tag);
+      RAISE EXCEPTION 'SMOKE_FAIL another rep changed a standalone job link';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'PAYER_PROGRAM_NOT_OWNER' THEN RAISE; END IF;
+    END;
+  END LOOP;
+  RESET ROLE;
+  UPDATE public.jobs SET created_by = NULL WHERE id = v_standalone_job;
+  SET LOCAL ROLE authenticated;
+  IF NOT (public.get_job_payer_program_links(v_standalone_job) @> '[{"can_edit":false}]') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL an ownerless standalone job was editable by a rep';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub',v_actor::text,true);
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_actor,'role','authenticated')::text,true);
+  PERFORM public.set_job_payer_program_link(v_standalone_job,v_field,v_payer,NULL,v_payer_section,'standalone-admin-' || v_tag);
 
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END;

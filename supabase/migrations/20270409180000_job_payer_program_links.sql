@@ -23,7 +23,12 @@ CREATE TABLE public.job_payer_program_links (
   section_id uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (job_id, field_id, payer_id)
+  UNIQUE (job_id, field_id, payer_id),
+  -- save_job replaces split rows within one transaction, so check the final saved split.
+  CONSTRAINT job_payer_program_links_saved_split_fk
+    FOREIGN KEY (job_id, field_id, payer_id)
+    REFERENCES public.job_field_shares (job_id, field_id, customer_id)
+    DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE INDEX job_payer_program_links_section_idx
@@ -84,17 +89,19 @@ BEGIN
 END;
 $function$;
 
-CREATE FUNCTION public._can_edit_job_payer_program_links(p_booking_id uuid, p_booking_section_id uuid)
+CREATE FUNCTION public._can_edit_job_payer_program_links(p_booking_id uuid, p_booking_section_id uuid, p_job_creator uuid)
 RETURNS boolean
 LANGUAGE sql
 STABLE
 SET search_path = public, pg_temp
 AS $function$
-  SELECT public.is_admin() OR NOT EXISTS (
+  SELECT public.is_admin() OR CASE
+  WHEN p_booking_id IS NULL AND p_booking_section_id IS NULL THEN COALESCE(p_job_creator = auth.uid(), false)
+  ELSE NOT EXISTS (
     SELECT 1 FROM public.quotes q
     WHERE q.id IN (p_booking_id, (SELECT qs.quote_id FROM public.quote_sections qs WHERE qs.id = p_booking_section_id))
       AND q.created_by IS DISTINCT FROM auth.uid()
-  )
+  ) END
 $function$;
 
 CREATE FUNCTION public._job_payer_program_options(p_job_id uuid)
@@ -123,7 +130,7 @@ $function$;
 
 REVOKE ALL ON FUNCTION public._can_read_job_payer_programs(text[]) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._require_job_payer_program_access() FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public._can_edit_job_payer_program_links(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._can_edit_job_payer_program_links(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._job_payer_program_options(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION public.get_job_payer_program_links(p_job_id uuid)
@@ -148,7 +155,7 @@ BEGIN
   )
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
     'field_id', k.field_id, 'field_name', f.field_name, 'payer_id', k.payer_id, 'payer_name', c.farm_name,
-    'section_id', l.section_id, 'can_edit', public._can_edit_job_payer_program_links(j.quote_id, j.quote_section_id),
+    'section_id', l.section_id, 'can_edit', public._can_edit_job_payer_program_links(j.quote_id, j.quote_section_id, j.created_by),
     'options', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', o.section_id, 'label', o.label) ORDER BY o.label, o.section_id)
       FROM options o WHERE o.field_id = k.field_id AND o.payer_id = k.payer_id
         AND (o.section_id IS DISTINCT FROM l.section_id OR o.quote_id = l.quote_id)), '[]'::jsonb)
@@ -182,6 +189,7 @@ DECLARE
   v_quote_id uuid;
   v_booking_id uuid;
   v_booking_section_id uuid;
+  v_job_creator uuid;
   v_section_booking_id uuid;
   v_locked_section_booking_id uuid;
   v_fingerprint text;
@@ -210,7 +218,7 @@ BEGIN
     RETURN v_replay->'result';
   END IF;
 
-  SELECT j.quote_id, j.quote_section_id INTO v_booking_id, v_booking_section_id FROM public.jobs j
+  SELECT j.quote_id, j.quote_section_id, j.created_by INTO v_booking_id, v_booking_section_id, v_job_creator FROM public.jobs j
     WHERE j.id = p_job_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'
     FOR UPDATE;
   IF NOT FOUND THEN
@@ -242,8 +250,8 @@ BEGIN
   IF v_locked_section_booking_id IS DISTINCT FROM v_section_booking_id THEN
     RAISE EXCEPTION 'PAYER_PROGRAM_JOB_UNAVAILABLE';
   END IF;
-  IF NOT public._can_edit_job_payer_program_links(v_booking_id, v_booking_section_id) THEN
-    RAISE EXCEPTION 'BOOKING_NOT_YOURS';
+  IF NOT public._can_edit_job_payer_program_links(v_booking_id, v_booking_section_id, v_job_creator) THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_NOT_OWNER';
   END IF;
   IF p_section_id IS NOT NULL THEN
     PERFORM 1 FROM public.quote_sections qs WHERE qs.id = p_section_id AND qs.quote_id = v_quote_id FOR SHARE NOWAIT;

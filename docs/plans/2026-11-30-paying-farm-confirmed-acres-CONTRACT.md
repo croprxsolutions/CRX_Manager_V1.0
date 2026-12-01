@@ -1,6 +1,14 @@
 # Confirmed application acres for paying farms
 
-Staging base: 619b0a4f12d8a3112aa0eb655384e94a12b4b071.
+## Attribution ownership decision
+
+On November 30, Mason chose the owner/admin rule. An admin or the booking’s creator (`quotes.created_by`) may change attribution on a booked job. An admin or the job’s recorded creator may change it on a standalone job. A standalone job with no recorded creator can be changed by an admin. Linking and unlinking keep the existing Jobs and Program Tracker access checks.
+
+The payer link references the saved job, field, and payer split. Every saved split row has a positive share and a unique job, field, and payer key. Check that relationship at the end of the transaction because a normal job save deletes and recreates split rows. A save can preserve a linked payer or change its positive percentage. To remove the payer, an authorized person must clear the link first. The database refuses the whole split save if the linked payer is gone when the save commits. Job Detail tells staff how to resolve the refusal. The report continues to honor existing job cancellation and removed-quote rules.
+
+Prove that another rep cannot switch or clear a standalone owner’s link, the creator and an admin can edit it, and a normal job save can recreate the same split. Prove that the real Job Detail save rejects replacing the linked payer with a 100% owner split, preserves the previous acres, and succeeds after an authorized unlink. Verify these cases with disposable fixtures before staging.
+
+Staging base: 6cb47765f2f93a49d94c1848efa34dbca2eb6719.
 
 ## Outcome
 
@@ -10,9 +18,9 @@ Mason approved an explicit plan choice on the job on November 30. When a farm pa
 
 - Store one optional plan section for each job, field and paying customer. Use stable job and field IDs so ordinary job edits can replace location rows. Never infer a plan from a billing share or a name. Preserve the existing owner link.
 - Offer links for other customers with a positive saved share on a job field. Use a positive share saved on this job field in job_field_shares. Do not use changing field defaults. If the job has no saved split, the section asks staff to save that split first. Prefer the source quote's persisted season, then jobs.season. An eligible plan is marked planned, belongs to the payer and the same season, is not deleted and is not declined, expired or cancelled. It can name the same field or have no field. Refuse a different field.
-- Use the existing admin and sales rep boundary for Job Detail and Program Tracker. The database checks active role and required page access, derives relationships from saved records, refuses canceled or removed jobs, and compares the expected current link before writing. Each link RPC checks access to both Jobs and Program Tracker. Keep the shared report's existing access checks. A saved link has no foreign key to the section because quote save deletes and reinserts ordinary sections under the same ID. A changed field, removed section, removed job field, job reassignment to the paying farm or lost payer share makes the link inactive and visible for correction in its job. It grants no credit while inactive. Never automatically relink to a new ID. No automatic backfill. Links can be corrected on a completed job because this changes report attribution only.
+- Use the existing admin and sales rep boundary for Job Detail and Program Tracker. The database checks active role and required page access, derives relationships from saved records, refuses canceled or removed jobs, and compares the expected current link before writing. A changed plan field, removed section, or otherwise ineligible job can leave a link inactive. Removing a linked billing split through a job save requires unlinking first. Existing job cancellation, customer and season rules still govern whether a saved link counts. Never automatically relink to a new ID. Links can be corrected on a completed job because this changes report attribution only.
 - Use a guarded read RPC for eligible links and plans, an actor- and intent-bound write RPC with a job-row lock and replay key, and the existing shared program-completion report. The link table has row-level security, an explicit browser-deny policy, no browser grants, timestamps and an update trigger. Count each eligible confirmed field entry once and ignore pass-wide totals with no field details on the payer route. Include credited payer jobs in the plan's job count and progress status. Reject links back to the primary plan. Keep the ticket and invoiced values on their existing direct path because this is an acreage-only change.
-- Apply the existing booked-job ownership rule. The booking owner or an admin can edit a booked job’s payer attribution. Non-owner reps with both pages can view the existing link. Record detailed changes in a private audit table because timeline and dashboard readers have broader access than the link editor.
+- Apply the ownership decision above. Non-owner reps with both pages can view the existing link. Record detailed changes in a private audit table because timeline and dashboard readers have broader access than the link editor.
 
 ## Proof
 
@@ -21,7 +29,7 @@ The migration must verify that the installed report is the reviewed predecessor 
 
 ## Local evidence
 
-- The migration replayed on the checkout-specific Docker database. The smoke proves a four-acre confirmation credits both intended plans, an unselected plan gets zero, an application with no field acres does not credit the payer, and a lost payer share or removed plan stops counting. It also tests exact replay, stale selection, permission refusal and unlinking. All records roll back.
+- The earlier local database proof confirmed four acres on both intended plans and zero on the unselected plan. The updated regression exercises the explicit-unlink rule through `save_job` and verifies that a refused split save preserves the credit.
 - The local browser at picker branch revision `9a188dc219958ddc343f76d68eaec2ccb8488af8` proved that the Job Detail picker can save, unlink, relink and survive a reload. Program Tracker showed four of ten acres in both intended rows and zero in the unselected row after navigating from Today. Recheck the updated permission behavior before shipping the picker.
 - In two local database sessions, a save waiting on a job was refused after the rep lost page access. A save competing with a quote-section edit returned a retryable busy result while the edit was still in progress. Neither attempt persisted a payer link.
 - The existing report authorization check initially flagged the move to a private calculation. The updated check recognizes that exact call as a protected read and requires the authorization guard to run first. It returned zero violations against the migrated local database.

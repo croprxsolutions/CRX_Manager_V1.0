@@ -2931,9 +2931,8 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
   return pending;
 }
 
-// No live or staging RPC currently needs this pre-generated-type bucket: live
-// names are present in the full snapshot, and the pending M4 functions are
-// explicitly retained in the staging schema overlay.
+// RPCs introduced by migration candidates need this bucket until the generated
+// Supabase types can be refreshed from a database that contains their signatures.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'create_direct_order_with_credit_notice', // 20270315150000. The later New Order caller adds the generated types.
   'send_direct_order_credit_notice', // 20270315150000. Prune once generated types cover this RPC.
@@ -2946,6 +2945,16 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'add_to_field_load',
   'correct_field_load',
   'record_field_load_leftover',
+  // 20270410110000 (field work entries, local candidate): keyed work-entry RPCs are not in generated live types yet.
+  // Prune each entry once the generated types cover its current signature.
+  'close_field_job',
+  'close_field_remaining_acres',
+  'end_field_job_unsprayed',
+  'link_field_work_pass_field',
+  'review_field_work_pass',
+  'save_field_work_pass',
+  'save_restricted_use_state_prompt',
+  'set_field_job_done',
   // Private batch save implementation shares save_job's keyed receipt across stock paths.
   '_save_job_cost_step2_batch_impl',
   // 20270119160000 (USE-2, local candidate): admin and sales-rep adjuvant list writer; replays through
@@ -2969,6 +2978,14 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  // 20270410110000 field-work helpers: private capture/status triggers execute only within protected work RPCs;
+  // each helper's API-role EXECUTE is revoked in the candidate migration.
+  _field_work_advance_on_load_link:
+    'private first-load status trigger called by the protected load-link insert; API-role EXECUTE is revoked',
+  _field_work_capture_load_add:
+    'private load-add price-snapshot trigger called by load confirmation; API-role EXECUTE is revoked',
+  _field_work_capture_prices:
+    'private price-snapshot helper called within keyed work mutations; API-role EXECUTE is revoked',
   // 20270316160000 field-load helpers: private writes run only under keyed public load RPCs;
   // each helper's API-role EXECUTE is revoked in the candidate migration.
   _field_load_create_revision:

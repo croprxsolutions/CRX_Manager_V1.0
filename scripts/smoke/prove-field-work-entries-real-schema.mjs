@@ -1,0 +1,1170 @@
+#!/usr/bin/env node
+/**
+ * Disposable real-schema proof for field work entries/statuses (2.2).
+ * Builds the production baseline plus the ordered origin/staging tail, then applies
+ * 2.1 and 2.2 in release order. The container has no network and is removed only
+ * when this process created it.
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  attempt, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS,
+} from './undo-paths/harness.mjs';
+
+const BASE = '20270316160000_field_loads_and_stock.sql';
+const CANDIDATE = '20270410110000_field_work_entries.sql';
+const STAGING_REF = 'origin/staging';
+const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';
+const LOG_PATH = path.join(PROOF_DIR, 'full.log');
+const SQL = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
+const HASH = createHash('sha256').update(SQL, 'utf8').digest('hex');
+const OUT = [];
+const CASES = [];
+const q = (x) => `'${String(x).replaceAll("'", "''")}'`;
+const u = (n) => id(n);
+const X = {
+  customer: u('c1'), otherCustomer: u('c2'), thirdCustomer: u('c3'), vehicle: u('c5'), crew: u('c6'), crewMember: u('c7'),
+  productX: u('b1'), productY: u('b2'), productDry: u('b3'),
+  quote: u('c8'), quoteSprayedSection: u('c9'), quoteUnsprayedSection: u('ca'), quoteDoneSection: u('cb'),
+  fieldA: u('e1'), fieldB: u('e2'), fieldC: u('e3'), fieldDup: u('e4'), fieldExtraPlan: u('e5'),
+  fieldExtraEligible: u('e6'), fieldExtraIneligible: u('e7'), fieldNoteLink: u('e8'), fieldBlocker: u('e9'),
+  fieldClean: u('ea'), fieldClosure: u('eb'), fieldGauge: u('ec'), fieldFlagOff: u('ed'), fieldRace: u('ee'), fieldLeftoverBlocker: u('f12'),
+  fieldCorrection: u('f13'), fieldFullClosure: u('f14'), fieldCascade: u('f15'),
+  s4b: u('d1'), duplicate: u('d2'), extras: u('d3'), noteLink: u('d4'), blockers: u('d5'),
+  clean: u('d6'), closure: u('d7'), unsprayed: u('d8'), done: u('d9'), gauge: u('da'), flagOff: u('db'), leftoverBlocker: u('d1a'),
+  oldPath: u('dc'), cancelPlain: u('dd'), cancelLoad: u('de'), cancelAcres: u('df'),
+  raceSaveClose: u('d10'), raceCorrect: u('d11'), raceConfirm: u('d12'), raceLeftover: u('d13'),
+  raceDone: u('d14'), raceCancel: u('d15'), raceSharedA: u('d16'), raceSharedB: u('d17'), raceLegacy: u('d18'), raceDelete: u('d21'), raceDeleteFirst: u('d22'),
+  retry: u('d19'), raceSaveClose2: u('d1b'), raceSaveClose3: u('d1e'),
+  correction: u('d1c'), cascade: u('d1d'), legacyRollup: u('d20'),
+  loadA: u('201'), loadB: u('202'), loadUnsprayed: u('203'), loadGauge: u('204'), loadCancel: u('205'),
+  loadRaceCorrect: u('206'), loadRaceLeftover: u('207'), loadRaceDone: u('208'), loadRaceShared: u('209'),
+  loadFlagOff: u('20b'), loadDry: u('20c'),
+  loadBlocker: u('210'), loadClosure: u('211'), loadJobDone: u('212'), loadClean: u('213'), loadRain: u('214'),
+  loadPaper: u('215'), loadS35: u('216'), loadRaceConfirm: u('217'), loadRaceCancel: u('218'),
+  loadRaceLegacy: u('219'), loadRetry: u('21a'), loadLeftoverBlocker: u('21b'),
+  loadRaceSaveClose2: u('220'), loadRaceSaveClose3: u('221'),
+  loadBooking: u('21c'), loadBookingUnsprayed: u('21d'),
+  loadCorrection: u('21e'), loadExtras: u('21f'),
+  lineX: u('f1'), lineY: u('f2'), lineDup: u('f3'), linePrice: u('f4'), lineCorrection: u('f6'),
+  inactive: u('a5'), entity: u('a6'), applicator2: u('a7'), applicator3: u('a8'), deniedRep: u('a9'), admin2: u('aa'),
+};
+const MAIN = 'Main Warehouse';
+const FIELD_APP = USERS.applicator;
+const DATE1 = '2026-11-20T09:00:00-06:00';
+const DATE2 = '2026-11-20T10:00:00-06:00';
+const c = (product, amount, unit = 'gal', job = null, line = null) => ({
+  product_id: product, amount, unit, ...(job ? { job_id: job } : {}), ...(line ? { job_chemical_id: line } : {}),
+});
+const asUser = (statement) => `SET LOCAL ROLE authenticated; ${statement} RESET ROLE;`;
+
+function say(line) { OUT.push(line); console.log(line); }
+function caseResult(number, name, expected, observed, pass = true) {
+  CASES.push({ number, name, expected: String(expected), observed: String(observed), pass });
+  say(`CASE ${String(number).padStart(2, '0')} ${pass ? 'PASS' : 'FAIL'} | ${name} | expected=${expected} | observed=${observed}`);
+  assert.ok(pass, `case ${number} failed: ${name}; expected ${expected}; observed ${observed}`);
+}
+function ok(raw, label) {
+  assert.ok(raw.startsWith('ok|'), `${label} failed: ${raw}`);
+  return JSON.parse(raw.slice(3));
+}
+function rpc(actor, expression, { commit = false } = {}) {
+  return attempt(actor, `${asUser(`SELECT ${expression} INTO r;`)} v:=r::text;`, { commit });
+}
+// Historical payer splits cannot be created through the current office RPC until FP4.
+// Seed the disposable history through its internal validated writer as postgres with admin claims.
+function seedHistoricalSplit(fieldId, effectiveFrom, payers, reason) {
+  return attempt(USERS.admin, `r:=public._set_field_billing_split_20270303('${fieldId}'::uuid,'${effectiveFrom}'::date,
+    ${q(JSON.stringify(payers))}::jsonb,NULL,${q(reason)},'${USERS.admin}'::uuid,true); v:=r::text;`, { commit: true });
+}
+function scalarRpc(actor, statement) {
+  const raw = attempt(actor, `${asUser(`${statement} INTO v;`)}`);
+  assert.ok(raw.startsWith('ok|'), `scalar RPC failed: ${raw}`);
+  return raw.slice(3);
+}
+function refuseRpc(actor, expression, expectedPrefix = '') {
+  const raw = rpc(actor, expression);
+  assert.ok(!raw.startsWith('ok|'), `expected refusal ${expectedPrefix}, got ${raw}`);
+  if (expectedPrefix) assert.ok(raw.includes(expectedPrefix), `expected ${expectedPrefix}, got ${raw}`);
+  return raw;
+}
+function statementProbe(actor, statement, expectedPrefix = '') {
+  const raw = attempt(actor, `${asUser(`${statement};`)}`);
+  if (expectedPrefix) assert.ok(raw.includes(expectedPrefix), `expected ${expectedPrefix}, got ${raw}`);
+  return raw;
+}
+function attemptAnon(statement) {
+  return docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], {
+    input: `SELECT set_config('request.jwt.claims','{"role":"anon"}',true); SET ROLE anon; ${statement};`, allowFailure: true,
+  });
+}
+function git(args) {
+  const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+  return r.stdout;
+}
+function migrationFiles() {
+  const r = spawnSync(process.execPath, ['scripts/list-post-baseline-migrations.mjs'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.split(/\r?\n/).filter((x) => x.startsWith('supabase/migrations/')).map((x) => path.basename(x));
+}
+function stagingTailMigrations(stagingHead) {
+  const remote = git(['ls-tree', '-r', '--name-only', stagingHead, 'supabase/migrations'])
+    .split(/\r?\n/).filter((x) => x.startsWith('supabase/migrations/') && x.endsWith('.sql'));
+  const local = new Set(readdirSync(path.join(ROOT, 'supabase', 'migrations')).filter((x) => x.endsWith('.sql')));
+  const tail = remote.filter((x) => !local.has(path.basename(x))).sort();
+  const localBefore = [...local].filter((x) => x < BASE).sort();
+  const latestLocal = localBefore.at(-1);
+  const missingPrefix = tail.map((x) => path.basename(x)).filter((x) => x < BASE);
+  assert.ok(missingPrefix.every((x) => !latestLocal || x > latestLocal),
+    `staging has a missing pre-2.1 migration that cannot follow local prefix: ${missingPrefix.join(', ')}`);
+  const afterCandidate = tail.map((x) => path.basename(x)).filter((x) => x > CANDIDATE);
+  assert.equal(afterCandidate.length, 0,
+    `origin/staging has migration(s) after ${CANDIDATE}; restamp 2.2 after the current staging tail: ${afterCandidate.join(', ')}`);
+  const branchDelta = git(['diff', '--name-status', 'HEAD', stagingHead, '--', 'supabase/migrations'])
+    .split(/\r?\n/).filter(Boolean).filter((x) => path.basename(x.slice(1).trim()) !== BASE);
+  assert.deepEqual(branchDelta.map((x) => x.slice(1).trim()).sort(), tail.sort(),
+    'staging migration changes do not match the replayable staging tail');
+  return tail;
+}
+function applySql(sql, label) {
+  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-1', '-v', 'ON_ERROR_STOP=1'], {
+    input: sql, allowFailure: true,
+  });
+  assert.equal(r.status, 0, `${label} failed:\n${r.stdout}\n${r.stderr}`);
+}
+function setupUsersAndData() {
+  psql(`INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES
+    ('${X.inactive}','work-inactive@example.invalid','{"full_name":"[UNDO] Inactive Applicator","role":"applicator"}'::jsonb),
+    ('${X.entity}','work-entity@example.invalid','{"full_name":"[UNDO] Entity Recipient","role":"entity_recipient"}'::jsonb),
+    ('${X.applicator2}','work-app2@example.invalid','{"full_name":"[UNDO] Applicator 2","role":"applicator"}'::jsonb),
+    ('${X.applicator3}','work-app3@example.invalid','{"full_name":"[UNDO] Applicator 3","role":"applicator"}'::jsonb),
+    ('${X.deniedRep}','work-denied@example.invalid','{"full_name":"[UNDO] Jobs Denied Rep","role":"sales_rep"}'::jsonb),
+    ('${X.admin2}','work-admin2@example.invalid','{"full_name":"[UNDO] Admin 2","role":"admin"}'::jsonb);
+    BEGIN; SET LOCAL session_replication_role=replica;
+      UPDATE public.profiles SET is_active=false WHERE id='${X.inactive}';
+      UPDATE public.profiles SET role='entity_recipient' WHERE id='${X.entity}';
+      UPDATE public.profiles SET role='sales_rep',is_active=true,denied_pages=ARRAY['jobs'] WHERE id='${X.deniedRep}';
+    COMMIT;
+    BEGIN; SET LOCAL session_replication_role=replica;
+      INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES
+        ('${X.customer}','[UNDO] Work Main Farm',true,2),('${X.otherCustomer}','[UNDO] Work Other Farm',true,1),
+        ('${X.thirdCustomer}','[UNDO] Work Third Farm',true,3);
+      INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES
+        ('${X.fieldA}','${X.customer}','[UNDO] S4b Field A',49,true,'IA'),
+        ('${X.fieldB}','${X.customer}','[UNDO] S4b Field B',110,true,'IA'),
+        ('${X.fieldC}','${X.customer}','[UNDO] S4b Field C',69,true,'IA'),
+        ('${X.fieldDup}','${X.customer}','[UNDO] Duplicate Field',100,true,'IA'),
+        ('${X.fieldExtraPlan}','${X.customer}','[UNDO] Extra Plan Field',10,true,'IA'),
+        ('${X.fieldExtraEligible}','${X.thirdCustomer}','[UNDO] Eligible Extra Field',12,true,'IA'),
+        ('${X.fieldExtraIneligible}','${X.otherCustomer}','[UNDO] Ineligible Extra Field',15,true,'IA'),
+        ('${X.fieldNoteLink}','${X.customer}','[UNDO] Note Link Field',10,true,'IA'),
+        ('${X.fieldBlocker}','${X.customer}','[UNDO] Blocker Field',20,true,'IA'),
+        ('${X.fieldClean}','${X.customer}','[UNDO] Clean Field',10,true,'IA'),
+        ('${X.fieldClosure}','${X.customer}','[UNDO] Closure Field',71,true,'IA'),
+        ('${X.fieldGauge}','${X.customer}','[UNDO] Gauge Field',10,true,'IA'),
+        ('${X.fieldFlagOff}','${X.customer}','[UNDO] Flag Off Field',10,true,'IA'),
+        ('${X.fieldRace}','${X.customer}','[UNDO] Race Field',10,true,'IA'),
+        ('${u('f10')}','${X.customer}','[UNDO] Dry Load Field',10,true,'IA'),
+        ('${u('f11')}','${X.customer}','[UNDO] Retry Field',10,true,'IA'),
+        ('${X.fieldLeftoverBlocker}','${X.customer}','[UNDO] Leftover Blocker Field',10,true,'IA'),
+        ('${X.fieldCorrection}','${X.customer}','[UNDO] Correction Field',10,true,'IA'),
+        ('${X.fieldFullClosure}','${X.customer}','[UNDO] Fully Closed Field',10,true,'IA'),
+        ('${X.fieldCascade}','${X.customer}','[UNDO] Cascade Field',1,true,'IA');
+      INSERT INTO public.products(id,product_name,product_form,unit_size,inventory_unit,rate_unit,
+          current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup,epa_registration) VALUES
+        ('${X.productX}','[UNDO] Work Product X','liquid','Gal','Gal','gal',5,12.34,23.45,34.56,true,false,'EPA-X'),
+        ('${X.productY}','[UNDO] Work Product Y','liquid','Gal','Gal','gal',5,10.01,20.02,30.03,true,true,'EPA-Y'),
+        ('${X.productDry}','[UNDO] Work Dry Product','dry','oz','oz','oz',5,5.01,6.02,7.03,true,false,'EPA-D');
+    INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,quantity_on_order) VALUES
+      ('${X.productX}','${MAIN}',1000,0,0),('${X.productY}','${MAIN}',1000,0,0),('${X.productDry}','${MAIN}',1000,0,0)
+      ON CONFLICT(product_id,location) DO UPDATE SET quantity_available=EXCLUDED.quantity_available,quantity_prebooked=0,quantity_on_order=0;
+      INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES
+        ('${X.vehicle}','[UNDO] Work Rig','ground','active');
+      INSERT INTO public.ground_crews(id,name,created_by) VALUES ('${X.crew}','[UNDO] Work Crew','${USERS.admin}');
+      INSERT INTO public.ground_crew_members(id,crew_id,name,profile_id,is_active) VALUES
+        ('${X.crewMember}','${X.crew}','[UNDO] Work Crew Member',NULL,true);
+    SET LOCAL session_replication_role=origin; COMMIT;
+    UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';
+    INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
+      ('${X.s4b}','FW22-001','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',228,1,'${USERS.admin}',2026),
+      ('${X.duplicate}','FW22-002','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',100,1,'${USERS.admin}',2026),
+      ('${X.extras}','FW22-003','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.noteLink}','FW22-004','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.blockers}','FW22-005','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',20,1,'${USERS.admin}',2026),
+      ('${X.clean}','FW22-006','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.closure}','FW22-007','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',71,1,'${USERS.admin}',2026),
+      ('${X.unsprayed}','FW22-008','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026),
+      ('${X.done}','FW22-009','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.gauge}','FW22-010','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.flagOff}','FW22-011','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.oldPath}','FW22-012','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.cancelPlain}','FW22-013','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026),
+      ('${X.cancelLoad}','FW22-014','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026),
+      ('${X.cancelAcres}','FW22-015','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceSaveClose}','FW22-020','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceCorrect}','FW22-021','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceConfirm}','FW22-022','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceLeftover}','FW22-023','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceDone}','FW22-024','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceCancel}','FW22-025','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceDelete}','FW22-037','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceDeleteFirst}','FW22-038','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceSharedA}','FW22-026','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceSharedB}','FW22-027','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceLegacy}','FW22-028','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026);
+    INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
+      ('${X.retry}','FW22-030','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.leftoverBlocker}','FW22-031','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceSaveClose2}','FW22-032','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.correction}','FW22-033','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceSaveClose3}','FW22-035','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026);
+    INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
+      ('${X.cascade}','FW22-034','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026);
+    UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';
+    INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season,stock_path) VALUES
+      ('${u('ef')}','FW22-029','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026,'at_completion'),
+      ('${X.legacyRollup}','FW22-036','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026,'at_completion');
+    UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';
+    UPDATE public.jobs SET status='in_progress' WHERE id='${u('ef')}';
+    UPDATE public.jobs SET carrier_rate_gpa=0 WHERE id='${X.oldPath}';
+    INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES
+      ('${X.s4b}','${X.fieldA}',49,0),('${X.s4b}','${X.fieldB}',110,1),('${X.s4b}','${X.fieldC}',69,2),
+      ('${X.duplicate}','${X.fieldDup}',100,0),('${X.extras}','${X.fieldExtraPlan}',10,0),
+      ('${X.noteLink}','${X.fieldNoteLink}',10,0),('${X.blockers}','${X.fieldBlocker}',20,0),
+      ('${X.clean}','${X.fieldClean}',10,0),('${X.closure}','${X.fieldClosure}',71,0),('${X.closure}','${X.fieldFullClosure}',10,1),
+      ('${X.done}','${X.fieldClean}',10,0),('${X.gauge}','${X.fieldGauge}',10,0),
+      ('${X.flagOff}','${X.fieldFlagOff}',10,0),('${X.cancelAcres}','${X.fieldClean}',10,0),
+      ('${X.raceSaveClose}','${X.fieldRace}',10,0),('${X.raceCorrect}','${X.fieldRace}',10,0),
+      ('${X.raceConfirm}','${X.fieldRace}',10,0),('${X.raceLeftover}','${X.fieldRace}',10,0),
+      ('${X.raceDone}','${X.fieldRace}',10,0),('${X.raceCancel}','${X.fieldRace}',10,0),
+      ('${X.raceDelete}','${X.fieldRace}',10,0),
+      ('${X.raceDeleteFirst}','${X.fieldRace}',10,0),
+      ('${X.raceSharedA}','${X.fieldRace}',10,0),('${X.raceSharedB}','${X.fieldClean}',10,0),
+      ('${X.raceLegacy}','${X.fieldRace}',10,0),('${X.oldPath}','${u('f10')}',10,0),('${X.retry}','${u('f11')}',10,0),
+      ('${X.leftoverBlocker}','${X.fieldLeftoverBlocker}',10,0),('${X.raceSaveClose2}','${X.fieldRace}',10,0),
+      ('${X.correction}','${X.fieldCorrection}',10,0),('${X.cascade}','${X.fieldCascade}',1,0),
+      ('${X.raceSaveClose3}','${X.fieldRace}',10,0);
+    INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,source_vendor_id,
+        cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse) VALUES
+      ('${X.lineX}','${X.s4b}','${X.productX}',1,'gal',0.25,'gal',false,NULL,500,4137,0,'${MAIN}'),
+      ('${X.lineY}','${X.s4b}','${X.productY}',1,'gal',0.1875,'gal',false,NULL,500,2319,1,'${MAIN}'),
+      ('${X.lineDup}','${X.duplicate}','${X.productX}',1,'gal',1,'gal',false,NULL,500,1234,0,'${MAIN}'),
+      ('${X.linePrice}','${X.clean}','${X.productX}',1,'gal',1,'gal',false,NULL,500,1234,0,'${MAIN}'),
+      ('${X.lineCorrection}','${X.correction}','${X.productX}',1,'gal',0.5,'gal',false,NULL,500,1234,0,'${MAIN}'),
+      ('${u('f5')}','${X.oldPath}','${X.productDry}',1,'oz',2,'oz',false,NULL,500,601,0,'${MAIN}');
+    INSERT INTO public.quotes(id,quote_number,customer_id,created_by,status,is_planned)
+      VALUES ('${X.quote}','FW22-BOOKING','${X.customer}','${USERS.admin}','draft',true);
+    INSERT INTO public.quote_sections(id,quote_id,section_name,sort_order) VALUES
+      ('${X.quoteSprayedSection}','${X.quote}','[UNDO] Sprayed Close Booking',0),
+      ('${X.quoteUnsprayedSection}','${X.quote}','[UNDO] Unsprayed Close Booking',1),
+      ('${X.quoteDoneSection}','${X.quote}','[UNDO] Job Done Hold',2);
+    SET LOCAL session_replication_role=replica;
+    INSERT INTO public.quote_items(quote_id,section_id,product_id,sort_order,price_per_unit,current_cost,total_units_needed,
+        price_unit,acres,actual_rate,rate_unit) VALUES
+      ('${X.quote}','${X.quoteSprayedSection}','${X.productX}',0,23.45,5,5,'gal',10,0.5,'gal'),
+      ('${X.quote}','${X.quoteUnsprayedSection}','${X.productX}',0,23.45,5,5,'gal',10,0.5,'gal'),
+      ('${X.quote}','${X.quoteDoneSection}','${X.productX}',0,23.45,5,5,'gal',10,0.5,'gal');
+    SET LOCAL session_replication_role=origin;`);
+  const newBatchFixtures = [X.retry,X.leftoverBlocker,X.raceSaveClose2,X.correction,X.raceSaveClose3,X.cascade];
+  assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE stock_path='batch' AND id IN (${newBatchFixtures.map((x) => `'${x}'`).join(',')});`), String(newBatchFixtures.length));
+  assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${u('ef')}';`), 'at_completion');
+  assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${X.legacyRollup}';`), 'at_completion');
+}
+
+function passPayload({ field = X.fieldClean, acres, segments = [], at = DATE1, note = null, crew = [], left = null, resume = null,
+  applicator = FIELD_APP } = {}) {
+  return { applicator_id: applicator, vehicle_id: X.vehicle, start_at: at, end_at: at,
+    field_id: field, extra_field_note: field === null ? note : null, applied_acres: acres, notes: null, crew_member_ids: crew, segments,
+    acres_left: left, resume_note: resume, rup_values: [{ field_key: 'wind', value: 'north' }] };
+}
+function savePass(job, payload, key, recordId = null, version = null, gauge = null) {
+  return `public.save_field_work_pass('${job}'::uuid,${q(JSON.stringify(payload))}::jsonb,${recordId ? `'${recordId}'::uuid` : 'NULL'},${version ?? 'NULL'},${gauge ? `${q(JSON.stringify(gauge))}::jsonb` : 'NULL'},${q(key)})`;
+}
+function confirmLoad(job, load, { product = X.productX, amount = 1, unit = 'gal', finished = 10, water = 0, inputJob = job,
+  line = null, leftover = 0, disposition = 'ran_dry', actor = USERS.admin, jobs = [job], name = '[UNDO] Applicator' } = {}) {
+  const inputs = [c(product, amount, unit, inputJob, line)];
+  const expr = `public.confirm_field_load('${load}'::uuid,'${X.vehicle}'::uuid,${q(name)},${finished},${water},${leftover === null ? 'NULL' : leftover},${disposition === null ? 'NULL' : q(disposition)},ARRAY[${jobs.map((j) => `'${j}'::uuid`).join(',')}],${q(JSON.stringify(inputs))}::jsonb,${q(`confirm-${load}`)})`;
+  return rpc(actor, expr, { commit: true });
+}
+function revision(load) {
+  return scalar(`SELECT current_revision_id::text FROM public.field_loads WHERE id='${load}';`);
+}
+function saveSegment(load, acres, sprayed = null) {
+  const rev = sprayed ?? revision(load);
+  return { load_id: load, sprayed_revision_id: rev, observed_revision_id: revision(load), applied_acres: acres };
+}
+function createOnePass(job, load, field, acres, key, actor = FIELD_APP, extra = {}, gauge = null) {
+  const payload = passPayload({ field, acres, segments: [saveSegment(load, acres)], ...extra });
+  const raw = rpc(actor, savePass(job, payload, key, null, null, gauge), { commit: true });
+  return { raw, result: raw.startsWith('ok|') ? JSON.parse(raw.slice(3)) : null, payload };
+}
+function createPass(job, field, acres, segments, key, actor = FIELD_APP, extra = {}, gauge = null) {
+  const payload = passPayload({ field, acres, segments, ...extra });
+  const raw = rpc(actor, savePass(job, payload, key, null, null, gauge), { commit: true });
+  return { raw, result: raw.startsWith('ok|') ? JSON.parse(raw.slice(3)) : null, payload };
+}
+
+function prepareConcurrentSql(uid, statement, name, { beforeMs = 80, holdAfterMs = 0 } = {}) {
+  const before = beforeMs > 0 ? `SELECT pg_sleep(${beforeMs / 1000});` : '';
+  const holdAfter = holdAfterMs > 0 ? `SELECT pg_sleep(${holdAfterMs / 1000});` : '';
+  return `BEGIN;
+    SELECT set_config('request.jwt.claims','{"sub":"${uid}","role":"authenticated"}',true);
+    SELECT set_config('request.jwt.claim.sub','${uid}',true);
+    SELECT set_config('application_name',${q(name)},true);
+    ${before}
+    DO $race$ DECLARE r jsonb; BEGIN SET LOCAL ROLE authenticated;
+      ${statement}
+      RESET ROLE; RAISE NOTICE 'RACE_RESULT|ok|%',COALESCE(r::text,'<null>');
+    EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'RACE_RESULT|error|%',SQLERRM; END $race$;
+    ${holdAfter}
+    COMMIT;`;
+}
+function startSql(sql) {
+  const args = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'];
+  const child = spawn('docker', args, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = ''; let stderr = '';
+  child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (x) => { stdout += x; }); child.stderr.on('data', (x) => { stderr += x; });
+  child.stdin.end(sql);
+  return new Promise((resolve, reject) => { child.once('error', reject); child.once('close', (code) => resolve({ code, stdout, stderr })); });
+}
+async function race(exprA, exprB, suffix) {
+  return Promise.all([
+    startSql(prepareConcurrentSql(USERS.admin, exprA, `fw22-${suffix}-a`)),
+    startSql(prepareConcurrentSql(USERS.admin, exprB, `fw22-${suffix}-b`)),
+  ]);
+}
+async function waitForDatabaseEvent(applicationName, predicate, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    if (scalar(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name=${q(applicationName)} AND state='active' AND ${predicate});`) === 't') return true;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  } while (Date.now() < deadline);
+  return false;
+}
+async function raceInOrder(firstExpr, secondExpr, suffix) {
+  const firstName = `fw22-${suffix}-first`;
+  const secondName = `fw22-${suffix}-second`;
+  const first = startSql(prepareConcurrentSql(USERS.admin, firstExpr, firstName, { beforeMs: 0, holdAfterMs: 5000 }));
+  const firstHeldLocks = await waitForDatabaseEvent(firstName, "wait_event='PgSleep'");
+  assert.ok(firstHeldLocks, `${suffix}: first RPC did not reach its post-write hold`);
+  const second = startSql(prepareConcurrentSql(USERS.admin, secondExpr, secondName, { beforeMs: 50 }));
+  const secondWaitedForLock = await waitForDatabaseEvent(secondName, "wait_event_type='Lock'");
+  const results = await Promise.all([first, second]);
+  return { results, firstHeldLocks, secondWaitedForLock };
+}
+function raceNotices(results) {
+  return results.map((r) => r.stderr.match(/RACE_RESULT\|([^\r\n]*)/)?.[1] ?? `exit:${r.code}`);
+}
+
+async function prove() {
+  const stagingHead = git(['rev-parse', STAGING_REF]).trim();
+  const chain = migrationFiles();
+  const tail = stagingTailMigrations(stagingHead);
+  assert.ok(chain.includes(BASE) && chain.includes(CANDIDATE), '2.1 and 2.2 must both be in the release-order migration list');
+  const preBase = chain.filter((x) => x < BASE);
+  say(`BASELINE_CHAIN staging_ref=${STAGING_REF}@${stagingHead}; baseline + ${preBase.length} local pre-2.1 migrations + ${tail.length} staging-only migrations; then ${BASE} and ${CANDIDATE}`);
+  buildContainer({ stopBefore: BASE, cpuLimit: 0.5 });
+  for (const file of tail.filter((x) => path.basename(x) < BASE)) {
+    applySql(git(['show', `${stagingHead}:${file}`]).replaceAll('\r\n', '\n'), `staging migration ${path.basename(file)}`);
+    say(`STAGING_MIGRATION_APPLY_OK ${path.basename(file)}`);
+  }
+  seedUsers();
+  const baseSql = readFileSync(path.join(ROOT, 'supabase', 'migrations', BASE), 'utf8').replaceAll('\r\n', '\n');
+  applySql(baseSql, `2.1 migration ${BASE}`);
+  say(`BASE_MIGRATION_APPLY_OK ${BASE}`);
+  for (const file of tail.filter((x) => path.basename(x) > BASE)) {
+    applySql(git(['show', `${stagingHead}:${file}`]).replaceAll('\r\n', '\n'), `staging migration ${path.basename(file)}`);
+    say(`STAGING_MIGRATION_APPLY_OK ${path.basename(file)}`);
+  }
+  applySql(SQL, `2.2 migration ${CANDIDATE}`);
+  say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
+  setupUsersAndData();
+  for (const field of [X.fieldA, X.fieldB, X.fieldC]) {
+    const singlePayer = [{ customer_id: X.customer, product_share_micro_pct: 100000000, application_share_micro_pct: 100000000 }];
+    const split = rpc(USERS.admin,
+      `public.set_field_billing_split('${field}'::uuid,((CURRENT_TIMESTAMP AT TIME ZONE 'America/Chicago')::date),${q(JSON.stringify(singlePayer))}::jsonb,NULL,'field-work transfer proof fixture','fw22-transfer-split-${field}')`,
+      { commit: true });
+    assert.ok(split.startsWith('ok|'), `billing split fixture for ${field}: ${split}`);
+  }
+
+  const legacyRecord = u('f19');
+  psql(`INSERT INTO public.job_applied_records(id,job_id,applicator_id,application_date,applied_acres,created_by)
+      VALUES ('${legacyRecord}','${X.legacyRollup}','${FIELD_APP}',current_date,7,'${USERS.admin}');
+    SELECT public.recompute_job_applied_acres('${X.legacyRollup}'::uuid);
+    UPDATE public.jobs SET status='cancelled' WHERE id='${X.legacyRollup}';`);
+  const legacyBehavior = scalar(`SELECT stock_path||':'||applied_acres||':'||status FROM public.jobs WHERE id='${X.legacyRollup}';`);
+  caseResult('LEGACY', 'at_completion rollup and cancel behavior stay unchanged',
+    'a legacy manual-only parent still contributes 7 applied acres and can be cancelled without a field load',
+    legacyBehavior, legacyBehavior === 'at_completion:7:cancelled');
+
+  // 1. Crew pass, first-spray snapshots, server status, and mixer acreage.
+  const a = confirmLoad(X.s4b, X.loadA, { product: X.productX, amount: 22.25, finished: 89, line: X.lineX });
+  assert.ok(a.startsWith('ok|'), a);
+  const passA = createOnePass(X.s4b, X.loadA, X.fieldA, 49, 'fw22-s4b-a', FIELD_APP, { crew: [X.crewMember] });
+  const statusA = scalar(`SELECT status FROM public.jobs WHERE id='${X.s4b}';`);
+  const sprayedA = scalarRpc(USERS.admin, `SELECT acres_sprayed_to_date FROM public.get_mixable_jobs() WHERE job_id='${X.s4b}'`);
+  const snapA = scalar(`SELECT customer_tier||':'||unit_price_cents||':'||source FROM public.field_job_price_snapshots WHERE job_id='${X.s4b}' AND product_id='${X.productX}';`);
+  const crewSnapshot = scalar(`SELECT count(*)||':'||max(member_name_snapshot) FROM public.job_applied_record_crew WHERE application_record_id='${passA.result?.record_id}';`);
+  caseResult(1, 'first crew work pass advances and captures price once', 'one pass with a crew snapshot; status=in_progress; mixer sprayed=49; selected tier 2 price=2345 cents',
+    `pass=${passA.result?.record_id}; status=${statusA}; sprayed=${sprayedA}; snapshot=${snapA}; crew=${crewSnapshot}`,
+    !!passA.result && statusA === 'in_progress' && sprayedA === '49' && snapA === '2:2345:first_spray'
+      && crewSnapshot === '1:[UNDO] Work Crew Member');
+
+  // 2. Scenario S4b: one field pass aggregates exact product amounts across two loads.
+  const b = confirmLoad(X.s4b, X.loadB, { product: X.productY, amount: 26.0625, finished: 139, line: X.lineY });
+  assert.ok(b.startsWith('ok|'), b);
+  const passB = createPass(X.s4b, X.fieldB, 110, [saveSegment(X.loadA, 40), saveSegment(X.loadB, 70)], 'fw22-s4b-b');
+  const passC = createOnePass(X.s4b, X.loadB, X.fieldC, 69, 'fw22-s4b-c');
+  const bSegments = scalar(`SELECT count(*)||':'||sum(s.applied_acres) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id='${passB.result.record_id}';`);
+  const activeS4b = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.s4b}';`);
+  const closeS4b = rpc(USERS.admin, `public.close_field_job('${X.s4b}'::uuid,'fw22-s4b-close')`, { commit: true });
+  assert.ok(closeS4b.startsWith('ok|'), closeS4b);
+  const legalB = scalar(`SELECT jsonb_agg(jsonb_build_object('product_name',x->>'product_name','amount',x->>'quantity') ORDER BY x->>'product_name')::text
+    FROM public.application_records ar CROSS JOIN LATERAL jsonb_array_elements(ar.product_data) x
+    WHERE ar.job_applied_record_id='${passB.result.record_id}';`);
+  const closedS4b = scalar(`SELECT count(*)||':'||(SELECT status FROM public.jobs WHERE id='${X.s4b}') FROM public.application_records WHERE source_id='${X.s4b}' AND source_type='job';`);
+  const legalBValues = JSON.parse(legalB ?? '[]').map((row) => [row.product_name, Number(row.amount)]);
+  caseResult(2, 'S4b two loads make one 110-acre pass and one legal record',
+    '2 segments sum to 110; legal product amounts X=10 and Y=13.125; one legal record per positive pass; job completed',
+    `segments=${bSegments}; job_applied=${activeS4b}; legal_B=${legalB}; records_status=${closedS4b}`,
+    bSegments === '2:110' && activeS4b === '228'
+      && JSON.stringify(legalBValues) === JSON.stringify([['[UNDO] Work Product X',10],['[UNDO] Work Product Y',13.125]])
+      && closedS4b === '3:completed');
+
+  // 3. A sprayed revision remains tied to the pass, including after its review removal.
+  const correctionLoad = confirmLoad(X.correction, X.loadCorrection,
+    { product: X.productX, amount: 5, finished: 10, line: X.lineCorrection });
+  assert.ok(correctionLoad.startsWith('ok|'), correctionLoad);
+  const correctionPass = createOnePass(X.correction, X.loadCorrection, X.fieldCorrection, 2, 'fw22-correction-pass');
+  const correctionR1 = revision(X.loadCorrection);
+  const correctionInputs = JSON.stringify([c(X.productX,5,'gal',X.correction,X.lineCorrection)]);
+  const appCorrection = refuseRpc(FIELD_APP,
+    `public.correct_field_load('${X.loadCorrection}'::uuid,'${correctionR1}'::uuid,'before review removal',${q(correctionInputs)}::jsonb,'fw22-app-correct')`,
+    'FIELD_LOAD_LINKED_CORRECTION_ADMIN');
+  const adminCorrection = rpc(USERS.admin,
+    `public.correct_field_load('${X.loadCorrection}'::uuid,'${correctionR1}'::uuid,'office correction',${q(correctionInputs)}::jsonb,'fw22-admin-correct')`, { commit: true });
+  const correctedRevision = revision(X.loadCorrection);
+  const correctionSegmentStayed = scalar(`SELECT sprayed_revision_id::text FROM public.job_applied_record_segments s
+    JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id='${correctionPass.result.record_id}';`);
+  const removeCorrectionPass = rpc(USERS.admin,
+    `public.review_field_work_pass('${correctionPass.result.record_id}'::uuid,'removed','remove before correction retry',1,'fw22-correct-remove-pass')`, { commit: true });
+  const appAfterRemoval = refuseRpc(FIELD_APP,
+    `public.correct_field_load('${X.loadCorrection}'::uuid,'${correctedRevision}'::uuid,'after review removal',${q(correctionInputs)}::jsonb,'fw22-app-correct-after-remove')`,
+    'FIELD_LOAD_LINKED_CORRECTION_ADMIN');
+  const adminAfterRemoval = rpc(USERS.admin,
+    `public.correct_field_load('${X.loadCorrection}'::uuid,'${correctedRevision}'::uuid,'office correction after removal',${q(correctionInputs)}::jsonb,'fw22-admin-correct-after-remove')`, { commit: true });
+  const linkedEver = scalar(`SELECT (work_ever_linked_at IS NOT NULL)::text FROM public.field_loads WHERE id='${X.loadCorrection}';`);
+  const sprayedStayed = scalar(`SELECT sprayed_revision_id::text FROM public.job_applied_record_segments s
+    JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id='${correctionPass.result.record_id}';`);
+  caseResult(3, 'post-link correction stays admin-only after a pass is removed',
+    'applicator correction refuses before and after removal; admin correction succeeds both times; ever-linked remains set and pass keeps r1',
+    `load=${correctionLoad}; pass=${correctionPass.raw}; app=${appCorrection}; admin=${adminCorrection.startsWith('ok|')}; remove=${removeCorrectionPass.startsWith('ok|')}; app_after_remove=${appAfterRemoval}; admin_after_remove=${adminAfterRemoval.startsWith('ok|')}; ever_linked=${linkedEver}; segment=${sprayedStayed}; r1=${correctionR1}`,
+    correctionPass.raw.startsWith('ok|') && appCorrection.includes('FIELD_LOAD_LINKED_CORRECTION_ADMIN')
+      && adminCorrection.startsWith('ok|') && removeCorrectionPass.startsWith('ok|')
+      && appAfterRemoval.includes('FIELD_LOAD_LINKED_CORRECTION_ADMIN') && adminAfterRemoval.startsWith('ok|')
+      && linkedEver === 'true' && sprayedStayed === correctionR1 && correctionSegmentStayed === correctionR1);
+
+  // 4. A paper pass may cite the sprayed revision only when the observed revision is current.
+  const loadPaper = confirmLoad(X.noteLink, X.loadPaper, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(loadPaper.startsWith('ok|'), loadPaper);
+  const paperR1 = revision(X.loadPaper);
+  const add = rpc(USERS.admin, `public.add_to_field_load('${X.loadPaper}'::uuid,'${paperR1}'::uuid,${q(JSON.stringify([c(X.productY,1,'gal',X.noteLink)]))}::jsonb,'fw22-paper-add')`, { commit: true });
+  assert.ok(add.startsWith('ok|'), add);
+  const paperR2 = revision(X.loadPaper);
+  const paperOk = createPass(X.noteLink, X.fieldNoteLink, 2, [{ load_id: X.loadPaper, sprayed_revision_id: paperR1, observed_revision_id: paperR2, applied_acres: 2 }], 'fw22-paper-current', USERS.admin);
+  const paperOld = refuseRpc(USERS.admin,
+    savePass(X.noteLink, passPayload({ field: X.fieldNoteLink, acres: 2, segments: [{ load_id: X.loadPaper, sprayed_revision_id: paperR1, observed_revision_id: paperR1, applied_acres: 2 }] }), 'fw22-paper-stale'),
+    'FIELD_LOAD_CHANGED');
+  caseResult(4, 'paper pass accepts sprayed r1 when observed r2, rejects stale observed r1',
+    'current observation saves; old observation returns FIELD_LOAD_CHANGED',
+    `current=${paperOk.raw}; stale=${paperOld}; sprayed=${paperR1}; current=${paperR2}`,
+    paperOk.raw.startsWith('ok|') && paperOld.includes('FIELD_LOAD_CHANGED'));
+
+  // 5. Key replay and version conflict, including replay after close.
+  const retryPayload = passPayload({ field: u('f11'), acres: 9 });
+  const firstRetry = rpc(FIELD_APP, savePass(X.retry, retryPayload, 'fw22-retry-pass'), { commit: true });
+  const retryResult = ok(firstRetry, 'first keyed pass');
+  const replayRetry = rpc(FIELD_APP, savePass(X.retry, retryPayload, 'fw22-retry-pass'));
+  const mismatchRetry = refuseRpc(FIELD_APP, savePass(X.retry, passPayload({ field: u('f11'), acres: 8 }), 'fw22-retry-pass'), 'IDEMPOTENCY');
+  const editV1 = rpc(FIELD_APP, savePass(X.retry, passPayload({ field: u('f11'), acres: 10 }), 'fw22-edit-v2', retryResult.record_id, 1), { commit: true });
+  const staleV1 = refuseRpc(FIELD_APP, savePass(X.retry, passPayload({ field: u('f11'), acres: 11 }), 'fw22-edit-stale', retryResult.record_id, 1), 'FIELD_PASS_CHANGED');
+  const retryVersion = scalar(`SELECT entry_version FROM public.job_applied_records WHERE id='${retryResult.record_id}';`);
+  caseResult(5, 'same-key replay, changed intent refusal, and optimistic version check',
+    'same key returns same pass; changed acres refuse; version 1 edit advances to 2; stale version 1 refuses',
+    `same=${replayRetry === firstRetry}; mismatch=${mismatchRetry}; edit=${editV1}; stale=${staleV1}; version=${retryVersion}`,
+    replayRetry === firstRetry && mismatchRetry.includes('IDEMPOTENCY') && editV1.startsWith('ok|') && staleV1.includes('FIELD_PASS_CHANGED') && retryVersion === '2');
+
+  // 6. S27 duplicate review removes/clears/keeps with immediate stored acreage recompute.
+  const d1 = createPass(X.duplicate, X.fieldDup, 49, [], 'fw22-dup-phone', FIELD_APP, { at: DATE1 });
+  const d2 = createPass(X.duplicate, X.fieldDup, 49, [], 'fw22-dup-paper', USERS.admin, { at: DATE1 });
+  const duplicateFlag = scalarRpc(USERS.admin, `SELECT p->>'duplicate' FROM jsonb_array_elements(public.get_field_job_work('${X.duplicate}'::uuid)->'passes') p WHERE p->>'record_id'='${d2.result.record_id}'`);
+  const remove = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'removed','duplicate paper ticket',1,'fw22-review-remove')`, { commit: true });
+  const removedTotal = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.duplicate}';`);
+  const cleared = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'clear',NULL,2,'fw22-review-clear')`, { commit: true });
+  const clearedTotal = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.duplicate}';`);
+  const kept = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'kept','real second pass',3,'fw22-review-kept')`, { commit: true });
+  const keptState = scalar(`SELECT j.applied_acres||':'||r.review_decision||':'||r.entry_version FROM public.jobs j JOIN public.job_applied_records r ON r.job_id=j.id WHERE j.id='${X.duplicate}' AND r.id='${d2.result.record_id}';`);
+  const duplicateAfterKeep = scalarRpc(USERS.admin, `SELECT p->>'duplicate' FROM jsonb_array_elements(public.get_field_job_work('${X.duplicate}'::uuid)->'passes') p WHERE p->>'record_id'='${d2.result.record_id}'`);
+  const history = scalar(`SELECT count(*) FROM public.job_applied_record_reviews WHERE application_record_id='${d2.result.record_id}';`);
+  const historyEdit = statementProbe(USERS.admin, `UPDATE public.job_applied_record_reviews SET reason='edited' WHERE application_record_id='${d2.result.record_id}'`, 'permission denied for table job_applied_record_reviews');
+  const historyDelete = statementProbe(USERS.admin, `DELETE FROM public.job_applied_record_reviews WHERE application_record_id='${d2.result.record_id}'`, 'permission denied for table job_applied_record_reviews');
+  const historyGuardEdit = attempt(USERS.admin, `UPDATE public.job_applied_record_reviews SET reason='edited' WHERE application_record_id='${d2.result.record_id}';`);
+  const historyGuardDelete = attempt(USERS.admin, `DELETE FROM public.job_applied_record_reviews WHERE application_record_id='${d2.result.record_id}';`);
+  caseResult(6, 'S27 duplicate remove, clear, keep and append-only history',
+    'phone+paper=98 duplicate flagged; remove=49; clear=98; kept=98 duplicate flag clears; 3 append-only events; authenticated writes denied and privileged edits/deletes raise APPEND_ONLY',
+    `flag=${duplicateFlag}; remove=${remove.startsWith('ok|')}; after_remove=${removedTotal}; clear=${cleared.startsWith('ok|')}; after_clear=${clearedTotal}; kept=${keptState}; duplicate_after_keep=${duplicateAfterKeep}; history=${history}; edit=${historyEdit}; delete=${historyDelete}; owner_edit=${historyGuardEdit}; owner_delete=${historyGuardDelete}`,
+    duplicateFlag === 'true' && removedTotal === '49' && clearedTotal === '98' && keptState === '98:kept:4'
+      && duplicateAfterKeep === 'false' && history === '3'
+      && historyEdit.includes('permission denied for table job_applied_record_reviews')
+      && historyDelete.includes('permission denied for table job_applied_record_reviews')
+      && historyGuardEdit.includes('FIELD_WORK_REVIEW_HISTORY_APPEND_ONLY')
+      && historyGuardDelete.includes('FIELD_WORK_REVIEW_HISTORY_APPEND_ONLY'));
+
+  // 7. Role, scope, and editing rules.
+  const existingOffice = createPass(X.extras, null, 0, [], 'fw22-office-pass', USERS.admin, { note: 'paper entry', at: DATE1 });
+  const namedEdit = rpc(FIELD_APP, savePass(X.extras, passPayload({ field: null, acres: 0, note: 'edited by named applicator' }), 'fw22-named-edit', existingOffice.result.record_id, 1), { commit: true });
+  const outScope = refuseRpc(X.applicator2, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-out-scope'), 'FIELD_WORK_SCOPE');
+  const inactive = refuseRpc(X.inactive, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-inactive'), 'FIELD_WORK_ACCESS');
+  const driver = refuseRpc(USERS.driver, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-driver'), 'FIELD_WORK_SCOPE');
+  const entity = refuseRpc(X.entity, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-entity'), 'FIELD_WORK_SCOPE');
+  const deniedRep = refuseRpc(X.deniedRep, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-denied-rep'), 'FIELD_WORK_SCOPE');
+  psql(`UPDATE public.jobs SET applicator_id='${X.applicator2}' WHERE id='${X.extras}';`);
+  const anotherEditor = refuseRpc(X.applicator2, savePass(X.extras, passPayload({ field: null, acres: 0, note: 'wrong editor' }), 'fw22-other-editor', existingOffice.result.record_id, 2), 'FIELD_PASS_EDITOR');
+  psql(`UPDATE public.jobs SET applicator_id='${FIELD_APP}' WHERE id='${X.extras}';`);
+  const done = rpc(FIELD_APP, `public.set_field_job_done('${X.extras}'::uuid,true,'fw22-job-done')`, { commit: true });
+  const closedEdit = refuseRpc(FIELD_APP, savePass(X.s4b, passA.payload, 'fw22-closed-edit', passA.result.record_id, 1), 'FIELD_WORK_JOB_CLOSED');
+  const anon = attemptAnon(`SELECT public.set_field_job_done('${X.extras}'::uuid,true,'fw22-anon')`);
+  const anonDenied = anon.status !== 0;
+  caseResult(7, 'role, scope, named-editor, closed-job, and anon boundaries',
+    'active named applicator may edit office pass; out-of-scope/inactive/driver/entity/jobs-denied/other editor/closed/anon refused',
+    `named=${namedEdit.startsWith('ok|')}; scope=${outScope}; inactive=${inactive}; driver=${driver}; entity=${entity}; denied=${deniedRep}; editor=${anotherEditor}; done=${done}; closed=${closedEdit}; anon=${anonDenied}`,
+    namedEdit.startsWith('ok|') && outScope.includes('FIELD_WORK_SCOPE') && inactive.includes('FIELD_WORK_ACCESS') && driver.includes('FIELD_WORK_SCOPE')
+      && entity.includes('FIELD_WORK_SCOPE') && deniedRep.includes('FIELD_WORK_SCOPE') && anotherEditor.includes('FIELD_PASS_EDITOR')
+      && done.startsWith('ok|') && closedEdit.includes('FIELD_WORK_JOB_CLOSED') && anonDenied);
+
+  // A later target split proves the no-split fallback uses the pass spray date, not today's copy.
+  const payerGroup = [
+    { customer_id: X.customer, product_share_micro_pct: 50000000, application_share_micro_pct: 50000000 },
+    { customer_id: X.thirdCustomer, product_share_micro_pct: 50000000, application_share_micro_pct: 50000000 },
+  ];
+  const plannedPayerSplit = seedHistoricalSplit(X.fieldExtraPlan, '2026-11-20', payerGroup, 'payer-group fixture');
+  const laterTargetSplit = seedHistoricalSplit(X.fieldExtraEligible, '2026-11-21', payerGroup, 'later target split fixture');
+  assert.ok(plannedPayerSplit.startsWith('ok|'), plannedPayerSplit);
+  assert.ok(laterTargetSplit.startsWith('ok|'), laterTargetSplit);
+
+  // 8. Extra fields use the planned-field payer group; note-only links remain office-controlled.
+  const extraChoices = ok(rpc(FIELD_APP, `public.get_field_extra_field_choices('${X.extras}'::uuid)`), 'extra-field choices');
+  const eligiblePass = createPass(X.extras, X.fieldExtraEligible, 2, [], 'fw22-extra-eligible');
+  const eligibleStored = scalar(`SELECT field_id||':'||extra_field||':'||extra_added_under_customer_id FROM public.job_applied_record_fields WHERE application_record_id='${eligiblePass.result.record_id}';`);
+  const ineligiblePass = refuseRpc(FIELD_APP, savePass(X.extras, passPayload({ field: X.fieldExtraIneligible, acres: 2 }), 'fw22-extra-ineligible'), 'FIELD_EXTRA_NOT_ELIGIBLE');
+  const notePass = createPass(X.noteLink, null, 0, [], 'fw22-note-only', FIELD_APP, { note: 'north corner by paper map' });
+  const officeLink = rpc(USERS.admin, `public.link_field_work_pass_field('${notePass.result.record_id}'::uuid,'${X.fieldExtraIneligible}'::uuid,1,'fw22-note-link')`, { commit: true });
+  const chainedExtra = refuseRpc(FIELD_APP,
+    savePass(X.noteLink, passPayload({ field: X.fieldExtraIneligible, acres: 1 }), 'fw22-chained-extra'), 'FIELD_EXTRA_NOT_ELIGIBLE');
+  const linkedExtra = scalar(`SELECT field_id||':'||extra_field||':'||extra_added_under_customer_id FROM public.job_applied_record_fields WHERE application_record_id='${notePass.result.record_id}';`);
+  const extraLoad = confirmLoad(X.extras, X.loadExtras, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(extraLoad.startsWith('ok|'), extraLoad);
+  const plannedExtraPass = createOnePass(X.extras, X.loadExtras, X.fieldExtraPlan, 10, 'fw22-extra-planned');
+  const eligiblePassWithSegment = rpc(FIELD_APP,
+    savePass(X.extras, passPayload({ field: X.fieldExtraEligible, acres: 2, segments: [saveSegment(X.loadExtras,2)] }),
+      'fw22-extra-eligible-segmented', eligiblePass.result.record_id, 1), { commit: true });
+  const extraClose = rpc(USERS.admin, `public.close_field_job('${X.extras}'::uuid,'fw22-extra-close')`, { commit: true });
+  const extraCloseWork = ok(rpc(USERS.admin, `public.get_field_job_work('${X.extras}'::uuid)`), 'extra close scope');
+  const extraCloseState = extraCloseWork.fields;
+  const namedExtraSaved = extraCloseWork.passes.some((p) => p.field.field_id === X.fieldExtraEligible && p.field.extra_field);
+  const noShareData = JSON.stringify(extraChoices).includes('customer_id') || JSON.stringify(extraChoices).includes('share') || JSON.stringify(extraChoices).includes('price');
+  caseResult(8, 'extra-field payer eligibility, spray-date fallback, note-only and office link',
+    'eligible current payer group field attaches; with no split on the pass spray date its owner is stored even when today’s split includes the job customer; ineligible and chained extra refuse; note-only saves; office may link any field; choices expose only field id/name/acres',
+    `planned_split=${plannedPayerSplit}; later_split=${laterTargetSplit}; choices=${JSON.stringify(extraChoices)}; eligible=${eligiblePass.raw}; eligible_stored=${eligibleStored}; ineligible=${ineligiblePass}; note=${notePass.raw}; office_link=${officeLink}; chained=${chainedExtra}; linked=${linkedExtra}; load=${extraLoad}; planned=${plannedExtraPass.raw}; segmented_extra=${eligiblePassWithSegment}; close=${extraClose}; closed_fields=${JSON.stringify(extraCloseState)}; private_fields=${noShareData}`,
+    eligiblePass.raw.startsWith('ok|') && eligibleStored === `${X.fieldExtraEligible}:true:${X.thirdCustomer}` && ineligiblePass.includes('FIELD_EXTRA_NOT_ELIGIBLE')
+      && notePass.raw.startsWith('ok|') && officeLink.startsWith('ok|') && chainedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE')
+      && linkedExtra === `${X.fieldExtraIneligible}:true:${X.customer}`
+      && extraChoices.some((v) => v.field_id === X.fieldExtraEligible) && !extraChoices.some((v) => v.field_id === X.fieldExtraIneligible)
+      && extraLoad.startsWith('ok|') && plannedExtraPass.raw.startsWith('ok|') && eligiblePassWithSegment.startsWith('ok|')
+      && extraClose.startsWith('ok|') && namedExtraSaved && extraCloseState.some((v) => v.field_id === X.fieldExtraEligible)
+      && extraCloseState.some((v) => v.field_id === X.fieldExtraPlan) && !noShareData);
+
+  // 9. Close blockers are separate and readable; a clean close makes one legal row per pass.
+  const noPass = refuseRpc(USERS.admin, `public.close_field_job('${X.blockers}'::uuid,'fw22-close-missing')`, 'FIELD_JOB_CLOSE_MISSING_FIELD');
+  const noSegmentLoad = confirmLoad(X.blockers, X.loadBlocker, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(noSegmentLoad.startsWith('ok|'), noSegmentLoad);
+  const noSegmentPass = createPass(X.blockers, X.fieldBlocker, 1, [], 'fw22-no-segment');
+  const segmentBlock = refuseRpc(USERS.admin, `public.close_field_job('${X.blockers}'::uuid,'fw22-close-segment')`, 'FIELD_JOB_CLOSE_SEGMENTS_REQUIRED');
+  const missingPassField = refuseRpc(FIELD_APP,
+    savePass(X.blockers, passPayload({ field: null, acres: 1, note: 'field missing from ticket' }), 'fw22-no-field'),
+    'FIELD_PASS_FIELD_REQUIRED');
+  const leftoverLoad = confirmLoad(X.leftoverBlocker, X.loadLeftoverBlocker,
+    { product: X.productX, amount: 1, finished: 10, leftover: null, disposition: null });
+  assert.ok(leftoverLoad.startsWith('ok|'), leftoverLoad);
+  const leftoverPass = createOnePass(X.leftoverBlocker, X.loadLeftoverBlocker, X.fieldLeftoverBlocker, 10, 'fw22-leftover-blocker');
+  const leftoverBlock = refuseRpc(USERS.admin, `public.close_field_job('${X.leftoverBlocker}'::uuid,'fw22-close-leftover')`, 'FIELD_JOB_CLOSE_LEFTOVER_REQUIRED');
+  const cleanLoad = confirmLoad(X.clean, X.loadClean, { product: X.productX, amount: 1, finished: 10, line: X.linePrice });
+  assert.ok(cleanLoad.startsWith('ok|'), cleanLoad);
+  const cleanPass = createOnePass(X.clean, X.loadClean, X.fieldClean, 10, 'fw22-clean-pass', FIELD_APP, { left: 0 });
+  const cleanClose = rpc(USERS.admin, `public.close_field_job('${X.clean}'::uuid,'fw22-clean-close')`, { commit: true });
+  const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
+  const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
+  const proofAtClose = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.clean}'::uuid,'${X.customer}'::uuid)`), 'customer batch proof');
+  caseResult(9, 'close blockers and clean legal close',
+    'missing field and positive acres without segments block; clean pass closes with one legal record, frozen EPA/RUP and 10 recorded acres in proof',
+    `missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
+    noPass.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && segmentBlock.includes('FIELD_JOB_CLOSE_SEGMENTS_REQUIRED')
+      && missingPassField.includes('FIELD_PASS_FIELD_REQUIRED') && leftoverBlock.includes('FIELD_JOB_CLOSE_LEFTOVER_REQUIRED')
+      && noSegmentPass.raw.startsWith('ok|') && cleanClose.startsWith('ok|') && cleanRecordData.startsWith(`1:EPA-X:${cleanPass.result.record_id}`)
+      && legalRup.includes('wind') && proofAtClose.fields.some((f) => f.field_id === X.fieldClean && f.acres === 10));
+
+  // 10. S20 reported acres: missing, zero, and explicitly closed are distinct.
+  const closureLoad = rpc(USERS.admin, `public.confirm_field_load('${X.loadClosure}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,NULL,NULL,ARRAY['${X.closure}'::uuid],${q(JSON.stringify([c(X.productX,1,'gal',X.closure)]))}::jsonb,'confirm-closure')`, { commit: true });
+  assert.ok(closureLoad.startsWith('ok|'), closureLoad);
+  const closurePass = createOnePass(X.closure, X.loadClosure, X.fieldClosure, 69, 'fw22-closure-pass', FIELD_APP, { left: 5 });
+  const latestClosurePass = createPass(X.closure, X.fieldClosure, 0, [], 'fw22-closure-latest-pass', FIELD_APP, { left: 2, at: DATE2 });
+  const missingClosure = refuseRpc(USERS.admin, `public.close_field_job('${X.closure}'::uuid,'fw22-closure-missing')`, 'FIELD_JOB_CLOSE_MISSING_FIELD');
+  const zeroClosure = rpc(USERS.admin,
+    `public.close_field_remaining_acres('${X.closure}'::uuid,'${X.fieldFullClosure}'::uuid,0,'recorded zero acres','fw22-close-zero')`, { commit: true });
+  const zeroClosureBlock = refuseRpc(USERS.admin, `public.close_field_job('${X.closure}'::uuid,'fw22-closure-zero')`, 'FIELD_JOB_CLOSE_MISSING_FIELD');
+  const closeFullField = rpc(USERS.admin,
+    `public.close_field_remaining_acres('${X.closure}'::uuid,'${X.fieldFullClosure}'::uuid,10,'field not sprayed','fw22-close-full-field')`, { commit: true });
+  const reportedBlock = refuseRpc(USERS.admin, `public.close_field_job('${X.closure}'::uuid,'fw22-closure-block')`, 'FIELD_JOB_CLOSE_ACRES_LEFT');
+  const closeTwo = rpc(USERS.admin, `public.close_field_remaining_acres('${X.closure}'::uuid,'${X.fieldClosure}'::uuid,2,'last two acres not sprayed','fw22-close-two')`, { commit: true });
+  const closureLeftover = rpc(USERS.admin,
+    `public.record_field_load_leftover('${X.loadClosure}'::uuid,'${revision(X.loadClosure)}'::uuid,0,'ran_dry','fw22-closure-leftover')`, { commit: true });
+  const closureClose = rpc(USERS.admin, `public.close_field_job('${X.closure}'::uuid,'fw22-closure-close')`, { commit: true });
+  const proofClosure = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.closure}'::uuid,'${X.customer}'::uuid)`), 'closure job proof');
+  caseResult(10, 'S20 closes only the reported two acres and bills 69 recorded acres',
+    'missing field blocks; explicit zero closure still blocks; full closure answers the no-pass field; reported 2 blocks until closed; proof records 69, never planned 71',
+    `pass=${closurePass.raw}; latest=${latestClosurePass.raw}; missing=${missingClosure}; zero=${zeroClosure}; after_zero=${zeroClosureBlock}; reported=${reportedBlock}; full_closure=${closeFullField}; close_two=${closeTwo}; leftover=${closureLeftover}; close=${closureClose}; proof=${JSON.stringify(proofClosure.fields)}`,
+    missingClosure.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && zeroClosure.startsWith('ok|')
+      && zeroClosureBlock.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && reportedBlock.includes('FIELD_JOB_CLOSE_ACRES_LEFT')
+      && latestClosurePass.raw.startsWith('ok|') && closeTwo.startsWith('ok|') && closeFullField.startsWith('ok|')
+      && closureLeftover.startsWith('ok|') && closureClose.startsWith('ok|')
+      && proofClosure.fields.some((f) => f.field_id === X.fieldClosure && f.acres === 69)
+      && proofClosure.fields.some((f) => f.field_id === X.fieldFullClosure && f.acres === 0));
+
+  // 11. S21 cancellation rules and rained-out end path.
+  psql(`UPDATE public.jobs SET status='cancelled' WHERE id='${X.cancelPlain}';`);
+  const plainCancelled = scalar(`SELECT status FROM public.jobs WHERE id='${X.cancelPlain}';`);
+  const rainLoad = confirmLoad(X.unsprayed, X.loadRain, { product: X.productX, amount: 1, finished: 10, leftover: null, disposition: null });
+  assert.ok(rainLoad.startsWith('ok|'), rainLoad);
+  const stockBeforeRainEnd = scalar(`SELECT count(*) FROM public.inventory_transactions WHERE field_load_id='${X.loadRain}';`);
+  const endRain = rpc(USERS.admin, `public.end_field_job_unsprayed('${X.unsprayed}'::uuid,'rained out after mixing','fw22-rain-end')`, { commit: true });
+  const rainRev = revision(X.loadRain);
+  const rainLeftover = rpc(USERS.admin, `public.record_field_load_leftover('${X.loadRain}'::uuid,'${rainRev}'::uuid,4,'carried','fw22-rain-leftover')`, { commit: true });
+  const rainStatus = scalar(`SELECT status||':'||(field_ended_unsprayed_at IS NOT NULL)::text FROM public.jobs WHERE id='${X.unsprayed}';`);
+  const noRainRecords = scalar(`SELECT count(*) FROM public.application_records WHERE source_id='${X.unsprayed}' AND source_type='job';`);
+  const stockUnchanged = scalar(`SELECT count(*) FROM public.inventory_transactions WHERE field_load_id='${X.loadRain}';`);
+  const legacyTransfer = refuseRpc(USERS.admin, `public.transfer_job_to_invoice('${X.unsprayed}'::uuid,'${USERS.admin}'::uuid,'fw22-rain-transfer')`, 'BATCH');
+  const activeAcres = createPass(X.cancelAcres, X.fieldClean, 1, [], 'fw22-cancel-active-acres');
+  const acresCancel = psql(`UPDATE public.jobs SET status='cancelled' WHERE id='${X.cancelAcres}';`, { allowFailure: true });
+  const acresDelete = psql(`DELETE FROM public.jobs WHERE id='${X.cancelAcres}';`, { allowFailure: true });
+  const sprayedTransfer = refuseRpc(USERS.admin, `public.transfer_job_to_invoice('${X.s4b}'::uuid,'${USERS.admin}'::uuid,'fw22-sprayed-transfer')`, 'BATCH');
+  const deletePlain = psql(`DELETE FROM public.jobs WHERE id='${X.cancelPlain}';`, { allowFailure: true });
+  const loadedCancel = psql(`UPDATE public.jobs SET status='cancelled' WHERE id='${X.unsprayed}';`, { allowFailure: true });
+  caseResult(11, 'S21 no-work cancel/delete passes; loaded rainout completes without legal row/stock change',
+    'empty job cancels/deletes; loaded job cancellation refuses; rainout completes unsprayed; no legal record or stock delta; transfer refuses',
+    `plain=${plainCancelled}; delete_empty=${deletePlain.status}; active_pass=${activeAcres.raw}; acres_cancel=${acresCancel.status}; acres_delete=${acresDelete.status}; loaded_cancel=${loadedCancel.status}; end=${endRain}; leftover=${rainLeftover}; status=${rainStatus}; records=${noRainRecords}; stock_rows=${stockBeforeRainEnd}->${stockUnchanged}; transfer_sprayed=${sprayedTransfer}; transfer_unsprayed=${legacyTransfer}`,
+    plainCancelled === 'cancelled' && deletePlain.status === 0 && loadedCancel.status !== 0 && acresCancel.status !== 0
+      && acresDelete.status !== 0 && activeAcres.raw.startsWith('ok|')
+      && endRain.startsWith('ok|') && rainLeftover.startsWith('ok|') && rainStatus === 'completed:true' && noRainRecords === '0'
+      && stockBeforeRainEnd === stockUnchanged && legacyTransfer.includes('BATCH') && sprayedTransfer.includes('BATCH'));
+
+  // 12. Ready marker is not a status, a real booking hold remains held, and office can clear it.
+  const doneBooking = ok(rpc(USERS.admin,
+    `public.create_job_from_quote_section('${X.quote}'::uuid,'${X.quoteDoneSection}'::uuid,'${USERS.admin}'::uuid,'fw22-ready-booking')`, { commit: true }),
+    'ready marker quote booking');
+  psql(`UPDATE public.jobs SET applicator_id='${FIELD_APP}',vehicle_id='${X.vehicle}' WHERE id='${doneBooking.job_id}';
+    SELECT public._sync_job_holds('${doneBooking.job_id}'::uuid,'${USERS.admin}'::uuid);`);
+  const beforeDoneHolds = scalar(`SELECT count(*) FROM public.inventory_holds WHERE source_id='${doneBooking.job_id}' AND hold_type='job' AND is_active;`);
+  const markDone = rpc(FIELD_APP, `public.set_field_job_done('${doneBooking.job_id}'::uuid,true,'fw22-ready')`, { commit: true });
+  const doneState = scalar(`SELECT status||':'||(field_work_done_at IS NOT NULL)::text FROM public.jobs WHERE id='${doneBooking.job_id}';`);
+  const clearDone = rpc(USERS.admin, `public.set_field_job_done('${doneBooking.job_id}'::uuid,false,'fw22-ready-clear')`, { commit: true });
+  const doneLine = scalar(`SELECT id::text FROM public.job_chemicals WHERE job_id='${doneBooking.job_id}' AND product_id='${X.productX}' ORDER BY sort_order LIMIT 1;`);
+  const scheduledLoad = rpc(USERS.admin, `public.confirm_field_load('${X.loadJobDone}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,NULL,NULL,
+    ARRAY['${doneBooking.job_id}'::uuid],${q(JSON.stringify([c(X.productX,5,'gal',doneBooking.job_id,doneLine)]))}::jsonb,'fw22-ready-load')`, { commit: true });
+  const scheduledStatus = scalar(`SELECT status FROM public.jobs WHERE id='${doneBooking.job_id}';`);
+  const afterDoneHolds = scalar(`SELECT count(*) FROM public.inventory_holds WHERE source_id='${doneBooking.job_id}' AND hold_type='job' AND is_active;`);
+  caseResult(12, 'Job done uses field_work_done_at and later work remains open',
+    'status stays in_progress when done is marked; office clears marker; scheduled job advances on first load; active hold unchanged',
+    `mark=${markDone}; state=${doneState}; clear=${clearDone}; load=${scheduledLoad.startsWith('ok|')}; after_load=${scheduledStatus}; holds=${beforeDoneHolds}->${afterDoneHolds}`,
+    markDone.startsWith('ok|') && doneState === 'in_progress:true' && clearDone.startsWith('ok|')
+      && scheduledLoad.startsWith('ok|') && scheduledStatus === 'in_progress' && Number(beforeDoneHolds) > 0 && beforeDoneHolds === afterDoneHolds);
+
+  // 13. Gauge result and pass share the transaction and replay receipt.
+  const gaugeLoad = confirmLoad(X.gauge, X.loadGauge, { product: X.productX, amount: 1, finished: 10, leftover: null, disposition: null });
+  assert.ok(gaugeLoad.startsWith('ok|'), gaugeLoad);
+  const gaugeRev = revision(X.loadGauge);
+  const gauge = { load_id: X.loadGauge, observed_revision_id: gaugeRev, leftover_gallons: 0, disposition: 'ran_dry' };
+  const gaugePass = createPass(X.gauge, X.fieldGauge, 2, [saveSegment(X.loadGauge, 2)], 'fw22-gauge-pass', FIELD_APP, { at: DATE2 }, gauge);
+  const gaugeReplay = rpc(FIELD_APP, savePass(X.gauge, gaugePass.payload, 'fw22-gauge-pass', null, null, gauge));
+  const gaugeState = scalar(`SELECT leftover_disposition||':'||leftover_recorded_revision_id::text FROM public.field_loads WHERE id='${X.loadGauge}';`);
+  caseResult(13, 'gauge and pass save atomically and exact retry returns the same result',
+    'saved pass records leftover ran_dry for observed revision; retry replays identical result',
+    `pass=${gaugePass.raw}; retry_equal=${gaugeReplay === gaugePass.raw}; load=${gaugeState}`,
+    gaugePass.raw.startsWith('ok|') && gaugeReplay === gaugePass.raw && gaugeState === `ran_dry:${gaugeRev}`);
+
+  // 14. Legacy JAR, JARF, crew, segment, and save RPC paths are fenced for batch jobs.
+  const oldSave = refuseRpc(FIELD_APP,
+    `public.save_job_applied_record(${q(JSON.stringify({ job_id: X.flagOff, applicator_id: FIELD_APP, application_date: '2026-11-20', applied_acres: 1 }))}::jsonb,'[]'::jsonb,'[]'::jsonb,'fw22-old-save')`,
+    'FIELD_WORK_RPC_REQUIRED');
+  const jarSql = `INSERT INTO public.job_applied_records(job_id,application_date,applicator_id,created_by) VALUES ('${X.flagOff}'::uuid,current_date,'${FIELD_APP}'::uuid,'${USERS.admin}'::uuid)`;
+  const jarfSql = `INSERT INTO public.job_applied_record_fields(application_record_id,field_id,applied_acres) VALUES ('${notePass.result.record_id}'::uuid,NULL,0)`;
+  const crewSql = `INSERT INTO public.job_applied_record_crew(application_record_id,member_name_snapshot) SELECT id,'[UNDO] forged crew' FROM public.job_applied_records WHERE job_id='${X.gauge}' LIMIT 1`;
+  const segmentSql = `INSERT INTO public.job_applied_record_segments(record_field_id,load_id,sprayed_revision_id,applied_acres) SELECT f.id,'${X.loadGauge}'::uuid,'${gaugeRev}'::uuid,2 FROM public.job_applied_record_fields f WHERE f.application_record_id='${gaugePass.result.record_id}'`;
+  const updateSql = `UPDATE public.job_applied_record_segments SET applied_acres=3 WHERE record_field_id IN (SELECT id FROM public.job_applied_record_fields WHERE application_record_id='${gaugePass.result.record_id}')`;
+  const jarInsert = statementProbe(USERS.admin, jarSql);
+  const jarfInsert = statementProbe(USERS.admin, jarfSql);
+  const directCrew = statementProbe(USERS.admin, crewSql);
+  const directSegment = statementProbe(USERS.admin, segmentSql);
+  const segmentUpdate = statementProbe(USERS.admin, updateSql);
+  const jarGuard = attempt(USERS.admin, `${jarSql};`);
+  const jarfGuard = attempt(USERS.admin, `${jarfSql};`);
+  const crewGuard = attempt(USERS.admin, `${crewSql};`);
+  const segmentGuard = attempt(USERS.admin, `${segmentSql};`);
+  const updateGuard = attempt(USERS.admin, `${updateSql};`);
+  caseResult(14, 'old JAR/JARF/crew/segment write paths are blocked on batch jobs',
+    'save_job_applied_record and privileged direct batch writes refuse with FIELD_WORK_RPC_REQUIRED; authenticated direct table writes are refused by grants or guard; at_completion remains covered by unchanged 2.1 suite',
+    `old_save=${oldSave}; jar=${jarInsert}; jarf=${jarfInsert}; crew=${directCrew}; segment=${directSegment}; update=${segmentUpdate}; owner_guards=${jarGuard}|${jarfGuard}|${crewGuard}|${segmentGuard}|${updateGuard}`,
+    [oldSave, jarGuard, jarfGuard, crewGuard, segmentGuard, updateGuard].every((v) => v.includes('FIELD_WORK_RPC_REQUIRED'))
+      && [jarInsert, jarfInsert, directCrew, directSegment, segmentUpdate].every((v) =>
+        v.includes('FIELD_WORK_RPC_REQUIRED') || v.includes('permission denied for table')));
+
+  // 15. S35 office-entered dry load with no water and no-leftover disposition prints through legal data.
+  const dry = confirmLoad(X.oldPath, X.loadS35, { product: X.productDry, amount: 2, unit: 'oz', finished: 0, water: 0,
+    line: u('f5'), leftover: 0, disposition: 'none' });
+  const dryPass = createOnePass(X.oldPath, X.loadS35, u('f10'), 10, 'fw22-s35-pass');
+  const dryClose = rpc(USERS.admin, `public.close_field_job('${X.oldPath}'::uuid,'fw22-s35-close')`, { commit: true });
+  const dryProduct = scalar(`SELECT product_data->0->>'product_name' FROM public.application_records WHERE source_id='${X.oldPath}' AND source_type='job' AND job_applied_record_id='${dryPass.result?.record_id}';`);
+  caseResult(15, 'S35 dry product office load with leftover none',
+    'dry load accepted without water; none disposition; positive-acre pass links the exact revision; close prints its dry product',
+    `dry=${dry}; pass=${dryPass.raw}; close=${dryClose}; revision=${revision(X.loadS35)}; product=${dryProduct}`,
+    dry.startsWith('ok|') && dryPass.raw.startsWith('ok|') && dryClose.startsWith('ok|')
+      && scalar(`SELECT leftover_disposition FROM public.field_loads WHERE id='${X.loadS35}';`) === 'none'
+      && dryProduct === '[UNDO] Work Dry Product');
+
+  // 16. A job already on the batch path finishes after the feature switch is off.
+  const flagLoad = confirmLoad(X.flagOff, X.loadFlagOff, { product: X.productX, amount: 1, finished: 10 });
+  const flagPass = createOnePass(X.flagOff, X.loadFlagOff, X.fieldFlagOff, 10, 'fw22-flag-pass');
+  psql(`UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';`);
+  const flagClose = rpc(USERS.admin, `public.close_field_job('${X.flagOff}'::uuid,'fw22-flag-close')`, { commit: true });
+  const flagState = scalar(`SELECT stock_path||':'||status FROM public.jobs WHERE id='${X.flagOff}';`);
+  caseResult(16, 'in-flight batch job closes while new-job switch is off',
+    'existing job remains batch and completes through 2.2 while the feature setting is false',
+    `load=${flagLoad.startsWith('ok|')}; pass=${flagPass.raw.startsWith('ok|')}; close=${flagClose}; job=${flagState}`,
+    flagLoad.startsWith('ok|') && flagPass.raw.startsWith('ok|') && flagClose.startsWith('ok|') && flagState === 'batch:completed');
+  psql(`UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';`);
+
+  // 17. Use the real quote-section scheduler so the lifecycle proof has booking rows and siblings.
+  const bookedSprayed = ok(rpc(USERS.admin,
+    `public.create_job_from_quote_section('${X.quote}'::uuid,'${X.quoteSprayedSection}'::uuid,'${USERS.admin}'::uuid,'fw22-booked-sprayed')`, { commit: true }),
+    'sprayed quote booking');
+  const bookedUnsprayed = ok(rpc(USERS.admin,
+    `public.create_job_from_quote_section('${X.quote}'::uuid,'${X.quoteUnsprayedSection}'::uuid,'${USERS.admin}'::uuid,'fw22-booked-unsprayed')`, { commit: true }),
+    'unsprayed quote booking');
+  psql(`UPDATE public.jobs SET applicator_id='${FIELD_APP}',vehicle_id='${X.vehicle}' WHERE id IN ('${bookedSprayed.job_id}','${bookedUnsprayed.job_id}');
+    INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${bookedSprayed.job_id}','${X.fieldClean}',10,0);
+    SELECT public._sync_job_holds('${bookedSprayed.job_id}'::uuid,'${USERS.admin}'::uuid);
+    SELECT public._sync_job_holds('${bookedUnsprayed.job_id}'::uuid,'${USERS.admin}'::uuid);`);
+  const bookingJobs = `'${bookedSprayed.job_id}','${bookedUnsprayed.job_id}'`;
+  const bookingSnapshot = () => scalar(`SELECT jsonb_build_object(
+      'draws',COALESCE((SELECT jsonb_agg(to_jsonb(d) ORDER BY d.job_id,d.product_id) FROM public.job_product_draws d WHERE d.job_id IN (${bookingJobs})),'[]'::jsonb),
+      'holds',COALESCE((SELECT jsonb_agg(to_jsonb(h) ORDER BY h.source_id,h.id) FROM public.inventory_holds h WHERE h.source_id IN (${bookingJobs}) AND h.hold_type='job'),'[]'::jsonb),
+      'siblings',COALESCE((SELECT jsonb_agg(jsonb_build_object('job_id',j.id,'status',j.status,'draw_count',
+        (SELECT count(*) FROM public.job_product_draws d WHERE d.job_id=j.id),'active_hold_count',
+        (SELECT count(*) FROM public.inventory_holds h WHERE h.source_id=j.id AND h.hold_type='job' AND h.is_active)) ORDER BY j.id)
+        FROM public.jobs j WHERE j.quote_id='${X.quote}'),'[]'::jsonb))::text;`);
+  const bookingBefore = bookingSnapshot();
+  const bookingBeforeCounts = scalar(`SELECT (SELECT count(*) FROM public.job_product_draws WHERE job_id IN (${bookingJobs}))||':'||
+    (SELECT count(*) FROM public.inventory_holds WHERE source_id IN (${bookingJobs}) AND hold_type='job')`);
+  const bookedLine = scalar(`SELECT id::text FROM public.job_chemicals WHERE job_id='${bookedSprayed.job_id}' AND product_id='${X.productX}' ORDER BY sort_order LIMIT 1;`);
+  const bookedLoad = rpc(USERS.admin, `public.confirm_field_load('${X.loadBooking}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,0,'ran_dry',
+    ARRAY['${bookedSprayed.job_id}'::uuid],${q(JSON.stringify([c(X.productX,5,'gal',bookedSprayed.job_id,bookedLine)]))}::jsonb,'fw22-booked-sprayed-load')`, { commit: true });
+  assert.ok(bookedLoad.startsWith('ok|'), bookedLoad);
+  const bookedPass = createOnePass(bookedSprayed.job_id, X.loadBooking, X.fieldClean, 10, 'fw22-booked-sprayed-pass');
+  const bookedClose = rpc(USERS.admin, `public.close_field_job('${bookedSprayed.job_id}'::uuid,'fw22-booked-sprayed-close')`, { commit: true });
+  const bookingAfterSprayed = bookingSnapshot();
+  const unsprayedLine = scalar(`SELECT id::text FROM public.job_chemicals WHERE job_id='${bookedUnsprayed.job_id}' AND product_id='${X.productX}' ORDER BY sort_order LIMIT 1;`);
+  const unsprayedBookedLoad = rpc(USERS.admin, `public.confirm_field_load('${X.loadBookingUnsprayed}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,NULL,NULL,
+    ARRAY['${bookedUnsprayed.job_id}'::uuid],${q(JSON.stringify([c(X.productX,5,'gal',bookedUnsprayed.job_id,unsprayedLine)]))}::jsonb,'fw22-booked-unsprayed-load')`, { commit: true });
+  assert.ok(unsprayedBookedLoad.startsWith('ok|'), unsprayedBookedLoad);
+  const unsprayedBookedEnd = rpc(USERS.admin, `public.end_field_job_unsprayed('${bookedUnsprayed.job_id}'::uuid,'booking rainout','fw22-booked-unsprayed-end')`, { commit: true });
+  const bookingAfterUnsprayed = bookingSnapshot();
+  caseResult(17, 'booking-linked hold/draw/sibling balance observation',
+    'real quote-section scheduled siblings have job draw and hold rows; capture full rows before, after sprayed close, and after unsprayed end for Taha comparison',
+    `jobs=${bookedSprayed.job_id}:${bookedUnsprayed.job_id}; before_counts=${bookingBeforeCounts}; before=${bookingBefore}; after_sprayed=${bookingAfterSprayed}; after_unsprayed=${bookingAfterUnsprayed}; pass=${bookedPass.raw}; close=${bookedClose}; rain_load=${unsprayedBookedLoad}; rain_end=${unsprayedBookedEnd}`,
+    bookedLoad.startsWith('ok|') && bookedPass.raw.startsWith('ok|') && bookedClose.startsWith('ok|')
+      && unsprayedBookedLoad.startsWith('ok|') && unsprayedBookedEnd.startsWith('ok|')
+      && bookingBeforeCounts.split(':').every((x) => Number(x) >= 2));
+
+  // 18. Real two-session RPC races. Each pair must terminate without a deadlock and leave whole state.
+  // same-key pass save race: replay is checked again after the sorted job lock.
+  const samePayload = passPayload({ field: X.fieldRace, acres: 2 });
+  const sameExpr = `SELECT public.save_field_work_pass('${X.raceSaveClose}'::uuid,${q(JSON.stringify(samePayload))}::jsonb,NULL,NULL,NULL,'fw22-same-key-race') INTO r;`;
+  const sameRace = await race(sameExpr, sameExpr, 'same-key');
+  const samePassCount = scalar(`SELECT count(*) FROM public.job_applied_records WHERE job_id='${X.raceSaveClose}';`);
+  const sameNotices = raceNotices(sameRace);
+  caseResult('18a', 'two sessions save the same pass key', 'both sessions succeed/replay one pass; no deadlock; one row and 2 acres',
+    `exit=${sameRace.map((x) => x.code)}; notices=${sameNotices}; rows=${samePassCount}; acres=${scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.raceSaveClose}';`)}`,
+    sameRace.every((x) => x.code === 0) && samePassCount === '1' && sameNotices.every((x) => x.startsWith('ok|')));
+
+  // Force and observe both lock orders: each first RPC holds its row locks until the competing session is waiting.
+  const saveFirstLoad = confirmLoad(X.raceSaveClose2, X.loadRaceSaveClose2, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(saveFirstLoad.startsWith('ok|'), saveFirstLoad);
+  const saveFirstBase = createOnePass(X.raceSaveClose2, X.loadRaceSaveClose2, X.fieldRace, 2, 'fw22-save-first-base');
+  assert.ok(saveFirstBase.raw.startsWith('ok|'), saveFirstBase.raw);
+  const saveFirstPayload = passPayload({ field: X.fieldRace, acres: 1, at: DATE2, segments: [saveSegment(X.loadRaceSaveClose2, 1)] });
+  const saveFirstExpr = `SELECT public.save_field_work_pass('${X.raceSaveClose2}'::uuid,${q(JSON.stringify(saveFirstPayload))}::jsonb,NULL,NULL,NULL,'fw22-save-first-race') INTO r;`;
+  const closeAfterSaveExpr = `SELECT public.close_field_job('${X.raceSaveClose2}'::uuid,'fw22-close-after-save-race') INTO r;`;
+  const saveFirstRace = await raceInOrder(saveFirstExpr, closeAfterSaveExpr, 'save-before-close');
+  const saveFirstNotices = raceNotices(saveFirstRace.results);
+  const saveFirstFinal = scalar(`SELECT (SELECT status FROM public.jobs WHERE id='${X.raceSaveClose2}')||':'||
+    (SELECT count(*)||':'||COALESCE(sum(applied_acres),0) FROM public.job_applied_records WHERE job_id='${X.raceSaveClose2}' AND review_decision IS DISTINCT FROM 'removed')||':'||
+    (SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${X.raceSaveClose2}' AND job_applied_record_id IS NOT NULL);`);
+
+  const closeFirstLoad = confirmLoad(X.raceSaveClose3, X.loadRaceSaveClose3, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(closeFirstLoad.startsWith('ok|'), closeFirstLoad);
+  const closeFirstBase = createOnePass(X.raceSaveClose3, X.loadRaceSaveClose3, X.fieldRace, 2, 'fw22-close-first-base');
+  assert.ok(closeFirstBase.raw.startsWith('ok|'), closeFirstBase.raw);
+  const closeFirstExpr = `SELECT public.close_field_job('${X.raceSaveClose3}'::uuid,'fw22-close-first-race') INTO r;`;
+  const saveAfterClosePayload = passPayload({ field: X.fieldRace, acres: 1, at: DATE2, segments: [saveSegment(X.loadRaceSaveClose3, 1)] });
+  const saveAfterCloseExpr = `SELECT public.save_field_work_pass('${X.raceSaveClose3}'::uuid,${q(JSON.stringify(saveAfterClosePayload))}::jsonb,NULL,NULL,NULL,'fw22-save-after-close-race') INTO r;`;
+  const closeFirstRace = await raceInOrder(closeFirstExpr, saveAfterCloseExpr, 'close-before-save');
+  const closeFirstNotices = raceNotices(closeFirstRace.results);
+  const closeFirstFinal = scalar(`SELECT (SELECT status FROM public.jobs WHERE id='${X.raceSaveClose3}')||':'||
+    (SELECT count(*)||':'||COALESCE(sum(applied_acres),0) FROM public.job_applied_records WHERE job_id='${X.raceSaveClose3}' AND review_decision IS DISTINCT FROM 'removed')||':'||
+    (SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${X.raceSaveClose3}' AND job_applied_record_id IS NOT NULL);`);
+  const bothOrderResults = [...saveFirstRace.results, ...closeFirstRace.results];
+  caseResult('18b', 'pass save races with office close in both lock orders',
+    'save-first: waiting close sees 2 whole passes and creates 2 legal rows; close-first: waiting save is refused and the base pass has 1 legal row; both sessions observe the lock and no deadlock occurs',
+    `save_first=${saveFirstFinal}; held=${saveFirstRace.firstHeldLocks}; waited=${saveFirstRace.secondWaitedForLock}; notices=${saveFirstNotices}; close_first=${closeFirstFinal}; held=${closeFirstRace.firstHeldLocks}; waited=${closeFirstRace.secondWaitedForLock}; notices=${closeFirstNotices}`,
+    bothOrderResults.every((x) => x.code === 0) && saveFirstRace.firstHeldLocks && saveFirstRace.secondWaitedForLock
+      && closeFirstRace.firstHeldLocks && closeFirstRace.secondWaitedForLock
+      && !raceNotices(bothOrderResults).some((x) => x.includes('deadlock'))
+      && saveFirstNotices.every((x) => x.startsWith('ok|')) && saveFirstFinal === 'completed:2:3:2'
+      && closeFirstFinal === 'completed:1:2:1' && closeFirstNotices[0].startsWith('ok|')
+      && closeFirstNotices[1].includes('FIELD_WORK_JOB_CLOSED'));
+
+  // pass save vs correction: correction may win, then stale observed revision refuses; otherwise segment remains r1.
+  const corrLoad = confirmLoad(X.raceCorrect, X.loadRaceCorrect, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(corrLoad.startsWith('ok|'), corrLoad);
+  const r1 = revision(X.loadRaceCorrect);
+  const racePass = passPayload({ field: X.fieldRace, acres: 2, segments: [{ load_id: X.loadRaceCorrect, sprayed_revision_id: r1, observed_revision_id: r1, applied_acres: 2 }] });
+  const passRaceExpr = `SELECT public.save_field_work_pass('${X.raceCorrect}'::uuid,${q(JSON.stringify(racePass))}::jsonb,NULL,NULL,NULL,'fw22-pass-correct-race') INTO r;`;
+  const correctExpr = `SELECT public.correct_field_load('${X.loadRaceCorrect}'::uuid,'${r1}'::uuid,'race correction',${q(JSON.stringify([c(X.productX,2,'gal',X.raceCorrect)]))}::jsonb,'fw22-correct-pass-race') INTO r;`;
+  const passCorrectRace = await race(passRaceExpr, correctExpr, 'pass-correct');
+  const passCorrectNotices = raceNotices(passCorrectRace);
+  const raceSeg = scalar(`SELECT count(*)||':'||COALESCE(bool_and(sprayed_revision_id='${r1}'::uuid),true)::text FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id IN (SELECT id FROM public.job_applied_records WHERE job_id='${X.raceCorrect}');`);
+  caseResult('18c', 'pass save races with load correction', 'two real RPC sessions serialize; pass is either saved against r1 or refused stale; if saved its sprayed revision remains r1',
+    `exit=${passCorrectRace.map((x) => x.code)}; notices=${passCorrectNotices}; segment=${raceSeg}; current=${revision(X.loadRaceCorrect)}`,
+    passCorrectRace.every((x) => x.code === 0) && !raceNotices(passCorrectRace).some((x) => x.includes('deadlock'))
+      && passCorrectNotices[1].startsWith('ok|')
+      && (passCorrectNotices[0].startsWith('ok|') || passCorrectNotices[0].includes('FIELD_LOAD_CHANGED'))
+      && (raceSeg === '0:true' || raceSeg === '1:true'));
+
+  // close vs first load confirm; close vs leftover; close vs Job done.
+  const confirmExpr = `SELECT public.confirm_field_load('${X.loadRaceConfirm}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,0,'ran_dry',ARRAY['${X.raceConfirm}'::uuid],${q(JSON.stringify([c(X.productX,1,'gal',X.raceConfirm)]))}::jsonb,'fw22-first-load-race') INTO r;`;
+  const missingClose = `SELECT public.close_field_job('${X.raceConfirm}'::uuid,'fw22-first-load-close') INTO r;`;
+  const firstLoadRace = await race(confirmExpr, missingClose, 'confirm-close');
+  const firstLoadNotices = raceNotices(firstLoadRace);
+  const confirmState = scalar(`SELECT status||':'||(SELECT count(*) FROM public.field_load_jobs WHERE job_id='${X.raceConfirm}') FROM public.jobs WHERE id='${X.raceConfirm}';`);
+  caseResult('18d', 'close races with first load confirm', 'no deadlock; confirmation links one load and close refuses missing field/pass or serializes after it',
+    `exit=${firstLoadRace.map((x) => x.code)}; notices=${firstLoadNotices}; state=${confirmState}`,
+    firstLoadRace.every((x) => x.code === 0) && !firstLoadNotices.some((x) => x.includes('deadlock'))
+      && firstLoadNotices[0].startsWith('ok|') && firstLoadNotices[1].includes('FIELD_JOB_CLOSE_MISSING_FIELD')
+      && confirmState === 'in_progress:1');
+
+  const leftLoad = confirmLoad(X.raceLeftover, X.loadRaceLeftover, { product: X.productX, amount: 1, finished: 10, leftover: null, disposition: null });
+  assert.ok(leftLoad.startsWith('ok|'), leftLoad);
+  const leftRev = revision(X.loadRaceLeftover);
+  const leftPass = createOnePass(X.raceLeftover, X.loadRaceLeftover, X.fieldRace, 2, 'fw22-close-left-base');
+  const leftoverExpr = `SELECT public.record_field_load_leftover('${X.loadRaceLeftover}'::uuid,'${leftRev}'::uuid,0,'ran_dry','fw22-leftover-race') INTO r;`;
+  const closeLeftExpr = `SELECT public.close_field_job('${X.raceLeftover}'::uuid,'fw22-leftover-close') INTO r;`;
+  const closeLeftRace = await race(leftoverExpr, closeLeftExpr, 'leftover-close');
+  const leftoverCloseNotices = raceNotices(closeLeftRace);
+  const leftFinal = scalar(`SELECT j.status||':'||COALESCE(l.leftover_disposition,'NULL') FROM public.jobs j CROSS JOIN public.field_loads l WHERE j.id='${X.raceLeftover}' AND l.id='${X.loadRaceLeftover}';`);
+  const leftLegalRows = scalar(`SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${X.raceLeftover}' AND job_applied_record_id IS NOT NULL;`);
+  caseResult('18e', 'close races with leftover disposition', 'no deadlock; leftover write and close serialize; close succeeds only after current revision settled',
+    `exit=${closeLeftRace.map((x) => x.code)}; notices=${leftoverCloseNotices}; final=${leftFinal}; legal=${leftLegalRows}`,
+    closeLeftRace.every((x) => x.code === 0) && !raceNotices(closeLeftRace).some((x) => x.includes('deadlock'))
+      && leftoverCloseNotices[0].startsWith('ok|')
+      && (leftoverCloseNotices[1].startsWith('ok|') || leftoverCloseNotices[1].includes('FIELD_JOB_CLOSE_LEFTOVER_REQUIRED'))
+      && ['completed:ran_dry','in_progress:ran_dry'].includes(leftFinal)
+      && (leftFinal.startsWith('completed:') ? leftLegalRows === '1' : leftLegalRows === '0'));
+
+  const doneLoad = confirmLoad(X.raceDone, X.loadRaceDone, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(doneLoad.startsWith('ok|'), doneLoad);
+  const donePass = createOnePass(X.raceDone, X.loadRaceDone, X.fieldRace, 10, 'fw22-close-done-base');
+  const closeDoneExpr = `SELECT public.close_field_job('${X.raceDone}'::uuid,'fw22-close-done-close') INTO r;`;
+  const markExpr = `SELECT public.set_field_job_done('${X.raceDone}'::uuid,true,'fw22-close-done-mark') INTO r;`;
+  const closeDoneRace = await race(closeDoneExpr, markExpr, 'close-done');
+  const closeDoneNotices = raceNotices(closeDoneRace);
+  const doneFinal = scalar(`SELECT status||':'||(field_work_done_at IS NOT NULL)::text FROM public.jobs WHERE id='${X.raceDone}';`);
+  caseResult('18f', 'close races with Job done marker', 'no deadlock; completed close wins or done marker precedes close; final batch state is whole',
+    `exit=${closeDoneRace.map((x) => x.code)}; notices=${closeDoneNotices}; final=${doneFinal}`,
+    closeDoneRace.every((x) => x.code === 0) && !closeDoneNotices.some((x) => x.includes('deadlock'))
+      && closeDoneNotices[0].startsWith('ok|')
+      && (closeDoneNotices[1].startsWith('ok|') || closeDoneNotices[1].includes('FIELD_WORK_JOB_CLOSED'))
+      && doneFinal.startsWith('completed:'));
+
+  // Pass versus cancellation: either the work wins and blocks cancel, or cancel wins and blocks work.
+  const cancelPassPayload = passPayload({ field: X.fieldRace, acres: 1 });
+  const cancelPassExpr = `SELECT public.save_field_work_pass('${X.raceCancel}'::uuid,${q(JSON.stringify(cancelPassPayload))}::jsonb,NULL,NULL,NULL,'fw22-pass-cancel-race') INTO r;`;
+  const cancelExpr = `SELECT public.edit_jobs(ARRAY['${X.raceCancel}'::uuid],NULL,'cancel',auth.uid(),'fw22-pass-cancel-job') INTO r;`;
+  const passCancelRace = await race(cancelPassExpr, cancelExpr, 'pass-cancel');
+  const passCancelNotices = raceNotices(passCancelRace);
+  const cancelState = scalar(`SELECT status||':'||(SELECT count(*) FROM public.job_applied_records WHERE job_id='${X.raceCancel}') FROM public.jobs WHERE id='${X.raceCancel}';`);
+  caseResult('18g', 'pass races with cancel', 'no deadlock; saved pass blocks cancellation or cancellation blocks pass; no half-written row',
+    `exit=${passCancelRace.map((x) => x.code)}; notices=${passCancelNotices}; final=${cancelState}`,
+    passCancelRace.every((x) => x.code === 0) && !passCancelNotices.some((x) => x.includes('deadlock'))
+      && ((passCancelNotices[0].startsWith('ok|') && passCancelNotices[1].includes('JOB_HAS_FIELD_WORK'))
+        || (passCancelNotices[0].includes('FIELD_WORK_JOB_CLOSED') && passCancelNotices[1].startsWith('ok|')))
+      && (cancelState === 'in_progress:1' || cancelState === 'cancelled:0'));
+
+  const deleteExpr = (job) => `SELECT public.edit_jobs(ARRAY['${job}'::uuid],NULL,'delete',auth.uid(),${q(`fw22-pass-delete-job-${job}`)}) INTO r;`;
+  const saveDeletePassExpr = (job, key) => `SELECT public.save_field_work_pass('${job}'::uuid,${q(JSON.stringify(passPayload({ field: X.fieldRace, acres: 1 })))}::jsonb,NULL,NULL,NULL,'${key}') INTO r;`;
+  const saveDeleteFirstRace = await raceInOrder(saveDeletePassExpr(X.raceDelete, 'fw22-pass-delete-pass-first'), deleteExpr(X.raceDelete), 'pass-before-delete');
+  const saveDeleteFirstResults = saveDeleteFirstRace.results;
+  const saveDeleteFirstNotices = raceNotices(saveDeleteFirstResults);
+  const saveDeleteFirstState = scalar(`SELECT status||':'||(SELECT count(*) FROM public.job_applied_records WHERE job_id='${X.raceDelete}') FROM public.jobs WHERE id='${X.raceDelete}';`);
+  const deleteSaveFirstRace = await raceInOrder(deleteExpr(X.raceDeleteFirst), saveDeletePassExpr(X.raceDeleteFirst, 'fw22-pass-delete-delete-first'), 'delete-before-pass');
+  const deleteSaveFirstResults = deleteSaveFirstRace.results;
+  const deleteSaveFirstNotices = raceNotices(deleteSaveFirstResults);
+  const deleteSaveFirstState = scalar(`SELECT (deleted_at IS NOT NULL)::text||':'||(SELECT count(*) FROM public.job_applied_records WHERE job_id='${X.raceDeleteFirst}') FROM public.jobs WHERE id='${X.raceDeleteFirst}';`);
+  const deleteRaceWhole = saveDeleteFirstResults.every((x) => x.code === 0) && deleteSaveFirstResults.every((x) => x.code === 0)
+    && saveDeleteFirstRace.firstHeldLocks && saveDeleteFirstRace.secondWaitedForLock
+    && deleteSaveFirstRace.firstHeldLocks && deleteSaveFirstRace.secondWaitedForLock
+    && ![...saveDeleteFirstNotices, ...deleteSaveFirstNotices].some((x) => x.includes('deadlock'))
+    && saveDeleteFirstNotices[0].startsWith('ok|') && saveDeleteFirstNotices[1].includes('JOB_HAS_FIELD_WORK')
+    && saveDeleteFirstState === 'in_progress:1'
+    && deleteSaveFirstNotices[0].startsWith('ok|') && deleteSaveFirstNotices[1].includes('FIELD_WORK_JOB_NOT_FOUND')
+    && deleteSaveFirstState === 'true:0';
+  caseResult('18g-delete', 'pass races with delete in both lock orders', 'no deadlock; pass-first preserves one whole pass and refuses delete; delete-first removes the job and refuses the pass',
+    `pass_first=${saveDeleteFirstNotices}; state=${saveDeleteFirstState}; delete_first=${deleteSaveFirstNotices}; state=${deleteSaveFirstState}; locks=${saveDeleteFirstRace.firstHeldLocks}/${saveDeleteFirstRace.secondWaitedForLock},${deleteSaveFirstRace.firstHeldLocks}/${deleteSaveFirstRace.secondWaitedForLock}`,
+    deleteRaceWhole);
+
+  // Shared load race: one pass on X versus close Y locks both jobs in sorted order before load.
+  const sharedLoad = rpc(USERS.admin, `public.confirm_field_load('${X.loadRaceShared}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,0,'ran_dry',ARRAY['${X.raceSharedA}'::uuid,'${X.raceSharedB}'::uuid],${q(JSON.stringify([c(X.productX,1,'gal',X.raceSharedA)]))}::jsonb,'fw22-shared-load')`, { commit: true });
+  assert.ok(sharedLoad.startsWith('ok|'), sharedLoad);
+  const sharedPassY = createOnePass(X.raceSharedB, X.loadRaceShared, X.fieldClean, 10, 'fw22-shared-y-base');
+  const sharedPassExpr = `SELECT public.save_field_work_pass('${X.raceSharedA}'::uuid,${q(JSON.stringify(passPayload({ field: X.fieldRace, acres: 1, segments: [saveSegment(X.loadRaceShared,1)] })))}::jsonb,NULL,NULL,NULL,'fw22-shared-pass-race') INTO r;`;
+  const sharedCloseExpr = `SELECT public.close_field_job('${X.raceSharedB}'::uuid,'fw22-shared-close-race') INTO r;`;
+  const sharedRace = await race(sharedPassExpr, sharedCloseExpr, 'shared-pass-close');
+  const sharedFinal = scalar(`SELECT (SELECT status FROM public.jobs WHERE id='${X.raceSharedA}')||':'||(SELECT status FROM public.jobs WHERE id='${X.raceSharedB}')||':'||(SELECT count(*) FROM public.job_applied_record_segments WHERE load_id='${X.loadRaceShared}');`);
+  caseResult('18h', 'shared-load pass on X races with close on Y', 'no deadlock; sorted lock set; X pass stays whole and Y either completes or remains open with whole pass',
+    `exit=${sharedRace.map((x) => x.code)}; notices=${raceNotices(sharedRace)}; passY=${sharedPassY.raw}; final=${sharedFinal}`,
+    sharedRace.every((x) => x.code === 0) && !raceNotices(sharedRace).some((x) => x.includes('deadlock'))
+      && sharedFinal === 'in_progress:completed:2');
+
+  // Close vs legacy at_completion complete_job (same record-number advisory lock, no Taha function edits).
+  const legacyJob = u('ef');
+  const legacyLoad = confirmLoad(X.raceLegacy, X.loadRaceLegacy, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(legacyLoad.startsWith('ok|'), legacyLoad);
+  const legacyPass = createOnePass(X.raceLegacy, X.loadRaceLegacy, X.fieldRace, 2, 'fw22-legacy-close-base');
+  const legacyCompleteExpr = `SELECT public.complete_job('${legacyJob}'::uuid,'{}'::jsonb,'${USERS.admin}'::uuid,'fw22-legacy-complete-race') INTO r;`;
+  const closeLegacyExpr = `SELECT public.close_field_job('${X.raceLegacy}'::uuid,'fw22-close-legacy-race') INTO r;`;
+  const closeLegacyRace = await race(closeLegacyExpr, legacyCompleteExpr, 'close-legacy-complete');
+  const legacyState = scalar(`SELECT status FROM public.jobs WHERE id='${legacyJob}';`);
+  const batchCloseState = scalar(`SELECT (SELECT status FROM public.jobs WHERE id='${X.raceLegacy}')||':'||
+    (SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${X.raceLegacy}' AND job_applied_record_id IS NOT NULL);`);
+  const closeLegacyNotices = raceNotices(closeLegacyRace);
+  caseResult('18i', 'field close races with legacy complete_job record-number lock', 'both requests finish without deadlock; at_completion job still completes on legacy writer',
+    `exit=${closeLegacyRace.map((x) => x.code)}; notices=${closeLegacyNotices}; batch=${batchCloseState}; legacy=${legacyState}`,
+    closeLegacyRace.every((x) => x.code === 0) && !closeLegacyNotices.some((x) => x.includes('deadlock'))
+      && closeLegacyNotices.every((x) => x.startsWith('ok|')) && batchCloseState === 'completed:1' && legacyState === 'completed');
+
+  // Re-check settlements 1-6, 8-11, 15-24. Expectations are contract/scenario values.
+  const oneChild = scalar(`SELECT count(*) FROM public.job_applied_record_fields WHERE application_record_id='${passA.result.record_id}';`);
+  const oneChildDirect = statementProbe(USERS.admin,
+    `DELETE FROM public.job_applied_record_fields WHERE application_record_id='${passA.result.record_id}'`, 'FIELD_WORK_RPC_REQUIRED');
+  const cascadePass = createPass(X.cascade, null, 0, [], 'fw22-cascade-zero-note', USERS.admin, { note: '[UNDO] zero-acre note-only entry' });
+  assert.ok(cascadePass.raw.startsWith('ok|'), cascadePass.raw);
+  const cascadeJar = cascadePass.result.record_id;
+  const legacyMoveJar = u('f18');
+  psql(`INSERT INTO public.job_applied_records(id,job_id,applicator_id,application_date,applied_acres,created_by)
+      VALUES ('${legacyMoveJar}','${u('ef')}','${FIELD_APP}',current_date,0,'${USERS.admin}');
+    INSERT INTO public.job_applied_record_fields(application_record_id,field_id,applied_acres)
+      VALUES ('${legacyMoveJar}','${X.fieldCascade}',0);`);
+  const oldParentMove = statementProbe(USERS.admin,
+    `UPDATE public.job_applied_records SET job_id='${u('ef')}' WHERE id='${passA.result.record_id}'`, 'FIELD_WORK_RPC_REQUIRED');
+  const newParentMove = statementProbe(USERS.admin,
+    `UPDATE public.job_applied_records SET job_id='${X.flagOff}' WHERE id='${legacyMoveJar}'`, 'FIELD_WORK_RPC_REQUIRED');
+  const cascadeDelete = psql(`DELETE FROM public.jobs WHERE id='${X.cascade}';`, { allowFailure: true });
+  const cascadeRows = scalar(`SELECT (SELECT count(*) FROM public.job_applied_records WHERE id='${cascadeJar}')||':'||
+    (SELECT count(*) FROM public.job_applied_record_fields WHERE application_record_id='${cascadeJar}');`);
+  caseResult('S1+S19', 'one-child invariant, both-parent guard and parentless cascade',
+    'one JARF exists; direct batch child delete and OLD/NEW batch-parent moves refuse; zero-acre batch parent cascade is not blocked',
+    `children=${oneChild}; direct_delete=${oneChildDirect}; old_move=${oldParentMove}; new_move=${newParentMove}; cascade_exit=${cascadeDelete.status}; cascade_rows=${cascadeRows}`,
+    oneChild === '1' && oneChildDirect.includes('FIELD_WORK_RPC_REQUIRED') && oldParentMove.includes('FIELD_WORK_RPC_REQUIRED')
+      && newParentMove.includes('FIELD_WORK_RPC_REQUIRED') && cascadeDelete.status === 0 && cascadeRows === '0:0');
+
+  const recompute = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.duplicate}';`);
+  caseResult('S2', 'review recomputes stored applied acres', 'remove, clear and keep immediately set the stored duplicate-job total to 49, 98 and 98',
+    `duplicate_job=${recompute}; removed=${removedTotal}; cleared=${clearedTotal}; kept=${keptState}`,
+    recompute === '98' && removedTotal === '49' && clearedTotal === '98' && keptState === '98:kept:4');
+
+  const scopedProof = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.s4b}'::uuid,'${X.customer}'::uuid)`), 'S3 batch proof reader');
+  const proofB = scopedProof.fields.find((f) => f.field_id === X.fieldB);
+  const extraProof = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.extras}'::uuid,'${X.thirdCustomer}'::uuid)`), 'named extra proof for stored payer');
+  const otherExtraProof = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.extras}'::uuid,'${X.customer}'::uuid)`), 'named extra proof for other payer');
+  caseResult('S3', 'batch customer proof uses recorded acres and stored extra-field payer',
+    'S4b field B=110 recorded acres; the no-split extra appears to its spray-date fallback payer (field owner), not another payer; no planned-acre fallback',
+    `fieldB=${JSON.stringify(proofB)}; stored_payer=${JSON.stringify(extraProof.fields)}; other_payer=${JSON.stringify(otherExtraProof.fields)}`,
+    proofB?.acres === 110 && extraProof.fields.some((f) => f.field_id === X.fieldExtraEligible && f.acres === 2)
+      && !otherExtraProof.fields.some((f) => f.field_id === X.fieldExtraEligible)
+      && !extraProof.fields.some((f) => f.field_id === X.fieldExtraIneligible));
+
+  const versionA = scalar(`SELECT entry_version FROM public.job_applied_records WHERE id='${passA.result.record_id}';`);
+  const retryVersionNow = scalar(`SELECT entry_version FROM public.job_applied_records WHERE id='${retryResult.record_id}';`);
+  const linkVersion = scalar(`SELECT entry_version FROM public.job_applied_records WHERE id='${notePass.result.record_id}';`);
+  const reviewRows = scalar(`SELECT count(*) FROM public.job_applied_record_reviews WHERE application_record_id='${d2.result.record_id}';`);
+  caseResult('S4', 'versioned save, office link, and append-only review history',
+    'edited save, office link and each review bump the version; remove/clear/keep leave 3 append-only events; history writes are denied and trigger-protected',
+    `S4b_version=${versionA}; edited_retry_version=${retryVersionNow}; linked_note_version=${linkVersion}; duplicate_history=${reviewRows}; authenticated_direct_edit=${historyEdit}; owner_guard_edit=${historyGuardEdit}`,
+    versionA === '1' && retryVersionNow === '2' && linkVersion === '2' && reviewRows === '3'
+      && historyEdit.includes('permission denied for table job_applied_record_reviews')
+      && historyGuardEdit.includes('FIELD_WORK_REVIEW_HISTORY_APPEND_ONLY'));
+
+  const loadAddJob = doneBooking.job_id;
+  const addLoad = rpc(USERS.admin, `public.add_to_field_load('${X.loadJobDone}'::uuid,'${revision(X.loadJobDone)}'::uuid,${q(JSON.stringify([c(X.productY,1,'gal',loadAddJob)]))}::jsonb,'fw22-load-add-snapshot')`, { commit: true });
+  const loadAddSnapshot = scalar(`SELECT source||':'||customer_tier||':'||unit_price_cents FROM public.field_job_price_snapshots WHERE job_id='${loadAddJob}' AND product_id='${X.productY}';`);
+  caseResult('S5', 'load-add substitute captures customer-tier cents at confirmation',
+    'non-recipe product on a load add creates one source=load_add snapshot at tier 2 price 2002 cents',
+    `add=${addLoad}; snapshot=${loadAddSnapshot}`,
+    addLoad.startsWith('ok|') && loadAddSnapshot === 'load_add:2:2002');
+
+  const captureDate = scalar(`SELECT field_price_captured_on::text FROM public.jobs WHERE id='${X.s4b}';`);
+  psql(`DO $pricing$
+    DECLARE v_admin uuid := '${USERS.admin}'; v_pricing jsonb;
+    BEGIN
+      PERFORM set_config('request.jwt.claims',json_build_object('sub',v_admin,'role','authenticated')::text,true);
+      PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
+      v_pricing := public.preview_product_pricing_changes('product_page',NULL,jsonb_build_array(
+        jsonb_build_object('product_id','${X.productX}','row_version',(SELECT pricing_version FROM public.products WHERE id='${X.productX}'),
+          'pricing_mode','price_driven','new_cost','5.00','tier1_price','99.99','tier2_price','99.99','tier3_price','99.99'),
+        jsonb_build_object('product_id','${X.productY}','row_version',(SELECT pricing_version FROM public.products WHERE id='${X.productY}'),
+          'pricing_mode','price_driven','new_cost','5.00','tier1_price','99.99','tier2_price','99.99','tier3_price','99.99')
+      ),v_admin,'fw22-catalog-price-preview');
+      IF v_pricing->>'status' <> 'previewed' OR v_pricing->>'apply_allowed' <> 'true' THEN
+        RAISE EXCEPTION 'catalog price fixture was not previewed: %',v_pricing;
+      END IF;
+      PERFORM public.apply_product_pricing_change_set((v_pricing->>'change_set_id')::uuid,
+        v_pricing->>'request_fingerprint',v_admin,'fw22-catalog-price-apply');
+    END $pricing$;`);
+  const snapXStable = scalar(`SELECT customer_tier||':'||unit_price_cents||':'||source FROM public.field_job_price_snapshots WHERE job_id='${X.s4b}' AND product_id='${X.productX}';`);
+  const snapYStable = scalar(`SELECT customer_tier||':'||unit_price_cents||':'||source FROM public.field_job_price_snapshots WHERE job_id='${X.s4b}' AND product_id='${X.productY}';`);
+  caseResult('S6', 'first-spray selected prices remain frozen in integer cents',
+    'tier 2 X=2345 cents and Y=2002 cents are captured once with a date and survive later catalog edits',
+    `captured_on=${captureDate}; X=${snapXStable}; Y=${snapYStable}; edited_catalog_tier2=9999`,
+    !!captureDate && snapXStable === '2:2345:first_spray' && snapYStable === '2:2002:first_spray');
+
+  const proofFullClosure = proofClosure.fields.find((f) => f.field_id === X.fieldFullClosure);
+  caseResult('S8', 'full closure can answer a field without a pass',
+    'full closure of the planned no-pass field reports 0 acres with source=closed while the sprayed field reports 69',
+    `no_pass_field=${JSON.stringify(proofFullClosure)}; closure_fields=${JSON.stringify(proofClosure.fields)}`,
+    proofFullClosure?.acres === 0 && proofFullClosure?.acres_source === 'closed'
+      && proofClosure.fields.some((f) => f.field_id === X.fieldClosure && f.acres === 69));
+
+  const outstandingWork = ok(rpc(USERS.admin, `public.get_field_job_work('${X.closure}'::uuid)`), 'outstanding state');
+  const latestClosureField = outstandingWork.fields.find((f) => f.field_id === X.fieldClosure);
+  caseResult('S9', 'latest-pass outstanding acres are distinct from closure',
+    'the latest pass reports 2 left, the newer office closure clears outstanding acres and close blockers',
+    `reported=${latestClosureField?.reported_acres_left}; open=${latestClosureField?.acres_left}; blockers=${JSON.stringify(outstandingWork.close_blockers)}`,
+    latestClosureField?.reported_acres_left === 2 && latestClosureField?.acres_left === 0 && outstandingWork.close_blockers.length === 0);
+
+  const activeExtra = scalar(`SELECT count(*) FROM public.job_applied_record_fields f JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE r.job_id='${X.extras}' AND f.extra_field AND r.review_decision IS DISTINCT FROM 'removed';`);
+  caseResult('S10', 'close scope includes planned fields and active named extras',
+    'the office close completed only after both the planned field and the eligible extra were represented by active passes',
+    `active_extras=${activeExtra}; proof_fields=${JSON.stringify(extraProof.fields)}; close=${extraClose}`,
+    Number(activeExtra) === 1 && extraProof.fields.some((f) => f.field_id === X.fieldExtraEligible && f.acres === 2));
+
+  const zeroClose = refuseRpc(USERS.admin, `public.close_field_job('${X.cancelLoad}'::uuid,'fw22-zero-close')`, 'FIELD_JOB_CLOSE_ZERO_ACRES');
+  caseResult('S11', 'ordinary close requires positive active sprayed acres',
+    'zero-acre work uses unsprayed end; unsprayed job has no legal row, legacy transfer refuses, and a no-load empty job cannot use ordinary close',
+    `unsprayed_records=${noRainRecords}; transfer=${legacyTransfer}; zero_close=${zeroClose}`,
+    noRainRecords === '0' && legacyTransfer.includes('BATCH') && zeroClose.includes('FIELD_JOB_CLOSE_ZERO_ACRES'));
+
+  const removedCorrectionState = scalar(`SELECT review_decision||':'||entry_version FROM public.job_applied_records WHERE id='${correctionPass.result.record_id}';`);
+  caseResult('S15', 'ever-linked state survives pass removal and correction',
+    'load remains ever-linked after its pass is removed; applicator remains refused; admin correction succeeds',
+    `ever_linked=${linkedEver}; removed_pass=${removedCorrectionState}; app_after_remove=${appAfterRemoval}; admin_after_remove=${adminAfterRemoval.startsWith('ok|')}; sprayed_revision=${sprayedStayed}`,
+    linkedEver === 'true' && removedCorrectionState === 'removed:2'
+      && appAfterRemoval.includes('FIELD_LOAD_LINKED_CORRECTION_ADMIN') && adminAfterRemoval.startsWith('ok|')
+      && sprayedStayed === correctionR1);
+
+  const s4bAmounts = legalBValues;
+  caseResult('S16', 'legal application rate derives amounts from the effective sprayed revision',
+    'S4b load ratios and carrier rate yield product X=10 gal and product Y=13.125 gal on the 110-acre pass',
+    `legal_products=${JSON.stringify(s4bAmounts)}; segments=${bSegments}; active_acres=${activeS4b}`,
+    JSON.stringify(s4bAmounts) === JSON.stringify([['[UNDO] Work Product X',10],['[UNDO] Work Product Y',13.125]])
+      && bSegments === '2:110' && activeS4b === '228');
+
+  const legalPassLinks = scalar(`SELECT count(*)||':'||count(DISTINCT job_applied_record_id)||':'||count(*) FILTER (WHERE job_applied_record_id IS NULL)
+    FROM public.application_records WHERE source_type='job' AND source_id='${X.s4b}';`);
+  caseResult('S17', 'each positive pass has one unique legal-record link',
+    'three active positive passes close to three unique legal rows and none has a null pass link',
+    `active_passes=3; linked_legal_rows=${legalPassLinks}; status=${closedS4b}`,
+    legalPassLinks === '3:3:0' && closedS4b === '3:completed');
+
+  caseResult('S18', 'legacy billing cannot transfer either completed batch path',
+    'legacy transfer refuses both sprayed and unsprayed completed batch jobs; 2.1 direct blend-ticket invoice gate remains covered by its unchanged prover',
+    `sprayed_transfer=${sprayedTransfer}; unsprayed_transfer=${legacyTransfer}`,
+    sprayedTransfer.includes('BATCH') && legacyTransfer.includes('BATCH'));
+
+  const doneReplayInput = savePass(X.s4b, passA.payload, 'fw22-s4b-a');
+  psql(`UPDATE public.jobs SET completed_at=now()-interval '6 days' WHERE id='${X.s4b}';`);
+  const closedReplay = rpc(FIELD_APP, doneReplayInput);
+  const wrongActorReplay = refuseRpc(USERS.admin, doneReplayInput);
+  const closedReplayRows = scalar(`SELECT count(*) FROM public.job_applied_records WHERE job_id='${X.s4b}';`);
+  caseResult('S20', 'receipt replay requires its actor and current seven-day read scope',
+    'same applicator can replay its exact pass receipt six days after close; another actor is refused; no duplicate pass appears',
+    `same_actor_replay_equal=${closedReplay === passA.raw}; other_actor=${wrongActorReplay}; rows=${closedReplayRows}`,
+    closedReplay === passA.raw && !wrongActorReplay.startsWith('ok|') && closedReplayRows === '3');
+
+  caseResult('S21', 'concurrent identical requests replay after the sorted job lock',
+    'two real sessions using the same actor and key return success and create one two-acre pass',
+    `notices=${sameNotices}; sessions=${sameRace.map((x) => x.code)}; rows=${samePassCount}; acres=${scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.raceSaveClose}';`)}`,
+    sameRace.every((x) => x.code === 0) && samePassCount === '1' && sameNotices.every((x) => x.startsWith('ok|')));
+
+  caseResult('S22', 'shared-load writers lock all jobs and loads in sorted order',
+    'shared-load pass on X races close on Y with no deadlock; X remains open, Y closes, and both whole segments persist',
+    `sessions=${sharedRace.map((x) => x.code)}; notices=${raceNotices(sharedRace)}; final=${sharedFinal}`,
+    sharedRace.every((x) => x.code === 0) && !raceNotices(sharedRace).some((x) => x.includes('deadlock'))
+      && sharedFinal === 'in_progress:completed:2');
+
+  caseResult('S23', 'real booking hold, draw and sibling balances are captured',
+    'quote-section scheduler produces sibling jobs with draw and hold rows; actual rows are recorded before, after sprayed close and after unsprayed end for Taha comparison',
+    `jobs=${bookedSprayed.job_id}:${bookedUnsprayed.job_id}; before_counts=${bookingBeforeCounts}; before=${bookingBefore}; after_sprayed=${bookingAfterSprayed}; after_unsprayed=${bookingAfterUnsprayed}`,
+    bookedClose.startsWith('ok|') && unsprayedBookedEnd.startsWith('ok|')
+      && bookingBeforeCounts.split(':').every((x) => Number(x) >= 2));
+
+  const legalProduct = scalar(`SELECT product_data->0->>'epa_registration' FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
+  const previewProduct = scalarRpc(USERS.admin, `SELECT public.get_field_spray_record('${X.clean}'::uuid,'${X.fieldClean}'::uuid)->0->'product_data'->0->>'epa_registration'`);
+  psql(`UPDATE public.products SET epa_registration='123456-78901' WHERE id='${X.productX}';`);
+  const catalogProduct = scalar(`SELECT epa_registration FROM public.products WHERE id='${X.productX}';`);
+  const legalAfterCatalogEdit = scalar(`SELECT product_data->0->>'epa_registration' FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
+  caseResult('S24', 'EPA preview matches close-time legal record and remains frozen',
+    'preview and legal record show EPA-X at close; changing the catalog to a valid new EPA number leaves the legal record EPA-X',
+    `preview=${previewProduct}; legal=${legalProduct}; catalog_after=${catalogProduct}; after_edit=${legalAfterCatalogEdit}`,
+    previewProduct === 'EPA-X' && legalProduct === 'EPA-X' && catalogProduct === '123456-78901' && legalAfterCatalogEdit === 'EPA-X');
+}
+
+let created = false;
+try {
+  mkdirSync(PROOF_DIR, { recursive: true });
+  say(`FIELD_WORK_ENTRIES_PROOF_START migration=${CANDIDATE} sha256=${HASH} container=${NAME}`);
+  await prove();
+  for (const item of CASES) assert.ok(item.pass, `case ${item.number} failed`);
+  say(`FIELD_WORK_ENTRIES_PROOF_PASS cases=${CASES.length} sha256=${HASH}`);
+} catch (error) {
+  say(`FIELD_WORK_ENTRIES_PROOF_FAIL ${error?.stack ?? error}`);
+  process.exitCode = 1;
+} finally {
+  try { removeContainer(); } catch (error) { say(`CONTAINER_CLEANUP_FAIL ${error?.message ?? error}`); process.exitCode = 1; }
+  const results = `# Field work entries proof results\n\n| Case | Expected | Observed | Result |\n|---|---|---|---|\n${CASES.map((x) => `| ${x.number} ${x.name} | ${x.expected.replaceAll('|','\\|')} | ${x.observed.replaceAll('|','\\|')} | ${x.pass ? 'PASS' : 'FAIL'} |`).join('\n')}\n`;
+  writeFileSync(path.join(PROOF_DIR, 'expected-vs-observed.md'), results, 'utf8');
+  writeFileSync(LOG_PATH, `${OUT.join('\n')}\n`, 'utf8');
+}

@@ -17,6 +17,7 @@ import {
 } from './undo-paths/harness.mjs';
 
 const CANDIDATE = '20270316160000_field_loads_and_stock.sql';
+const FOLLOW_ON = '20270410110000_field_work_entries.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = process.env.FIELD_LOADS_PROOF_DIR || 'C:\\CRX_wt\\field-db-proof\\2.1';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
@@ -32,10 +33,10 @@ function disallowedMigrationChanges() {
     if (!record) continue;
     const status = record.slice(0, 2);
     const file = record.slice(3);
-    if (file !== 'supabase/migrations/' + CANDIDATE) changed.push(file);
+    if (file !== 'supabase/migrations/' + CANDIDATE && file !== 'supabase/migrations/' + FOLLOW_ON) changed.push(file);
     if (status.includes('R') || status.includes('C')) {
       const source = records[++i] ?? '';
-      if (source && source !== 'supabase/migrations/' + CANDIDATE) changed.push(source);
+      if (source && source !== 'supabase/migrations/' + CANDIDATE && source !== 'supabase/migrations/' + FOLLOW_ON) changed.push(source);
     }
   }
   return [...new Set(changed)];
@@ -93,7 +94,7 @@ const C = {
   po: u('301'), poItem: u('302'), poRace: u('303'), poRaceItem1: u('304'), poRaceItem2: u('305'),
   customerTextPo: u('740'), poConflictLinked: u('741'), poConflictBilled: u('742'),
   poConflictLinkedVendor: u('743'), poConflictBillVendor: u('744'), poConflictBill: u('745'),
-  poProduct: u('747'),
+  poProduct: u('747'), billingProduct: u('748'),
   directInvoiceOldJob: u('d22'), directInvoiceOldLine: u('114'),
   linkedInvoiceJob: u('d23'), linkedInvoiceLoad: u('222'), linkedInvoiceTicket: u('223'), linkedInvoice: u('224'),
   linkedInvoiceConfirmLoad: u('227'),
@@ -104,6 +105,10 @@ const WAREHOUSE_NAME = '2.1 Proof Warehouse';
 const MAIN = 'Main Warehouse';
 const q = (value) => `'${String(value).replaceAll("'", "''")}'`;
 const refuse = (statement) => harnessRefuse(statement.endsWith(';') ? statement : `${statement};`);
+// Direct jobs writes are revoked from authenticated; run trigger-only probes as
+// the table owner while keeping the request identity claims set by attempt().
+const refuseAsOwner = (statement) =>
+  `BEGIN ${statement.endsWith(';') ? statement : `${statement};`} t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;`;
 const cInput = (product, amount, extra = {}) => ({ product_id: product, amount, unit: 'gal', ...extra });
 const callSaveJob = (job, payload, fields, chemicals, actor, key) =>
   `public.save_job(${job ? `'${job}'::uuid` : 'NULL'}, ${q(JSON.stringify(payload))}::jsonb,
@@ -172,7 +177,9 @@ function setupFixtures({ usersSeeded = false } = {}) {
       ('${C.liquid2}', '[UNDO] Liquid Proof 2', 'liquid', 'gal', 'gal', 'gal', true),
       ('${C.dryProduct}', '[UNDO] Dry Proof', 'dry', 'oz', 'oz', 'oz', true),
       ('${C.missing}', '[UNDO] Missing Conversion Proof', 'liquid', 'bag', 'bag', 'bag', true),
-      ('${C.poProduct}', '[UNDO] Legacy Customer PO Receipt Proof', 'liquid', 'gal', 'gal', 'gal', true);
+      ('${C.poProduct}', '[UNDO] Legacy Customer PO Receipt Proof', 'liquid', 'gal', 'gal', 'gal', true),
+      ('${C.billingProduct}', '[UNDO] Batch Billing Proof', 'liquid', 'gal', 'gal', 'gal', true);
+    UPDATE public.products SET current_cost=25 WHERE id='${C.billingProduct}';
     INSERT INTO public.products(id,product_name,sku,product_form,inventory_unit,unit_size,rate_unit,container_unit,
         current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup)
       VALUES ('${C.directInvoiceProduct}','[UNDO] Direct Invoice Proof','FL21-R10-DI','liquid','Gal','Gal','Gal','Gal',
@@ -256,7 +263,7 @@ function setupFixtures({ usersSeeded = false } = {}) {
      ('${C.lineSameRace2}', '${C.sameRaceJob}', '${C.liquid2}', 3, 'gal', 1, 'gal', false, NULL, 2500, 5000, 1, '${MAIN}'),
      ('${C.deliveryLoadLine1}', '${C.deliveryLoadJob}', '${C.liquid}', 2, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}'),
      ('${C.deliveryLoadLine2}', '${C.deliveryLoadJob}', '${C.liquid2}', 3, 'gal', 1, 'gal', false, NULL, 2500, 5000, 1, '${MAIN}'),
-     ('${C.lineBatchBillingVoid}', '${C.batchBillingVoid}', '${C.liquid}', 1, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}');
+     ('${C.lineBatchBillingVoid}', '${C.batchBillingVoid}', '${C.billingProduct}', 1, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}');
   INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit,
       customer_supplied, source_vendor_id, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
      VALUES ('${u('106')}', '${C.completionRace}', '${C.liquid}', 2, 'gal', 1, 'gal', false, NULL, 2500, 5000, 0, '${MAIN}'),
@@ -414,8 +421,8 @@ function gitText(args) {
   assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
   return r.stdout;
 }
-function stagingTailMigrations() {
-  const remoteFiles = gitText(['ls-tree', '-r', '--name-only', STAGING_REF, 'supabase/migrations'])
+function stagingTailMigrations(stagingCommit) {
+  const remoteFiles = gitText(['ls-tree', '-r', '--name-only', stagingCommit, 'supabase/migrations'])
     .split(/\r?\n/).filter((x) => x.startsWith('supabase/migrations/') && x.endsWith('.sql'));
   const localNames = new Set(readdirSync(path.join(ROOT, 'supabase', 'migrations')).filter((x) => x.endsWith('.sql')));
   const tail = remoteFiles.filter((x) => !localNames.has(path.basename(x))).sort();
@@ -425,9 +432,9 @@ function stagingTailMigrations() {
   assert.ok(stagingBeforeCandidate.every((x) => !latestLocalBeforeCandidate || x > latestLocalBeforeCandidate),
     `staging has a missing pre-candidate migration that cannot be replayed after the local prefix: ${stagingBeforeCandidate.join(', ')}`);
   const stagingAfterCandidate = tail.map((x) => path.basename(x)).filter((x) => x > CANDIDATE);
-  assert.equal(stagingAfterCandidate.length, 0,
-    `origin/staging has migration(s) after ${CANDIDATE} that are missing locally (${stagingAfterCandidate.join(', ')}); rebase onto origin/staging first`);
-  const branchDelta = gitText(['diff', '--name-status', 'HEAD', STAGING_REF, '--', 'supabase/migrations'])
+  assert.ok(stagingAfterCandidate.every((x) => x < FOLLOW_ON),
+    `origin/staging has migration(s) after ${FOLLOW_ON} that are missing locally (${stagingAfterCandidate.join(', ')}); rebase onto origin/staging first`);
+  const branchDelta = gitText(['diff', '--name-status', 'HEAD', stagingCommit, '--', 'supabase/migrations'])
     .split(/\r?\n/).filter(Boolean)
     .filter((x) => path.basename(x.slice(1).trim()) !== CANDIDATE); // the candidate is this branch's own addition
   assert.deepEqual(branchDelta.map((x) => x.slice(1).trim()).sort(), tail.sort(),
@@ -436,9 +443,9 @@ function stagingTailMigrations() {
     'neither this worktree nor origin/staging includes the stated 20270313003100 migration');
   return tail;
 }
-function applyStagingTail(tail) {
+function applyStagingTail(tail, stagingCommit) {
   for (const file of tail) {
-    const sql = gitText(['show', `${STAGING_REF}:${file}`]).replaceAll('\r\n', '\n');
+    const sql = gitText(['show', `${stagingCommit}:${file}`]).replaceAll('\r\n', '\n');
     const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-1', '-v', 'ON_ERROR_STOP=1'], {
       input: sql, allowFailure: true,
     });
@@ -464,13 +471,13 @@ try {
   assert.equal(migrationList.status, 0, migrationList.stderr);
   const chain = migrationList.stdout.split(/\r?\n/).filter((x) => x.startsWith('supabase/migrations/')).map((x) => path.basename(x));
   const beforeCandidate = chain.filter((x) => x < CANDIDATE);
-  const stagingTail = stagingTailMigrations();
   const stagingCommit = gitText(['rev-parse', STAGING_REF]).trim();
+  const stagingTail = stagingTailMigrations(stagingCommit);
   assert.ok(chain.includes(CANDIDATE), `${CANDIDATE} missing from release-order migration list`);
   say(`BASELINE_CHAIN staging_ref=${STAGING_REF}@${stagingCommit}; production baseline + ${beforeCandidate.length} local pre-candidate migrations + ${stagingTail.length} staging-only migrations; both requested baselines resolve to this same ordered file set.`);
 
   buildContainer({ stopBefore: CANDIDATE, cpuLimit: 0.5 });
-  applyStagingTail(stagingTail);
+  applyStagingTail(stagingTail.filter((x) => path.basename(x) < CANDIDATE), stagingCommit);
   seedUsers();
   const baselineFiles = [...beforeCandidate, ...stagingTail.map((x) => path.basename(x))];
   assert.equal(scalar(`SELECT count(*) FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`), '0', 'switch must be absent before migration');
@@ -541,6 +548,14 @@ try {
   assert.match(reapply.output, /slice 2\.1 objects already exist/);
   say('REAPPLY_REFUSED');
   assert.equal(scalar(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`), 'false');
+
+  applyStagingTail(stagingTail.filter((x) => path.basename(x) > CANDIDATE), stagingCommit);
+  const followOn = readFileSync(path.join(ROOT, 'supabase', 'migrations', FOLLOW_ON), 'utf8').replaceAll('\r\n', '\n');
+  const followOnResult = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-1', '-v', 'ON_ERROR_STOP=1'], {
+    input: followOn, allowFailure: true,
+  });
+  assert.equal(followOnResult.status, 0, `2.2 follow-on migration failed before unchanged 2.1 cases:\n${followOnResult.stdout}\n${followOnResult.stderr}`);
+  say(`FOLLOW_ON_MIGRATION_APPLY_OK ${FOLLOW_ON}`);
 
   setupFixtures({ usersSeeded: true });
 
@@ -1205,10 +1220,10 @@ try {
   ];
   const guardedTransitionRefusals = guardedTransitions.map(({ jobId, from, target }) =>
     refused(attempt(USERS.admin,
-      `${refuse(`PERFORM set_config('app.admin_override','true',true); UPDATE public.jobs SET status='${target}' WHERE id='${jobId}'`)} v:=t;`),
+      `${refuseAsOwner(`PERFORM set_config('app.admin_override','true',true); UPDATE public.jobs SET status='${target}' WHERE id='${jobId}'`)} v:=t;`),
       `batch ${from} to ${target} without field review`, 'BATCH_JOB_COMPLETION_FORBIDDEN'));
   const batchWrongMarker = refused(attempt(USERS.admin,
-    `${refuse(`PERFORM set_config('app.admin_override','true',true); PERFORM set_config('crx.field_review_close','${C.batchDone}',true); UPDATE public.jobs SET status='completed' WHERE id='${C.batchScheduledComplete}'`)} v:=t;`),
+    `${refuseAsOwner(`PERFORM set_config('app.admin_override','true',true); PERFORM set_config('crx.field_review_close','${C.batchDone}',true); UPDATE public.jobs SET status='completed' WHERE id='${C.batchScheduledComplete}'`)} v:=t;`),
     'batch close with another job’s marker', 'BATCH_JOB_COMPLETION_FORBIDDEN');
   const guardedStatusesAfterRefusal = guardedTransitions.map(({ jobId }) =>
     scalar(`SELECT status FROM public.jobs WHERE id='${jobId}';`)).join(':');

@@ -1,0 +1,1786 @@
+-- 20270410110000: batch-path work entries, field review, legal records and price snapshots.
+-- Contract: docs/plans/2026-11-29-field-work-entries-CONTRACT.md (including Re-check settlements v3).
+-- ROLLBACK: stop creating batch-path jobs by leaving field_batch_stock_enabled off. Existing batch
+-- jobs must finish through these RPCs; removing this migration would lose the only safe close path.
+-- No legacy rows are backfilled. New columns stay nullable where legacy records have no equivalent.
+
+SET LOCAL lock_timeout = '5s';
+
+DO $preflight$
+BEGIN
+  IF to_regclass('public.field_loads') IS NULL
+     OR to_regclass('public.field_load_jobs') IS NULL
+     OR to_regclass('public.job_applied_records') IS NULL
+     OR to_regclass('public.job_applied_record_fields') IS NULL
+     OR to_regclass('public.application_records') IS NULL
+     OR to_regclass('public.field_billing_split_versions') IS NULL
+     OR to_regclass('public.field_billing_split_payers') IS NULL THEN
+    RAISE EXCEPTION 'FIELD_WORK_ENTRIES_PREFLIGHT: apply slice 2.1 and FP-1 before this migration';
+  END IF;
+  IF to_regprocedure('public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)') IS NOT NULL
+     OR to_regclass('public.job_applied_record_segments') IS NOT NULL
+     OR to_regclass('public.field_job_acre_closures') IS NOT NULL THEN
+    RAISE EXCEPTION 'FIELD_WORK_ENTRIES_PREFLIGHT: slice 2.2 objects already exist';
+  END IF;
+  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.proname = 'correct_field_load') <> 1
+     OR (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.proname = 'get_mixable_jobs') <> 1 THEN
+    RAISE EXCEPTION 'FIELD_WORK_ENTRIES_PREFLIGHT: a pinned 2.1 RPC has overload drift';
+  END IF;
+END
+$preflight$;
+
+-- Batch jobs retain the five existing stored statuses. A set Job done marker means "Ready for review".
+ALTER TABLE public.jobs
+  ADD COLUMN field_work_done_at timestamptz,
+  ADD COLUMN field_work_done_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
+  ADD COLUMN field_price_captured_on date,
+  ADD COLUMN field_ended_unsprayed_at timestamptz,
+  ADD COLUMN field_ended_unsprayed_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
+  ADD COLUMN field_ended_unsprayed_reason text;
+
+COMMENT ON COLUMN public.jobs.field_work_done_at IS
+  'Batch field work is ready for office review when this is set; stored status remains in_progress until office close (D5c).';
+COMMENT ON COLUMN public.jobs.field_price_captured_on IS
+  'Central date the first non-removed positive-acre work pass captured the job catalog prices.';
+COMMENT ON COLUMN public.jobs.field_ended_unsprayed_at IS
+  'Office record that a batch job with confirmed load(s) ended with no active sprayed acres.';
+
+-- jobs is column-carved: new columns need explicit read grants or select('*') on jobs fails.
+GRANT SELECT (field_work_done_at, field_work_done_by, field_price_captured_on,
+  field_ended_unsprayed_at, field_ended_unsprayed_by, field_ended_unsprayed_reason) ON public.jobs TO authenticated;
+REVOKE REFERENCES (field_work_done_at, field_work_done_by, field_price_captured_on,
+  field_ended_unsprayed_at, field_ended_unsprayed_by, field_ended_unsprayed_reason) ON public.jobs FROM PUBLIC, anon, authenticated, service_role;
+GRANT REFERENCES (field_work_done_at, field_work_done_by, field_price_captured_on,
+  field_ended_unsprayed_at, field_ended_unsprayed_by, field_ended_unsprayed_reason) ON public.jobs TO authenticated;
+
+ALTER TABLE public.field_loads
+  ADD COLUMN work_ever_linked_at timestamptz;
+COMMENT ON COLUMN public.field_loads.work_ever_linked_at IS
+  'Set once a work segment names this load; corrections are admin-only from then on, even if the pass is later removed.';
+
+ALTER TABLE public.job_applied_records
+  ADD COLUMN start_at timestamptz,
+  ADD COLUMN end_at timestamptz,
+  ADD COLUMN spray_date date,
+  ADD COLUMN entry_source text NOT NULL DEFAULT 'office',
+  ADD COLUMN entry_version integer NOT NULL DEFAULT 1,
+  ADD COLUMN review_decision text,
+  ADD COLUMN review_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
+  ADD COLUMN review_at timestamptz,
+  ADD COLUMN review_reason text,
+  ADD CONSTRAINT job_applied_records_entry_source_check CHECK (entry_source IN ('phone','office')),
+  ADD CONSTRAINT job_applied_records_entry_version_check CHECK (entry_version > 0),
+  ADD CONSTRAINT job_applied_records_review_decision_check CHECK (review_decision IS NULL OR review_decision IN ('removed','kept')),
+  ADD CONSTRAINT job_applied_records_review_actor_check CHECK (
+    (review_decision IS NULL AND review_by IS NULL AND review_at IS NULL)
+    OR (review_decision IS NOT NULL AND review_by IS NOT NULL AND review_at IS NOT NULL)),
+  ADD CONSTRAINT job_applied_records_time_order_check CHECK (start_at IS NULL OR end_at IS NULL OR end_at >= start_at);
+
+ALTER TABLE public.job_applied_record_fields
+  ALTER COLUMN field_id DROP NOT NULL,
+  ADD COLUMN extra_field boolean NOT NULL DEFAULT false,
+  ADD COLUMN extra_field_note text,
+  ADD COLUMN extra_added_under_customer_id uuid REFERENCES public.customers(id) ON DELETE RESTRICT,
+  ADD COLUMN acres_left numeric CHECK (acres_left IS NULL OR acres_left >= 0),
+  ADD COLUMN resume_note text,
+  ADD COLUMN rup_values jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD CONSTRAINT job_applied_record_fields_rup_array_check CHECK (jsonb_typeof(rup_values) = 'array'),
+  ADD CONSTRAINT job_applied_record_fields_field_or_note_check CHECK (
+    field_id IS NOT NULL OR NULLIF(btrim(extra_field_note), '') IS NOT NULL);
+
+ALTER TABLE public.application_records
+  ADD COLUMN job_applied_record_id uuid REFERENCES public.job_applied_records(id) ON DELETE RESTRICT,
+  ADD COLUMN start_at timestamptz,
+  ADD COLUMN end_at timestamptz,
+  ADD COLUMN rup_values jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD CONSTRAINT application_records_rup_array_check CHECK (jsonb_typeof(rup_values) = 'array'),
+  ADD CONSTRAINT application_records_time_order_check CHECK (start_at IS NULL OR end_at IS NULL OR end_at >= start_at);
+CREATE UNIQUE INDEX application_records_job_pass_unique_idx
+  ON public.application_records(job_applied_record_id) WHERE job_applied_record_id IS NOT NULL;
+COMMENT ON COLUMN public.application_records.job_applied_record_id IS
+  'The one legal application record written when this batch-path work pass closes.';
+COMMENT ON COLUMN public.application_records.rup_values IS
+  'RUP values captured from the work pass at office close; retained as the legal record.';
+
+CREATE TABLE public.job_applied_record_segments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  record_field_id uuid NOT NULL REFERENCES public.job_applied_record_fields(id) ON DELETE CASCADE,
+  load_id uuid NOT NULL REFERENCES public.field_loads(id) ON DELETE RESTRICT,
+  sprayed_revision_id uuid NOT NULL REFERENCES public.field_load_revisions(id) ON DELETE RESTRICT,
+  applied_acres numeric NOT NULL CHECK (applied_acres > 0),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX job_applied_record_segments_field_idx ON public.job_applied_record_segments(record_field_id, load_id, sprayed_revision_id);
+CREATE INDEX job_applied_record_segments_load_idx ON public.job_applied_record_segments(load_id, record_field_id);
+
+CREATE TABLE public.job_applied_record_reviews (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  application_record_id uuid NOT NULL REFERENCES public.job_applied_records(id) ON DELETE CASCADE,
+  decision text NOT NULL CHECK (decision IN ('removed','kept','clear')),
+  reason text,
+  review_by uuid NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
+  review_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX job_applied_record_reviews_record_idx
+  ON public.job_applied_record_reviews(application_record_id, review_at DESC, id DESC);
+
+CREATE TABLE public.field_job_acre_closures (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  job_id uuid NOT NULL REFERENCES public.jobs(id) ON DELETE RESTRICT,
+  field_id uuid NOT NULL REFERENCES public.fields(id) ON DELETE RESTRICT,
+  acres_closed numeric NOT NULL CHECK (acres_closed >= 0),
+  reason text NOT NULL CHECK (length(btrim(reason)) > 0),
+  closed_by uuid NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
+  closed_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX field_job_acre_closures_latest_idx
+  ON public.field_job_acre_closures(job_id, field_id, closed_at DESC, id DESC);
+
+CREATE TABLE public.field_job_price_snapshots (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  job_id uuid NOT NULL REFERENCES public.jobs(id) ON DELETE RESTRICT,
+  product_id uuid NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
+  tier1_price_cents bigint,
+  tier2_price_cents bigint,
+  tier3_price_cents bigint,
+  customer_tier smallint NOT NULL CHECK (customer_tier BETWEEN 1 AND 3),
+  unit_price_cents bigint,
+  captured_on date NOT NULL,
+  source text NOT NULL CHECK (source IN ('first_spray','load_add')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (job_id, product_id)
+);
+CREATE INDEX field_job_price_snapshots_product_idx ON public.field_job_price_snapshots(product_id, job_id);
+COMMENT ON COLUMN public.field_job_price_snapshots.unit_price_cents IS
+  'The job customer tier price on capture; NULL means the catalog did not have a price.';
+
+CREATE TABLE public.field_job_service_rate_snapshots (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  job_id uuid NOT NULL REFERENCES public.jobs(id) ON DELETE RESTRICT,
+  service_id uuid NOT NULL REFERENCES public.application_services(id) ON DELETE RESTRICT,
+  rate_per_acre_cents bigint NOT NULL CHECK (rate_per_acre_cents >= 0),
+  basis text NOT NULL CHECK (basis IN ('customer_season','service_default')),
+  captured_on date NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (job_id)
+);
+CREATE INDEX field_job_service_rate_snapshots_service_idx ON public.field_job_service_rate_snapshots(service_id, job_id);
+
+CREATE TABLE public.restricted_use_state_prompts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  state text NOT NULL CHECK (state ~ '^[A-Z]{2}$'),
+  field_key text NOT NULL CHECK (length(btrim(field_key)) > 0),
+  label text NOT NULL CHECK (length(btrim(label)) > 0),
+  sort_order integer NOT NULL DEFAULT 0,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (state, field_key)
+);
+
+-- New tables are read-only to authenticated clients. Crew reads pass/segment data through scoped DEFINER readers.
+ALTER TABLE public.job_applied_record_segments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.job_applied_record_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.field_job_acre_closures ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.field_job_price_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.field_job_service_rate_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.restricted_use_state_prompts ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY job_applied_record_segments_office_select ON public.job_applied_record_segments
+  FOR SELECT TO authenticated USING (EXISTS (
+    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND p.is_active
+      AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false)))));
+CREATE POLICY job_applied_record_reviews_office_select ON public.job_applied_record_reviews
+  FOR SELECT TO authenticated USING (EXISTS (
+    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND p.is_active
+      AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false)))));
+CREATE POLICY field_job_acre_closures_office_select ON public.field_job_acre_closures
+  FOR SELECT TO authenticated USING (EXISTS (
+    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND p.is_active
+      AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false)))));
+CREATE POLICY field_job_price_snapshots_office_select ON public.field_job_price_snapshots
+  FOR SELECT TO authenticated USING (EXISTS (
+    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND p.is_active
+      AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false)))));
+CREATE POLICY field_job_service_rate_snapshots_office_select ON public.field_job_service_rate_snapshots
+  FOR SELECT TO authenticated USING (EXISTS (
+    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND p.is_active
+      AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false)))));
+CREATE POLICY restricted_use_state_prompts_admin_select ON public.restricted_use_state_prompts
+  FOR SELECT TO authenticated USING ((SELECT public.is_admin()));
+
+REVOKE ALL ON TABLE public.job_applied_record_segments, public.job_applied_record_reviews,
+  public.field_job_acre_closures, public.field_job_price_snapshots,
+  public.field_job_service_rate_snapshots, public.restricted_use_state_prompts
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.job_applied_record_segments, public.job_applied_record_reviews,
+  public.field_job_acre_closures, public.field_job_price_snapshots,
+  public.field_job_service_rate_snapshots, public.restricted_use_state_prompts TO authenticated;
+
+CREATE TRIGGER set_job_applied_record_segments_updated_at BEFORE UPDATE ON public.job_applied_record_segments
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER set_job_applied_record_reviews_updated_at BEFORE UPDATE ON public.job_applied_record_reviews
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER set_field_job_acre_closures_updated_at BEFORE UPDATE ON public.field_job_acre_closures
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER set_field_job_price_snapshots_updated_at BEFORE UPDATE ON public.field_job_price_snapshots
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER set_field_job_service_rate_snapshots_updated_at BEFORE UPDATE ON public.field_job_service_rate_snapshots
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER set_restricted_use_state_prompts_updated_at BEFORE UPDATE ON public.restricted_use_state_prompts
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+
+-- Shared access and accounting helpers. These are private to the RPCs below.
+CREATE FUNCTION public._field_work_is_office(p_actor uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = p_actor AND p.is_active
+    AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false))))
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_is_office(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public._field_work_assert_access(p_job_id uuid, p_actor uuid, p_write boolean)
+RETURNS public.jobs LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_job public.jobs%ROWTYPE; v_role text;
+BEGIN
+  SELECT p.role INTO v_role FROM public.profiles p WHERE p.id = p_actor AND p.is_active;
+  IF v_role IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_ACCESS: An active signed-in user is required.'; END IF;
+  SELECT j.* INTO v_job FROM public.jobs j WHERE j.id = p_job_id AND j.deleted_at IS NULL;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_WORK_JOB_NOT_FOUND: This job is unavailable.'; END IF;
+  IF v_job.stock_path <> 'batch' THEN RAISE EXCEPTION 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.'; END IF;
+  IF public._field_work_is_office(p_actor) THEN
+    IF p_write AND (v_job.status NOT IN ('scheduled','in_progress') OR v_job.invoice_id IS NOT NULL) THEN
+      RAISE EXCEPTION 'FIELD_WORK_JOB_CLOSED: This job is closed to new work changes.';
+    END IF;
+    RETURN v_job;
+  END IF;
+  IF v_role <> 'applicator' OR NOT (public._is_job_applicator(p_job_id) OR public._is_dispatched_to_me(p_job_id)) THEN
+    RAISE EXCEPTION 'FIELD_WORK_SCOPE: You do not have access to this job.';
+  END IF;
+  IF p_write THEN
+    IF v_job.status NOT IN ('scheduled','in_progress') OR v_job.invoice_id IS NOT NULL THEN
+      RAISE EXCEPTION 'FIELD_WORK_JOB_CLOSED: This job is closed to new work changes.';
+    END IF;
+  ELSIF v_job.status NOT IN ('scheduled','in_progress') AND
+        (v_job.completed_at IS NULL OR v_job.completed_at < now() - interval '7 days') THEN
+    RAISE EXCEPTION 'FIELD_WORK_SCOPE_EXPIRED: This job is outside the crew read window.';
+  END IF;
+  RETURN v_job;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_assert_access(uuid,uuid,boolean) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public._field_work_extra_eligible(p_job_id uuid, p_field_id uuid, p_on_date date)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  WITH job_payers AS (
+    SELECT j.customer_id AS customer_id FROM public.jobs j WHERE j.id = p_job_id
+    UNION
+    SELECT DISTINCT p.customer_id
+      FROM public.job_fields jf
+      CROSS JOIN LATERAL (SELECT public._field_split_in_force_20270303(jf.field_id, p_on_date) AS version_id) v
+      JOIN public.field_billing_split_payers p ON p.version_id = v.version_id
+     WHERE jf.job_id = p_job_id AND (p.product_share_micro_pct > 0 OR p.application_share_micro_pct > 0)
+  ), target AS (
+    SELECT f.id, f.customer_id AS owner_id,
+           public._field_split_in_force_20270303(f.id, p_on_date) AS version_id
+      FROM public.fields f WHERE f.id = p_field_id
+  )
+  SELECT CASE
+    WHEN t.version_id IS NOT NULL THEN EXISTS (
+      SELECT 1 FROM public.field_billing_split_payers p JOIN job_payers jp USING (customer_id)
+       WHERE p.version_id = t.version_id AND (p.product_share_micro_pct > 0 OR p.application_share_micro_pct > 0))
+    -- field_billing_defaults is only today's copy. A past spray date with no
+    -- split must use the field owner fallback, never today's payer list.
+    ELSE EXISTS (SELECT 1 FROM job_payers jp WHERE jp.customer_id = t.owner_id)
+  END FROM target t
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_extra_eligible(uuid,uuid,date) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public._field_work_extra_payer(p_job_id uuid,p_field_id uuid,p_on_date date)
+RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+  WITH job_payers AS (
+    SELECT j.customer_id AS customer_id FROM public.jobs j WHERE j.id=p_job_id
+    UNION SELECT DISTINCT p.customer_id FROM public.job_fields jf
+      JOIN public.field_billing_split_payers p ON p.version_id=public._field_split_in_force_20270303(jf.field_id,p_on_date)
+     WHERE jf.job_id=p_job_id AND (p.product_share_micro_pct>0 OR p.application_share_micro_pct>0)
+  ), target AS (
+    SELECT f.id,f.customer_id AS owner_id,public._field_split_in_force_20270303(f.id,p_on_date) AS version_id
+      FROM public.fields f WHERE f.id=p_field_id
+  ), paying AS (
+    SELECT p.customer_id FROM target t JOIN public.field_billing_split_payers p ON p.version_id=t.version_id
+      JOIN job_payers jp USING(customer_id) WHERE p.product_share_micro_pct>0 OR p.application_share_micro_pct>0
+    UNION
+    SELECT t.owner_id FROM target t WHERE t.version_id IS NULL
+      AND EXISTS(SELECT 1 FROM job_payers jp WHERE jp.customer_id=t.owner_id)
+  ) SELECT customer_id FROM paying ORDER BY (customer_id=(SELECT customer_id FROM public.jobs WHERE id=p_job_id)) DESC,customer_id LIMIT 1
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_extra_payer(uuid,uuid,date) FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE FUNCTION public._field_work_capture_prices(p_job_id uuid, p_capture_date date, p_source text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_job public.jobs%ROWTYPE; v_tier integer;
+BEGIN
+  SELECT * INTO v_job FROM public.jobs WHERE id = p_job_id FOR NO KEY UPDATE;
+  IF NOT FOUND OR v_job.field_price_captured_on IS NOT NULL THEN RETURN; END IF;
+  SELECT c.assigned_tier INTO v_tier FROM public.customers c WHERE c.id = v_job.customer_id;
+  v_tier := coalesce(v_tier, 1);
+  INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
+    tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
+  SELECT v_job.id, p.id,
+         CASE WHEN p.tier1_price IS NULL THEN NULL ELSE round(p.tier1_price * 100)::bigint END,
+         CASE WHEN p.tier2_price IS NULL THEN NULL ELSE round(p.tier2_price * 100)::bigint END,
+         CASE WHEN p.tier3_price IS NULL THEN NULL ELSE round(p.tier3_price * 100)::bigint END,
+         v_tier,
+         CASE v_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE round(p.tier1_price * 100)::bigint END
+                     WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE round(p.tier2_price * 100)::bigint END
+                     ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE round(p.tier3_price * 100)::bigint END END,
+         p_capture_date, p_source
+    FROM public.job_chemicals jc JOIN public.products p ON p.id = jc.product_id
+   WHERE jc.job_id = v_job.id
+  ON CONFLICT (job_id, product_id) DO NOTHING;
+  IF v_job.application_service_id IS NOT NULL THEN
+    INSERT INTO public.field_job_service_rate_snapshots(job_id, service_id, rate_per_acre_cents, basis, captured_on)
+    SELECT v_job.id, s.id, coalesce(car.rate_per_acre_cents, s.default_rate_per_acre_cents),
+           CASE WHEN car.rate_per_acre_cents IS NULL THEN 'service_default' ELSE 'customer_season' END,
+           p_capture_date
+      FROM public.application_services s
+      LEFT JOIN public.customer_application_rates car ON car.application_service_id = s.id
+       AND car.customer_id = v_job.customer_id AND car.season = v_job.season
+     WHERE s.id = v_job.application_service_id
+    ON CONFLICT (job_id) DO NOTHING;
+  END IF;
+  UPDATE public.jobs SET field_price_captured_on = p_capture_date WHERE id = v_job.id;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_capture_prices(uuid,date,text) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public._field_work_capture_load_add()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_job record; v_customer_tier integer; v_capture_date date;
+BEGIN
+  IF NEW.substitute_for IS NULL AND NEW.originating_job_chemical_id IS NOT NULL THEN RETURN NEW; END IF;
+  SELECT (l.confirmed_at AT TIME ZONE 'America/Chicago')::date INTO v_capture_date
+    FROM public.field_loads l WHERE l.id = NEW.load_id;
+  FOR v_job IN SELECT j.id, j.customer_id FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
+    WHERE lj.load_id = NEW.load_id AND j.stock_path = 'batch' ORDER BY j.id
+  LOOP
+    IF EXISTS (SELECT 1 FROM public.job_chemicals jc WHERE jc.job_id = v_job.id AND jc.product_id = NEW.product_id) THEN CONTINUE; END IF;
+    SELECT c.assigned_tier INTO v_customer_tier FROM public.customers c WHERE c.id = v_job.customer_id;
+    v_customer_tier := coalesce(v_customer_tier, 1);
+    INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
+      tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
+    SELECT v_job.id, p.id,
+      CASE WHEN p.tier1_price IS NULL THEN NULL ELSE round(p.tier1_price * 100)::bigint END,
+      CASE WHEN p.tier2_price IS NULL THEN NULL ELSE round(p.tier2_price * 100)::bigint END,
+      CASE WHEN p.tier3_price IS NULL THEN NULL ELSE round(p.tier3_price * 100)::bigint END,
+      v_customer_tier,
+      CASE v_customer_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE round(p.tier1_price * 100)::bigint END
+                           WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE round(p.tier2_price * 100)::bigint END
+                           ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE round(p.tier3_price * 100)::bigint END END,
+      v_capture_date, 'load_add' FROM public.products p WHERE p.id = NEW.product_id
+    ON CONFLICT (job_id, product_id) DO NOTHING;
+  END LOOP;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_capture_load_add() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER field_work_capture_load_add AFTER INSERT ON public.field_load_inputs
+  FOR EACH ROW EXECUTE FUNCTION public._field_work_capture_load_add();
+
+-- One JARF is the pass's field-or-note shell; enforce even a caller that bypasses RPCs.
+CREATE FUNCTION public._field_work_one_field_deferred()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_record_id uuid; v_job_id uuid; v_stock_path text; v_count integer;
+BEGIN
+  IF TG_TABLE_NAME = 'job_applied_records' THEN
+    v_record_id := COALESCE(NEW.id, OLD.id);
+  ELSE
+    v_record_id := COALESCE(NEW.application_record_id, OLD.application_record_id);
+  END IF;
+  IF v_record_id IS NULL THEN RETURN NULL; END IF;
+  SELECT r.job_id, j.stock_path INTO v_job_id, v_stock_path FROM public.job_applied_records r
+    JOIN public.jobs j ON j.id = r.job_id WHERE r.id = v_record_id;
+  IF v_job_id IS NULL OR v_stock_path <> 'batch' THEN RETURN NULL; END IF;
+  SELECT count(*) INTO v_count FROM public.job_applied_record_fields f WHERE f.application_record_id = v_record_id;
+  IF v_count <> 1 THEN RAISE EXCEPTION 'FIELD_PASS_CHILD_COUNT: A batch work pass must have exactly one field or note entry.'; END IF;
+  RETURN NULL;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_one_field_deferred() FROM PUBLIC, anon, authenticated, service_role;
+CREATE CONSTRAINT TRIGGER field_work_one_field_jar AFTER INSERT OR UPDATE ON public.job_applied_records
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public._field_work_one_field_deferred();
+CREATE CONSTRAINT TRIGGER field_work_one_field_jarf AFTER INSERT OR UPDATE OR DELETE ON public.job_applied_record_fields
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public._field_work_one_field_deferred();
+
+-- Legacy table writes remain available for at_completion jobs and are fenced for batch jobs.
+CREATE FUNCTION public._field_work_guard_old_path()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_job_id uuid; v_record_id uuid; v_parent_job uuid;
+BEGIN
+  IF TG_TABLE_NAME = 'job_applied_records' THEN
+    IF TG_OP <> 'INSERT' THEN v_job_id := OLD.job_id; END IF;
+    IF TG_OP <> 'DELETE' THEN v_job_id := COALESCE(v_job_id, NEW.job_id); END IF;
+  ELSIF TG_TABLE_NAME = 'job_applied_record_fields' OR TG_TABLE_NAME = 'job_applied_record_crew' THEN
+    IF TG_OP <> 'INSERT' THEN v_record_id := OLD.application_record_id; END IF;
+    IF TG_OP <> 'DELETE' THEN v_record_id := COALESCE(v_record_id, NEW.application_record_id); END IF;
+    SELECT r.job_id INTO v_job_id FROM public.job_applied_records r WHERE r.id = v_record_id;
+  ELSIF TG_TABLE_NAME = 'job_applied_record_segments' THEN
+    IF TG_OP <> 'INSERT' THEN v_record_id := OLD.record_field_id; END IF;
+    IF TG_OP <> 'DELETE' THEN v_record_id := COALESCE(v_record_id, NEW.record_field_id); END IF;
+    SELECT r.job_id INTO v_job_id FROM public.job_applied_record_fields f
+      JOIN public.job_applied_records r ON r.id = f.application_record_id WHERE f.id = v_record_id;
+  END IF;
+  IF v_job_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = v_job_id AND j.stock_path = 'batch')
+     AND current_setting('crx.field_work_entry', true) IS DISTINCT FROM v_job_id::text THEN
+    RAISE EXCEPTION 'FIELD_WORK_RPC_REQUIRED: Batch work entries must be changed through the field work RPCs.';
+  END IF;
+  -- Check the second parent too when a row is moved. A deleted parent on cascade has no batch parent to protect.
+  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME IN ('job_applied_records','job_applied_record_fields','job_applied_record_crew','job_applied_record_segments') THEN
+    IF TG_TABLE_NAME = 'job_applied_records' THEN
+      v_parent_job := NEW.job_id;
+    ELSIF TG_TABLE_NAME = 'job_applied_record_segments' THEN
+      SELECT r.job_id INTO v_parent_job FROM public.job_applied_record_fields f
+        JOIN public.job_applied_records r ON r.id = f.application_record_id WHERE f.id = NEW.record_field_id;
+    ELSE
+      SELECT job_id INTO v_parent_job FROM public.job_applied_records WHERE id = NEW.application_record_id;
+    END IF;
+    IF v_parent_job IS NOT NULL AND EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = v_parent_job AND j.stock_path = 'batch')
+       AND current_setting('crx.field_work_entry', true) IS DISTINCT FROM v_parent_job::text THEN
+      RAISE EXCEPTION 'FIELD_WORK_RPC_REQUIRED: Batch work entries must be changed through the field work RPCs.';
+    END IF;
+  END IF;
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_guard_old_path() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER field_work_guard_jar BEFORE INSERT OR UPDATE OR DELETE ON public.job_applied_records
+  FOR EACH ROW EXECUTE FUNCTION public._field_work_guard_old_path();
+CREATE TRIGGER field_work_guard_jarf BEFORE INSERT OR UPDATE OR DELETE ON public.job_applied_record_fields
+  FOR EACH ROW EXECUTE FUNCTION public._field_work_guard_old_path();
+CREATE TRIGGER field_work_guard_crew BEFORE INSERT OR UPDATE OR DELETE ON public.job_applied_record_crew
+  FOR EACH ROW EXECUTE FUNCTION public._field_work_guard_old_path();
+CREATE TRIGGER field_work_guard_segments BEFORE INSERT OR UPDATE OR DELETE ON public.job_applied_record_segments
+  FOR EACH ROW EXECUTE FUNCTION public._field_work_guard_old_path();
+
+CREATE FUNCTION public._field_work_reviews_append_only()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+BEGIN
+  RAISE EXCEPTION 'FIELD_WORK_REVIEW_HISTORY_APPEND_ONLY: Review history cannot be changed or deleted.';
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_reviews_append_only() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER field_work_reviews_append_only BEFORE UPDATE OR DELETE ON public.job_applied_record_reviews
+  FOR EACH ROW EXECUTE FUNCTION public._field_work_reviews_append_only();
+
+CREATE FUNCTION public._field_work_validate_segments()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+DECLARE v_record_id uuid; v_job_id uuid; v_path text; v_record_field_id uuid; v_field_id uuid; v_acres numeric;
+  v_start timestamptz; v_spray_date date; v_count integer; v_sum numeric;
+BEGIN
+  IF TG_TABLE_NAME='job_applied_records' THEN v_record_id:=COALESCE(NEW.id,OLD.id);
+  ELSIF TG_TABLE_NAME='job_applied_record_fields' THEN v_record_id:=COALESCE(NEW.application_record_id,OLD.application_record_id);
+  ELSE
+    SELECT application_record_id INTO v_record_id FROM public.job_applied_record_fields
+      WHERE id=COALESCE(NEW.record_field_id,OLD.record_field_id);
+  END IF;
+  SELECT r.job_id,j.stock_path,f.id,f.field_id,f.applied_acres,r.start_at,r.spray_date
+    INTO v_job_id,v_path,v_record_field_id,v_field_id,v_acres,v_start,v_spray_date
+    FROM public.job_applied_records r JOIN public.jobs j ON j.id=r.job_id
+    LEFT JOIN public.job_applied_record_fields f ON f.application_record_id=r.id WHERE r.id=v_record_id;
+  IF v_job_id IS NULL OR v_path<>'batch' THEN RETURN NULL; END IF;
+  SELECT count(*),COALESCE(sum(s.applied_acres),0) INTO v_count,v_sum
+    FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+    WHERE f.application_record_id=v_record_id;
+  IF v_count>0 AND v_sum IS DISTINCT FROM v_acres THEN
+    RAISE EXCEPTION 'FIELD_PASS_SEGMENT_TOTAL: Segment acres must equal the pass acres.';
+  END IF;
+  IF v_acres>0 AND v_field_id IS NULL THEN RAISE EXCEPTION 'FIELD_PASS_FIELD_REQUIRED: Positive acres require a named field.'; END IF;
+  IF v_spray_date IS DISTINCT FROM (v_start AT TIME ZONE 'America/Chicago')::date THEN
+    RAISE EXCEPTION 'FIELD_PASS_DATE_SERVER_SET: Spray date must match the Central date of the pass start.';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.job_applied_record_segments s
+      JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+      JOIN public.field_loads l ON l.id=s.load_id
+      JOIN public.field_load_revisions rev ON rev.id=s.sprayed_revision_id
+      WHERE f.application_record_id=v_record_id AND (rev.load_id<>s.load_id OR NOT EXISTS(
+        SELECT 1 FROM public.field_load_jobs lj WHERE lj.load_id=s.load_id AND lj.job_id=v_job_id))) THEN
+    RAISE EXCEPTION 'FIELD_PASS_SEGMENT_LINK: Each segment must reference a revision on a load linked to this job.';
+  END IF;
+  RETURN NULL;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_validate_segments() FROM PUBLIC,anon,authenticated,service_role;
+CREATE CONSTRAINT TRIGGER field_work_validate_segments_jar AFTER INSERT OR UPDATE ON public.job_applied_records
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public._field_work_validate_segments();
+CREATE CONSTRAINT TRIGGER field_work_validate_segments_jarf AFTER INSERT OR UPDATE OR DELETE ON public.job_applied_record_fields
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public._field_work_validate_segments();
+CREATE CONSTRAINT TRIGGER field_work_validate_segments_segment AFTER INSERT OR UPDATE OR DELETE ON public.job_applied_record_segments
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public._field_work_validate_segments();
+
+CREATE FUNCTION public._field_work_advance_on_load_link()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  UPDATE public.jobs SET status = 'in_progress'
+   WHERE id = NEW.job_id AND stock_path = 'batch' AND status = 'scheduled';
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_advance_on_load_link() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER field_work_advance_on_first_load AFTER INSERT ON public.field_load_jobs
+  FOR EACH ROW EXECUTE FUNCTION public._field_work_advance_on_load_link();
+
+CREATE OR REPLACE FUNCTION public.correct_field_load(
+  p_load_id uuid,p_expected_revision_id uuid,p_reason text,p_inputs jsonb,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_fp text; v_replay jsonb; v_result jsonb; v_linked boolean;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active
+      AND (p.role='admin' OR (p.role='sales_rep' AND NOT coalesce('jobs'=ANY(p.denied_pages),false)) OR p.role='applicator')) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+  END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED' USING ERRCODE='22023'; END IF;
+  IF p_load_id IS NULL OR p_expected_revision_id IS NULL OR NULLIF(btrim(p_reason),'') IS NULL THEN
+    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_INVALID: Enter a reason and at least one corrected load input.';
+  END IF;
+  IF jsonb_typeof(p_inputs) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'FIELD_LOAD_INPUTS_INVALID: inputs must be a JSON array';
+  END IF;
+  IF jsonb_array_length(p_inputs)=0 THEN
+    RAISE EXCEPTION 'FIELD_LOAD_INPUTS_INVALID: at least one input is required';
+  END IF;
+  IF EXISTS(SELECT 1 FROM jsonb_array_elements(p_inputs) e WHERE (e->>'amount')::numeric<0) THEN RAISE EXCEPTION 'FIELD_LOAD_INPUT_AMOUNT_INVALID'; END IF;
+  SELECT l.work_ever_linked_at IS NOT NULL INTO v_linked FROM public.field_loads l WHERE l.id=p_load_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
+  IF v_linked AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.role='admin' AND p.is_active) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_LINKED_CORRECTION_ADMIN: Once a load has work linked, only an admin can correct it.';
+  END IF;
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'load_id',p_load_id,
+    'expected_revision_id',p_expected_revision_id,'reason',btrim(p_reason),'inputs',p_inputs));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'correct_field_load',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN
+    IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
+    IF NOT public._field_work_is_office(v_actor) AND NOT EXISTS(SELECT 1 FROM public.field_loads l WHERE l.id=p_load_id AND l.confirmed_by=v_actor)
+      AND NOT EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
+        WHERE lj.load_id=p_load_id AND (j.status IN ('scheduled','in_progress')
+          OR (j.status IN ('completed','invoiced') AND j.completed_at>=now()-interval '7 days'))
+          AND (public._is_job_applicator(lj.job_id) OR public._is_dispatched_to_me(lj.job_id))) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE';
+    END IF;
+    RETURN v_replay->'result';
+  END IF;
+  PERFORM j.id FROM public.jobs j JOIN public.field_load_jobs lj ON lj.job_id=j.id
+    WHERE lj.load_id=p_load_id ORDER BY j.id FOR NO KEY UPDATE OF j;
+  PERFORM 1 FROM public.field_loads l WHERE l.id=p_load_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
+  SELECT l.work_ever_linked_at IS NOT NULL INTO v_linked FROM public.field_loads l WHERE l.id=p_load_id;
+  IF v_linked AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.role='admin' AND p.is_active) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_LINKED_CORRECTION_ADMIN: Once a load has work linked, only an admin can correct it.';
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
+       WHERE lj.load_id=p_load_id AND (j.stock_path<>'batch' OR j.status NOT IN ('scheduled','in_progress') OR j.deleted_at IS NOT NULL OR j.invoice_id IS NOT NULL)) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_JOB_NOT_OPEN_BATCH';
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.blend_tickets bt ON bt.job_id=lj.job_id
+      JOIN public.invoices i ON i.blend_ticket_id=bt.id WHERE lj.load_id=p_load_id AND i.deleted_at IS NULL
+       AND COALESCE(i.status,'') NOT IN ('voided','cancelled')) THEN RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED'; END IF;
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'correct_field_load',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_result:=public._field_load_create_revision(p_load_id,p_expected_revision_id,'correct',p_reason,p_inputs,v_actor);
+  PERFORM public.save_idempotency(p_idempotency_key,'correct_field_load',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'correct_field_load',v_fp);
+  RETURN v_result;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.correct_field_load(uuid,uuid,text,jsonb,text) FROM PUBLIC,anon,service_role;
+GRANT EXECUTE ON FUNCTION public.correct_field_load(uuid,uuid,text,jsonb,text) TO authenticated;
+
+-- The 2.1 open-batch shortcut let any applicator edit a load's leftover, even
+-- when the caller neither confirmed it nor had scope to one of its jobs. Keep
+-- the existing transaction, lock order, and replay checks, but require actual
+-- load ownership or linked-job scope before exposing carry-state details.
+CREATE OR REPLACE FUNCTION public.record_field_load_leftover(
+  p_load_id uuid,p_expected_revision_id uuid,p_leftover_gallons numeric,p_disposition text,
+  p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+DECLARE
+  v_actor uuid:=auth.uid(); v_fingerprint text; v_replay jsonb; v_result jsonb;
+  v_load public.field_loads%ROWTYPE; v_vehicle_id uuid; v_exceeds boolean;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active
+      AND (p.role='admin' OR (p.role='sales_rep' AND NOT coalesce('jobs'=ANY(p.denied_pages),false)) OR p.role='applicator')) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+  END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED' USING ERRCODE='22023'; END IF;
+  IF p_load_id IS NULL OR p_expected_revision_id IS NULL OR p_leftover_gallons IS NULL OR p_leftover_gallons<0
+     OR p_leftover_gallons::text IN ('NaN','Infinity','-Infinity') OR p_disposition IS NULL
+     OR p_disposition NOT IN ('ran_dry','carried','to_tote','none') THEN RAISE EXCEPTION 'FIELD_LOAD_LEFTOVER_INVALID'; END IF;
+  v_fingerprint:=public._replay_fingerprint_20261015(jsonb_build_object(
+    'actor_id',v_actor,'load_id',p_load_id,'expected_revision_id',p_expected_revision_id,
+    'leftover_gallons',p_leftover_gallons,'disposition',p_disposition));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'record_field_load_leftover',v_actor,v_fingerprint);
+  IF v_replay IS NOT NULL THEN
+    IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
+    SELECT l.* INTO v_load FROM public.field_loads l WHERE l.id=p_load_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
+    IF NOT (public.is_admin() OR public.is_sales_rep()) AND NOT (
+        v_load.confirmed_by=v_actor OR EXISTS(SELECT 1 FROM public.field_load_jobs lj
+          WHERE lj.load_id=p_load_id AND (public._is_job_applicator(lj.job_id) OR public._is_dispatched_to_me(lj.job_id)))) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE';
+    END IF;
+    IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
+        WHERE lj.load_id=p_load_id AND (j.invoice_id IS NOT NULL OR j.status='invoiced'))
+       OR EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.blend_tickets bt ON bt.job_id=lj.job_id
+          JOIN public.invoices i ON i.blend_ticket_id=bt.id WHERE lj.load_id=p_load_id AND i.deleted_at IS NULL
+            AND COALESCE(i.status,'') NOT IN ('voided','cancelled')) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED';
+    END IF;
+    RETURN v_replay->'result';
+  END IF;
+  SELECT l.vehicle_id INTO v_vehicle_id FROM public.field_loads l WHERE l.id=p_load_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
+  PERFORM 1 FROM public.vehicles v WHERE v.id=v_vehicle_id FOR NO KEY UPDATE;
+  PERFORM j.id FROM public.jobs j JOIN public.field_load_jobs lj ON lj.job_id=j.id
+    WHERE lj.load_id=p_load_id ORDER BY j.id FOR NO KEY UPDATE OF j;
+  SELECT l.* INTO v_load FROM public.field_loads l WHERE l.id=p_load_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
+  IF NOT (public.is_admin() OR public.is_sales_rep()) AND NOT (
+      v_load.confirmed_by=v_actor OR EXISTS(SELECT 1 FROM public.field_load_jobs lj
+        WHERE lj.load_id=p_load_id AND (public._is_job_applicator(lj.job_id) OR public._is_dispatched_to_me(lj.job_id)))) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE';
+  END IF;
+  IF v_load.carried_in_taken_by_load_id IS NOT NULL
+     AND (v_load.leftover_gallons IS DISTINCT FROM p_leftover_gallons OR v_load.leftover_disposition IS DISTINCT FROM p_disposition) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_CARRY_ALREADY_TAKEN: a later load already used this carry; leftover details cannot change';
+  END IF;
+  IF p_disposition='carried' AND NOT EXISTS(SELECT 1 FROM public.field_loads latest
+      WHERE latest.id=p_load_id AND latest.vehicle_id=v_load.vehicle_id
+        AND NOT EXISTS(SELECT 1 FROM public.field_loads newer WHERE newer.vehicle_id=latest.vehicle_id
+          AND (newer.confirmed_at,newer.id)>(latest.confirmed_at,latest.id))) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_CARRY_REQUIRES_LAST: only the rig''s latest load can be marked carried';
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
+      WHERE lj.load_id=p_load_id AND (j.invoice_id IS NOT NULL OR j.status='invoiced'))
+     OR EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.blend_tickets bt ON bt.job_id=lj.job_id
+      JOIN public.invoices i ON i.blend_ticket_id=bt.id WHERE lj.load_id=p_load_id AND i.deleted_at IS NULL
+        AND COALESCE(i.status,'') NOT IN ('voided','cancelled')) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED';
+  END IF;
+  IF v_load.current_revision_id IS DISTINCT FROM p_expected_revision_id
+     OR v_load.leftover_recorded_revision_id IS NOT DISTINCT FROM p_expected_revision_id THEN
+    RAISE EXCEPTION 'This load has changed since you opened it';
+  END IF;
+  IF p_disposition='none' AND (v_load.water_gallons<>0 OR p_leftover_gallons<>0) THEN RAISE EXCEPTION 'LEFTOVER_NONE_REQUIRES_DRY_LOAD'; END IF;
+  IF p_disposition='ran_dry' AND p_leftover_gallons<>0 THEN RAISE EXCEPTION 'RAN_DRY_REQUIRES_ZERO_GALLONS'; END IF;
+  IF p_disposition IN ('carried','to_tote') AND p_leftover_gallons=0 THEN RAISE EXCEPTION 'LEFTOVER_GALLONS_REQUIRED'; END IF;
+  v_exceeds:=p_leftover_gallons>v_load.finished_gallons+v_load.carried_in_gallons;
+  UPDATE public.field_loads l SET leftover_gallons=p_leftover_gallons,leftover_disposition=p_disposition,
+    leftover_recorded_revision_id=p_expected_revision_id,requires_review=l.requires_review OR v_exceeds,
+    review_flags=CASE WHEN v_exceeds THEN ARRAY(SELECT DISTINCT x FROM unnest(l.review_flags||ARRAY['LEFTOVER_EXCEEDS_TANK']) x ORDER BY x)
+                      ELSE l.review_flags END,updated_at=now() WHERE l.id=p_load_id;
+  v_result:=public._field_load_public_json(p_load_id);
+  PERFORM public.save_idempotency(p_idempotency_key,'record_field_load_leftover',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'record_field_load_leftover',v_fingerprint);
+  RETURN v_result;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.record_field_load_leftover(uuid,uuid,numeric,text,text) FROM PUBLIC,anon,service_role;
+GRANT EXECUTE ON FUNCTION public.record_field_load_leftover(uuid,uuid,numeric,text,text) TO authenticated;
+
+CREATE OR REPLACE VIEW public.jobs_crew WITH (security_barrier = true) AS
+SELECT jobs.id,jobs.job_number,jobs.customer_id,jobs.status,jobs.job_date,jobs.scheduled_time,jobs.applicator_id,jobs.vehicle_id,
+  jobs.recipe_id,jobs.notes,jobs.tags,jobs.batch_id,jobs.season,jobs.total_acres,jobs.invoice_id,jobs.created_by,jobs.deleted_at,
+  jobs.created_at,jobs.updated_at,jobs.priority,jobs.estimated_hours,jobs.quote_id,jobs.quote_section_id,jobs.application_service_id,
+  jobs.call_date,jobs.date_proposed,jobs.time_proposed,jobs.schedule_date,jobs.date_expires,jobs.consultant_id,jobs.loader_comment,
+  jobs.additional_info,jobs.applied_acres,jobs.updated_by,jobs.printed_at,jobs.remaining_acres,jobs.ground_crew_id,jobs.batch_ref,
+  jobs.last_printed_by,jobs.carrier_rate_gpa,jobs.loader_tank_capacity,jobs.completed_at,jobs.field_work_done_at
+FROM public.jobs jobs
+WHERE (SELECT r.rolbypassrls FROM pg_catalog.pg_roles r WHERE r.rolname=current_user)
+   OR public.is_admin() OR public.is_sales_rep() OR public._is_job_applicator(jobs.id) OR public._is_dispatched_to_me(jobs.id);
+ALTER VIEW public.jobs_crew OWNER TO postgres;
+REVOKE ALL ON public.jobs_crew FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT ON public.jobs_crew TO authenticated,service_role;
+
+CREATE OR REPLACE FUNCTION public.get_job_proof_data(p_job_id uuid,p_customer_id uuid DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,extensions,pg_temp
+AS $function$
+DECLARE
+  v_actor uuid:=auth.uid(); v_role text; v_primary_customer_id uuid; v_job record; v_season integer;
+  v_fields jsonb:='[]'::jsonb; v_products jsonb:='[]'::jsonb; v_weather jsonb:=NULL; v_result jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  SELECT p.role INTO v_role FROM public.profiles p WHERE p.id=v_actor AND p.is_active;
+  IF v_role IS NULL OR v_role NOT IN ('admin','sales_rep') THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales_rep required'; END IF;
+  SELECT j.id,j.job_number,j.status,j.job_date,j.season,j.customer_id,j.applicator_id,j.stock_path,j.field_ended_unsprayed_at,
+    pr.full_name AS applicator_name INTO v_job FROM public.jobs j LEFT JOIN public.profiles pr ON pr.id=j.applicator_id
+    WHERE j.id=p_job_id AND j.deleted_at IS NULL;
+  IF NOT FOUND THEN RAISE EXCEPTION 'JOB_NOT_FOUND: This job is unavailable.'; END IF;
+  v_season:=v_job.season; v_primary_customer_id:=v_job.customer_id;
+
+  IF v_job.stock_path='batch' THEN
+    SELECT COALESCE(jsonb_agg(row_data ORDER BY (row_data->>'sort_order')::integer NULLS LAST,row_data->>'field_name'),'[]'::jsonb)
+      INTO v_fields FROM (
+      SELECT jsonb_build_object('field_id',rows.field_id,'field_name',rows.field_name,'county',rows.county,'state',rows.state,
+        'acres',rows.acres,'acres_source',rows.acres_source,'centroid_geojson',rows.centroid_geojson,
+        'boundary_geojson',rows.boundary_geojson,'harvest_date',rows.harvest_date,'sort_order',rows.sort_order) AS row_data
+      FROM (
+        SELECT f.id AS field_id,f.field_name,f.county,f.state,
+          CASE WHEN passes.any_pass THEN greatest(COALESCE(passes.active_acres,0),0)
+               WHEN closures.fully_closed THEN 0
+               ELSE greatest(COALESCE(f.override_acres,f.measured_acres,f.total_acres,0),0) END AS acres,
+          CASE WHEN passes.any_pass THEN 'applied' WHEN closures.fully_closed THEN 'closed'
+               WHEN f.override_acres IS NOT NULL THEN 'override' WHEN f.measured_acres IS NOT NULL THEN 'measured'
+               WHEN f.total_acres IS NOT NULL THEN 'total' ELSE NULL END AS acres_source,
+          ST_AsGeoJSON(f.centroid)::text AS centroid_geojson,
+          ST_AsGeoJSON(COALESCE(f.boundary_geom,f.boundary::geometry))::text AS boundary_geojson,
+          (SELECT to_char(fch.harvest_date,'YYYY-MM-DD') FROM public.field_crop_history fch WHERE fch.field_id=f.id
+             AND (v_season IS NULL OR fch.season=v_season) AND fch.harvest_date IS NOT NULL
+             ORDER BY fch.season DESC NULLS LAST,fch.harvest_date DESC LIMIT 1) AS harvest_date,
+          jf.sort_order
+        FROM public.job_fields jf JOIN public.fields f ON f.id=jf.field_id
+        LEFT JOIN LATERAL (SELECT bool_or(true) AS any_pass,
+          sum(CASE WHEN r.review_decision IS DISTINCT FROM 'removed' THEN rf.applied_acres ELSE 0 END) AS active_acres
+          FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
+          WHERE r.job_id=p_job_id AND rf.field_id=f.id) passes ON true
+        LEFT JOIN LATERAL (SELECT COALESCE(c.acres_closed,0)>=COALESCE(jf.acres_to_treat,0) AS fully_closed
+          FROM public.field_job_acre_closures c WHERE c.job_id=p_job_id AND c.field_id=f.id
+          ORDER BY c.closed_at DESC,c.id DESC LIMIT 1) closures ON true
+        WHERE jf.job_id=p_job_id AND (
+          p_customer_id IS NULL OR EXISTS(SELECT 1 FROM public.job_field_shares jfs WHERE jfs.job_id=p_job_id AND jfs.field_id=f.id AND jfs.customer_id=p_customer_id)
+          OR (NOT EXISTS(SELECT 1 FROM public.job_field_shares jfs2 WHERE jfs2.job_id=p_job_id AND jfs2.field_id=f.id)
+            AND (EXISTS(SELECT 1 FROM public.field_billing_defaults fbd WHERE fbd.field_id=f.id AND fbd.customer_id=p_customer_id)
+              OR (NOT EXISTS(SELECT 1 FROM public.field_billing_defaults fbd2 WHERE fbd2.field_id=f.id) AND p_customer_id=v_primary_customer_id)))
+        )
+        UNION ALL
+        SELECT f.id,f.field_name,f.county,f.state,greatest(sum(rf.applied_acres),0),'applied',
+          ST_AsGeoJSON(f.centroid)::text,ST_AsGeoJSON(COALESCE(f.boundary_geom,f.boundary::geometry))::text,
+          (SELECT to_char(fch.harvest_date,'YYYY-MM-DD') FROM public.field_crop_history fch WHERE fch.field_id=f.id
+             AND (v_season IS NULL OR fch.season=v_season) AND fch.harvest_date IS NOT NULL
+             ORDER BY fch.season DESC NULLS LAST,fch.harvest_date DESC LIMIT 1),NULL::integer
+        FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
+          JOIN public.fields f ON f.id=rf.field_id
+        WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND rf.extra_field AND rf.field_id IS NOT NULL
+          AND (p_customer_id IS NULL OR rf.extra_added_under_customer_id=p_customer_id)
+          AND NOT EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=f.id)
+        GROUP BY f.id,f.field_name,f.county,f.state,f.centroid,f.boundary_geom,f.boundary
+      ) rows
+    ) fields;
+  ELSE
+    -- Legacy at_completion fields/products retain the 20270225193000 behavior.
+    SELECT COALESCE(jsonb_agg(fr ORDER BY (fr->>'sort_order')::int NULLS LAST,fr->>'field_name'),'[]'::jsonb) INTO v_fields
+    FROM (SELECT jsonb_build_object('field_id',f.id,'field_name',f.field_name,'county',f.county,'state',f.state,
+      'acres',CASE WHEN applied.applied_acres IS NOT NULL THEN greatest(applied.applied_acres,0)
+        ELSE greatest(COALESCE(f.override_acres,f.measured_acres,f.total_acres,0),0) END,
+      'acres_source',CASE WHEN applied.applied_acres IS NOT NULL THEN 'applied' WHEN f.override_acres IS NOT NULL THEN 'override'
+        WHEN f.measured_acres IS NOT NULL THEN 'measured' WHEN f.total_acres IS NOT NULL THEN 'total' ELSE NULL END,
+      'centroid_geojson',ST_AsGeoJSON(f.centroid)::text,'boundary_geojson',ST_AsGeoJSON(COALESCE(f.boundary_geom,f.boundary::geometry))::text,
+      'harvest_date',(SELECT to_char(fch.harvest_date,'YYYY-MM-DD') FROM public.field_crop_history fch WHERE fch.field_id=f.id
+        AND (v_season IS NULL OR fch.season=v_season) AND fch.harvest_date IS NOT NULL ORDER BY fch.season DESC NULLS LAST,fch.harvest_date DESC LIMIT 1),
+      'sort_order',jf.sort_order) AS fr
+      FROM public.job_fields jf JOIN public.fields f ON f.id=jf.field_id
+      LEFT JOIN LATERAL(SELECT sum(rf.applied_acres) AS applied_acres FROM public.job_applied_records r
+        JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id AND rf.field_id=f.id
+        WHERE r.job_id=p_job_id AND rf.applied_acres IS NOT NULL HAVING sum(rf.applied_acres)>0) applied ON true
+      WHERE jf.job_id=p_job_id AND (p_customer_id IS NULL OR EXISTS(SELECT 1 FROM public.job_field_shares jfs
+        WHERE jfs.job_id=p_job_id AND jfs.field_id=f.id AND jfs.customer_id=p_customer_id)
+        OR (NOT EXISTS(SELECT 1 FROM public.job_field_shares jfs2 WHERE jfs2.job_id=p_job_id AND jfs2.field_id=f.id)
+          AND (EXISTS(SELECT 1 FROM public.field_billing_defaults fbd WHERE fbd.field_id=f.id AND fbd.customer_id=p_customer_id)
+            OR (NOT EXISTS(SELECT 1 FROM public.field_billing_defaults fbd2 WHERE fbd2.field_id=f.id) AND p_customer_id=v_primary_customer_id))))
+    ) s;
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(pr ORDER BY (pr->>'sort_order')::int NULLS LAST,pr->>'product_name'),'[]'::jsonb) INTO v_products
+  FROM (SELECT jsonb_build_object('product_name',p.product_name,'rate_per_acre',jc.rate_per_acre,'rate_unit',jc.rate_unit,
+    'rei_hours',COALESCE(jc.rei_hours,p.rei_hours),'phi_days',COALESCE(jc.phi_days,p.phi_days),'signal_word',p.signal_word,
+    'epa_registration',CASE WHEN k.job_id IS NULL THEN public._epa_norm(p.epa_registration) ELSE k.epa_registration END,
+    'epa_kept',k.job_id IS NOT NULL,'epa_not_recorded',COALESCE(k.not_recorded,false),'sort_order',jc.sort_order) AS pr
+    FROM public.job_chemicals jc JOIN public.products p ON p.id=jc.product_id
+      LEFT JOIN public.job_product_epa k ON k.job_id=jc.job_id AND k.product_id=jc.product_id WHERE jc.job_id=p_job_id) s;
+  SELECT jsonb_build_object('temperature',ja.temperature,'wind_speed',ja.wind_speed,'wind_direction',ja.wind_direction,
+      'humidity',ja.humidity,'actual_start',ja.actual_start_time,'actual_end',ja.actual_end_time) INTO v_weather
+    FROM public.job_applied_info ja WHERE ja.job_id=p_job_id AND (ja.temperature IS NOT NULL OR ja.wind_speed IS NOT NULL
+      OR ja.wind_direction IS NOT NULL OR ja.humidity IS NOT NULL) ORDER BY ja.updated_at DESC NULLS LAST,ja.created_at DESC LIMIT 1;
+  RETURN jsonb_build_object('job_id',v_job.id,'job_number',v_job.job_number,'status',v_job.status,
+    'application_date',to_char(v_job.job_date,'YYYY-MM-DD'),'applicator_name',v_job.applicator_name,
+    'scoped_customer_id',p_customer_id,'fields',v_fields,'products',v_products,'weather',v_weather);
+END;
+$function$;
+-- caller-analysis: get_job_proof_data :: grants unchanged from 20270225193000 (REVOKE PUBLIC/anon, re-GRANT authenticated); FieldApplicationInvoice.tsx preview and per-recipient send run as authenticated and keep EXECUTE
+REVOKE EXECUTE ON FUNCTION public.get_job_proof_data(uuid,uuid) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.get_job_proof_data(uuid,uuid) TO authenticated,service_role;
+
+DO $postflight$
+BEGIN
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.job_applied_record_segments'::regclass)
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.job_applied_record_reviews'::regclass)
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.field_job_acre_closures'::regclass)
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.field_job_price_snapshots'::regclass)
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.field_job_service_rate_snapshots'::regclass)
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.restricted_use_state_prompts'::regclass) THEN
+    RAISE EXCEPTION 'FIELD_WORK_ENTRIES_POSTFLIGHT: every new table must have RLS enabled';
+  END IF;
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='field_work_one_field_jar' AND tgdeferrable AND tginitdeferred)
+     OR NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='field_work_validate_segments_segment' AND tgdeferrable AND tginitdeferred)
+     OR NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='field_work_advance_on_first_load') THEN
+    RAISE EXCEPTION 'FIELD_WORK_ENTRIES_POSTFLIGHT: required deferred or status triggers are missing';
+  END IF;
+END
+$postflight$;
+
+
+CREATE FUNCTION public.save_field_work_pass(
+  p_job_id uuid, p_pass jsonb, p_record_id uuid DEFAULT NULL,
+  p_expected_version integer DEFAULT NULL, p_load_finished jsonb DEFAULT NULL,
+  p_idempotency_key text DEFAULT NULL
+)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid(); v_job public.jobs%ROWTYPE; v_existing public.job_applied_records%ROWTYPE;
+  v_fingerprint text; v_replay jsonb; v_result jsonb; v_record_id uuid; v_field_id uuid;
+  v_start timestamptz; v_end timestamptz; v_spray_date date; v_acres numeric;
+  v_field_note text; v_extra boolean := false; v_added_under uuid;
+  v_segments jsonb; v_segment jsonb; v_load_id uuid; v_revision uuid; v_observed uuid;
+  v_segment_acres numeric; v_segment_total numeric := 0; v_application_record_field_id uuid;
+  v_current_field uuid; v_current_date date; v_current_acres numeric;
+  v_member_id uuid; v_member record; v_gauge jsonb; v_gauge_load public.field_loads%ROWTYPE;
+  v_exceeds boolean; v_lock_count integer;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before saving field work.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
+    RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.' USING ERRCODE = '22023';
+  END IF;
+  IF p_pass IS NULL OR jsonb_typeof(p_pass) IS DISTINCT FROM 'object' THEN
+    RAISE EXCEPTION 'FIELD_PASS_INVALID: Pass details must be an object.';
+  END IF;
+  v_job := public._field_work_assert_access(p_job_id, v_actor, false);
+  IF p_record_id IS NOT NULL AND (p_expected_version IS NULL OR p_expected_version < 1) THEN
+    RAISE EXCEPTION 'FIELD_PASS_CHANGED: Reload this pass before editing it.';
+  END IF;
+  IF p_record_id IS NULL AND p_expected_version IS NOT NULL THEN
+    RAISE EXCEPTION 'FIELD_PASS_INVALID: A new pass cannot include an expected version.';
+  END IF;
+  IF COALESCE(p_pass->>'start_at','') !~ '(Z|[+-][0-9]{2}:[0-9]{2})$' THEN
+    RAISE EXCEPTION 'FIELD_PASS_TIME_INVALID: Start time must include its UTC offset.';
+  END IF;
+  v_start := (p_pass->>'start_at')::timestamptz;
+  IF COALESCE(p_pass->>'end_at','') <> '' THEN
+    IF p_pass->>'end_at' !~ '(Z|[+-][0-9]{2}:[0-9]{2})$' THEN
+      RAISE EXCEPTION 'FIELD_PASS_TIME_INVALID: End time must include its UTC offset.';
+    END IF;
+    v_end := (p_pass->>'end_at')::timestamptz;
+  END IF;
+  IF v_end IS NOT NULL AND v_end < v_start THEN RAISE EXCEPTION 'FIELD_PASS_TIME_INVALID: End time cannot be before start time.'; END IF;
+  IF NULLIF(p_pass->>'applicator_id','') IS NULL OR NOT EXISTS(SELECT 1 FROM public.profiles p
+      WHERE p.id=(p_pass->>'applicator_id')::uuid AND p.role='applicator' AND p.is_active) THEN
+    RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_INVALID: Choose an active applicator for the pass.';
+  END IF;
+  IF NULLIF(p_pass->>'vehicle_id','') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.vehicles v
+      WHERE v.id=(p_pass->>'vehicle_id')::uuid AND v.status='active') THEN
+    RAISE EXCEPTION 'FIELD_PASS_RIG_INVALID: Choose an active rig for the pass.';
+  END IF;
+  v_spray_date := (v_start AT TIME ZONE 'America/Chicago')::date;
+  v_field_id := NULLIF(p_pass->>'field_id','')::uuid;
+  v_field_note := NULLIF(btrim(p_pass->>'extra_field_note'),'');
+  v_acres := COALESCE(NULLIF(p_pass->>'applied_acres','')::numeric, 0);
+  IF v_acres < 0 OR v_acres::text IN ('NaN','Infinity','-Infinity') THEN
+    RAISE EXCEPTION 'FIELD_PASS_ACRES_INVALID: Applied acres must be zero or greater.';
+  END IF;
+  v_segments := COALESCE(p_pass->'segments','[]'::jsonb);
+  IF jsonb_typeof(v_segments) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'FIELD_PASS_SEGMENTS_INVALID: Segments must be a JSON array.'; END IF;
+  IF p_pass ? 'rup_values' AND jsonb_typeof(p_pass->'rup_values') IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: Restricted-use answers must be an array.';
+  END IF;
+
+  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
+    'actor_id',v_actor,'job_id',p_job_id,'pass',p_pass,'record_id',p_record_id,
+    'expected_version',p_expected_version,'load_finished',p_load_finished));
+  v_replay := public.check_idempotency_intent(p_idempotency_key,'save_field_work_pass',v_actor,v_fingerprint);
+  IF v_replay IS NOT NULL THEN
+    IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY_RESULT: Saved retry result is invalid.'; END IF;
+    RETURN v_replay->'result';
+  END IF;
+
+  -- Lock every job affected by this pass or by a shared segment/gauge load, then all loads by id.
+  PERFORM j.id FROM public.jobs j WHERE j.id = p_job_id OR j.id IN (
+    SELECT lj.job_id FROM public.field_load_jobs lj WHERE lj.load_id IN (
+      SELECT NULLIF(s->>'load_id','')::uuid FROM jsonb_array_elements(v_segments) s
+      UNION SELECT NULLIF(p_load_finished->>'load_id','')::uuid WHERE p_load_finished IS NOT NULL))
+    ORDER BY j.id FOR NO KEY UPDATE;
+  SELECT count(*) INTO v_lock_count FROM public.jobs j WHERE j.id = p_job_id;
+  IF v_lock_count <> 1 THEN RAISE EXCEPTION 'FIELD_WORK_JOB_NOT_FOUND: This job is unavailable.'; END IF;
+  v_job := public._field_work_assert_access(p_job_id,v_actor,false);
+  v_replay := public.check_idempotency_intent(p_idempotency_key,'save_field_work_pass',v_actor,v_fingerprint);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_job := public._field_work_assert_access(p_job_id,v_actor,true);
+  PERFORM l.id FROM public.field_loads l WHERE l.id IN (
+    SELECT NULLIF(s->>'load_id','')::uuid FROM jsonb_array_elements(v_segments) s
+    UNION SELECT NULLIF(p_load_finished->>'load_id','')::uuid WHERE p_load_finished IS NOT NULL)
+    ORDER BY l.id FOR UPDATE;
+
+  IF p_record_id IS NOT NULL THEN
+    SELECT r.* INTO v_existing FROM public.job_applied_records r WHERE r.id = p_record_id AND r.job_id = p_job_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
+    IF v_existing.entry_version <> p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed on another device. Reload it.'; END IF;
+    IF NOT public._field_work_is_office(v_actor) AND v_existing.created_by IS DISTINCT FROM v_actor
+       AND v_existing.applicator_id IS DISTINCT FROM v_actor THEN
+      RAISE EXCEPTION 'FIELD_PASS_EDITOR: Only the office, entry creator, or named applicator can edit this pass.';
+    END IF;
+    SELECT f.field_id,r.spray_date,f.applied_acres,f.extra_added_under_customer_id
+      INTO v_current_field,v_current_date,v_current_acres,v_added_under
+      FROM public.job_applied_record_fields f JOIN public.job_applied_records r ON r.id=f.application_record_id
+     WHERE f.application_record_id=p_record_id;
+  END IF;
+  IF v_field_id IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=v_field_id) THEN
+      IF p_record_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.job_applied_record_fields f
+          WHERE f.application_record_id=p_record_id AND f.field_id=v_field_id AND f.extra_field) THEN
+        v_extra := true;
+      ELSIF public._field_work_is_office(v_actor) OR public._field_work_extra_eligible(p_job_id,v_field_id,v_spray_date) THEN
+        v_extra := true;
+      ELSE
+        RAISE EXCEPTION 'FIELD_EXTRA_NOT_ELIGIBLE: This field is not available for the job payer group.';
+      END IF;
+      IF v_extra AND (p_record_id IS NULL OR v_current_field IS DISTINCT FROM v_field_id) THEN
+        v_added_under:=COALESCE(public._field_work_extra_payer(p_job_id,v_field_id,v_spray_date),
+          CASE WHEN public._field_work_is_office(v_actor) THEN v_job.customer_id END);
+      END IF;
+    END IF;
+  ELSIF v_field_note IS NULL THEN
+    RAISE EXCEPTION 'FIELD_PASS_FIELD_REQUIRED: Choose a field or enter a note for the location.';
+  END IF;
+  IF v_field_id IS NULL THEN v_extra := false; END IF;
+
+  FOR v_segment IN SELECT value FROM jsonb_array_elements(v_segments)
+  LOOP
+    v_load_id := NULLIF(v_segment->>'load_id','')::uuid;
+    v_revision := NULLIF(v_segment->>'sprayed_revision_id','')::uuid;
+    v_observed := NULLIF(v_segment->>'observed_revision_id','')::uuid;
+    v_segment_acres := NULLIF(v_segment->>'applied_acres','')::numeric;
+    IF v_load_id IS NULL OR v_revision IS NULL OR v_observed IS NULL OR v_segment_acres IS NULL OR v_segment_acres <= 0 THEN
+      RAISE EXCEPTION 'FIELD_PASS_SEGMENT_INVALID: Each load segment needs a load, revision, observed revision, and positive acres.';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.field_load_jobs lj WHERE lj.load_id=v_load_id AND lj.job_id=p_job_id) THEN
+      RAISE EXCEPTION 'FIELD_PASS_LOAD_SCOPE: This load is not linked to the job.';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.field_load_revisions r WHERE r.id=v_revision AND r.load_id=v_load_id) THEN
+      RAISE EXCEPTION 'FIELD_PASS_SEGMENT_INVALID: The sprayed revision does not belong to this load.';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.field_loads l WHERE l.id=v_load_id AND l.current_revision_id=v_observed) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_CHANGED: This load changed. Reload its current mix before saving.';
+    END IF;
+    v_segment_total := v_segment_total + v_segment_acres;
+  END LOOP;
+  IF jsonb_array_length(v_segments) > 0 THEN v_acres := v_segment_total; END IF;
+  IF v_acres > 0 AND v_field_id IS NULL THEN RAISE EXCEPTION 'FIELD_PASS_FIELD_REQUIRED: Applied acres require a named field.'; END IF;
+
+  PERFORM set_config('crx.field_work_entry',p_job_id::text,true);
+  IF p_record_id IS NULL THEN
+    INSERT INTO public.job_applied_records(job_id,applicator_id,vehicle_id,application_date,spray_date,start_at,end_at,
+      applied_acres,notes,created_by,entry_source,start_weather_time,start_temp_f,start_wind_direction,start_wind_mph,
+      start_humidity_pct,start_weather_source,end_weather_time,end_temp_f,end_wind_direction,end_wind_mph,end_humidity_pct,
+      end_weather_source,beginning_tach,end_tach)
+    VALUES (p_job_id,NULLIF(p_pass->>'applicator_id','')::uuid,NULLIF(p_pass->>'vehicle_id','')::uuid,
+      v_spray_date,v_spray_date,v_start,v_end,v_acres,NULLIF(p_pass->>'notes',''),v_actor,
+      CASE WHEN public._field_work_is_office(v_actor) THEN 'office' ELSE 'phone' END,
+      NULLIF(p_pass#>>'{start_weather,time}','')::time,NULLIF(p_pass#>>'{start_weather,temp_f}','')::numeric,
+      NULLIF(p_pass#>>'{start_weather,wind_direction}',''),NULLIF(p_pass#>>'{start_weather,wind_mph}','')::numeric,
+      NULLIF(p_pass#>>'{start_weather,humidity_pct}','')::numeric,NULLIF(p_pass#>>'{start_weather,source}',''),
+      NULLIF(p_pass#>>'{end_weather,time}','')::time,NULLIF(p_pass#>>'{end_weather,temp_f}','')::numeric,
+      NULLIF(p_pass#>>'{end_weather,wind_direction}',''),NULLIF(p_pass#>>'{end_weather,wind_mph}','')::numeric,
+      NULLIF(p_pass#>>'{end_weather,humidity_pct}','')::numeric,NULLIF(p_pass#>>'{end_weather,source}',''),
+      NULLIF(p_pass->>'beginning_tach','')::numeric,NULLIF(p_pass->>'end_tach','')::numeric)
+    RETURNING id INTO v_record_id;
+  ELSE
+    v_record_id := p_record_id;
+    SELECT f.field_id, r.spray_date, f.applied_acres, f.extra_added_under_customer_id
+      INTO v_current_field,v_current_date,v_current_acres,v_added_under
+      FROM public.job_applied_record_fields f JOIN public.job_applied_records r ON r.id=f.application_record_id
+     WHERE f.application_record_id=p_record_id;
+    UPDATE public.job_applied_records SET
+      applicator_id=NULLIF(p_pass->>'applicator_id','')::uuid,
+      vehicle_id=NULLIF(p_pass->>'vehicle_id','')::uuid, application_date=v_spray_date,spray_date=v_spray_date,
+      start_at=v_start,end_at=v_end,applied_acres=v_acres,notes=NULLIF(p_pass->>'notes',''),
+      start_weather_time=NULLIF(p_pass#>>'{start_weather,time}','')::time,start_temp_f=NULLIF(p_pass#>>'{start_weather,temp_f}','')::numeric,
+      start_wind_direction=NULLIF(p_pass#>>'{start_weather,wind_direction}',''),start_wind_mph=NULLIF(p_pass#>>'{start_weather,wind_mph}','')::numeric,
+      start_humidity_pct=NULLIF(p_pass#>>'{start_weather,humidity_pct}','')::numeric,start_weather_source=NULLIF(p_pass#>>'{start_weather,source}',''),
+      end_weather_time=NULLIF(p_pass#>>'{end_weather,time}','')::time,end_temp_f=NULLIF(p_pass#>>'{end_weather,temp_f}','')::numeric,
+      end_wind_direction=NULLIF(p_pass#>>'{end_weather,wind_direction}',''),end_wind_mph=NULLIF(p_pass#>>'{end_weather,wind_mph}','')::numeric,
+      end_humidity_pct=NULLIF(p_pass#>>'{end_weather,humidity_pct}','')::numeric,end_weather_source=NULLIF(p_pass#>>'{end_weather,source}',''),
+      beginning_tach=NULLIF(p_pass->>'beginning_tach','')::numeric,end_tach=NULLIF(p_pass->>'end_tach','')::numeric,
+      entry_version=entry_version+1,
+      review_decision=CASE WHEN v_current_field IS DISTINCT FROM v_field_id OR v_current_date IS DISTINCT FROM v_spray_date
+                                  OR v_current_acres IS DISTINCT FROM v_acres THEN NULL ELSE review_decision END,
+      review_by=CASE WHEN v_current_field IS DISTINCT FROM v_field_id OR v_current_date IS DISTINCT FROM v_spray_date
+                           OR v_current_acres IS DISTINCT FROM v_acres THEN NULL ELSE review_by END,
+      review_at=CASE WHEN v_current_field IS DISTINCT FROM v_field_id OR v_current_date IS DISTINCT FROM v_spray_date
+                           OR v_current_acres IS DISTINCT FROM v_acres THEN NULL ELSE review_at END,
+      review_reason=CASE WHEN v_current_field IS DISTINCT FROM v_field_id OR v_current_date IS DISTINCT FROM v_spray_date
+                               OR v_current_acres IS DISTINCT FROM v_acres THEN NULL ELSE review_reason END
+     WHERE id=p_record_id;
+    DELETE FROM public.job_applied_record_fields WHERE application_record_id=p_record_id;
+  END IF;
+  INSERT INTO public.job_applied_record_fields(application_record_id,field_id,applied_acres,extra_field,
+    extra_field_note,extra_added_under_customer_id,acres_left,resume_note,rup_values)
+  VALUES (v_record_id,v_field_id,v_acres,v_extra,v_field_note,
+    CASE WHEN v_extra THEN COALESCE(v_added_under,v_job.customer_id) END,
+    NULLIF(p_pass->>'acres_left','')::numeric,NULLIF(p_pass->>'resume_note',''),COALESCE(p_pass->'rup_values','[]'::jsonb))
+  RETURNING id INTO v_application_record_field_id;
+  INSERT INTO public.job_applied_record_segments(record_field_id,load_id,sprayed_revision_id,applied_acres)
+  SELECT v_application_record_field_id,NULLIF(s->>'load_id','')::uuid,NULLIF(s->>'sprayed_revision_id','')::uuid,
+         NULLIF(s->>'applied_acres','')::numeric FROM jsonb_array_elements(v_segments) s;
+  UPDATE public.field_loads l SET work_ever_linked_at=COALESCE(l.work_ever_linked_at,now())
+   WHERE l.id IN (SELECT s.load_id FROM public.job_applied_record_segments s WHERE s.record_field_id=v_application_record_field_id);
+  DELETE FROM public.job_applied_record_crew WHERE application_record_id=v_record_id;
+  IF jsonb_typeof(COALESCE(p_pass->'crew_member_ids','[]'::jsonb)) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'FIELD_PASS_CREW_INVALID: Crew members must be an array.';
+  END IF;
+  FOR v_member_id IN SELECT value::text::uuid FROM jsonb_array_elements_text(COALESCE(p_pass->'crew_member_ids','[]'::jsonb))
+  LOOP
+    SELECT gm.id,gm.name AS member_name,gc.id AS crew_id,gc.name AS crew_name INTO v_member
+      FROM public.ground_crew_members gm LEFT JOIN public.ground_crews gc ON gc.id=gm.crew_id
+     WHERE gm.id=v_member_id AND gm.is_active;
+    IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_CREW_INVALID: A selected crew member is unavailable.'; END IF;
+    INSERT INTO public.job_applied_record_crew(application_record_id,member_id,member_name_snapshot,crew_id_snapshot,crew_name_snapshot)
+    VALUES(v_record_id,v_member.id,v_member.member_name,v_member.crew_id,v_member.crew_name);
+  END LOOP;
+  IF p_load_finished IS NOT NULL THEN
+    IF jsonb_typeof(p_load_finished) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'FIELD_LOAD_LEFTOVER_INVALID: Gauge details must be an object.'; END IF;
+    v_load_id := NULLIF(p_load_finished->>'load_id','')::uuid;
+    v_observed := NULLIF(p_load_finished->>'observed_revision_id','')::uuid;
+    IF NOT EXISTS (SELECT 1 FROM public.field_load_jobs lj WHERE lj.load_id=v_load_id AND lj.job_id=p_job_id) THEN
+      RAISE EXCEPTION 'FIELD_PASS_LOAD_SCOPE: The gauge load is not linked to the job.';
+    END IF;
+    SELECT l.* INTO v_gauge_load FROM public.field_loads l WHERE l.id=v_load_id FOR UPDATE;
+    IF NOT FOUND OR v_gauge_load.current_revision_id IS DISTINCT FROM v_observed
+       OR v_gauge_load.leftover_recorded_revision_id IS NOT DISTINCT FROM v_observed THEN
+      RAISE EXCEPTION 'FIELD_LOAD_CHANGED: This load changed. Reload its current mix before recording the gauge.';
+    END IF;
+    v_segment_acres := NULLIF(p_load_finished->>'leftover_gallons','')::numeric;
+    IF v_segment_acres IS NULL OR v_segment_acres < 0 OR v_segment_acres::text IN ('NaN','Infinity','-Infinity')
+       OR p_load_finished->>'disposition' NOT IN ('ran_dry','carried','to_tote','none') THEN
+      RAISE EXCEPTION 'FIELD_LOAD_LEFTOVER_INVALID: Enter a valid leftover amount and disposition.';
+    END IF;
+    IF (p_load_finished->>'disposition'='none' AND (v_gauge_load.water_gallons<>0 OR v_segment_acres<>0))
+       OR (p_load_finished->>'disposition'='ran_dry' AND v_segment_acres<>0)
+       OR (p_load_finished->>'disposition' IN ('carried','to_tote') AND v_segment_acres=0) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_LEFTOVER_INVALID: The leftover amount does not match its disposition.';
+    END IF;
+    IF p_load_finished->>'disposition'='carried' AND EXISTS (SELECT 1 FROM public.field_loads newer
+      WHERE newer.vehicle_id=v_gauge_load.vehicle_id AND (newer.confirmed_at,newer.id)>(v_gauge_load.confirmed_at,v_gauge_load.id)) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_CARRY_REQUIRES_LAST: Only the rig''s latest load can be marked carried.';
+    END IF;
+    IF v_gauge_load.carried_in_taken_by_load_id IS NOT NULL AND
+      (v_gauge_load.leftover_gallons IS DISTINCT FROM v_segment_acres OR v_gauge_load.leftover_disposition IS DISTINCT FROM p_load_finished->>'disposition') THEN
+      RAISE EXCEPTION 'FIELD_LOAD_CARRY_ALREADY_TAKEN: A later load already used this carry; leftover details cannot change.';
+    END IF;
+    v_exceeds := v_segment_acres > v_gauge_load.finished_gallons + v_gauge_load.carried_in_gallons;
+    UPDATE public.field_loads SET leftover_gallons=v_segment_acres,leftover_disposition=p_load_finished->>'disposition',
+      leftover_recorded_revision_id=v_observed,requires_review=requires_review OR v_exceeds,
+      review_flags=CASE WHEN v_exceeds THEN ARRAY(SELECT DISTINCT x FROM unnest(review_flags||ARRAY['LEFTOVER_EXCEEDS_TANK']) x ORDER BY x) ELSE review_flags END
+      WHERE id=v_load_id;
+  END IF;
+  UPDATE public.jobs SET status='in_progress' WHERE id=p_job_id AND status='scheduled';
+  PERFORM public.recompute_job_applied_acres(p_job_id);
+  IF v_acres > 0 AND EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.id=v_record_id AND r.review_decision IS DISTINCT FROM 'removed') THEN
+    PERFORM public._field_work_capture_prices(p_job_id,v_spray_date,'first_spray');
+  END IF;
+  SELECT jsonb_build_object('success',true,'job_id',p_job_id,'record_id',v_record_id,
+    'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=v_record_id),
+    'applied_acres',v_acres,'spray_date',v_spray_date,
+    'duplicate',EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      WHERE r.job_id=p_job_id AND r.id<>v_record_id AND r.review_decision IS DISTINCT FROM 'removed'
+        AND f.field_id=v_field_id AND r.spray_date=v_spray_date)) INTO v_result;
+  PERFORM public.save_idempotency(p_idempotency_key,'save_field_work_pass',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'save_field_work_pass',v_fingerprint);
+  RETURN v_result;
+END;
+$function$;
+
+CREATE FUNCTION public.set_field_job_done(p_job_id uuid,p_done boolean,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before updating job readiness.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  IF p_done IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_DONE_INVALID: Choose whether work is done.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  IF NOT p_done AND NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_DONE_OFFICE: Only the office can clear Ready for review.'; END IF;
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'done',p_done));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'set_field_job_done',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'set_field_job_done',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  UPDATE public.jobs SET field_work_done_at=CASE WHEN p_done THEN COALESCE(field_work_done_at,now()) ELSE NULL END,
+    field_work_done_by=CASE WHEN p_done THEN COALESCE(field_work_done_by,v_actor) ELSE NULL END,
+    status=CASE WHEN status='scheduled' THEN 'in_progress' ELSE status END WHERE id=p_job_id;
+  v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'field_work_done_at',(SELECT field_work_done_at FROM public.jobs WHERE id=p_job_id));
+  PERFORM public.save_idempotency(p_idempotency_key,'set_field_job_done',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'set_field_job_done',v_fp);
+  RETURN v_result;
+END;
+$function$;
+
+CREATE FUNCTION public.review_field_work_pass(
+  p_record_id uuid,p_decision text,p_reason text,p_expected_version integer,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job_id uuid; v_fp text; v_replay jsonb; v_result jsonb; v_job public.jobs%ROWTYPE; v_version integer;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before reviewing work.'; END IF;
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  IF p_decision NOT IN ('removed','kept','clear') OR (p_decision='removed' AND NULLIF(btrim(p_reason),'') IS NULL) THEN
+    RAISE EXCEPTION 'FIELD_WORK_REVIEW_INVALID: Removed passes need a reason.';
+  END IF;
+  SELECT job_id INTO v_job_id FROM public.job_applied_records WHERE id=p_record_id;
+  IF v_job_id IS NULL THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'record_id',p_record_id,
+    'decision',p_decision,'reason',p_reason,'expected_version',p_expected_version));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'review_field_work_pass',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  PERFORM 1 FROM public.jobs WHERE id=v_job_id FOR NO KEY UPDATE;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'review_field_work_pass',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
+  PERFORM 1 FROM public.job_applied_records WHERE id=p_record_id AND job_id=v_job_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
+  SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
+  IF v_version<>p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before reviewing.'; END IF;
+  PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
+  UPDATE public.job_applied_records SET review_decision=CASE WHEN p_decision='clear' THEN NULL ELSE p_decision END,
+    review_by=CASE WHEN p_decision='clear' THEN NULL ELSE v_actor END,
+    review_at=CASE WHEN p_decision='clear' THEN NULL ELSE now() END,
+    review_reason=CASE WHEN p_decision='clear' THEN NULL ELSE NULLIF(btrim(p_reason),'') END,
+    entry_version=entry_version+1 WHERE id=p_record_id;
+  INSERT INTO public.job_applied_record_reviews(application_record_id,decision,reason,review_by)
+    VALUES(p_record_id,p_decision,NULLIF(btrim(p_reason),''),v_actor);
+  PERFORM public.recompute_job_applied_acres(v_job_id);
+  v_result:=jsonb_build_object('success',true,'job_id',v_job_id,'record_id',p_record_id,
+    'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=p_record_id),
+    'applied_acres',(SELECT applied_acres FROM public.jobs WHERE id=v_job_id));
+  PERFORM public.save_idempotency(p_idempotency_key,'review_field_work_pass',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'review_field_work_pass',v_fp);
+  RETURN v_result;
+END;
+$function$;
+
+CREATE FUNCTION public.link_field_work_pass_field(
+  p_record_id uuid,p_field_id uuid,p_expected_version integer,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job_id uuid; v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb;
+  v_version integer; v_date date; v_extra boolean; v_customer uuid;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before linking this pass.'; END IF;
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_LINK_ROLE: Only the office can link a note-only pass to a field.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  SELECT r.job_id,r.spray_date INTO v_job_id,v_date FROM public.job_applied_records r WHERE r.id=p_record_id;
+  IF v_job_id IS NULL THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'record_id',p_record_id,'field_id',p_field_id,'expected_version',p_expected_version));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'link_field_work_pass_field',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  PERFORM 1 FROM public.jobs WHERE id=v_job_id FOR NO KEY UPDATE;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'link_field_work_pass_field',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
+  PERFORM 1 FROM public.job_applied_records WHERE id=p_record_id AND job_id=v_job_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
+  SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
+  IF v_version<>p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before linking.'; END IF;
+  IF EXISTS (SELECT 1 FROM public.job_applied_record_fields WHERE application_record_id=p_record_id AND field_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'FIELD_PASS_ALREADY_LINKED: This pass already names a field.';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.fields WHERE id=p_field_id) THEN RAISE EXCEPTION 'FIELD_NOT_FOUND: The selected field is unavailable.'; END IF;
+  v_extra:=NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=v_job_id AND field_id=p_field_id);
+  IF v_extra THEN
+    -- Office linking is deliberate and may choose any field; eligibility applies only to crew attachment.
+    v_customer:=v_job.customer_id;
+  END IF;
+  PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
+  UPDATE public.job_applied_record_fields SET field_id=p_field_id,extra_field=v_extra,
+    extra_added_under_customer_id=CASE WHEN v_extra THEN v_customer ELSE NULL END
+    WHERE application_record_id=p_record_id;
+  UPDATE public.job_applied_records SET entry_version=entry_version+1,review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL
+    WHERE id=p_record_id;
+  PERFORM public.recompute_job_applied_acres(v_job_id);
+  v_result:=jsonb_build_object('success',true,'job_id',v_job_id,'record_id',p_record_id,
+    'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=p_record_id),'field_id',p_field_id,'extra_field',v_extra);
+  PERFORM public.save_idempotency(p_idempotency_key,'link_field_work_pass_field',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'link_field_work_pass_field',v_fp);
+  RETURN v_result;
+END;
+$function$;
+
+CREATE FUNCTION public.close_field_remaining_acres(
+  p_job_id uuid,p_field_id uuid,p_acres numeric,p_reason text,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb; v_id uuid;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before closing remaining acres.'; END IF;
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can close reported acres.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  IF p_acres IS NULL OR p_acres<0 OR p_acres::text IN ('NaN','Infinity','-Infinity') OR NULLIF(btrim(p_reason),'') IS NULL THEN
+    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_INVALID: Enter non-negative acres and a reason.';
+  END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  IF NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=p_job_id AND field_id=p_field_id)
+    AND NOT EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND f.extra_field AND r.review_decision IS DISTINCT FROM 'removed') THEN
+    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_FIELD: This field is not in the job close scope.';
+  END IF;
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'field_id',p_field_id,'acres',p_acres,'reason',p_reason));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_remaining_acres',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_remaining_acres',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by)
+    VALUES(p_job_id,p_field_id,p_acres,btrim(p_reason),v_actor) RETURNING id INTO v_id;
+  v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'field_id',p_field_id,'closure_id',v_id,'acres_closed',p_acres);
+  PERFORM public.save_idempotency(p_idempotency_key,'close_field_remaining_acres',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'close_field_remaining_acres',v_fp);
+  RETURN v_result;
+END;
+$function$;
+
+CREATE FUNCTION public.end_field_job_unsprayed(p_job_id uuid,p_reason text DEFAULT NULL,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before ending this job.'; END IF;
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can end an unsprayed batch job.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'reason',p_reason));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'end_field_job_unsprayed',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  PERFORM j.id FROM public.jobs j WHERE j.id=p_job_id OR j.id IN (
+    SELECT lj.job_id FROM public.field_load_jobs lj WHERE lj.load_id IN (
+      SELECT own.load_id FROM public.field_load_jobs own WHERE own.job_id=p_job_id))
+    ORDER BY j.id FOR NO KEY UPDATE;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'end_field_job_unsprayed',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  PERFORM l.id FROM public.field_loads l JOIN public.field_load_jobs lj ON lj.load_id=l.id
+    WHERE lj.job_id=p_job_id ORDER BY l.id FOR UPDATE OF l;
+  IF NOT EXISTS(SELECT 1 FROM public.field_load_jobs WHERE job_id=p_job_id) THEN RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_LOAD_REQUIRED: Confirm at least one load before ending this job.'; END IF;
+  IF EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed'
+       AND COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_record_fields f WHERE f.application_record_id=r.id),0)>0) THEN
+    RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_HAS_ACRES: This job has active sprayed acres. Close it through field review.';
+  END IF;
+  PERFORM set_config('crx.field_review_close',p_job_id::text,true);
+  UPDATE public.jobs SET status='completed',completed_at=now(),field_ended_unsprayed_at=now(),field_ended_unsprayed_by=v_actor,
+    field_ended_unsprayed_reason=NULLIF(btrim(p_reason),'') WHERE id=p_job_id;
+  v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'status','completed','unsprayed',true);
+  PERFORM public.save_idempotency(p_idempotency_key,'end_field_job_unsprayed',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'end_field_job_unsprayed',v_fp);
+  RETURN v_result;
+END;
+$function$;
+
+CREATE FUNCTION public._field_work_effective_revision(p_sprayed_revision_id uuid)
+RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  WITH RECURSIVE descendants(id,revision_number,depth) AS (
+    SELECT r.id,r.revision_number,0 FROM public.field_load_revisions r WHERE r.id=p_sprayed_revision_id
+    UNION ALL
+    SELECT child.id,child.revision_number,d.depth+1 FROM descendants d
+      JOIN public.field_load_revisions child ON child.corrects_revision_id=d.id AND child.kind='correct'
+      WHERE d.depth<100
+  ) SELECT id FROM descendants ORDER BY revision_number DESC,depth DESC LIMIT 1
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_effective_revision(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public._field_work_pass_products(p_record_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  WITH pass AS (
+    SELECT r.id,r.job_id,r.applied_acres,j.carrier_rate_gpa FROM public.job_applied_records r
+      JOIN public.jobs j ON j.id=r.job_id WHERE r.id=p_record_id
+  ), per_input AS (
+    SELECT s.record_field_id,i.product_id,i.product_name,i.input_unit,i.rate_unit,
+           i.source_vendor_id,i.source_vendor_name,i.source_customer_supplied,p.is_rup,
+           p.epa_registration,l.id AS load_id,s.applied_acres,
+           CASE WHEN pa.carrier_rate_gpa>0 THEN i.input_amount /
+                  NULLIF((l.finished_gallons+l.carried_in_gallons)/pa.carrier_rate_gpa,0)
+                ELSE i.rate_per_acre END AS rate_per_acre
+      FROM pass pa JOIN public.job_applied_record_fields f ON f.application_record_id=pa.id
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+      JOIN public.field_loads l ON l.id=s.load_id
+      JOIN public.field_load_inputs i ON i.revision_id=public._field_work_effective_revision(s.sprayed_revision_id)
+      JOIN public.products p ON p.id=i.product_id
+  ), amounts AS (
+    SELECT *,rate_per_acre*applied_acres AS quantity FROM per_input
+  ), grouped AS (
+    SELECT product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
+           is_rup,epa_registration,sum(quantity) AS quantity,
+           sum(quantity)/NULLIF((SELECT applied_acres FROM pass),0) AS rate_per_acre
+      FROM amounts GROUP BY product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,
+        source_customer_supplied,is_rup,epa_registration
+  )
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'product_id',product_id,'product_name',product_name,'quantity',quantity,'unit',input_unit,
+    'rate_per_acre',rate_per_acre,'rate_unit',rate_unit,'source_vendor_id',source_vendor_id,
+    'source_vendor_name',source_vendor_name,'customer_supplied',source_customer_supplied,
+    'epa_registration',public._epa_norm(epa_registration),'is_rup',is_rup)
+    ORDER BY product_name,product_id,source_vendor_id NULLS FIRST), '[]'::jsonb) FROM grouped
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_pass_products(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public.close_field_job(p_job_id uuid,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb;
+  v_record record; v_record_number text; v_app_record_id uuid; v_acres numeric; v_active_total numeric;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before closing this job.'; END IF;
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can close a batch job.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_job',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  PERFORM j.id FROM public.jobs j WHERE j.id=p_job_id OR j.id IN (
+    SELECT lj.job_id FROM public.field_load_jobs lj WHERE lj.load_id IN (
+      SELECT own.load_id FROM public.field_load_jobs own WHERE own.job_id=p_job_id))
+    ORDER BY j.id FOR NO KEY UPDATE;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_job',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  PERFORM l.id FROM public.field_loads l JOIN public.field_load_jobs lj ON lj.load_id=l.id
+    WHERE lj.job_id=p_job_id ORDER BY l.id FOR UPDATE OF l;
+  PERFORM pg_advisory_xact_lock(hashtext('next_application_record_number'));
+  -- Every planned field needs a kept/active pass, unless an office closure accounts for all planned acres.
+  IF EXISTS (
+    SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id
+      AND NOT EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+                       WHERE r.job_id=p_job_id AND f.field_id=jf.field_id AND r.review_decision IS DISTINCT FROM 'removed')
+      AND COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=p_job_id AND c.field_id=jf.field_id
+                     ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)<COALESCE(jf.acres_to_treat,0)) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_MISSING_FIELD: Every planned field needs a pass or a full-acre closure.';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+     WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed'
+       AND f.field_id IS NOT NULL AND f.extra_field
+       AND NOT EXISTS (SELECT 1 FROM public.job_applied_records r2 JOIN public.job_applied_record_fields f2 ON f2.application_record_id=r2.id
+                        WHERE r2.job_id=p_job_id AND f2.field_id=f.field_id AND r2.review_decision IS DISTINCT FROM 'removed')
+  ) THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_MISSING_FIELD: Every named extra field needs an active pass.'; END IF;
+  IF EXISTS (
+    SELECT 1 FROM (
+      SELECT DISTINCT ON(f.field_id) f.field_id,f.acres_left,r.updated_at
+        FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+       WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.field_id IS NOT NULL
+       ORDER BY f.field_id,r.start_at DESC NULLS LAST,r.id DESC
+    ) latest WHERE COALESCE(latest.acres_left,0)>COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c
+      WHERE c.job_id=p_job_id AND c.field_id=latest.field_id AND c.closed_at>latest.updated_at
+      ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)
+  ) THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ACRES_LEFT: Reported acres remain open. Close the remaining acres first.'; END IF;
+  IF EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+        AND (f.field_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.record_field_id=f.id))) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_SEGMENTS_REQUIRED: Every positive-acre pass needs a field and at least one load segment.';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id
+      WHERE lj.job_id=p_job_id AND (l.leftover_disposition IS NULL OR l.leftover_recorded_revision_id IS DISTINCT FROM l.current_revision_id)) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_LEFTOVER_REQUIRED: Record a leftover disposition for every current load mix.';
+  END IF;
+  SELECT COALESCE(sum(f.applied_acres),0) INTO v_active_total FROM public.job_applied_records r
+    JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+   WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed';
+  IF v_active_total<=0 THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ZERO_ACRES: A job with zero sprayed acres must use the unsprayed end action.'; END IF;
+
+  PERFORM set_config('crx.field_work_entry',p_job_id::text,true);
+  FOR v_record IN SELECT r.id,r.applicator_id,r.vehicle_id,r.spray_date,r.application_date,r.start_at,r.end_at,
+        r.notes,r.applied_acres,r.start_weather_time,r.start_temp_f,r.start_wind_direction,r.start_wind_mph,r.start_humidity_pct,
+        r.end_weather_time,r.end_temp_f,r.end_wind_direction,r.end_wind_mph,r.end_humidity_pct,
+        f.field_id,f.rup_values,f.applied_acres AS field_acres
+      FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+     WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+     ORDER BY r.start_at,r.id
+  LOOP
+    IF public._field_work_pass_products(v_record.id) IS NULL THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_PRODUCTS: Product details could not be built for a pass.'; END IF;
+    v_record_number:=public.next_application_record_number();
+    INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,applicator_id,field_id,
+      application_date,application_time,product_data,total_acres,total_volume,total_volume_unit,vehicle_id,
+      weather_conditions,notes,season,created_by,stock_deducted,job_applied_record_id,start_at,end_at,rup_values)
+    VALUES(v_record_number,'job',p_job_id,v_job.customer_id,v_record.applicator_id,v_record.field_id,
+      COALESCE(v_record.spray_date,v_record.application_date),(v_record.start_at AT TIME ZONE 'America/Chicago')::time,
+      public._field_work_pass_products(v_record.id),v_record.field_acres,NULL,NULL,v_record.vehicle_id,
+      jsonb_build_object('start',jsonb_build_object('time',v_record.start_weather_time,'temperature_f',v_record.start_temp_f,
+        'wind_direction',v_record.start_wind_direction,'wind_mph',v_record.start_wind_mph,'humidity_pct',v_record.start_humidity_pct),
+        'end',jsonb_build_object('time',v_record.end_weather_time,'temperature_f',v_record.end_temp_f,
+        'wind_direction',v_record.end_wind_direction,'wind_mph',v_record.end_wind_mph,'humidity_pct',v_record.end_humidity_pct)),
+      v_record.notes,v_job.season,v_actor,false,v_record.id,v_record.start_at,v_record.end_at,v_record.rup_values)
+    RETURNING id INTO v_app_record_id;
+    INSERT INTO public.application_record_fields(application_record_id,field_id,acres,sort_order)
+      VALUES(v_app_record_id,v_record.field_id,v_record.field_acres,0);
+  END LOOP;
+  PERFORM set_config('crx.field_review_close',p_job_id::text,true);
+  UPDATE public.jobs SET status='completed',completed_at=now() WHERE id=p_job_id;
+  v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'status','completed',
+    'application_record_ids',COALESCE((SELECT jsonb_agg(ar.id ORDER BY ar.application_date,ar.id)
+      FROM public.application_records ar WHERE ar.source_type='job' AND ar.source_id=p_job_id AND ar.job_applied_record_id IS NOT NULL),'[]'::jsonb));
+  PERFORM public.save_idempotency(p_idempotency_key,'close_field_job',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'close_field_job',v_fp);
+  RETURN v_result;
+END;
+$function$;
+
+-- Re-emit the shared acreage rollup: batch rows exclude removed passes; at_completion remains byte-for-byte in behavior.
+CREATE OR REPLACE FUNCTION public.recompute_job_applied_acres(p_job_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_path text;
+BEGIN
+  IF p_job_id IS NULL THEN RETURN; END IF;
+  SELECT stock_path INTO v_path FROM public.jobs WHERE id=p_job_id;
+  IF v_path='batch' THEN
+    UPDATE public.job_applied_records r SET applied_acres=s.acres
+      FROM (SELECT f.application_record_id,sum(f.applied_acres) AS acres FROM public.job_applied_record_fields f GROUP BY f.application_record_id) s
+     WHERE r.id=s.application_record_id AND r.job_id=p_job_id AND r.applied_acres IS DISTINCT FROM s.acres;
+    UPDATE public.jobs j SET applied_acres=COALESCE((SELECT sum(r.applied_acres) FROM public.job_applied_records r
+        WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed'),0)
+     WHERE j.id=p_job_id;
+  ELSE
+    -- Keep the legacy rollup on parent rows, including manual-only records with no field children.
+    UPDATE public.jobs j SET applied_acres=COALESCE((SELECT sum(r.applied_acres)
+        FROM public.job_applied_records r WHERE r.job_id=p_job_id),0)
+     WHERE j.id=p_job_id;
+  END IF;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.recompute_job_applied_acres(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.get_mixable_jobs()
+RETURNS TABLE(job_id uuid,job_number text,customer_name text,field_names text[],rig_id uuid,rig_name text,
+  planned_acres numeric,acres_sprayed_to_date numeric,acres_left numeric,latest_mix jsonb,rig_last_load jsonb,carried_leftover_gallons numeric)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=auth.uid() AND p.is_active
+      AND (p.role='admin' OR (p.role='sales_rep' AND NOT coalesce('jobs'=ANY(p.denied_pages),false)) OR p.role='applicator')) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+  END IF;
+  RETURN QUERY
+  SELECT j.id,j.job_number,c.farm_name,
+    COALESCE((SELECT array_agg(f.field_name ORDER BY f.field_name) FROM public.job_fields jf JOIN public.fields f ON f.id=jf.field_id WHERE jf.job_id=j.id),'{}'),
+    j.vehicle_id,v.vehicle_name,
+    COALESCE(j.total_acres,(SELECT sum(jf.acres_to_treat) FROM public.job_fields jf WHERE jf.job_id=j.id),0),
+    COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+       WHERE r.job_id=j.id AND r.review_decision IS DISTINCT FROM 'removed'),0),
+    GREATEST(0,COALESCE(j.total_acres,(SELECT sum(jf.acres_to_treat) FROM public.job_fields jf WHERE jf.job_id=j.id),0)
+       -COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+          WHERE r.job_id=j.id AND r.review_decision IS DISTINCT FROM 'removed'),0)
+       -COALESCE((SELECT sum(latest.acres_closed) FROM (SELECT DISTINCT ON(c.field_id) c.field_id,c.acres_closed
+          FROM public.field_job_acre_closures c WHERE c.job_id=j.id ORDER BY c.field_id,c.closed_at DESC,c.id DESC) latest),0)),
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('product_id',i.product_id,'product_name',i.product_name,'rate_per_acre',i.rate_per_acre,
+      'rate_unit',i.rate_unit,'amount',i.input_amount,'unit',i.input_unit,'source_vendor_id',i.source_vendor_id,
+      'source_vendor_name',i.source_vendor_name,'source_label',CASE WHEN i.source_customer_supplied THEN '(customer)' ELSE i.source_vendor_name END,
+      'customer_supplied',i.source_customer_supplied,'warehouse',i.stock_location) ORDER BY i.product_name,i.id)
+      FROM (SELECT fl.current_revision_id FROM public.field_load_jobs lj JOIN public.field_loads fl ON fl.id=lj.load_id
+        WHERE lj.job_id=j.id ORDER BY fl.confirmed_at DESC,fl.id DESC LIMIT 1) latest
+        JOIN public.field_load_inputs i ON i.revision_id=latest.current_revision_id AND i.originating_job_id=j.id),'[]'::jsonb),
+    (SELECT public._field_load_public_json(ll.id) FROM public.field_loads ll JOIN public.field_load_jobs lj ON lj.load_id=ll.id
+      WHERE lj.job_id=j.id AND NOT EXISTS(SELECT 1 FROM public.field_load_jobs ended_lj JOIN public.jobs ended_j ON ended_j.id=ended_lj.job_id
+           WHERE ended_lj.load_id=ll.id AND (ended_j.invoice_id IS NOT NULL OR ended_j.status='invoiced'))
+        AND (public._field_work_is_office(auth.uid()) OR ll.confirmed_by=auth.uid() OR EXISTS(
+          SELECT 1 FROM public.field_load_jobs visible_lj WHERE visible_lj.load_id=ll.id AND
+            (EXISTS(SELECT 1 FROM public.field_load_jobs open_lj JOIN public.jobs open_j ON open_j.id=open_lj.job_id
+              WHERE open_lj.load_id=ll.id AND open_j.status IN ('scheduled','in_progress') AND open_j.stock_path='batch' AND open_j.deleted_at IS NULL)
+             OR public._is_job_applicator(visible_lj.job_id) OR public._is_dispatched_to_me(visible_lj.job_id))))
+      ORDER BY ll.confirmed_at DESC,ll.id DESC LIMIT 1),
+    (SELECT ll.leftover_gallons FROM public.field_loads ll WHERE ll.vehicle_id=j.vehicle_id AND ll.leftover_disposition='carried'
+      AND ll.carried_in_taken_by_load_id IS NULL
+      AND NOT EXISTS(SELECT 1 FROM public.field_load_jobs ended_lj JOIN public.jobs ended_j ON ended_j.id=ended_lj.job_id
+        WHERE ended_lj.load_id=ll.id AND (ended_j.invoice_id IS NOT NULL OR ended_j.status='invoiced'))
+      AND (public._field_work_is_office(auth.uid()) OR ll.confirmed_by=auth.uid() OR EXISTS(
+        SELECT 1 FROM public.field_load_jobs visible_lj WHERE visible_lj.load_id=ll.id AND
+          (EXISTS(SELECT 1 FROM public.field_load_jobs open_lj JOIN public.jobs open_j ON open_j.id=open_lj.job_id
+            WHERE open_lj.load_id=ll.id AND open_j.status IN ('scheduled','in_progress') AND open_j.stock_path='batch' AND open_j.deleted_at IS NULL)
+           OR public._is_job_applicator(visible_lj.job_id) OR public._is_dispatched_to_me(visible_lj.job_id))))
+      ORDER BY ll.confirmed_at DESC,ll.id DESC LIMIT 1)
+  FROM public.jobs j JOIN public.customers c ON c.id=j.customer_id LEFT JOIN public.vehicles v ON v.id=j.vehicle_id
+  WHERE j.stock_path='batch' AND j.status IN ('scheduled','in_progress') AND j.deleted_at IS NULL AND j.invoice_id IS NULL
+    AND (public._field_work_is_office(auth.uid()) OR public._is_job_applicator(j.id) OR public._is_dispatched_to_me(j.id))
+  ORDER BY j.job_date,j.job_number;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.get_mixable_jobs() FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.get_mixable_jobs() TO authenticated;
+
+CREATE OR REPLACE FUNCTION public._refuse_cancel_or_delete_loaded_job()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF TG_OP='DELETE' THEN
+    IF EXISTS(SELECT 1 FROM public.field_load_jobs lj WHERE lj.job_id=OLD.id) THEN
+      RAISE EXCEPTION 'JOB_HAS_FIELD_LOAD: This job is linked to a field load; it cannot be deleted.';
+    END IF;
+    IF OLD.stock_path='batch' AND EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+       WHERE r.job_id=OLD.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0) THEN
+      RAISE EXCEPTION 'JOB_HAS_FIELD_WORK: This job has active sprayed acres; it cannot be deleted.';
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF ((NEW.status='cancelled' AND OLD.status IS DISTINCT FROM 'cancelled') OR (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)) THEN
+    IF EXISTS(SELECT 1 FROM public.field_load_jobs lj WHERE lj.job_id=OLD.id) THEN
+      RAISE EXCEPTION 'JOB_HAS_FIELD_LOAD: This job is linked to a field load; it cannot be cancelled or deleted.';
+    END IF;
+    IF OLD.stock_path='batch' AND EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+       WHERE r.job_id=OLD.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0) THEN
+      RAISE EXCEPTION 'JOB_HAS_FIELD_WORK: This job has active sprayed acres; it cannot be cancelled or deleted.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+ALTER FUNCTION public._refuse_cancel_or_delete_loaded_job() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._refuse_cancel_or_delete_loaded_job() FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE FUNCTION public._refuse_batch_invoice_before_billing()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+BEGIN
+  IF NEW.stock_path='batch' AND OLD.status='completed' AND NEW.status='invoiced'
+     AND current_setting('crx.field_billing',true) IS DISTINCT FROM NEW.id::text THEN
+    RAISE EXCEPTION 'BATCH_JOB_BILLING_FORBIDDEN: Batch jobs move to invoiced through the field billing engine.';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._refuse_batch_invoice_before_billing() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER a3_refuse_batch_invoice_before_billing BEFORE UPDATE OF status ON public.jobs
+  FOR EACH ROW EXECUTE FUNCTION public._refuse_batch_invoice_before_billing();
+CREATE TRIGGER a1b_refuse_delete_loaded_or_sprayed_job BEFORE DELETE ON public.jobs
+  FOR EACH ROW EXECUTE FUNCTION public._refuse_cancel_or_delete_loaded_job();
+
+CREATE FUNCTION public.get_field_job_work(p_job_id uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_result jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in to view field work.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  SELECT jsonb_build_object(
+    'job_id',v_job.id,'job_number',v_job.job_number,'status',v_job.status,
+    'ready_for_review',(v_job.status='in_progress' AND v_job.field_work_done_at IS NOT NULL),
+    'field_work_done_at',v_job.field_work_done_at,
+    'planned_acres',COALESCE((SELECT sum(jf.acres_to_treat) FROM public.job_fields jf WHERE jf.job_id=v_job.id),0),
+    'applied_acres',COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+       WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed'),0),
+    'fields',COALESCE((SELECT jsonb_agg(jsonb_build_object('field_id',x.field_id,'field_name',x.field_name,
+      'planned_acres',x.planned_acres,'sprayed_acres',x.sprayed_acres,'closed_acres',x.closed_acres,
+      'acres_left',greatest(0,x.planned_acres-x.sprayed_acres-x.closed_acres),'reported_acres_left',x.reported_left)
+      ORDER BY x.field_name) FROM (
+      SELECT scope.field_id,f.field_name,COALESCE(jf.acres_to_treat,f.override_acres,f.measured_acres,f.total_acres,0) AS planned_acres,
+        COALESCE((SELECT sum(rf.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
+          WHERE r.job_id=v_job.id AND rf.field_id=scope.field_id AND r.review_decision IS DISTINCT FROM 'removed'),0) AS sprayed_acres,
+        COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=v_job.id AND c.field_id=scope.field_id
+          ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0) AS closed_acres,
+        COALESCE((SELECT rf.acres_left FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
+          WHERE r.job_id=v_job.id AND rf.field_id=scope.field_id AND r.review_decision IS DISTINCT FROM 'removed'
+          ORDER BY r.start_at DESC NULLS LAST,r.id DESC LIMIT 1),0) AS reported_left
+       FROM (SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id=v_job.id UNION
+             SELECT DISTINCT f.field_id FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+              WHERE r.job_id=v_job.id AND f.field_id IS NOT NULL AND f.extra_field AND r.review_decision IS DISTINCT FROM 'removed') scope
+       JOIN public.fields f ON f.id=scope.field_id LEFT JOIN public.job_fields jf ON jf.job_id=v_job.id AND jf.field_id=scope.field_id
+    ) x),'[]'::jsonb),
+    'passes',COALESCE((SELECT jsonb_agg(jsonb_build_object('record_id',r.id,'applicator_id',r.applicator_id,'vehicle_id',r.vehicle_id,
+      'application_date',r.application_date,'spray_date',COALESCE(r.spray_date,r.application_date),'start_at',r.start_at,'end_at',r.end_at,
+      'entry_source',r.entry_source,'entry_version',r.entry_version,'review_decision',r.review_decision,'review_reason',r.review_reason,
+      'notes',r.notes,'created_by',r.created_by,'applied_acres',r.applied_acres,'duplicate',
+      r.review_decision IS NULL AND
+      EXISTS(SELECT 1 FROM public.job_applied_records other JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=other.id
+        JOIN public.job_applied_record_fields thisf ON thisf.application_record_id=r.id
+        WHERE other.job_id=v_job.id AND other.id<>r.id AND other.review_decision IS DISTINCT FROM 'removed'
+          AND other.review_decision IS NULL AND ofl.field_id=thisf.field_id
+          AND COALESCE(other.spray_date,other.application_date)=COALESCE(r.spray_date,r.application_date)),
+      'field',jsonb_build_object('field_id',f.field_id,'extra_field',f.extra_field,'extra_field_note',f.extra_field_note,
+        'extra_added_under_customer_id',f.extra_added_under_customer_id,'acres_left',f.acres_left,'resume_note',f.resume_note,
+        'rup_values',f.rup_values,'field_name',fld.field_name,
+        'rup_prompts',COALESCE((SELECT jsonb_agg(jsonb_build_object('prompt_id',p.id,'field_key',p.field_key,'label',p.label)
+          ORDER BY p.sort_order,p.field_key) FROM public.restricted_use_state_prompts p WHERE p.state=fld.state AND p.is_active),'[]'::jsonb)),
+      'segments',COALESCE((SELECT jsonb_agg(jsonb_build_object('segment_id',s.id,'load_id',s.load_id,
+        'sprayed_revision_id',s.sprayed_revision_id,'applied_acres',s.applied_acres,'current_revision_id',l.current_revision_id,
+        'changed',s.sprayed_revision_id IS DISTINCT FROM l.current_revision_id)
+        ORDER BY s.created_at,s.id) FROM public.job_applied_record_segments s JOIN public.field_loads l ON l.id=s.load_id
+          WHERE s.record_field_id=f.id),'[]'::jsonb)) ORDER BY r.start_at,r.id)
+      FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      LEFT JOIN public.fields fld ON fld.id=f.field_id WHERE r.job_id=v_job.id),'[]'::jsonb),
+    'close_blockers',COALESCE((SELECT jsonb_agg(msg) FROM (VALUES
+      (CASE WHEN EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=v_job.id AND NOT EXISTS(
+        SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+         WHERE r.job_id=v_job.id AND f.field_id=jf.field_id AND r.review_decision IS DISTINCT FROM 'removed')
+        AND COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=v_job.id AND c.field_id=jf.field_id ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)<COALESCE(jf.acres_to_treat,0))
+        THEN 'A planned field needs a pass or a full-acre closure.' END),
+      (CASE WHEN EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id WHERE lj.job_id=v_job.id
+        AND (l.leftover_disposition IS NULL OR l.leftover_recorded_revision_id IS DISTINCT FROM l.current_revision_id)) THEN 'A load needs a current leftover disposition.' END),
+      (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+          AND (f.field_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.record_field_id=f.id)))
+        THEN 'A positive-acre pass needs a field and a load segment.' END),
+      (CASE WHEN EXISTS(SELECT 1 FROM (
+        SELECT DISTINCT ON (f.field_id) f.field_id,f.acres_left,r.updated_at
+          FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.field_id IS NOT NULL
+         ORDER BY f.field_id,r.start_at DESC NULLS LAST,r.id DESC
+      ) latest WHERE COALESCE(latest.acres_left,0)>
+        COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=v_job.id AND c.field_id=latest.field_id AND c.closed_at>latest.updated_at ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0))
+        THEN 'Reported acres remain open.' END)) AS blockers(msg) WHERE msg IS NOT NULL),'[]'::jsonb)
+  ) INTO v_result;
+  RETURN v_result;
+END;
+$function$;
+
+CREATE FUNCTION public.get_field_extra_field_choices(p_job_id uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_result jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in to view eligible fields.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('field_id',f.id,'field_name',f.field_name,
+    'acres',COALESCE(f.override_acres,f.measured_acres,f.total_acres,0)) ORDER BY f.field_name),'[]'::jsonb)
+    INTO v_result FROM public.fields f WHERE f.is_active
+      AND NOT EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=f.id)
+      AND public._field_work_extra_eligible(p_job_id,f.id,(now() AT TIME ZONE 'America/Chicago')::date);
+  RETURN v_result;
+END;
+$function$;
+
+CREATE FUNCTION public.get_field_spray_record(p_job_id uuid,p_field_id uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_result jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in to view spray records.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  IF v_job.status IN ('completed','invoiced') THEN
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('application_record_id',ar.id,'record_number',ar.record_number,
+      'field_id',ar.field_id,'application_date',ar.application_date,'applicator_id',ar.applicator_id,'vehicle_id',ar.vehicle_id,
+      'start_at',ar.start_at,'end_at',ar.end_at,'total_acres',ar.total_acres,'product_data',ar.product_data,'rup_values',ar.rup_values)
+      ORDER BY ar.application_date,ar.id),'[]'::jsonb) INTO v_result FROM public.application_records ar
+      WHERE ar.source_type='job' AND ar.source_id=p_job_id AND ar.field_id=p_field_id;
+  ELSE
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('record_id',r.id,'field_id',f.field_id,
+      'application_date',COALESCE(r.spray_date,r.application_date),'start_at',r.start_at,'end_at',r.end_at,
+      'applicator_id',r.applicator_id,'vehicle_id',r.vehicle_id,'acres',f.applied_acres,
+      'product_data',public._field_work_pass_products(r.id),'rup_values',f.rup_values) ORDER BY r.start_at,r.id),'[]'::jsonb)
+      INTO v_result FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0;
+  END IF;
+  RETURN v_result;
+END;
+$function$;
+
+CREATE FUNCTION public.save_restricted_use_state_prompt(
+  p_state text,p_field_key text,p_label text,p_sort_order integer,p_is_active boolean,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_fp text; v_replay jsonb; v_result jsonb; v_id uuid;
+BEGIN
+  IF v_actor IS NULL OR NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin') THEN
+    RAISE EXCEPTION 'FIELD_WORK_PROMPT_ADMIN: Only an active admin can edit restricted-use prompts.';
+  END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  IF p_state !~ '^[A-Z]{2}$' OR NULLIF(btrim(p_field_key),'') IS NULL OR NULLIF(btrim(p_label),'') IS NULL THEN
+    RAISE EXCEPTION 'FIELD_WORK_PROMPT_INVALID: Enter a two-letter state, key, and label.';
+  END IF;
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'state',p_state,'field_key',p_field_key,
+    'label',p_label,'sort_order',p_sort_order,'is_active',p_is_active));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'save_restricted_use_state_prompt',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  INSERT INTO public.restricted_use_state_prompts(state,field_key,label,sort_order,is_active)
+    VALUES(p_state,btrim(p_field_key),btrim(p_label),COALESCE(p_sort_order,0),COALESCE(p_is_active,true))
+    ON CONFLICT(state,field_key) DO UPDATE SET label=EXCLUDED.label,sort_order=EXCLUDED.sort_order,is_active=EXCLUDED.is_active
+    RETURNING id INTO v_id;
+  v_result:=jsonb_build_object('success',true,'prompt_id',v_id,'state',p_state,'field_key',btrim(p_field_key));
+  PERFORM public.save_idempotency(p_idempotency_key,'save_restricted_use_state_prompt',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'save_restricted_use_state_prompt',v_fp);
+  RETURN v_result;
+END;
+$function$;
+
+-- Browser callers enter through these SECURITY DEFINER RPCs; direct writes stay closed.
+REVOKE ALL ON FUNCTION public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.set_field_job_done(uuid,boolean,text) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.review_field_work_pass(uuid,text,text,integer,text) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.link_field_work_pass_field(uuid,uuid,integer,text) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.close_field_remaining_acres(uuid,uuid,numeric,text,text) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.end_field_job_unsprayed(uuid,text,text) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.close_field_job(uuid,text) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.get_field_job_work(uuid) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.get_field_extra_field_choices(uuid) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.get_field_spray_record(uuid,uuid) FROM PUBLIC,anon,service_role;
+REVOKE ALL ON FUNCTION public.save_restricted_use_state_prompt(text,text,text,integer,boolean,text) FROM PUBLIC,anon,service_role;
+GRANT EXECUTE ON FUNCTION public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.set_field_job_done(uuid,boolean,text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.review_field_work_pass(uuid,text,text,integer,text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.link_field_work_pass_field(uuid,uuid,integer,text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.close_field_remaining_acres(uuid,uuid,numeric,text,text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.end_field_job_unsprayed(uuid,text,text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.close_field_job(uuid,text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_field_job_work(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_field_extra_field_choices(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_field_spray_record(uuid,uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.save_restricted_use_state_prompt(text,text,text,integer,boolean,text) TO authenticated;
+
+DO $postflight$
+BEGIN
+  IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid='public.job_applied_record_segments'::regclass)
+     OR NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid='public.job_applied_record_reviews'::regclass)
+     OR NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid='public.field_job_acre_closures'::regclass)
+     OR NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid='public.field_job_price_snapshots'::regclass)
+     OR NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid='public.field_job_service_rate_snapshots'::regclass)
+     OR NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid='public.restricted_use_state_prompts'::regclass) THEN
+    RAISE EXCEPTION 'FIELD_WORK_ENTRIES_POSTFLIGHT: every new table must have row-level security enabled';
+  END IF;
+  IF has_function_privilege('anon','public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)','EXECUTE')
+     OR NOT has_function_privilege('authenticated','public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)','EXECUTE')
+     OR has_function_privilege('service_role','public.close_field_job(uuid,text)','EXECUTE')
+     OR has_function_privilege('authenticated','public._field_work_assert_access(uuid,uuid,boolean)','EXECUTE')
+     OR NOT has_function_privilege('authenticated','public.get_job_proof_data(uuid,uuid)','EXECUTE') THEN
+    RAISE EXCEPTION 'FIELD_WORK_ENTRIES_POSTFLIGHT: RPC grants or private helper grants are broader than intended';
+  END IF;
+END
+$postflight$;

@@ -222,7 +222,7 @@ flowchart LR
 
 ## 5. Job status
 
-Stored values stay as today plus one: `scheduled` → `in_progress` (first load or work entry; Paused is `in_progress` with a resume note) → `ready_for_review` (new; Job done) → `completed` (shown as **Applied**; closed by the office, or ended with nothing billed) → `invoiced` (set when its payer set is made, as the transfer does today; unposted vs posted is read from the invoices). "Needs office decision" is a review-list flag, not a status. A posted set can go back to unposted (no money, month open). Readers of `completed` (hold release, `completed_at`, applicator access, reports) keep working because the stored value is unchanged; `ready_for_review` stamps nothing.
+Stored values stay as today: `scheduled` → `in_progress` (first load or work entry; Paused is `in_progress` with a resume note) → `completed` (shown as **Applied**; closed by the office, or ended with nothing billed) → `invoiced` (set when its payer set is made, as the transfer does today; unposted vs posted is read from the invoices). **D5c (2026-11-29):** “Ready for review” is stored as `in_progress` with `jobs.field_work_done_at` set; there is no new status value. "Needs office decision" is a review-list flag, not a status. A posted set can go back to unposted (no money, month open). Readers of `completed` (hold release, `completed_at`, applicator access, reports) keep working because the stored value is unchanged.
 
 `cancelled`: only with zero acres sprayed and no confirmed load [Q9, Sol 11]. Rained out after mixing: ended with nothing billed [M4]. Stopped partway: remaining acres closed, then review and billing.
 

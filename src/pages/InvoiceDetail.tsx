@@ -190,7 +190,9 @@ function priceReasonRefusal(error: unknown): Array<{ lineId: string; productId: 
   }
 }
 
-const isPriceStale = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '').startsWith('INVOICE_PRICE_STALE');
+// Sol r2: INVOICE_SCREEN_OUT_OF_DATE (a price change sent without the loaded price, an older screen) also means reload.
+const isPriceStale = (error: unknown) => /^(INVOICE_PRICE_STALE|INVOICE_SCREEN_OUT_OF_DATE)/
+  .test(String((error as { message?: unknown } | null)?.message ?? ''));
 
 
 /** What Record Payment validated: the only values the duplicate check reads and the save sends. */

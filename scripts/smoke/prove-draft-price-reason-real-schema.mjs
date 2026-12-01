@@ -75,7 +75,7 @@ const CANDIDATE = '20270412150000_draft_price_change_needs_reason.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'draft-price-reason-reverse.sql');
 const OWN_CHAIN = 'smoke-draft-price-reason.sql';
 const OLD = { save: '4b4e529948e1c91a44951a50cf16da76', lin: '21347d1638dfaa77e1e9d3631f3f4dab', trg: 'cc4e268b5f03883056c6918bd94284c8' };
-const NEW = { save: 'd3f4e0195ce951557b0255e8837ec218', lin: '583101c1540c5f4964c4aa0038595f99', trg: '94913d21a556ff3595ae588c1af4c1b4' };
+const NEW = { save: '881433fb56d4b3951d3830da2a51cad1', lin: '583101c1540c5f4964c4aa0038595f99', trg: '94913d21a556ff3595ae588c1af4c1b4' };
 const { admin: ADMIN, rep: REP } = USERS;
 const OFFICE = '7c7a0000-0000-4000-8000-0000000000a8';
 const SECOND_ADMIN = '7c7a0000-0000-4000-8000-0000000000a6';
@@ -537,7 +537,8 @@ function assertFixed(r) {
   assert.equal(JSON.parse(r.pair.one.error.slice('PRICE_CHANGE_REASON_REQUIRED:'.length).replace(/\n[\s\S]*$/, '')).lines.length, 1,
     'only the line with no reason is named');
   assert.equal(r.pair.same, true, 'the refusal wrote nothing');
-  assert.deepEqual(r.pair.logs.map((l) => [l.old, l.new, l.reason]), [[800, 900, 'First pair reason'], [800, 900, 'Second pair reason']],
+  assert.deepEqual(r.pair.logs.map((l) => [l.old, l.new, l.reason]).sort((x, y) => String(x[2]).localeCompare(String(y[2]))),
+    [[800, 900, 'First pair reason'], [800, 900, 'Second pair reason']],
     'each added line is logged with its own reason');
   assert.match(r.oldtab.raise.error ?? '', /^INVOICE_SCREEN_OUT_OF_DATE:/, 'a price change from an older screen is refused (Sol r2 HIGH 6)');
   assert.equal(r.oldtab.same, true, 'the old-tab refusal wrote nothing');

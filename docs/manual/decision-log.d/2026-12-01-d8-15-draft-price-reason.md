@@ -4,5 +4,6 @@
 **Why:** the booked price is what the grower agreed; any other price on the invoice needs a recorded why, up or down, and the kept cost is the cost the line's profit and commission use.
 **What this forbids/implies:**
 - Enforced in `save_invoice` and `_enforce_below_cost_line` (`20270412150000`); the screen only helps. A reason is read only from the changed line's own `price_change_reason` key.
-- A price put back to the booked price needs no reason and is still logged. A line with no order line (added on the invoice, field-app, blend or job lines) has no booked price and needs no reason.
+- A price put back to the booked price needs no reason and is still logged. A line with no order line on a field-app, blend or job invoice has no booked price and needs no reason; a line added on a sale's draft for a product on the sale is compared with that product's order price (Sol r1).
 - M6 (editing a posted invoice) writes the same `price_change` row shape.
+- Sol r2 (Taha, 1 Dec: fix 2, 4, 5, 6; accept 3 and 7): a rep's scope is checked before any price check; a price change sent without the line's loaded price (an older screen) is refused; each added line needs its own reason; a line split off a repriced order line is logged. **Accepted by Taha, 1 Dec:** billing back at the admin-approved order price needs no new approval (Sol r2 HIGH 3), and the shared below-cost prompt keeps last-request-wins (Sol r2 HIGH 7, existing behaviour).

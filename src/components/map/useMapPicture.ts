@@ -336,8 +336,7 @@ export function useMapPicture({ token, googleToken, baseLayer = 'satellite', pri
       // A past USDA success must not hide a later hang: cached tiles can no longer be trusted.
       usdaTiledRef.current = false;
       if (recordRecentError(usdaErrorsRef.current)) {
-        if (googleAvailable || mapboxAvailable) failPicture('usda');
-        else setNotice(USDA_UNAVAILABLE_NOTICE);
+        if (googleAvailable || mapboxAvailable) failPicture('usda'); else setNotice(USDA_UNAVAILABLE_NOTICE);
       }
       return;
     }

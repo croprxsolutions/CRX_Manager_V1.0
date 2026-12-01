@@ -357,14 +357,14 @@ REVOKE ALL ON FUNCTION public._field_work_extra_payer(uuid,uuid,date) FROM PUBLI
 
 CREATE FUNCTION public._field_work_price_cents(p_price numeric)
 RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT SET search_path = pg_catalog
-AS \$
+AS $function$
 BEGIN
   IF p_price <> round(p_price, 2) THEN
     RAISE EXCEPTION 'FIELD_PRICE_NOT_WHOLE_CENTS: A catalog price is not in whole cents. Fix the product price before field work.';
   END IF;
   RETURN (p_price * 100)::bigint;
 END;
-\$;
+$function$;
 REVOKE ALL ON FUNCTION public._field_work_price_cents(numeric) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION public._field_work_capture_prices(p_job_id uuid, p_capture_date date, p_source text)

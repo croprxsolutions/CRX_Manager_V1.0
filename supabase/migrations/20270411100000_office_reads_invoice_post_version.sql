@@ -29,7 +29,9 @@
 -- M8 is in: the role list allows office and post_invoice, batch_post_invoices and post_invoice_group let office through.
 -- No check-to-replace window: both definitions are locked (a no-op ALTER of their catalog rows) before the checks
 -- read them, at READ COMMITTED, so another session's change is either seen and refused, or waits and then fails.
--- The reverse does the same.
+-- The same fingerprints are also checked before the lock, since the lock resets search_path (Sol r3). The reverse
+-- does the same. Supported apply paths only: one transaction that stops at the first error (psql -1 -v
+-- ON_ERROR_STOP=1, the Supabase migration runner); plain autocommit psql without ON_ERROR_STOP is not (Taha, Q-A).
 --
 -- ROLLBACK (its own reviewed migration): scripts/smoke/office-reads-invoice-post-version-reverse.sql puts the
 -- 20261120100000 body back (pinned both ways). Office then reads NULL again and cannot post (B18 returns).
@@ -73,6 +75,18 @@ BEGIN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_PREFLIGHT: run at READ COMMITTED (the checks must see every committed definition)';
   END IF;
 END $guard$;
+
+-- Check both definitions before the lock too (Sol r3 HIGH): the lock sets search_path to the reviewed value, so a
+-- drift in that one setting would be reset by it and pass the check after it. Checked here first, it is refused.
+DO $prelock$
+BEGIN
+  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'a2db9299813f38642605af9c822e1820' THEN
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_PREFLIGHT: invoice_postable_version is not the reviewed 20261120100000 definition (missing, drifted or already replaced; checked before the lock)';
+  END IF;
+  IF pg_temp.office_post_version_fingerprint('public._invoice_post_version(uuid)') IS DISTINCT FROM '8163fca0257486d934a161d39a6e6b35' THEN
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_PREFLIGHT: _invoice_post_version is not the reviewed 20261022022000 definition (checked before the lock)';
+  END IF;
+END $prelock$;
 
 -- Lock both definitions before checking them (Sol r2 HIGH): each no-op ALTER rewrites the function's catalog row with
 -- the setting it already has, so a change another session committed earlier is seen by the checks below, and one it

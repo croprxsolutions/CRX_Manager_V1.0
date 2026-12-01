@@ -7,9 +7,6 @@ SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE office_post_version_reverse_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
 
--- One md5 over a function's body (CR stripped), security mode, strict, volatility, leakproof, cost, parallel, owner,
--- settings, argument list and sorted EXECUTE grants (with grant option and grantor). Catalog names are qualified so a
--- temporary relation cannot stand in for them. CREATE OR REPLACE: the forward file and its reverse can run in one session.
 -- One md5 over a function's body (CR stripped), kind, language, return type, planner support, security mode, strict,
 -- volatility, leakproof, cost, parallel, owner, settings, argument list and sorted EXECUTE grants (with grant option
 -- and grantor). Its own search_path and qualified catalog names keep the text the same in any session.
@@ -42,6 +39,18 @@ BEGIN
     RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: run at READ COMMITTED (the checks must see every committed definition)';
   END IF;
 END $guard$;
+
+-- Check both definitions before the lock too (Sol r3 HIGH): the lock sets search_path to the reviewed value, so a
+-- drift in that one setting would be reset by it and pass the check after it. Checked here first, it is refused.
+DO $prelock$
+BEGIN
+  IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'cea37235fee765570241faebfe1f406d' THEN
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270411100000 definition (changed since, or not applied; checked before the lock)';
+  END IF;
+  IF pg_temp.office_post_version_fingerprint('public._invoice_post_version(uuid)') IS DISTINCT FROM '8163fca0257486d934a161d39a6e6b35' THEN
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: _invoice_post_version changed since 20270411100000 (checked before the lock)';
+  END IF;
+END $prelock$;
 
 -- Lock both definitions before checking them (Sol r2 HIGH): each no-op ALTER rewrites the function's catalog row with
 -- the setting it already has, so a change another session committed earlier is seen by the checks below, and one it

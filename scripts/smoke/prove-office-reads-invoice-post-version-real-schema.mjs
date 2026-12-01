@@ -34,29 +34,70 @@ const CANDIDATE = '20270411100000_office_reads_invoice_post_version.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'office-reads-invoice-post-version-reverse.sql'));
-// stdin as an explicit file action (-f -), so -1 wraps the whole file in one transaction.
-const runAsync = (sql, flags = []) => new Promise((resolve) => {
-  const c = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags, '-f', '-'], { cwd: ROOT });
+// stdin as an explicit file action (-f -), so -1 wraps the whole file in one transaction. `app` names the session in
+// pg_stat_activity. A stalled exec is killed after 2 minutes (Sol r3 LOW 8); a spawn error resolves, never throws.
+const runAsync = (sql, flags = [], app = 'b18-proof') => new Promise((resolve) => {
+  const c = spawn('docker', ['exec', '-i', '-e', `PGAPPNAME=${app}`, NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags, '-f', '-'], { cwd: ROOT });
   let stderr = ''; c.stderr.on('data', (d) => { stderr += d; }); c.stdout.on('data', () => {});
-  c.on('close', (status) => resolve({ status, stderr })); c.stdin.end(sql);
+  const timer = setTimeout(() => { stderr += '\n[proof] killed after 120 s'; c.kill('SIGKILL'); }, 120_000);
+  c.on('error', (e) => { clearTimeout(timer); resolve({ status: -1, stderr: `${stderr}\n[proof] ${e.message}` }); });
+  c.on('close', (status) => { clearTimeout(timer); resolve({ status, stderr }); });
+  c.stdin.on('error', () => {}); c.stdin.end(sql);
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const lastLine = (s) => s.trim().split('\n').at(-1);
+const activity = (app) => scalar(`SELECT COALESCE(max(wait_event_type || ':' || wait_event), 'none') FROM pg_stat_activity WHERE application_name = '${app}';`);
+const SIGS = { wrapper: 'public.invoice_postable_version(public.invoices_postable)', hash: 'public._invoice_post_version(uuid)' };
 /**
- * Sol r2 HIGH: another session changes the function after this file's checks and before its replacement. The file
- * (paused 3 s after its checks) races `ALTER FUNCTION ... SET work_mem` sent 1 s in. The other session's change must
- * never be wiped unseen: it either stays, or that session fails loudly. Returns 'lost' or 'safe: <how>'.
+ * Sol r2 HIGH / r3 MED 5-6: another session changes a function after this file's checks and before its replacement.
+ * The file pauses in pg_sleep right after its checks; the proof waits until pg_stat_activity shows it there, then sends
+ * `ALTER FUNCTION <sig> SET work_mem`, and records whether that session was seen waiting on a lock (or finished) while
+ * the file was still paused. Safe only when the file applied and the other session was blocked by the file's lock and
+ * then failed with "tuple concurrently updated". 'lost' when the change committed and the file wiped it. Anything
+ * else (the order was not exercised, either process died, another error) throws: never counted as safe.
  */
-async function race(fileText) {
+async function race(fileText, sig, label) {
   assert.equal(fileText.split('END $preflight$;').length - 1, 1, 'one preflight block to pause after');
-  const paused = fileText.replace('END $preflight$;', 'END $preflight$;\nSELECT pg_sleep(3);');
-  const a = runAsync(paused, ['-1']);
-  await sleep(1000);
-  const b = await runAsync("ALTER FUNCTION public.invoice_postable_version(public.invoices_postable) SET work_mem = '64kB';");
-  const ra = await a;
-  const kept = scalar(`SELECT COALESCE(array_to_string(proconfig, ','), '') LIKE '%work_mem%' FROM pg_proc WHERE oid = 'public.invoice_postable_version(public.invoices_postable)'::regprocedure;`) === 't';
-  console.log(`[race] file ${ra.status === 0 ? 'applied' : `refused: ${ra.stderr.trim().split('\n').at(-1)}`}; other session ${b.status === 0 ? 'committed' : `failed: ${b.stderr.trim().split('\n').at(-1)}`}; its change ${kept ? 'kept' : 'gone'}`);
-  if (kept) assert.equal(run("ALTER FUNCTION public.invoice_postable_version(public.invoices_postable) RESET work_mem;").status, 0);
-  return b.status === 0 && !kept ? 'lost' : `safe: ${b.status === 0 ? 'kept' : 'other session failed loudly'}`;
+  const paused = fileText.replace('END $preflight$;', 'END $preflight$;\nSELECT pg_sleep(8);');
+  let fileDone = false;
+  const a = runAsync(paused, ['-1'], 'b18-race-file').then((r) => { fileDone = true; return r; });
+  for (let i = 0; activity('b18-race-file') !== 'Timeout:PgSleep'; i += 1) {
+    if (fileDone) assert.fail(`[race ${label}] the file ended before its pause: ${lastLine((await a).stderr)}`);
+    assert.ok(i < 150, `[race ${label}] the file never reached its pause`);
+    await sleep(200);
+  }
+  let done = false; let blocked = false; let ordered = false;
+  const b = runAsync(`ALTER FUNCTION ${sig} SET work_mem = '64kB';`, [], 'b18-race-other').then((r) => { done = true; return r; });
+  while (!done) {
+    const other = activity('b18-race-other'); const file = activity('b18-race-file');
+    if (other.startsWith('Lock:') && file === 'Timeout:PgSleep') { blocked = true; ordered = true; break; }
+    if (file !== 'Timeout:PgSleep') break;
+    await sleep(100);
+  }
+  if (done && activity('b18-race-file') === 'Timeout:PgSleep') ordered = true;
+  const [ra, rb] = await Promise.all([a, b]);
+  const kept = scalar(`SELECT COALESCE(array_to_string(proconfig, ','), '') LIKE '%work_mem%' FROM pg_proc WHERE oid = '${sig}'::regprocedure;`) === 't';
+  console.log(`[race ${label}] file ${ra.status === 0 ? 'applied' : `failed: ${lastLine(ra.stderr)}`}; other session ${blocked ? 'blocked, then ' : ''}${rb.status === 0 ? 'committed' : `failed: ${lastLine(rb.stderr)}`}; its change ${kept ? 'kept' : 'gone'}`);
+  if (kept) assert.equal(run(`ALTER FUNCTION ${sig} RESET work_mem;`).status, 0);
+  assert.ok(ordered, `[race ${label}] not exercised: the other session did not run while the file was paused after its checks`);
+  assert.equal(ra.status, 0, `[race ${label}] the file must apply: ${ra.stderr}`);
+  if (rb.status === 0 && !kept) return 'lost';
+  assert.ok(blocked && rb.status !== 0 && /tuple concurrently updated/.test(rb.stderr) && !kept,
+    `[race ${label}] unexpected outcome (only blocked-then-"tuple concurrently updated" counts as safe): blocked=${blocked} other=${rb.status} ${lastLine(rb.stderr)} kept=${kept}`);
+  return 'safe';
+}
+/**
+ * Sol r3 HIGH 1: drift in search_path alone, committed before the file runs, must be refused, not reset by the lock.
+ * Returns the outcome; the setting is put back afterwards whatever happened.
+ */
+function searchPathDrift(fileText, sig, undoText) {
+  assert.equal(run(`ALTER FUNCTION ${sig} SET search_path = pg_catalog, public, pg_temp;`).status, 0);
+  const r = run(fileText, ['-1']);
+  const cfg = scalar(`SELECT array_to_string(proconfig, ',') FROM pg_proc WHERE oid = '${sig}'::regprocedure;`);
+  assert.equal(run(`ALTER FUNCTION ${sig} SET search_path = public, pg_temp;`).status, 0);
+  if (r.status === 0) assert.equal(run(undoText, ['-1']).status, 0, 'undo the drifted apply so the next case starts clean');
+  console.log(`[search_path drift ${sig}] ${r.status === 0 ? 'APPLIED (drift hidden)' : `refused: ${lastLine(r.stderr)}`}; setting after: ${cfg}`);
+  return { applied: r.status === 0, stderr: r.stderr, cfg };
 }
 const run = (sql, flags = []) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags, '-f', '-'], { input: sql, allowFailure: true });
 
@@ -214,6 +255,12 @@ async function main() {
   console.log('[before] B18 reproduced: Office reads NULL and every post is refused INVOICE_CHANGED_SINCE_LOADED');
 
   // ---------- APPLY ----------
+  // Sol r3 HIGH 1: a search_path-only drift on either function is refused, and the drifted setting is left as found.
+  const driftChecks = [];
+  for (const sig of Object.values(SIGS)) driftChecks.push(['apply', sig, searchPathDrift(candidate, sig, reverse), /OFFICE_POST_VERSION_PREFLIGHT: .* is not the reviewed/]);
+  for (const [file, sig, r, re] of driftChecks) {
+    assert.ok(!r.applied && re.test(r.stderr) && r.cfg.includes('pg_catalog'), `${file}: search_path drift on ${sig} must be refused before the lock resets it (applied=${r.applied}, setting=${r.cfg}): ${lastLine(r.stderr)}`);
+  }
   assert.match(run(candidate).stderr, /OFFICE_POST_VERSION_PREFLIGHT: run this file as one transaction/, 'autocommit apply must refuse');
   const applied = run(candidate, ['-1']);
   assert.equal(applied.status, 0, `the file must apply:\n${applied.stderr}`);
@@ -226,18 +273,25 @@ async function main() {
   costChecks();
 
   // ---------- ROLLBACK ----------
+  for (const sig of Object.values(SIGS)) {
+    const r = searchPathDrift(reverse, sig, candidate);
+    assert.ok(!r.applied && /OFFICE_POST_VERSION_REVERSE: /.test(r.stderr) && r.cfg.includes('pg_catalog'), `reverse: search_path drift on ${sig} must be refused before the lock resets it (applied=${r.applied}, setting=${r.cfg}): ${lastLine(r.stderr)}`);
+  }
   assert.match(run(reverse).stderr, /OFFICE_POST_VERSION_REVERSE: run this file as one transaction/, 'autocommit reverse must refuse');
   const back = run(reverse, ['-1']);
   assert.equal(back.status, 0, `the reverse must apply:\n${back.stderr}`);
   const reversed = probeAll('After the reverse');
   check(reversed, OFFICE_BEFORE, 'after the reverse (B18 returns)');
   assert.match(run(reverse, ['-1']).stderr, /OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270411100000/, 'reverse refuses when not applied');
-  // The check-to-replace race (Sol r2 HIGH), on the old definition: the file locks before it checks.
-  const raced = await race(candidate);
-  assert.match(raced, /^safe: /, `a concurrent change was replaced unseen: ${raced}`);
-  if (scalar(`SELECT prosrc LIKE '%''office''%' FROM pg_proc WHERE oid = 'public.invoice_postable_version(public.invoices_postable)'::regprocedure;`) === 't') {
-    assert.equal(run(reverse, ['-1']).status, 0, 'back to the old definition after the race');
+  // The check-to-replace race (Sol r2 HIGH; r3 MED 5/6, LOW 9): the file and its reverse each lock both definitions
+  // before they check them. Each pair below starts from the old definition and ends there.
+  const races = [];
+  for (const [name, sig] of Object.entries(SIGS)) {
+    races.push([`apply/${name}`, await race(candidate, sig, `apply/${name}`)]);
+    races.push([`reverse/${name}`, await race(reverse, sig, `reverse/${name}`)]);
   }
+  assert.deepEqual(races.filter(([, v]) => v !== 'safe'), [], 'a concurrent change was replaced unseen');
+  assert.equal(scalar(`SELECT prosrc LIKE '%''office''%' FROM pg_proc WHERE oid = '${SIGS.wrapper}'::regprocedure;`), 'f', 'the races end on the old definition');
   // One session, apply then reverse (each its own transaction): the temporary fingerprint helper is re-created, not
   // duplicated (Sol r1 LOW 7).
   const oneSession = run(`BEGIN;\n${candidate}\nCOMMIT;\nBEGIN;\n${reverse}\nCOMMIT;\n`);

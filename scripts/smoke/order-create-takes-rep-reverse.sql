@@ -4,6 +4,7 @@
 -- and grants, and drops the two helpers. Sales reps already set stay.
 -- Known limit: a create receipt written with a rep keeps that fingerprint, so a retry of it through the old function
 -- (within the 24 h replay window) is refused as a different request; the sale itself was created once.
+-- It refuses autocommit, and any body, owner, setting or grant that is not as 20270412130000 left it.
 -- Proven by scripts/smoke/prove-order-create-takes-rep-real-schema.mjs (the old bodies' md5s come back).
 SET LOCAL lock_timeout = '5s';
 
@@ -32,6 +33,28 @@ BEGIN
     WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash
   ) THEN
     RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_PREFLIGHT: the functions are not the ones 20270412130000 wrote';
+  END IF;
+  -- Owner, SECURITY DEFINER, settings and grants as 20270412130000 left them (Sol r3 HIGH, Taha 2 Dec): a grant revoked
+  -- since (say, to switch a function off) or a setting added since is refused here, never silently restored or dropped.
+  IF EXISTS (
+    SELECT 1
+    FROM (VALUES
+      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)'),
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)'),
+      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)')
+    ) AS expected(signature)
+    LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)
+    WHERE p.oid IS NULL OR p.proowner IS DISTINCT FROM 'postgres'::regrole OR NOT p.prosecdef
+       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
+  )
+  OR (SELECT string_agg(p.oid::regprocedure::text || '=' || coalesce(p.proacl::text, ''), '|' ORDER BY p.proname)
+        FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+         AND p.proname IN ('create_direct_order', 'create_rush_order', 'create_direct_order_with_credit_notice'))
+     IS DISTINCT FROM
+       'create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)={postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'
+       || '|create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)={postgres=X/postgres,authenticated=X/postgres}'
+       || '|create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)={postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' THEN
+    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_PREFLIGHT: an owner, setting or grant is not as 20270412130000 left it';
   END IF;
 END;
 $preflight$;

@@ -115,6 +115,13 @@ try {
   assert.deepEqual(rev.stdout.trim().split(/\r?\n/).filter(Boolean).slice(-4), [OLD_DIRECT, OLD_RUSH, OLD_WRAPPER, '0'], 'the rollback brings back the old bodies');
   roundTwo('the rollback refuses autocommit', () => { const r = run(reverse); assert.notEqual(r.status, 0); assert.match(r.stderr, /ORDER_CREATE_REP_REVERSE_NOT_IN_TRANSACTION/); });
   roundTwo('the rollback refuses bodies it did not write', () => assert.match(run(`BEGIN;\n${reverse}\nROLLBACK;`).stderr, /ORDER_CREATE_REP_REVERSE_PREFLIGHT/));
+  // Sol r3 HIGH (Taha, 2 Dec): the rollback checks owner, grants and settings too, so a grant revoked since (say, to
+  // switch the wrapper off) or a setting added since is refused, never silently undone.
+  const W10 = 'public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)';
+  roundTwo('the rollback refuses a wrapper whose grant was revoked since', () => assert.match(
+    run(`BEGIN;\n${candidate}\nREVOKE EXECUTE ON FUNCTION ${W10} FROM authenticated;\n${reverse}\nROLLBACK;`).stderr, /ORDER_CREATE_REP_REVERSE_PREFLIGHT/));
+  roundTwo('the rollback refuses a function whose settings changed since', () => assert.match(
+    run(`BEGIN;\n${candidate}\nALTER FUNCTION public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid) SET lock_timeout = '1s';\n${reverse}\nROLLBACK;`).stderr, /ORDER_CREATE_REP_REVERSE_PREFLIGHT/));
   // Sol r2 MED 5: a rep trigger set to fire only on replicas does not count as there.
   roundTwo('preflight refuses a replica-only rep trigger', () => assert.match(run(`BEGIN;\nALTER TABLE public.orders ENABLE REPLICA TRIGGER z_orders_fill_salesman_20270125;\n${candidate}\nROLLBACK;`).stderr,
     /ORDER_CREATE_REP_PREFLIGHT: the Office role \(M8\) or the rep triggers/));

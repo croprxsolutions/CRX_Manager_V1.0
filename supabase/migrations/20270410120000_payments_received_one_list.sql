@@ -33,9 +33,9 @@ BEGIN
          AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'sql')
          AND pg_get_function_result(p.oid) = 'TABLE(payment_count bigint, total_cents bigint)'
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
-         AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a
-                          WHERE a.privilege_type = 'EXECUTE'
-                            AND (a.grantee = 0 OR a.grantee IN ('anon'::regrole, 'authenticated'::regrole)))) <> 1
+         -- Grants as a set: exactly the owner and service_role (no PUBLIC, anon or authenticated, nothing else).
+         AND (SELECT string_agg(x::text, ',' ORDER BY x::text) FROM unnest(p.proacl) x)
+             = 'postgres=X/postgres,service_role=X/postgres') <> 1
      OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
            AND proname = '_month_payments_received_20270208') <> 1 THEN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: _month_payments_received_20270208 changed (not the 20270301180000 body, or its header or grants changed)';
@@ -47,11 +47,22 @@ BEGIN
   IF to_regprocedure('public.require_billing_staff()') IS NULL THEN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: require_billing_staff() is missing (M8 Office first)';
   END IF;
+  -- Writers to the four sources wait (seconds) until this commits, so the before and after figures read the same rows.
+  LOCK TABLE public.allocation_sets, public.prepay_credits, public.payments, public.money_reversals IN SHARE MODE;
   PERFORM set_config('crx.x3x7_xid', pg_current_xact_id()::text, true);
   PERFORM set_config('crx.x3x7_acl', (SELECT coalesce(proacl::text, '') FROM pg_proc
     WHERE oid = 'public._month_payments_received_20270208(date,date)'::regprocedure), true);
 END;
 $preflight$;
+
+-- Run as ONE transaction: under autocommit the preflight's setting is gone by now, so this stops before any DDL.
+DO $one_transaction$
+BEGIN
+  IF current_setting('crx.x3x7_xid', true) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: apply this file as ONE transaction (psql -1 -v ON_ERROR_STOP=1)';
+  END IF;
+END;
+$one_transaction$;
 
 -- Month-End's payments figure for every month that has a payment, a Prepay Credits check, an old payments row or a
 -- returned check, before the change.
@@ -65,7 +76,7 @@ SELECT m.m_start, (m.m_start + interval '1 month - 1 day')::date AS m_end, f.pay
  CROSS JOIN LATERAL public._month_payments_received_20270208(m.m_start, (m.m_start + interval '1 month - 1 day')::date) f;
 
 CREATE FUNCTION public._payments_received_rows_20270410(p_start date, p_end date)
-RETURNS TABLE(kind text, day date, customer_id uuid, reference text, cents numeric, counts boolean,
+RETURNS TABLE(kind text, day date, customer_id uuid, reference text, cents bigint, counts boolean,
               payment_id uuid, credit_id uuid, paid_on date, bank_returned_on date)
 LANGUAGE sql
 STABLE
@@ -73,7 +84,7 @@ SET search_path = public, pg_temp
 AS $function$
   -- Record Payment: the whole check, including a part kept as prepay; a voided payment is inactive.
   SELECT 'payment', a.payment_date, a.customer_id, COALESCE(NULLIF(a.check_number, ''), NULLIF(a.reference_number, '')),
-         COALESCE(a.total_payment_cents, a.total_allocated_cents, 0)::numeric, true, a.id, NULL::uuid, a.payment_date, NULL::date
+         COALESCE(a.total_payment_cents, a.total_allocated_cents, 0)::bigint, true, a.id, NULL::uuid, a.payment_date, NULL::date
     FROM public.allocation_sets a
    WHERE a.entity_type = 'payment'
      AND a.is_active
@@ -83,7 +94,7 @@ AS $function$
   -- source_reference, never edited) are one payment, and two checks entered together are two (one audit row each).
   SELECT 'prepay_check', (pc.created_at AT TIME ZONE 'America/Chicago')::date, pc.customer_id,
          string_agg(DISTINCT COALESCE(NULLIF(pc.reference_number, ''), pc.source_reference), ', '),
-         sum(pc.original_amount_cents)::numeric, true, NULL::uuid, NULL::uuid,
+         sum(pc.original_amount_cents)::bigint, true, NULL::uuid, NULL::uuid,
          (pc.created_at AT TIME ZONE 'America/Chicago')::date, NULL::date
     FROM public.prepay_credits pc
    WHERE pc.source_type = 'check'
@@ -94,8 +105,10 @@ AS $function$
             (SELECT fal.id FROM public.financial_audit_log fal
               WHERE fal.operation_type = 'prepay_credit_created' AND fal.new_values -> 'credit_ids' ? pc.id::text LIMIT 1)
   UNION ALL
-  -- Legacy payments table (none live), not deleted; dollars kept exact and rounded once on Month-End's total.
-  SELECT 'legacy', p.payment_date, p.customer_id, NULLIF(p.reference_number, ''), p.amount * 100, true, NULL::uuid, NULL::uuid,
+  -- Legacy payments table (none live), not deleted. Whole cents per row, so Payment History and Month-End add the same
+  -- numbers; Month-End used to round once on the month's total, so a sub-cent row would differ and the postflight
+  -- would stop this apply.
+  SELECT 'legacy', p.payment_date, p.customer_id, NULLIF(p.reference_number, ''), round(p.amount * 100)::bigint, true, NULL::uuid, NULL::uuid,
          p.payment_date, NULL::date
     FROM public.payments p
    WHERE p.deleted_at IS NULL
@@ -106,7 +119,7 @@ AS $function$
   SELECT 'returned_check', mr.entry_date, mr.customer_id,
          COALESCE(NULLIF(mr.reference, ''), NULLIF(a.check_number, ''), NULLIF(a.reference_number, ''),
                   NULLIF(pc.reference_number, ''), pc.source_reference),
-         -mr.amount_cents::numeric, false, mr.allocation_set_id, mr.prepay_credit_id,
+         -mr.amount_cents, false, mr.allocation_set_id, mr.prepay_credit_id,
          COALESCE(a.payment_date, (pc.created_at AT TIME ZONE 'America/Chicago')::date), mr.occurred_on
     FROM public.money_reversals mr
     LEFT JOIN public.allocation_sets a ON a.id = mr.allocation_set_id
@@ -128,8 +141,9 @@ CREATE OR REPLACE FUNCTION public._month_payments_received_20270208(p_start date
 AS $function$
   -- X3/X7: the shared list Payment History reads too. A returned check is a negative row on the day it was recorded
   -- and is not counted as a payment.
-  SELECT count(*) FILTER (WHERE r.counts)::bigint, round(COALESCE(sum(r.cents), 0))::bigint
-    FROM public._payments_received_rows_20270410(p_start, p_end) r;
+  SELECT count(*) FILTER (WHERE r.counts)::bigint, COALESCE(sum(r.cents), 0)::bigint
+    FROM public._payments_received_rows_20270410(p_start, p_end) r
+   WHERE p_start IS NOT NULL AND p_end IS NOT NULL;  -- an empty bound matches nothing, as BETWEEN NULL did
 $function$;
 
 CREATE FUNCTION public.get_payments_received(p_from date DEFAULT NULL, p_to date DEFAULT NULL, p_customer_id uuid DEFAULT NULL)
@@ -141,15 +155,14 @@ SET search_path = public, pg_temp
 AS $function$
 BEGIN
   PERFORM public.require_billing_staff();
-  -- One JSON array, so the screen's all-dates read is never cut at the API's row limit. Cents are whole (the old
-  -- payments table may hold sub-cent dollars; it has no rows live).
+  -- One JSON array, so the screen's all-dates read is never cut at the API's row limit.
   RETURN COALESCE((
     SELECT jsonb_agg(jsonb_build_object(
              'kind', r.kind, 'day', r.day, 'customer_id', r.customer_id, 'farm_name', c.farm_name,
-             'reference', r.reference, 'cents', round(r.cents)::bigint, 'counts', r.counts,
+             'reference', r.reference, 'cents', r.cents, 'counts', r.counts,
              'payment_id', r.payment_id, 'credit_id', r.credit_id, 'paid_on', r.paid_on,
              'bank_returned_on', r.bank_returned_on)
-           ORDER BY r.day DESC, r.kind, r.customer_id, r.reference)
+           ORDER BY r.day DESC, r.kind, r.customer_id, r.reference, r.cents, r.payment_id, r.credit_id, r.paid_on)
       FROM public._payments_received_rows_20270410(p_from, p_to) r
       LEFT JOIN public.customers c ON c.id = r.customer_id
      WHERE p_customer_id IS NULL OR r.customer_id = p_customer_id), '[]'::jsonb);
@@ -170,7 +183,7 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.oid = 'public._month_payments_received_20270208(date,date)'::regprocedure
-         AND md5(replace(p.prosrc, chr(13), '')) = 'a1953fc10660d8cbf6a7ab66f361619e'
+         AND md5(replace(p.prosrc, chr(13), '')) = 'cc39c3a6cb0b647950e361bd02de3753'
          AND p.proowner = 'postgres'::regrole AND NOT p.prosecdef AND p.provolatile = 's'
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]) <> 1 THEN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_POSTFLIGHT: _month_payments_received_20270208 is not the body this file installs';

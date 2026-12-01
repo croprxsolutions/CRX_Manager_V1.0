@@ -33,7 +33,7 @@ const CANDIDATE = '20270410120000_payments_received_one_list.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const REVERSE = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'payments-received-one-list-reverse.sql'), 'utf8').replaceAll('\r\n', '\n');
 const OLD_MD5 = 'ddcb48527532473765d70796cca66f50';
-const NEW_MD5 = 'a1953fc10660d8cbf6a7ab66f361619e';
+const NEW_MD5 = 'cc39c3a6cb0b647950e361bd02de3753';
 const RUN = randomUUID().slice(0, 8);
 const DB = `x3x7_${RUN}`;
 const ADMIN = USERS.admin;
@@ -56,13 +56,16 @@ const refusedAs = (uid, expr) => {
 const asAdmin = (body) => sql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated; ${body} COMMIT;`);
 /** Fixture shortcut: a day moved with triggers off (a return is always recorded today). */
 const shift = (body) => sql(`BEGIN; SET LOCAL session_replication_role = replica; ${body} COMMIT;`, { user: 'supabase_admin' });
-function applyFile(text, name) {
+/** Applies a file as the apply script does (one transaction, stop on error); `oneTransaction: false` = autocommit. */
+function applyFile(text, name, { oneTransaction = true } = {}) {
   const host = path.join(tmpdir(), `x3x7-${RUN}-${name}`);
   writeFileSync(host, text, 'utf8');
   try { docker(['cp', host, `${NAME}:/tmp/x3x7-${RUN}-${name}`]); } finally { unlinkSync(host); }
-  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', DB, '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', `/tmp/x3x7-${RUN}-${name}`], { allowFailure: true });
+  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', DB, '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+    ...(oneTransaction ? ['-1'] : []), '-f', `/tmp/x3x7-${RUN}-${name}`], { allowFailure: true });
   return { status: r.status, out: `${r.stdout}\n${r.stderr}` };
 }
+const newFunctions = () => val("SELECT count(*) FROM pg_proc WHERE proname IN ('get_payments_received', '_payments_received_rows_20270410');");
 const md5 = () => val("SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public._month_payments_received_20270208(date,date)'::regprocedure;");
 
 // Customers (fresh ids per run) and the payment each case makes.
@@ -182,7 +185,9 @@ try {
   assert.equal(val(`SELECT role FROM public.profiles WHERE id = '${OFFICE}';`, { db: 'postgres' }), 'office');
   // A copy needs no other session on the source: stop pg_cron's and pg_net's workers (they restart) right before it.
   for (let i = 0; ; i += 1) {
-    const r = sql(`SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = 'postgres' AND pid <> pg_backend_pid();
+    // Only background workers: a person's open session on the source makes this stop instead (Sol r1 MED 12).
+    const r = sql(`SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = 'postgres' AND pid <> pg_backend_pid()
+        AND backend_type <> 'client backend';
       CREATE DATABASE ${DB} TEMPLATE postgres OWNER postgres;`, { db: 'template1', user: 'supabase_admin', allowFailure: true });
     if (r.status === 0) break;
     assert.ok(i < 20 && /being accessed by other users/.test(r.stderr), r.stderr);
@@ -204,6 +209,28 @@ try {
   console.log(`[before] Month-End Oct ${beforeMonths['2026-10']} · Nov ${beforeMonths['2026-11']} · Jun ${beforeMonths['2026-06']}`);
 
   // ---------------- APPLY ----------------
+  // The rollback refuses over a body it did not replace (Sol r1 LOW 20).
+  const earlyReverse = applyFile(REVERSE, 'reverse.sql');
+  assert.notEqual(earlyReverse.status, 0);
+  assert.match(earlyReverse.out, /PAYMENTS_RECEIVED_LIST_REVERSE: _month_payments_received_20270208 is not the 20270410120000 body/);
+  assert.equal(md5(), OLD_MD5);
+  // Autocommit stops before any DDL (Sol r1 MED 9).
+  const auto = applyFile(MIGRATION, 'migration.sql', { oneTransaction: false });
+  assert.notEqual(auto.status, 0);
+  assert.match(auto.out, /apply this file as ONE transaction/);
+  assert.equal(newFunctions(), '0');
+  assert.equal(md5(), OLD_MD5);
+  // Taha Q1: the apply stops if any month would differ. Two old payments-table rows of $10.005 come to $20.01 on
+  // Month-End's old body (rounded once) and $20.02 in whole cents per row, so July 2024 differs and nothing applies.
+  sql(`INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
+    VALUES ('${C.E}', DATE '2024-07-01', 10.005, 'check', 'SUBCENT-1', '${ADMIN}'), ('${C.E}', DATE '2024-07-02', 10.005, 'check', 'SUBCENT-2', '${ADMIN}');`);
+  const differs = applyFile(MIGRATION, 'migration.sql');
+  sql("DELETE FROM public.payments WHERE reference_number LIKE 'SUBCENT-%';");
+  assert.notEqual(differs.status, 0);
+  assert.match(differs.out, /PAYMENTS_RECEIVED_LIST_POSTFLIGHT: Month-End payments changed: 2024-07-01: was 2 payments 2001 cents, now 2 payments 2002 cents/);
+  assert.equal(newFunctions(), '0');
+  assert.equal(md5(), OLD_MD5);
+  console.log('[apply] refused, nothing changed: the rollback over the old body; an autocommit run (before any DDL); a month that would differ (sub-cent old payments: $20.01 vs $20.02)');
   const once = applyFile(MIGRATION, 'migration.sql');
   assert.equal(once.status, 0, once.out);
   assert.match(once.out, /PAYMENTS_RECEIVED_LIST_POSTFLIGHT_OK/);
@@ -280,7 +307,9 @@ try {
 
   // 9. Edge rows.
   assert.equal(listOf('2026-02', 'E'), '2|20045|0|0');
-  console.log('[9] edge rows: an old payments-table row ($123.45) counts; a non-payment allocation set does not; a payment with no total counts its allocated $77.00');
+  // An empty bound still matches nothing on Month-End's figure (Sol r1 MED 11).
+  assert.equal(val("SELECT payment_count || '|' || total_cents FROM public._month_payments_received_20270208(NULL, DATE '2026-11-30');"), '0|0');
+  console.log('[9] edge rows: an old payments-table row ($123.45) counts; a non-payment allocation set does not; a payment with no total counts its allocated $77.00; Month-End with an empty bound is still 0');
 
   // ---------------- SPEED ----------------
   const s = speed();

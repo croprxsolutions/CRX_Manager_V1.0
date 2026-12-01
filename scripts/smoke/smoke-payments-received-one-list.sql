@@ -21,7 +21,6 @@ DECLARE
   v_me record;
   v_before record;
   v_list record;
-  v_rpc record;
   v_customer uuid;
   v_set uuid;
   v_suffix text := substr(md5(random()::text), 1, 8);
@@ -46,15 +45,21 @@ BEGIN
   FOR i IN 0 .. 13 LOOP
     v_m := (v_month - make_interval(months => i))::date;
     SELECT * INTO v_me FROM public._month_payments_received_20270208(v_m, (v_m + interval '1 month - 1 day')::date);
-    SELECT count(*) FILTER (WHERE counts) AS n, round(COALESCE(sum(cents), 0))::bigint AS cents, count(*) AS all_rows INTO v_list
+    SELECT count(*) FILTER (WHERE counts) AS n, COALESCE(sum(cents), 0)::bigint AS cents INTO v_list
       FROM public._payments_received_rows_20270410(v_m, (v_m + interval '1 month - 1 day')::date);
     IF (v_me.payment_count, v_me.total_cents) IS DISTINCT FROM (v_list.n, v_list.cents) THEN
       RAISE EXCEPTION 'SMOKE_FAIL: R1 % Month-End %/% vs list %/%', v_m, v_me.payment_count, v_me.total_cents, v_list.n, v_list.cents;
     END IF;
-    SELECT count(*) AS all_rows, COALESCE(sum((e ->> 'cents')::bigint), 0) AS cents INTO v_rpc
-      FROM jsonb_array_elements(public.get_payments_received(v_m, (v_m + interval '1 month - 1 day')::date)) e;
-    IF (v_rpc.all_rows, v_rpc.cents) IS DISTINCT FROM (v_list.all_rows, v_list.cents) THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: R2 % rpc %/% vs list %/%', v_m, v_rpc.all_rows, v_rpc.cents, v_list.all_rows, v_list.cents;
+    -- Row by row: kind, day, customer, reference, cents, counted and payment/credit, not only the totals.
+    IF (SELECT string_agg(t, ',' ORDER BY t) FROM (
+          SELECT concat_ws('|', r.kind, r.day, r.customer_id, r.reference, r.cents, r.counts, r.payment_id, r.credit_id) AS t
+            FROM jsonb_to_recordset(public.get_payments_received(v_m, (v_m + interval '1 month - 1 day')::date))
+              AS r(kind text, day date, customer_id uuid, reference text, cents bigint, counts boolean, payment_id uuid, credit_id uuid)) x)
+       IS DISTINCT FROM
+       (SELECT string_agg(t, ',' ORDER BY t) FROM (
+          SELECT concat_ws('|', l.kind, l.day, l.customer_id, l.reference, l.cents, l.counts, l.payment_id, l.credit_id) AS t
+            FROM public._payments_received_rows_20270410(v_m, (v_m + interval '1 month - 1 day')::date) l) y) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: R2 % get_payments_received rows differ from the list', v_m;
     END IF;
   END LOOP;
 

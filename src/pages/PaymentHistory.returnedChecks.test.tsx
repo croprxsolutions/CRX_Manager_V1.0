@@ -172,6 +172,22 @@ describe('Payment History counts payments the way Month-End does (X3/X7)', () =>
     expect(rows.filter((r) => r.source === 'Returned check').map((r) => r.total_payment_cents)).toEqual([-100000, -170000, -40000]);
   });
 
+  it('reads again when another payment lands between its two reads, so the card and the rows agree (Sol r1 HIGH 1)', async () => {
+    const extra = row({ day: '2026-11-15', reference: '9999', cents: 50000, payment_id: 's-new', paid_on: '2026-11-15' });
+    H.rpc.mockResolvedValueOnce({ data: [...H.received, extra], error: null });
+    renderAt('2026-11-01', '2026-11-30');
+    await screen.findByText('6311');
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(2));
+    expect(card()).toHaveTextContent('$800.00');
+    expect(card()).toHaveTextContent('4 payments, less 3 returned checks ($3,100.00)');
+  });
+
+  it('a payment saved with no total shows the allocated amount it counts with', async () => {
+    H.tables.allocation_sets[1] = { ...H.tables.allocation_sets[1], total_payment_cents: null };
+    renderAt('2026-11-01', '2026-11-30');
+    expect((await screen.findByText('6311')).closest('tr')).toHaveTextContent('$900.00$900.00');
+  });
+
   it('a failed list read fails the page rather than showing totals without returned checks', async () => {
     H.rpc.mockResolvedValue({ data: null, error: { message: 'boom' } });
     render(<MemoryRouter><PaymentHistory /></MemoryRouter>);

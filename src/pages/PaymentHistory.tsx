@@ -24,7 +24,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import {
-  fetchPaymentsReceived, paymentRowNote, receivedNote, receivedShown, receivedTotals, type ReceivedRow,
+  fetchPaymentsReceived, paymentRowNote, receivedNote, receivedShown, receivedTotals, samePayments, type ReceivedRow,
 } from '../lib/paymentsReceived';
 import { runCriticalAction } from '../lib/criticalAction';
 import { exportToCSV, fmtCSV } from '../lib/csvExport';
@@ -129,6 +129,30 @@ function PaymentDateFilter({ customerBox, fromDate, toDate, onChange }: {
 
 const isAdminProfile = (p: { role?: string | null } | null | undefined) => p?.role === 'admin';
 
+/** Payment History's list (every allocation set) and the received rows, read again (up to twice) while another
+ * user's payment or void lands between the two reads, so the cards and the rows describe the same payments. */
+async function readPaymentHistory() {
+  for (let attempt = 1; ; attempt += 1) {
+    // A failed read is caught here so the list read below always settles first.
+    const receivedRead = fetchPaymentsReceived().then((rows) => ({ rows, failed: null as unknown }), (err: unknown) => ({ rows: null, failed: err }));
+    const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
+      .from('allocation_sets')
+      .select(`
+        id, entity_type, customer_id, total_payment_cents, total_allocated_cents,
+        payment_method, check_number, reference_number, payment_date,
+        season, is_active, notes, created_at,
+        customers!allocation_sets_customer_id_fkey ( farm_name )
+      `, { count: 'exact' })
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(from, to)));
+    const { rows, failed } = await receivedRead;
+    if (error || !data || !rows) return { data: null, rows: null, failed: failed ?? error };
+    if (samePayments(data, rows)) return { data, rows, failed: null };
+    if (attempt === 3) return { data: null, rows: null, failed: new Error('payment history kept changing between its two reads') };
+  }
+}
+
 /** A returned check's negative row, shaped like a listed payment (no expand, no menu). */
 function returnRow(r: ReceivedRow): AllocationSet {
   return {
@@ -208,24 +232,11 @@ export default function PaymentHistory() {
   const fetchPayments = useCallback(async () => {
     const seq = ++fetchSeq.current;
     setLoading(true);
-    // A failed read is caught here so the list read below always settles first.
-    const receivedRead = fetchPaymentsReceived().then((rows) => ({ rows, failed: null }), (err: unknown) => ({ rows: null, failed: err }));
-    const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
-      .from('allocation_sets')
-      .select(`
-        id, customer_id, total_payment_cents, total_allocated_cents,
-        payment_method, check_number, reference_number, payment_date,
-        season, is_active, notes, created_at,
-        customers!allocation_sets_customer_id_fkey ( farm_name )
-      `, { count: 'exact' })
-      .order('created_at', { ascending: false })
-      .order('id')
-      .range(from, to)));
-    const { rows: receivedRows, failed } = await receivedRead;
+    const { data, rows: receivedRows, failed } = await readPaymentHistory();
     if (seq !== fetchSeq.current) return;
 
     // Either read failing leaves totals short (or a returned check showing as Active), so both fail together.
-    if (error || !data || !receivedRows) {
+    if (!data || !receivedRows) {
       if (failed) Sentry.captureException(toSentryError(failed), { extra: { context: 'payment_history_received' } });
       toast('error', 'Failed to load payment history');
       // An older list, or none, would look current under zero totals.
@@ -245,6 +256,8 @@ export default function PaymentHistory() {
     }
     const mapped: AllocationSet[] = data.map((row: Record<string, unknown>) => ({
       ...(row as AllocationSet),
+      // A payment saved with no total counts its allocated amount (as Month-End does), so it shows that too.
+      total_payment_cents: (row.total_payment_cents ?? row.total_allocated_cents ?? 0) as number,
       farm_name: (row.customers as { farm_name: string } | null)?.farm_name || 'Unknown',
     }));
     setLoadFailed(false);
@@ -491,11 +504,16 @@ export default function PaymentHistory() {
               exportToCSV(
                 [
                   // Same Check # as the table: a typed reference when there is no check number.
-                  ...shownPayments.map((p) => ({ ...p, check_number: p.check_number || p.reference_number, source: 'Record Payments' })),
+                  // A returned check's invoice payments were reversed: nothing of it is allocated any more (as the table).
+                  ...shownPayments.map((p) => ({
+                    ...p, check_number: p.check_number || p.reference_number, source: 'Record Payments',
+                    total_allocated_cents: returnedOn.has(p.id) ? 0 : p.total_allocated_cents,
+                  })),
                   // Prepay Credits checks, old-table payments and returned checks (negative): with the active Record
                   // Payments, the Active lines add up to Payments Received.
                   ...shownReceived.filter((r) => r.kind !== 'payment').map((r) => ({
-                    payment_date: r.day, farm_name: r.farm_name || 'Unknown', payment_method: 'check', check_number: r.reference,
+                    // The old payments table's method is not in the list: left blank rather than guessed.
+                    payment_date: r.day, farm_name: r.farm_name || 'Unknown', payment_method: r.kind === 'legacy' ? '' : 'check', check_number: r.reference,
                     total_payment_cents: r.cents, total_allocated_cents: 0, is_active: true,
                     source: { prepay_check: 'Prepay Credits', legacy: 'Payments (old)', returned_check: 'Returned check', payment: '' }[r.kind],
                   })),
@@ -563,7 +581,7 @@ export default function PaymentHistory() {
             </div>
             <span className="text-sm text-secondary">Total Payments</span>
           </div>
-          <p className="text-2xl font-semibold font-heading text-blue-600">{shownPayments.length + totals.prepayCount}</p>
+          <p className="text-2xl font-semibold font-heading text-blue-600">{shownPayments.length + totals.prepayCount + totals.legacyCount}</p>
           <p className="text-xs text-secondary mt-1">{rangeCaption}</p>
         </Card>
         <Card>

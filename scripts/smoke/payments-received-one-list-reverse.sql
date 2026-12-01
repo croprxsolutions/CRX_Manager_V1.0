@@ -5,6 +5,16 @@
 
 SET LOCAL lock_timeout = '5s';
 
+-- Only over the body 20270410120000 installed: a later migration's body is never overwritten.
+DO $guard$
+BEGIN
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public._month_payments_received_20270208(date,date)'::regprocedure)
+     IS DISTINCT FROM 'cc39c3a6cb0b647950e361bd02de3753' THEN
+    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_REVERSE: _month_payments_received_20270208 is not the 20270410120000 body; re-check before rolling back';
+  END IF;
+END
+$guard$;
+
 CREATE OR REPLACE FUNCTION public._month_payments_received_20270208(p_start date, p_end date)
  RETURNS TABLE(payment_count bigint, total_cents bigint)
  LANGUAGE sql

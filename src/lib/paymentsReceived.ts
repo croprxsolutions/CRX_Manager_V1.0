@@ -37,6 +37,21 @@ export async function fetchPaymentsReceived(): Promise<ReceivedRow[]> {
   return assertRpcResult<ReceivedRow[]>(data, 'get_payments_received');
 }
 
+/**
+ * Whether the Record Payments list and the received rows (two reads, two database snapshots) show the same payments:
+ * every counted Record Payment is listed and active, and every active, dated payment listed is counted. Another
+ * user's payment or void between the two reads makes them differ (Sol r1 HIGH 1); the screen then reads again.
+ */
+export function samePayments(
+  list: ReadonlyArray<{ id: string; entity_type?: unknown; is_active: boolean; payment_date: string | null }>,
+  rows: ReadonlyArray<ReceivedRow>,
+): boolean {
+  const active = new Set(list.filter((s) => s.is_active).map((s) => s.id));
+  const counted = new Set(rows.filter((r) => r.kind === 'payment').map((r) => r.payment_id));
+  return [...counted].every((id) => !!id && active.has(id))
+    && list.every((s) => !(s.entity_type === 'payment' && s.is_active && s.payment_date) || counted.has(s.id));
+}
+
 /** The rows for the chosen customer and dates (inclusive); none for a backwards range. */
 export function receivedShown(rows: ReadonlyArray<ReceivedRow>, customerId: string, from: string | null, to: string | null): ReceivedRow[] {
   if (isRangeBackwards(from, to)) return [];
@@ -52,15 +67,18 @@ export interface ReceivedTotals {
   returnedCents: number;
   prepayCount: number;
   prepayCents: number;
+  /** The old payments table's rows (none live): counted, not in Payment History's list. */
+  legacyCount: number;
 }
 
 export function receivedTotals(rows: ReadonlyArray<ReceivedRow>): ReceivedTotals {
-  const t: ReceivedTotals = { cents: 0, count: 0, returnedCount: 0, returnedCents: 0, prepayCount: 0, prepayCents: 0 };
+  const t: ReceivedTotals = { cents: 0, count: 0, returnedCount: 0, returnedCents: 0, prepayCount: 0, prepayCents: 0, legacyCount: 0 };
   for (const r of rows) {
     t.cents += r.cents;
     if (r.counts) t.count += 1;
     else { t.returnedCount += 1; t.returnedCents -= r.cents; }
     if (r.kind === 'prepay_check') { t.prepayCount += 1; t.prepayCents += r.cents; }
+    if (r.kind === 'legacy') t.legacyCount += 1;
   }
   return t;
 }
@@ -92,5 +110,7 @@ export function paymentRowNote(returnOf: ReceivedRow | undefined, paymentDate: s
   if (paymentDate.slice(0, 7) === returnedOn.slice(0, 7)) {
     return `Counted ${slashDay(paymentDate)} · taken off ${slashDay(returnedOn)} (Returned check row)`;
   }
-  return `Counted in ${monthOf(paymentDate)} · taken off ${slashDay(returnedOn)} (Returned check row in ${monthOf(returnedOn)})`;
+  // Across a year, each month says its year.
+  const month = (ymd: string) => (paymentDate.slice(0, 4) === returnedOn.slice(0, 4) ? monthOf(ymd) : `${monthOf(ymd)} ${ymd.slice(0, 4)}`);
+  return `Counted in ${month(paymentDate)} · taken off ${slashDay(returnedOn)} (Returned check row in ${month(returnedOn)})`;
 }

@@ -47,6 +47,10 @@ const apply = (flags = []) => docker([...PSQL, ...flags], { input: candidate, al
 const FOLLOW_UP = '20270307150000_field_owner_change_refreshes_copy.sql';
 const followUp = readFileSync(path.join(ROOT, 'supabase', 'migrations', FOLLOW_UP), 'utf8').replaceAll('\r\n', '\n');
 
+// Known-issue follow-up (2026-11-25 items 1-2): refuse a share that rounds to 0 and an is_primary that is not true/false.
+const REFUSALS = '20270413110000_field_split_refuses_zero_share_and_odd_primary.sql';
+const refusals = readFileSync(path.join(ROOT, 'supabase', 'migrations', REFUSALS), 'utf8').replaceAll('\r\n', '\n');
+
 const [A, B, C, D, E, X] = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'].map(id);
 const [F1, F2, F3, F4, F5, F6] = ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'].map(id);
 const [JOB, JF] = ['e1', 'b1'].map(id);
@@ -313,6 +317,18 @@ try {
   r = commit(USERS.admin, asUser(saveField(F5, B, 'Five', copyRows(F5, { [C]: 'landlord note' }).replace("'is_primary', is_primary", "'is_primary', false"), 'k-sf-owner-back')) + ' v := u::text;');
   assert.equal(r, `ok|${F5}`, `the owner back to B saves: ${r}`);
   console.log('[save_field] name-only and notes-only saves write no version; an empty save on a split field is refused; 0% payer survives; price refused; non-automatic primary refused');
+  // Known-issue follow-up: the two refusals (applied after FP-1, as in a release).
+  const rf = docker([...PSQL, '-1'], { input: refusals, allowFailure: true });
+  assert.equal(rf.status, 0, `the refusals migration applies: ${rf.stderr}`);
+  const vTiny = versions(F5);
+  r = attempt(USERS.admin, `${refuse(saveField(F5, B, 'Five', `'[{"customer_id":"${B}","split_pct":99.9999999},{"customer_id":"${C}","split_pct":0.0000001}]'::jsonb`, 'k-sf-tiny'))} v := t;`);
+  assert.match(r, /FIELD_SPLIT_INVALID_SHARE: each share must be at least/, `a share that rounds to 0 is refused: ${r}`);
+  r = attempt(USERS.admin, `${refuse(saveField(F5, B, 'Five', `'[{"customer_id":"${B}","split_pct":50.01,"is_primary":"yes"},{"customer_id":"${C}","split_pct":50.00}]'::jsonb`, 'k-sf-yes'))} v := t;`);
+  assert.match(r, /FIELD_SPLIT_INVALID_SHARE: is_primary must be true or false/, `an is_primary of "yes" is refused: ${r}`);
+  assert.equal(versions(F5), vTiny, 'both refusals write nothing');
+  r = commit(USERS.admin, asUser(saveField(F5, B, 'Five', `'[{"customer_id":"${B}","split_pct":50.01,"is_primary":"true"},{"customer_id":"${C}","split_pct":50.00,"is_primary":null}]'::jsonb`, 'k-sf-ok-primary')) + ' v := u::text;');
+  assert.equal(r, `ok|${F5}`, `"true" and null are still accepted: ${r}`);
+  console.log('[refusals] a share that rounds to 0 and a non-boolean is_primary are refused; true/"true"/null still save');
 
   // 4. Retries.
   const before = versions(F6);

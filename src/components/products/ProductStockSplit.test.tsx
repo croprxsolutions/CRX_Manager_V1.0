@@ -73,9 +73,8 @@ describe('Split stock', () => {
     expect(screen.getByLabelText(/Reason/)).toHaveValue('Player stock');
     expect(screen.getByLabelText(/Reason/)).toBeDisabled();
     expect(screen.getByLabelText('Containers to move')).toBeDisabled();
-    rpc.mockResolvedValueOnce({ data: { ...preview, preview_hash: 'h2', source_before: 15, source_after: 10 }, error: null });
-    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
-    await screen.findByTestId('split-preview');
+    // No new preview: once the first split used the stock, a fresh one could fail and hide the saved receipt.
+    expect(screen.getByTestId('split-preview')).toBeVisible();
     expect(screen.queryByRole('alert')).toBeNull();
     rpc.mockResolvedValueOnce({ data: { ...receipt, replayed: true }, error: null });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));

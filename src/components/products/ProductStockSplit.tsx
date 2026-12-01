@@ -74,7 +74,9 @@ function SplitDone({ done, productName, targetName }: { done: SplitReceipt; prod
       <p className="font-medium">
         Split {done.replayed ? 'already recorded' : 'complete'}: {done.quantity} {done.stock_unit} moved to {targetName}.
       </p>
-      <p>{productName} now has {done.source_after} {done.stock_unit}; {targetName} has {done.target_after} {done.stock_unit}.</p>
+      <p>
+        After {done.replayed ? 'that split' : 'the split'}, {productName} had {done.source_after} {done.stock_unit} and {targetName} had {done.target_after} {done.stock_unit}.
+      </p>
     </div>
   );
 }
@@ -144,14 +146,15 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     const mine = ++request.current;
     setOpen(true);
     setTargets(null);
-    // Start clean, except after an unanswered confirm: that choice (and its key) must be retried as it was.
+    // Start clean, except after an unanswered confirm: that choice, its preview and its key are retried as they were
+    // (a new preview could fail once the first split has used the stock, and the database replays by key first).
     if (!unsure) {
       setTarget('');
       setContainers('');
       setLot('');
       setReason('');
+      setPreview(null);
     }
-    setPreview(null);
     setDone(null);
     setError('');
     setBusy(true);

@@ -1,4 +1,4 @@
--- Reverse of 20270411100000_office_reads_invoice_post_version.sql. Run as its own reviewed migration only.
+-- Reverse of 20270413140000_office_reads_invoice_post_version.sql. Run as its own reviewed migration only.
 -- Puts invoice_postable_version back to its 20261120100000 body (admin, or a sales rep on their own invoice), pinned
 -- both ways with the same fingerprint the forward file uses. Office then reads NULL again and cannot post (B18).
 -- Proven by scripts/smoke/prove-office-reads-invoice-post-version-real-schema.mjs.
@@ -45,10 +45,10 @@ END $guard$;
 DO $prelock$
 BEGIN
   IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'cea37235fee765570241faebfe1f406d' THEN
-    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270411100000 definition (changed since, or not applied; checked before the lock)';
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270413140000 definition (changed since, or not applied; checked before the lock)';
   END IF;
   IF pg_temp.office_post_version_fingerprint('public._invoice_post_version(uuid)') IS DISTINCT FROM '8163fca0257486d934a161d39a6e6b35' THEN
-    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: _invoice_post_version changed since 20270411100000 (checked before the lock)';
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: _invoice_post_version changed since 20270413140000 (checked before the lock)';
   END IF;
 END $prelock$;
 
@@ -61,10 +61,10 @@ ALTER FUNCTION public._invoice_post_version(uuid) SET search_path = public, pg_t
 DO $preflight$
 BEGIN
   IF pg_temp.office_post_version_fingerprint('public.invoice_postable_version(public.invoices_postable)') IS DISTINCT FROM 'cea37235fee765570241faebfe1f406d' THEN
-    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270411100000 definition (changed since, or not applied)';
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270413140000 definition (changed since, or not applied)';
   END IF;
   IF pg_temp.office_post_version_fingerprint('public._invoice_post_version(uuid)') IS DISTINCT FROM '8163fca0257486d934a161d39a6e6b35' THEN
-    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: _invoice_post_version changed since 20270411100000';
+    RAISE EXCEPTION 'OFFICE_POST_VERSION_REVERSE: _invoice_post_version changed since 20270413140000';
   END IF;
 END $preflight$;
 

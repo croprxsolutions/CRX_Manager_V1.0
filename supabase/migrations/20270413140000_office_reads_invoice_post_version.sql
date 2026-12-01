@@ -37,7 +37,7 @@
 -- 20261120100000 body back (pinned both ways). Office then reads NULL again and cannot post (B18 returns).
 --
 -- Proof: node scripts/smoke/prove-office-reads-invoice-post-version-real-schema.mjs
--- ORDERING: after 20270410160000 (staging's newest when written) and after M8 (20270405130000).
+-- ORDERING: after 20270413110000 (staging's newest at restamp, 2 Dec) and after M8 (20270405130000).
 
 SET LOCAL lock_timeout = '5s';
 

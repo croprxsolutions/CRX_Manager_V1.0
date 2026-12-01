@@ -1,6 +1,6 @@
 ## 2026-12-01 — Office post version (#2832): accepted and open review items
 
-**Severity:** HIGH (2, accepted by Taha) / MED / LOW. **Area:** `20270411100000_office_reads_invoice_post_version.sql` and `scripts/smoke/office-reads-invoice-post-version-reverse.sql`. **Status:** ACCEPTED / OPEN.
+**Severity:** HIGH (2, accepted by Taha) / MED / LOW. **Area:** `20270413140000_office_reads_invoice_post_version.sql` and `scripts/smoke/office-reads-invoice-post-version-reverse.sql`. **Status:** ACCEPTED / OPEN.
 **Owner:** Taha. **Tracked:** #2832; decision `docs/manual/decision-log.d/2026-12-01-pr2832-sol-round3-office-post-version.md`.
 
 - **HIGH, accepted by Taha, 1 Dec (Q-A), raised again by the final Sol run and kept accepted by Taha, 2 Dec: the guards assume the apply stops at the first error.** Run with autocommit, or plain `psql -f` without `ON_ERROR_STOP`, psql carries on after a guard refuses and later statements can commit one by one. Both files are applied only as one transaction that stops at the first error (`psql -1 -v ON_ERROR_STOP=1`, the Supabase migration runner), like every other guarded migration.

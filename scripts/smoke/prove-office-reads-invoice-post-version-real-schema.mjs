@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270411100000_office_reads_invoice_post_version.sql (M8 follow-up, nightly B18).
+ * Real-schema proof for 20270413140000_office_reads_invoice_post_version.sql (M8 follow-up, nightly B18).
  * Written first: on staging's schema an Office user reads a NULL post version, so every post it makes from a screen is
  * refused INVOICE_CHANGED_SINCE_LOADED. This script asserts that before applying the file.
  *
@@ -30,7 +30,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, seed, attempt, asUser, signIn, id, USERS, ROOT, NAME, docker, psql, scalar } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270411100000_office_reads_invoice_post_version.sql';
+const CANDIDATE = '20270413140000_office_reads_invoice_post_version.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'office-reads-invoice-post-version-reverse.sql'));
@@ -282,7 +282,7 @@ async function main() {
   assert.equal(back.status, 0, `the reverse must apply:\n${back.stderr}`);
   const reversed = probeAll('After the reverse');
   check(reversed, OFFICE_BEFORE, 'after the reverse (B18 returns)');
-  assert.match(run(reverse, ['-1']).stderr, /OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270411100000/, 'reverse refuses when not applied');
+  assert.match(run(reverse, ['-1']).stderr, /OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270413140000/, 'reverse refuses when not applied');
   // The check-to-replace race (Sol r2 HIGH; r3 MED 5/6, LOW 9): the file and its reverse each lock both definitions
   // before they check them. Each pair below starts from the old definition and ends there.
   const races = [];

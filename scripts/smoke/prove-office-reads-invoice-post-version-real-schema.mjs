@@ -33,7 +33,8 @@ const CANDIDATE = '20270411100000_office_reads_invoice_post_version.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'office-reads-invoice-post-version-reverse.sql'));
-const run = (sql, flags = []) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags], { input: sql, allowFailure: true });
+// stdin as an explicit file action (-f -), so -1 wraps the whole file in one transaction.
+const run = (sql, flags = []) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags, '-f', '-'], { input: sql, allowFailure: true });
 
 const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;
 const OFFICE = id('b18a5'); const REP2 = id('b18a6');
@@ -97,6 +98,10 @@ const CASES = [
     t := CASE WHEN r IS NULL THEN NULL WHEN r::text LIKE '%withheld%' THEN NULL ELSE r ->> u::text END; f0 := ${verTag};
     ${call(`PERFORM public.post_invoice_group('${G}', '${a}', COALESCE(r, '{}'::jsonb), ${key(a, 'group')});`)}
     v := 'version=' || f0 || ' ' || v || ' status=' || (SELECT string_agg(status, ',') FROM public.invoices WHERE invoice_group_id = '${G}');`],
+  // The group's scope check on its own: every member's real version is sent, whoever cannot read them (Sol r1 MED 5).
+  ['group_versions', (a) => `${signIn(a)} r := (SELECT jsonb_object_agg(id, public._invoice_post_version(id)) FROM public.invoices WHERE invoice_group_id = '${G}');
+    ${call(`PERFORM public.post_invoice_group('${G}', '${a}', r, ${key(a, 'gver')});`)}
+    v := v || ' status=' || (SELECT string_agg(status, ',') FROM public.invoices WHERE invoice_group_id = '${G}');`],
 ];
 const ACTORS = [['admin', ADMIN], ['rep', REP], ['rep2', REP2], ['driver', DRIVER], ['applicator', APPLICATOR], ['office', OFFICE]];
 
@@ -121,6 +126,7 @@ const OFFICE_BEFORE = {
   field: /^version=NULL refused INVOICE_CHANGED_SINCE_LOADED.* status=draft$/,
   batch: /^version=NULL .*status=draft$/,
   group: /^version=NULL refused INVOICE_CHANGED_SINCE_LOADED.* status=draft,draft$/,
+  group_versions: /^posted status=posted,posted$/,  // M8 already let office post with the right versions
 };
 const OFFICE_AFTER = {
   own: /^version=current posted status=posted$/,
@@ -128,19 +134,23 @@ const OFFICE_AFTER = {
   field: /^version=current refused OFFICE_FIELD_INVOICE_REFUSED.* status=draft$/,
   batch: /^version=current posted status=posted$/,
   group: /^version=current posted status=posted,posted$/,
+  group_versions: /^posted status=posted,posted$/,
 };
 // Every other role, before and after alike.
 const OTHERS = {
   'own/admin': /^version=current posted status=posted$/, 'other/admin': /^version=current posted status=posted$/,
   'group/admin': /^version=current posted status=posted,posted$/, 'batch/admin': /^version=current posted status=posted$/,
   'own/rep': /^version=current posted status=posted$/, 'other/rep': /^version=NULL refused INVOICE_SCOPE_DENIED status=draft$/,
-  // Rep 2's group is not in the rep's list at all (row rules), so the screen has no versions to send.
+  // Rep 2's group is not in the rep's list at all (row rules), so the screen has no versions to send ...
   'group/rep': /^version=NULL refused (INVOICE_SCOPE_DENIED|INVOICE_VERSION_REQUIRED).* status=draft,draft$/,
+  // ... and with every member's real version the group post still refuses the rep by name.
+  'group_versions/rep': /^refused INVOICE_SCOPE_DENIED status=draft,draft$/,
+  'group_versions/admin': /^posted status=posted,posted$/, 'group_versions/rep2': /^posted status=posted,posted$/,
   'other/rep2': /^version=current posted status=posted$/, 'group/rep2': /^version=current posted status=posted,posted$/,
   'own/rep2': /^version=NULL refused INVOICE_SCOPE_DENIED status=draft$/,
 };
 // Crew roles: no version and a role refusal; nothing posted.
-for (const [n] of CASES) for (const w of ['driver', 'applicator']) OTHERS[`${n}/${w}`] = /^version=NULL refused .*(INSUFFICIENT_ROLE|not authorized|permission denied|role).* status=draft(,draft)?$/i;
+for (const [n] of CASES) for (const w of ['driver', 'applicator']) OTHERS[`${n}/${w}`] = /^(version=NULL )?refused .*(INSUFFICIENT_ROLE|not authorized|permission denied|role).* status=draft(,draft)?$/i;
 
 function check(out, officeWant, label) {
   const failures = [];
@@ -153,8 +163,8 @@ const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.end
 // Office never reads cost: the cost columns stay refused, the view has none, and Office's version is the admin's.
 function costChecks() {
   const res = attempt(OFFICE, `${signIn(OFFICE)}
-    BEGIN ${asUser(`n := (SELECT count(*) FROM (SELECT total_cost_cents FROM public.invoices LIMIT 1) x);`)} f1 := 'readable'; EXCEPTION WHEN OTHERS THEN f1 := 'refused'; END;
-    BEGIN ${asUser(`n := (SELECT count(*) FROM (SELECT cost_cents FROM public.invoice_items LIMIT 1) x);`)} f2 := 'readable'; EXCEPTION WHEN OTHERS THEN f2 := 'refused'; END;
+    BEGIN ${asUser(`n := (SELECT count(*) FROM (SELECT total_cost_cents FROM public.invoices LIMIT 1) x);`)} f1 := 'readable'; EXCEPTION WHEN insufficient_privilege THEN f1 := 'refused'; END;
+    BEGIN ${asUser(`n := (SELECT count(*) FROM (SELECT cost_cents FROM public.invoice_items LIMIT 1) x);`)} f2 := 'readable'; EXCEPTION WHEN insufficient_privilege THEN f2 := 'refused'; END;
     u := ${ref('own')}; ${readVer('u')} r := to_jsonb(t);
     ${signIn(ADMIN)} ${readVer('u')}
     v := f1 || ' ' || f2 || ' same=' || (r = to_jsonb(t) AND t IS NOT NULL)::text;`);
@@ -198,6 +208,10 @@ function main() {
   const reversed = probeAll('After the reverse');
   check(reversed, OFFICE_BEFORE, 'after the reverse (B18 returns)');
   assert.match(run(reverse, ['-1']).stderr, /OFFICE_POST_VERSION_REVERSE: invoice_postable_version is not the 20270411100000/, 'reverse refuses when not applied');
+  // One session, apply then reverse (each its own transaction): the temporary fingerprint helper is re-created, not
+  // duplicated (Sol r1 LOW 7).
+  const oneSession = run(`BEGIN;\n${candidate}\nCOMMIT;\nBEGIN;\n${reverse}\nCOMMIT;\n`);
+  assert.equal(oneSession.status, 0, `apply then reverse in one session must work:\n${oneSession.stderr}`);
   const again = run(candidate, ['-1']);
   assert.equal(again.status, 0, `the file must re-apply after the reverse:\n${again.stderr}`);
   if (reuse) assert.equal(run(reverse, ['-1']).status, 0, 'leave a reused container as found');

@@ -5,4 +5,7 @@
 **What this forbids/implies:**
 - Enforced in `_enforce_below_cost_line` (`20270410100000`, A1 PR). Decisions 8 and 15 build on A1's body; no parallel change to that function.
 - An agent must not "fix" a kept line to today's cost, nor backfill re-costed lines, without a new decision.
+- Taha, 1 Dec (Dubai time), on the A1 Sol rounds:
+  - **Q-B:** a line whose `cost_per_unit` is 0 but whose `cost_at_time_cents` is valid keeps that snapshot on an edit and sets `cost_per_unit` from it. A rush line still waiting for a price takes today's cost when it is priced. This replaces the plan's "a missing or zero kept cost takes today's cost" for that case.
+  - **Q-A, accepted Sol HIGH:** the migration's preflight refuses an autocommit apply but cannot stop a client that runs the file statement by statement and carries on after an error. Accepted because every reviewed apply runs the file as one transaction (`scripts/apply-migration-file.mjs` wraps it in `BEGIN`), the same as A3 (`20270407110000`) and #2617 (`20270315073100`).
 - Known residue: `docs/manual/known-issues.d/2026-11-30-a1-recosted-lines-not-repaired.md`.

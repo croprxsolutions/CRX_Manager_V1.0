@@ -62,14 +62,15 @@ function SplitDone({ done, productName, targetName }: { done: SplitReceipt; prod
 
 const WHOLE = /^[1-9][0-9]{0,8}$/;
 
-function SplitChoice({ targets, loading, target, containers, lot, reason, onTarget, onContainers, onLot, onReason }: {
-  targets: SplitTarget[] | null; loading: boolean; target: string; containers: string; lot: string; reason: string;
+function SplitChoice({ targets, loading, locked, target, containers, lot, reason, onTarget, onContainers, onLot, onReason }: {
+  targets: SplitTarget[] | null; loading: boolean; locked: boolean; target: string; containers: string; lot: string; reason: string;
   onTarget: (value: string) => void; onContainers: (value: string) => void; onLot: (value: string) => void; onReason: (value: string) => void;
 }) {
   if (targets === null) return loading ? <p role="status" className="text-secondary">Loading matching products…</p> : null;
   if (targets.length === 0) return <p className="text-secondary">No other active product has matching brands, form and container, so this stock cannot be split.</p>;
   return (
-    <>
+    <fieldset disabled={locked} className="space-y-3">
+      {locked && <p className="text-secondary">The last confirm got no answer, so it may have gone through. Preview and confirm the same split again to check; the choices stay locked until then.</p>}
       <Select id="split-target" label="Move stock to" value={target} placeholder="Choose a product"
         options={targets.map((option) => ({ value: option.product_id, label: option.product_name }))}
         onChange={(event) => onTarget(event.target.value)} />
@@ -78,7 +79,7 @@ function SplitChoice({ targets, loading, target, containers, lot, reason, onTarg
         onChange={(event) => onContainers(event.target.value.trim())} />
       <Input id="split-lot" label="Lot number (optional)" maxLength={100} value={lot} onChange={(event) => onLot(event.target.value)} />
       <ReasonField id="split-reason" label="Reason" value={reason} onChange={onReason} />
-    </>
+    </fieldset>
   );
 }
 
@@ -105,6 +106,8 @@ export default function ProductStockSplit({ productId, productName, profileId, d
   const [done, setDone] = useState<SplitReceipt | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // A confirm with no answer may have committed: its choice (and so its key) stays fixed until it is answered.
+  const [unsure, setUnsure] = useState(false);
   const request = useRef(0);
   // Same choice, same key: a retry after a lost reply returns the saved split instead of moving it twice.
   const { getKey, resetKey } = useIdempotencyKey('split_product_stock', profileId,
@@ -186,10 +189,13 @@ export default function ProductStockSplit({ productId, productName, profileId, d
       if (reply.error) throw reply.error;
       const receipt = assertRpcResult<SplitReceipt>(reply.data, 'split_product_stock');
       resetKey();
+      setUnsure(false);
       setDone(receipt);
       onStockChanged();
     } catch (err) {
       const code = fail(err, 'product_stock_split_confirm');
+      // A named refusal rolled everything back; anything else may have committed.
+      setUnsure(!isKnownSplitRefusal(code));
       setBusy(false);
       // Show the new numbers; the next confirm reuses the same key.
       if (code === 'STOCK_SPLIT_PREVIEW_CHANGED') await loadPreview(true);
@@ -229,7 +235,7 @@ export default function ProductStockSplit({ productId, productName, profileId, d
             <SplitDone done={done} productName={productName} targetName={preview?.target_name} />
           ) : (
             <fieldset disabled={busy} className="space-y-3">
-              <SplitChoice targets={targets} loading={busy} target={target} containers={containers} lot={lot} reason={reason}
+              <SplitChoice targets={targets} loading={busy} locked={unsure} target={target} containers={containers} lot={lot} reason={reason}
                 onTarget={(value) => changeChoice(() => setTarget(value))} onContainers={(value) => changeChoice(() => setContainers(value))}
                 onLot={setLot} onReason={setReason} />
               {preview && <SplitPreviewDetails preview={preview} />}

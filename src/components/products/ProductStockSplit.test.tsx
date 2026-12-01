@@ -71,6 +71,8 @@ describe('Split stock', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
     expect(await screen.findByLabelText('Containers to move')).toHaveValue('2');
     expect(screen.getByLabelText(/Reason/)).toHaveValue('Player stock');
+    expect(screen.getByLabelText(/Reason/)).toBeDisabled();
+    expect(screen.getByLabelText('Containers to move')).toBeDisabled();
     rpc.mockResolvedValueOnce({ data: { ...preview, preview_hash: 'h2', source_before: 15, source_after: 10 }, error: null });
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     await screen.findByTestId('split-preview');

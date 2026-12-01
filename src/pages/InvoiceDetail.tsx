@@ -915,20 +915,29 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     setWriteOffs(woData as Array<{ id: string; amount_cents: number; reason: string; created_at: string; reversed_at: string | null; kind?: string }>);
 
     // M5: the early-pay offer and discount taken, as every role may read them (write-off rows are admin and Office).
+    // The offer and its date are on the invoice; the read is needed only for the rate and a discount taken.
     let earlyPayView: EarlyPayView | null = null;
     if (loadedInvoice.invoice_type === 'chemical_sale' && ['posted', 'overdue', 'paid'].includes(loadedInvoice.status ?? '')) {
-      const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
-      if (isStale()) return;
-      if (epError) throw epError;
-      const epRows = assertRpcResult<unknown[]>(epData, 'get_invoice_early_pay');
-      if (!Array.isArray(epRows)) throw new Error('The early-pay read returned no list');
-      const ep = epRows[0] as { offer_cents: number; discount_date: string | null; base_cents: number; rate_pct: number | string | null; taken_cents: number; taken_on: string | null } | undefined;
-      if (ep) {
-        earlyPayView = {
-          offerCents: ep.offer_cents, discountDate: ep.discount_date, baseCents: ep.base_cents,
-          ratePct: ep.rate_pct == null ? null : Number(ep.rate_pct), takenCents: ep.taken_cents, takenOn: ep.taken_on,
-          today: todayInBusinessTz(),
-        };
+      const taxCents = (rawItemData as Array<{ charge_type?: string | null; extended_cents?: number | null }>)
+        .filter((it) => it.charge_type === 'sales_tax').reduce((s, it) => s + Number(it.extended_cents ?? 0), 0);
+      earlyPayView = {
+        offerCents: Number(loadedInvoice.discount_earned_cents ?? 0), discountDate: loadedInvoice.discount_date ?? null,
+        baseCents: Number(loadedInvoice.total_amount_cents ?? 0) - taxCents, ratePct: null, takenCents: 0, takenOn: null,
+        today: todayInBusinessTz(),
+      };
+      if (earlyPayView.offerCents > 0 || Number(loadedInvoice.write_off_cents ?? 0) > 0) {
+        const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
+        if (isStale()) return;
+        if (epError) throw epError;
+        const epRows = assertRpcResult<unknown[]>(epData, 'get_invoice_early_pay');
+        if (!Array.isArray(epRows)) throw new Error('The early-pay read returned no list');
+        const ep = epRows[0] as { offer_cents: number; discount_date: string | null; base_cents: number; rate_pct: number | string | null; taken_cents: number; taken_on: string | null } | undefined;
+        if (ep) {
+          earlyPayView = {
+            ...earlyPayView, offerCents: ep.offer_cents, discountDate: ep.discount_date, baseCents: ep.base_cents,
+            ratePct: ep.rate_pct == null ? null : Number(ep.rate_pct), takenCents: ep.taken_cents, takenOn: ep.taken_on,
+          };
+        }
       }
     }
     setEarlyPay(earlyPayView);

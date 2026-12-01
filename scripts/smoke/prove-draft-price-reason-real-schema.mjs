@@ -516,7 +516,8 @@ function assertBroken(r, when) {
   assert.equal(r.legacy.ok, true, `${when}: the old $0 line is judged against today's $30.00 and saves at $35.00`);
   assert.equal(r.upper.ok, true, `${when}: a raise saves with no reason`);
   assert.equal(r.oldtab.raise.ok, true, `${when}: an old tab's raise saves`);
-  assert.equal(r.oldtab.back.ok, true, `${when}: an old tab puts $40.00 back over a newer $42.00`);
+  // Before, nothing checks the old tab: its $40.00 is judged only against today's $41.47 (an admin's below-cost reason).
+  assert.match(r.oldtab.back.error ?? '', /^BELOW_COST_REASON_REQUIRED:/, `${when}: an old tab's $40.00 meets only the below-cost check`);
   // 19 (#2180), asserted red: the rep cannot lower the line before ($39.00 is judged against today's $41.47), so the return
   // credits the $40.00 order price. A raise already kept its order line through 20270106100000's restore.
   assert.match(r.retdown.save.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: the rep's $39.00 needs an admin`);

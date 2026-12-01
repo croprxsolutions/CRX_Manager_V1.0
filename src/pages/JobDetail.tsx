@@ -1,3 +1,5 @@
+import PayerProgramLinks from '../components/jobs/PayerProgramLinks';
+import { hasPageAccess } from '../lib/pagePermissions';
 import { toSentryError } from '../lib/sentryError';
 import { useEffect, useLayoutEffect, useRef, useState , useCallback, useMemo, lazy, Suspense } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
@@ -5443,6 +5445,11 @@ export default function JobDetail() {
 
       {/* ─────────────── APPLIED INFO ─────────────── */}
         <SectionCard id="job-applied" icon={<ClipboardList className="w-5 h-5" />} title="Applied Info">
+          {id && profile && !isNew && !isDeleted && status !== 'cancelled' && isEditable
+            && hasPageAccess(role, profile.denied_pages ?? [], 'jobs')
+            && hasPageAccess(role, profile.denied_pages ?? [], 'program-tracker') && (
+            <PayerProgramLinks jobId={id} actorId={profile.id} />
+          )}
           {/* As-applied entry records (#17): MANY per job — applicator, vehicle,
               date. This is the Phase-2 foundation that #18 (acres), #19
               (weather), #20 (tach), #21 (crew) extend off each record's id.

@@ -55,15 +55,15 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, refreshing }: {
       toast('success', selected ? 'Paying farm’s plan linked.' : 'Paying farm’s plan link removed.');
       await onReload();
     } catch (error: unknown) {
-      const bookingReadOnly = hasRpcCode(error, RpcErrorCodes.BOOKING_NOT_YOURS);
+      const ownerOnly = hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_NOT_OWNER);
       if (hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_BUSY)) {
         toast('warning', 'This plan is being updated. Try again in a moment.');
-      } else if (bookingReadOnly || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_LINK_CHANGED)
+      } else if (ownerOnly || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_LINK_CHANGED)
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_PLAN_UNAVAILABLE)
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_JOB_UNAVAILABLE)) {
         resetKeyFor(intent);
-        toast('warning', bookingReadOnly
-          ? 'Only the booking’s rep or an admin can change this plan link.'
+        toast('warning', ownerOnly
+          ? 'Only the rep responsible for this job or an admin can change this plan link.'
           : 'This plan or job changed. Check the refreshed choices and try again.');
         await onReload();
       } else {
@@ -84,7 +84,7 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, refreshing }: {
         {link.can_edit ? 'This link is inactive. Select an eligible plan or remove it.' : 'This saved link is inactive.'}
       </p>}
       {!link.can_edit && <p className="text-sm text-secondary">
-        Only the booking’s rep or an admin can change this plan link.
+        Only the rep responsible for this job or an admin can change this plan link.
       </p>}
       <div className="flex flex-wrap items-center gap-2">
         <select id={inputId} value={selected} onChange={(event) => setSelected(event.target.value)}

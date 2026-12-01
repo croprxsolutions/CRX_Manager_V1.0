@@ -124,8 +124,8 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     const mine = ++request.current;
     setOpen(true);
     setTargets(null);
-    // Keep the last choice until a split succeeds: reopening after a lost reply must reuse the same key.
-    if (done) {
+    // Start clean, except after an unanswered confirm: that choice (and its key) must be retried as it was.
+    if (!unsure) {
       setTarget('');
       setContainers('');
       setLot('');

@@ -85,6 +85,15 @@ describe('Split stock', () => {
     expect(keys[0]).toBe(keys[1]);
   });
 
+  it('starts clean when reopened after a cancel', async () => {
+    await fillAndPreview();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    expect(await screen.findByLabelText('Containers to move')).toHaveValue('');
+    expect(screen.getByLabelText(/Reason/)).toHaveValue('');
+  });
+
   it('re-previews when the stock changed, keeping the key', async () => {
     await fillAndPreview();
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'STOCK_SPLIT_PREVIEW_CHANGED: stock changed' } });

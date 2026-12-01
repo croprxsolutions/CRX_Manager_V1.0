@@ -32,7 +32,55 @@ interface SplitPreview {
 
 interface SplitReceipt { quantity: number; stock_unit: string; source_after: number; target_after: number; replayed: boolean }
 
+function SplitPreviewDetails({ preview }: { preview: SplitPreview }) {
+  return (
+    <dl className="grid grid-cols-2 gap-2 rounded-lg border border-gray-200 p-3" data-testid="split-preview">
+      <dt className="text-secondary">Moving</dt>
+      <dd className="font-medium">
+        {preview.containers} × {preview.container_size} {preview.container_unit} {preview.container_type} = {preview.quantity} {preview.stock_unit}
+      </dd>
+      <dt className="text-secondary">{preview.source_name}</dt>
+      <dd>{preview.source_before} → {preview.source_after} {preview.stock_unit}</dd>
+      <dt className="text-secondary">Free before the split</dt>
+      <dd>{preview.source_free_before} {preview.stock_unit} ({preview.source_prebooked} booked, {preview.source_held} held)</dd>
+      <dt className="text-secondary">{preview.target_name}</dt>
+      <dd>{preview.target_before} → {preview.target_after} {preview.stock_unit}</dd>
+    </dl>
+  );
+}
+
+function SplitDone({ done, productName, targetName }: { done: SplitReceipt; productName: string; targetName?: string }) {
+  return (
+    <div role="status" className="space-y-1">
+      <p className="font-medium">
+        Split {done.replayed ? 'already recorded' : 'complete'}: {done.quantity} {done.stock_unit} moved to {targetName}.
+      </p>
+      <p>{productName} now has {done.source_after} {done.stock_unit}; {targetName} has {done.target_after} {done.stock_unit}.</p>
+    </div>
+  );
+}
+
 const WHOLE = /^[1-9][0-9]{0,8}$/;
+
+function SplitChoice({ targets, loading, target, containers, lot, reason, onTarget, onContainers, onLot, onReason }: {
+  targets: SplitTarget[] | null; loading: boolean; target: string; containers: string; lot: string; reason: string;
+  onTarget: (value: string) => void; onContainers: (value: string) => void; onLot: (value: string) => void; onReason: (value: string) => void;
+}) {
+  if (targets === null) return loading ? <p role="status" className="text-secondary">Loading matching products…</p> : null;
+  if (targets.length === 0) return <p className="text-secondary">No other active product has matching brands, form and container, so this stock cannot be split.</p>;
+  return (
+    <>
+      <Select id="split-target" label="Move stock to" value={target} placeholder="Choose a product"
+        options={targets.map((option) => ({ value: option.product_id, label: option.product_name }))}
+        onChange={(event) => onTarget(event.target.value)} />
+      <Input id="split-containers" label="Containers to move" inputMode="numeric" value={containers}
+        error={containers !== '' && !WHOLE.test(containers) ? 'Enter a whole number, 1 or more' : undefined}
+        onChange={(event) => onContainers(event.target.value.trim())} />
+      <Input id="split-lot" label="Lot number (optional)" maxLength={100} value={lot} onChange={(event) => onLot(event.target.value)} />
+      <ReasonField id="split-reason" label="Reason" value={reason} onChange={onReason} />
+    </>
+  );
+}
 
 /**
  * Split stock (#2835): moves whole containers at Main Warehouse from this size to a size whose brands
@@ -174,42 +222,13 @@ export default function ProductStockSplit({ productId, productName, profileId, d
           </p>
           {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
           {done ? (
-            <div role="status" className="space-y-1">
-              <p className="font-medium">
-                Split {done.replayed ? 'already recorded' : 'complete'}: {done.quantity} {done.stock_unit} moved to {preview?.target_name}.
-              </p>
-              <p>{productName} now has {done.source_after} {done.stock_unit}; {preview?.target_name} has {done.target_after} {done.stock_unit}.</p>
-            </div>
+            <SplitDone done={done} productName={productName} targetName={preview?.target_name} />
           ) : (
             <fieldset disabled={busy} className="space-y-3">
-              {targets === null && busy && <p role="status" className="text-secondary">Loading matching products…</p>}
-              {targets?.length === 0 && <p className="text-secondary">No other active product has matching brands, form and container, so this stock cannot be split.</p>}
-              {targets && targets.length > 0 && (
-                <>
-                  <Select id="split-target" label="Move stock to" value={target} placeholder="Choose a product"
-                    options={targets.map((option) => ({ value: option.product_id, label: option.product_name }))}
-                    onChange={(event) => changeChoice(() => setTarget(event.target.value))} />
-                  <Input id="split-containers" label="Containers to move" inputMode="numeric" value={containers}
-                    error={containers !== '' && !WHOLE.test(containers) ? 'Enter a whole number, 1 or more' : undefined}
-                    onChange={(event) => changeChoice(() => setContainers(event.target.value.trim()))} />
-                  <Input id="split-lot" label="Lot number (optional)" maxLength={100} value={lot} onChange={(event) => setLot(event.target.value)} />
-                  <ReasonField id="split-reason" label="Reason" value={reason} onChange={setReason} />
-                </>
-              )}
-              {preview && (
-                <dl className="grid grid-cols-2 gap-2 rounded-lg border border-gray-200 p-3" data-testid="split-preview">
-                  <dt className="text-secondary">Moving</dt>
-                  <dd className="font-medium">
-                    {preview.containers} × {preview.container_size} {preview.container_unit} {preview.container_type} = {preview.quantity} {preview.stock_unit}
-                  </dd>
-                  <dt className="text-secondary">{preview.source_name}</dt>
-                  <dd>{preview.source_before} → {preview.source_after} {preview.stock_unit}</dd>
-                  <dt className="text-secondary">Free before the split</dt>
-                  <dd>{preview.source_free_before} {preview.stock_unit} ({preview.source_prebooked} booked, {preview.source_held} held)</dd>
-                  <dt className="text-secondary">{preview.target_name}</dt>
-                  <dd>{preview.target_before} → {preview.target_after} {preview.stock_unit}</dd>
-                </dl>
-              )}
+              <SplitChoice targets={targets} loading={busy} target={target} containers={containers} lot={lot} reason={reason}
+                onTarget={(value) => changeChoice(() => setTarget(value))} onContainers={(value) => changeChoice(() => setContainers(value))}
+                onLot={setLot} onReason={setReason} />
+              {preview && <SplitPreviewDetails preview={preview} />}
             </fieldset>
           )}
         </div>

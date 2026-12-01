@@ -58,7 +58,10 @@ import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz, parseLo
 import { dueDateFromTerms } from '../lib/paymentTerms';
 import WriteOffModal from '../components/invoices/WriteOffModal';
 import StandingDiscountControl from '../components/invoices/StandingDiscountControl';
-import InvoiceAmountDue from '../components/invoices/InvoiceAmountDue';
+import InvoiceAmountDue, { type EarlyPayView } from '../components/invoices/InvoiceAmountDue';
+import EarlyPayDiscountDialog, { EarlyPayChangeButton } from '../components/invoices/EarlyPayDiscountDialog';
+import EarlyPayLine from '../components/invoices/EarlyPayLine';
+import { earlyPayLine } from '../lib/earlyPay';
 import InvoicePayersTable from '../components/invoices/InvoicePayersTable';
 import InvoicePaymentsCard from '../components/invoices/InvoicePaymentsCard';
 import InvoiceActionsBar from '../components/invoices/InvoiceActionsBar';
@@ -260,7 +263,10 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
   // Write-off modal + write-off list
   const [showWriteOff, setShowWriteOff] = useState(false);
-  const [writeOffs, setWriteOffs] = useState<Array<{ id: string; amount_cents: number; reason: string; created_at: string; reversed_at: string | null }>>([]);
+  const [writeOffs, setWriteOffs] = useState<Array<{ id: string; amount_cents: number; reason: string; created_at: string; reversed_at: string | null; kind?: string }>>([]);
+  // M5: the early-pay offer and the discount taken (get_invoice_early_pay), and admin's Change… dialog.
+  const [earlyPay, setEarlyPay] = useState<EarlyPayView | null>(null);
+  const [showEarlyPayDialog, setShowEarlyPayDialog] = useState(false);
   const [showReverseWoModal, setShowReverseWoModal] = useState(false);
   const [reverseWoTarget, setReverseWoTarget] = useState<{ id: string; amount_cents: number } | null>(null);
   const [reverseWoReason, setReverseWoReason] = useState('');
@@ -899,14 +905,32 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     // Fetch write-offs
     const { data: woData, error: woError } = await supabase
       .from('write_offs')
-      .select('id, amount_cents, reason, created_at, reversed_at')
+      .select('id, amount_cents, reason, created_at, reversed_at, kind')
       .eq('invoice_id', invoiceId)
       .order('created_at');
     if (isStale()) return;
     // Unread write-offs would hide the card, and with it the way to reverse one.
     if (woError) throw woError;
     if (!Array.isArray(woData)) throw new Error('The write-off read returned no list');
-    setWriteOffs(woData as Array<{ id: string; amount_cents: number; reason: string; created_at: string; reversed_at: string | null }>);
+    setWriteOffs(woData as Array<{ id: string; amount_cents: number; reason: string; created_at: string; reversed_at: string | null; kind?: string }>);
+
+    // M5: the early-pay offer and discount taken, as every role may read them (write-off rows are admin and Office).
+    let earlyPayView: EarlyPayView | null = null;
+    if (loadedInvoice.invoice_type === 'chemical_sale' && ['posted', 'overdue', 'paid'].includes(loadedInvoice.status ?? '')) {
+      const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
+      if (isStale()) return;
+      if (epError) throw epError;
+      if (!Array.isArray(epData)) throw new Error('The early-pay read returned no list');
+      const ep = epData[0] as { offer_cents: number; discount_date: string | null; base_cents: number; rate_pct: number | string | null; taken_cents: number; taken_on: string | null } | undefined;
+      if (ep) {
+        earlyPayView = {
+          offerCents: ep.offer_cents, discountDate: ep.discount_date, baseCents: ep.base_cents,
+          ratePct: ep.rate_pct == null ? null : Number(ep.rate_pct), takenCents: ep.taken_cents, takenOn: ep.taken_on,
+          today: todayInBusinessTz(),
+        };
+      }
+    }
+    setEarlyPay(earlyPayView);
 
     // What Post posts and checks: the saved header and lines from this load, set only once every
     // read above succeeded, so the credit and RUP warnings never run on a partial invoice.
@@ -2272,6 +2296,12 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
               balanceCents={invoice.balance_cents || 0}
               // Cost is admin-only (Mason, 2026-10-15).
               admin={isAdmin ? { costCents: totalCostCents, marginCents, marginPct } : null}
+              // M5: shown when there is an offer or a discount taken, and always to an admin on an open chemical sale.
+              earlyPay={earlyPay && (earlyPay.offerCents > 0 || earlyPay.takenCents > 0
+                || (isAdmin && (invoice.status === 'posted' || invoice.status === 'overdue'))) ? earlyPay : null}
+              earlyPayAction={earlyPay && isAdmin && earlyPay.takenCents === 0 && (invoice.status === 'posted' || invoice.status === 'overdue') ? (
+                <EarlyPayChangeButton hasOffer={earlyPay.offerCents > 0} onClick={() => setShowEarlyPayDialog(true)} />
+              ) : undefined}
               discountControl={
                 // The office's discount on this sale (billing plan M4b): admin, chemical-sale draft; off on live until
                 // commission ships (billingM4Enabled).
@@ -2834,6 +2864,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             {writeOffs.map((wo) => (
               <div key={wo.id} className="py-2 flex items-center justify-between gap-4">
                 <div className="flex-1 min-w-0">
+                  {wo.kind === 'early_pay_discount' && <span className="mr-2 text-sm font-medium text-nav-dark">Early-pay discount</span>}
                   <span className="text-sm font-medium text-nav-dark">{fmt(wo.amount_cents)}</span>
                   <span className="text-xs text-secondary ml-2">{wo.reason}</span>
                   <span className="text-xs text-secondary ml-2">{new Date(wo.created_at).toLocaleDateString()}</span>
@@ -2930,6 +2961,22 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         </div>
       </Modal>
 
+      {/* M5: admin sets or changes the early-pay discount on this invoice. */}
+      {earlyPay && invoice.id && (
+        <EarlyPayDiscountDialog
+          open={showEarlyPayDialog}
+          onClose={() => setShowEarlyPayDialog(false)}
+          invoiceId={invoice.id}
+          invoiceNumber={invoice.invoice_number ?? ''}
+          customerName={customerName}
+          invoiceDate={invoice.invoice_date?.split('T')[0] ?? ''}
+          balanceCents={invoice.balance_cents || 0}
+          baseCents={earlyPay.baseCents}
+          current={{ offerCents: earlyPay.offerCents, discountDate: earlyPay.discountDate, ratePct: earlyPay.ratePct }}
+          onSaved={() => fetchInvoice(invoice.id as string)}
+        />
+      )}
+
       {/* Payment Modal */}
       <Modal
         open={showPayModal && !duplicatePayment}
@@ -2947,6 +2994,19 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             min={0}
             step={0.01}
           />
+          {/* M5: the early-pay offer, judged by today (this form records today's payments). */}
+          {earlyPay && invoice.invoice_type && (() => {
+            const typed = parseDollarsToCents(payAmount);
+            const line = earlyPayLine({
+              invoiceType: invoice.invoice_type, balanceCents: invoice.balance_cents || 0, offerCents: earlyPay.takenCents > 0 ? 0 : earlyPay.offerCents,
+              discountDate: earlyPay.discountDate, paymentDate: todayInBusinessTz(),
+              allocatedCents: Math.min(typed ?? 0, invoice.balance_cents || 0), unallocatedCents: Number.MAX_SAFE_INTEGER,
+            });
+            return (
+              <EarlyPayLine id="invoice-pay-early-pay" state={line} invoiceNumber={invoice.invoice_number ?? ''} disabled={payingInvoice}
+                onFill={(cents) => setPayAmount((cents / 100).toFixed(2))} onUndo={() => setPayAmount(((invoice.balance_cents || 0) / 100).toFixed(2))} />
+            );
+          })()}
           <div>
             <label className="text-sm font-medium text-nav-dark">Payment Method</label>
             <select

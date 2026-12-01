@@ -318,7 +318,7 @@ REVOKE ALL ON FUNCTION public.set_job_payer_program_link(uuid, uuid, uuid, uuid,
 GRANT EXECUTE ON FUNCTION public.set_job_payer_program_link(uuid, uuid, uuid, uuid, uuid, text) TO authenticated;
 
 
-CREATE FUNCTION public._program_completion_rows(p_season integer, p_include_payers boolean)
+CREATE FUNCTION public._program_completion_rows(p_season integer)
 RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
@@ -407,7 +407,7 @@ BEGIN
 
       JOIN public.job_applied_records r ON r.job_id = l.job_id
       JOIN public.job_applied_record_fields f ON f.application_record_id = r.id AND f.field_id = l.field_id
-      WHERE p_include_payers AND l.quote_id = p.quote_id AND l.section_id = p.section_id AND l.payer_id = p.customer_id
+      WHERE l.quote_id = p.quote_id AND l.section_id = p.section_id AND l.payer_id = p.customer_id
         AND j.deleted_at IS NULL AND j.status <> 'cancelled' AND j.customer_id <> l.payer_id
         AND j.quote_section_id IS DISTINCT FROM l.section_id
         AND COALESCE(source.season, j.season) = v_season
@@ -430,24 +430,20 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public._program_completion_rows(integer, boolean) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._program_completion_rows(integer) FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE OR REPLACE FUNCTION public.get_program_completion(p_season integer DEFAULT NULL::integer)
+CREATE FUNCTION public.get_payer_program_completion(p_season integer DEFAULT NULL::integer)
 RETURNS jsonb
 LANGUAGE plpgsql
 STABLE SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
 BEGIN
-  IF auth.uid() IS NULL THEN
-    RAISE EXCEPTION 'AUTH_REQUIRED' USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF NOT (public.is_admin() OR public.is_sales_rep()) THEN
-    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only admins or sales reps can read program completion'
-      USING ERRCODE = 'insufficient_privilege';
+  IF NOT public._can_read_job_payer_programs(ARRAY['program-tracker']) THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_TRACKER_ACCESS_DENIED' USING ERRCODE = 'insufficient_privilege';
   END IF;
 
-  RETURN public._program_completion_rows(p_season, public._can_read_job_payer_programs(ARRAY['program-tracker']));
+  RETURN public._program_completion_rows(p_season);
 END;
 $function$;
 
@@ -464,12 +460,12 @@ BEGIN
 
   RETURN (
     SELECT jsonb_build_object('completion_pct', COALESCE(ROUND(AVG(LEAST((item->>'completion_pct')::numeric, 100))), 0))
-    FROM jsonb_array_elements(public._program_completion_rows(NULL, true)) AS rows(item)
+    FROM jsonb_array_elements(public._program_completion_rows(NULL)) AS rows(item)
   );
 END;
 $function$;
 
-REVOKE EXECUTE ON FUNCTION public.get_program_completion(integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.get_program_completion(integer) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_payer_program_completion(integer) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_payer_program_completion(integer) TO authenticated;
 REVOKE ALL ON FUNCTION public.get_program_progress_summary() FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.get_program_progress_summary() TO authenticated;

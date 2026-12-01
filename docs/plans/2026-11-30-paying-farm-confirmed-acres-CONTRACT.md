@@ -8,7 +8,7 @@ The payer link references the saved job, field, and payer split. Every saved spl
 
 Prove that another rep cannot switch or clear a standalone owner’s link, the creator and an admin can edit it, and a normal job save can recreate the same split. Prove that the real Job Detail save rejects replacing the linked payer with a 100% owner split, preserves the previous acres, and succeeds after an authorized unlink. Verify these cases with disposable fixtures before staging.
 
-Staging base: 6cb47765f2f93a49d94c1848efa34dbca2eb6719.
+Staging base: 0647311ea87a34769a068083e1e5d03033b56505.
 
 ## Outcome
 
@@ -32,14 +32,14 @@ The migration must verify that the installed report is the reviewed predecessor 
 - The earlier local database proof confirmed four acres on both intended plans and zero on the unselected plan. The updated regression exercises the explicit-unlink rule through `save_job` and verifies that a refused split save preserves the credit.
 - The local browser at picker branch revision `9a188dc219958ddc343f76d68eaec2ccb8488af8` proved that the Job Detail picker can save, unlink, relink and survive a reload. Program Tracker showed four of ten acres in both intended rows and zero in the unselected row after navigating from Today. Recheck the updated permission behavior before shipping the picker.
 - In two local database sessions, a save waiting on a job was refused after the rep lost page access. A save competing with a quote-section edit returned a retryable busy result while the edit was still in progress. Neither attempt persisted a payer link.
-- The existing report authorization check initially flagged the move to a private calculation. The updated check recognizes that exact call as a protected read and requires the authorization guard to run first. It returned zero violations against the migrated local database.
-- The local reverse test restored the prior report fingerprint, froze writes to existing payer links, and rolled back the reversal. If reversing after a staging rollout, revert both the picker and the Today summary caller before reversing the report. Keep the link rows and audit history for investigation.
+- The existing owner-only report remains in place with its current authorization check. The new Tracker endpoint checks Tracker access before reading the payer-aware calculation. The Today endpoint returns only the average.
+- If reversing after a staging rollout, revert the picker, new Tracker caller, and Today summary caller first. The reversal disables the new endpoints and removes the new split constraint. Keep the link rows and audit history for investigation.
 
 ## Settled for Luna
 
 - Field Setup defaults are deliberately not enough to opt a payer into an explicit credit link. Use the split saved on that job to prevent nightly default changes from reassigning past progress. The UI tells staff to save a new split before refreshing plans.
 - Use a section locator checked against its stored quote instead of a section foreign key. Normal quote saves delete and reinsert the same section ID. Missing or incompatible sections remain visible as inactive on the job and grant no acres.
-- The owner plan retains its existing booking status rules. A linked payer plan only moves into progress when it has confirmed field acres. Program Tracker access allows payer plan totals. Viewing job-specific links requires both Jobs and Program Tracker. Today requests a current-season average with no plan rows. The detailed RPC keeps the existing owner calculation for older Today clients that cannot see payer totals.
+- The owner plan retains its existing booking status rules. A linked payer plan only moves into progress when it has confirmed field acres. Program Tracker access allows payer plan totals from the new Tracker endpoint. Viewing job-specific links requires both Jobs and Program Tracker. Today requests a current-season average with no plan rows. Older clients retain the existing owner-only endpoint.
 - The ordinary quote-removal action sets `deleted_at`; the link becomes inactive. Privileged physical quote deletion removes the dependent link by design.
 - Current Quote Builder sends `section_ids_v1` with stable section IDs. A legacy browser tab or API client without that marker can replace a section's ID. Reload legacy tabs before editing linked plans. Replacing a section ID leaves the old link inactive for explicit correction.
 - The private audit-event table type declares `Relationships: []`. It has no foreign keys because audit snapshots must survive job or plan removal.

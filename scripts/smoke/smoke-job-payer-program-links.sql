@@ -152,7 +152,7 @@ BEGIN
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM <> 'PAYER_PROGRAM_LINK_CHANGED' THEN RAISE; END IF;
   END;
-  SELECT item INTO STRICT v_result FROM jsonb_array_elements(public.get_program_completion(v_season)) AS rows(item)
+  SELECT item INTO STRICT v_result FROM jsonb_array_elements(public.get_payer_program_completion(v_season)) AS rows(item)
     WHERE item->>'section_id' = v_payer_section::text;
   IF NOT (v_result @> '{"completed_acres":0,"job_count":0,"status":"not_started"}') THEN
     RAISE EXCEPTION 'SMOKE_FAIL a plan link counted unconfirmed work: %',v_result;
@@ -174,7 +174,7 @@ BEGIN
     VALUES (v_job,v_today,v_actor,5);
 
   SET LOCAL ROLE authenticated;
-  v_report := public.get_program_completion(v_season);
+  v_report := public.get_payer_program_completion(v_season);
   IF NOT (v_report @> jsonb_build_array(
     jsonb_build_object('section_id',v_owner_section,'completed_acres',4,'job_count',1),
     jsonb_build_object('section_id',v_payer_section,'completed_acres',4,'job_count',1,'status','in_progress'),
@@ -198,6 +198,12 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL a rep without Tracker access received payer details or lost the Today aggregate';
   END IF;
   BEGIN
+    PERFORM public.get_payer_program_completion(v_season);
+    RAISE EXCEPTION 'SMOKE_FAIL a rep without Tracker access could read payer plan totals';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM <> 'PAYER_PROGRAM_TRACKER_ACCESS_DENIED' THEN RAISE; END IF;
+  END;
+  BEGIN
     RESET ROLE;
     PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_actor,'role','authenticated')::text, true);
@@ -205,7 +211,7 @@ BEGIN
     SET LOCAL ROLE authenticated;
     PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_rep,'role','authenticated')::text, true);
-    IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+    IF NOT (public.get_payer_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
         'section_id',v_payer_section,'completed_acres',4))) THEN
       RAISE EXCEPTION 'SMOKE_FAIL Tracker access without Jobs lost payer plan totals';
     END IF;
@@ -263,7 +269,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_booking_rep,'role','authenticated')::text, true);
   v_result := public.set_job_payer_program_link(v_job,v_field,v_payer,v_other_section,v_payer_section,'switch-' || v_tag);
   IF NOT (v_result @> jsonb_build_object('success',true,'section_id',v_other_section)) OR
-     NOT (public.get_program_completion(v_season) @> jsonb_build_array(
+     NOT (public.get_payer_program_completion(v_season) @> jsonb_build_array(
        jsonb_build_object('section_id',v_payer_section,'completed_acres',0),
        jsonb_build_object('section_id',v_other_section,'completed_acres',4))) THEN
     RAISE EXCEPTION 'SMOKE_FAIL switching linked plans did not move the credit';
@@ -281,7 +287,7 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL a plan switch did not record both plan names';
   END IF;
   UPDATE public.quote_sections SET field_id = v_wrong_field WHERE id = v_payer_section;
-  IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+  IF NOT (public.get_payer_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
       'section_id',v_payer_section,'completed_acres',0))) THEN
     RAISE EXCEPTION 'SMOKE_FAIL a plan on a different field kept the payer credit';
   END IF;
@@ -315,7 +321,7 @@ BEGIN
   END;
   BEGIN
     DELETE FROM public.job_fields WHERE job_id = v_job AND field_id = v_field;
-    IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+    IF NOT (public.get_payer_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
         'section_id',v_payer_section,'completed_acres',0))) THEN
       RAISE EXCEPTION 'SMOKE_FAIL a removed job field kept the payer credit';
     END IF;
@@ -327,7 +333,7 @@ BEGIN
       'field_id',v_field,'payer_id',v_payer,'section_id',v_payer_section))) THEN
     RAISE EXCEPTION 'SMOKE_FAIL removing a section silently cleared the saved link';
   END IF;
-  IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+  IF NOT (public.get_payer_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
       'section_id',v_other_section,'completed_acres',0))) THEN
     RAISE EXCEPTION 'SMOKE_FAIL the saved link moved to a different section';
   END IF;
@@ -335,7 +341,7 @@ BEGIN
     VALUES (v_payer_section, v_payer_quote, 'Re-saved payer plan');
   INSERT INTO public.quote_items (quote_id, section_id, product_id, acres, price_per_unit)
     VALUES (v_payer_quote,v_payer_section,v_product,10,1);
-  IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+  IF NOT (public.get_payer_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
       'section_id',v_payer_section,'completed_acres',4))) THEN
     RAISE EXCEPTION 'SMOKE_FAIL re-saving the same section stopped its credit';
   END IF;
@@ -348,7 +354,7 @@ BEGIN
   END;
   BEGIN
     UPDATE public.jobs SET status = 'cancelled' WHERE id = v_job;
-    IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+    IF NOT (public.get_payer_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
         'section_id',v_payer_section,'completed_acres',0))) THEN
       RAISE EXCEPTION 'SMOKE_FAIL a cancelled job kept the payer credit';
     END IF;
@@ -361,7 +367,7 @@ BEGIN
   END;
   UPDATE public.quotes SET deleted_at = now() WHERE id = v_payer_quote;
   SET LOCAL ROLE authenticated;
-  IF EXISTS (SELECT 1 FROM jsonb_array_elements(public.get_program_completion(v_season)) AS rows(item)
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(public.get_payer_program_completion(v_season)) AS rows(item)
       WHERE item->>'section_id' = v_payer_section::text) THEN
     RAISE EXCEPTION 'SMOKE_FAIL removed plan still appeared';
   END IF;
@@ -391,7 +397,7 @@ BEGIN
   END;
   PERFORM set_config('request.jwt.claim.sub',v_actor::text,true);
   PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_actor,'role','authenticated')::text,true);
-  IF NOT (public.get_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
+  IF NOT (public.get_payer_program_completion(v_season) @> jsonb_build_array(jsonb_build_object(
       'section_id',v_payer_section,'completed_acres',4))) THEN
     RAISE EXCEPTION 'SMOKE_FAIL refused split save removed payer plan credit';
   END IF;
@@ -403,7 +409,7 @@ BEGIN
   SET CONSTRAINTS job_payer_program_links_saved_split_fk IMMEDIATE;
   PERFORM set_config('request.jwt.claim.sub',v_actor::text,true);
   PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_actor,'role','authenticated')::text,true);
-  SELECT item INTO STRICT v_result FROM jsonb_array_elements(public.get_program_completion(v_season)) AS rows(item)
+  SELECT item INTO STRICT v_result FROM jsonb_array_elements(public.get_payer_program_completion(v_season)) AS rows(item)
     WHERE item->>'section_id' = v_payer_section::text;
   IF NOT (v_result @> '{"completed_acres":0,"job_count":0,"status":"not_started"}') THEN
     RAISE EXCEPTION 'SMOKE_FAIL a removed payer retained credit: %',v_result;

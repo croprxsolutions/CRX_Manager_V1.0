@@ -6,6 +6,7 @@ import {
   parseBelowCostApprovalError,
   reasonBoundToShownList,
   type BelowCostApprovalRunner,
+  type BelowCostApprovalOptions,
   type BelowCostApprovalDetail,
 } from '../lib/belowCostApproval';
 
@@ -20,14 +21,16 @@ const BelowCostApprovalContext = createContext<ContextValue>({
 export function BelowCostApprovalProvider({ children }: { children: ReactNode }) {
   const { toast } = useToast();
   const [detail, setDetail] = useState<BelowCostApprovalDetail | null>(null);
+  const [initialReason, setInitialReason] = useState('');
   const [open, setOpen] = useState(false);
   // Each prompt is its own dialog instance, so a reason typed for one save never carries into the next save's prompt.
   const [promptId, setPromptId] = useState(0);
   const resolverRef = useRef<((reason: string | null) => void) | null>(null);
 
-  const requestReason = useCallback((nextDetail: BelowCostApprovalDetail | null) => {
+  const requestReason = useCallback((nextDetail: BelowCostApprovalDetail | null, prefill = '') => {
     resolverRef.current?.(null);
     setDetail(nextDetail);
+    setInitialReason(prefill);
     setPromptId((id) => id + 1);
     setOpen(true);
     return new Promise<string | null>((resolve) => { resolverRef.current = resolve; });
@@ -41,6 +44,7 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
 
   const runWithBelowCostApproval = useCallback(async <T,>(
     attempt: (reason: string | null, detail: BelowCostApprovalDetail | null) => PromiseLike<T>,
+    options?: BelowCostApprovalOptions,
   ): Promise<T> => {
     let reason: string | null = null;
     let detail: BelowCostApprovalDetail | null = null;
@@ -63,6 +67,7 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
 
       const product = parsed.detail?.product_name || 'this product';
       if (parsed.kind === 'admin') {
+        options?.onAdminRequired?.(parsed.detail);
         toast('error', `Below-cost price requires an admin. Ask an active admin to complete this save for ${product}.`);
         throw new BelowCostApprovalHandledError();
       }
@@ -79,7 +84,7 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
         }
         toast('warning', 'Prices, costs or quantities changed since you approved. Nothing was saved. Review the new list.');
       }
-      const typed = await requestReason(parsed.detail);
+      const typed = await requestReason(parsed.detail, options?.initialReason?.(parsed.detail) ?? '');
       if (!typed) throw new BelowCostApprovalHandledError();
       detail = parsed.detail;
       reason = reasonBoundToShownList(typed, detail);
@@ -94,6 +99,7 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
         key={promptId}
         open={open}
         detail={detail}
+        initialReason={initialReason}
         onCancel={() => finishPrompt(null)}
         onConfirm={finishPrompt}
       />

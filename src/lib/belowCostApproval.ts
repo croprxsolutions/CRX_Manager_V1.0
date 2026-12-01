@@ -156,7 +156,17 @@ type BelowCostOperation =
  */
 export type BelowCostApprovalRunner = <T>(
   attempt: (reason: string | null, detail: BelowCostApprovalDetail | null) => PromiseLike<T>,
+  options?: BelowCostApprovalOptions,
 ) => Promise<T>;
+
+/**
+ * Decisions 8 + 15 (Mason, 2026-11-22/23): a screen can mark the line a rep's save was refused on, and can fill the
+ * admin's approval box with the reason already typed for that price change (the admin confirms or edits it).
+ */
+export interface BelowCostApprovalOptions {
+  onAdminRequired?: (detail: BelowCostApprovalDetail | null) => void;
+  initialReason?: (detail: BelowCostApprovalDetail | null) => string | null;
+}
 
 /**
  * The reason to send for an approval typed against `detail`: ends with " [shown:<fingerprint>]" when

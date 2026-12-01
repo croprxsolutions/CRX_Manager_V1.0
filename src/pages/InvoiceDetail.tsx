@@ -1,8 +1,8 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { Fragment, useEffect, useState, useCallback, useRef } from 'react';
 import { billingM4Enabled } from '../lib/billingFeatures';
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Ban, Plus, Trash2, Search, FileText, Truck, Mail, RotateCcw, AlertTriangle, ShoppingCart, ChevronRight, Lock,
+  Ban, Plus, Trash2, Search, FileText, Truck, Mail, RotateCcw, AlertTriangle, ShoppingCart, ChevronRight, Lock, AlertCircle,
 } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -113,6 +113,50 @@ interface LineItem {
   product_form: string | null;
   /** Brand PR B-3: the delivered brands as saved (read-only; set by the database on every save). */
   brand_lines?: unknown;
+  // Decisions 8 + 15 (Mason, 2026-11-22/23): an order-linked line's booked (or ordered) price, the price it was saved
+  // at, and the reason typed when the new price differs from the booked one (Taha, 2026-12-01: one reason per line).
+  booked_price_cents?: number | null;
+  from_booking?: boolean;
+  saved_price_cents?: number | null;
+  price_change_reason?: string;
+  price_reason_error?: boolean;
+  needs_admin?: boolean;
+}
+
+const PRICE_REASON_TOAST = 'Add a reason for each price that differs from the booked or ordered price. Nothing was saved.';
+
+/** The booked (or ordered) price an order-linked line is compared with, and the price it was saved at (decision 8). */
+function bookedPriceOf(row: Record<string, unknown>): Pick<LineItem, 'booked_price_cents' | 'from_booking' | 'saved_price_cents'> {
+  const orderLine = row.order_item as { price_per_unit?: unknown; quote_item_id?: unknown } | null | undefined;
+  const price = orderLine && row.order_item_id ? Number(orderLine.price_per_unit) : Number.NaN;
+  return {
+    booked_price_cents: Number.isFinite(price) ? Math.round(price * 100) : null,
+    from_booking: Boolean(orderLine?.quote_item_id),
+    saved_price_cents: Number.isFinite(Number(row.unit_price_cents)) ? Number(row.unit_price_cents) : null,
+  };
+}
+
+/**
+ * Decisions 8 + 15: a line whose price now differs from its booked price, and from the price it was saved at, needs a
+ * reason, up or down. A price put back to the booked price, or left at a price saved earlier, needs none (the server's
+ * rule, 20270410170000).
+ */
+function needsPriceReason(item: LineItem): boolean {
+  return item.booked_price_cents != null && item.saved_price_cents != null && !item.charge_type
+    && item.unit_price_cents !== item.booked_price_cents && item.unit_price_cents !== item.saved_price_cents;
+}
+
+/** The lines a PRICE_CHANGE_REASON_REQUIRED refusal names, or null for any other error. */
+function priceReasonRefusal(error: unknown): Set<string> | null {
+  const message = String((error as { message?: unknown } | null)?.message ?? '');
+  const marker = 'PRICE_CHANGE_REASON_REQUIRED:';
+  if (!message.startsWith(marker)) return null;
+  try {
+    const lines = (JSON.parse(message.slice(marker.length)) as { lines?: Array<{ line_id?: unknown }> }).lines ?? [];
+    return new Set(lines.map((line) => String(line.line_id ?? '')));
+  } catch {
+    return new Set();
+  }
 }
 
 
@@ -819,7 +863,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     // Fetch items
     const { data: rawItemData, error: itemError } = await supabase
       .from('invoice_items')
-      .select(`${INVOICE_ITEM_COLUMNS}, product:products(product_name)`)
+      .select(`${INVOICE_ITEM_COLUMNS}, product:products(product_name), order_item:order_items(price_per_unit, quote_item_id)`)
       .eq('invoice_id', invoiceId)
       .order('sort_order');
 
@@ -863,6 +907,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         epa_registration: ((it as Record<string, unknown>).epa_registration as string) ?? null,
         product_form: ((it as Record<string, unknown>).product_form as string) ?? null,
         brand_lines: (it as Record<string, unknown>).brand_lines ?? null,
+        ...bookedPriceOf(it),
       })) as LineItem[]
     );
 
@@ -1168,6 +1213,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     setItems((prev) => {
       const updated = [...prev];
       const item = { ...updated[index], [field]: value };
+      // A new price clears a rep's "Needs an admin" note; a typed reason clears the missing-reason error.
+      if (field === 'unit_price_cents' || field === 'price_draft') item.needs_admin = false;
+      if (field === 'price_change_reason' && String(value ?? '').trim()) item.price_reason_error = false;
       // Recalculate extended
       // Exact, as the database's safe_cents_qty: float math made 4.35 × 50¢ 217¢, not 218¢.
       if (field === 'quantity' || field === 'unit_price_cents') {
@@ -1231,6 +1279,17 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         return;
       }
     }
+    // Decisions 8 + 15: a price that differs from the booked price needs a reason before anything is sent.
+    const missingReason = items
+      .map((it, idx) => ({ it, idx }))
+      .filter(({ it }) => !isComputedChargeLine(it.charge_type) && needsPriceReason(it) && !(it.price_change_reason ?? '').trim());
+    if (missingReason.length > 0) {
+      const missing = new Set(missingReason.map(({ idx }) => idx));
+      setItems((prev) => prev.map((it, idx) => (missing.has(idx) ? { ...it, price_reason_error: true } : it)));
+      toast('error', PRICE_REASON_TOAST);
+      document.getElementById(`price-reason-${missingReason[0].idx}`)?.focus();
+      return;
+    }
     const outcome = await runCriticalAction<'saved' | 'reconciled' | 'blocked'>({
       action: async () => {
         const payload = {
@@ -1289,6 +1348,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           price_source: it.price_source,
           quoted_price_cents: it.quoted_price_cents,
           charge_type: it.charge_type,
+          // Decisions 8 + 15: the reason travels on its own line, only when the price differs from the booked one.
+          ...(needsPriceReason(it) ? { price_change_reason: (it.price_change_reason ?? '').trim() } : {}),
         }));
 
         const idemKey = saveIdem.getKey();
@@ -1313,6 +1374,17 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             p_items: itemsPayload,
             p_idempotency_key: idemKey,
           }, reason)));
+        }, {
+          // Decisions 8 + 15 (Taha, 2026-12-01): a rep's refused line keeps a "Needs an admin" note until its price
+          // changes, and an admin's approval box opens with the reason already typed for the price change.
+          onAdminRequired: (detail) => setItems((prev) => {
+            const productId = detail?.product_id ?? null;
+            const changed = prev.some((it) => it.product_id === productId && it.unit_price_cents !== it.saved_price_cents);
+            return prev.map((it) => (it.product_id === productId && (!changed || it.unit_price_cents !== it.saved_price_cents)
+              ? { ...it, needs_admin: true } : it));
+          }),
+          initialReason: () => [...new Set(items.filter(needsPriceReason)
+            .map((it) => (it.price_change_reason ?? '').trim()).filter(Boolean))].join('; ') || null,
         });
 
         if (error) {
@@ -1328,6 +1400,12 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
               navigate(`/invoices/${committedInvoiceId}`, { replace: true });
             }
             return 'reconciled';
+          }
+          const refusedLines = priceReasonRefusal(error);
+          if (refusedLines) {
+            setItems((prev) => prev.map((it) => (it.id && refusedLines.has(it.id) ? { ...it, price_reason_error: true } : it)));
+            toast('error', PRICE_REASON_TOAST);
+            return 'blocked';
           }
           throw error;
         }
@@ -2255,8 +2333,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start xl:grid-cols-[minmax(0,1fr)_380px]">
         {/* The rail comes first, so from md to lg it sits above the details, as on the sale page. Below md the
             rail and main column are display: contents and the cards follow the phone board: Amount due, the
-            lines, Who pays and Related, then Details. */}
-        <div className="contents md:grid md:min-w-0 md:gap-4 md:grid-cols-2 md:items-start lg:col-start-2 lg:row-start-1 lg:grid-cols-1">
+            lines, Who pays and Related, then Details. From lg the rail stays in view beside the lines (decisions 8 + 15
+            design, Taha 2026-12-01). */}
+        <div className="contents md:grid md:min-w-0 md:gap-4 md:grid-cols-2 md:items-start lg:sticky lg:top-20 lg:col-start-2 lg:row-start-1 lg:grid-cols-1 lg:self-start">
           {/* A disabled fieldset locks the discount control while Post runs; it draws nothing itself. */}
           <fieldset disabled={postFlowBusy} className="order-1 m-0 min-w-0 border-0 p-0 md:order-none">
             <InvoiceAmountDue
@@ -2594,8 +2673,14 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                 <tbody className="block xl:table-row-group">
                   {productRows.map(({ item, idx }) => {
                     const name = item.product_name || item.description;
+                    // Decisions 8 + 15: the reason box shows once the price box is left (not on each keystroke) and
+                    // stays while it holds text.
+                    const showWhy = rowEditable(item) && !item.billing_line_id && needsPriceReason(item)
+                      && (item.price_draft == null || (item.price_change_reason ?? '') !== '');
+                    const lineColumns = 4 + (showVendors ? 1 : 0) + (hasTotes ? 1 : 0);
                     return (
-                      <tr key={idx} className="grid grid-cols-2 gap-x-3 gap-y-3 border-t border-gray-100 px-5 py-4 sm:grid-cols-3 xl:table-row xl:p-0">
+                      <Fragment key={idx}>
+                      <tr className="grid grid-cols-2 gap-x-3 gap-y-3 border-t border-gray-100 px-5 py-4 sm:grid-cols-3 xl:table-row xl:p-0">
                         <td className="col-start-1 row-start-1 min-w-0 sm:col-span-2 xl:table-cell xl:px-5 xl:py-3 xl:align-top">
                           <div className="font-medium text-nav-dark">{name}</div>
                           {(item.unit_size || (!rowEditable(item) && item.price_source)) && (
@@ -2610,7 +2695,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                           ))}
                         </td>
                         {showVendors && (
-                          <td className="order-last col-span-2 flex flex-col gap-1 text-secondary sm:col-span-1 xl:table-cell xl:px-3 xl:py-3 xl:align-top">
+                          // Decisions 8 + 15: Vendor above Qty and price below xl, so a reason box sits right under its price.
+                          <td className="order-first col-span-2 flex flex-col gap-1 text-secondary sm:col-span-1 xl:table-cell xl:px-3 xl:py-3 xl:align-top">
                             {lineLabel('Vendor')}
                             {/* Only a delivered order line keeps a vendor through a save (20261118110000). */}
                             {rowEditable(item) && item.order_item_id && item.quantity > 0 ? (
@@ -2650,6 +2736,10 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                               draft={item.price_draft}
                               onDraft={(text) => updateItem(idx, 'price_draft', text)}
                               className={lineInput.replace('xl:w-24', 'xl:w-28')}
+                              helper={item.needs_admin ? { text: 'Needs an admin', tone: 'error' }
+                                : item.booked_price_cents != null
+                                  ? { text: `${item.from_booking ? 'Booked' : 'Ordered'} at ${fmt(item.booked_price_cents)}` }
+                                  : null}
                             />
                           ) : (
                             <span className="tabular-nums">{formatCentsMinus(item.unit_price_cents)}</span>
@@ -2674,6 +2764,40 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                           )}
                         </td>
                       </tr>
+                      {showWhy && item.booked_price_cents != null && (
+                        <tr className="block xl:table-row">
+                          <td colSpan={lineColumns} className="block px-5 pb-4 xl:table-cell xl:pt-0 xl:pb-3.5">
+                            <div className="grid gap-1 border-l-[3px] border-gray-300 py-0.5 pl-3 md:grid-cols-[minmax(0,36rem)]">
+                              <label htmlFor={`price-reason-${idx}`} className="text-sm font-medium text-nav-dark">
+                                Why {fmt(item.unit_price_cents)}, not the {item.from_booking ? 'booked' : 'ordered'} {fmt(item.booked_price_cents)}?{' '}
+                                <span aria-hidden="true" className="text-red-600">*</span>
+                              </label>
+                              <input
+                                id={`price-reason-${idx}`}
+                                type="text"
+                                required
+                                maxLength={200}
+                                value={item.price_change_reason ?? ''}
+                                placeholder="For example: damaged jugs"
+                                aria-invalid={item.price_reason_error ? true : undefined}
+                                aria-describedby={`price-reason-${idx}-note`}
+                                onChange={(e) => updateItem(idx, 'price_change_reason', e.target.value)}
+                                className={`w-full min-h-11 rounded-lg border px-3 py-2 text-base focus:outline-none focus:ring-2 md:min-h-0 md:text-sm ${item.price_reason_error
+                                  ? 'border-red-500 focus:border-red-500 focus:ring-red-500/20'
+                                  : 'border-gray-300 focus:border-crx-green focus:ring-crx-green/20'}`}
+                              />
+                              <p
+                                id={`price-reason-${idx}-note`}
+                                className={item.price_reason_error ? 'flex min-h-5 items-center gap-1 text-xs font-medium text-red-600' : 'min-h-5 text-xs text-secondary'}
+                              >
+                                {item.price_reason_error && <AlertCircle className="h-3.5 w-3.5 flex-none" aria-hidden="true" />}
+                                {item.price_reason_error ? 'Add a reason to save this price.' : 'Logged with your name and both prices.'}
+                              </p>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     );
                   })}
                 </tbody>

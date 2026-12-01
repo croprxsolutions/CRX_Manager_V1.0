@@ -29,7 +29,7 @@ const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const CANDIDATE = path.join(MIGRATIONS, '20270409190000_invoiced_job_keeps_its_tickets.sql');
 const FOLLOW_UPS = [];
-const LATER_READ_ONLY = new Set([]);
+const LATER_READ_ONLY = new Set(['20270410150000_job_ticket_stock_count_once.sql']); // #2679's Undo Filing only calls _job_has_live_invoice_20270317 (never re-creates it or the trigger).
 const PARKED = new Set([
   '20260914100700_customer_document_bytes_server_only.sql',
   '20261015230000_staff_photo_storage_access.sql',

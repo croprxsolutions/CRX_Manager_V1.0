@@ -1,7 +1,7 @@
 -- ============================================================================
--- ROLLED-BACK smoke: Payment History and Month-End count one list (X3/X7, 20270410120000)
+-- ROLLED-BACK smoke: Payment History and Month-End count one list (X3/X7, 20270412120000)
 -- ----------------------------------------------------------------------------
--- REQUIRES 20270410120000_payments_received_one_list. Read-only on existing rows; its own fixtures roll back.
+-- REQUIRES 20270412120000_payments_received_one_list. Read-only on existing rows; its own fixtures roll back.
 --   R1  every month of the last 14: Month-End's payments figure = the shared list's count and sum
 --   R2  get_payments_received (as the first active admin) returns exactly the list's rows for those months
 --   R3  with no signed-in user it is refused (Permission denied)

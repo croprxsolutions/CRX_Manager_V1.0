@@ -1,17 +1,17 @@
--- Reverse of 20270410120000_payments_received_one_list.sql (X3/X7). Apply as ONE transaction (psql -1 -v ON_ERROR_STOP=1).
+-- Reverse of 20270412120000_payments_received_one_list.sql (X3/X7). Apply as ONE transaction (psql -1 -v ON_ERROR_STOP=1).
 -- Puts back the 20270301180000 (M9) body of _month_payments_received_20270208 (md5 ddcb4852..., CR stripped) and drops the
 -- two functions and the payments.amount check the migration added. Payment History then needs its pre-X3/X7 build (it calls get_payments_received).
 -- Proven by scripts/smoke/prove-payments-received-one-list-real-schema.mjs (ROLLBACK restores BEFORE).
 
 SET LOCAL lock_timeout = '5s';
 
--- Only over the body 20270410120000 installed: a later migration's body is never overwritten.
+-- Only over the body 20270412120000 installed: a later migration's body is never overwritten.
 DO $guard$
 BEGIN
   PERFORM set_config('crx.x3x7_reverse_xid', pg_current_xact_id()::text, true);
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public._month_payments_received_20270208(date,date)'::regprocedure)
      IS DISTINCT FROM 'cc39c3a6cb0b647950e361bd02de3753' THEN
-    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_REVERSE: _month_payments_received_20270208 is not the 20270410120000 body; re-check before rolling back';
+    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_REVERSE: _month_payments_received_20270208 is not the 20270412120000 body; re-check before rolling back';
   END IF;
 END
 $guard$;

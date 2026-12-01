@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270410120000_payments_received_one_list.sql (X3/X7: Payment History counts payments the way
+ * Real-schema proof for 20270412120000_payments_received_one_list.sql (X3/X7: Payment History counts payments the way
  * Month-End does; Mason 1 Dec: a returned check stays in the month it was paid and comes off in the month it bounced).
  *
  * Builds the production baseline plus every post-baseline migration before the candidate in a network-disabled
@@ -29,7 +29,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, docker, USERS, ROOT, NAME, id } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270410120000_payments_received_one_list.sql';
+const CANDIDATE = '20270412120000_payments_received_one_list.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const REVERSE = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'payments-received-one-list-reverse.sql'), 'utf8').replaceAll('\r\n', '\n');
 const OLD_MD5 = 'ddcb48527532473765d70796cca66f50';
@@ -213,7 +213,7 @@ try {
   // The rollback refuses over a body it did not replace (Sol r1 LOW 20).
   const earlyReverse = applyFile(REVERSE, 'reverse.sql');
   assert.notEqual(earlyReverse.status, 0);
-  assert.match(earlyReverse.out, /PAYMENTS_RECEIVED_LIST_REVERSE: _month_payments_received_20270208 is not the 20270410120000 body/);
+  assert.match(earlyReverse.out, /PAYMENTS_RECEIVED_LIST_REVERSE: _month_payments_received_20270208 is not the 20270412120000 body/);
   assert.equal(md5(), OLD_MD5);
   // Autocommit stops before any DDL (Sol r1 MED 9).
   const auto = applyFile(MIGRATION, 'migration.sql', { oneTransaction: false });

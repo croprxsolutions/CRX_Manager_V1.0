@@ -1,0 +1,90 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import PayerProgramLinks from './PayerProgramLinks';
+
+const { rpc, toast, captureException } = vi.hoisted(() => ({
+  rpc: vi.fn(),
+  toast: vi.fn(),
+  captureException: vi.fn(),
+}));
+
+vi.mock('../../lib/db', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../lib/db')>(),
+  supabase: { rpc },
+}));
+vi.mock('../../lib/sentry', () => ({ Sentry: { captureException } }));
+vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
+
+const link = {
+  field_id: 'field',
+  field_name: 'North Field',
+  payer_id: 'payer',
+  payer_name: 'Paying Farm',
+  section_id: 'saved',
+  can_edit: true,
+  options: [
+    { id: 'saved', label: 'Saved plan' },
+    { id: 'other', label: 'Other plan' },
+  ],
+};
+
+function loadedLink(row = link) {
+  return { data: [row], error: null };
+}
+
+async function tryOtherPlan(errorCode: string, refreshedLink?: typeof link) {
+  rpc.mockResolvedValueOnce(loadedLink())
+    .mockResolvedValueOnce({ data: null, error: { message: errorCode } });
+  if (refreshedLink) rpc.mockResolvedValueOnce(loadedLink(refreshedLink));
+  render(<PayerProgramLinks jobId="job" actorId="actor" />);
+  const picker = await screen.findByRole('combobox', { name: 'Paying Farm · North Field' });
+  fireEvent.change(picker, { target: { value: 'other' } });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save plan link' })));
+  return picker;
+}
+
+describe('paying-farm plan picker', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    localStorage.clear();
+  });
+
+  it('restores the saved selection after a rejected choice disappears', async () => {
+    const picker = await tryOtherPlan('PAYER_PROGRAM_PLAN_UNAVAILABLE', {
+      ...link, options: link.options.slice(0, 1),
+    });
+
+    await waitFor(() => expect(picker).toHaveValue('saved'));
+    expect(screen.queryByRole('option', { name: 'Other plan' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save plan link' })).toBeDisabled();
+    expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining('refreshed choices'));
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('hides the saved choices if access is revoked during a save', async () => {
+    await tryOtherPlan('PAYER_PROGRAM_ACCESS_DENIED');
+
+    expect(await screen.findByText('You no longer have access to paying farm plans for this job.')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save plan link' })).not.toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps a busy choice ready for a retry', async () => {
+    const picker = await tryOtherPlan('PAYER_PROGRAM_BUSY');
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save plan link' })).toBeEnabled());
+    expect(picker).toHaveValue('other');
+    expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining('Try again'));
+  });
+
+  it('shows an inactive saved plan read-only to another rep', async () => {
+    rpc.mockResolvedValueOnce(loadedLink({ ...link, can_edit: false, options: [] }));
+    render(<PayerProgramLinks jobId="job" actorId="other-rep" />);
+
+    expect(await screen.findByRole('combobox', { name: 'Paying Farm · North Field' })).toBeDisabled();
+    expect(screen.getByText('This saved link is inactive.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save plan link' })).not.toBeInTheDocument();
+  });
+});

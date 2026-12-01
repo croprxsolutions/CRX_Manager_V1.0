@@ -26,8 +26,9 @@ async function readPayerPrograms(jobId: string) {
   return rows;
 }
 
-function PayerPlanPicker({ jobId, actorId, link, onReload, refreshing }: {
-  jobId: string; actorId: string; link: PayerProgramLink; onReload: () => Promise<unknown>; refreshing: boolean;
+function PayerPlanPicker({ jobId, actorId, link, onReload, onAccessDenied, refreshing }: {
+  jobId: string; actorId: string; link: PayerProgramLink; onReload: () => Promise<unknown>;
+  onAccessDenied: () => void; refreshing: boolean;
 }) {
   const inputId = useId();
   const { toast } = useToast();
@@ -58,10 +59,14 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, refreshing }: {
       const ownerOnly = hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_NOT_OWNER);
       if (hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_BUSY)) {
         toast('warning', 'This plan is being updated. Try again in a moment.');
+      } else if (hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_ACCESS_DENIED)) {
+        resetKeyFor(intent);
+        onAccessDenied();
       } else if (ownerOnly || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_LINK_CHANGED)
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_PLAN_UNAVAILABLE)
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_JOB_UNAVAILABLE)) {
         resetKeyFor(intent);
+        setSelected(link.section_id ?? '');
         toast('warning', ownerOnly
           ? 'Only the rep responsible for this job or an admin can change this plan link.'
           : 'This plan or job changed. Check the refreshed choices and try again.');
@@ -102,7 +107,8 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, refreshing }: {
 }
 
 export default function PayerProgramLinks({ jobId, actorId }: { jobId: string; actorId: string }) {
-  const links = useLoad(jobId, () => readPayerPrograms(jobId));
+  const [accessDenied, setAccessDenied] = useState(false);
+  const links = useLoad(accessDenied ? null : jobId, () => readPayerPrograms(jobId));
   const ready = links.status === 'loaded' && !links.stale;
   return (
     <div className="mt-5">
@@ -111,13 +117,17 @@ export default function PayerProgramLinks({ jobId, actorId }: { jobId: string; a
         {ready && <Button variant="ghost" size="sm" className="min-h-11" disabled={links.refreshing}
           onClick={() => void links.reload()}>Refresh plans</Button>}
       </div>
+      {accessDenied && <p role="status" className="text-sm text-secondary">
+        You no longer have access to paying farm plans for this job.
+      </p>}
       {links.status === 'loading' && <p role="status" className="text-sm text-secondary">Loading plans…</p>}
       {(links.status === 'failed' || (links.status === 'loaded' && links.stale)) && (
         <LoadFailedState title="Paying farms’ plans could not be loaded" onRetry={() => void links.reload()} />
       )}
       {ready && (links.data.length ? links.data.map((link) => (
         <PayerPlanPicker key={JSON.stringify([jobId, link.field_id, link.payer_id, link.section_id])}
-          jobId={jobId} actorId={actorId} link={link} onReload={links.reload} refreshing={links.refreshing} />
+          jobId={jobId} actorId={actorId} link={link} onReload={links.reload}
+          onAccessDenied={() => setAccessDenied(true)} refreshing={links.refreshing} />
       )) : <p className="text-sm text-secondary">
         No eligible paying farm plans. If you changed a billing split, save the job and refresh plans.
       </p>)}

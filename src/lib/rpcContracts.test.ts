@@ -2934,7 +2934,6 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 // Pending migration-only RPCs keep explicit idempotency coverage until generated
 // client types or the schema overlay carry them.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
-  'cancel_order_with_notice', // 20270317140000. Prune once generated types cover this RPC.
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.

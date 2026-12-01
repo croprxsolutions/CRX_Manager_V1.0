@@ -181,48 +181,6 @@ export async function notifyApplicatorUndispatched(
 }
 
 /**
- * Notify relevant people when an order status changes.
- * Call this from OrderDetail when status is updated.
- */
-export async function notifyOrderStatusChange(
-  orderId: string,
-  orderNumber: string,
-  customerName: string,
-  newStatus: string,
-  createdBy?: string
-) {
-  try {
-    const title = `Order ${newStatus.replace('_', ' ')}`;
-    const message = `Order ${orderNumber} for ${customerName} is now ${newStatus.replace('_', ' ')}`;
-
-    // Notify admins
-    await notifyAdmins(title, message, 'order_status', 'order', orderId);
-
-    // Also notify the creator if different from admins
-    // PR-07 follow-up: read role via profile_public_view so non-admin
-    // callers can still resolve another user's role (admin-or-self RLS
-    // would block this on `from('profiles')`).
-    if (createdBy) {
-      const { data: profile } = await supabase
-        .from('profile_public_view')
-        .select('role')
-        .eq('id', createdBy)
-        .maybeSingle();
-
-      if (profile && profile.role !== 'admin') {
-        await createNotification(createdBy, title, message, 'order_status', 'order', orderId);
-      }
-    }
-  } catch (err) {
-    await logNotificationFailure('order_status', err, 'order', orderId, {
-      context: 'notifyOrderStatusChange',
-      orderNumber,
-      newStatus,
-    });
-  }
-}
-
-/**
  * Notify admins when a large order is created (above threshold).
  * Call this from QuoteBuilder's handleConvertToOrder.
  */

@@ -8,6 +8,7 @@ import { localSql } from './local-db';
 test.use({ proxy: { server: 'http://127.0.0.1:9', bypass: '127.0.0.1,basemap.nationalmap.gov' } });
 
 const fakeToken = process.env.CRX_MAP_SWAP_FAKE_MAPBOX_TOKEN ?? '';
+const usdaTilePath = '/arcgis/rest/services/USGSImageryOnly/MapServer/tile/';
 const proofName = fakeToken ? 'mapbox-fixture' : 'usda-keyless';
 const proofDir = resolve(process.cwd(), 'proofs/maps-step1');
 const phoneViewport = { width: 390, height: 844 };
@@ -230,6 +231,10 @@ test('field maps use the local MapLibre style and preserve picture, boundary and
   // unused live-update socket idle so a local-only 404 does not pollute browser diagnostics.
   await page.routeWebSocket(/\/realtime\/v1\/websocket/, () => {});
   await page.route('https://basemap.nationalmap.gov/**', async (route) => {
+    if (!new URL(route.request().url()).pathname.startsWith(usdaTilePath)) {
+      await route.abort();
+      return;
+    }
     if (holdUsdaTiles && new URL(route.request().url()).pathname.includes('/tile/')) {
       delayedUsdaTileCount += 1;
       pendingUsdaTiles += 1;
@@ -245,7 +250,7 @@ test('field maps use the local MapLibre style and preserve picture, boundary and
   });
   page.on('request', (request) => {
     const url = new URL(request.url());
-    requestedHosts.add(url.hostname);
+    requestedHosts.add(url.hostname === 'basemap.nationalmap.gov' ? `${url.hostname}${url.pathname.startsWith(usdaTilePath) ? usdaTilePath : url.pathname}` : url.hostname);
     if (url.hostname === 'api.mapbox.com') {
       if (url.pathname.includes('/tiles/')) mapboxTilePaths.push(url.pathname);
       if (url.pathname.includes('/static/')) mapboxStaticPaths.push(url.pathname);
@@ -348,6 +353,16 @@ ${error.stack ?? ''}`)}`);
   }
 
   await signIn(page);
+  if (fakeToken) {
+    const failurePage = await page.context().newPage();
+    await failurePage.route('https://api.mapbox.com/**', (route) => route.fulfill({ status: 401, body: 'Unauthorized' }));
+    await failurePage.route('https://basemap.nationalmap.gov/**', (route) =>
+      new URL(route.request().url()).pathname.startsWith(usdaTilePath) ? route.continue() : route.abort());
+    await failurePage.goto('/fields/new');
+    await expect(failurePage.getByText('Mapbox picture unavailable — showing USDA')).toBeVisible({ timeout: 20_000 });
+    await expect(failurePage.locator('.maplibregl-ctrl-attrib')).toContainText('USDA, USGS The National Map');
+    await failurePage.close();
+  }
   const suffix = Date.now().toString(36);
   const customerName = `Map proof farm ${suffix}`;
   const fieldName = `Map proof field ${suffix}`;
@@ -568,9 +583,19 @@ ${error.stack ?? ''}`)}`);
     return data;
   }, fieldId);
   expect(geometryAfterCornerEdit).toHaveLength(2);
-  expect(geometryAfterCornerEdit.map((part) => part.polygon_geojson)).not.toEqual(
-    savedGeometry.parts.map((part) => part.polygon_geojson),
-  );
+  expect(geometryAfterCornerEdit[0].polygon_geojson).not.toEqual(savedGeometry.parts[0].polygon_geojson);
+  // The reloaded parts add up to the stored, re-measured total. The server merges overlapping parts
+  // on save, so on-screen acres before reload can differ, and a drag into the overlap keeps the total.
+  const measuredAfterCornerEdit = await page.evaluate(async (id) => {
+    const { supabase } = await import(/* @vite-ignore */ '/src/lib/db.ts');
+    const { data, error } = await supabase.from('fields').select('measured_acres').eq('id', id).single();
+    if (error) throw new Error('Edited field acres could not be reread after reload');
+    return Number(data.measured_acres);
+  }, fieldId);
+  await expect.poll(async () => {
+    const labels = await Promise.all([/Part 1 of 2/, /Part 2 of 2/].map((part) => page.getByText(part).textContent()));
+    return Math.abs(labels.reduce((sum, label) => sum + Number(/([\d.]+) ac/.exec(label ?? '')?.[1] ?? NaN), 0) - measuredAfterCornerEdit);
+  }).toBeLessThanOrEqual(0.02);
   await screenshot(page, 'field-setup-corner-edit-saved-reloaded');
   if (fakeToken) {
     await editToggle.getByRole('button', { name: 'Roads', exact: true }).click();
@@ -939,7 +964,7 @@ ${error.stack ?? ''}`)}`);
   }
 
   expect([...requestedHosts].every((host) => [
-    '127.0.0.1', 'localhost', 'basemap.nationalmap.gov', ...(fakeToken ? ['api.mapbox.com'] : []),
+    '127.0.0.1', 'localhost', `basemap.nationalmap.gov${usdaTilePath}`, ...(fakeToken ? ['api.mapbox.com'] : []),
   ].includes(host))).toBe(true);
   if (fakeToken) {
     expect(mapboxTilePaths.some((path) => path.includes('/satellite-streets-v12/tiles/512/'))).toBe(true);

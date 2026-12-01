@@ -14,6 +14,8 @@
 --   C  The rep lowers it to $39.00 with a reason (above the kept $36.47): saved and logged
 --   D  The rep lowers it to $35.00 with a reason: BELOW_COST_ADMIN_REQUIRED, no cost shown, nothing written
 --   E  A note-only re-save of the $39.00 draft: saved, no reason asked, no new log row
+--   F  An older screen (no loaded price) raises it to $43.00 with a reason: INVOICE_SCREEN_OUT_OF_DATE, nothing written
+--   Each price change sends the price the line had when the screen loaded (loaded_price_cents), as the screen does.
 --
 -- HOW TO RUN: execute this whole file as ONE statement (Supabase MCP execute_sql).
 -- It ALWAYS ends with RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK ...', so every fixture is rolled back. Any other error text
@@ -138,7 +140,7 @@ BEGIN
     INTO v_others FROM invoice_items it WHERE it.invoice_id = v_inv AND it.id <> v_herb;
 
   -- A: a raise with no reason.
-  v_items := jsonb_build_array(v_herb_item || '{"unit_price_cents": 4200, "extended_cents": 42000}'::jsonb) || COALESCE(v_others, '[]'::jsonb);
+  v_items := jsonb_build_array(v_herb_item || '{"unit_price_cents": 4200, "extended_cents": 42000, "loaded_price_cents": 4000}'::jsonb) || COALESCE(v_others, '[]'::jsonb);
   BEGIN
     PERFORM save_invoice(v_hdr, v_items, 'smk-d815-a-' || v_suffix);
     v_fails := v_fails || ' (A) a $42.00 raise saved with no reason;';
@@ -149,7 +151,7 @@ BEGIN
   END;
 
   -- B: $41.00 with a reason.
-  v_items := jsonb_build_array(v_herb_item || '{"unit_price_cents": 4100, "extended_cents": 41000, "price_change_reason": "Smoke: volume price"}'::jsonb) || COALESCE(v_others, '[]'::jsonb);
+  v_items := jsonb_build_array(v_herb_item || '{"unit_price_cents": 4100, "extended_cents": 41000, "loaded_price_cents": 4000, "price_change_reason": "Smoke: volume price"}'::jsonb) || COALESCE(v_others, '[]'::jsonb);
   BEGIN
     PERFORM save_invoice(v_hdr, v_items, 'smk-d815-b-' || v_suffix);
   EXCEPTION WHEN OTHERS THEN
@@ -169,7 +171,7 @@ BEGIN
   END IF;
 
   -- C: $39.00 with a reason (above the kept $36.47).
-  v_items := jsonb_build_array(v_herb_item || '{"unit_price_cents": 3900, "extended_cents": 39000, "price_change_reason": "Smoke: damaged jugs"}'::jsonb) || COALESCE(v_others, '[]'::jsonb);
+  v_items := jsonb_build_array(v_herb_item || '{"unit_price_cents": 3900, "extended_cents": 39000, "loaded_price_cents": 4100, "price_change_reason": "Smoke: damaged jugs"}'::jsonb) || COALESCE(v_others, '[]'::jsonb);
   BEGIN
     PERFORM save_invoice(v_hdr, v_items, 'smk-d815-c-' || v_suffix);
   EXCEPTION WHEN OTHERS THEN
@@ -180,7 +182,7 @@ BEGIN
   END IF;
 
   -- D: $35.00 with a reason (under the kept $36.47).
-  v_items := jsonb_build_array(v_herb_item || '{"unit_price_cents": 3500, "extended_cents": 35000, "price_change_reason": "Smoke: competitor"}'::jsonb) || COALESCE(v_others, '[]'::jsonb);
+  v_items := jsonb_build_array(v_herb_item || '{"unit_price_cents": 3500, "extended_cents": 35000, "loaded_price_cents": 3900, "price_change_reason": "Smoke: competitor"}'::jsonb) || COALESCE(v_others, '[]'::jsonb);
   BEGIN
     PERFORM save_invoice(v_hdr, v_items, 'smk-d815-d-' || v_suffix);
     v_fails := v_fails || ' (D) a $35.00 price under the kept cost was saved by the rep;';
@@ -204,6 +206,21 @@ BEGIN
   END;
   IF (SELECT count(*) FROM financial_audit_log WHERE entity_id = v_inv AND new_values->>'kind' = 'price_change') <> 2 THEN
     v_fails := v_fails || ' (E) a note-only re-save wrote a price log row;';
+  END IF;
+
+  -- F: an older screen sends no loaded price (Sol r2 HIGH 6).
+  v_items := jsonb_build_array(v_herb_item || '{"unit_price_cents": 4300, "extended_cents": 43000, "price_change_reason": "Smoke: old tab"}'::jsonb) || COALESCE(v_others, '[]'::jsonb);
+  BEGIN
+    PERFORM save_invoice(v_hdr, v_items, 'smk-d815-f-' || v_suffix);
+    v_fails := v_fails || ' (F) a price change from an older screen was saved;';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'INVOICE_SCREEN_OUT_OF_DATE:%' THEN
+      v_fails := v_fails || ' (F) refused with the wrong error: ' || COALESCE(left(SQLERRM, 80), '') || ';';
+    END IF;
+  END;
+  IF (SELECT unit_price_cents FROM invoice_items WHERE invoice_id = v_inv AND order_item_id IS NOT NULL
+        AND product_id = (v_herb_item->>'product_id')::uuid) <> 3900 THEN
+    v_fails := v_fails || ' (F) the older screen changed the price;';
   END IF;
 
   IF v_fails <> '' THEN

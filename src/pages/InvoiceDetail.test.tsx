@@ -2973,6 +2973,16 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
       'A line price on this invoice changed since you opened it. Reload the invoice, then make your change again.'));
   });
 
+  it('says to reload when the server refuses a price change sent with no loaded price (Sol r2: an older screen)', async () => {
+    setup(() => ({ data: null, error: { code: 'P0001', message: 'INVOICE_SCREEN_OUT_OF_DATE: this copy of CRX is out of date.' } }));
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      'A line price on this invoice changed since you opened it. Reload the invoice, then make your change again.'));
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'Invoice saved');
+  });
+
   it('a line added on the invoice for a product on the sale shows the sale price and needs a reason at another price', async () => {
     setup(undefined, [{ id: 'line-oil-added', order_item_id: null, product_id: 'prod-oil', product: { product_name: 'Crop oil concentrate' },
       description: 'Crop oil concentrate', quantity: 1, unit_price_cents: 1500, extended_cents: 1500, cost_cents: 900, sort_order: 3,

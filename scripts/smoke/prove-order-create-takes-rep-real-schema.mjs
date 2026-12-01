@@ -26,8 +26,9 @@ import { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, 
 
 const CANDIDATE = '20270412130000_order_create_takes_rep.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
-const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
-const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'order-create-takes-rep-reverse.sql'));
+// ORDER_CREATE_REP_CANDIDATE=<file>: run another version of the candidate (e.g. an earlier round, to see it fail).
+const candidate = lf(process.env.ORDER_CREATE_REP_CANDIDATE || path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
+const reverse = lf(process.env.ORDER_CREATE_REP_REVERSE || path.join(ROOT, 'scripts', 'smoke', 'order-create-takes-rep-reverse.sql'));
 
 const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
 const OFFICE = id('d1');
@@ -73,9 +74,16 @@ const direct = (uid, key, salesman) => `r := public.create_direct_order(p_custom
 const rush = (uid, key, salesman) => `r := public.create_rush_order(p_customer_id => '${CUSTOMER}', p_items => ${RUSH_ITEMS},
   p_performed_by => '${uid}', p_idempotency_key => '${key}-${RUN}', p_salesman_id => ${rep(salesman)});`;
 // v = "<sale's rep or blank>|<audit rows for it>"
-const READ = `v := COALESCE((SELECT salesman_id::text FROM public.orders WHERE id = (r ->> 'order_id')::uuid), 'blank') || '|'
+const READ = `v := CASE WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE id = (r ->> 'order_id')::uuid) THEN 'no sale'
+  ELSE COALESCE((SELECT salesman_id::text FROM public.orders WHERE id = (r ->> 'order_id')::uuid), 'blank') END || '|'
   || (SELECT count(*) FROM public.financial_audit_log WHERE entity_id = (r ->> 'order_id')::uuid AND description = 'Sales rep set on New Order');`;
 const ordersNamed = (key) => `(SELECT count(*) FROM public.orders WHERE order_name = '[OCR] ${key}')`;
+
+// ORDER_CREATE_REP_RED=1: the round-2 cases report each failure and go on (to show them red on an earlier candidate).
+const soft = process.env.ORDER_CREATE_REP_RED === '1';
+const roundTwo = (label, fn) => {
+  try { fn(); console.log(`CASE PASS ${label}`); } catch (e) { if (!soft) throw e; console.log(`CASE FAIL ${label}: ${String(e.message).split('\n')[0]}`); }
+};
 
 let failed = false;
 try {
@@ -95,6 +103,8 @@ try {
     SELECT count(*) FROM pg_proc WHERE proname IN ('_order_create_rep_check_20270412', '_order_create_set_rep_20270412');\nROLLBACK;`, ['-A', '-t']);
   assert.equal(rev.status, 0, rev.stderr);
   assert.deepEqual(rev.stdout.trim().split(/\r?\n/).filter(Boolean).slice(-3), [OLD_DIRECT, OLD_RUSH, '0'], 'the rollback brings back the old bodies');
+  roundTwo('the rollback refuses autocommit', () => { const r = run(reverse); assert.notEqual(r.status, 0); assert.match(r.stderr, /ORDER_CREATE_REP_REVERSE_NOT_IN_TRANSACTION/); });
+  roundTwo('the rollback refuses bodies it did not write', () => assert.match(run(`BEGIN;\n${reverse}\nROLLBACK;`).stderr, /ORDER_CREATE_REP_REVERSE_PREFLIGHT/));
   const applied = run(candidate, ['-1']);
   assert.equal(applied.status, 0, `apply failed:\n${applied.stderr}`);
   const again = run(candidate, ['-1']);
@@ -106,30 +116,42 @@ try {
   ok('admin direct, a picked rep', ADMIN, direct(ADMIN, 'a1', REP2), `${REP2}|1`);
   ok('admin direct, no rep', ADMIN, direct(ADMIN, 'a2', null), 'blank|0');
   ok('admin rush, a picked rep', ADMIN, rush(ADMIN, 'a3', REP2), `${REP2}|1`);
-  ok('Office direct, the customer\'s rep (Q5)', OFFICE, direct(OFFICE, 'o1', REP2), `${REP2}|1`);
+  ok('Office direct, a picked rep (Q5: the screen fills the customer\'s)', OFFICE, direct(OFFICE, 'o1', REP2), `${REP2}|1`);
   ok('Office direct, no rep', OFFICE, direct(OFFICE, 'o2', null), 'blank|0');
   ok('rep direct, themselves', REP, direct(REP, 'r1', REP), `${REP}|0`);
   ok('rep direct, none = themselves', REP, direct(REP, 'r2', null), `${REP}|0`);
   ok('rep rush, themselves', REP, rush(REP, 'r3', REP), `${REP}|0`);
 
-  const refused = (who, uid, call, re, key) => {
-    const res = attempt(uid, `${refuse(call)} v := t || '|' || ${ordersNamed(key)};`);
+  const refused = (who, uid, call, re) => {
+    const res = attempt(uid, `n := (SELECT count(*) FROM public.orders); ${refuse(call)} v := t || '|' || ((SELECT count(*) FROM public.orders) - n);`);
     assert.match(res, re, who);
     assert.match(res, /\|0$/, `${who}: nothing created`);
   };
-  refused('a rep naming another rep', REP, direct(REP, 'x1', REP2), /^ok\|SALESMAN_SCOPE_DENIED/, 'x1');
-  refused('a rep rush naming another rep', REP, rush(REP, 'x2', REP2), /^ok\|SALESMAN_SCOPE_DENIED/, 'x2');
-  refused('an inactive rep', ADMIN, direct(ADMIN, 'x3', GONE), /^ok\|ORDER_REP_NOT_A_REP/, 'x3');
-  refused('a driver is not a rep', ADMIN, direct(ADMIN, 'x4', DRIVER), /^ok\|ORDER_REP_NOT_A_REP/, 'x4');
-  refused('a driver naming a rep', DRIVER, rush(DRIVER, 'x5', REP2), /^ok\|SALESMAN_SCOPE_DENIED/, 'x5');
+  refused('a rep naming another rep', REP, direct(REP, 'x1', REP2), /^ok\|SALESMAN_SCOPE_DENIED/);
+  refused('a rep rush naming another rep', REP, rush(REP, 'x2', REP2), /^ok\|SALESMAN_SCOPE_DENIED/);
+  refused('an inactive rep', ADMIN, direct(ADMIN, 'x3', GONE), /^ok\|ORDER_REP_NOT_A_REP/);
+  refused('a driver is not a rep', ADMIN, direct(ADMIN, 'x4', DRIVER), /^ok\|ORDER_REP_NOT_A_REP/);
+  refused('a driver naming a rep', DRIVER, rush(DRIVER, 'x5', REP2), /^ok\|SALESMAN_SCOPE_DENIED/);
+  // Sol r1 LOW 7: who may name a rep is checked before whether the rep is active, so the answer says nothing about them.
+  roundTwo('a driver naming an inactive rep is refused by scope', () => refused('a driver naming an inactive rep', DRIVER, rush(DRIVER, 'x6', GONE), /^ok\|SALESMAN_SCOPE_DENIED/));
 
   // The same key twice: one sale, and a replay never re-sets a rep the office changed since.
   assert.equal(attempt(ADMIN, `${asUser(direct(ADMIN, 'p1', REP2))}
     u := (r ->> 'order_id')::uuid;
     ${asUser(`r2 := public.set_order_salesman(u, '${REP}'::uuid, (SELECT row_version FROM public.orders WHERE id = u), 'ocr-p1-set-${RUN}');`)}
     ${asUser(direct(ADMIN, 'p1', REP2).replace('r :=', 'r3 :='))}
-    v := ((r3 ->> 'order_id')::uuid = u)::text || '|' || ${ordersNamed('p1')} || '|' || (SELECT salesman_id::text FROM public.orders WHERE id = u);`),
-    `ok|true|1|${REP}`, 'a replay returns the same sale and leaves its current rep');
+    v := ((r3 ->> 'order_id')::uuid = u)::text || '|' || ${ordersNamed('p1')} || '|' || (SELECT salesman_id::text FROM public.orders WHERE id = u)
+      || '|' || (SELECT count(*) FROM public.financial_audit_log WHERE entity_id = u AND description = 'Sales rep set on New Order');`),
+    `ok|true|1|${REP}|1`, 'a replay returns the same sale, leaves its current rep and logs nothing more');
+  // Sol r1 HIGH 2: a retry whose reply was lost replays even if the rep has since left; a different rep on the same
+  // key is a different request, even an ineligible one.
+  roundTwo('a lost-reply retry replays after the rep is deactivated', () => assert.equal(attempt(ADMIN, `${asUser(direct(ADMIN, 'p3', REP2))}
+    u := (r ->> 'order_id')::uuid;
+    UPDATE public.profiles SET is_active = false WHERE id = '${REP2}';
+    ${asUser(direct(ADMIN, 'p3', REP2).replace('r :=', 'r3 :='))}
+    v := ((r3 ->> 'order_id')::uuid = u)::text || '|' || ${ordersNamed('p3')};`), 'ok|true|1'));
+  roundTwo('the same key with an ineligible rep is still a different request', () => assert.match(attempt(ADMIN, `${asUser(direct(ADMIN, 'p4', REP2))} ${refuse(direct(ADMIN, 'p4', GONE))} v := t;`),
+    /^ok\|IDEMPOTENCY_INTENT_MISMATCH/));
   assert.match(attempt(ADMIN, `${asUser(direct(ADMIN, 'p2', REP2))} ${refuse(direct(ADMIN, 'p2', REP))} v := t || '|' || ${ordersNamed('p2')};`),
     /^ok\|IDEMPOTENCY_INTENT_MISMATCH.*\|1$/, 'the same key with another rep is a different request');
   assert.match(attempt(OFFICE, `${refuse(`r := public.set_order_salesman('${id('d9')}'::uuid, '${REP2}'::uuid, 1, 'ocr-s1-${RUN}');`)} v := t;`),

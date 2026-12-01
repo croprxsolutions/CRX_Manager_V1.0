@@ -17,10 +17,11 @@
 -- 1. create_direct_order and create_rush_order are re-created from their latest bodies (20270409140000 and
 --    20261016140000) with one more argument, p_salesman_id uuid DEFAULT NULL: same owner, grants, SECURITY DEFINER and
 --    search_path, one overload each. Nothing else in either body changes.
--- 2. Before anything is written, _order_create_rep_check_20270412 checks the rep: an active sales rep
---    (ORDER_REP_NOT_A_REP), named by an admin or Office (any rep) or by a sales rep (only themselves); anyone else, or
---    a rep naming another rep, is refused (SALESMAN_SCOPE_DENIED). NULL is today's rule (z_orders_fill_salesman_20270125:
---    a rep's own sale is theirs; anyone else's stays blank).
+-- 2. Before anything is written (after the replay lookup, so a replay returns the sale already made),
+--    _order_create_rep_check_20270412 checks the rep: named by an admin or Office (any rep) or by a sales rep (only
+--    themselves), else SALESMAN_SCOPE_DENIED; then an active sales rep (ORDER_REP_NOT_A_REP), whose profile is held
+--    FOR SHARE until the sale commits. NULL is today's rule (z_orders_fill_salesman_20270125: a rep's own sale is
+--    theirs; anyone else's stays blank).
 -- 3. After the create, in the same transaction, _order_create_set_rep_20270412 sets the rep on the new sale and logs it
 --    in financial_audit_log ('Sales rep set on New Order'), as set_order_salesman logs its changes. A replay (same key)
 --    returns the first call's sale and changes nothing.
@@ -75,9 +76,11 @@ BEGIN
     RAISE EXCEPTION 'ORDER_CREATE_REP_PREFLIGHT: the grants are not the reviewed ones';
   END IF;
   IF to_regprocedure('public.is_office()') IS NULL OR to_regprocedure('public.is_sales_rep()') IS NULL
-     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'z_orders_fill_salesman_20270125' AND tgrelid = 'public.orders'::regclass)
-     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'orders_guard_rep_salesman_20261015' AND tgrelid = 'public.orders'::regclass) THEN
-    RAISE EXCEPTION 'ORDER_CREATE_REP_PREFLIGHT: the Office role (M8) or the rep triggers (#2771) are missing';
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'z_orders_fill_salesman_20270125' AND tgrelid = 'public.orders'::regclass
+                     AND tgenabled <> 'D')
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'orders_guard_rep_salesman_20261015' AND tgrelid = 'public.orders'::regclass
+                     AND tgenabled <> 'D') THEN
+    RAISE EXCEPTION 'ORDER_CREATE_REP_PREFLIGHT: the Office role (M8) or the rep triggers (#2771) are missing or disabled';
   END IF;
 END;
 $preflight$;
@@ -86,25 +89,24 @@ $preflight$;
 CREATE FUNCTION public._order_create_rep_check_20270412(p_salesman_id uuid)
  RETURNS void
  LANGUAGE plpgsql
- STABLE
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   IF p_salesman_id IS NULL THEN
     RETURN;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = p_salesman_id AND role = 'sales_rep' AND is_active) THEN
+  -- Who may name a rep comes first, so a refusal says nothing about the person named (Sol r1 LOW). Admin and Office
+  -- pick any active rep (Taha 18 Nov Q2; M8 Q5, 30 Nov); a sales rep names only themselves (Mason's own-name rule,
+  -- as orders_guard_rep_salesman_20261015); nobody else names a rep.
+  IF NOT (public.is_admin() IS TRUE OR public.is_office() IS TRUE
+          OR (public.is_sales_rep() IS TRUE AND p_salesman_id = (SELECT auth.uid()))) THEN
+    RAISE EXCEPTION 'SALESMAN_SCOPE_DENIED' USING ERRCODE = '42501';
+  END IF;
+  -- FOR SHARE holds the rep's profile until the sale commits, so the rep can't be deactivated in between (Sol r1 MED).
+  PERFORM 1 FROM public.profiles WHERE id = p_salesman_id AND role = 'sales_rep' AND is_active FOR SHARE;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'ORDER_REP_NOT_A_REP: pick an active sales rep, or no rep' USING ERRCODE = '22023';
   END IF;
-  -- Admin and Office pick any active rep (Taha 18 Nov Q2; M8 Q5, 30 Nov). A sales rep names only themselves
-  -- (Mason's own-name rule, the same as orders_guard_rep_salesman_20261015). Nobody else names a rep.
-  IF public.is_admin() IS TRUE OR public.is_office() IS TRUE THEN
-    RETURN;
-  END IF;
-  IF public.is_sales_rep() IS TRUE AND p_salesman_id = (SELECT auth.uid()) THEN
-    RETURN;
-  END IF;
-  RAISE EXCEPTION 'SALESMAN_SCOPE_DENIED' USING ERRCODE = '42501';
 END
 $function$;
 ALTER FUNCTION public._order_create_rep_check_20270412(uuid) OWNER TO postgres;
@@ -175,10 +177,6 @@ BEGIN
   IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'ACTOR_MISMATCH';
   END IF;
-  -- The sale's rep, chosen on New Order (20270412130000): an active sales rep, named by an admin or Office (any rep)
-  -- or a sales rep (only themselves), checked before anything is written. NULL keeps today's rule (a rep's own sale
-  -- is theirs; anyone else's stays blank).
-  PERFORM public._order_create_rep_check_20270412(p_salesman_id);
   -- p_items is fingerprinted as sent: a reordered line list is a different request. p_notes is too (an older screen
   -- carries the approval there). p_below_cost_reason is transport metadata, not a different order (#2742).
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
@@ -194,6 +192,13 @@ BEGIN
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'create_direct_order', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL AND jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
+  END IF;
+  -- The sale's rep, chosen on New Order (20270412130000): an active sales rep, named by an admin or Office (any rep)
+  -- or a sales rep (only themselves), checked before anything is written. NULL keeps today's rule (a rep's own sale
+  -- is theirs; anyone else's stays blank). A replay is not checked again: it returns the sale already made, even if
+  -- the rep has left since (Sol r1 HIGH).
+  IF v_replay IS NULL THEN
+    PERFORM public._order_create_rep_check_20270412(p_salesman_id);
   END IF;
   -- The 20260812115237 wrapper's steps, with the reason from p_below_cost_reason when one is sent (#2742).
   PERFORM public._begin_below_cost_money_write('create_direct_order', p_performed_by,
@@ -249,10 +254,6 @@ BEGIN
   IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'ACTOR_MISMATCH';
   END IF;
-  -- The sale's rep, chosen on New Order (20270412130000): an active sales rep, named by an admin or Office (any rep)
-  -- or a sales rep (only themselves), checked before anything is written. NULL keeps today's rule (a rep's own sale
-  -- is theirs; anyone else's stays blank).
-  PERFORM public._order_create_rep_check_20270412(p_salesman_id);
   -- p_items is fingerprinted as sent (it also carries any below-cost approval reason).
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor,
@@ -265,6 +266,13 @@ BEGIN
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'create_rush_order', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL AND jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
+  END IF;
+  -- The sale's rep, chosen on New Order (20270412130000): an active sales rep, named by an admin or Office (any rep)
+  -- or a sales rep (only themselves), checked before anything is written. NULL keeps today's rule (a rep's own sale
+  -- is theirs; anyone else's stays blank). A replay is not checked again: it returns the sale already made, even if
+  -- the rep has left since (Sol r1 HIGH).
+  IF v_replay IS NULL THEN
+    PERFORM public._order_create_rep_check_20270412(p_salesman_id);
   END IF;
   v_result := public._create_rush_order_replay_impl_20261015(p_customer_id, p_items, p_notes, p_customer_po_number, p_performed_by, p_idempotency_key);
   -- The rep goes on the new sale in this same transaction, so the sale is never saved without it. A replay returns the
@@ -291,9 +299,9 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM (VALUES
-      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '091b1e1c37c1135c6ba52de456adb58e'),
-      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', '09ff9232265ec1c91ee9279c8f99ef2e'),
-      ('public._order_create_rep_check_20270412(uuid)', '5bc58065d62dd3c042e041b4a75a05b0'),
+      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '995763b1b1050aa825b08d978aad64f8'),
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', 'c7ecf86ffbb2ceefc783a7933735a7a0'),
+      ('public._order_create_rep_check_20270412(uuid)', '144a4707106ffd9af98b0dd66472d9b7'),
       ('public._order_create_set_rep_20270412(uuid,uuid)', 'e3f5df55cbea445a8c8906c6f62b0f4b'),
       ('public.set_order_salesman(uuid,uuid,bigint,text)', 'e3e779eb6d262640f30b7e3bd00f2ede')
     ) AS expected(signature, body_hash)

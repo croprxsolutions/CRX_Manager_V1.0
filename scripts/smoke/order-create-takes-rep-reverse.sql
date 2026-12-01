@@ -1,8 +1,38 @@
 -- Rollback for 20270412130000_order_create_takes_rep.sql (its own reviewed migration when needed): roll back the
 -- screen that sends p_salesman_id first. Re-creates create_direct_order (20270409140000's body) and create_rush_order
 -- (20261016140000's body) with their old arguments and grants, and drops the two helpers. Sales reps already set stay.
+-- Known limit: a create receipt written with a rep keeps that fingerprint, so a retry of it through the old function
+-- (within the 24 h replay window) is refused as a different request; the sale itself was created once.
 -- Proven by scripts/smoke/prove-order-create-takes-rep-real-schema.mjs (the old bodies' md5s come back).
 SET LOCAL lock_timeout = '5s';
+
+CREATE TEMP TABLE order_create_takes_rep_reverse_tx ON COMMIT DROP AS
+SELECT pg_current_xact_id()::text AS transaction_id;
+
+DO $preflight$
+BEGIN
+  -- One transaction only: in autocommit a failed second drop would leave the first function missing (Sol r1 MED).
+  -- Two checks: in autocommit the temp table is already gone, and a query naming it would fail before the message.
+  IF to_regclass('pg_temp.order_create_takes_rep_reverse_tx') IS NULL THEN
+    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.order_create_takes_rep_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+  -- Only the bodies 20270412130000 wrote: a later change to either function is never silently discarded (Sol r1 LOW).
+  IF EXISTS (
+    SELECT 1
+    FROM (VALUES
+      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '995763b1b1050aa825b08d978aad64f8'),
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', 'c7ecf86ffbb2ceefc783a7933735a7a0')
+    ) AS expected(signature, body_hash)
+    LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)
+    WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash
+  ) THEN
+    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_PREFLIGHT: the functions are not the ones 20270412130000 wrote';
+  END IF;
+END;
+$preflight$;
 
 DROP FUNCTION public.create_direct_order(uuid, date, text, text, jsonb, uuid, text, text, text, uuid);
 DROP FUNCTION public.create_rush_order(uuid, jsonb, text, text, uuid, text, uuid);

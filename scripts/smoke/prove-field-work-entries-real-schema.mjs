@@ -625,6 +625,9 @@ async function prove() {
     ${asUser(`SELECT public.get_job_proof_data('${X.noteLink}'::uuid,'${X.otherCustomer}'::uuid) INTO r;`)} v:=r::text;`);
   const laterPlannedOk = laterPlannedProof.startsWith('ok|')
     && JSON.parse(laterPlannedProof.slice(3)).fields.some((f) => f.field_id === X.fieldExtraIneligible && f.acres_source === 'applied');
+  const laterPlannedEdit = attempt(USERS.admin, `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.noteLink}','${X.fieldExtraIneligible}',15,9);
+    ${asUser(`SELECT ${savePass(X.noteLink, passPayload({ field: X.fieldExtraIneligible, acres: 0 }), 'fw22-later-planned-edit', notePass.result.record_id, 2)} INTO r;`)}
+    v:=(SELECT extra_field||':'||extra_added_under_customer_id FROM public.job_applied_record_fields WHERE application_record_id='${notePass.result.record_id}');`);
   const extraLoad = confirmLoad(X.extras, X.loadExtras, { product: X.productX, amount: 1, finished: 10 });
   assert.ok(extraLoad.startsWith('ok|'), extraLoad);
   const plannedExtraPass = createOnePass(X.extras, X.loadExtras, X.fieldExtraPlan, 10, 'fw22-extra-planned');
@@ -638,10 +641,10 @@ async function prove() {
   const noShareData = JSON.stringify(extraChoices).includes('customer_id') || JSON.stringify(extraChoices).includes('share') || JSON.stringify(extraChoices).includes('price');
   caseResult(8, 'extra-field payer eligibility, spray-date fallback, note-only and office link',
     'eligible current payer group field attaches; no split on spray date stores field owner B for an office-linked note; a split naming no job payer stores that split payer, never NULL, so customer proof shows it to B and not job customer A; NULL link version refuses; ineligible and chained crew extras refuse',
-    `planned_split=${plannedPayerSplit}; later_split=${laterTargetSplit}; choices=${JSON.stringify(extraChoices)}; eligible=${eligiblePass.raw}; eligible_stored=${eligibleStored}; ineligible=${ineligiblePass}; note=${notePass.raw}; null_link_version=${nullLinkVersion}; office_link=${officeLink}; linked=${linkedExtra}; owner_proof=${JSON.stringify(linkedCustomerProof.fields)}; job_customer_proof=${JSON.stringify(nonPayerProof.fields)}; chained=${chainedExtra}; split_fallback_payer=${splitFallbackPayer}; later_planned_owner_proof=${laterPlannedOk ? 'kept' : laterPlannedProof.slice(0, 300)}; load=${extraLoad}; planned=${plannedExtraPass.raw}; segmented_extra=${eligiblePassWithSegment}; close=${extraClose}; closed_fields=${JSON.stringify(extraCloseState)}; private_fields=${noShareData}`,
+    `planned_split=${plannedPayerSplit}; later_split=${laterTargetSplit}; choices=${JSON.stringify(extraChoices)}; eligible=${eligiblePass.raw}; eligible_stored=${eligibleStored}; ineligible=${ineligiblePass}; note=${notePass.raw}; null_link_version=${nullLinkVersion}; office_link=${officeLink}; linked=${linkedExtra}; owner_proof=${JSON.stringify(linkedCustomerProof.fields)}; job_customer_proof=${JSON.stringify(nonPayerProof.fields)}; chained=${chainedExtra}; split_fallback_payer=${splitFallbackPayer}; later_planned_owner_proof=${laterPlannedOk ? 'kept' : laterPlannedProof.slice(0, 300)}; later_planned_edit=${laterPlannedEdit}; load=${extraLoad}; planned=${plannedExtraPass.raw}; segmented_extra=${eligiblePassWithSegment}; close=${extraClose}; closed_fields=${JSON.stringify(extraCloseState)}; private_fields=${noShareData}`,
     eligiblePass.raw.startsWith('ok|') && eligibleStored === `${X.fieldExtraEligible}:true:${X.thirdCustomer}` && ineligiblePass.includes('FIELD_EXTRA_NOT_ELIGIBLE')
       && notePass.raw.startsWith('ok|') && nullLinkVersion.includes('FIELD_PASS_CHANGED') && officeLink.startsWith('ok|') && chainedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE')
-      && linkedExtra === `${X.fieldExtraIneligible}:true:${X.otherCustomer}` && splitFallbackPayer === `ok|${X.thirdCustomer}` && laterPlannedOk
+      && linkedExtra === `${X.fieldExtraIneligible}:true:${X.otherCustomer}` && splitFallbackPayer === `ok|${X.thirdCustomer}` && laterPlannedOk && laterPlannedEdit === `ok|true:${X.otherCustomer}`
       && linkedCustomerProof.fields.some((f) => f.field_id === X.fieldExtraIneligible)
       && !nonPayerProof.fields.some((f) => f.field_id === X.fieldExtraIneligible)
       && extraChoices.some((v) => v.field_id === X.fieldExtraEligible) && !extraChoices.some((v) => v.field_id === X.fieldExtraIneligible)
@@ -1165,10 +1168,13 @@ async function prove() {
     END $pricing$;`);
   const snapXStable = scalar(`SELECT customer_tier||':'||unit_price_cents||':'||source FROM public.field_job_price_snapshots WHERE job_id='${X.s4b}' AND product_id='${X.productX}';`);
   const snapYStable = scalar(`SELECT customer_tier||':'||unit_price_cents||':'||source FROM public.field_job_price_snapshots WHERE job_id='${X.s4b}' AND product_id='${X.productY}';`);
+  const fractionalCent = attempt(USERS.admin, 'v:=public._field_work_price_cents(1.005)::text;');
+  const wholeCent = attempt(USERS.admin, 'v:=public._field_work_price_cents(1.01)::text;');
   caseResult('S6', 'first-spray selected prices remain frozen in integer cents',
-    'tier 2 X=2345 cents and Y=2002 cents are captured once with a date and survive later catalog edits',
-    `captured_on=${captureDate}; X=${snapXStable}; Y=${snapYStable}; edited_catalog_tier2=9999`,
-    !!captureDate && snapXStable === '2:2345:first_spray' && snapYStable === '2:2002:first_spray');
+    'tier 2 X=2345 cents and Y=2002 cents are captured once with a date and survive later catalog edits; a catalog price of 1.005 refuses, 1.01 captures 101',
+    `captured_on=${captureDate}; X=${snapXStable}; Y=${snapYStable}; edited_catalog_tier2=9999; fractional=${fractionalCent}; whole=${wholeCent}`,
+    !!captureDate && snapXStable === '2:2345:first_spray' && snapYStable === '2:2002:first_spray'
+      && fractionalCent.includes('FIELD_PRICE_NOT_WHOLE_CENTS') && wholeCent === 'ok|101');
 
   const proofFullClosure = proofClosure.fields.find((f) => f.field_id === X.fieldFullClosure);
   caseResult('S8', 'full closure can answer a field without a pass',

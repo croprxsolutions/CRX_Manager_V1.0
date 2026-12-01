@@ -355,6 +355,18 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_extra_payer(uuid,uuid,date) FROM PUBLIC,anon,authenticated,service_role;
 
+CREATE FUNCTION public._field_work_price_cents(p_price numeric)
+RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT SET search_path = pg_catalog
+AS \$
+BEGIN
+  IF p_price <> round(p_price, 2) THEN
+    RAISE EXCEPTION 'FIELD_PRICE_NOT_WHOLE_CENTS: A catalog price is not in whole cents. Fix the product price before field work.';
+  END IF;
+  RETURN (p_price * 100)::bigint;
+END;
+\$;
+REVOKE ALL ON FUNCTION public._field_work_price_cents(numeric) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public._field_work_capture_prices(p_job_id uuid, p_capture_date date, p_source text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -367,13 +379,13 @@ BEGIN
   INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
     tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
   SELECT v_job.id, p.id,
-         CASE WHEN p.tier1_price IS NULL THEN NULL ELSE round(p.tier1_price * 100)::bigint END,
-         CASE WHEN p.tier2_price IS NULL THEN NULL ELSE round(p.tier2_price * 100)::bigint END,
-         CASE WHEN p.tier3_price IS NULL THEN NULL ELSE round(p.tier3_price * 100)::bigint END,
+         CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END,
+         CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END,
+         CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END,
          v_tier,
-         CASE v_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE round(p.tier1_price * 100)::bigint END
-                     WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE round(p.tier2_price * 100)::bigint END
-                     ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE round(p.tier3_price * 100)::bigint END END,
+         CASE v_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
+                     WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
+                     ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
          p_capture_date, p_source
     FROM public.job_chemicals jc JOIN public.products p ON p.id = jc.product_id
    WHERE jc.job_id = v_job.id
@@ -411,13 +423,13 @@ BEGIN
     INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
       tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
     SELECT v_job.id, p.id,
-      CASE WHEN p.tier1_price IS NULL THEN NULL ELSE round(p.tier1_price * 100)::bigint END,
-      CASE WHEN p.tier2_price IS NULL THEN NULL ELSE round(p.tier2_price * 100)::bigint END,
-      CASE WHEN p.tier3_price IS NULL THEN NULL ELSE round(p.tier3_price * 100)::bigint END,
+      CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END,
+      CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END,
+      CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END,
       v_customer_tier,
-      CASE v_customer_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE round(p.tier1_price * 100)::bigint END
-                           WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE round(p.tier2_price * 100)::bigint END
-                           ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE round(p.tier3_price * 100)::bigint END END,
+      CASE v_customer_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
+                           WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
+                           ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
       v_capture_date, 'load_add' FROM public.products p WHERE p.id = NEW.product_id
     ON CONFLICT (job_id, product_id) DO NOTHING;
   END LOOP;
@@ -897,11 +909,12 @@ BEGIN
      WHERE f.application_record_id=p_record_id;
   END IF;
   IF v_field_id IS NOT NULL THEN
-    IF NOT EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=v_field_id) THEN
-      IF p_record_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.job_applied_record_fields f
-          WHERE f.application_record_id=p_record_id AND f.field_id=v_field_id AND f.extra_field) THEN
-        v_extra := true;
-      ELSIF public._field_work_is_office(v_actor) OR public._field_work_extra_eligible(p_job_id,v_field_id,v_spray_date) THEN
+    -- A saved extra stays an extra on its stored payer even if the office later plans the field.
+    IF p_record_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.job_applied_record_fields f
+        WHERE f.application_record_id=p_record_id AND f.field_id=v_field_id AND f.extra_field) THEN
+      v_extra := true;
+    ELSIF NOT EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=v_field_id) THEN
+      IF public._field_work_is_office(v_actor) OR public._field_work_extra_eligible(p_job_id,v_field_id,v_spray_date) THEN
         v_extra := true;
       ELSE
         RAISE EXCEPTION 'FIELD_EXTRA_NOT_ELIGIBLE: This field is not available for the job payer group.';
@@ -1222,7 +1235,7 @@ BEGIN
   IF p_acres>GREATEST(COALESCE((SELECT jf.acres_to_treat FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=p_field_id),0),
       COALESCE((SELECT rf.acres_left FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
         WHERE r.job_id=p_job_id AND rf.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed'
-        ORDER BY r.updated_at DESC,r.id DESC LIMIT 1),0)) THEN
+        ORDER BY r.start_at DESC NULLS LAST,r.id DESC LIMIT 1),0)) THEN
     RAISE EXCEPTION 'FIELD_WORK_CLOSURE_TOO_LARGE: Closed acres cannot exceed the field''s planned or reported remaining acres.';
   END IF;
   INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by)

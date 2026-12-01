@@ -17,3 +17,5 @@ Luna round 2 (2026-11-30): weather numbers go through the finite-number parser; 
 Luna round 3 (2026-11-30): the batch proof reader keeps a saved extra on its stored payer even if the field is later planned (planned rows count only planned passes); remaining-acre closure re-checks field scope under the job lock; tach readings use the finite-number parser; the office applied-records list shows a note-only pass's note.
 
 Luna round 4 (2026-11-30): remaining-acre closures may not exceed the larger of planned acres and latest reported acres left (FIELD_WORK_CLOSURE_TOO_LARGE); NULL review decision and NULL RUP state return the RPC validation error.
+
+Luna round 5 (2026-11-30): catalog prices that are not whole cents refuse price capture (FIELD_PRICE_NOT_WHOLE_CENTS) instead of rounding; editing a saved extra keeps its extra flag and stored payer after the field is planned; the closure limit uses the same latest-pass ordering as close.

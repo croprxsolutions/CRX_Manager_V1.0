@@ -20,6 +20,13 @@
       "description": "Confirmed program acreage on a migrated database. Saved passes, field and quote-season attribution, excluded ticket-only and removed plans, unchanged invoice cents, and office role boundaries. Invented records roll back.",
       "covers": ["get_program_completion"]
     },
+    "set_job_payer_program_link": {
+      "chain": "smoke-job-payer-program-links.sql",
+      "psql_only": true,
+      "area": ["regression", "security", "idempotency"],
+      "description": "Confirmed payer plan acres on a disposable migrated database. Verifies saved split eligibility, booking ownership, separate Today and Tracker access, attribution changes, exact retries, private history and rolled-back test records.",
+      "covers": ["get_job_payer_program_links", "set_job_payer_program_link", "get_payer_program_completion", "get_program_progress_summary"]
+    },
     "split_staging_fixture_stock": {
       "chain": "smoke-staging-fixture-stock-split.sql",
       "container_only": true,

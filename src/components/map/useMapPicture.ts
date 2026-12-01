@@ -171,6 +171,7 @@ function useMapboxTileWait(displayedPicture: MapPicture | null, context: TileWai
       if (event.sourceId !== sourceId || !event.tile) return;
       // A late tile of the Mapbox picture just left must not count for this one: the source still
       // carries the old picture's address until the switch is applied.
+      // shortcut: a tile event has no URL, so an old-picture tile arriving after setTiles still counts; MapLibre aborts those requests on setTiles, upgrade if it is seen.
       const current = mapRef.current?.getSource<RasterTileSource>(sourceId)?.tiles?.[0];
       if (!isUsda && mapboxToken && current && current !== mapboxTileTemplate(displayedPicture as MapboxPicture, mapboxToken)) return;
       tileSeen = true;

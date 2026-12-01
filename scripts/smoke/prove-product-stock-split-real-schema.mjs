@@ -27,14 +27,15 @@ const signedIn = (uid) => `SET LOCAL ROLE authenticated;
   SELECT set_config('request.jwt.claim.sub', '${uid}', true);
   SELECT set_config('request.jwt.claims', '{"sub":"${uid}","role":"authenticated"}', true);`;
 
-/** One psql session in the background; resolves with its exit status and output. */
+/** One psql session in the background; resolves with its exit status, output and run time (ms). */
 function session(text) {
   return new Promise((resolve) => {
     const p = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1']);
     let out = '';
+    const start = Date.now();
     p.stdout.on('data', (d) => { out += d; });
     p.stderr.on('data', (d) => { out += d; });
-    p.on('close', (status) => resolve({ status, out }));
+    p.on('close', (status) => resolve({ status, out, ms: Date.now() - start }));
     p.stdin.end(text);
   });
 }
@@ -113,6 +114,7 @@ try {
   let [r1, r2] = await Promise.all([first, second]);
   assert.equal(r1.status, 0, r1.out);
   assert.match(r2.out, /INSUFFICIENT_HOLD_INVENTORY/, r2.out);
+  assert.ok(r2.ms >= 1000, `race 1: the hold did not wait for the split (${r2.ms} ms)`);
   assert.equal(scalar(`SELECT quantity_available FROM public.inventory WHERE product_id = '${p.a}'`), '0');
   assert.equal(scalar(`SELECT count(*) FROM public.inventory_holds WHERE product_id = '${p.a}'`), '0');
 
@@ -130,6 +132,7 @@ try {
   assert.equal(r1.status, 0, r1.out);
   // Either name is right: the hold made the split ineligible (NOT_FREE) before the preview comparison.
   assert.match(r2.out, /STOCK_SPLIT_(PREVIEW_CHANGED|NOT_FREE)/, r2.out);
+  assert.ok(r2.ms >= 1000, `race 2: the split did not wait for the hold (${r2.ms} ms)`);
   assert.equal(scalar(`SELECT quantity_available FROM public.inventory WHERE product_id = '${p.a}'`), '100');
   assert.equal(scalar(`SELECT count(*) FROM public.inventory WHERE product_id = '${p.b}'`), '0');
   console.log('[split] hold/split races pass');
@@ -142,6 +145,7 @@ try {
   [r1, r2] = await Promise.all([session(call), pause(500).then(() => session(call))]);
   assert.equal(r1.status, 0, r1.out);
   assert.equal(r2.status, 0, r2.out);
+  assert.ok(Math.max(r1.ms, r2.ms) >= 1000, 'double submit: neither call waited for the other');
   assert.deepEqual([r1.out, r2.out].map((o) => o.trim().split(/\r?\n/).find((l) => l === 'true' || l === 'false')).sort(), ['false', 'true']);
   assert.equal(scalar(`SELECT quantity_available FROM public.inventory WHERE product_id = '${p.a}'`), '90');
   assert.equal(scalar(`SELECT count(*) FROM public.product_stock_splits WHERE idempotency_key = 'race-3-same'`), '1');

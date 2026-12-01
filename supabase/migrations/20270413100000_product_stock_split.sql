@@ -85,13 +85,13 @@ ALTER FUNCTION public._product_stock_split_actor() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._product_stock_split_actor() FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
 -- Active brands of a product's parent as `name|EPA registration` (lower-cased, EPA spaces removed), sorted; NULL when the
--- size has no active parent. A brand without an EPA number is left out, so it never matches (live: all 156 have one).
+-- size has no active parent. A brand without an EPA number counts as `name|` (empty), so it matches only another
+-- blank-EPA brand of the same name and is never silently dropped (live: all 156 have one).
 CREATE FUNCTION public._product_stock_split_brands(p_product_id uuid) RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $function$
-  SELECT COALESCE(array_agg(DISTINCT lower(btrim(b.brand_name)) || '|' || lower(regexp_replace(b.epa_registration, '\s', '', 'g'))
-                             ORDER BY lower(btrim(b.brand_name)) || '|' || lower(regexp_replace(b.epa_registration, '\s', '', 'g')))
-                    FILTER (WHERE b.id IS NOT NULL AND NULLIF(btrim(b.brand_name), '') IS NOT NULL
-                              AND NULLIF(regexp_replace(b.epa_registration, '\s', '', 'g'), '') IS NOT NULL), '{}'::text[])
+  SELECT COALESCE(array_agg(DISTINCT lower(btrim(b.brand_name)) || '|' || lower(regexp_replace(COALESCE(b.epa_registration, ''), '\s', '', 'g'))
+                             ORDER BY lower(btrim(b.brand_name)) || '|' || lower(regexp_replace(COALESCE(b.epa_registration, ''), '\s', '', 'g')))
+                    FILTER (WHERE b.id IS NOT NULL AND NULLIF(btrim(b.brand_name), '') IS NOT NULL), '{}'::text[])
     FROM public.product_parent_members m
     JOIN public.product_parents p ON p.id = m.parent_id AND p.is_active
     LEFT JOIN public.product_parent_brands b ON b.parent_id = m.parent_id AND b.status = 'active'
@@ -328,8 +328,9 @@ BEGIN
 
   -- An identical retry sent while the first is still running waits here, then finds the saved row.
   PERFORM pg_advisory_xact_lock(hashtext('crx.product_stock_split:' || p_idempotency_key));
-  -- check_idempotency's own key lock, so a same-key call to another operation waits and save_idempotency refuses it.
-  PERFORM pg_advisory_xact_lock(hashtextextended(p_idempotency_key, 0));
+  -- check_idempotency's own key lock (20260714230000), taken before any row lock, so a same-key call to another
+  -- operation waits here instead of deadlocking, and save_idempotency refuses it.
+  PERFORM pg_advisory_xact_lock(hashtextextended('crx:idempotency:' || p_idempotency_key, 0));
   SELECT * INTO v_existing FROM public.product_stock_splits WHERE idempotency_key = p_idempotency_key;
   IF FOUND THEN
     IF v_existing.performed_by IS DISTINCT FROM v_actor OR v_existing.request_fingerprint IS DISTINCT FROM v_fp THEN
@@ -359,6 +360,8 @@ BEGIN
   PERFORM 1 FROM public.inventory
    WHERE product_id IN (p_source_product_id, p_target_product_id) AND location = 'Main Warehouse'
    ORDER BY product_id FOR UPDATE;
+  -- Access is checked again after the waits, so a user switched off meanwhile cannot post.
+  IF public._product_stock_split_actor() IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
 
   v_now := public._product_stock_split_preview(p_source_product_id, p_target_product_id, p_containers);
   IF v_now IS DISTINCT FROM p_expected THEN

@@ -18,6 +18,7 @@ DECLARE
   v_f uuid;                    -- Player only, 2.5 Gal jug, made inactive
   v_g uuid;                    -- Player only, 2.5 Gal drum (other container type)
   v_h uuid;                    -- "Player" under another EPA number, 2.5 Gal jug (a different product)
+  v_i uuid;                    -- Player 100-1 plus a Derecho with no EPA number (not the same brands as A)
   v_po uuid;
   v_line uuid;
   v_customer uuid;
@@ -53,7 +54,8 @@ BEGIN
   -- Fixtures through the app's own writers.
   FOR v_spec IN SELECT * FROM (VALUES
       ('A', 'liquid', 2.5, 'Jug'), ('B', 'liquid', 2.5, 'Jug'), ('C', 'liquid', 2.5, 'Jug'), ('D', 'liquid', 1, 'Jug'),
-      ('E', 'dry', 2.5, 'Jug'), ('F', 'liquid', 2.5, 'Jug'), ('G', 'liquid', 2.5, 'Drum'), ('H', 'liquid', 2.5, 'Jug')) AS s(k, form, size, ctype) LOOP
+      ('E', 'dry', 2.5, 'Jug'), ('F', 'liquid', 2.5, 'Jug'), ('G', 'liquid', 2.5, 'Drum'), ('H', 'liquid', 2.5, 'Jug'),
+      ('I', 'liquid', 2.5, 'Jug')) AS s(k, form, size, ctype) LOOP
     v_p := public.create_product_with_parent(
       jsonb_build_object('name', 'Split Smoke ' || v_spec.k || ' ' || v_tag, 'product_form', v_spec.form, 'category', 'Herbicide'),
       jsonb_build_object('product_name', 'Split Smoke ' || v_spec.k || ' ' || v_tag || ' ' || v_spec.size || ' gal',
@@ -76,6 +78,9 @@ BEGIN
       WHEN 'F' THEN v_f := (v_p->>'product_id')::uuid;
       WHEN 'G' THEN v_g := (v_p->>'product_id')::uuid;
       WHEN 'H' THEN v_h := (v_p->>'product_id')::uuid;
+      WHEN 'I' THEN v_i := (v_p->>'product_id')::uuid;
+        PERFORM public.upsert_parent_brand((v_p->>'parent_id')::uuid, v_i, 'Derecho', NULL, 'Invented Manufacturer', true,
+          NULL, NULL, p_idempotency_key => v_tag || '-brand-I-Derecho');
     END CASE;
   END LOOP;
   PERFORM public.upsert_parent_brand(v_a_parent, v_a, 'Derecho', '200-2', 'Invented Manufacturer', true, NULL, NULL,
@@ -149,7 +154,8 @@ BEGIN
 
   -- Each ineligible pair or amount is refused by name.
   FOR v_spec IN SELECT * FROM (VALUES
-      (v_c, 16, 'STOCK_SPLIT_BRANDS_DIFFER'), (v_h, 16, 'STOCK_SPLIT_BRANDS_DIFFER'), (v_d, 16, 'STOCK_SPLIT_PACKAGING'), (v_g, 16, 'STOCK_SPLIT_PACKAGING'),
+      (v_c, 16, 'STOCK_SPLIT_BRANDS_DIFFER'), (v_h, 16, 'STOCK_SPLIT_BRANDS_DIFFER'),
+      (v_i, 16, 'STOCK_SPLIT_BRANDS_DIFFER'), (v_d, 16, 'STOCK_SPLIT_PACKAGING'), (v_g, 16, 'STOCK_SPLIT_PACKAGING'),
       (v_e, 16, 'STOCK_SPLIT_FORM'), (v_f, 16, 'STOCK_SPLIT_INACTIVE'), (v_a, 16, 'STOCK_SPLIT_SAME_PRODUCT'),
       (v_b, 0, 'STOCK_SPLIT_CONTAINERS_INVALID'), (v_b, -1, 'STOCK_SPLIT_CONTAINERS_INVALID'),
       (v_b, 41, 'STOCK_SPLIT_NOT_FREE')) AS s(target, n, code) LOOP
@@ -212,8 +218,8 @@ BEGIN
 
   -- Admin preview shows costs; Office preview of the same move does not.
   v_pre := public.preview_product_stock_split(v_a, v_b, 16);
-  IF (v_pre->>'quantity')::numeric <> 40 OR (v_pre->>'source_after')::numeric <> 60
-     OR (v_pre->>'target_before')::numeric <> 0 OR (v_pre->>'target_after')::numeric <> 40
+  IF (v_pre->>'quantity')::numeric IS DISTINCT FROM 40 OR (v_pre->>'source_after')::numeric IS DISTINCT FROM 60
+     OR (v_pre->>'target_before')::numeric IS DISTINCT FROM 0 OR (v_pre->>'target_after')::numeric IS DISTINCT FROM 40
      OR NOT v_pre ? 'source_cost_cents' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: admin preview %', v_pre;
   END IF;
@@ -221,7 +227,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_office, 'role', 'authenticated')::text, true);
   v_pre2 := public.preview_product_stock_split(v_a, v_b, 16);
   IF v_pre2 ? 'source_cost_cents' OR v_pre2 ? 'target_cost_cents' OR v_pre2 ? 'value_change_cents'
-     OR (v_pre2->>'quantity')::numeric <> 40 THEN
+     OR (v_pre2->>'quantity')::numeric IS DISTINCT FROM 40 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: office preview %', v_pre2;
   END IF;
 
@@ -235,8 +241,9 @@ BEGIN
 
   -- Office does the split: 16 x 2.5 Gal = 40 from A (100) to B (no stock row).
   v_done := public.split_product_stock(v_a, v_b, 16, '  LOT-' || v_tag || ' ', ' Gen Blazer jugs are Player ', v_pre2, v_tag || '-split-1');
-  IF (v_done->>'replayed')::boolean OR (v_done->>'quantity')::numeric <> 40 OR (v_done->>'source_after')::numeric <> 60
-     OR (v_done->>'target_after')::numeric <> 40 OR v_done->>'lot_number' <> 'LOT-' || v_tag THEN
+  IF (v_done->>'replayed')::boolean IS DISTINCT FROM false OR (v_done->>'quantity')::numeric IS DISTINCT FROM 40
+     OR (v_done->>'source_after')::numeric IS DISTINCT FROM 60 OR (v_done->>'target_after')::numeric IS DISTINCT FROM 40
+     OR v_done->>'lot_number' IS DISTINCT FROM 'LOT-' || v_tag THEN
     RAISE EXCEPTION 'SMOKE_FAIL: split receipt %', v_done;
   END IF;
   RESET ROLE;
@@ -272,7 +279,7 @@ BEGIN
 
   -- Replay: same key, same user, same inputs -> the saved receipt, nothing new.
   v_again := public.split_product_stock(v_a, v_b, 16, '  LOT-' || v_tag || ' ', ' Gen Blazer jugs are Player ', v_pre2, v_tag || '-split-1');
-  IF NOT (v_again->>'replayed')::boolean OR v_again->>'split_id' <> v_done->>'split_id' THEN
+  IF (v_again->>'replayed')::boolean IS DISTINCT FROM true OR v_again->>'split_id' IS DISTINCT FROM v_done->>'split_id' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: replay %', v_again;
   END IF;
   BEGIN
@@ -318,12 +325,12 @@ BEGIN
     IF SQLERRM NOT LIKE 'STOCK_SPLIT_NOT_FREE%' THEN RAISE; END IF;
   END;
   v_pre := public.preview_product_stock_split(v_a, v_b, 8);
-  IF (v_pre->>'source_free_before')::numeric <> 20 OR (v_pre->>'source_held')::numeric <> 10
-     OR (v_pre->>'source_prebooked')::numeric <> 30 THEN
+  IF (v_pre->>'source_free_before')::numeric IS DISTINCT FROM 20 OR (v_pre->>'source_held')::numeric IS DISTINCT FROM 10
+     OR (v_pre->>'source_prebooked')::numeric IS DISTINCT FROM 30 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: free stock preview %', v_pre;
   END IF;
   v_done := public.split_product_stock(v_a, v_b, 8, NULL, 'free stock edge', v_pre, v_tag || '-split-free');
-  IF (v_done->>'source_after')::numeric <> 40 OR (v_done->>'target_after')::numeric <> 60 OR v_done->>'lot_number' IS NOT NULL THEN
+  IF (v_done->>'source_after')::numeric IS DISTINCT FROM 40 OR (v_done->>'target_after')::numeric IS DISTINCT FROM 60 OR v_done->>'lot_number' IS NOT NULL THEN
     RAISE EXCEPTION 'SMOKE_FAIL: free-stock split %', v_done;
   END IF;
   RESET ROLE;
@@ -331,14 +338,16 @@ BEGIN
   UPDATE public.inventory_holds SET is_active = false WHERE product_id = v_a;
   SET LOCAL ROLE authenticated;
 
-  -- Split back: B (Player only) into A (Player + Derecho) is allowed; B 60 -> 0, A 40 -> 100.
+  -- Split back: B (Player only) into A (Player + Derecho) is allowed; B 60 -> 0, A 40 -> 100. I (Player + a Derecho
+  -- with no EPA number) also contains B's brands, so it is offered too.
   v_pre := public.preview_product_stock_split(v_b, NULL, NULL);
-  IF (SELECT array_agg(x->>'product_id') FROM jsonb_array_elements(v_pre->'targets') x) IS DISTINCT FROM ARRAY[v_a::text] THEN
+  IF (SELECT array_agg(x->>'product_id' ORDER BY x->>'product_id') FROM jsonb_array_elements(v_pre->'targets') x)
+       IS DISTINCT FROM (SELECT array_agg(t ORDER BY t) FROM unnest(ARRAY[v_a::text, v_i::text]) t) THEN
     RAISE EXCEPTION 'SMOKE_FAIL: split-back target list %', v_pre;
   END IF;
   v_pre := public.preview_product_stock_split(v_b, v_a, 24);
   v_done := public.split_product_stock(v_b, v_a, 24, NULL, 'split back', v_pre, v_tag || '-split-back');
-  IF (v_done->>'source_after')::numeric <> 0 OR (v_done->>'target_after')::numeric <> 100 THEN
+  IF (v_done->>'source_after')::numeric IS DISTINCT FROM 0 OR (v_done->>'target_after')::numeric IS DISTINCT FROM 100 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: split back %', v_done;
   END IF;
 

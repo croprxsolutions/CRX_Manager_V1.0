@@ -1,6 +1,8 @@
 -- Reverse of 20270413100000_product_stock_split.sql. Run as one transaction.
 -- Drops the Split stock functions and record table ONLY while no split has been recorded. Once a split exists,
 -- undo it by splitting back (the record and both ledger rows stay); never delete product_stock_splits rows.
+-- Lock before any query, so even a REPEATABLE READ snapshot is taken after every earlier split has committed.
+LOCK TABLE public.product_stock_splits IN ACCESS EXCLUSIVE MODE;
 DO $reverse$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.product_stock_splits) THEN
@@ -8,14 +10,6 @@ BEGIN
   END IF;
 END;
 $reverse$;
-LOCK TABLE public.product_stock_splits IN ACCESS EXCLUSIVE MODE;
-DO $recheck$
-BEGIN
-  IF EXISTS (SELECT 1 FROM public.product_stock_splits) THEN
-    RAISE EXCEPTION 'PRODUCT_STOCK_SPLITS_EXIST: splits are recorded; split back instead of reversing the migration';
-  END IF;
-END;
-$recheck$;
 DROP FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text);
 DROP FUNCTION public.preview_product_stock_split(uuid, uuid, integer);
 DROP FUNCTION public._product_stock_split_receipt(public.product_stock_splits);

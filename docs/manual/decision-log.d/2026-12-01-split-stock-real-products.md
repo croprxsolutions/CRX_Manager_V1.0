@@ -8,3 +8,5 @@
 - Lot: optional, recorded on the move only.
 - Cost: catalog costs shown (admins), never changed.
 - Target: only a product whose brands match: one product's brand list must contain all of the other's, so shared → Player-only and the split back are both allowed, unrelated chemicals are not. Stock received under the wrong product is still fixed by reversing the receipt.
+
+**Sol round 1 answers (Mason, 2026-12-01).** (1) The split's reason and lot number stay on the stock-history line that sales reps can read, as manual adjustments already do; Office does not type costs into the reason. (2) A receipt reversed after part of it was split is not refused: the inventory rules say to split back first (`docs/workflows/INVENTORY_RULES.md`), matching the field rule of flags and notes over blocks.

@@ -286,7 +286,8 @@ export const APP_PAGES = [
     routes: [{ path: 'inventory', element: <InventoryPage /> }],
   },
   {
-    key: 'products', label: 'Products', category: 'Inventory & Buying', roles: ['admin', 'sales_rep'],
+    // Office: view, plus Split stock (Mason, 2026-12-01); product edits stay admin-only in the page and RLS.
+    key: 'products', label: 'Products', category: 'Inventory & Buying', roles: ['admin', 'sales_rep', 'office'],
     routes: [
       { path: 'products', element: <Products /> },
       { path: 'products/:id', element: <ProductDetailRoute /> },

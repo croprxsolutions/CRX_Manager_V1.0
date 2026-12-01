@@ -211,38 +211,23 @@ export function prApprovalProblem(text) {
 // Release freeze (#1838 MED 2; widened 2026-11-20 after #2024–#2042 and #2093): while a release PR (release/next
 // into main) is open, the "Refresh release PR" job re-cuts release/next on every staging merge, which moves the
 // release head and voids its Sol proof and Taha's "Ready to merge". So an agent merges nothing into staging while
-// one is open. A draft release PR doesn't count as open (Mason, 2026-11-24): it isn't ready, so there is no proof
-// to void yet. A draft still freezes once its live apply has started ("Applied live:" by the agents' account or
-// Taha) or Taha's "Ready to merge: <sha>" names its current head (Sol: returning a mid-apply release to draft must
-// not let a merge move release/next under the remaining applies). Taha's and Mason's own GitHub clicks are not
-// hooked. null when none is open; never throws; an unreadable answer (a non-boolean draft flag too) refuses.
+// one is open. A draft release PR doesn't count as open (Mason, 2026-11-24; Taha's option A, 2026-12-01): it isn't
+// ready, so there is no proof to void yet. A release is never put back to draft once applying has started (ship.md ›
+// Staging). Taha's and Mason's own GitHub clicks are not hooked. null when none is open; never throws; an
+// unreadable answer (a missing or non-boolean draft flag too) refuses (fail closed).
 export function releaseFreezeProblem({ repo, gh }) {
   const repoPath = ghApiRepoPath(repo);
   if (!repoPath) return "the pull request's repository could not be read";
   const show = (error) => sanitizeForMessage(String(error?.message || error).split(/\r?\n/)[0]);
-  let rows;
+  let numbers;
   try {
     // Each row is JSON, so a string "true" or an oversized number can't pass for a real flag or PR number (Sol).
-    rows = String(gh(["api", "--paginate", `${repoPath}/pulls?base=main&state=open&per_page=100`, "--jq", '.[] | select(.head.ref == "release/next" and .head.repo.full_name == .base.repo.full_name) | {n: .number, d: .draft, h: .head.sha} | tojson']))
+    const rows = String(gh(["api", "--paginate", `${repoPath}/pulls?base=main&state=open&per_page=100`, "--jq", '.[] | select(.head.ref == "release/next" and .head.repo.full_name == .base.repo.full_name) | {n: .number, d: .draft} | tojson']))
       .split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
-    if (rows.some((r) => !Number.isSafeInteger(r?.n) || r.n < 1 || typeof r.d !== "boolean" || !/^[0-9a-f]{40}$/i.test(String(r.h)))) throw new Error("not a PR number, draft flag and head");
+    if (rows.some((r) => !Number.isSafeInteger(r?.n) || r.n < 1 || typeof r.d !== "boolean")) throw new Error("not a PR number and draft flag");
+    numbers = rows.filter((r) => !r.d).map((r) => r.n);
   } catch (error) {
     return `the open release PR could not be read (${show(error)}), so an open release can't be ruled out (fail closed)`;
-  }
-  const numbers = [];
-  for (const { n, d, h } of rows) {
-    if (!d) { numbers.push(n); continue; }
-    let comments;
-    try {
-      comments = String(gh(["api", "--paginate", `${repoPath}/issues/${n}/comments?per_page=100`, "--jq", ".[] | {login: .user.login, body: .body} | tojson"]))
-        .split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
-    } catch (error) {
-      return `the draft release PR #${n}'s comments could not be read (${show(error)}), so a live apply can't be ruled out (fail closed)`;
-    }
-    const by = (c, ...logins) => logins.includes(String(c?.login ?? "").toLowerCase());
-    const go = (c) => /^\s*Ready to merge:\s*([0-9a-f]{12,40})\s*$/i.exec(String(c?.body ?? ""));
-    if (comments.some((c) => (by(c, "masonwells1", "tahakhanabdalli") && /^\s*Applied live:/im.test(String(c?.body ?? ""))) ||
-      (by(c, "tahakhanabdalli") && go(c) && h.toLowerCase().startsWith(go(c)[1].toLowerCase())))) numbers.push(n);
   }
   if (!numbers.length) return null;
   const list = numbers.map((n) => `#${n}`).join(", ");

@@ -16,7 +16,7 @@ import {
   seedUsers, USERS,
 } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270405120000_field_loads_and_stock.sql';
+const CANDIDATE = '20270410155000_field_loads_and_stock.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = process.env.FIELD_LOADS_PROOF_DIR || 'C:\\CRX_wt\\field-db-proof\\2.1';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
@@ -1342,7 +1342,8 @@ try {
     'billed at-completion ticket relink to batch', 'BLEND_TICKET_BILLED_JOB_LOCKED');
   const billedTicketJobAfterRelink = scalar(`SELECT job_id::text FROM public.blend_tickets WHERE id='${C.directInvoiceOldTicket}';`);
   const unbilledToAtCompletion = successful(attempt(USERS.admin,
-    `UPDATE public.blend_tickets SET job_id='${C.directInvoiceOldJob}' WHERE id='${C.directInvoiceBatchTicket}'; v:='moved to at_completion';`,
+    // #2679 locks a ticket onto a job another ticket's invoice covers, so the round trip uses an uninvoiced at-completion job.
+    `UPDATE public.blend_tickets SET job_id='${C.overrideJob}' WHERE id='${C.directInvoiceBatchTicket}'; v:='moved to at_completion';`,
     { commit:true }), 'unbilled ticket relink to at-completion');
   const unbilledBackToBatch = successful(attempt(USERS.admin,
     `UPDATE public.blend_tickets SET job_id='${C.blendBatch}' WHERE id='${C.directInvoiceBatchTicket}'; v:='moved to batch';`,

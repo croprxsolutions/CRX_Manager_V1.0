@@ -21,6 +21,7 @@
  * same complete-or-refused rule the #11 chemical report uses (shared resolver).
  */
 import { supabase, supabaseUntyped } from './db';
+import { readCrewJobsUnchanged } from './crewJobSnapshot';
 import { resolveBilledCustomers } from './billedCustomersResolver';
 import { isGallonCapacityUnit } from './loaderWorksheet';
 import type { LoaderWorksheetPdfData } from './loaderWorksheetPdf';
@@ -64,28 +65,31 @@ async function fetchLoaderJobs(jobIds: string[], office: boolean): Promise<Loade
       vehicle:vehicles(vehicle_name, capacity_gallons, capacity_unit),
       job_fields(field_id, acres_to_treat)
     `);
-  const { data, error } = await query.in('id', jobIds);
-  if (error) throw error;
+  const readRows = async () => {
+    const { data, error } = await query.in('id', jobIds);
+    if (error) throw error;
 
-  const rows = (data || []) as unknown as LoaderJobRow[];
-  if (!office) {
-    const { data: chemicals, error: chemicalError } = await fetchAllRowsForIds(
-      rows.map((job) => job.id),
-      (ids, from, to) => pageWithList(supabase
-        .from('job_chemicals_crew')
-        .select('id, job_id, product_id, quantity, unit, product:products(product_name)', { count: 'exact' })
-        .in('job_id', ids)
-        .order('id')
-        .range(from, to)),
-    );
-    if (chemicalError) throw chemicalError;
-    const byJob = new Map(rows.map((row) => [row.id, row]));
-    for (const chemical of chemicals ?? []) {
-      const job = byJob.get(chemical.job_id);
-      if (job) (job.job_chemicals ??= []).push(chemical);
+    const rows = (data || []) as unknown as LoaderJobRow[];
+    if (!office) {
+      const { data: chemicals, error: chemicalError } = await fetchAllRowsForIds(
+        rows.map((job) => job.id),
+        (ids, from, to) => pageWithList(supabase
+          .from('job_chemicals_crew')
+          .select('id, job_id, product_id, quantity, unit, product:products(product_name)', { count: 'exact' })
+          .in('job_id', ids)
+          .order('id')
+          .range(from, to)),
+      );
+      if (chemicalError) throw chemicalError;
+      const byJob = new Map(rows.map((row) => [row.id, row]));
+      for (const chemical of chemicals ?? []) {
+        const job = byJob.get(chemical.job_id);
+        if (job) (job.job_chemicals ??= []).push(chemical);
+      }
     }
-  }
-  return rows;
+    return rows;
+  };
+  return office ? readRows() : readCrewJobsUnchanged(jobIds, readRows);
 }
 
 /**

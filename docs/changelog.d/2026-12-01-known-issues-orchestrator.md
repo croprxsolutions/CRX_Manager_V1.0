@@ -1,0 +1,3 @@
+## 2026-12-01 - Known-issues orchestrator
+
+New mission doc `docs/loops/known-issues-orchestrator.md`: one orchestrator session hands each fixable `docs/manual/known-issues.d/` item to a worker subagent (one item, one branch, one PR to `staging`, at most three at once, never two on the same area) and hands each clean PR to the merge captain, who merges it. New read-only `npm run known-issues-queue` (`scripts/known-issues-queue.mjs`, self-test in `test:agent-workflows`) decides in code which items are workable and names why the rest are skipped: accepted or fixed, Taha's items and lanes, Mason's decisions, rollouts, live checks, or already in an open PR. `CLAUDE.md` routes the plain-English request to it. Nothing in it merges, applies or deploys.

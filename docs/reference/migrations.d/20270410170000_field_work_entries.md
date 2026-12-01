@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270410170000_field_work_entries.sql` adds the slice 2.2 batch work passes, status marker, review, acre closure, price snapshots, restricted-use prompts, and legal records.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270410170000_field_work_entries.sql` (LF-normalized SQL sha256: `0c9c06ddffdca8ec869943564665069a0972020ee49be3b185ad582459ac32f2`) adds the slice 2.2 batch work passes, status marker, review, acre closure, price snapshots, restricted-use prompts, and legal records.
 
 The requested `20270316170000` stamp was earlier than the checked-in sequence. It was restamped after 2.1's `20270405120000_field_loads_and_stock.sql` (2.1 later renamed it `20270410165000`; 2.2 still sorts after it) and the staging tail, to `20270410170000` from `node scripts/next-migration-stamp.mjs` on 2026-11-30.
 

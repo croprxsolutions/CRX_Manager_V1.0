@@ -278,10 +278,10 @@ function setupUsersAndData() {
 }
 
 function passPayload({ field = X.fieldClean, acres, segments = [], at = DATE1, note = null, crew = [], left = null, resume = null,
-  applicator = FIELD_APP } = {}) {
+  applicator = FIELD_APP, start_weather = null, end_weather = null } = {}) {
   return { applicator_id: applicator, vehicle_id: X.vehicle, start_at: at, end_at: at,
     field_id: field, extra_field_note: field === null ? note : null, applied_acres: acres, notes: null, crew_member_ids: crew, segments,
-    acres_left: left, resume_note: resume, rup_values: [{ field_key: 'wind', value: 'north' }] };
+    acres_left: left, resume_note: resume, rup_values: [{ field_key: 'wind', value: 'north' }], start_weather, end_weather };
 }
 function savePass(job, payload, key, recordId = null, version = null, gauge = null) {
   return `public.save_field_work_pass('${job}'::uuid,${q(JSON.stringify(payload))}::jsonb,${recordId ? `'${recordId}'::uuid` : 'NULL'},${version ?? 'NULL'},${gauge ? `${q(JSON.stringify(gauge))}::jsonb` : 'NULL'},${q(key)})`;
@@ -407,14 +407,33 @@ async function prove() {
   // 1. Crew pass, first-spray snapshots, server status, and mixer acreage.
   const a = confirmLoad(X.s4b, X.loadA, { product: X.productX, amount: 22.25, finished: 89, line: X.lineX });
   assert.ok(a.startsWith('ok|'), a);
+  const nanSegmentPayload = passPayload({ field: X.fieldA, acres: 49,
+    segments: [{ ...saveSegment(X.loadA, 49), applied_acres: 'NaN' }] });
+  const nanSegment = refuseRpc(FIELD_APP, savePass(X.s4b, nanSegmentPayload, 'fw22-nan-segment'), 'FIELD_WORK_NUMBER_INVALID');
+  const nonNumericSegment = refuseRpc(FIELD_APP,
+    savePass(X.s4b, passPayload({ field: X.fieldA, acres: 49,
+      segments: [{ ...saveSegment(X.loadA, 49), applied_acres: 'not acres' }] }), 'fw22-nonnumeric-segment'),
+    'FIELD_WORK_NUMBER_INVALID');
+  const infinitePassAcres = refuseRpc(FIELD_APP,
+    savePass(X.s4b, passPayload({ field: X.fieldA, acres: 'Infinity' }), 'fw22-infinite-pass-acres'), 'FIELD_WORK_NUMBER_INVALID');
+  const infiniteAcresLeft = refuseRpc(FIELD_APP,
+    savePass(X.s4b, passPayload({ field: X.fieldA, acres: 0, left: '-Infinity' }), 'fw22-infinite-acres-left'), 'FIELD_WORK_NUMBER_INVALID');
+  const invalidNumberWrites = scalar(`SELECT (SELECT count(*) FROM public.job_applied_records WHERE job_id='${X.s4b}')||':'||
+    (SELECT count(*) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+      JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE r.job_id='${X.s4b}')||':'||
+    (SELECT (work_ever_linked_at IS NULL)::text FROM public.field_loads WHERE id='${X.loadA}')||':'||
+    (SELECT status FROM public.jobs WHERE id='${X.s4b}');`);
   const passA = createOnePass(X.s4b, X.loadA, X.fieldA, 49, 'fw22-s4b-a', FIELD_APP, { crew: [X.crewMember] });
   const statusA = scalar(`SELECT status FROM public.jobs WHERE id='${X.s4b}';`);
   const sprayedA = scalarRpc(USERS.admin, `SELECT acres_sprayed_to_date FROM public.get_mixable_jobs() WHERE job_id='${X.s4b}'`);
   const snapA = scalar(`SELECT customer_tier||':'||unit_price_cents||':'||source FROM public.field_job_price_snapshots WHERE job_id='${X.s4b}' AND product_id='${X.productX}';`);
   const crewSnapshot = scalar(`SELECT count(*)||':'||max(member_name_snapshot) FROM public.job_applied_record_crew WHERE application_record_id='${passA.result?.record_id}';`);
-  caseResult(1, 'first crew work pass advances and captures price once', 'one pass with a crew snapshot; status=in_progress; mixer sprayed=49; selected tier 2 price=2345 cents',
-    `pass=${passA.result?.record_id}; status=${statusA}; sprayed=${sprayedA}; snapshot=${snapA}; crew=${crewSnapshot}`,
-    !!passA.result && statusA === 'in_progress' && sprayedA === '49' && snapA === '2:2345:first_spray'
+  caseResult(1, 'finite acreage validation and first crew work pass',
+    'NaN and non-numeric segment acres, infinite pass acres, and infinite acres_left refuse with FIELD_WORK_NUMBER_INVALID and leave no pass/segment/load link; the valid pass captures crew, advances status, and snapshots tier 2 price at 2345 cents',
+    `nan_segment=${nanSegment}; nonnumeric_segment=${nonNumericSegment}; infinite_pass=${infinitePassAcres}; infinite_left=${infiniteAcresLeft}; invalid_writes=${invalidNumberWrites}; pass=${passA.result?.record_id}; status=${statusA}; sprayed=${sprayedA}; snapshot=${snapA}; crew=${crewSnapshot}`,
+    nanSegment.includes('FIELD_WORK_NUMBER_INVALID') && nonNumericSegment.includes('FIELD_WORK_NUMBER_INVALID')
+      && infinitePassAcres.includes('FIELD_WORK_NUMBER_INVALID') && infiniteAcresLeft.includes('FIELD_WORK_NUMBER_INVALID')
+      && invalidNumberWrites === '0:0:true:in_progress' && !!passA.result && statusA === 'in_progress' && sprayedA === '49' && snapA === '2:2345:first_spray'
       && crewSnapshot === '1:[UNDO] Work Crew Member');
 
   // 2. Scenario S4b: one field pass aggregates exact product amounts across two loads.
@@ -493,18 +512,25 @@ async function prove() {
   const retryResult = ok(firstRetry, 'first keyed pass');
   const replayRetry = rpc(FIELD_APP, savePass(X.retry, retryPayload, 'fw22-retry-pass'));
   const mismatchRetry = refuseRpc(FIELD_APP, savePass(X.retry, passPayload({ field: u('f11'), acres: 8 }), 'fw22-retry-pass'), 'IDEMPOTENCY');
+  const nullVersionEdit = refuseRpc(FIELD_APP,
+    savePass(X.retry, passPayload({ field: u('f11'), acres: 11 }), 'fw22-edit-null-version', retryResult.record_id, null), 'FIELD_PASS_CHANGED');
+  const versionAfterNullEdit = scalar(`SELECT entry_version FROM public.job_applied_records WHERE id='${retryResult.record_id}';`);
   const editV1 = rpc(FIELD_APP, savePass(X.retry, passPayload({ field: u('f11'), acres: 10 }), 'fw22-edit-v2', retryResult.record_id, 1), { commit: true });
   const staleV1 = refuseRpc(FIELD_APP, savePass(X.retry, passPayload({ field: u('f11'), acres: 11 }), 'fw22-edit-stale', retryResult.record_id, 1), 'FIELD_PASS_CHANGED');
   const retryVersion = scalar(`SELECT entry_version FROM public.job_applied_records WHERE id='${retryResult.record_id}';`);
   caseResult(5, 'same-key replay, changed intent refusal, and optimistic version check',
-    'same key returns same pass; changed acres refuse; version 1 edit advances to 2; stale version 1 refuses',
-    `same=${replayRetry === firstRetry}; mismatch=${mismatchRetry}; edit=${editV1}; stale=${staleV1}; version=${retryVersion}`,
-    replayRetry === firstRetry && mismatchRetry.includes('IDEMPOTENCY') && editV1.startsWith('ok|') && staleV1.includes('FIELD_PASS_CHANGED') && retryVersion === '2');
+    'same key returns same pass; changed intent refuses; NULL expected version refuses without changing version 1; version 1 edit advances to 2; stale version 1 refuses',
+    `same=${replayRetry === firstRetry}; mismatch=${mismatchRetry}; null_version=${nullVersionEdit}; after_null=${versionAfterNullEdit}; edit=${editV1}; stale=${staleV1}; version=${retryVersion}`,
+    replayRetry === firstRetry && mismatchRetry.includes('IDEMPOTENCY') && nullVersionEdit.includes('FIELD_PASS_CHANGED')
+      && versionAfterNullEdit === '1' && editV1.startsWith('ok|') && staleV1.includes('FIELD_PASS_CHANGED') && retryVersion === '2');
 
   // 6. S27 duplicate review removes/clears/keeps with immediate stored acreage recompute.
   const d1 = createPass(X.duplicate, X.fieldDup, 49, [], 'fw22-dup-phone', FIELD_APP, { at: DATE1 });
   const d2 = createPass(X.duplicate, X.fieldDup, 49, [], 'fw22-dup-paper', USERS.admin, { at: DATE1 });
   const duplicateFlag = scalarRpc(USERS.admin, `SELECT p->>'duplicate' FROM jsonb_array_elements(public.get_field_job_work('${X.duplicate}'::uuid)->'passes') p WHERE p->>'record_id'='${d2.result.record_id}'`);
+  const nullReview = refuseRpc(USERS.admin,
+    `public.review_field_work_pass('${d2.result.record_id}'::uuid,'removed','null version',NULL,'fw22-review-null-version')`, 'FIELD_PASS_CHANGED');
+  const stateAfterNullReview = scalar(`SELECT entry_version||':'||COALESCE(review_decision,'null') FROM public.job_applied_records WHERE id='${d2.result.record_id}';`);
   const remove = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'removed','duplicate paper ticket',1,'fw22-review-remove')`, { commit: true });
   const removedTotal = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.duplicate}';`);
   const cleared = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'clear',NULL,2,'fw22-review-clear')`, { commit: true });
@@ -518,9 +544,10 @@ async function prove() {
   const historyGuardEdit = attempt(USERS.admin, `UPDATE public.job_applied_record_reviews SET reason='edited' WHERE application_record_id='${d2.result.record_id}';`);
   const historyGuardDelete = attempt(USERS.admin, `DELETE FROM public.job_applied_record_reviews WHERE application_record_id='${d2.result.record_id}';`);
   caseResult(6, 'S27 duplicate remove, clear, keep and append-only history',
-    'phone+paper=98 duplicate flagged; remove=49; clear=98; kept=98 duplicate flag clears; 3 append-only events; authenticated writes denied and privileged edits/deletes raise APPEND_ONLY',
-    `flag=${duplicateFlag}; remove=${remove.startsWith('ok|')}; after_remove=${removedTotal}; clear=${cleared.startsWith('ok|')}; after_clear=${clearedTotal}; kept=${keptState}; duplicate_after_keep=${duplicateAfterKeep}; history=${history}; edit=${historyEdit}; delete=${historyDelete}; owner_edit=${historyGuardEdit}; owner_delete=${historyGuardDelete}`,
-    duplicateFlag === 'true' && removedTotal === '49' && clearedTotal === '98' && keptState === '98:kept:4'
+    'NULL review version refuses with FIELD_PASS_CHANGED and leaves version 1 undecided; phone+paper=98 duplicate flagged; remove=49; clear=98; kept=98 duplicate flag clears; 3 append-only events',
+    `null_review=${nullReview}; after_null=${stateAfterNullReview}; flag=${duplicateFlag}; remove=${remove.startsWith('ok|')}; after_remove=${removedTotal}; clear=${cleared.startsWith('ok|')}; after_clear=${clearedTotal}; kept=${keptState}; duplicate_after_keep=${duplicateAfterKeep}; history=${history}; edit=${historyEdit}; delete=${historyDelete}; owner_edit=${historyGuardEdit}; owner_delete=${historyGuardDelete}`,
+    nullReview.includes('FIELD_PASS_CHANGED') && stateAfterNullReview === '1:null'
+      && duplicateFlag === 'true' && removedTotal === '49' && clearedTotal === '98' && keptState === '98:kept:4'
       && duplicateAfterKeep === 'false' && history === '3'
       && historyEdit.includes('permission denied for table job_applied_record_reviews')
       && historyDelete.includes('permission denied for table job_applied_record_reviews')
@@ -528,24 +555,36 @@ async function prove() {
       && historyGuardDelete.includes('FIELD_WORK_REVIEW_HISTORY_APPEND_ONLY'));
 
   // 7. Role, scope, and editing rules.
+  const attributionReject = refuseRpc(FIELD_APP,
+    savePass(X.extras, passPayload({ field: null, acres: 0, note: 'A cannot name B', applicator: X.applicator2 }), 'fw22-attribution-a-names-b'),
+    'FIELD_PASS_APPLICATOR_SCOPE');
+  const officeTypedB = createPass(X.extras, null, 0, [], 'fw22-office-pass-b', USERS.admin,
+    { note: 'office entry assigned to B', at: DATE1, applicator: X.applicator2 });
+  psql(`UPDATE public.jobs SET applicator_id='${X.applicator2}' WHERE id='${X.extras}';`);
+  const namedEdit = rpc(X.applicator2,
+    savePass(X.extras, passPayload({ field: null, acres: 0, note: 'edited by named applicator B', applicator: X.applicator2 }),
+      'fw22-named-edit-b', officeTypedB.result.record_id, 1), { commit: true });
+  psql(`UPDATE public.jobs SET applicator_id='${FIELD_APP}' WHERE id='${X.extras}';`);
   const existingOffice = createPass(X.extras, null, 0, [], 'fw22-office-pass', USERS.admin, { note: 'paper entry', at: DATE1 });
-  const namedEdit = rpc(FIELD_APP, savePass(X.extras, passPayload({ field: null, acres: 0, note: 'edited by named applicator' }), 'fw22-named-edit', existingOffice.result.record_id, 1), { commit: true });
   const outScope = refuseRpc(X.applicator2, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-out-scope'), 'FIELD_WORK_SCOPE');
   const inactive = refuseRpc(X.inactive, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-inactive'), 'FIELD_WORK_ACCESS');
   const driver = refuseRpc(USERS.driver, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-driver'), 'FIELD_WORK_SCOPE');
   const entity = refuseRpc(X.entity, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-entity'), 'FIELD_WORK_SCOPE');
   const deniedRep = refuseRpc(X.deniedRep, savePass(X.extras, passPayload({ field: X.fieldExtraPlan, acres: 1 }), 'fw22-denied-rep'), 'FIELD_WORK_SCOPE');
   psql(`UPDATE public.jobs SET applicator_id='${X.applicator2}' WHERE id='${X.extras}';`);
-  const anotherEditor = refuseRpc(X.applicator2, savePass(X.extras, passPayload({ field: null, acres: 0, note: 'wrong editor' }), 'fw22-other-editor', existingOffice.result.record_id, 2), 'FIELD_PASS_EDITOR');
+  const anotherEditor = refuseRpc(X.applicator2,
+    savePass(X.extras, passPayload({ field: null, acres: 0, note: 'wrong editor', applicator: X.applicator2 }),
+      'fw22-other-editor', existingOffice.result.record_id, 1), 'FIELD_PASS_EDITOR');
   psql(`UPDATE public.jobs SET applicator_id='${FIELD_APP}' WHERE id='${X.extras}';`);
   const done = rpc(FIELD_APP, `public.set_field_job_done('${X.extras}'::uuid,true,'fw22-job-done')`, { commit: true });
   const closedEdit = refuseRpc(FIELD_APP, savePass(X.s4b, passA.payload, 'fw22-closed-edit', passA.result.record_id, 1), 'FIELD_WORK_JOB_CLOSED');
   const anon = attemptAnon(`SELECT public.set_field_job_done('${X.extras}'::uuid,true,'fw22-anon')`);
   const anonDenied = anon.status !== 0;
   caseResult(7, 'role, scope, named-editor, closed-job, and anon boundaries',
-    'active named applicator may edit office pass; out-of-scope/inactive/driver/entity/jobs-denied/other editor/closed/anon refused',
-    `named=${namedEdit.startsWith('ok|')}; scope=${outScope}; inactive=${inactive}; driver=${driver}; entity=${entity}; denied=${deniedRep}; editor=${anotherEditor}; done=${done}; closed=${closedEdit}; anon=${anonDenied}`,
-    namedEdit.startsWith('ok|') && outScope.includes('FIELD_WORK_SCOPE') && inactive.includes('FIELD_WORK_ACCESS') && driver.includes('FIELD_WORK_SCOPE')
+    'A cannot name B; office can type B; named B can edit that office pass; out-of-scope/inactive/driver/entity/jobs-denied/other editor/closed/anon refused',
+    `a_names_b=${attributionReject}; office_names_b=${officeTypedB.raw}; named_b_edit=${namedEdit}; scope=${outScope}; inactive=${inactive}; driver=${driver}; entity=${entity}; denied=${deniedRep}; editor=${anotherEditor}; done=${done}; closed=${closedEdit}; anon=${anonDenied}`,
+    attributionReject.includes('FIELD_PASS_APPLICATOR_SCOPE') && officeTypedB.raw.startsWith('ok|') && namedEdit.startsWith('ok|')
+      && outScope.includes('FIELD_WORK_SCOPE') && inactive.includes('FIELD_WORK_ACCESS') && driver.includes('FIELD_WORK_SCOPE')
       && entity.includes('FIELD_WORK_SCOPE') && deniedRep.includes('FIELD_WORK_SCOPE') && anotherEditor.includes('FIELD_PASS_EDITOR')
       && done.startsWith('ok|') && closedEdit.includes('FIELD_WORK_JOB_CLOSED') && anonDenied);
 
@@ -565,10 +604,21 @@ async function prove() {
   const eligibleStored = scalar(`SELECT field_id||':'||extra_field||':'||extra_added_under_customer_id FROM public.job_applied_record_fields WHERE application_record_id='${eligiblePass.result.record_id}';`);
   const ineligiblePass = refuseRpc(FIELD_APP, savePass(X.extras, passPayload({ field: X.fieldExtraIneligible, acres: 2 }), 'fw22-extra-ineligible'), 'FIELD_EXTRA_NOT_ELIGIBLE');
   const notePass = createPass(X.noteLink, null, 0, [], 'fw22-note-only', FIELD_APP, { note: 'north corner by paper map' });
+  const nullLinkVersion = refuseRpc(USERS.admin,
+    `public.link_field_work_pass_field('${notePass.result.record_id}'::uuid,'${X.fieldExtraIneligible}'::uuid,NULL,'fw22-note-link-null-version')`,
+    'FIELD_PASS_CHANGED');
   const officeLink = rpc(USERS.admin, `public.link_field_work_pass_field('${notePass.result.record_id}'::uuid,'${X.fieldExtraIneligible}'::uuid,1,'fw22-note-link')`, { commit: true });
   const chainedExtra = refuseRpc(FIELD_APP,
     savePass(X.noteLink, passPayload({ field: X.fieldExtraIneligible, acres: 1 }), 'fw22-chained-extra'), 'FIELD_EXTRA_NOT_ELIGIBLE');
   const linkedExtra = scalar(`SELECT field_id||':'||extra_field||':'||extra_added_under_customer_id FROM public.job_applied_record_fields WHERE application_record_id='${notePass.result.record_id}';`);
+  const linkedCustomerProof = ok(rpc(USERS.admin,
+    `public.get_job_proof_data('${X.noteLink}'::uuid,'${X.otherCustomer}'::uuid)`), 'office-linked extra proof for field owner');
+  const nonPayerProof = ok(rpc(USERS.admin,
+    `public.get_job_proof_data('${X.noteLink}'::uuid,'${X.customer}'::uuid)`), 'office-linked extra proof for job customer');
+  // Office may link a field whose split in force names no job payer: the stored payer is that split payer, never NULL (rolled back).
+  const splitFallbackPayer = attempt(USERS.admin, `r:=public._set_field_billing_split_20270303('${X.fieldExtraIneligible}'::uuid,'2026-01-01'::date,
+    ${q(JSON.stringify([{ customer_id: X.thirdCustomer, product_share_micro_pct: 100000000, application_share_micro_pct: 100000000 }]))}::jsonb,NULL,'split fallback probe','${USERS.admin}'::uuid,true);
+    v:=COALESCE(public._field_work_extra_payer('${X.noteLink}'::uuid,'${X.fieldExtraIneligible}'::uuid,'2026-06-01'::date)::text,'NULL');`);
   const extraLoad = confirmLoad(X.extras, X.loadExtras, { product: X.productX, amount: 1, finished: 10 });
   assert.ok(extraLoad.startsWith('ok|'), extraLoad);
   const plannedExtraPass = createOnePass(X.extras, X.loadExtras, X.fieldExtraPlan, 10, 'fw22-extra-planned');
@@ -581,11 +631,13 @@ async function prove() {
   const namedExtraSaved = extraCloseWork.passes.some((p) => p.field.field_id === X.fieldExtraEligible && p.field.extra_field);
   const noShareData = JSON.stringify(extraChoices).includes('customer_id') || JSON.stringify(extraChoices).includes('share') || JSON.stringify(extraChoices).includes('price');
   caseResult(8, 'extra-field payer eligibility, spray-date fallback, note-only and office link',
-    'eligible current payer group field attaches; with no split on the pass spray date its owner is stored even when today’s split includes the job customer; ineligible and chained extra refuse; note-only saves; office may link any field; choices expose only field id/name/acres',
-    `planned_split=${plannedPayerSplit}; later_split=${laterTargetSplit}; choices=${JSON.stringify(extraChoices)}; eligible=${eligiblePass.raw}; eligible_stored=${eligibleStored}; ineligible=${ineligiblePass}; note=${notePass.raw}; office_link=${officeLink}; chained=${chainedExtra}; linked=${linkedExtra}; load=${extraLoad}; planned=${plannedExtraPass.raw}; segmented_extra=${eligiblePassWithSegment}; close=${extraClose}; closed_fields=${JSON.stringify(extraCloseState)}; private_fields=${noShareData}`,
+    'eligible current payer group field attaches; no split on spray date stores field owner B for an office-linked note; a split naming no job payer stores that split payer, never NULL, so customer proof shows it to B and not job customer A; NULL link version refuses; ineligible and chained crew extras refuse',
+    `planned_split=${plannedPayerSplit}; later_split=${laterTargetSplit}; choices=${JSON.stringify(extraChoices)}; eligible=${eligiblePass.raw}; eligible_stored=${eligibleStored}; ineligible=${ineligiblePass}; note=${notePass.raw}; null_link_version=${nullLinkVersion}; office_link=${officeLink}; linked=${linkedExtra}; owner_proof=${JSON.stringify(linkedCustomerProof.fields)}; job_customer_proof=${JSON.stringify(nonPayerProof.fields)}; chained=${chainedExtra}; split_fallback_payer=${splitFallbackPayer}; load=${extraLoad}; planned=${plannedExtraPass.raw}; segmented_extra=${eligiblePassWithSegment}; close=${extraClose}; closed_fields=${JSON.stringify(extraCloseState)}; private_fields=${noShareData}`,
     eligiblePass.raw.startsWith('ok|') && eligibleStored === `${X.fieldExtraEligible}:true:${X.thirdCustomer}` && ineligiblePass.includes('FIELD_EXTRA_NOT_ELIGIBLE')
-      && notePass.raw.startsWith('ok|') && officeLink.startsWith('ok|') && chainedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE')
-      && linkedExtra === `${X.fieldExtraIneligible}:true:${X.customer}`
+      && notePass.raw.startsWith('ok|') && nullLinkVersion.includes('FIELD_PASS_CHANGED') && officeLink.startsWith('ok|') && chainedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE')
+      && linkedExtra === `${X.fieldExtraIneligible}:true:${X.otherCustomer}` && splitFallbackPayer === `ok|${X.thirdCustomer}`
+      && linkedCustomerProof.fields.some((f) => f.field_id === X.fieldExtraIneligible)
+      && !nonPayerProof.fields.some((f) => f.field_id === X.fieldExtraIneligible)
       && extraChoices.some((v) => v.field_id === X.fieldExtraEligible) && !extraChoices.some((v) => v.field_id === X.fieldExtraIneligible)
       && extraLoad.startsWith('ok|') && plannedExtraPass.raw.startsWith('ok|') && eligiblePassWithSegment.startsWith('ok|')
       && extraClose.startsWith('ok|') && namedExtraSaved && extraCloseState.some((v) => v.field_id === X.fieldExtraEligible)
@@ -607,18 +659,29 @@ async function prove() {
   const leftoverBlock = refuseRpc(USERS.admin, `public.close_field_job('${X.leftoverBlocker}'::uuid,'fw22-close-leftover')`, 'FIELD_JOB_CLOSE_LEFTOVER_REQUIRED');
   const cleanLoad = confirmLoad(X.clean, X.loadClean, { product: X.productX, amount: 1, finished: 10, line: X.linePrice });
   assert.ok(cleanLoad.startsWith('ok|'), cleanLoad);
-  const cleanPass = createOnePass(X.clean, X.loadClean, X.fieldClean, 10, 'fw22-clean-pass', FIELD_APP, { left: 0 });
+  const cleanPass = createOnePass(X.clean, X.loadClean, X.fieldClean, 10, 'fw22-clean-pass', FIELD_APP, {
+    left: 0, crew: [X.crewMember],
+    start_weather: { time: '09:00', temp_f: 68, wind_direction: 'N', wind_mph: 5, humidity_pct: 50, source: 'manual' },
+  });
   const cleanClose = rpc(USERS.admin, `public.close_field_job('${X.clean}'::uuid,'fw22-clean-close')`, { commit: true });
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
+  const closedSprayReader = ok(rpc(USERS.admin,
+    `public.get_field_spray_record('${X.clean}'::uuid,'${X.fieldClean}'::uuid)`), 'closed spray record');
+  const closedSpray = closedSprayReader[0];
+  const storedLegalSnapshots = scalar(`SELECT (crew_members->0->>'member_name')||':'||(weather_conditions->'start'->>'temperature_f')
+    FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const proofAtClose = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.clean}'::uuid,'${X.customer}'::uuid)`), 'customer batch proof');
   caseResult(9, 'close blockers and clean legal close',
-    'missing field and positive acres without segments block; clean pass closes with one legal record, frozen EPA/RUP and 10 recorded acres in proof',
-    `missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
+    'missing field and positive acres without segments block; clean close stores crew and weather on its legal row and the closed spray reader returns both; proof records 10 acres',
+    `missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
     noPass.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && segmentBlock.includes('FIELD_JOB_CLOSE_SEGMENTS_REQUIRED')
       && missingPassField.includes('FIELD_PASS_FIELD_REQUIRED') && leftoverBlock.includes('FIELD_JOB_CLOSE_LEFTOVER_REQUIRED')
       && noSegmentPass.raw.startsWith('ok|') && cleanClose.startsWith('ok|') && cleanRecordData.startsWith(`1:EPA-X:${cleanPass.result.record_id}`)
-      && legalRup.includes('wind') && proofAtClose.fields.some((f) => f.field_id === X.fieldClean && f.acres === 10));
+      && legalRup.includes('wind') && storedLegalSnapshots === '[UNDO] Work Crew Member:68'
+      && closedSpray?.crew_members?.some((crew) => crew.member_name === '[UNDO] Work Crew Member')
+      && closedSpray?.weather_conditions?.start?.temperature_f === 68
+      && proofAtClose.fields.some((f) => f.field_id === X.fieldClean && f.acres === 10));
 
   // 10. S20 reported acres: missing, zero, and explicitly closed are distinct.
   const closureLoad = rpc(USERS.admin, `public.confirm_field_load('${X.loadClosure}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,NULL,NULL,ARRAY['${X.closure}'::uuid],${q(JSON.stringify([c(X.productX,1,'gal',X.closure)]))}::jsonb,'confirm-closure')`, { commit: true });
@@ -628,6 +691,9 @@ async function prove() {
   const missingClosure = refuseRpc(USERS.admin, `public.close_field_job('${X.closure}'::uuid,'fw22-closure-missing')`, 'FIELD_JOB_CLOSE_MISSING_FIELD');
   const zeroClosure = rpc(USERS.admin,
     `public.close_field_remaining_acres('${X.closure}'::uuid,'${X.fieldFullClosure}'::uuid,0,'recorded zero acres','fw22-close-zero')`, { commit: true });
+  const infiniteClosureAcres = refuseRpc(USERS.admin,
+    `public.close_field_remaining_acres('${X.closure}'::uuid,'${X.fieldFullClosure}'::uuid,'Infinity'::numeric,'invalid acres','fw22-close-infinite')`,
+    'FIELD_WORK_CLOSURE_INVALID');
   const zeroClosureBlock = refuseRpc(USERS.admin, `public.close_field_job('${X.closure}'::uuid,'fw22-closure-zero')`, 'FIELD_JOB_CLOSE_MISSING_FIELD');
   const closeFullField = rpc(USERS.admin,
     `public.close_field_remaining_acres('${X.closure}'::uuid,'${X.fieldFullClosure}'::uuid,10,'field not sprayed','fw22-close-full-field')`, { commit: true });
@@ -638,16 +704,21 @@ async function prove() {
   const closureClose = rpc(USERS.admin, `public.close_field_job('${X.closure}'::uuid,'fw22-closure-close')`, { commit: true });
   const proofClosure = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.closure}'::uuid,'${X.customer}'::uuid)`), 'closure job proof');
   caseResult(10, 'S20 closes only the reported two acres and bills 69 recorded acres',
-    'missing field blocks; explicit zero closure still blocks; full closure answers the no-pass field; reported 2 blocks until closed; proof records 69, never planned 71',
-    `pass=${closurePass.raw}; latest=${latestClosurePass.raw}; missing=${missingClosure}; zero=${zeroClosure}; after_zero=${zeroClosureBlock}; reported=${reportedBlock}; full_closure=${closeFullField}; close_two=${closeTwo}; leftover=${closureLeftover}; close=${closureClose}; proof=${JSON.stringify(proofClosure.fields)}`,
+    'missing field blocks; Infinity closure acres refuse; explicit zero closure still blocks; full closure answers the no-pass field; reported 2 blocks until closed; proof records 69, never planned 71',
+    `pass=${closurePass.raw}; latest=${latestClosurePass.raw}; missing=${missingClosure}; zero=${zeroClosure}; infinite=${infiniteClosureAcres}; after_zero=${zeroClosureBlock}; reported=${reportedBlock}; full_closure=${closeFullField}; close_two=${closeTwo}; leftover=${closureLeftover}; close=${closureClose}; proof=${JSON.stringify(proofClosure.fields)}`,
     missingClosure.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && zeroClosure.startsWith('ok|')
-      && zeroClosureBlock.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && reportedBlock.includes('FIELD_JOB_CLOSE_ACRES_LEFT')
+      && infiniteClosureAcres.includes('FIELD_WORK_CLOSURE_INVALID') && zeroClosureBlock.includes('FIELD_JOB_CLOSE_MISSING_FIELD')
+      && reportedBlock.includes('FIELD_JOB_CLOSE_ACRES_LEFT')
       && latestClosurePass.raw.startsWith('ok|') && closeTwo.startsWith('ok|') && closeFullField.startsWith('ok|')
       && closureLeftover.startsWith('ok|') && closureClose.startsWith('ok|')
       && proofClosure.fields.some((f) => f.field_id === X.fieldClosure && f.acres === 69)
       && proofClosure.fields.some((f) => f.field_id === X.fieldFullClosure && f.acres === 0));
 
   // 11. S21 cancellation rules and rained-out end path.
+  const zeroPass = createPass(X.flagOff, X.fieldFlagOff, 0, [], 'fw22-zero-acre-pass');
+  const zeroWork = ok(rpc(USERS.admin, `public.get_field_job_work('${X.flagOff}'::uuid)`), 'zero-acre close blockers');
+  const zeroBlocker = zeroWork.close_blockers.find((blocker) => blocker.includes('Ended unsprayed')) ?? '';
+  const zeroAcreClose = refuseRpc(USERS.admin, `public.close_field_job('${X.flagOff}'::uuid,'fw22-zero-acre-close')`, 'FIELD_JOB_CLOSE_ZERO_ACRES');
   psql(`UPDATE public.jobs SET status='cancelled' WHERE id='${X.cancelPlain}';`);
   const plainCancelled = scalar(`SELECT status FROM public.jobs WHERE id='${X.cancelPlain}';`);
   const rainLoad = confirmLoad(X.unsprayed, X.loadRain, { product: X.productX, amount: 1, finished: 10, leftover: null, disposition: null });
@@ -667,9 +738,10 @@ async function prove() {
   const deletePlain = psql(`DELETE FROM public.jobs WHERE id='${X.cancelPlain}';`, { allowFailure: true });
   const loadedCancel = psql(`UPDATE public.jobs SET status='cancelled' WHERE id='${X.unsprayed}';`, { allowFailure: true });
   caseResult(11, 'S21 no-work cancel/delete passes; loaded rainout completes without legal row/stock change',
-    'empty job cancels/deletes; loaded job cancellation refuses; rainout completes unsprayed; no legal record or stock delta; transfer refuses',
-    `plain=${plainCancelled}; delete_empty=${deletePlain.status}; active_pass=${activeAcres.raw}; acres_cancel=${acresCancel.status}; acres_delete=${acresDelete.status}; loaded_cancel=${loadedCancel.status}; end=${endRain}; leftover=${rainLeftover}; status=${rainStatus}; records=${noRainRecords}; stock_rows=${stockBeforeRainEnd}->${stockUnchanged}; transfer_sprayed=${sprayedTransfer}; transfer_unsprayed=${legacyTransfer}`,
-    plainCancelled === 'cancelled' && deletePlain.status === 0 && loadedCancel.status !== 0 && acresCancel.status !== 0
+    'reader points a zero-active-acre job to Ended unsprayed and close refuses with FIELD_JOB_CLOSE_ZERO_ACRES; empty cancel/delete and loaded rainout rules remain intact',
+    `zero_pass=${zeroPass.raw}; reader_blocker=${zeroBlocker}; close=${zeroAcreClose}; plain=${plainCancelled}; delete_empty=${deletePlain.status}; active_pass=${activeAcres.raw}; acres_cancel=${acresCancel.status}; acres_delete=${acresDelete.status}; loaded_cancel=${loadedCancel.status}; end=${endRain}; leftover=${rainLeftover}; status=${rainStatus}; records=${noRainRecords}; stock_rows=${stockBeforeRainEnd}->${stockUnchanged}; transfer_sprayed=${sprayedTransfer}; transfer_unsprayed=${legacyTransfer}`,
+    zeroPass.raw.startsWith('ok|') && zeroBlocker.includes('Ended unsprayed') && zeroAcreClose.includes('FIELD_JOB_CLOSE_ZERO_ACRES')
+      && plainCancelled === 'cancelled' && deletePlain.status === 0 && loadedCancel.status !== 0 && acresCancel.status !== 0
       && acresDelete.status !== 0 && activeAcres.raw.startsWith('ok|')
       && endRain.startsWith('ok|') && rainLeftover.startsWith('ok|') && rainStatus === 'completed:true' && noRainRecords === '0'
       && stockBeforeRainEnd === stockUnchanged && legacyTransfer.includes('BATCH') && sprayedTransfer.includes('BATCH'));
@@ -700,13 +772,22 @@ async function prove() {
   assert.ok(gaugeLoad.startsWith('ok|'), gaugeLoad);
   const gaugeRev = revision(X.loadGauge);
   const gauge = { load_id: X.loadGauge, observed_revision_id: gaugeRev, leftover_gallons: 0, disposition: 'ran_dry' };
+  const invalidGauge = refuseRpc(FIELD_APP,
+    savePass(X.gauge, passPayload({ field: X.fieldGauge, acres: 2, segments: [saveSegment(X.loadGauge, 2)] }),
+      'fw22-gauge-nan-leftover', null, null, { ...gauge, leftover_gallons: 'NaN' }), 'FIELD_WORK_NUMBER_INVALID');
+  const invalidGaugeWrites = scalar(`SELECT (SELECT count(*) FROM public.job_applied_records WHERE job_id='${X.gauge}')||':'||
+    (SELECT count(*) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+      JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE r.job_id='${X.gauge}')||':'||
+    COALESCE((SELECT leftover_disposition FROM public.field_loads WHERE id='${X.loadGauge}'),'null')||':'||
+    (SELECT (work_ever_linked_at IS NULL)::text FROM public.field_loads WHERE id='${X.loadGauge}');`);
   const gaugePass = createPass(X.gauge, X.fieldGauge, 2, [saveSegment(X.loadGauge, 2)], 'fw22-gauge-pass', FIELD_APP, { at: DATE2 }, gauge);
   const gaugeReplay = rpc(FIELD_APP, savePass(X.gauge, gaugePass.payload, 'fw22-gauge-pass', null, null, gauge));
   const gaugeState = scalar(`SELECT leftover_disposition||':'||leftover_recorded_revision_id::text FROM public.field_loads WHERE id='${X.loadGauge}';`);
   caseResult(13, 'gauge and pass save atomically and exact retry returns the same result',
-    'saved pass records leftover ran_dry for observed revision; retry replays identical result',
-    `pass=${gaugePass.raw}; retry_equal=${gaugeReplay === gaugePass.raw}; load=${gaugeState}`,
-    gaugePass.raw.startsWith('ok|') && gaugeReplay === gaugePass.raw && gaugeState === `ran_dry:${gaugeRev}`);
+    'NaN leftover gallons refuse without a pass, segment, or load update; valid gauge/pass records leftover ran_dry for observed revision; retry replays identical result',
+    `invalid_gauge=${invalidGauge}; invalid_writes=${invalidGaugeWrites}; pass=${gaugePass.raw}; retry_equal=${gaugeReplay === gaugePass.raw}; load=${gaugeState}`,
+    invalidGauge.includes('FIELD_WORK_NUMBER_INVALID') && invalidGaugeWrites === '0:0:null:true'
+      && gaugePass.raw.startsWith('ok|') && gaugeReplay === gaugePass.raw && gaugeState === `ran_dry:${gaugeRev}`);
 
   // 14. Legacy JAR, JARF, crew, segment, and save RPC paths are fenced for batch jobs.
   const oldSave = refuseRpc(FIELD_APP,
@@ -739,13 +820,15 @@ async function prove() {
     line: u('f5'), leftover: 0, disposition: 'none' });
   const dryPass = createOnePass(X.oldPath, X.loadS35, u('f10'), 10, 'fw22-s35-pass');
   const dryClose = rpc(USERS.admin, `public.close_field_job('${X.oldPath}'::uuid,'fw22-s35-close')`, { commit: true });
-  const dryProduct = scalar(`SELECT product_data->0->>'product_name' FROM public.application_records WHERE source_id='${X.oldPath}' AND source_type='job' AND job_applied_record_id='${dryPass.result?.record_id}';`);
+  const dryProduct = JSON.parse(scalar(`SELECT product_data::text FROM public.application_records WHERE source_id='${X.oldPath}'
+    AND source_type='job' AND job_applied_record_id='${dryPass.result?.record_id}';`))[0];
   caseResult(15, 'S35 dry product office load with leftover none',
-    'dry load accepted without water; none disposition; positive-acre pass links the exact revision; close prints its dry product',
-    `dry=${dry}; pass=${dryPass.raw}; close=${dryClose}; revision=${revision(X.loadS35)}; product=${dryProduct}`,
+    'dry load accepted without water; none disposition; positive-acre pass links the exact revision; legal rate falls back to input rate 2 oz/acre and prints 20 oz for 10 acres',
+    `dry=${dry}; pass=${dryPass.raw}; close=${dryClose}; revision=${revision(X.loadS35)}; product=${JSON.stringify(dryProduct)}`,
     dry.startsWith('ok|') && dryPass.raw.startsWith('ok|') && dryClose.startsWith('ok|')
       && scalar(`SELECT leftover_disposition FROM public.field_loads WHERE id='${X.loadS35}';`) === 'none'
-      && dryProduct === '[UNDO] Work Dry Product');
+      && dryProduct?.product_name === '[UNDO] Work Dry Product'
+      && dryProduct.rate_per_acre === 2 && dryProduct.quantity === 20);
 
   // 16. A job already on the batch path finishes after the feature switch is off.
   const flagLoad = confirmLoad(X.flagOff, X.loadFlagOff, { product: X.productX, amount: 1, finished: 10 });

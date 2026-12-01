@@ -3944,6 +3944,8 @@ export interface ApplicationRecord {
   total_volume_unit: string | null;
   vehicle_id: string | null;
   weather_conditions: WeatherConditions | null;
+  /** Crew snapshots captured when a batch work pass is closed into this legal record. */
+  crew_members: Json | null;
   notes: string | null;
   season: number | null;
   invoice_id: string | null;
@@ -4494,6 +4496,23 @@ export interface JobAppliedRecordSegment {
   updated_at: string;
 }
 
+/** Segment shape returned by get_field_job_work (the reader uses segment_id, not the table's id). */
+export interface FieldWorkPassSegmentView {
+  segment_id: string;
+  load_id: string;
+  sprayed_revision_id: string;
+  applied_acres: number;
+  current_revision_id: string;
+  changed: boolean;
+}
+
+export interface FieldWorkCrewMemberSnapshot {
+  member_id: string | null;
+  member_name: string;
+  crew_id: string | null;
+  crew_name: string | null;
+}
+
 export type FieldWorkReviewDecision = 'removed' | 'kept' | 'clear';
 
 export interface JobAppliedRecordReview {
@@ -4634,7 +4653,7 @@ export interface FieldWorkJobPassSummary {
   applied_acres: number | null;
   duplicate: boolean;
   field: FieldWorkPassFieldSummary;
-  segments: Array<JobAppliedRecordSegment & { current_revision_id: string; changed: boolean }>;
+  segments: FieldWorkPassSegmentView[];
 }
 
 export interface FieldWorkPassFieldSummary {
@@ -4681,6 +4700,8 @@ export interface FieldSprayRecord {
   total_acres?: number;
   acres?: number;
   product_data: Json;
+  weather_conditions: Json | null;
+  crew_members: FieldWorkCrewMemberSnapshot[] | null;
   rup_values: Json;
 }
 

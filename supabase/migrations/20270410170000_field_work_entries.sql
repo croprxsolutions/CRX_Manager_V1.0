@@ -94,13 +94,18 @@ ALTER TABLE public.application_records
   ADD COLUMN job_applied_record_id uuid REFERENCES public.job_applied_records(id) ON DELETE RESTRICT,
   ADD COLUMN start_at timestamptz,
   ADD COLUMN end_at timestamptz,
+  ADD COLUMN crew_members jsonb,
   ADD COLUMN rup_values jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD CONSTRAINT application_records_crew_members_array_check CHECK (crew_members IS NULL OR jsonb_typeof(crew_members) = 'array'),
   ADD CONSTRAINT application_records_rup_array_check CHECK (jsonb_typeof(rup_values) = 'array'),
   ADD CONSTRAINT application_records_time_order_check CHECK (start_at IS NULL OR end_at IS NULL OR end_at >= start_at);
 CREATE UNIQUE INDEX application_records_job_pass_unique_idx
   ON public.application_records(job_applied_record_id) WHERE job_applied_record_id IS NOT NULL;
 COMMENT ON COLUMN public.application_records.job_applied_record_id IS
   'The one legal application record written when this batch-path work pass closes.';
+GRANT SELECT (crew_members) ON public.application_records TO authenticated, service_role;
+COMMENT ON COLUMN public.application_records.crew_members IS
+  'Crew member and ground-crew name snapshots from the batch work pass at office close.';
 COMMENT ON COLUMN public.application_records.rup_values IS
   'RUP values captured from the work pass at office close; retained as the legal record.';
 
@@ -280,6 +285,27 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_assert_access(uuid,uuid,boolean) FROM PUBLIC, anon, authenticated, service_role;
 
+CREATE FUNCTION public._field_work_parse_finite_numeric(p_value text)
+RETURNS numeric LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog
+AS $function$
+DECLARE v_text text := btrim(p_value); v_value numeric;
+BEGIN
+  IF v_text !~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$' THEN
+    RAISE EXCEPTION 'FIELD_WORK_NUMBER_INVALID: Enter a finite numeric value.';
+  END IF;
+  BEGIN
+    v_value := v_text::numeric;
+  EXCEPTION WHEN numeric_value_out_of_range THEN
+    RAISE EXCEPTION 'FIELD_WORK_NUMBER_INVALID: Enter a finite numeric value.';
+  END;
+  IF v_value::text IN ('NaN','Infinity','-Infinity') THEN
+    RAISE EXCEPTION 'FIELD_WORK_NUMBER_INVALID: Enter a finite numeric value.';
+  END IF;
+  RETURN v_value;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_parse_finite_numeric(text) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public._field_work_extra_eligible(p_job_id uuid, p_field_id uuid, p_on_date date)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -319,12 +345,13 @@ AS $function$
     SELECT f.id,f.customer_id AS owner_id,public._field_split_in_force_20270303(f.id,p_on_date) AS version_id
       FROM public.fields f WHERE f.id=p_field_id
   ), paying AS (
+    -- Crew eligibility guarantees a job payer here; office links to any field fall back to any split payer, never NULL.
     SELECT p.customer_id FROM target t JOIN public.field_billing_split_payers p ON p.version_id=t.version_id
-      JOIN job_payers jp USING(customer_id) WHERE p.product_share_micro_pct>0 OR p.application_share_micro_pct>0
+     WHERE p.product_share_micro_pct>0 OR p.application_share_micro_pct>0
     UNION
     SELECT t.owner_id FROM target t WHERE t.version_id IS NULL
-      AND EXISTS(SELECT 1 FROM job_payers jp WHERE jp.customer_id=t.owner_id)
-  ) SELECT customer_id FROM paying ORDER BY (customer_id=(SELECT customer_id FROM public.jobs WHERE id=p_job_id)) DESC,customer_id LIMIT 1
+  ) SELECT customer_id FROM paying ORDER BY (customer_id=(SELECT customer_id FROM public.jobs WHERE id=p_job_id)) DESC,
+    (customer_id IN (SELECT customer_id FROM job_payers)) DESC,customer_id LIMIT 1
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_extra_payer(uuid,uuid,date) FROM PUBLIC,anon,authenticated,service_role;
 
@@ -766,7 +793,7 @@ AS $function$
 DECLARE
   v_actor uuid := auth.uid(); v_job public.jobs%ROWTYPE; v_existing public.job_applied_records%ROWTYPE;
   v_fingerprint text; v_replay jsonb; v_result jsonb; v_record_id uuid; v_field_id uuid;
-  v_start timestamptz; v_end timestamptz; v_spray_date date; v_acres numeric;
+  v_start timestamptz; v_end timestamptz; v_spray_date date; v_acres numeric; v_acres_left numeric;
   v_field_note text; v_extra boolean := false; v_added_under uuid;
   v_segments jsonb; v_segment jsonb; v_load_id uuid; v_revision uuid; v_observed uuid;
   v_segment_acres numeric; v_segment_total numeric := 0; v_application_record_field_id uuid;
@@ -803,6 +830,9 @@ BEGIN
       WHERE p.id=(p_pass->>'applicator_id')::uuid AND p.role='applicator' AND p.is_active) THEN
     RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_INVALID: Choose an active applicator for the pass.';
   END IF;
+  IF NOT public._field_work_is_office(v_actor) AND (p_pass->>'applicator_id')::uuid IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_SCOPE: You can only save work under your own applicator name.';
+  END IF;
   IF NULLIF(p_pass->>'vehicle_id','') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.vehicles v
       WHERE v.id=(p_pass->>'vehicle_id')::uuid AND v.status='active') THEN
     RAISE EXCEPTION 'FIELD_PASS_RIG_INVALID: Choose an active rig for the pass.';
@@ -810,10 +840,12 @@ BEGIN
   v_spray_date := (v_start AT TIME ZONE 'America/Chicago')::date;
   v_field_id := NULLIF(p_pass->>'field_id','')::uuid;
   v_field_note := NULLIF(btrim(p_pass->>'extra_field_note'),'');
-  v_acres := COALESCE(NULLIF(p_pass->>'applied_acres','')::numeric, 0);
-  IF v_acres < 0 OR v_acres::text IN ('NaN','Infinity','-Infinity') THEN
+  v_acres := COALESCE(public._field_work_parse_finite_numeric(NULLIF(p_pass->>'applied_acres','')), 0);
+  v_acres_left := public._field_work_parse_finite_numeric(NULLIF(p_pass->>'acres_left',''));
+  IF v_acres < 0 THEN
     RAISE EXCEPTION 'FIELD_PASS_ACRES_INVALID: Applied acres must be zero or greater.';
   END IF;
+  IF v_acres_left < 0 THEN RAISE EXCEPTION 'FIELD_PASS_ACRES_INVALID: Acres left must be zero or greater.'; END IF;
   v_segments := COALESCE(p_pass->'segments','[]'::jsonb);
   IF jsonb_typeof(v_segments) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'FIELD_PASS_SEGMENTS_INVALID: Segments must be a JSON array.'; END IF;
   IF p_pass ? 'rup_values' AND jsonb_typeof(p_pass->'rup_values') IS DISTINCT FROM 'array' THEN
@@ -849,7 +881,7 @@ BEGIN
   IF p_record_id IS NOT NULL THEN
     SELECT r.* INTO v_existing FROM public.job_applied_records r WHERE r.id = p_record_id AND r.job_id = p_job_id FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
-    IF v_existing.entry_version <> p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed on another device. Reload it.'; END IF;
+    IF v_existing.entry_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed on another device. Reload it.'; END IF;
     IF NOT public._field_work_is_office(v_actor) AND v_existing.created_by IS DISTINCT FROM v_actor
        AND v_existing.applicator_id IS DISTINCT FROM v_actor THEN
       RAISE EXCEPTION 'FIELD_PASS_EDITOR: Only the office, entry creator, or named applicator can edit this pass.';
@@ -884,7 +916,7 @@ BEGIN
     v_load_id := NULLIF(v_segment->>'load_id','')::uuid;
     v_revision := NULLIF(v_segment->>'sprayed_revision_id','')::uuid;
     v_observed := NULLIF(v_segment->>'observed_revision_id','')::uuid;
-    v_segment_acres := NULLIF(v_segment->>'applied_acres','')::numeric;
+    v_segment_acres := public._field_work_parse_finite_numeric(NULLIF(v_segment->>'applied_acres',''));
     IF v_load_id IS NULL OR v_revision IS NULL OR v_observed IS NULL OR v_segment_acres IS NULL OR v_segment_acres <= 0 THEN
       RAISE EXCEPTION 'FIELD_PASS_SEGMENT_INVALID: Each load segment needs a load, revision, observed revision, and positive acres.';
     END IF;
@@ -952,7 +984,7 @@ BEGIN
     extra_field_note,extra_added_under_customer_id,acres_left,resume_note,rup_values)
   VALUES (v_record_id,v_field_id,v_acres,v_extra,v_field_note,
     CASE WHEN v_extra THEN COALESCE(v_added_under,v_job.customer_id) END,
-    NULLIF(p_pass->>'acres_left','')::numeric,NULLIF(p_pass->>'resume_note',''),COALESCE(p_pass->'rup_values','[]'::jsonb))
+    v_acres_left,NULLIF(p_pass->>'resume_note',''),COALESCE(p_pass->'rup_values','[]'::jsonb))
   RETURNING id INTO v_application_record_field_id;
   INSERT INTO public.job_applied_record_segments(record_field_id,load_id,sprayed_revision_id,applied_acres)
   SELECT v_application_record_field_id,NULLIF(s->>'load_id','')::uuid,NULLIF(s->>'sprayed_revision_id','')::uuid,
@@ -984,8 +1016,8 @@ BEGIN
        OR v_gauge_load.leftover_recorded_revision_id IS NOT DISTINCT FROM v_observed THEN
       RAISE EXCEPTION 'FIELD_LOAD_CHANGED: This load changed. Reload its current mix before recording the gauge.';
     END IF;
-    v_segment_acres := NULLIF(p_load_finished->>'leftover_gallons','')::numeric;
-    IF v_segment_acres IS NULL OR v_segment_acres < 0 OR v_segment_acres::text IN ('NaN','Infinity','-Infinity')
+    v_segment_acres := public._field_work_parse_finite_numeric(NULLIF(p_load_finished->>'leftover_gallons',''));
+    IF v_segment_acres IS NULL OR v_segment_acres < 0
        OR p_load_finished->>'disposition' NOT IN ('ran_dry','carried','to_tote','none') THEN
       RAISE EXCEPTION 'FIELD_LOAD_LEFTOVER_INVALID: Enter a valid leftover amount and disposition.';
     END IF;
@@ -1080,7 +1112,7 @@ BEGIN
   PERFORM 1 FROM public.job_applied_records WHERE id=p_record_id AND job_id=v_job_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
   SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
-  IF v_version<>p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before reviewing.'; END IF;
+  IF v_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before reviewing.'; END IF;
   PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
   UPDATE public.job_applied_records SET review_decision=CASE WHEN p_decision='clear' THEN NULL ELSE p_decision END,
     review_by=CASE WHEN p_decision='clear' THEN NULL ELSE v_actor END,
@@ -1109,7 +1141,8 @@ BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before linking this pass.'; END IF;
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_LINK_ROLE: Only the office can link a note-only pass to a field.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
-  SELECT r.job_id,r.spray_date INTO v_job_id,v_date FROM public.job_applied_records r WHERE r.id=p_record_id;
+  SELECT r.job_id,COALESCE(r.spray_date,r.application_date) INTO v_job_id,v_date
+    FROM public.job_applied_records r WHERE r.id=p_record_id;
   IF v_job_id IS NULL THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
   v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'record_id',p_record_id,'field_id',p_field_id,'expected_version',p_expected_version));
@@ -1123,7 +1156,7 @@ BEGIN
   PERFORM 1 FROM public.job_applied_records WHERE id=p_record_id AND job_id=v_job_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
   SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
-  IF v_version<>p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before linking.'; END IF;
+  IF v_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before linking.'; END IF;
   IF EXISTS (SELECT 1 FROM public.job_applied_record_fields WHERE application_record_id=p_record_id AND field_id IS NOT NULL) THEN
     RAISE EXCEPTION 'FIELD_PASS_ALREADY_LINKED: This pass already names a field.';
   END IF;
@@ -1131,7 +1164,7 @@ BEGIN
   v_extra:=NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=v_job_id AND field_id=p_field_id);
   IF v_extra THEN
     -- Office linking is deliberate and may choose any field; eligibility applies only to crew attachment.
-    v_customer:=v_job.customer_id;
+    v_customer:=public._field_work_extra_payer(v_job_id,p_field_id,v_date);
   END IF;
   PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
   UPDATE public.job_applied_record_fields SET field_id=p_field_id,extra_field=v_extra,
@@ -1158,7 +1191,7 @@ BEGIN
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can close reported acres.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
   IF p_acres IS NULL OR p_acres<0 OR p_acres::text IN ('NaN','Infinity','-Infinity') OR NULLIF(btrim(p_reason),'') IS NULL THEN
-    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_INVALID: Enter non-negative acres and a reason.';
+    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_INVALID: Enter finite non-negative acres and a reason.';
   END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   IF NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=p_job_id AND field_id=p_field_id)
@@ -1243,9 +1276,9 @@ AS $function$
     SELECT s.record_field_id,i.product_id,i.product_name,i.input_unit,i.rate_unit,
            i.source_vendor_id,i.source_vendor_name,i.source_customer_supplied,p.is_rup,
            p.epa_registration,l.id AS load_id,s.applied_acres,
-           CASE WHEN pa.carrier_rate_gpa>0 THEN i.input_amount /
-                  NULLIF((l.finished_gallons+l.carried_in_gallons)/pa.carrier_rate_gpa,0)
-                ELSE i.rate_per_acre END AS rate_per_acre
+           COALESCE(i.input_amount /
+                  NULLIF((l.finished_gallons+l.carried_in_gallons)/NULLIF(pa.carrier_rate_gpa,0),0),
+             i.rate_per_acre) AS rate_per_acre
       FROM pass pa JOIN public.job_applied_record_fields f ON f.application_record_id=pa.id
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
       JOIN public.field_loads l ON l.id=s.load_id
@@ -1338,7 +1371,10 @@ BEGIN
   FOR v_record IN SELECT r.id,r.applicator_id,r.vehicle_id,r.spray_date,r.application_date,r.start_at,r.end_at,
         r.notes,r.applied_acres,r.start_weather_time,r.start_temp_f,r.start_wind_direction,r.start_wind_mph,r.start_humidity_pct,
         r.end_weather_time,r.end_temp_f,r.end_wind_direction,r.end_wind_mph,r.end_humidity_pct,
-        f.field_id,f.rup_values,f.applied_acres AS field_acres
+        f.field_id,f.rup_values,f.applied_acres AS field_acres,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('member_id',c.member_id,'member_name',c.member_name_snapshot,
+          'crew_id',c.crew_id_snapshot,'crew_name',c.crew_name_snapshot) ORDER BY c.member_name_snapshot,c.member_id)
+          FROM public.job_applied_record_crew c WHERE c.application_record_id=r.id),'[]'::jsonb) AS crew_members
       FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
      WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
      ORDER BY r.start_at,r.id
@@ -1347,7 +1383,7 @@ BEGIN
     v_record_number:=public.next_application_record_number();
     INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,applicator_id,field_id,
       application_date,application_time,product_data,total_acres,total_volume,total_volume_unit,vehicle_id,
-      weather_conditions,notes,season,created_by,stock_deducted,job_applied_record_id,start_at,end_at,rup_values)
+      weather_conditions,crew_members,notes,season,created_by,stock_deducted,job_applied_record_id,start_at,end_at,rup_values)
     VALUES(v_record_number,'job',p_job_id,v_job.customer_id,v_record.applicator_id,v_record.field_id,
       COALESCE(v_record.spray_date,v_record.application_date),(v_record.start_at AT TIME ZONE 'America/Chicago')::time,
       public._field_work_pass_products(v_record.id),v_record.field_acres,NULL,NULL,v_record.vehicle_id,
@@ -1355,7 +1391,7 @@ BEGIN
         'wind_direction',v_record.start_wind_direction,'wind_mph',v_record.start_wind_mph,'humidity_pct',v_record.start_humidity_pct),
         'end',jsonb_build_object('time',v_record.end_weather_time,'temperature_f',v_record.end_temp_f,
         'wind_direction',v_record.end_wind_direction,'wind_mph',v_record.end_wind_mph,'humidity_pct',v_record.end_humidity_pct)),
-      v_record.notes,v_job.season,v_actor,false,v_record.id,v_record.start_at,v_record.end_at,v_record.rup_values)
+      v_record.crew_members,v_record.notes,v_job.season,v_actor,false,v_record.id,v_record.start_at,v_record.end_at,v_record.rup_values)
     RETURNING id INTO v_app_record_id;
     INSERT INTO public.application_record_fields(application_record_id,field_id,acres,sort_order)
       VALUES(v_app_record_id,v_record.field_id,v_record.field_acres,0);
@@ -1554,6 +1590,10 @@ BEGIN
       FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
       LEFT JOIN public.fields fld ON fld.id=f.field_id WHERE r.job_id=v_job.id),'[]'::jsonb),
     'close_blockers',COALESCE((SELECT jsonb_agg(msg) FROM (VALUES
+      (CASE WHEN COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r
+        JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed'),0)<=0
+        THEN 'There are no active sprayed acres. Use Ended unsprayed to finish the job.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=v_job.id AND NOT EXISTS(
         SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
          WHERE r.job_id=v_job.id AND f.field_id=jf.field_id AND r.review_decision IS DISTINCT FROM 'removed')
@@ -1604,14 +1644,23 @@ BEGIN
   IF v_job.status IN ('completed','invoiced') THEN
     SELECT COALESCE(jsonb_agg(jsonb_build_object('application_record_id',ar.id,'record_number',ar.record_number,
       'field_id',ar.field_id,'application_date',ar.application_date,'applicator_id',ar.applicator_id,'vehicle_id',ar.vehicle_id,
-      'start_at',ar.start_at,'end_at',ar.end_at,'total_acres',ar.total_acres,'product_data',ar.product_data,'rup_values',ar.rup_values)
+      'start_at',ar.start_at,'end_at',ar.end_at,'total_acres',ar.total_acres,'product_data',ar.product_data,
+      'weather_conditions',ar.weather_conditions,'crew_members',ar.crew_members,'rup_values',ar.rup_values)
       ORDER BY ar.application_date,ar.id),'[]'::jsonb) INTO v_result FROM public.application_records ar
       WHERE ar.source_type='job' AND ar.source_id=p_job_id AND ar.field_id=p_field_id;
   ELSE
     SELECT COALESCE(jsonb_agg(jsonb_build_object('record_id',r.id,'field_id',f.field_id,
       'application_date',COALESCE(r.spray_date,r.application_date),'start_at',r.start_at,'end_at',r.end_at,
       'applicator_id',r.applicator_id,'vehicle_id',r.vehicle_id,'acres',f.applied_acres,
-      'product_data',public._field_work_pass_products(r.id),'rup_values',f.rup_values) ORDER BY r.start_at,r.id),'[]'::jsonb)
+      'product_data',public._field_work_pass_products(r.id),
+      'weather_conditions',jsonb_build_object('start',jsonb_build_object('time',r.start_weather_time,'temperature_f',r.start_temp_f,
+        'wind_direction',r.start_wind_direction,'wind_mph',r.start_wind_mph,'humidity_pct',r.start_humidity_pct),
+        'end',jsonb_build_object('time',r.end_weather_time,'temperature_f',r.end_temp_f,'wind_direction',r.end_wind_direction,
+          'wind_mph',r.end_wind_mph,'humidity_pct',r.end_humidity_pct)),
+      'crew_members',COALESCE((SELECT jsonb_agg(jsonb_build_object('member_id',c.member_id,'member_name',c.member_name_snapshot,
+        'crew_id',c.crew_id_snapshot,'crew_name',c.crew_name_snapshot) ORDER BY c.member_name_snapshot,c.member_id)
+        FROM public.job_applied_record_crew c WHERE c.application_record_id=r.id),'[]'::jsonb),
+      'rup_values',f.rup_values) ORDER BY r.start_at,r.id),'[]'::jsonb)
       INTO v_result FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
       WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0;
   END IF;

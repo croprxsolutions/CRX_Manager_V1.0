@@ -1,23 +1,25 @@
 #!/usr/bin/env node
 // Usage: npm run known-issues-queue [-- --json] [--offline]
 // Read-only work queue for the known-issues orchestrator (docs/loops/known-issues-orchestrator.md).
-// Sorts every docs/manual/known-issues.d/ entry into WORK (a worker agent may fix it) or a
-// named skip, so the lane rules are decided by code, not remembered. It never edits, pushes
-// or merges. Items in the curated docs/manual/KNOWN_ISSUES.md are out of scope here.
-import { readFileSync, readdirSync } from "node:fs";
+// Sorts every docs/manual/known-issues.d/ entry on origin/staging into WORK (a worker agent may
+// fix it) or a named skip, so the lane rules are decided by code, not remembered. When unsure it
+// skips: a wrong skip costs a look, a wrong WORK costs a PR in someone else's lane. It never
+// edits, pushes or merges. Items in the curated docs/manual/KNOWN_ISSUES.md are out of scope.
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DIR = "docs/manual/known-issues.d";
+const REF = "origin/staging";
 const SEVERITY_RANK = { HIGH: 0, MED: 1, LOW: 2 };
 
 // Taha owns quotes, bookings, purchasing holds and chemical invoices/billing to 2026-12-15
 // (AGENTS.md, Taha's lanes). Field/job/blend billing is Mason's and stays workable.
-// Quotes, bookings and the like are Taha's even when the entry also mentions a field.
+// These words anywhere in the entry put it in Taha's lane, even beside a field word.
 const TAHA_ONLY = /\b(quote|booking|purchas|prepay|chemical invoice|returned check|bounced check|order edit|commission)/i;
 const BILLING = /\b(invoice|billing)/i;
 const MASON_FIELD_WORK = /\b(field|job|blend|application|applicator|spray)/i;
+const WAITS_ON_MASON = /\bmason('s)? (decision|call|to decide|will fix)|\b(waits?|waiting|awaits?|awaiting) (on |for )?(a |an )?(mason|owner|decision)|needs mason|owner decision|decision (is )?pending/i;
+const NOT_CODE = /roll ?out|goes live|production hold|release hold|pilot owner/i;
 
 function field(text, label) {
   // One line only, up to the next bold label: some entries run straight into their body text.
@@ -27,26 +29,26 @@ function field(text, label) {
 
 export function parseEntry(name, text) {
   const title = (text.match(/^##\s+(?:\d{4}-\d{2}-\d{2}\s+[—-]\s+)?(.+)$/m) || [, name])[1].trim();
-  const severityText = field(text, "Severity");
-  const severity = (severityText.match(/\b(HIGH|MED|LOW)\b/i) || [, "LOW"])[1].toUpperCase();
-  // An unrecognised or missing status is kept as-is so classify() skips it instead of guessing OPEN.
+  // Unknown severity sorts as HIGH so it is looked at first, never buried.
+  const sev = (field(text, "Severity").match(/^\W*(HIGH|MED(?:IUM)?|LOW)\b/i) || [, "HIGH"])[1].toUpperCase();
+  // Status is its FIRST word; anything else is kept so classify() skips it instead of guessing.
   const statusText = field(text, "Status");
-  const status = (statusText.match(/\b(OPEN|PARTIAL|UNVERIFIED|ACCEPTED|FIXED)\b/i) || [, statusText || "MISSING"])[1].toUpperCase();
-  return { file: `${DIR}/${name}`, slug: name.replace(/\.md$/, ""), title, severity, status,
-    area: field(text, "Area"), owner: field(text, "Owner") };
+  const status = (statusText.match(/^\W*(OPEN|PARTIAL|UNVERIFIED|ACCEPTED|FIXED)\b/i) || [, statusText || "MISSING"])[1].toUpperCase();
+  return { file: `${DIR}/${name}`, slug: name.replace(/\.md$/, ""), title, severity: sev.startsWith("MED") ? "MED" : sev,
+    status, statusText, area: field(text, "Area"), owner: field(text, "Owner"), text };
 }
 
 // Returns { lane: "WORK" | "SKIP", reason } for one parsed entry.
 export function classify(entry, inFlightPrs = []) {
-  const { status, owner, area, title } = entry;
+  const { status, statusText = "", owner, area, title, text = "" } = entry;
   if (status === "FIXED") return { lane: "SKIP", reason: "already fixed; its file should be deleted by the fixing PR" };
   if (status === "ACCEPTED") return { lane: "SKIP", reason: "accepted as-is" };
   if (!["OPEN", "PARTIAL", "UNVERIFIED"].includes(status)) return { lane: "SKIP", reason: `status not recognised (${status}); fix the entry` };
-  if (/^taha\b/i.test(owner)) return { lane: "SKIP", reason: "Taha owns it" };
+  if (/\btaha\b(?! review)/i.test(owner)) return { lane: "SKIP", reason: "Taha owns it" };
   const topic = `${title} ${area}`;
-  if (TAHA_ONLY.test(topic) || (BILLING.test(topic) && !MASON_FIELD_WORK.test(topic))) return { lane: "SKIP", reason: "Taha's lane (quotes/bookings/billing) until 2026-12-15" };
-  if (/decision|accepted|will fix|handoff from mason|^mason$/i.test(owner)) return { lane: "SKIP", reason: `waits on Mason (owner: ${owner})` };
-  if (/roll ?out|goes live|production hold|release hold|pilot owner/i.test(`${topic} ${owner}`)) return { lane: "SKIP", reason: "release, rollout or pilot step, not a code fix" };
+  if (TAHA_ONLY.test(`${topic}\n${text}`) || (BILLING.test(topic) && !MASON_FIELD_WORK.test(topic))) return { lane: "SKIP", reason: "Taha's lane (quotes/bookings/billing) until 2026-12-15" };
+  if (/decision|accepted|will fix|handoff from mason|^mason$/i.test(owner) || WAITS_ON_MASON.test(`${statusText}\n${text}`)) return { lane: "SKIP", reason: `waits on a Mason decision (owner: ${owner || "none"})` };
+  if (NOT_CODE.test(`${topic} ${owner} ${statusText}`)) return { lane: "SKIP", reason: "release, rollout or pilot step, not a code fix" };
   if (status === "UNVERIFIED") return { lane: "SKIP", reason: "a live check to watch, not a code fix" };
   if (inFlightPrs.length) return { lane: "SKIP", reason: `already in PR ${inFlightPrs.map((n) => `#${n}`).join(", ")}` };
   return { lane: "WORK", reason: "" };
@@ -57,14 +59,27 @@ export function inFlight(entry, prs) {
     || `${pr.title}\n${pr.body}`.includes(entry.slug)).map((pr) => pr.number);
 }
 
+function run(cmd, args) {
+  const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed: ${r.stderr}`);
+  return r.stdout;
+}
+
 const PR_LIMIT = 1000;
 function openPrs() {
-  const r = spawnSync("gh", ["pr", "list", "--state", "open", "--limit", String(PR_LIMIT), "--json", "number,title,body,files"], { encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`gh pr list failed (rerun with --offline to skip the in-flight check): ${r.stderr}`);
-  const prs = JSON.parse(r.stdout);
+  const prs = JSON.parse(run("gh", ["pr", "list", "--state", "open", "--limit", String(PR_LIMIT), "--json", "number,title,body,files"]));
   // A full page may hide more open PRs, so the in-flight check would be incomplete: refuse.
   if (prs.length >= PR_LIMIT) throw new Error(`${prs.length} open PRs hit the ${PR_LIMIT} limit; in-flight check incomplete`);
   return prs;
+}
+
+// Read the entries from freshly fetched origin/staging, not the checkout: a PR that merged
+// and deleted an entry must not have it reappear as WORK from a stale working tree.
+function stagingEntries() {
+  run("git", ["fetch", "-q", "origin", "staging"]);
+  return run("git", ["ls-tree", "--name-only", `${REF}:${DIR}`]).split("\n")
+    .filter((n) => n.endsWith(".md") && n !== "README.md")
+    .map((n) => parseEntry(n, run("git", ["show", `${REF}:${DIR}/${n}`])));
 }
 
 export function buildQueue(entries, prs) {
@@ -75,14 +90,12 @@ export function buildQueue(entries, prs) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);
-  const entries = readdirSync(DIR).filter((n) => n.endsWith(".md") && n !== "README.md")
-    .map((n) => parseEntry(n, readFileSync(join(DIR, n), "utf8")));
-  const queue = buildQueue(entries, args.includes("--offline") ? [] : openPrs());
+  const queue = buildQueue(stagingEntries(), args.includes("--offline") ? [] : openPrs());
   if (args.includes("--json")) {
-    console.log(JSON.stringify(queue, null, 2));
+    console.log(JSON.stringify(queue.map(({ text, ...q }) => q), null, 2));
   } else {
     const work = queue.filter((q) => q.lane === "WORK");
-    console.log(`WORK (${work.length}), highest severity first:`);
+    console.log(`Read from ${REF}. WORK (${work.length}), highest severity first:`);
     for (const q of work) console.log(`  [${q.severity}] ${q.slug} — ${q.title}`);
     console.log(`\nSKIPPED (${queue.length - work.length}):`);
     for (const q of queue.filter((x) => x.lane === "SKIP")) console.log(`  ${q.slug} — ${q.reason}`);

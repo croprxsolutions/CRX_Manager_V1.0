@@ -22,6 +22,16 @@ assert.equal(lane(entry("**Severity:** LOW. **Area:** Quote Builder field pricin
 assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** BLOCKED.")), "SKIP");
 assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps.")), "SKIP");
 assert.equal(entry("**Severity:** High. **Area:** Maps. **Status:** OPEN.").severity, "HIGH");
+assert.equal(entry("**Severity:** MEDIUM. **Area:** Maps. **Status:** OPEN.").severity, "MED");
+assert.equal(entry("**Severity:** odd. **Area:** Maps. **Status:** OPEN.").severity, "HIGH");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** NOT FIXED.")), "SKIP");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN, awaiting a decision.")), "SKIP");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN.", "Assigned to Taha")), "SKIP");
+// Body text counts: a hidden purchasing topic or a pending Mason decision skips it.
+const withBody = (body) => parseEntry("x.md", `## T\n\n**Severity:** LOW. **Area:** Orders. **Status:** OPEN.\n**Owner:** unassigned.\n\n${body}\n`);
+assert.equal(lane(withBody("The purchasing hold breaks here.")), "SKIP");
+assert.equal(lane(withBody("Waiting on Mason's decision before building.")), "SKIP");
+assert.equal(lane(withBody("A plain map bug.")), "WORK");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Field Setup. **Status:** PARTIAL.", "Mason decision")), "SKIP");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Vehicles. **Status:** OPEN.", "Claude, at the rollout handoff from Mason")), "SKIP");
 assert.equal(lane(open, [2900]), "SKIP");

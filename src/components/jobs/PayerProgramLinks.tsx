@@ -34,9 +34,12 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, onAccessDenied, refre
   const { toast } = useToast();
   const { getKeyFor, resetKeyFor } = useIdempotencyKey('set_job_payer_program_link', actorId);
   const [saving, setSaving] = useState(false);
-  const [selected, setSelected] = useState(link.section_id ?? '');
+  const savedSelection = link.section_id ?? '';
+  const [draftSelection, setDraftSelection] = useState(savedSelection);
+  const selected = draftSelection === '' || link.options.some((option) => option.id === draftSelection)
+    ? draftSelection : savedSelection;
   const invalid = link.section_id !== null && !link.options.some((option) => option.id === link.section_id);
-  const changed = selected !== (link.section_id ?? '');
+  const changed = selected !== savedSelection;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -66,7 +69,7 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, onAccessDenied, refre
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_PLAN_UNAVAILABLE)
         || hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_JOB_UNAVAILABLE)) {
         resetKeyFor(intent);
-        setSelected(link.section_id ?? '');
+        setDraftSelection(savedSelection);
         toast('warning', ownerOnly
           ? 'Only the rep responsible for this job or an admin can change this plan link.'
           : 'This plan or job changed. Check the refreshed choices and try again.');
@@ -92,7 +95,7 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, onAccessDenied, refre
         Only the rep responsible for this job or an admin can change this plan link.
       </p>}
       <div className="flex flex-wrap items-center gap-2">
-        <select id={inputId} value={selected} onChange={(event) => setSelected(event.target.value)}
+        <select id={inputId} value={selected} onChange={(event) => setDraftSelection(event.target.value)}
           disabled={!link.can_edit || saving || refreshing} className="min-h-11 max-w-full rounded-lg border border-gray-300 bg-white px-3 text-base text-nav-dark focus-visible:ring-2 focus-visible:ring-crx-green">
           <option value="">No plan linked</option>
           {invalid && <option value={link.section_id ?? ''} disabled>Inactive saved link</option>}

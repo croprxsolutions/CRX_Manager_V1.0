@@ -61,6 +61,18 @@ describe('paying-farm plan picker', () => {
     expect(captureException).not.toHaveBeenCalled();
   });
 
+  it('discards a draft choice no longer available after refresh', async () => {
+    rpc.mockResolvedValueOnce(loadedLink())
+      .mockResolvedValueOnce(loadedLink({ ...link, options: link.options.slice(0, 1) }));
+    render(<PayerProgramLinks jobId="job" actorId="actor" />);
+    const picker = await screen.findByRole('combobox', { name: 'Paying Farm · North Field' });
+    fireEvent.change(picker, { target: { value: 'other' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh plans' })));
+
+    expect(picker).toHaveValue('saved');
+    expect(screen.getByRole('button', { name: 'Save plan link' })).toBeDisabled();
+  });
+
   it('hides the saved choices if access is revoked during a save', async () => {
     await tryOtherPlan('PAYER_PROGRAM_ACCESS_DENIED');
 

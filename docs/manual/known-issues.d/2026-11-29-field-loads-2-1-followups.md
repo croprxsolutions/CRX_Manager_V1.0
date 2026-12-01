@@ -82,3 +82,17 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 
 - **Fixed here (HIGH):** a sales rep could file another salesperson's approved batch blend ticket as an application record (which then locks that ticket). The batch path now applies the invoice rule from `20261015130000`: a rep files only their own or an unassigned ticket; admins are unrestricted. Proof case `R7-rep-own-ticket`.
 - **Pre-existing, follow-up:** the deployed `at_completion` path (`_create_app_record_from_bt_replay_impl_20261015`) still admits any admin or sales rep with no own-name test. Not changed here, because it is the deployed body this PR pins.
+
+## Sol round 8 (2026-12-01, head 9ec78332d)
+
+- **Fixed here (HIGH):** the batch filing path now refuses a deleted blend ticket (`BLEND_TICKET_DELETED`), like the base writer. Proof case `R8-deleted-ticket`.
+- **Fixed here (HIGH):** a batch job with sprayed acres recorded can no longer be cancelled or deleted before its load is entered (`JOB_HAS_SPRAYED_ACRES`). Mason chose to block (2026-12-01). Proof case `R8-sprayed-cancel`.
+- **Fixed here (LOW):** the migration doc now names the three-argument Undo Filing RPC and its browser caller.
+- Most MED/LOW notes repeat the items above. New ones, all switch-on or later-slice work:
+  - a source-aware batch job save has no rep ownership check (the current screen does not send the batch-save marker), slice 2.3+
+  - Filing and Undo Filing take the ticket and job locks in opposite orders, so a simultaneous pair can fail one side and need a retry; nothing half-commits
+  - an Undo Filing whose reply was lost before deploy cannot replay its old key after deploy (intent mismatch; the record is already removed)
+  - batch filing does not repeat the same-customer stock check when a job's customer changed after the ticket was linked (needs a source-aware job edit)
+  - the mixer picker reports acres left without subtracting Applied Info acres (slice 2.2)
+  - the blend-ticket warning can check a stale job if the ticket is relinked after the screen loads
+  - the stock ledger and load inputs check revision and load IDs separately, not as a pair (no writer sends a mismatched pair today)

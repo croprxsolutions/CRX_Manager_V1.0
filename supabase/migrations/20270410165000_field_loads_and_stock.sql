@@ -2046,6 +2046,14 @@ BEGIN
      AND EXISTS (SELECT 1 FROM public.field_load_jobs lj WHERE lj.job_id = OLD.id) THEN
     RAISE EXCEPTION 'JOB_HAS_FIELD_LOAD: this job is linked to a field load; it cannot be cancelled or deleted';
   END IF;
+  -- Sol r8 HIGH: sprayed acres on a batch job mean product left before its load was entered.
+  IF ((NEW.status = 'cancelled' AND OLD.status IS DISTINCT FROM 'cancelled')
+      OR (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL))
+     AND OLD.stock_path = 'batch'
+     AND (COALESCE(OLD.applied_acres, 0) > 0
+          OR EXISTS (SELECT 1 FROM public.job_applied_records r WHERE r.job_id = OLD.id AND r.applied_acres > 0)) THEN
+    RAISE EXCEPTION 'JOB_HAS_SPRAYED_ACRES: this batch job has sprayed acres recorded; enter its load instead of cancelling or deleting it';
+  END IF;
   RETURN NEW;
 END;
 $function$;
@@ -2211,6 +2219,10 @@ BEGIN
   IF v_ticket.salesman_id IS NOT NULL AND v_ticket.salesman_id IS DISTINCT FROM v_actor
      AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = v_actor AND p.is_active AND p.role = 'admin') THEN
     RAISE EXCEPTION 'SALESMAN_SCOPE_DENIED: this blend ticket belongs to another salesperson';
+  END IF;
+  -- Sol r8 HIGH: same deleted-ticket refusal as the base writer (20270410150000).
+  IF v_ticket.deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'BLEND_TICKET_DELETED: blend ticket % was deleted; nothing was filed', p_blend_ticket_id;
   END IF;
   IF v_ticket.review_status <> 'approved' THEN
     RAISE EXCEPTION 'Blend ticket must be approved. Current status: %', v_ticket.review_status;

@@ -1543,6 +1543,41 @@ try {
     'a rep with jobs access is refused SALESMAN_SCOPE_DENIED on a ticket naming another salesperson and no record is written; an admin can still file it',
     `refusal=${otherRepRefusal.slice(0,100)}; rep_records=${otherRepRecords}; admin=${otherRepAdmin.slice(0,60)}`,
     otherRepRefusal.includes('SALESMAN_SCOPE_DENIED') && otherRepRecords === '0' && otherRepAdmin.startsWith('['));
+  // Sol r8 HIGH: a soft-deleted approved batch ticket is never filed, even from an old link.
+  const deletedTicket = u('7f5');
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    INSERT INTO public.blend_tickets (id,ticket_number,uploaded_by,customer_id,status,review_status,ticket_date,job_id,applicator_name,total_acres,total_volume,total_volume_unit,deleted_at)
+      VALUES ('${deletedTicket}','FL21-BT-R8-DELETED','${USERS.admin}','${C.customer}','completed','approved',current_date,'${C.blendBatch}','[UNDO] Applicator',1,3,'gal',now());
+    INSERT INTO public.blend_ticket_products (blend_ticket_id,product_id,product_name,quantity,unit,sequence_order)
+      VALUES ('${deletedTicket}','${C.liquid}','[UNDO] Liquid Proof',3,'gal',0);
+    COMMIT;`);
+  const deletedTicketRefusal = refused(attempt(USERS.admin,
+    `${refuse(`PERFORM public.create_application_record_from_blend_ticket('${deletedTicket}'::uuid,'${USERS.admin}'::uuid,'field-r8-deleted-ticket')`)} v:=t;`),
+    'admin files a deleted batch ticket', 'BLEND_TICKET_DELETED');
+  const deletedTicketRecords = scalar(`SELECT count(*) FROM public.application_records WHERE source_type='blend_ticket' AND source_id='${deletedTicket}';`);
+  recordCase('R8-deleted-ticket', 'a deleted batch blend ticket cannot be filed',
+    'the batch branch refuses BLEND_TICKET_DELETED and writes no application record',
+    `refusal=${deletedTicketRefusal.slice(0,100)}; records=${deletedTicketRecords}`,
+    deletedTicketRefusal.includes('BLEND_TICKET_DELETED') && deletedTicketRecords === '0');
+
+  // Sol r8 HIGH: a batch job with sprayed acres and no load cannot be cancelled or deleted.
+  const sprayedJob = u('7f6');
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    INSERT INTO public.jobs (id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,created_by,stock_path)
+      VALUES ('${sprayedJob}','FL21-R8-SPRAYED','${C.customer}',current_date,'in_progress','${USERS.applicator}','${C.vehicle}',100,'${USERS.admin}','batch');
+    INSERT INTO public.job_applied_records (job_id,application_date,applied_acres) VALUES ('${sprayedJob}',current_date,20);
+    COMMIT;`);
+  const sprayedCancel = refused(attempt(USERS.admin,
+    `${refuseAsOwner(`UPDATE public.jobs SET status='cancelled' WHERE id='${sprayedJob}'`)} v:=t;`),
+    'cancel a batch job with sprayed acres', 'JOB_HAS_SPRAYED_ACRES');
+  const sprayedDelete = refused(attempt(USERS.admin,
+    `${refuseAsOwner(`UPDATE public.jobs SET deleted_at=now() WHERE id='${sprayedJob}'`)} v:=t;`),
+    'delete a batch job with sprayed acres', 'JOB_HAS_SPRAYED_ACRES');
+  const sprayedJobState = scalar(`SELECT status || ':' || (deleted_at IS NULL)::text FROM public.jobs WHERE id='${sprayedJob}';`);
+  recordCase('R8-sprayed-cancel', 'a batch job with sprayed acres cannot be cancelled or deleted before its load',
+    'cancel and soft-delete both refuse JOB_HAS_SPRAYED_ACRES and the job stays open; a zero-acre unloaded batch job still cancels (R12)',
+    `cancel=${sprayedCancel.slice(0,90)}; delete=${sprayedDelete.slice(0,90)}; state=${sprayedJobState}`,
+    sprayedCancel.includes('JOB_HAS_SPRAYED_ACRES') && sprayedDelete.includes('JOB_HAS_SPRAYED_ACRES') && sprayedJobState === 'in_progress:true');
   const batchLoad = JSON.parse(successful(attempt(USERS.applicator,
     `${asUser(`SELECT ${callConfirm({ load:C.loadBlendBatch, jobs:[C.blendBatch], inputs:[cInput(C.liquid,3,{job_id:C.blendBatch,job_chemical_id:C.lineBlendBatch})], key:'field-blend-load-8', finished:100 })} INTO r;`)} v:=r::text;`,
     { commit: true }), 'batch load between blend records'));

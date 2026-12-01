@@ -356,6 +356,42 @@ describe('FieldSetup — deleting every part of a saved multi-part boundary (KI-
     });
   });
 
+  it('shows the merged part acres after a boundary save, without a reload', async () => {
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByText(/Part 2 of 2/)).toBeInTheDocument();
+    // The server merged the overlap: the parts now measure 30 ac and 35 ac.
+    let saved = false;
+    const base = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((name: string, args: unknown) => {
+      if (name === 'set_field_boundary') saved = true;
+      if (name === 'get_field_polygons' && saved) return Promise.resolve({ data: [{ ...parts[0], acres: 30 }, { ...parts[1], acres: 35 }], error: null });
+      return base(name, args);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete part 2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete section' }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(await screen.findByText(/Part 2 of 2 — 35\.00 ac/)).toBeInTheDocument();
+  });
+
+  it('warns when the parts cannot be re-read after a boundary save', async () => {
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByText(/Part 2 of 2/)).toBeInTheDocument();
+    let saved = false;
+    const base = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((name: string, args: unknown) => {
+      if (name === 'set_field_boundary') saved = true;
+      if (name === 'get_field_polygons' && saved) return Promise.resolve({ data: null, error: { message: 'down' } });
+      return base(name, args);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete part 2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete section' }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('may be out of date')));
+  });
+
   it('never re-saves the old boundary, and says a measured boundary cannot be removed here', async () => {
     const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
     render(<RouterProvider router={router} />);

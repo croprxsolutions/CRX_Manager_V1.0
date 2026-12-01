@@ -77,9 +77,9 @@ BEGIN
   END IF;
   IF to_regprocedure('public.is_office()') IS NULL OR to_regprocedure('public.is_sales_rep()') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'z_orders_fill_salesman_20270125' AND tgrelid = 'public.orders'::regclass
-                     AND tgenabled <> 'D')
+                     AND tgenabled IN ('O', 'A'))
      OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'orders_guard_rep_salesman_20261015' AND tgrelid = 'public.orders'::regclass
-                     AND tgenabled <> 'D') THEN
+                     AND tgenabled IN ('O', 'A')) THEN
     RAISE EXCEPTION 'ORDER_CREATE_REP_PREFLIGHT: the Office role (M8) or the rep triggers (#2771) are missing or disabled';
   END IF;
 END;

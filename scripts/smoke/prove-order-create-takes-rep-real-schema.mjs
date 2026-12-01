@@ -80,9 +80,11 @@ const READ = `v := CASE WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE id = 
 const ordersNamed = (key) => `(SELECT count(*) FROM public.orders WHERE order_name = '[OCR] ${key}')`;
 
 // ORDER_CREATE_REP_RED=1: the round-2 cases report each failure and go on (to show them red on an earlier candidate).
+// A soft failure still fails the run: no PROOF_PASS, exit 1 (Sol r2 MED).
 const soft = process.env.ORDER_CREATE_REP_RED === '1';
+let softFailed = 0;
 const roundTwo = (label, fn) => {
-  try { fn(); console.log(`CASE PASS ${label}`); } catch (e) { if (!soft) throw e; console.log(`CASE FAIL ${label}: ${String(e.message).split('\n')[0]}`); }
+  try { fn(); console.log(`CASE PASS ${label}`); } catch (e) { if (!soft) throw e; softFailed += 1; console.log(`CASE FAIL ${label}: ${String(e.message).split('\n')[0]}`); }
 };
 
 let failed = false;
@@ -105,6 +107,9 @@ try {
   assert.deepEqual(rev.stdout.trim().split(/\r?\n/).filter(Boolean).slice(-3), [OLD_DIRECT, OLD_RUSH, '0'], 'the rollback brings back the old bodies');
   roundTwo('the rollback refuses autocommit', () => { const r = run(reverse); assert.notEqual(r.status, 0); assert.match(r.stderr, /ORDER_CREATE_REP_REVERSE_NOT_IN_TRANSACTION/); });
   roundTwo('the rollback refuses bodies it did not write', () => assert.match(run(`BEGIN;\n${reverse}\nROLLBACK;`).stderr, /ORDER_CREATE_REP_REVERSE_PREFLIGHT/));
+  // Sol r2 MED 5: a rep trigger set to fire only on replicas does not count as there.
+  roundTwo('preflight refuses a replica-only rep trigger', () => assert.match(run(`BEGIN;\nALTER TABLE public.orders ENABLE REPLICA TRIGGER z_orders_fill_salesman_20270125;\n${candidate}\nROLLBACK;`).stderr,
+    /ORDER_CREATE_REP_PREFLIGHT: the Office role \(M8\) or the rep triggers/));
   const applied = run(candidate, ['-1']);
   assert.equal(applied.status, 0, `apply failed:\n${applied.stderr}`);
   const again = run(candidate, ['-1']);
@@ -154,9 +159,13 @@ try {
     /^ok\|IDEMPOTENCY_INTENT_MISMATCH/));
   assert.match(attempt(ADMIN, `${asUser(direct(ADMIN, 'p2', REP2))} ${refuse(direct(ADMIN, 'p2', REP))} v := t || '|' || ${ordersNamed('p2')};`),
     /^ok\|IDEMPOTENCY_INTENT_MISMATCH.*\|1$/, 'the same key with another rep is a different request');
+  // Rush has its own fingerprint (Sol r2 LOW): the same key with another rep is a different request there too.
+  assert.match(attempt(ADMIN, `${asUser(rush(ADMIN, 'p5', REP2))} ${refuse(rush(ADMIN, 'p5', REP))} v := t;`),
+    /^ok\|IDEMPOTENCY_INTENT_MISMATCH/, 'rush: the same key with another rep is a different request');
   assert.match(attempt(OFFICE, `${refuse(`r := public.set_order_salesman('${id('d9')}'::uuid, '${REP2}'::uuid, 1, 'ocr-s1-${RUN}');`)} v := t;`),
     /^ok\|ORDER_REP_ADMIN_ONLY/, 'set_order_salesman stays admin-only');
 
+  assert.equal(softFailed, 0, `${softFailed} round-two case(s) failed`);
   console.log('ORDER_CREATE_TAKES_REP_PROOF_PASS');
 } catch (e) {
   failed = true;

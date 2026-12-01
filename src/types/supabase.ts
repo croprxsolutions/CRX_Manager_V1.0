@@ -485,6 +485,27 @@ export type Database = {
           },
         ]
       }
+      application_record_numbers_retired: {
+        Row: {
+          application_record_id: string
+          record_number: string
+          retired_at: string
+          retired_by: string | null
+        }
+        Insert: {
+          application_record_id: string
+          record_number: string
+          retired_at?: string
+          retired_by?: string | null
+        }
+        Update: {
+          application_record_id?: string
+          record_number?: string
+          retired_at?: string
+          retired_by?: string | null
+        }
+        Relationships: []
+      }
       application_records: {
         Row: {
           application_date: string
@@ -5525,6 +5546,8 @@ export type Database = {
       }
       inventory_transactions: {
         Row: {
+          already_counted: number | null
+          application_record_id: string | null
           created_at: string
           delivery_id: string | null
           from_location: string | null
@@ -5541,6 +5564,8 @@ export type Database = {
           transaction_type: string
         }
         Insert: {
+          already_counted?: number | null
+          application_record_id?: string | null
           created_at?: string
           delivery_id?: string | null
           from_location?: string | null
@@ -5557,6 +5582,8 @@ export type Database = {
           transaction_type: string
         }
         Update: {
+          already_counted?: number | null
+          application_record_id?: string | null
           created_at?: string
           delivery_id?: string | null
           from_location?: string | null
@@ -22127,7 +22154,11 @@ export type Database = {
       }
       retry_failed_notifications: { Args: never; Returns: Json }
       reverse_application_record: {
-        Args: { p_application_record_id: string; p_idempotency_key?: string }
+        Args: {
+          p_application_record_id: string
+          p_expected_source_id?: string
+          p_idempotency_key?: string
+        }
         Returns: Json
       }
       reverse_blend_ticket_approval: {

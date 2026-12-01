@@ -53,6 +53,8 @@
  *  25 remedy    That line removed and all 20 put back on the order line: saved, one line of 20 on its order line (Sol r4
  *               HIGH 4), every phase
  *  26 charge    A charge line naming a product on the order is not refused by the new rule (Sol r4 MED 6), every phase
+ *  27 zero      An old $30.00 order line with a $0 dollar cost (cents snapshot $36.47), its draft at $0: the rep's $31.00 needs
+ *               an admin, judged against the larger of the two costs (final Sol HIGH 1), every phase
  * Case 19 before the candidate (asserted): the rep's $39.00 is refused against today's cost, so the return credits $80.00
  * at the order price; a raise was already credited at the billed price (20270106100000's restore kept its order line).
  * Plus the d8/15 smoke chain (fails before, passes after) and every registered chain covering the invoice save and
@@ -260,14 +262,18 @@ function runAll(phase) {
   const t = (k) => `${phase}-${k}-${RUN}`;
   seedProducts(phase);
   const keys = ['raise', 'noreason', 'raise41', 'down', 'drop', 'office', 'admin', 'hidden', 'added', 'h1', 'legacy', 'upper', 'stale',
-    'retdown', 'retup', 'scope', 'remove', 'oldtab', 'legacyadd', 'legacyfix'];
+    'retdown', 'retup', 'scope', 'remove', 'oldtab', 'legacyadd', 'legacyfix', 'zero'];
   const b = Object.fromEntries(keys.map((k) => [k, booking(t(k))]));
   // 15 (Sol r1 HIGH 1): an order line an admin approved under cost, at $30.00 (set as the owner, triggers lifted).
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.order_items SET price_per_unit = 30, total_price = 300 WHERE id = '${b.h1.herb}'; COMMIT;`);
+    UPDATE public.order_items SET price_per_unit = 30, total_price = 300 WHERE id = '${b.h1.herb}';
+    UPDATE public.order_items SET price_per_unit = 30, total_price = 300, cost_per_unit = 0 WHERE id = '${b.zero.herb}'; COMMIT;`);
   const twoLoads = booking(t('two'));
   const inv = Object.fromEntries(keys.map((k) => [k, deliver(b[k], t(k))]));
   const first = deliver(twoLoads, t('two-1'), { [twoLoads.herb]: 4 });
+  // 27: the $30.00 legacy line's draft carries a $0 cost too (its order line keeps the $36.47 cents snapshot).
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.invoice_items SET cost_cents = 0 WHERE invoice_id = '${inv.zero}' AND product_id = '${P.herb}'; COMMIT;`);
   // 24 + 25: drafts that already carry a line added for Adjuvant before this change (2 of the 20 at $9.00), set as the owner.
   for (const k of ['legacyadd', 'legacyfix']) {
     psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -416,6 +422,9 @@ function runAll(phase) {
     const r = as(REP, `SELECT public.save_invoice(${lit(hdr)}, ${lit([...items, { charge_type: 'freight', product_id: P.adj,
       description: 'Freight', quantity: 1, unit_price_cents: 500, extended_cents: 500, cost_cents: 0, sort_order: 20 }])}, 'd815-${t('charge')}');`);
     out.charge = r.status === 0 ? { ok: true } : { ok: false, error: err(r) }; }
+  // 27 (final Sol HIGH 1): an old $30.00 order line with a $0 dollar cost and a $36.47 cents snapshot, its draft at a $0
+  // cost; the rep raises it to $31.00, above the order price but under the real cost: needs an admin.
+  out.zero = save(REP, inv.zero, t('zero'), { unit_price_cents: 3100, price_change_reason: 'Legacy zero cost' });
   // 16 (Sol r1 HIGH 2): an old order line with no dollar cost (0) but the draft keeps $36.47; today's cost falls to
   // $30.00. The rep's $35.00 is under the kept cost. Last in the phase: it changes today's cost.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -454,6 +463,7 @@ function show(label, r) {
   console.log(`[d815] ${label} 24 line added before d8/15: note ${e(r.legacyadd.note)} | reprice ${e(r.legacyadd.reprice)} | quantity ${e(r.legacyadd.qty)}`);
   console.log(`[d815] ${label} 25 old added line removed, 20 back on the order line: ${e(r.legacyfix.r)}; Adjuvant ${JSON.stringify(r.legacyfix.adj)}`);
   console.log(`[d815] ${label} 26 a charge line naming a product on the order: ${e(r.charge)}`);
+  console.log(`[d815] ${label} 27 legacy $0 cost, $30.00 line raised to $31.00 (snapshot $36.47): ${e(r.zero)}`);
   console.log(`[d815] ${label} 23 old tab: raise ${e(r.oldtab.raise)} | $40 back after $42 ${e(r.oldtab.back)} (line ${r.oldtab.line.price}) | note ${e(r.oldtab.note)}`);
   console.log(`[d815] ${label} 14 log read: rep ${r.read.rep}, admin ${r.read.admin}`);
 }
@@ -482,6 +492,8 @@ function assertSame(r, when) {
   assert.equal(r.legacyfix.r.ok, true, `${when}: removing the old added line and putting 20 back on the order line saves ${r.legacyfix.r.error}`);
   assert.deepEqual(r.legacyfix.adj, [[20, true]], `${when}: one Adjuvant line of 20 on its order line`);
   assert.doesNotMatch(r.charge.error ?? '', /^PRODUCT_ALREADY_ON_ORDER/, `${when}: a charge line is not refused by the order-product rule`);
+  assert.match(r.zero.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: a raise under the real $36.47 cost needs an admin though the line's dollar cost is $0 (final Sol HIGH 1)`);
+  assert.doesNotMatch(r.zero.error, /locked_unit_cost_cents/, `${when}: the rep sees no cost`);
   assert.match(r.h1.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: a raise still under the kept cost needs an admin`);
   assert.equal(r.stale.first.ok, true, `${when}: first view ${r.stale.first.error}`);
   assert.equal(r.read.rep, 0, `${when}: a rep reads no audit row`);

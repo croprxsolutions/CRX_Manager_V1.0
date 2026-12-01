@@ -3082,4 +3082,70 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     const dialog = await screen.findByRole('dialog', { name: 'Approve a below-cost price?' });
     expect(within(dialog).getByLabelText('Approval reason (required)')).toHaveValue('Price match for Hillcrest');
   });
+
+  // Final Sol HIGH 6: the save's screen is identified by its own load, not only the route id.
+  const belowCost = { code: 'P0001', message: 'BELOW_COST_REASON_REQUIRED:{"lines": [{"product_name": "Atrazine 4L", "unit_price_cents": 3500, "locked_unit_cost_cents": 3647, "quantity": 10, "line_shortfall_cents": 1470}]}' };
+  const heldSave = () => {
+    let finish: (r: { data: unknown; error: unknown }) => void = () => undefined;
+    const held = new Promise<{ data: unknown; error: unknown }>((resolve) => { finish = resolve; });
+    mockRpc.mockImplementation((name: string) => (name === 'save_invoice' ? held
+      : Promise.resolve(name === 'idempotency_intent_binding_enabled' ? { data: true, error: null } : { data: null, error: null })));
+    return { held, finish: (r: { data: unknown; error: unknown }) => finish(r) };
+  };
+  const renderWithLinks = () => render(
+    <BelowCostApprovalProvider>
+      <MemoryRouter initialEntries={['/invoices/inv-d815']}>
+        <Link to="/elsewhere">Elsewhere</Link>
+        <Link to="/invoices/inv-d815-b">Invoice B</Link>
+        <Link to="/invoices/inv-d815">Invoice A</Link>
+        <Routes>
+          <Route path="/invoices/:id" element={<InvoiceDetail />} />
+          <Route path="/elsewhere" element={<div>Another page</div>} />
+        </Routes>
+      </MemoryRouter>
+    </BelowCostApprovalProvider>,
+  );
+
+  it("a below-cost answer that lands after leaving the invoice opens no prompt and retries nothing (final Sol HIGH 6)", async () => {
+    authRole.value = 'admin';
+    setup();
+    const save = heldSave();
+    renderWithLinks();
+    await loaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('link', { name: 'Elsewhere' }));
+    await screen.findByText('Another page');
+    await act(async () => { save.finish({ data: null, error: belowCost }); await save.held; });
+    expect(screen.queryByRole('dialog', { name: 'Approve a below-cost price?' })).not.toBeInTheDocument();
+    expect(saveCalls()).toHaveLength(1);
+  });
+
+  it('a below-cost answer from an earlier visit opens no prompt on the same invoice reopened (final Sol HIGH 6)', async () => {
+    authRole.value = 'admin';
+    setup();
+    const base = mockFrom.getMockImplementation() as (table: string) => Record<string, unknown>;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = base(table);
+      if (table !== 'invoices') return chain;
+      const eq = chain.eq as (column: string, value: unknown) => Record<string, unknown>;
+      // Every visit reads the invoice again (the reopened A included).
+      chain.eq = (column: string, value: unknown) => (column === 'id'
+        ? buildChain({ data: value === 'inv-d815-b' ? { ...invoice, id: 'inv-d815-b', invoice_number: 'INV-D815-B' } : invoice, error: null })
+        : eq(column, value));
+      return chain;
+    });
+    const save = heldSave();
+    renderWithLinks();
+    await loaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('link', { name: 'Invoice B' }));
+    await waitFor(() => expect(screen.getAllByText('INV-D815-B').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('link', { name: 'Invoice A' }));
+    await loaded();
+    await act(async () => { save.finish({ data: null, error: belowCost }); await save.held; });
+    expect(screen.queryByRole('dialog', { name: 'Approve a below-cost price?' })).not.toBeInTheDocument();
+    expect(saveCalls()).toHaveLength(1);
+  });
 });

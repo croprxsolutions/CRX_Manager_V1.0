@@ -19243,6 +19243,7 @@ export type Database = {
       }
       bulk_import_order: {
         Args: {
+          p_below_cost_reason?: string
           p_customer_id: string
           p_idempotency_key?: string
           p_items: Json
@@ -19734,6 +19735,7 @@ export type Database = {
       }
       create_direct_order: {
         Args: {
+          p_below_cost_reason?: string
           p_customer_id: string
           p_customer_po_number?: string
           p_idempotency_key?: string

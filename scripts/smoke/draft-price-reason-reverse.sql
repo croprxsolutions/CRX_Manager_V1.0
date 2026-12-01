@@ -1,7 +1,7 @@
--- Reverse of 20270412150000_draft_price_change_needs_reason.sql (decisions 8 + 15): re-emits the three bodies it
+-- Reverse of 20270413160000_draft_price_change_needs_reason.sql (decisions 8 + 15): re-emits the three bodies it
 -- replaced (save_invoice from 20261019230000, _save_invoice_lineage_unaware_impl_20260827 from 20270408120000,
 -- _enforce_below_cost_line from 20270410100000, A1). Apply as one transaction (psql -1). It refuses unless the three
--- 20270412150000 bodies are installed. Grants and headers are unchanged by CREATE OR REPLACE. The log rows already
+-- 20270413160000 bodies are installed. Grants and headers are unchanged by CREATE OR REPLACE. The log rows already
 -- written stay (append-only).
 SET LOCAL lock_timeout = '5s';
 -- Dropped at the end of its own statement outside a transaction, so the checks below refuse an autocommit apply (Sol r1).
@@ -20,7 +20,7 @@ BEGIN
         ('public.save_invoice(jsonb,jsonb,text)'::regprocedure, '7fe39dce133e85b55af9ca6dfc10b79c'),
         ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)'::regprocedure, '583101c1540c5f4964c4aa0038595f99'),
         ('public._enforce_below_cost_line()'::regprocedure, '94913d21a556ff3595ae588c1af4c1b4'))) <> 3 THEN
-    RAISE EXCEPTION 'DRAFT_PRICE_REASON_REVERSE_DRIFT: the 20270412150000 bodies are not all installed';
+    RAISE EXCEPTION 'DRAFT_PRICE_REASON_REVERSE_DRIFT: the 20270413160000 bodies are not all installed';
   END IF;
 END
 $reverse_pre$;

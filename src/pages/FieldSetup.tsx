@@ -151,6 +151,20 @@ function boundaryPartsFromGeometry(geometry: Polygon | MultiPolygon, fieldId: st
 // One fresh page per field: moving between fields (or to New Field) on the same route would
 // otherwise keep the previous field's form, billing splits and in-flight reads, and Save sends
 // the whole form and split list.
+
+type SavedPartRow = { id: string; polygon_geojson: object; label: string | null; acres: number | null; sort_order: number };
+
+function savedPartsToDrawn(rows: SavedPartRow[]): DrawnPolygon[] {
+  return rows.map((p, i) => ({
+    drawId: p.id,
+    // id MUST mirror drawId so DrawLayer/MapboxDraw maps a later edit/delete of this
+    // saved polygon back to the right row (it matches by feature.id === drawId).
+    polygon: { type: 'Feature' as const, id: p.id, properties: {}, geometry: p.polygon_geojson as GeoJSON.Polygon },
+    acres: p.acres ?? 0,
+    label: p.label || `Part ${i + 1}`,
+  }));
+}
+
 export default function FieldSetup() {
   const { id } = useParams();
   const { profile } = useAuth();
@@ -375,6 +389,7 @@ function FieldSetupPage() {
   // Only the newest field read may set the page: moving to another field (or Try again) can
   // start one while an older read is still in flight.
   const fieldLoadSeqRef = useRef(0);
+  const partEditsRef = useRef(0); // counts drawn-part edits, so a re-read after a save never overwrites one made meanwhile
   // Returns true when the page shows this field's saved state. afterSave: the save already went through, so a failed
   // read says that instead of "Failed to load field" (one message, not a success plus a load error).
   const fetchField = useCallback(async (afterSave = false): Promise<boolean> => {
@@ -461,17 +476,8 @@ function FieldSetupPage() {
       if (superseded()) return false;
       let loadedPolygons: DrawnPolygon[] = [];
       if (!polyError && polyData) {
-        const polyRows = assertRpcResult<Array<{ id: string; polygon_geojson: object; label: string | null; acres: number | null; sort_order: number }>>(polyData, 'get_field_polygons');
-        if (polyRows.length > 0) {
-          loadedPolygons = polyRows.map((p, i) => ({
-            drawId: p.id,
-            // id MUST mirror drawId so DrawLayer/MapboxDraw maps a later edit/delete of this
-            // saved polygon back to the right row (it matches by feature.id === drawId).
-            polygon: { type: 'Feature' as const, id: p.id, properties: {}, geometry: p.polygon_geojson as GeoJSON.Polygon },
-            acres: p.acres ?? 0,
-            label: p.label || `Part ${i + 1}`,
-          }));
-        }
+        const polyRows = assertRpcResult<SavedPartRow[]>(polyData, 'get_field_polygons');
+        loadedPolygons = savedPartsToDrawn(polyRows);
       }
       if (loadedPolygons.length === 0 && loadedBoundary) {
         loadedPolygons = boundaryPartsFromGeometry(loadedBoundary.geometry, id);
@@ -850,6 +856,7 @@ function FieldSetupPage() {
           const geom = buildBoundaryGeometry(drawnPolygons.map((p) => p.polygon), boundaryGeoJSON);
           if (geom) {
             const boundaryIdemKey = saveFieldBoundaryIdem.getKey();
+            const partEditsAtSave = partEditsRef.current;
             try {
               const { data: bData, error: bErr } = await supabase.rpc('set_field_boundary', {
                 p_field_id: savedFieldId,
@@ -864,6 +871,16 @@ function FieldSetupPage() {
               loadedHadBoundaryRef.current = true; // a newly persisted boundary cannot be removed in this editor
               setHasSavedBoundary(true);
               setGeometryDirty(false);   // boundary persisted — don't re-measure on a later attribute-only save
+              // The server merges overlapping parts, so the part acres and the billed total on screen
+              // may be stale: re-read the saved parts. A failed read leaves the (correct) saved acres alone.
+              try {
+                const { data: partData, error: partErr } = await supabase.rpc('get_field_polygons', { p_field_id: savedFieldId });
+                if (partErr) throw partErr;
+                const rows = assertRpcResult<SavedPartRow[]>(partData, 'get_field_polygons');
+                if (rows.length > 0 && partEditsRef.current === partEditsAtSave) setDrawnPolygons(savedPartsToDrawn(rows));
+              } catch (partError) {
+                Sentry.captureException(toSentryError(partError), { tags: { source: 'fetch', action: 'reload_field_polygons_after_save' } });
+              }
             } catch (geoError) {
               Sentry.captureException(toSentryError(geoError), { tags: { source: 'critical_action', action: 'set_field_boundary' } });
               toast('error', 'Field saved but the boundary could not be measured. Please re-draw and save.');
@@ -963,6 +980,7 @@ function FieldSetupPage() {
   };
 
   const handlePolygonsChange = useCallback((polygons: DrawnPolygon[]) => {
+    partEditsRef.current += 1;
     setDrawnPolygons(polygons);
     const combinedGeometry = buildBoundaryGeometry(polygons.map((polygon) => polygon.polygon), null);
     if (!combinedGeometry) {

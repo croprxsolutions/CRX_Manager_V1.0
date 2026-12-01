@@ -20,6 +20,7 @@ type PayerProgramLink = {
 
 async function readPayerPrograms(jobId: string) {
   const { data, error } = await supabase.rpc('get_job_payer_program_links', { p_job_id: jobId });
+  if (hasRpcCode(error, RpcErrorCodes.PAYER_PROGRAM_ACCESS_DENIED)) return null;
   if (error) throw error;
   const rows = assertRpcResult<PayerProgramLink[]>(data, 'get_job_payer_program_links');
   if (!Array.isArray(rows)) throw new Error('Invalid payer program links response');
@@ -112,7 +113,8 @@ function PayerPlanPicker({ jobId, actorId, link, onReload, onAccessDenied, refre
 export default function PayerProgramLinks({ jobId, actorId }: { jobId: string; actorId: string }) {
   const [accessDenied, setAccessDenied] = useState(false);
   const links = useLoad(accessDenied ? null : jobId, () => readPayerPrograms(jobId));
-  const ready = links.status === 'loaded' && !links.stale;
+  const accessUnavailable = accessDenied || (links.status === 'loaded' && links.data === null);
+  const ready = links.status === 'loaded' && !links.stale && links.data !== null;
   return (
     <div className="mt-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -120,11 +122,11 @@ export default function PayerProgramLinks({ jobId, actorId }: { jobId: string; a
         {ready && <Button variant="ghost" size="sm" className="min-h-11" disabled={links.refreshing}
           onClick={() => void links.reload()}>Refresh plans</Button>}
       </div>
-      {accessDenied && <p role="status" className="text-sm text-secondary">
+      {accessUnavailable && <p role="status" className="text-sm text-secondary">
         You no longer have access to paying farm plans for this job.
       </p>}
       {links.status === 'loading' && <p role="status" className="text-sm text-secondary">Loading plans…</p>}
-      {(links.status === 'failed' || (links.status === 'loaded' && links.stale)) && (
+      {!accessUnavailable && (links.status === 'failed' || (links.status === 'loaded' && links.stale)) && (
         <LoadFailedState title="Paying farms’ plans could not be loaded" onRetry={() => void links.reload()} />
       )}
       {ready && (links.data.length ? links.data.map((link) => (

@@ -83,12 +83,50 @@ describe('paying-farm plan picker', () => {
     expect(captureException).not.toHaveBeenCalled();
   });
 
+  it('hides previously loaded choices if refresh is denied', async () => {
+    rpc.mockResolvedValueOnce(loadedLink())
+      .mockResolvedValueOnce({ data: null, error: { message: 'PAYER_PROGRAM_ACCESS_DENIED' } });
+    render(<PayerProgramLinks jobId="job" actorId="actor" />);
+    await screen.findByRole('combobox', { name: 'Paying Farm · North Field' });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh plans' })));
+
+    expect(screen.getByText('You no longer have access to paying farm plans for this job.')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /refresh|try again/i })).not.toBeInTheDocument();
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
   it('keeps a busy choice ready for a retry', async () => {
     const picker = await tryOtherPlan('PAYER_PROGRAM_BUSY');
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save plan link' })).toBeEnabled());
     expect(picker).toHaveValue('other');
     expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining('Try again'));
+  });
+
+  it('can link and then remove a saved plan through the same picker', async () => {
+    const unlinked = { ...link, section_id: null };
+    const success = { data: { success: true }, error: null };
+    rpc.mockResolvedValueOnce(loadedLink(unlinked)).mockResolvedValueOnce(success)
+      .mockResolvedValueOnce(loadedLink()).mockResolvedValueOnce(success)
+      .mockResolvedValueOnce(loadedLink(unlinked));
+    render(<PayerProgramLinks jobId="job" actorId="actor" />);
+    const picker = await screen.findByRole('combobox', { name: 'Paying Farm · North Field' });
+    fireEvent.change(picker, { target: { value: 'saved' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save plan link' })));
+
+    expect(rpc).toHaveBeenNthCalledWith(2, 'set_job_payer_program_link', expect.objectContaining({
+      p_section_id: 'saved', p_expected_section_id: null, p_idempotency_key: expect.any(String),
+    }));
+    expect(toast).toHaveBeenCalledWith('success', 'Paying farm’s plan linked.');
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save plan link' })));
+
+    expect(rpc).toHaveBeenNthCalledWith(4, 'set_job_payer_program_link', expect.objectContaining({
+      p_section_id: null, p_expected_section_id: 'saved', p_idempotency_key: expect.any(String),
+    }));
+    expect(toast).toHaveBeenCalledWith('success', 'Paying farm’s plan link removed.');
+    expect(screen.getByRole('combobox')).toHaveValue('');
   });
 
   it('shows an inactive saved plan read-only to another rep', async () => {

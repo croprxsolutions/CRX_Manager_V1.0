@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isCodexBotLogin } from "../.claude/hooks/codex-bot-review-lib.mjs";
 import { readTeammateComments } from "../.claude/hooks/teammate-comments-lib.mjs";
+import { ownerHoldProblem } from "../.claude/hooks/pr-owner-hold-lib.mjs";
 import { TAHA_LOGIN } from "../.claude/hooks/migration-landing-gate-lib.mjs";
 
 const REPO = "croprxsolutions/CRX_Manager_V1.0";
@@ -72,6 +73,12 @@ export function tahaApprovalLine(n, view) {
     + ` (after any push: gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
+// [HOLD FOR MASON] in the title (the merge gate's rule): not ready until Mason's yes covers the current head.
+export function ownerHoldLine(view) {
+  const problem = ownerHoldProblem(view);
+  return problem ? `  owner hold: NOT READY - ${problem}` : null;
+}
+
 export function formatBlock(n, view, threadsNode, sol, teammates) {
   const { total, pending, bad } = checkCounts(view.statusCheckRollup);
   const threads = openThreads(threadsNode);
@@ -79,6 +86,7 @@ export function formatBlock(n, view, threadsNode, sol, teammates) {
     `#${n} ${view.title}`,
     `  head=${view.headRefOid} author=${view.author?.login} draft=${view.isDraft} mergeState=${view.mergeStateStatus}`,
     teammateLines(n, teammates),
+    ...[ownerHoldLine(view)].filter(Boolean),
     ...[tahaApprovalLine(n, view)].filter(Boolean),
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`,
     `  codex App on head: ${codexReviewedHead(view) ? "yes" : "NO"}`,

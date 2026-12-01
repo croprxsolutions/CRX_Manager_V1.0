@@ -114,10 +114,26 @@ const isMergeBase = (args) => args?.[0] === "api" && /\/compare\/[0-9a-f]{40}\.\
 const isRootTree = (args) => args?.[0] === "api" && /\/git\/trees\/[0-9a-f]{40}$/.test(String(args?.[1] ?? ""));
 // The PR's own file list answers "" (no files) unless a test passes `prFiles` (Taha lane block, #2303).
 const withMainCompareDefault = (runGh, answer = MAIN_INSIDE_STAGING, prFiles = "") => runGh && ((args, ...rest) => (isMainCompare(args) ? answer : isReleasePrList(args) ? "" : isPrFileList(args) ? prFiles : isMergeBase(args) ? "c".repeat(40) : isRootTree(args) ? "t".repeat(40) : runGh(args, ...rest)));
+// Production never sets codexMayMerge (Codex never merges); the suite turns it on to keep testing the gates under it.
 const evaluateProductionAction = (options) => evaluateProductionActionRaw(
-  { ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
+  { codexMayMerge: true, ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
     options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh)) },
 );
+
+// Codex never merges: every merge route is refused before the PR is read (known issue 2026-11-24).
+for (const [toolName, toolInput] of [
+  ["Bash", { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) }],
+  ["Bash", { command: 'bash -c "gh pr merge 123 --squash"' }],
+  ["mcp__github__merge_pull_request", { owner: "croprxsolutions", repo: "CRX_Manager_V1.0", pullNumber: 123 }],
+]) {
+  const ghCalls = [];
+  const verdict = evaluateProductionActionRaw({
+    toolName, toolInput, repoDir: process.cwd(), runGit: () => "", runGh: (args) => { ghCalls.push(args); return ""; },
+  });
+  assert.equal(verdict.blocked, true, `${toolName} merge must be denied`);
+  assert.match(verdict.reason, /Codex never merges/);
+  assert.equal(ghCalls.length, 0, "the refusal needs no GitHub lookup");
+}
 
 const projectRoot = process.cwd();
 // Git exports repository selectors while running hooks. This test creates

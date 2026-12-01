@@ -709,7 +709,14 @@ export function pullRequestChecksGreen(pullRequest) {
   return sharedPullRequestChecksGreen(pullRequest);
 }
 
-function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = null, claimBranches = [] }) {
+function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = null, claimBranches = [], codexMayMerge = false }) {
+  // Codex stops at PR readiness (ship.md, Codex delivery policy; AGENTS.md "Codex never merges"): Claude lands staging PRs.
+  if (!codexMayMerge) {
+    return denied(
+      "CODEX PRODUCTION GATE: Codex never merges or enables auto-merge. Stop at PR readiness and report the PR " +
+      "with its full head SHA; the authorized Claude lander merges it (.claude/commands/ship.md, Codex delivery policy)."
+    );
+  }
   let pullRequest;
   try {
     pullRequest = resolvePullRequest({ request, repoDir, runGh });
@@ -1099,6 +1106,8 @@ export function evaluateProductionAction({
   // Internal: > 0 when this call inspects a command found INSIDE another
   // command (see expandNestedCommands). Not part of the hook's input.
   nestingDepth = 0,
+  // Policy: Codex never merges. Only the test suite turns this on, to keep exercising the gates below it; main() never passes it.
+  codexMayMerge = false,
   // (pullRequest) => Mason's live "skip coderabbit" waiver for that PR in this
   // session, or null. main() binds it to the hook's session id; a direct caller
   // gets no waiver.
@@ -1293,6 +1302,7 @@ export function evaluateProductionAction({
       runGh: gateRunGh,
       claim,
       claimBranches: connectorClaims,
+      codexMayMerge,
     });
     // Checked before `blocked`: a gate that swallowed the refusal must not allow.
     if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));
@@ -1384,6 +1394,7 @@ export function evaluateProductionAction({
         clock,
         nestingDepth: 1,
         claim,
+        codexMayMerge,
       });
       if (verdict.blocked) {
         return { ...verdict, reason: `${verdict.reason} [Found in a command run by a nested shell: ${inner.slice(0, 160)}]` };
@@ -1520,6 +1531,7 @@ export function evaluateProductionAction({
         runGh: gateRunGh,
         claim,
         claimBranches,
+        codexMayMerge,
       });
       // mergeRequestKey drops duplicate readings; this bounds DISTINCT merges.
       if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));

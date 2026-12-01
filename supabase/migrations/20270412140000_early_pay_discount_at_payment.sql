@@ -25,7 +25,8 @@
 --        active payment on it is dated (the payment date typed on Record Payment) on or before the discount date,
 --        and every prepay application on it was applied (Chicago day) on or before it; at least one such payment; the
 --        invoice's cash and prepay are exactly those rows (no legacy or hand-edited money) and it has no write-off
---        (_early_pay_eligibility_20270410, Sol r1). A credit memo is not a payment. Writes the write-off row (booked today, an open month), adds it to
+--        (_early_pay_eligibility_20270410, Sol r1). A credit memo counts toward paid in full (it lowers what is owed; Taha
+--        2026-12-01) but alone never earns it. Writes the write-off row (booked today, an open month), adds it to
 --        write_off_cents, marks the invoice paid, and one financial_audit_log row (write_off_applied).
 --      GIVE BACK: an active early-pay row on an invoice whose balance is above $0 again (a voided or returned check, a
 --        prepay or credit taken back), or still $0 but no longer earned by dated payments alone (Sol r2), while the row's booked month (Chicago) is open: the row is reversed (who, when,
@@ -439,7 +440,7 @@ BEGIN
     SELECT e.reason INTO v_reason FROM public._early_pay_eligibility_20270410(v_inv.id) e;
     IF v_reason IS NOT NULL THEN
       RAISE EXCEPTION 'EARLY_PAY_NOT_EARNED: the balance still owed ($%) is this discount, but it cannot be taken: %',
-        to_char(v_offer / 100.0, 'FM999,999,990.00'),
+        to_char(v_offer / 100.0, 'FM999,999,999,999,999,990.00'),
         CASE v_reason
           WHEN 'late' THEN 'a payment on it is dated after ' || to_char(v_date, 'MM/DD/YYYY')
           WHEN 'write_off' THEN 'part of it was written off'

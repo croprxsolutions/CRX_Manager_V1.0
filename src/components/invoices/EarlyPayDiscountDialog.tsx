@@ -151,11 +151,12 @@ export default function EarlyPayDiscountDialog({
         <p className="text-xs text-secondary">The rate applies to the total less sales tax: {fmt(baseCents)}.</p>
         {rateOk && dateOk && !problem && (
           <div role="status" className="rounded-lg bg-crx-green-light/40 p-3 ring-1 ring-inset ring-emerald-200">
-            {offerCents === balanceCents ? (
-              // Taha 2026-12-01: an offer set after an on-time payment settles at once (the database checks the dates).
+            {/* Taha 2026-12-01: an offer set after an on-time payment settles at once; the database decides (Sol r3:
+                no promise), and past exact whole numbers the comparison is not trusted. */}
+            {offerCents === balanceCents && Number.isSafeInteger(balanceCents) && Number.isSafeInteger(offerCents) ? (
               <p className="text-sm text-nav-dark">
-                The rest owed is the discount: saving takes <span className="font-semibold">{fmt(offerCents)}</span> now if every
-                payment was dated by {formatEarlyPayDate(date as string)}.
+                The rest owed is the discount (<span className="font-semibold">{fmt(offerCents)}</span>). If every payment was dated
+                by {formatEarlyPayDate(date as string)}, saving takes it now; if not, nothing is saved and the reason is shown.
               </p>
             ) : (
               <>

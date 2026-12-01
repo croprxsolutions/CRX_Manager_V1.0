@@ -106,9 +106,31 @@ describe('Early-pay discount dialog (admin)', () => {
     render(<EarlyPayDiscountDialog {...props} balanceCents={2474} current={{ offerCents: 1237, discountDate: '2026-12-11', ratePct: 1 }} />);
     fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '2' } });
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('status')).toHaveTextContent('The rest owed is the discount: saving takes $24.74 now if every payment was dated by Dec 11, 2026.');
+    // Sol r3 MED: the server may still refuse (a write-off, money it cannot date), so no promise.
+    expect(screen.getByRole('status')).toHaveTextContent('The rest owed is the discount ($24.74). If every payment was dated by Dec 11, 2026, saving takes it now; if not, nothing is saved and the reason is shown.');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_invoice_early_pay_discount', expect.objectContaining({ p_rate_pct: 2 })));
+    // Sol r3 LOW: the save finishes: the dialog closes, says what was taken and reloads the invoice.
+    await waitFor(() => expect(props.onSaved).toHaveBeenCalledWith('inv-37'));
+    expect(props.onClose).toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith('success', 'Early-pay discount $24.74 taken: CS-2026-0037 was already paid in full by that date');
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+  });
+
+  it('a refused settle-now save keeps the dialog open and shows the reason', async () => {
+    mockRpc.mockResolvedValue({ data: null, error: new Error('EARLY_PAY_NOT_EARNED: the balance still owed ($24.74) is this discount, but it cannot be taken: part of it was written off') });
+    render(<EarlyPayDiscountDialog {...props} balanceCents={2474} current={{ offerCents: 1237, discountDate: '2026-12-11', ratePct: 1 }} />);
+    fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('part of it was written off')));
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(props.onSaved).not.toHaveBeenCalled();
+  });
+
+  it('never promises settle-now on amounts past exact whole-number range (Sol r3 LOW)', () => {
+    render(<EarlyPayDiscountDialog {...props} baseCents={2 ** 54} balanceCents={2 ** 53} current={{ offerCents: 1, discountDate: '2026-12-11', ratePct: 1 }} />);
+    fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '50' } });
+    expect(screen.queryByText(/The rest owed is the discount/)).toBeNull();
   });
 
   it('removes an offer with rate 0', async () => {

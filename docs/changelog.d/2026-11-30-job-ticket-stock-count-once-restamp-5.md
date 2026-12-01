@@ -1,0 +1,3 @@
+## 2026-11-30 — Count once restamped to 20270410150000 after #2785 merged (#2679)
+
+#2785 (`20270409190000_invoiced_job_keeps_its_tickets`) is on staging, so #2679 no longer carries its own copy of that migration, its record or its proof. `job_ticket_stock_count_once` moves from 20270406150000 to 20270410150000 so it applies after the rule its Undo Filing check calls (`_job_has_live_invoice_20270317`). The Undo comment now names `20270409190000`, and the `reverse_application_record` body pin moves to `642ac8f9e185f4eadbe948bdeee8b39f` in the migration and its rollback script. #2785's proof treats count once as a later read-only caller of its helper.

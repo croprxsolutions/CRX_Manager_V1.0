@@ -124,6 +124,13 @@ export default function CRXMap({
     setReloadKey((k) => k + 1); // remount the Map to retry the style/tile load
   }, []);
 
+  // A hung Mapbox picture falls back to USDA; the spinner must not outlive that fallback.
+  const { mapboxAvailable, displayedPicture, notice } = mapPicture;
+  useEffect(() => {
+    const fellBackToUsda = mapboxAvailable && displayedPicture === 'usda' && !!notice;
+    if (fellBackToUsda) setMapStatus((status) => (status === 'loading' ? 'ready' : status));
+  }, [mapboxAvailable, displayedPicture, notice]);
+
   // Re-fit bounds when they change after initial load
   useEffect(() => {
     if (!bounds || !mapRef.current) return;

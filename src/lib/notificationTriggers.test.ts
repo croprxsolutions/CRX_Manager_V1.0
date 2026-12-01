@@ -33,7 +33,6 @@ vi.mock('./activityLogger', () => ({
 
 // Import after mocks
 import {
-  notifyOrderStatusChange,
   notifyLargeOrder,
   notifySavedDeliveryCompletion,
 } from './notificationTriggers';
@@ -77,35 +76,6 @@ describe('notifySavedDeliveryCompletion', () => {
     ]);
     expect(mockCreateNotification).not.toHaveBeenCalled();
     expect(mockNotifyAdmins).not.toHaveBeenCalled();
-  });
-});
-
-describe('notifyOrderStatusChange', () => {
-  it('notifies admins with order status info', async () => {
-    await notifyOrderStatusChange('ord-1', 'ORD-001', 'Smith Farms', 'shipped');
-
-    expect(mockNotifyAdmins).toHaveBeenCalledWith(
-      expect.stringContaining('shipped'),
-      expect.stringContaining('ORD-001'),
-      'order_status',
-      'order',
-      'ord-1'
-    );
-  });
-
-  it('replaces first underscore with space in status', async () => {
-    // Note: source uses .replace('_', ' ') which only replaces the FIRST underscore
-    await notifyOrderStatusChange('ord-1', 'ORD-001', 'Farm', 'ready_to_ship');
-
-    const title = mockNotifyAdmins.mock.calls[0][0];
-    expect(title).toContain('ready to');
-  });
-
-  it('does not throw on failure', async () => {
-    mockNotifyAdmins.mockRejectedValueOnce(new Error('fail'));
-    await expect(
-      notifyOrderStatusChange('o', 'O-1', 'C', 'shipped')
-    ).resolves.toBeUndefined();
   });
 });
 

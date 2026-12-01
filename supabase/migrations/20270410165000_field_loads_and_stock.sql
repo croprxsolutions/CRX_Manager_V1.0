@@ -1,4 +1,4 @@
--- 20270405120000: field loads are the only stock-taking event for batch-path jobs.
+-- 20270410165000: field loads are the only stock-taking event for batch-path jobs.
 -- Contract: docs/plans/field-application/CONTRACT-batch-stock.md, including D1-D5 and R1-R12.
 -- ROLLBACK: stop creating batch jobs by setting the switch to false. Once a batch job exists,
 -- reverting the migration is unsupported because it would restore completion-time deductions.
@@ -61,8 +61,8 @@ BEGIN
           WHERE oid = 'public.create_application_record_from_blend_ticket(uuid,uuid,text)'::regprocedure)
        IS DISTINCT FROM '7b905d6a2bb02c134ff1632a23cec099'
      OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
-          WHERE oid = 'public.reverse_application_record(uuid,text)'::regprocedure)
-        IS DISTINCT FROM 'bb7b45f8dca986c9cf39b5b6a41aa75b'
+          WHERE oid = 'public.reverse_application_record(uuid,text,uuid)'::regprocedure)
+        IS DISTINCT FROM '642ac8f9e185f4eadbe948bdeee8b39f'
       OR (SELECT md5(replace(pg_get_viewdef('public.job_chemicals_crew'::regclass, true), chr(13), '')))
         IS DISTINCT FROM '7f116cccb16f0b1f5b605db671bb96fa' THEN
     RAISE EXCEPTION 'FIELD_LOADS_PREFLIGHT: a pinned function body or crew view changed; rebase and review';
@@ -213,7 +213,7 @@ COMMENT ON COLUMN public.job_chemicals.customer_supplied IS
   'On at_completion jobs this remains the free grower-supplied tick. On batch jobs it is derived from the source vendor and is true only for the protected Customer vendor.';
 
 COMMENT ON COLUMN public.jobs.stock_path IS
-  'Immutable stock treatment chosen at job insert from field_batch_stock_enabled: at_completion or batch (20270405120000).';
+  'Immutable stock treatment chosen at job insert from field_batch_stock_enabled: at_completion or batch (20270410165000).';
 COMMENT ON COLUMN public.job_chemicals.source_vendor_id IS
   'Source label for a field product; on batch jobs NULL means CRX stock, the protected Customer vendor means customer-supplied, and any other vendor is a normal CRX sale.';
 
@@ -471,7 +471,7 @@ ALTER VIEW public.job_chemicals_crew OWNER TO postgres;
 REVOKE ALL ON public.job_chemicals_crew FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.job_chemicals_crew TO authenticated, service_role;
 COMMENT ON VIEW public.job_chemicals_crew IS
-  'Crew read path: job_chemicals without price_per_unit_cents or cost_per_unit_cents; source_vendor_id is included and source_label uses the current vendor name (20270405120000).';
+  'Crew read path: job_chemicals without price_per_unit_cents or cost_per_unit_cents; source_vendor_id is included and source_label uses the current vendor name (20270410165000).';
 
 CREATE TABLE public.field_loads (
   id uuid PRIMARY KEY,
@@ -2275,8 +2275,10 @@ $function$;
 REVOKE ALL ON FUNCTION public.create_application_record_from_blend_ticket(uuid,uuid,text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_application_record_from_blend_ticket(uuid,uuid,text) TO authenticated, service_role;
 
+-- One 3-argument undo on #2679's body (20270410150000) plus #2769's key binding, stock_deducted gating and
+-- PO/stock lock; no 2-argument overload exists after #2679, and none is re-created here.
 CREATE OR REPLACE FUNCTION public.reverse_application_record(
-  p_application_record_id uuid, p_idempotency_key text DEFAULT NULL::text
+  p_application_record_id uuid, p_idempotency_key text DEFAULT NULL::text, p_expected_source_id uuid DEFAULT NULL::uuid
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2295,29 +2297,54 @@ DECLARE
   v_reversed_count integer := 0;
   v_result jsonb;
   v_prior_reversal boolean := false;
+  v_job_id uuid;
+  v_lock_job_id uuid;
+  v_job_record_id uuid;
+  v_keep record;
+  v_keep_qty numeric;
+  v_over_qty numeric;
+  v_kept_count integer := 0;
+  v_over_count integer := 0;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF NOT public.is_admin() THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin role required to reverse application records'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
     RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: reverse_application_record requires p_idempotency_key' USING ERRCODE = '22023';
   END IF;
+  -- The expected ticket is part of the request: a key reused for another ticket's record is an intent mismatch.
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
-    'actor_id', v_actor, 'application_record_id', p_application_record_id));
+    'actor_id', v_actor, 'application_record_id', p_application_record_id, 'expected_source_id', p_expected_source_id));
+  -- check_idempotency_intent holds the key's advisory lock to commit, so a same-key request waits here and replays.
   v_cached := public.check_idempotency_intent(p_idempotency_key, 'reverse_application_record', v_actor, v_fingerprint);
   IF v_cached IS NOT NULL THEN
     IF jsonb_typeof(v_cached->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
     RETURN v_cached->'result';
   END IF;
 
-  SELECT ar.* INTO v_record FROM public.application_records ar
-   WHERE ar.id = p_application_record_id FOR UPDATE;
+  -- #2679 Sol r10: job row FOR SHARE before the number lock (job completion's order).
+  SELECT bt.job_id INTO v_lock_job_id
+    FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id = ar.source_id
+   WHERE ar.id = p_application_record_id AND ar.source_type = 'blend_ticket';
+  IF v_lock_job_id IS NOT NULL THEN
+    PERFORM 1 FROM public.jobs j WHERE j.id = v_lock_job_id FOR SHARE;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('next_application_record_number'));
+
+  SELECT ar.* INTO v_record FROM public.application_records ar WHERE ar.id = p_application_record_id FOR UPDATE;
+  IF FOUND AND p_expected_source_id IS NOT NULL
+     AND (v_record.source_type IS DISTINCT FROM 'blend_ticket' OR v_record.source_id IS DISTINCT FROM p_expected_source_id) THEN
+    RAISE EXCEPTION 'UNDO_WRONG_TICKET: application record % is not this blend ticket''s filing; nothing was undone', p_application_record_id;
+  END IF;
   IF NOT FOUND THEN
     SELECT EXISTS (SELECT 1 FROM public.inventory_transactions it
-      WHERE it.transaction_type = 'adjusted'
-        AND strpos(COALESCE(it.notes,''), '(reversed application record ' || p_application_record_id::text || ')') > 0)
-       OR EXISTS (SELECT 1 FROM public.activity_feed af
-         WHERE af.event_type = 'application_record_reversed'
-           AND strpos(COALESCE(af.description,''), 'application record id (' || p_application_record_id::text || ')') > 0)
+        WHERE it.transaction_type = 'adjusted'
+          AND strpos(COALESCE(it.notes,''), '(reversed application record ' || p_application_record_id::text || ')') > 0)
+      OR EXISTS (SELECT 1 FROM public.inventory_transactions it
+        WHERE it.transaction_type = 'job_applied' AND it.application_record_id = p_application_record_id)
+      -- A batch record moved no stock, so only its activity entry proves the reversal (#2769).
+      OR EXISTS (SELECT 1 FROM public.activity_feed af
+        WHERE af.event_type = 'application_record_reversed'
+          AND strpos(COALESCE(af.description,''), 'application record id (' || p_application_record_id::text || ')') > 0)
       INTO v_prior_reversal;
     v_result := jsonb_build_object('success', true,
       'status', CASE WHEN v_prior_reversal THEN 'already_reversed' ELSE 'not_found' END,
@@ -2331,6 +2358,29 @@ BEGIN
     RAISE EXCEPTION 'APPLICATION_RECORD_NOT_REVERSIBLE: only blend_ticket application records can be reversed by this RPC';
   END IF;
 
+  PERFORM 1 FROM public.blend_tickets bt WHERE bt.id = v_record.source_id FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM public.blend_tickets bt WHERE bt.id = v_record.source_id AND bt.payment_status = 'billed')
+     OR EXISTS (SELECT 1 FROM public.invoices i
+                 WHERE i.blend_ticket_id = v_record.source_id
+                   AND COALESCE(i.status, '') NOT IN ('voided', 'cancelled') AND i.deleted_at IS NULL) THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_TICKET_INVOICED: this blend ticket has an active invoice. Void the invoice first, then undo the filing.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  SELECT bt.job_id INTO v_job_id FROM public.blend_tickets bt WHERE bt.id = v_record.source_id;
+  IF v_job_id IS DISTINCT FROM v_lock_job_id THEN
+    RAISE EXCEPTION 'UNDO_RETRY: this blend ticket''s job changed while undoing; nothing was undone. Try again.' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_job_id IS NOT NULL AND public._job_has_live_invoice_20270317(v_job_id) THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_JOB_INVOICED: this blend ticket''s job is already invoiced. Correct it through billing (void the job''s invoice first), then undo the filing.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF v_job_id IS NOT NULL
+     AND v_record.customer_id IS NOT DISTINCT FROM public._job_stock_customer_20270310(v_job_id) THEN
+    SELECT jr.id INTO v_job_record_id FROM public.application_records jr
+     WHERE jr.source_type = 'job' AND jr.source_id = v_job_id ORDER BY jr.created_at, jr.id LIMIT 1;
+  END IF;
+
+  -- #2769: a batch record (stock_deducted = false) wrote no deduction rows, so it expects none.
   IF v_record.stock_deducted IS NOT FALSE THEN
     SELECT count(*)::integer INTO v_expected_deductions
       FROM jsonb_array_elements(COALESCE(v_record.product_data, '[]'::jsonb)) AS item
@@ -2338,7 +2388,8 @@ BEGIN
   END IF;
   SELECT count(*)::integer INTO v_ledger_deductions
     FROM public.inventory_transactions it
-   WHERE it.transaction_type = 'job_applied' AND it.from_location = 'Main Warehouse' AND it.quantity > 0
+   WHERE it.transaction_type = 'job_applied' AND it.from_location = 'Main Warehouse'
+     AND it.quantity >= 0  -- count once: a line counted in full posts a zero row
      AND it.notes LIKE 'Blend ticket application:%'
      AND strpos(COALESCE(it.notes,''), '(application record ' || p_application_record_id::text || ')') > 0;
   IF v_ledger_deductions IS DISTINCT FROM v_expected_deductions THEN
@@ -2346,12 +2397,15 @@ BEGIN
       p_application_record_id, v_expected_deductions, v_ledger_deductions;
   END IF;
 
-  -- Existing stock rows first, then missing ones, in key order (same as loads and delivery completion).
-  PERFORM public._lock_inventory_stock_keys(array_agg('Main Warehouse'::text), array_agg(x.product_id))
-    FROM (SELECT DISTINCT it.product_id FROM public.inventory_transactions it
-           WHERE it.transaction_type = 'job_applied' AND it.from_location = 'Main Warehouse' AND it.quantity > 0
-             AND it.notes LIKE 'Blend ticket application:%'
-             AND strpos(COALESCE(it.notes,''), '(application record ' || p_application_record_id::text || ')') > 0) x;
+  -- #2769 (Taha a46ae0e): the PO/stock lock, then this record's existing Main Warehouse rows in product order,
+  -- before any stock write (credit, kept-on-job or returned rows). Missing rows are created under that lock.
+  PERFORM pg_advisory_xact_lock(73492009);
+  PERFORM 1 FROM public.inventory inv
+   WHERE inv.location = 'Main Warehouse'
+     AND inv.product_id IN (SELECT it.product_id FROM public.inventory_transactions it
+                             WHERE it.transaction_type = 'job_applied' AND it.notes LIKE 'Blend ticket application:%'
+                               AND strpos(COALESCE(it.notes,''), '(application record ' || p_application_record_id::text || ')') > 0)
+   ORDER BY inv.product_id, inv.id FOR UPDATE;
 
   FOR v_original_txn IN
     SELECT it.id, it.product_id, it.quantity FROM public.inventory_transactions it
@@ -2378,24 +2432,69 @@ BEGIN
     v_reversed_count := v_reversed_count + 1;
   END LOOP;
 
+  -- #2679 smart undo, unchanged.
+  IF v_job_record_id IS NOT NULL THEN
+    FOR v_keep IN
+      SELECT x.product_id, x.q, x.claim, g.job_claim, g.ticket_claim, g.taken
+        FROM (SELECT it.product_id, sum(it.quantity) AS q, sum(it.quantity + COALESCE(it.already_counted, 0)) AS claim
+                FROM public.inventory_transactions it
+               WHERE it.transaction_type = 'job_applied'
+                 AND it.notes LIKE 'Blend ticket application:%'
+                 AND strpos(COALESCE(it.notes, ''), '(application record ' || p_application_record_id::text || ')') > 0
+               GROUP BY it.product_id) x
+        CROSS JOIN LATERAL public._job_stock_group_20270310(v_job_id, x.product_id) g
+       ORDER BY x.product_id
+    LOOP
+      v_keep_qty := LEAST(v_keep.q, GREATEST(0, GREATEST(v_keep.job_claim, v_keep.ticket_claim - v_keep.claim) - (v_keep.taken - v_keep.q)));
+      v_over_qty := GREATEST(0, (v_keep.taken - v_keep.q) - GREATEST(v_keep.job_claim, v_keep.ticket_claim - v_keep.claim));
+      IF v_keep_qty > 0 THEN
+        UPDATE public.inventory SET quantity_available = quantity_available - v_keep_qty, updated_at = now()
+         WHERE product_id = v_keep.product_id AND location = 'Main Warehouse';
+        INSERT INTO public.inventory_transactions(product_id, transaction_type, quantity, from_location,
+          performed_by, notes, job_id, requires_review, application_record_id, already_counted)
+        VALUES (v_keep.product_id, 'job_applied', v_keep_qty, 'Main Warehouse', v_actor,
+          'Kept on the job: ' || v_keep_qty || ' its completion still needs after blend ticket application record ' ||
+            v_record.record_number || ' was reversed — review',
+          v_job_id, true, v_job_record_id, -v_keep_qty);
+        v_kept_count := v_kept_count + 1;
+      END IF;
+      IF v_over_qty > 0 THEN
+        INSERT INTO public.inventory(product_id, location, quantity_available, quantity_prebooked, quantity_on_order)
+        VALUES (v_keep.product_id, 'Main Warehouse', v_over_qty, 0, 0)
+        ON CONFLICT (product_id, location) DO UPDATE
+          SET quantity_available = public.inventory.quantity_available + EXCLUDED.quantity_available, updated_at = now();
+        INSERT INTO public.inventory_transactions(product_id, transaction_type, quantity, to_location,
+          performed_by, notes, job_id, requires_review, application_record_id, already_counted)
+        VALUES (v_keep.product_id, 'adjusted', v_over_qty, 'Main Warehouse', v_actor,
+          'Returned from the job: other blend tickets took ' || v_over_qty || ' more than the job needs after application record ' ||
+            v_record.record_number || ' was reversed — review',
+          v_job_id, true, v_job_record_id, NULL);
+        v_over_count := v_over_count + 1;
+      END IF;
+    END LOOP;
+  END IF;
+
   DELETE FROM public.application_record_lots WHERE application_record_id = p_application_record_id;
   DELETE FROM public.application_record_fields WHERE application_record_id = p_application_record_id;
   DELETE FROM public.application_records WHERE id = p_application_record_id;
   INSERT INTO public.activity_feed(event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
-  VALUES ('application_record_reversed', 'Application record ' || v_record.record_number || ' reversed; ' ||
-      'application record id (' || p_application_record_id::text || '); ' || v_reversed_count ||
-      ' inventory deduction(s) restored', v_actor, 'blend_ticket', v_record.source_id, v_record.customer_id);
+  VALUES ('application_record_reversed',
+    'Application record ' || v_record.record_number || ' reversed; application record id (' || p_application_record_id::text || '); ' ||
+      v_reversed_count || ' inventory deduction(s) restored' ||
+      CASE WHEN v_kept_count > 0 THEN '; ' || v_kept_count || ' chemical line(s) kept on its completed job — review' ELSE '' END ||
+      CASE WHEN v_over_count > 0 THEN '; ' || v_over_count || ' chemical line(s) over-taken by other tickets returned — review' ELSE '' END,
+    v_actor, 'blend_ticket', v_record.source_id, v_record.customer_id);
   v_result := jsonb_build_object('success', true, 'status', 'reversed',
-      'application_record_id', p_application_record_id, 'blend_ticket_id', v_record.source_id,
-      'record_number', v_record.record_number, 'inventory_transactions_reversed', v_reversed_count,
-      'already_reversed', false);
+    'application_record_id', p_application_record_id, 'blend_ticket_id', v_record.source_id,
+    'record_number', v_record.record_number, 'inventory_transactions_reversed', v_reversed_count,
+    'kept_on_job_lines', v_kept_count, 'over_taken_lines', v_over_count, 'already_reversed', false);
   PERFORM public.save_idempotency(p_idempotency_key, 'reverse_application_record', v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'reverse_application_record', v_fingerprint);
   RETURN v_result;
 END;
 $function$;
-REVOKE ALL ON FUNCTION public.reverse_application_record(uuid,text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.reverse_application_record(uuid,text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.reverse_application_record(uuid, text, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reverse_application_record(uuid, text, uuid) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public._job_edit_version(p_job_id uuid)
 RETURNS jsonb
@@ -4058,6 +4157,9 @@ BEGIN
          AND p.prosecdef AND p.provolatile = 's') <> 2 THEN
     RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: field setup readers are not STABLE SECURITY DEFINER functions';
   END IF;
+  IF to_regprocedure('public.reverse_application_record(uuid, text)') IS NOT NULL THEN
+    RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: a 2-argument reverse_application_record overload exists';
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.get_new_job_stock_path()'::regprocedure
               AND position('FOR SHARE' IN upper(p.prosrc)) > 0) THEN
     RAISE EXCEPTION 'FIELD_LOADS_POSTFLIGHT: new-job stock-path reader must not lock the setting row';
@@ -4065,7 +4167,7 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.oid IN ('public.complete_job(uuid,jsonb,uuid,text)'::regprocedure,
                        'public.create_application_record_from_blend_ticket(uuid,uuid,text)'::regprocedure,
-                       'public.reverse_application_record(uuid,text)'::regprocedure,
+                       'public.reverse_application_record(uuid,text,uuid)'::regprocedure,
                        'public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)'::regprocedure)
          AND p.prosecdef AND p.proowner = 'postgres'::regrole
          AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]) <> 4 THEN
@@ -4106,7 +4208,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM (VALUES
       ('public.complete_job(uuid,jsonb,uuid,text)'),
       ('public.create_application_record_from_blend_ticket(uuid,uuid,text)'),
-      ('public.reverse_application_record(uuid,text)'),
+      ('public.reverse_application_record(uuid,text,uuid)'),
       ('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)')) AS rpc(signature)
     WHERE has_function_privilege('anon', rpc.signature, 'EXECUTE')
        OR NOT has_function_privilege('authenticated', rpc.signature, 'EXECUTE')

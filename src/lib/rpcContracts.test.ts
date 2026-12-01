@@ -2934,12 +2934,11 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 // Pending migration-only RPCs keep explicit idempotency coverage until generated
 // client types or the schema overlay carry them.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
-  'cancel_order_with_notice', // 20270317140000. Prune once generated types cover this RPC.
   'create_direct_order_with_credit_notice', // 20270315150000. The later New Order caller adds the generated types.
   'send_direct_order_credit_notice', // 20270315150000. Prune once generated types cover this RPC.
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
-  // 20270405120000 (field loads candidate): keyed writers are not in generated live types yet.
+  // 20270410165000 (field loads candidate): keyed writers are not in generated live types yet.
   // Prune each entry once the generated types cover its current signature.
   'confirm_field_load',
   'add_to_field_load',
@@ -2990,7 +2989,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private load-add price-snapshot trigger called by load confirmation; API-role EXECUTE is revoked',
   _field_work_capture_prices:
     'private price-snapshot helper called within keyed work mutations; API-role EXECUTE is revoked',
-  // 20270405120000 field-load helpers: private writes run only under keyed public load RPCs;
+  // 20270410165000 field-load helpers: private writes run only under keyed public load RPCs;
   // each helper's API-role EXECUTE is revoked in the candidate migration.
   _field_load_create_revision:
     'private field-load revision writer called only inside keyed load mutation RPCs; every API-role EXECUTE is revoked',
@@ -3120,6 +3119,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   // 20270109100400 (#1868 sales tax not revenue, local candidate): private helper and trigger function. Prune once applied.
   _freeze_credit_sales_tax_20270109: 'internal #1868 helper (20270109100400): called only by its deferred trigger and the one-time backfill; writes one row per credited line pool of a posted return credit (skips one already frozen) or clears them when the credit leaves posted; every API-role EXECUTE is revoked',
   trg_freeze_credit_sales_tax_20270109: '#1868 trigger function (20270109100400): deferred constraint trigger and immediate clear trigger on invoices for credit memos, both call _freeze_credit_sales_tax_20270109; never an RPC, every API-role EXECUTE is revoked',
+  // 20270410150000 (#2679 count once, local candidate): trigger function, never an RPC. Prune once applied.
+  _retire_application_record_number_20270314: '#2679 trigger function (20270410150000): AFTER DELETE row trigger on application_records, keeps the deleted record number in application_record_numbers_retired so it is never reused; never an RPC, every API-role EXECUTE is revoked',
   // REI/PHI not applicable (local candidate 20270303130000): re-issued trigger function, never an RPC. Prune once applied.
   write_product_change_history: 'product history trigger function (re-issued in 20270303130000 to watch the REI/PHI not-applicable flags): AFTER INSERT/UPDATE row trigger on products, appends one history row per changed watched field inside the writing statement; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _relabel_empty_stock_rows: 'units-batch trigger function (20270121110000): AFTER UPDATE trigger on products, relabels the product\'s stock rows (already proven empty by the BEFORE trigger) to the new stock unit; runs only as a trigger, every API-role EXECUTE is revoked',

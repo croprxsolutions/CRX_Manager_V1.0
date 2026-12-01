@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { mapAttribution } from './mapCredits';
+import { feedbackHref, mapAttribution } from './mapCredits';
 
 describe('mapAttribution', () => {
+  it('builds a feedback link with the current position', () => {
+    expect(feedbackHref(-89.1, 40.2, 12)).toBe('https://apps.mapbox.com/feedback/#/-89.1/40.2/12');
+  });
   it('gives Mapbox pictures the logo, both credits and the feedback link', () => {
     for (const picture of ['satellite', 'roads', 'terrain'] as const) {
       const html = mapAttribution(picture);

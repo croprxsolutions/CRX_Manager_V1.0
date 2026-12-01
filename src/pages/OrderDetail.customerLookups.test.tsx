@@ -103,7 +103,6 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
   useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn() }),
 }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
-vi.mock('../lib/notificationTriggers', () => ({ notifyOrderStatusChange: vi.fn() }));
 vi.mock('../components/team/QuickTaskModal', () => ({ default: () => null }));
 vi.mock('../components/team/RelatedNotes', () => ({ default: () => null }));
 

@@ -6,7 +6,7 @@ import ActionMenu, { type ActionMenuItem } from '../ui/ActionMenu';
 import Badge from '../ui/Badge';
 import RefundOrReturnDialog from './RefundOrReturnDialog';
 import { alreadyReturnedReason, RETURN_NOT_CHECK_REASON } from '../../lib/m9Reversals';
-import { formatCents as fmt, formatCentsMinus } from '../../lib/money';
+import { formatCents as fmt, formatCentsMinus, formatExactCents, formatExactCentsMinus } from '../../lib/money';
 import { parseLocalDate } from '../../lib/dateUtils';
 import { receivedNote, type ReceivedRow, type ReceivedTotals } from '../../lib/paymentsReceived';
 
@@ -94,11 +94,11 @@ export function ReturnCheckDialog({ payment, onClose, onRecorded }: { payment: P
 }
 
 /** The Prepay Credits note: how many checks entered there the totals include, and any that came back. */
-function prepayNote(count: number, cents: number, cameBack: number): string | null {
+function prepayNote(count: number, cents: bigint, cameBack: number): string | null {
   if (count === 0 && cameBack === 0) return null;
   const back = cameBack === 1 ? ' One came back: its Returned check row is listed.'
     : cameBack > 1 ? ` ${cameBack} came back: their Returned check rows are listed.` : '';
-  return `Totals include ${count} check(s) entered on Prepay Credits (${fmt(cents)}), not listed below.${back} Export CSV lists each one.`;
+  return `Totals include ${count} check(s) entered on Prepay Credits (${formatExactCents(cents)}), not listed below.${back} Export CSV lists each one.`;
 }
 
 function SummaryCard({ icon, tint, label, children }: { icon: ReactNode; tint: string; label: string; children: ReactNode }) {
@@ -122,7 +122,7 @@ export function PaymentHistoryCards({ totals, listed, voided, caption, cameBack 
     <>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <SummaryCard icon={<DollarSign className="w-5 h-5 text-crx-green" />} tint="bg-crx-green-light" label="Payments Received">
-          <p className={`text-2xl font-semibold font-heading ${totals.cents < 0 ? 'text-red-700' : 'text-crx-green'}`}>{formatCentsMinus(totals.cents)}</p>
+          <p className={`text-2xl font-semibold font-heading ${totals.cents < 0n ? 'text-red-700' : 'text-crx-green'}`}>{formatExactCentsMinus(totals.cents)}</p>
           <p className="text-xs font-medium text-nav-dark mt-1">{receivedNote(totals.count, totals.returnedCount, totals.returnedCents)}</p>
           <p className="text-xs text-secondary">{caption}</p>
         </SummaryCard>

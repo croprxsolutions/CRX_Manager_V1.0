@@ -179,13 +179,33 @@ describe('Payment History counts payments the way Month-End does (X3/X7)', () =>
     expect(total(5, {})).toBe('0.05');
   });
 
-  it('fails the load with a clear message when amounts are too large to add exactly, never a wrong total (Sol r3 HIGH 2)', async () => {
+  it('adds totals exactly beyond a browser number, with no all-history limit (Sol r4 HIGH 2)', async () => {
     const big = 9007199254740000;
     H.received = [...H.received, row({ kind: 'prepay_check', day: '2026-11-05', reference: 'BIG', cents: big, paid_on: '2026-11-05' }),
       row({ kind: 'prepay_check', day: '2026-11-06', reference: 'BIG2', cents: big, paid_on: '2026-11-06' })];
+    renderAt('2026-11-01', '2026-11-30');
+    await screen.findByText('6311');
+    // $800.00 + 2 x $90,071,992,547,400.00, exact to the cent.
+    expect(card()).toHaveTextContent('$180,143,985,095,600.00');
+    expect(card()).toHaveTextContent('6 payments, less 3 returned checks ($3,100.00)');
+  });
+
+  it('fails the load with a clear message on an amount a browser number cannot hold, never a wrong total', async () => {
+    H.received = [...H.received, row({ kind: 'prepay_check', day: '2026-11-05', reference: 'HUGE', cents: 9007199254740994, paid_on: '2026-11-05' })];
     render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load payment history: an amount is too large to add exactly'));
     expect(screen.queryByText('Payments Received')).not.toBeInTheDocument();
+  });
+
+  it('the CSV writes exact cents from a whole-cents number, bigint or digit string, never a silent 0.00 (Sol r4 MED 4)', async () => {
+    renderAt('2026-11-01', '2026-11-30');
+    await screen.findByText('6311');
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+    const [, columns] = H.csv.mock.calls[0] as [Row[], { key: string; format?: (v: unknown, r: Row) => string }[]];
+    const allocated = columns.find((c) => c.key === 'total_allocated_cents')!.format!;
+    expect(allocated('12345', {})).toBe('123.45');
+    expect(allocated(12345n, {})).toBe('123.45');
+    expect(allocated(null, {})).toBe('0.00');
   });
 
   it('reads again when another payment lands between its two reads, so the card and the rows agree (Sol r1 HIGH 1)', async () => {

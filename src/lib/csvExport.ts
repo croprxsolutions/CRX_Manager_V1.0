@@ -66,11 +66,23 @@ export function fmtCSV(n: unknown): string {
   return `$${num.toFixed(2)}`;
 }
 
-/** Whole cents as exact dollars ("1234.56", "-1000.00"): integer arithmetic only, never floating-point dollars. */
+/**
+ * Whole cents as exact dollars ("1234.56", "-1000.00"): integer arithmetic only, never floating-point dollars. Takes a
+ * bigint, a whole number a browser holds exactly, or a string of digits; empty is 0.00. Anything else is refused
+ * loudly rather than written as a wrong amount.
+ */
 export function fmtCentsCSV(cents: unknown): string {
-  const n = typeof cents === 'bigint' ? cents : BigInt(Number.isSafeInteger(cents) ? (cents as number) : 0);
+  const n = toBigCents(cents);
   const abs = n < 0n ? -n : n;
   return `${n < 0n ? '-' : ''}${abs / 100n}.${(abs % 100n).toString().padStart(2, '0')}`;
+}
+
+function toBigCents(v: unknown): bigint {
+  if (v == null) return 0n;
+  if (typeof v === 'bigint') return v;
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);
+  if (typeof v === 'string' && /^-?\d+$/.test(v)) return BigInt(v);
+  throw new Error(`CSV: ${String(v)} is not a whole number of cents`);
 }
 
 /** Like fmtCSV, but a missing price stays blank instead of a false $0.00. */

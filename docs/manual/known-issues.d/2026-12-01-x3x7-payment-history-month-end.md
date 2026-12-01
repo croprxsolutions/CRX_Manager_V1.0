@@ -9,7 +9,7 @@ Month-End's ("8 payments" vs "11 payments" for the same $1,918.00). Office also 
 screens read one database list; see `docs/changelog.d/2026-12-01-payment-history-counts-like-month-end.md`.
 
 Left as is, both screens alike: a Record Payment always has a payment date (validated CHECK
-`allocation_sets_payment_has_date`), so none is ever undated. Both screens add old payments-table rows (none live) in
-whole cents per row; new writes must be whole cents (NOT VALID check `payments_amount_whole_cents_20270410`), old rows
-are not rewritten, and one that is not a finite amount is left out. Payment History reads all dates on every load
+`allocation_sets_payment_has_date`), so none is ever undated. Old payments-table rows (none live) must be whole cents:
+the migration refuses to apply while any row breaks that, and the NOT VALID check `payments_amount_whole_cents_20270410`
+refuses new ones; nothing is rewritten. Payment History reads all dates on every load
 (measured about 285-450 ms for 6,128 rows); if history grows past that, it can ask for the shown dates only.

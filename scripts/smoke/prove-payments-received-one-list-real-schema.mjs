@@ -117,10 +117,7 @@ function seedFixtures() {
       VALUES ('${C.E}', DATE '2026-02-10', 123.45, 'check', 'OLD-1', '${ADMIN}');
     INSERT INTO public.allocation_sets (entity_type, entity_id, customer_id, is_active, created_by, payment_date, total_payment_cents, total_allocated_cents)
       VALUES ('invoice', gen_random_uuid(), '${C.E}', true, '${ADMIN}', DATE '2026-02-11', 5000, 5000),
-             ('payment', gen_random_uuid(), '${C.E}', true, '${ADMIN}', DATE '2026-02-12', NULL, 7700);
-    -- Case 10: an old payments-table row of $10.005 (a fraction of a cent), alone in July 2024.
-    INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
-      VALUES ('${C.E}', DATE '2024-07-01', 10.005, 'check', 'SUBCENT-1', '${ADMIN}');`);
+             ('payment', gen_random_uuid(), '${C.E}', true, '${ADMIN}', DATE '2026-02-12', NULL, 7700);`);
   // October is closed (the review ticked) before any check comes back.
   asAdmin(`SELECT public.close_accounting_period(DATE '2026-10-31', '${ADMIN}', 'x3x7-close-oct-${RUN}',
     public.get_monthly_summary(DATE '2026-10-01', DATE '2026-10-31') ->> 'review_token', true, true);`);
@@ -224,15 +221,18 @@ try {
   assert.match(auto.out, /apply this file as ONE transaction/);
   assert.equal(newFunctions(), '0');
   assert.equal(md5(), OLD_MD5);
-  // An old payments-table row that is not a finite amount (NaN; Month-End's old body cannot add it either) is refused
-  // up front with a clear message, and nothing applies (Sol r3 HIGH 1). The row is never rewritten.
-  sql(`INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
-    VALUES ('${C.E}', DATE '2024-08-01', 'NaN', 'check', 'NAN-1', '${ADMIN}');`);
-  const notFinite = applyFile(MIGRATION, 'migration.sql');
-  sql("DELETE FROM public.payments WHERE reference_number = 'NAN-1';");
-  assert.notEqual(notFinite.status, 0);
-  assert.match(notFinite.out, /PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row is not a finite amount/);
-  assert.equal(newFunctions(), '0');
+  // An old payments-table row that is not whole cents (a fraction of a cent, NaN, infinity, or over $10 trillion), even a
+  // deleted one, stops the apply with a clear message (Sol r4 HIGH 1, Taha option A); nothing is rewritten. Live had 0
+  // payments rows on 1 Dec (read-only count by main).
+  for (const [amount, deleted] of [['10.005', 'NULL'], ['10.005', 'now()'], ["'NaN'", 'NULL'], ["'Infinity'", 'NULL'], ['10000000000000.01', 'NULL']]) {
+    sql(`INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, reference_number, recorded_by, deleted_at)
+      VALUES ('${C.E}', DATE '2024-08-01', ${amount}, 'check', 'BAD-OLD', '${ADMIN}', ${deleted});`);
+    const refused = applyFile(MIGRATION, 'migration.sql');
+    sql("DELETE FROM public.payments WHERE reference_number = 'BAD-OLD';");
+    assert.notEqual(refused.status, 0, `${amount} deleted=${deleted}`);
+    assert.match(refused.out, /PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row is not whole cents/, `${amount} deleted=${deleted}`);
+    assert.equal(newFunctions(), '0');
+  }
   // Taha Q1: the apply stops if any month would differ. The postflight is shown to catch a difference by giving the
   // candidate a list that leaves out returned checks (a stand-in for a wrong body): November then differs.
   const wrong = MIGRATION.replace("WHERE mr.kind = 'returned_check'\n     AND mr.entry_date BETWEEN", "WHERE mr.kind = 'not_a_kind'\n     AND mr.entry_date BETWEEN");
@@ -242,7 +242,7 @@ try {
   assert.match(differs.out, /PAYMENTS_RECEIVED_LIST_POSTFLIGHT: Month-End payments changed: .*2026-11-01: was 0 payments -140000 cents, now 0 payments 0 cents/);
   assert.equal(newFunctions(), '0');
   assert.equal(md5(), OLD_MD5);
-  console.log('[apply] refused, nothing changed: the rollback over the old body; an autocommit run (before any DDL); a NaN old payment (preflight, clear message); a body whose months differ (postflight: November -$1,400.00 vs $0.00)');
+  console.log('[apply] refused, nothing changed: the rollback over the old body; an autocommit run (before any DDL); an old payment that is not whole cents: sub-cent (also deleted), NaN, infinity, over $10 trillion (preflight, clear message); a body whose months differ (postflight: November -$1,400.00 vs $0.00)');
   const once = applyFile(MIGRATION, 'migration.sql');
   assert.equal(once.status, 0, once.out);
   assert.match(once.out, /PAYMENTS_RECEIVED_LIST_POSTFLIGHT_OK/);
@@ -323,10 +323,9 @@ try {
   assert.equal(val("SELECT payment_count || '|' || total_cents FROM public._month_payments_received_20270208(NULL, DATE '2026-11-30');"), '0|0');
   console.log('[9] edge rows: an old payments-table row ($123.45) counts; a non-payment allocation set does not; a payment with no total counts its allocated $77.00; Month-End with an empty bound is still 0');
 
-  // 10. Whole cents on the old payments table (Sol r3 HIGH 1): new writes of a fraction of a cent, NaN or infinity are
-  // refused; the old $10.005 row is left as it was and shown as $10.01 in both places; a non-finite row that got in
-  // anyway (constraint dropped, rolled back) is left out instead of breaking the total.
-  for (const amount of ['10.005', "'NaN'", "'Infinity'"]) {
+  // 10. Whole cents on the old payments table (Sol r3 HIGH 1, r4 HIGH 1): new writes of a fraction of a cent, NaN,
+  // infinity or over $10 trillion are refused; a whole-cents write is kept. The check is scoped to public.payments.
+  for (const amount of ['10.005', "'NaN'", "'Infinity'", '10000000000000.01']) {
     const bad = sql(`BEGIN; INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, recorded_by)
       VALUES ('${C.E}', DATE '2026-12-01', ${amount}, 'check', '${ADMIN}'); ROLLBACK;`, { allowFailure: true });
     assert.notEqual(bad.status, 0, `${amount} must be refused`);
@@ -334,16 +333,8 @@ try {
   }
   assert.equal(val(`BEGIN; INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, recorded_by)
     VALUES ('${C.E}', DATE '2026-12-01', 10.01, 'check', '${ADMIN}') RETURNING amount; ROLLBACK;`), '10.01');
-  assert.equal(val("SELECT amount FROM public.payments WHERE reference_number = 'SUBCENT-1';"), '10.005');
-  assert.equal(val("SELECT convalidated FROM pg_constraint WHERE conname = 'payments_amount_whole_cents_20270410';"), 'f');
-  assert.equal(listOf('2024-07', 'E'), '1|1001|0|0');
-  assert.equal(monthEnd('2024-07'), '1|1001');
-  assert.equal(val(`BEGIN; ALTER TABLE public.payments DROP CONSTRAINT payments_amount_whole_cents_20270410;
-    INSERT INTO public.payments (customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
-      VALUES ('${C.E}', DATE '2024-07-02', 'NaN', 'check', 'NAN-2', '${ADMIN}');
-    SELECT (SELECT payment_count || '|' || total_cents FROM public._month_payments_received_20270208(DATE '2024-07-01', DATE '2024-07-31'))
-      || '|' || (SELECT count(*) FROM public._payments_received_rows_20270410(NULL, NULL) WHERE reference = 'NAN-2'); ROLLBACK;`), '1|1001|0');
-  console.log('[10] whole cents: new $10.005, NaN and infinity writes refused (NOT VALID check, old rows not validated or rewritten); the old $10.005 row shows as $10.01 on both screens; a NaN row is left out, never breaking the total');
+  assert.equal(val("SELECT conrelid::regclass || '|' || convalidated FROM pg_constraint WHERE conname = 'payments_amount_whole_cents_20270410';"), 'payments|false');
+  console.log('[10] whole cents: new sub-cent, NaN, infinite and over-$10-trillion writes refused (NOT VALID check on public.payments; the preflight already refused any such old row); a whole-cents write is kept');
 
   // 11. A Record Payment with no payment date cannot exist (validated CHECK allocation_sets_payment_has_date, live since
   // 20270224120000), so Payment History never has an undated payment to drop or misplace (Sol r3 MED 4).

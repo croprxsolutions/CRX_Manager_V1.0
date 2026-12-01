@@ -42,21 +42,27 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
               AND proname IN ('_payments_received_rows_20270410', 'get_payments_received'))
-     OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_amount_whole_cents_20270410') THEN
+     OR EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.payments'::regclass
+                  AND conname = 'payments_amount_whole_cents_20270410') THEN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: already applied';
   END IF;
   IF to_regprocedure('public.require_billing_staff()') IS NULL THEN
     RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: require_billing_staff() is missing (M8 Office first)';
   END IF;
   -- Writers to the four sources wait (seconds) until this commits, so the before and after figures read the same rows.
+  -- The old payments table first and at its final strength: the check added below needs ACCESS EXCLUSIVE, so taking it
+  -- now avoids upgrading a weaker lock mid-transaction (Sol r4 MED 6). Its writer is retired; live had 0 rows (1 Dec).
+  LOCK TABLE public.payments IN ACCESS EXCLUSIVE MODE;
   -- financial_audit_log too: its Prepay Credits audit rows decide how buckets group into checks.
-  LOCK TABLE public.allocation_sets, public.prepay_credits, public.payments, public.money_reversals,
-             public.financial_audit_log IN SHARE MODE;
-  -- An old payments-table amount that is not a finite number (NaN or infinity) already breaks Month-End's old body for
-  -- its month; say so plainly rather than fail inside the comparison below. Nothing is rewritten.
+  LOCK TABLE public.allocation_sets, public.prepay_credits, public.money_reversals, public.financial_audit_log IN SHARE MODE;
+  -- Every old payments-table row, deleted ones too, must already be whole cents, finite and within $10 trillion (what the
+  -- check below requires of new writes), so both screens add exact cents and no old row is grandfathered past the
+  -- check (Sol r4 HIGH 1, Taha option A). Nothing is rewritten: fix such a row first.
   IF EXISTS (SELECT 1 FROM public.payments p
-              WHERE p.deleted_at IS NULL AND p.amount::text IN ('NaN', 'Infinity', '-Infinity')) THEN
-    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row is not a finite amount; fix it first';
+              WHERE p.amount::text IN ('NaN', 'Infinity', '-Infinity')
+                 OR p.amount <> round(p.amount, 2)
+                 OR p.amount NOT BETWEEN -10000000000000 AND 10000000000000) THEN
+    RAISE EXCEPTION 'PAYMENTS_RECEIVED_LIST_PREFLIGHT: an old payments-table row is not whole cents (a fraction of a cent, NaN, infinity or over $10 trillion); fix it first';
   END IF;
   PERFORM set_config('crx.x3x7_xid', pg_current_xact_id()::text, true);
   PERFORM set_config('crx.x3x7_acl', (SELECT coalesce(proacl::text, '') FROM pg_proc
@@ -114,16 +120,12 @@ AS $function$
             (SELECT fal.id FROM public.financial_audit_log fal
               WHERE fal.operation_type = 'prepay_credit_created' AND fal.new_values -> 'credit_ids' ? pc.id::text LIMIT 1)
   UNION ALL
-  -- Legacy payments table (none live), not deleted. Whole cents per row, rounded exactly (numeric) on the server, so
-  -- Payment History and Month-End add the same numbers; Month-End used to round once on the month's total, so where
-  -- old sub-cent rows would change a month the postflight stops this apply. An amount that is not a finite number or
-  -- does not fit in whole cents (NaN, infinity, huge) is left out rather than breaking every total; new writes of such
-  -- amounts are refused by payments_amount_whole_cents_20270410 below.
-  SELECT 'legacy', p.payment_date, p.customer_id, NULLIF(p.reference_number, ''), round(p.amount * 100)::bigint, true, NULL::uuid, NULL::uuid,
+  -- Legacy payments table (none live), not deleted. Every amount is whole cents (the preflight refused any other old
+  -- row; payments_amount_whole_cents_20270410 refuses new ones), so amount * 100 is exact.
+  SELECT 'legacy', p.payment_date, p.customer_id, NULLIF(p.reference_number, ''), (p.amount * 100)::bigint, true, NULL::uuid, NULL::uuid,
          p.payment_date, NULL::date
     FROM public.payments p
    WHERE p.deleted_at IS NULL
-     AND p.amount * 100 BETWEEN -9007199254740991 AND 9007199254740991  -- false for NaN and infinities
      AND p.payment_date BETWEEN COALESCE(p_start, '-infinity'::date) AND COALESCE(p_end, 'infinity'::date)
   UNION ALL
   -- A returned (bounced) check comes off the day it was recorded in CRX (always an open month), never the month it was

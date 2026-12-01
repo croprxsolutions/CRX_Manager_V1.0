@@ -7,7 +7,7 @@ import { supabase, assertRpcResult } from './db';
 import { fetchAllRows, pageWithList } from './pagedRead';
 import { exportToCSV, fmtCentsCSV } from './csvExport';
 import { isDayInRange, isRangeBackwards } from './paymentDateRange';
-import { formatCentsMinus } from './money';
+import { formatExactCentsMinus } from './money';
 import { parseLocalDate } from './dateUtils';
 
 export interface ReceivedRow {
@@ -33,6 +33,7 @@ export interface ReceivedRow {
 }
 
 const AMOUNTS_TOO_LARGE = 'an amount is too large to add exactly';
+const wholeCents = (v: unknown) => Number.isSafeInteger(v);
 
 /** What the screen says when its read fails: the reason when it is one a person can act on. */
 export const loadFailedMessage = (err: unknown) => (err instanceof Error && err.message === AMOUNTS_TOO_LARGE
@@ -43,14 +44,9 @@ async function fetchPaymentsReceived(): Promise<ReceivedRow[]> {
   const { data, error } = await supabase.rpc('get_payments_received', {});
   if (error) throw error;
   const rows = assertRpcResult<ReceivedRow[]>(data, 'get_payments_received');
-  // Cents arrive as JSON numbers. Every amount must be a whole, safe number, and the sum of all of them (sizes only)
-  // must be too: then every total the screen adds (any customer, dates or subtotal) is exact (Sol r2 HIGH 6, r3 HIGH 2).
-  let bound = 0n;
-  for (const r of rows) {
-    if (!Number.isSafeInteger(r.cents)) throw new Error(AMOUNTS_TOO_LARGE);
-    bound += BigInt(Math.abs(r.cents));
-  }
-  if (bound > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(AMOUNTS_TOO_LARGE);
+  // Cents arrive as JSON numbers: each must be a whole number a browser holds exactly. Totals are added in bigint
+  // cents (receivedTotals), so no sum is ever rounded (Sol r2 HIGH 6, r3 HIGH 2, r4 HIGH 2).
+  if (!rows.every((r) => wholeCents(r.cents))) throw new Error(AMOUNTS_TOO_LARGE);
   return rows;
 }
 
@@ -86,25 +82,25 @@ export function receivedShown(rows: ReadonlyArray<ReceivedRow>, customerId: stri
 }
 
 export interface ReceivedTotals {
-  /** Net of returned checks, as Month-End's Payments Received. */
-  cents: number;
+  /** Net of returned checks, as Month-End's Payments Received. Bigint: exact however large. */
+  cents: bigint;
   count: number;
   returnedCount: number;
   /** Positive: what the returned checks took off. */
-  returnedCents: number;
+  returnedCents: bigint;
   prepayCount: number;
-  prepayCents: number;
+  prepayCents: bigint;
   /** The old payments table's rows (none live): counted, not in Payment History's list. */
   legacyCount: number;
 }
 
 export function receivedTotals(rows: ReadonlyArray<ReceivedRow>): ReceivedTotals {
-  const t: ReceivedTotals = { cents: 0, count: 0, returnedCount: 0, returnedCents: 0, prepayCount: 0, prepayCents: 0, legacyCount: 0 };
+  const t: ReceivedTotals = { cents: 0n, count: 0, returnedCount: 0, returnedCents: 0n, prepayCount: 0, prepayCents: 0n, legacyCount: 0 };
   for (const r of rows) {
-    t.cents += r.cents;
+    t.cents += BigInt(r.cents);
     if (r.counts) t.count += 1;
-    else { t.returnedCount += 1; t.returnedCents -= r.cents; }
-    if (r.kind === 'prepay_check') { t.prepayCount += 1; t.prepayCents += r.cents; }
+    else { t.returnedCount += 1; t.returnedCents -= BigInt(r.cents); }
+    if (r.kind === 'prepay_check') { t.prepayCount += 1; t.prepayCents += BigInt(r.cents); }
     if (r.kind === 'legacy') t.legacyCount += 1;
   }
   return t;
@@ -113,9 +109,9 @@ export function receivedTotals(rows: ReadonlyArray<ReceivedRow>): ReceivedTotals
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** "11 payments, less 3 returned checks ($3,100.00)", or "11 payments" with none returned. Month-End uses the same words. */
-export function receivedNote(count: number, returnedCount: number, returnedCents: number): string {
+export function receivedNote(count: number, returnedCount: number, returnedCents: number | bigint): string {
   const payments = plural(count, 'payment');
-  return returnedCount ? `${payments}, less ${plural(returnedCount, 'returned check')} (${formatCentsMinus(returnedCents)})` : payments;
+  return returnedCount ? `${payments}, less ${plural(returnedCount, 'returned check')} (${formatExactCentsMinus(BigInt(returnedCents))})` : payments;
 }
 
 const longDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString();
@@ -162,6 +158,9 @@ export async function readPaymentHistory() {
       .order('id')
       .range(from, to)));
     if (error || !data) return { data: null, rows: null, failed: error };
+    if (!data.every((s) => [s.total_payment_cents, s.total_allocated_cents].every((v) => v == null || wholeCents(v)))) {
+      return { data: null, rows: null, failed: new Error(AMOUNTS_TOO_LARGE) };
+    }
     const { rows, failed } = await fetchPaymentsReceived()
       .then((r) => ({ rows: r, failed: null as unknown }), (err: unknown) => ({ rows: null, failed: err }));
     if (!rows) return { data: null, rows: null, failed };

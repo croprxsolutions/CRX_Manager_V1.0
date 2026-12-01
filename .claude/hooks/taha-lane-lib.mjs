@@ -176,9 +176,9 @@ const TAHA_LANE_FUNCTIONS_RE = new RegExp("^_?(?:complete_delivery|start_and_com
   "|check_period_open|preview_finance_charges|get_customer_year_end_summary|get_batch_year_end_summaries" +
   "|get_sales_summary_report|get_sales_detail_report|get_gross_sales_report|get_profitability_report|financial_dashboard_summary" +
   "|bump_order_edit_version|prevent_oifa_edit_after_post|guard_order_reopen_inactive_product" +
-  // The shared below-cost sign-off helpers on chemical sales (Taha, 2026-11-30, after #2777).
-  "|below_cost_reason_from_json|below_cost_reason_from_text|begin_below_cost_money_write|enforce_below_cost_line" +
-  "|guard_below_cost_approval_immutable|raise_below_cost_reason_list" +
+  // The shared below-cost sign-off helper families on chemical sales (Taha, 2026-11-30, after #2777; his #2804 MED 1).
+  // guard_below_cost_job_transfer and job_transfer_below_cost_* stay Mason's field billing (Taha, 2026-12-01).
+  "|below_cost|(?:begin|enforce|raise)_below_cost|guard_below_cost_approval" +
   ")(?=_|$)|^_?get_ar_|accounting_period|credit_memo", "i");
 const isLaneFunction = (name) => TAHA_LANE_FUNCTIONS_RE.test(name) || isLaneName(name);
 

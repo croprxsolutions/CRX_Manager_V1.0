@@ -237,7 +237,8 @@ for (const fn of ["create_direct_order", "_create_rush_order_below_cost_impl_202
   "get_sales_summary_report", "get_sales_detail_report", "get_gross_sales_report", "get_profitability_report",
   "financial_dashboard_summary", "bump_order_edit_version", "prevent_oifa_edit_after_post", "guard_order_reopen_inactive_product",
   "_below_cost_reason_from_json", "_below_cost_reason_from_text", "_begin_below_cost_money_write", "_enforce_below_cost_line",
-  "_guard_below_cost_approval_immutable", "_raise_below_cost_reason_list"]) {
+  "_guard_below_cost_approval_immutable", "_raise_below_cost_reason_list",
+  "_below_cost_line_key", "_enforce_below_cost_header", "_begin_below_cost_write", "_raise_below_cost_reason"]) {
   ok(isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `redefining ${fn} is Taha's`);
 }
 for (const fn of ["complete_job", "job_transfer_below_cost_whole_line", "guard_below_cost_job_transfer","save_field_app_invoice", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {

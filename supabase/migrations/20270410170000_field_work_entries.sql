@@ -1099,7 +1099,7 @@ BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before reviewing work.'; END IF;
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
-  IF p_decision NOT IN ('removed','kept','clear') OR (p_decision='removed' AND NULLIF(btrim(p_reason),'') IS NULL) THEN
+  IF COALESCE(p_decision,'') NOT IN ('removed','kept','clear') OR (p_decision='removed' AND NULLIF(btrim(p_reason),'') IS NULL) THEN
     RAISE EXCEPTION 'FIELD_WORK_REVIEW_INVALID: Removed passes need a reason.';
   END IF;
   SELECT job_id INTO v_job_id FROM public.job_applied_records WHERE id=p_record_id;
@@ -1217,6 +1217,13 @@ BEGIN
     AND NOT EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
       WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND f.extra_field AND r.review_decision IS DISTINCT FROM 'removed') THEN
     RAISE EXCEPTION 'FIELD_WORK_CLOSURE_FIELD: This field is not in the job close scope.';
+  END IF;
+  -- A closure settles planned acres (field with no pass) or the latest reported acres left; it may not exceed both.
+  IF p_acres>GREATEST(COALESCE((SELECT jf.acres_to_treat FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=p_field_id),0),
+      COALESCE((SELECT rf.acres_left FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
+        WHERE r.job_id=p_job_id AND rf.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed'
+        ORDER BY r.updated_at DESC,r.id DESC LIMIT 1),0)) THEN
+    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_TOO_LARGE: Closed acres cannot exceed the field''s planned or reported remaining acres.';
   END IF;
   INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by)
     VALUES(p_job_id,p_field_id,p_acres,btrim(p_reason),v_actor) RETURNING id INTO v_id;
@@ -1689,7 +1696,7 @@ BEGIN
     RAISE EXCEPTION 'FIELD_WORK_PROMPT_ADMIN: Only an active admin can edit restricted-use prompts.';
   END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
-  IF p_state !~ '^[A-Z]{2}$' OR NULLIF(btrim(p_field_key),'') IS NULL OR NULLIF(btrim(p_label),'') IS NULL THEN
+  IF COALESCE(p_state,'') !~ '^[A-Z]{2}$' OR NULLIF(btrim(p_field_key),'') IS NULL OR NULLIF(btrim(p_label),'') IS NULL THEN
     RAISE EXCEPTION 'FIELD_WORK_PROMPT_INVALID: Enter a two-letter state, key, and label.';
   END IF;
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'state',p_state,'field_key',p_field_key,

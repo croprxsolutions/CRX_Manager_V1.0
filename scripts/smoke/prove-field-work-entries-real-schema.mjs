@@ -531,6 +531,7 @@ async function prove() {
   const nullReview = refuseRpc(USERS.admin,
     `public.review_field_work_pass('${d2.result.record_id}'::uuid,'removed','null version',NULL,'fw22-review-null-version')`, 'FIELD_PASS_CHANGED');
   const stateAfterNullReview = scalar(`SELECT entry_version||':'||COALESCE(review_decision,'null') FROM public.job_applied_records WHERE id='${d2.result.record_id}';`);
+  const nullDecision = refuseRpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,NULL,'no decision',1,'fw22-review-null-decision')`, 'FIELD_WORK_REVIEW_INVALID');
   const remove = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'removed','duplicate paper ticket',1,'fw22-review-remove')`, { commit: true });
   const removedTotal = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.duplicate}';`);
   const cleared = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'clear',NULL,2,'fw22-review-clear')`, { commit: true });
@@ -545,8 +546,8 @@ async function prove() {
   const historyGuardDelete = attempt(USERS.admin, `DELETE FROM public.job_applied_record_reviews WHERE application_record_id='${d2.result.record_id}';`);
   caseResult(6, 'S27 duplicate remove, clear, keep and append-only history',
     'NULL review version refuses with FIELD_PASS_CHANGED and leaves version 1 undecided; phone+paper=98 duplicate flagged; remove=49; clear=98; kept=98 duplicate flag clears; 3 append-only events',
-    `null_review=${nullReview}; after_null=${stateAfterNullReview}; flag=${duplicateFlag}; remove=${remove.startsWith('ok|')}; after_remove=${removedTotal}; clear=${cleared.startsWith('ok|')}; after_clear=${clearedTotal}; kept=${keptState}; duplicate_after_keep=${duplicateAfterKeep}; history=${history}; edit=${historyEdit}; delete=${historyDelete}; owner_edit=${historyGuardEdit}; owner_delete=${historyGuardDelete}`,
-    nullReview.includes('FIELD_PASS_CHANGED') && stateAfterNullReview === '1:null'
+    `null_review=${nullReview}; after_null=${stateAfterNullReview}; flag=${duplicateFlag}; remove=${remove.startsWith('ok|')}; after_remove=${removedTotal}; clear=${cleared.startsWith('ok|')}; after_clear=${clearedTotal}; kept=${keptState}; duplicate_after_keep=${duplicateAfterKeep}; history=${history}; edit=${historyEdit}; delete=${historyDelete}; owner_edit=${historyGuardEdit}; owner_delete=${historyGuardDelete}; null_decision=${nullDecision}`,
+    nullDecision.includes('FIELD_WORK_REVIEW_INVALID') && nullReview.includes('FIELD_PASS_CHANGED') && stateAfterNullReview === '1:null'
       && duplicateFlag === 'true' && removedTotal === '49' && clearedTotal === '98' && keptState === '98:kept:4'
       && duplicateAfterKeep === 'false' && history === '3'
       && historyEdit.includes('permission denied for table job_applied_record_reviews')
@@ -703,17 +704,20 @@ async function prove() {
   const closeFullField = rpc(USERS.admin,
     `public.close_field_remaining_acres('${X.closure}'::uuid,'${X.fieldFullClosure}'::uuid,10,'field not sprayed','fw22-close-full-field')`, { commit: true });
   const reportedBlock = refuseRpc(USERS.admin, `public.close_field_job('${X.closure}'::uuid,'fw22-closure-block')`, 'FIELD_JOB_CLOSE_ACRES_LEFT');
+  const tooLargeClosure = refuseRpc(USERS.admin,
+    `public.close_field_remaining_acres('${X.closure}'::uuid,'${X.fieldClosure}'::uuid,500,'impossible acres','fw22-close-too-large')`,
+    'FIELD_WORK_CLOSURE_TOO_LARGE');
   const closeTwo = rpc(USERS.admin, `public.close_field_remaining_acres('${X.closure}'::uuid,'${X.fieldClosure}'::uuid,2,'last two acres not sprayed','fw22-close-two')`, { commit: true });
   const closureLeftover = rpc(USERS.admin,
     `public.record_field_load_leftover('${X.loadClosure}'::uuid,'${revision(X.loadClosure)}'::uuid,0,'ran_dry','fw22-closure-leftover')`, { commit: true });
   const closureClose = rpc(USERS.admin, `public.close_field_job('${X.closure}'::uuid,'fw22-closure-close')`, { commit: true });
   const proofClosure = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.closure}'::uuid,'${X.customer}'::uuid)`), 'closure job proof');
   caseResult(10, 'S20 closes only the reported two acres and bills 69 recorded acres',
-    'missing field blocks; Infinity closure acres refuse; explicit zero closure still blocks; full closure answers the no-pass field; reported 2 blocks until closed; proof records 69, never planned 71',
-    `pass=${closurePass.raw}; latest=${latestClosurePass.raw}; missing=${missingClosure}; zero=${zeroClosure}; infinite=${infiniteClosureAcres}; after_zero=${zeroClosureBlock}; reported=${reportedBlock}; full_closure=${closeFullField}; close_two=${closeTwo}; leftover=${closureLeftover}; close=${closureClose}; proof=${JSON.stringify(proofClosure.fields)}`,
+    'missing field blocks; Infinity closure acres refuse; explicit zero closure still blocks; full closure answers the no-pass field; reported 2 blocks until closed; a closure larger than planned or reported acres refuses; proof records 69, never planned 71',
+    `pass=${closurePass.raw}; latest=${latestClosurePass.raw}; missing=${missingClosure}; zero=${zeroClosure}; infinite=${infiniteClosureAcres}; after_zero=${zeroClosureBlock}; reported=${reportedBlock}; full_closure=${closeFullField}; close_two=${closeTwo}; too_large=${tooLargeClosure}; leftover=${closureLeftover}; close=${closureClose}; proof=${JSON.stringify(proofClosure.fields)}`,
     missingClosure.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && zeroClosure.startsWith('ok|')
       && infiniteClosureAcres.includes('FIELD_WORK_CLOSURE_INVALID') && zeroClosureBlock.includes('FIELD_JOB_CLOSE_MISSING_FIELD')
-      && reportedBlock.includes('FIELD_JOB_CLOSE_ACRES_LEFT')
+      && reportedBlock.includes('FIELD_JOB_CLOSE_ACRES_LEFT') && tooLargeClosure.includes('FIELD_WORK_CLOSURE_TOO_LARGE')
       && latestClosurePass.raw.startsWith('ok|') && closeTwo.startsWith('ok|') && closeFullField.startsWith('ok|')
       && closureLeftover.startsWith('ok|') && closureClose.startsWith('ok|')
       && proofClosure.fields.some((f) => f.field_id === X.fieldClosure && f.acres === 69)

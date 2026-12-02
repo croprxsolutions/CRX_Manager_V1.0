@@ -59,11 +59,20 @@ describe('ActionQueue', () => {
   it('omits the full-list link when the destination page is denied', async () => {
     auth.role = 'sales_rep';
     auth.deniedPages = ['jobs'];
-    mockRpc.mockResolvedValue({ data: { counts: { unassigned_jobs: 12, due_today_not_started: 17 } }, error: null });
+    mockRpc.mockResolvedValue({
+      data: {
+        unassigned_jobs: [{ id: 'job-1', primary_text: 'JOB-001' }],
+        counts: { unassigned_jobs: 1 },
+      },
+      error: null,
+    });
     renderQueue();
 
-    expect(await screen.findByText('Unassigned Jobs (12)')).toBeInTheDocument();
+    expect(await screen.findByText('Unassigned Jobs (1)')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /view all.*unassigned jobs/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss for today' }));
+    expect(screen.queryByRole('button', { name: /Unassigned Jobs/ })).not.toBeInTheDocument();
   });
 
   it('adds the dismissed label only after dismissing a job in the linked group', async () => {
@@ -89,6 +98,25 @@ describe('ActionQueue', () => {
     renderQueue();
     expect(await screen.findByRole('link', { name: 'View all (including dismissed): Unassigned Jobs' }))
       .toBeInTheDocument();
+  });
+
+  it('keeps the full-list link after dismissing the only unassigned job', async () => {
+    mockRpc.mockResolvedValue({
+      data: {
+        unassigned_jobs: [{ id: 'job-1', primary_text: 'JOB-001' }],
+        counts: { unassigned_jobs: 1 },
+      },
+      error: null,
+    });
+    renderQueue();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss for today' }));
+
+    expect(screen.queryByText('JOB-001')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Unassigned Jobs (0)' })).toBeInTheDocument();
+    expect(screen.getByText('All items dismissed for today')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View all (including dismissed): Unassigned Jobs' }))
+      .toHaveAttribute('href', '/jobs?needsDispatch=1');
   });
 
   it('shows All Clear when no items', async () => {
@@ -202,6 +230,7 @@ describe('ActionQueue', () => {
     });
     fireEvent.click(screen.getByText('Dismiss'));
     expect(screen.queryByText('INV-001')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Overdue Invoices/ })).not.toBeInTheDocument();
   });
 
   it('shows total count in header', async () => {

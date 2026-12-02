@@ -19,7 +19,7 @@ import { hasPageAccess } from '../../lib/pagePermissions';
 import { LoadFailedState } from '../ui/EmptyState';
 import { useAuth } from '../../contexts/AuthContext';
 import QuickTaskModal from '../team/QuickTaskModal';
-import type { ActionQueueItem, LinkedEntityType } from '../../types';
+import type { ActionQueueItem, LinkedEntityType, UserRole } from '../../types';
 
 interface CategoryConfig {
   key: string;
@@ -191,6 +191,28 @@ function groupCount(serverCount: number | undefined, loaded: number, dismissed: 
   return { count: loaded - dismissed, atLeast: loaded >= ITEM_LIMIT };
 }
 
+function getVisibleCategories(
+  data: ActionGroups,
+  counts: Record<string, number>,
+  dismissed: ReadonlyMap<string, string | null>,
+  role: UserRole | null,
+  deniedPages: string[],
+) {
+  const dismissedCategories = new Set(dismissed.values());
+  return CATEGORIES
+    .map((cat) => {
+      const loaded = data[cat.key] || [];
+      const items = loaded.filter((item) => !dismissed.has(item.id));
+      const dismissedCount = loaded.length - items.length;
+      const { count, atLeast } = groupCount(counts[cat.key], loaded.length, dismissedCount);
+      const hasDismissedItems = dismissedCount > 0 || dismissedCategories.has(cat.key);
+      const listPath = cat.listPage && hasPageAccess(role, deniedPages, cat.listPage.key) ? cat.listPage.path : undefined;
+      const showDismissedEmptyState = Boolean(listPath && hasDismissedItems && items.length === 0 && count === 0 && !atLeast);
+      return { ...cat, items, count, hasDismissedItems, listPath, showDismissedEmptyState, plus: atLeast ? '+' : '' };
+    })
+    .filter((cat) => cat.items.length > 0 || cat.count > 0 || cat.plus || cat.showDismissedEmptyState);
+}
+
 export default function ActionQueue() {
   const navigate = useNavigate();
   const { profile, role, deniedPages } = useAuth();
@@ -280,18 +302,7 @@ export default function ActionQueue() {
     );
   }
 
-  const dismissedCategories = new Set(dismissed.values());
-  const visibleCategories = CATEGORIES
-    .map((cat) => {
-      const loaded = data[cat.key] || [];
-      const items = loaded.filter((item) => !dismissed.has(item.id));
-      const dismissedCount = loaded.length - items.length;
-      const { count, atLeast } = groupCount(counts[cat.key], loaded.length, dismissedCount);
-      const hasDismissedItems = dismissedCount > 0 || dismissedCategories.has(cat.key);
-      return { ...cat, items, count, hasDismissedItems, plus: atLeast ? '+' : '' };
-    })
-    .filter((cat) => cat.items.length > 0 || cat.count > 0 || cat.plus);
-
+  const visibleCategories = getVisibleCategories(data, counts, dismissed, role, deniedPages);
   const totalItems = visibleCategories.reduce((sum, cat) => sum + cat.count, 0);
   const totalPlus = visibleCategories.some((cat) => cat.plus) ? '+' : '';
 
@@ -379,9 +390,12 @@ export default function ActionQueue() {
                         {moreCount > 0 ? `${cat.plus ? `${moreCount}+` : `+${moreCount}`} more items` : 'More items may be available'}
                       </div>
                     )}
-                    {cat.listPage && hasPageAccess(role, deniedPages, cat.listPage.key) && (
+                    {cat.showDismissedEmptyState && (
+                      <p className={`text-center text-xs font-medium ${cat.iconColor} py-2`}>All items dismissed for today</p>
+                    )}
+                    {cat.listPath && (
                       <Link
-                        to={cat.listPage.path}
+                        to={cat.listPath}
                         className={`block px-3 py-2 text-center text-xs font-medium underline ${cat.textColor} hover:bg-white/50 focus-visible:outline-2 focus-visible:-outline-offset-2`}
                       >
                         View all{cat.hasDismissedItems ? ' (including dismissed)' : ''}: {cat.label}

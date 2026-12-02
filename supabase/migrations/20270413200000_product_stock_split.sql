@@ -363,7 +363,9 @@ BEGIN
   PERFORM 1 FROM public.inventory
    WHERE product_id IN (p_source_product_id, p_target_product_id) AND location = 'Main Warehouse'
    ORDER BY product_id FOR UPDATE;
-  -- Access is checked again after the waits, so a user switched off meanwhile cannot post.
+  -- Access is checked again after the waits, so a user switched off meanwhile cannot post; the profile lock makes
+  -- a deactivation that lands after this check wait for the split to commit.
+  PERFORM 1 FROM public.profiles WHERE id = v_actor FOR SHARE;
   IF public._product_stock_split_actor() IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
 
   v_now := public._product_stock_split_preview(p_source_product_id, p_target_product_id, p_containers);
@@ -408,6 +410,9 @@ BEGIN
   PERFORM public.save_idempotency(p_idempotency_key, 'split_product_stock',
     jsonb_build_object('actor_id', v_actor, 'request_fingerprint', v_fp,
       'response', public._product_stock_split_receipt(v_row)));
+  -- Never expires, like the split record that owns the key, so no other operation can ever reuse it.
+  UPDATE public.idempotency_keys SET expires_at = 'infinity'
+   WHERE idempotency_key = p_idempotency_key AND operation = 'split_product_stock';
   RETURN public._product_stock_split_receipt(v_row) || jsonb_build_object('replayed', false);
 END;
 $function$;
@@ -416,27 +421,22 @@ REVOKE ALL ON FUNCTION public.split_product_stock(uuid, uuid, integer, text, tex
 GRANT EXECUTE ON FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text) TO authenticated;
 
 -- ---------------------------------------------------------------------------------------------
--- Split back before undoing a receipt or a received return (Mason, 2026-12-02, Sol round 4)
+-- No undoing a receipt or a received return after a split (Mason, 2026-12-02: "Strict block for #2835")
 -- ---------------------------------------------------------------------------------------------
 -- A split does not record which receipt's units it moved, so taking a receipt or a received return back off a
--- product is refused while any stock split OUT of that product since the stock came in is still on another product
--- (moved there less moved back, per other product). Splitting it back clears the refusal. Both callers already hold
--- the product's Main Warehouse stock row; locking it here also covers a raw delete, so a split cannot slip in between.
+-- product is refused once ANY stock has been split OUT of that product since the stock came in. Splitting back does
+-- not clear it; staff correct the stock with a stock adjustment instead. Both callers already hold the product's
+-- Main Warehouse stock row; locking it here also covers a raw delete, so a split cannot slip in between.
 
--- NULL when nothing split out of the product since p_since is still elsewhere; otherwise what is still out, for the message.
+-- NULL when nothing was split out of the product since p_since; otherwise the first such split, for the message.
 CREATE FUNCTION public._product_stock_split_still_out(p_product_id uuid, p_since timestamptz) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $function$
-  SELECT format('%s %s of "%s" was split to "%s"', trim_scale(sum(m.qty)), max(m.unit), max(src.product_name), o.product_name)
-    FROM (SELECT target_product_id AS other, quantity AS qty, stock_unit AS unit FROM public.product_stock_splits
-           WHERE source_product_id = p_product_id AND created_at >= p_since
-          UNION ALL
-          SELECT source_product_id, -quantity, stock_unit FROM public.product_stock_splits
-           WHERE target_product_id = p_product_id AND created_at >= p_since) m
-    JOIN public.products o ON o.id = m.other
-    JOIN public.products src ON src.id = p_product_id
-   GROUP BY o.id, o.product_name
-  HAVING sum(m.qty) > 0
-   ORDER BY o.product_name, o.id
+  SELECT format('%s %s of "%s" was split to "%s"', trim_scale(s.quantity), s.stock_unit, src.product_name, o.product_name)
+    FROM public.product_stock_splits s
+    JOIN public.products o ON o.id = s.target_product_id
+    JOIN public.products src ON src.id = s.source_product_id
+   WHERE s.source_product_id = p_product_id AND s.created_at >= p_since
+   ORDER BY s.created_at, s.id
    LIMIT 1;
 $function$;
 ALTER FUNCTION public._product_stock_split_still_out(uuid, timestamptz) OWNER TO postgres;
@@ -453,7 +453,7 @@ BEGIN
     -- The earlier of the two times, so a back-dated receipt never hides a split.
     v_out := public._product_stock_split_still_out(OLD.product_id, LEAST(OLD.received_at, OLD.created_at));
     IF v_out IS NOT NULL THEN
-      RAISE EXCEPTION 'STOCK_SPLIT_REVERSE_FIRST: % after this receipt; split it back first, then reverse the receipt', v_out;
+      RAISE EXCEPTION 'STOCK_SPLIT_REVERSE_BLOCKED: % after this receipt, so it can no longer be reversed; correct the stock with a stock adjustment, or ask an admin', v_out;
     END IF;
   END IF;
   RETURN OLD;
@@ -478,7 +478,7 @@ BEGIN
     PERFORM 1 FROM public.inventory WHERE product_id = v_product AND location = 'Main Warehouse' FOR UPDATE;
     v_out := public._product_stock_split_still_out(v_product, COALESCE(OLD.received_at, '-infinity'::timestamptz));
     IF v_out IS NOT NULL THEN
-      RAISE EXCEPTION 'STOCK_SPLIT_REVERSE_FIRST: % after this return was received; split it back first, then cancel the return', v_out;
+      RAISE EXCEPTION 'STOCK_SPLIT_REVERSE_BLOCKED: % after this return was received, so it can no longer be cancelled; correct the stock with a stock adjustment, or ask an admin', v_out;
     END IF;
   END LOOP;
   RETURN NEW;

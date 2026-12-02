@@ -111,11 +111,18 @@ function useNotificationInbox(profileId: string | null) {
     activeLoad.current = request;
     pendingInsert.current = false;
     const isCurrent = () => activeLoad.current === request;
-    const result = await readNotificationRows(profileId, mode === 'insert' ? knownIds : null, isCurrent);
-    if (!result || !isCurrent()) return;
-    const { data, error, mergedIds } = result;
-    const rows = error ? [] : await withSenderNames(data ?? []);
-    if (!isCurrent()) return;
+    // A thrown read becomes a load failure so the screen never stays loading and later events still refresh.
+    const loaded = await (async () => {
+      const result = await readNotificationRows(profileId, mode === 'insert' ? knownIds : null, isCurrent);
+      if (!result || !isCurrent()) return null;
+      return { ...result, rows: result.error ? [] : await withSenderNames(result.data ?? []) };
+    })().catch((err: unknown) => ({
+      error: { message: err instanceof Error ? err.message : String(err) },
+      mergedIds: null,
+      rows: [] as NotificationType[],
+    }));
+    if (!loaded || !isCurrent()) return;
+    const { error, mergedIds, rows } = loaded;
     activeLoad.current = null;
     if (error) {
       handleLoadFailure(error);

@@ -570,6 +570,13 @@ describe('notifications past the 1,000-row server cap (L9, L10-1)', () => {
     expect(screen.getByText('1,012 unread · 1,012 total')).toBeInTheDocument();
   });
 
+  it('shows the load failure instead of loading forever when the sender-name lookup throws', async () => {
+    H.tables.notifications = [notification(0)];
+    H.nameRows.mockRejectedValueOnce(new Error('network down'));
+    renderAt(<Notifications />);
+    expect(await screen.findByText('Notifications could not be loaded')).toBeInTheDocument();
+  });
+
   it('retries a failed first-page refresh on the next event and keeps the existing inbox in the meantime', async () => {
     H.tables.notifications = [notification(0)];
     renderAt(<Notifications />);

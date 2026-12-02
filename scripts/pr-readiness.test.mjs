@@ -2,7 +2,7 @@
 // Self-test for pr-readiness's pure helpers with fixture PR views.
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
-import { checkCounts, codexReviewedHead, formatBlock, openThreads, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -109,3 +109,17 @@ assert.equal(tahaApprovalLine(7, { ...labelled, reviews: [taha("APPROVED"), taha
 assert.equal(formatBlock(7, { ...labelled, title: "t", statusCheckRollup: [] }, { nodes: [] }, "NO SOL NEEDED: x", null).split("\n")[3].startsWith("  ready-for-taha: waiting"), true);
 
 console.log("pr-readiness.test: all assertions passed");
+
+// Main CI suite: a head with only Vercel's checks (GitHub dropped the PR event, #2881 on 2026-12-02) is NOT READY.
+const vercelOnly = [
+  { __typename: "StatusContext", context: "Vercel Preview Comments", state: "SUCCESS" },
+  { __typename: "CheckRun", name: "Vercel – crx-manager-v1-0", status: "COMPLETED", conclusion: "SUCCESS" },
+];
+assert.match(mainCiLine(7, vercelOnly), /^  main CI run on head: NO - NOT READY: .*gh pr close 7 && gh pr reopen 7/);
+assert.match(mainCiLine(7, []), /NOT READY/);
+// Another workflow's job with the same name does not count.
+assert.match(mainCiLine(7, [{ __typename: "CheckRun", workflowName: "Other", name: "Lint, Type Check, Test, Build", status: "COMPLETED", conclusion: "SUCCESS" }]), /NOT READY/);
+const withCi = [...vercelOnly, { __typename: "CheckRun", workflowName: "CI -- Lint, Type Check, Test, Build", name: "Lint, Type Check, Test, Build", status: "COMPLETED", conclusion: "SUCCESS" }];
+assert.equal(mainCiLine(7, withCi), "  main CI run on head: yes");
+const ciBlock = formatBlock(7, { title: "t", statusCheckRollup: vercelOnly }, { nodes: [] }, "NO SOL NEEDED: x", null);
+assert.match(ciBlock, /\n  checks: 2 total, 0 pending, 0 bad\n  main CI run on head: NO - NOT READY/);

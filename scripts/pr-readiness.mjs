@@ -56,6 +56,15 @@ export function checkCounts(rollup = []) {
   return { total: rollup.length, pending, bad, cancelledPassed };
 }
 
+// GitHub can drop a PR's events (Actions outage, 2026-12-02 #2881): then only Vercel's checks show and
+// "0 bad" reads as green. The main CI suite must have reported on this head.
+export const MAIN_CI_WORKFLOW = "CI -- Lint, Type Check, Test, Build";
+export function mainCiLine(n, rollup = []) {
+  if (rollup.some((c) => c.workflowName === MAIN_CI_WORKFLOW && c.name === "Lint, Type Check, Test, Build")) return "  main CI run on head: yes";
+  return `  main CI run on head: NO - NOT READY: "${MAIN_CI_WORKFLOW}" has not run on this head`
+    + ` (GitHub may have dropped the event: gh pr close ${n} && gh pr reopen ${n})`;
+}
+
 // Outdated threads are left out: they never hold a merge (AGENTS.md, review threads).
 export function openThreads(threadsNode) {
   return (threadsNode?.nodes || [])
@@ -103,6 +112,7 @@ export function formatBlock(n, view, threadsNode, sol, teammates) {
     ...[tahaApprovalLine(n, view)].filter(Boolean),
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`
       + (cancelledPassed.length ? `; ${cancelledPassed.length} cancelled, passed later (${cancelledPassed.join("; ")})` : ""),
+    mainCiLine(n, view.statusCheckRollup),
     `  codex App on head: ${codexReviewedHead(view) ? "yes" : "NO"}`,
     `  open threads: ${threads.length}${threads.map((t) => `\n    - ${t}`).join("")}`,
     `  ${solListLine(sol)}`,

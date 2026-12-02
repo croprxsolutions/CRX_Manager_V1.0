@@ -79,8 +79,7 @@ import { APPLICATION_SERVICE_BILLING_DB_READY, loadApplicationServiceBilling } f
 import {
   FIELD_SOURCED_FROM_DB_READY,
   TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY,
-  batchCustomerSuppliedLineNeedsVendor,
-  batchCustomerSuppliedLineVendorError,
+  customerSuppliedFromSourceVendor,
   jobStockPathFromFieldBatchSetting,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
@@ -128,7 +127,7 @@ import type { Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
 import JobLabelCorrectionsNotice from '../components/jobs/JobLabelCorrectionsNotice';
-import { buildJobChemicalsPayload, calculateJobChemicalTotals } from '../lib/jobChemicalPayload';
+import { buildJobChemicalsPayload, calculateJobChemicalTotals, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
 import {
   FIELD_BILLING_DEFAULT_CREW_COLUMNS, JOB_CHEMICAL_COLUMNS, JOB_CHEMICAL_CREW_COLUMNS,
   JOB_COLUMNS, JOB_CREW_COLUMNS, JOB_FIELD_SHARE_CREW_COLUMNS, PRODUCT_COLUMNS, withAdminCosts,
@@ -1717,6 +1716,13 @@ export default function JobDetail() {
     });
     return [...byId.values()];
   }, [activeSourceVendors, savedSourceVendors]);
+  const vendorSourcingOn = jobSupportsVendorSourcing(FIELD_SOURCED_FROM_DB_READY, !isCrew, jobStockPath);
+  // The rows as they bill: on a batch job the vendor, not the checkbox, decides customer supplied.
+  // Until the line sources are read the saved ticks stand (the database set them from the vendor).
+  const billedChemRows = useMemo(
+    () => withVendorDecidedSupply(chemRows, vendorSourcingOn && chemicalSourceDataAvailable, sourceVendorOptions),
+    [chemRows, vendorSourcingOn, chemicalSourceDataAvailable, sourceVendorOptions],
+  );
   const [labelDismissal, setLabelDismissal] = useState<string | null>(null);
   // §5 (Label-Rate Guardrails): policy mode (warn default, never blocks) + earliest
   // planned harvest across the job's fields (for the PHI-vs-harvest warning) + the
@@ -1955,17 +1961,11 @@ export default function JobDetail() {
     // The acreage the server checks against: the sum over the fields being saved.
     const acres = sumAcres(fieldRows);
     const exactAcres = sumAcresExact(fieldRows);
-    chemRows.forEach((c, i) => {
+    billedChemRows.forEach((c, i) => {
       if (!c.product_id) return;
       // Only a customer-supplied line is $0; any other vendor's line bills normally (Mason, 2026-11-30).
+      // On a batch job billedChemRows already derived it from the vendor (Mason, 2026-12-02).
       const customerSuppliedForBilling = c.customer_supplied;
-      const vendorError = FIELD_SOURCED_FROM_DB_READY
-        ? batchCustomerSuppliedLineVendorError(jobStockPath, c.customer_supplied, c.source_vendor_id)
-        : null;
-      if (vendorError) {
-        byIndex.set(i, vendorError);
-        return;
-      }
       if (rateDenominatorIsUnrecognized(c.rate_unit)) {
         byIndex.set(i, `the rate unit "${c.rate_unit}" is measured per something other than acres, so a per-acre quantity cannot be derived from it`);
         return;
@@ -1983,7 +1983,7 @@ export default function JobDetail() {
       // unit an off switch for the guard: the warning vanished while the same quantity ×
       // price still billed (Codex High, 2026-08-24). Mirrors the server's
       // CHEM_UNIT_UNSPECIFIED refusal (PR #446), including its exemptions: a
-      // customer-supplied or batch vendor-sourced line and a line with neither a cost nor a price contribute
+      // customer-supplied line (on a batch job: vendor Customer) and a line with neither a cost nor a price contribute
       // nothing to either total, and a zero quantity bills nothing — a line that cannot
       // bill cannot bill wrongly. parseFloat('') is NaN, which fails the ≠ 0 test toward
       // BLOCKING, so an unparseable quantity stays gated (the grammar rule below also
@@ -2075,7 +2075,7 @@ export default function JobDetail() {
       // that has already lost precision before any arithmetic runs. Refusing above 2^53
       // keeps every cents amount that reaches the total exactly representable.
       ] as const).find(([side, raw]) => {
-        // A customer-supplied or batch vendor-sourced line is never billed, so a blank price there
+        // A customer-supplied line is never billed, so a blank price there
         // (a picked product that
         // states no price) saves as 0 instead of blocking the save.
         if (side === 'price' && raw === '' && customerSuppliedForBilling) return false;
@@ -2092,12 +2092,12 @@ export default function JobDetail() {
         const product = allProducts.find((p) => p.id === c.product_id);
         const tier = customerPricingTier === 2 || customerPricingTier === 3 ? customerPricingTier : 1;
         if (product && getStatedTierPriceCents(product, tier) == null) {
-          byIndex.set(i, 'its product has no price for this customer\'s tier, so it would bill $0 — enter a price, tick Customer supplied if the grower supplied it, or give the product a $0 price if you give it away');
+          byIndex.set(i, `its product has no price for this customer's tier, so it would bill $0 — enter a price, ${vendorSourcingOn ? 'pick Sourced from "Customer"' : 'tick Customer supplied'} if the grower supplied it, or give the product a $0 price if you give it away`);
         }
       }
     });
     return byIndex;
-  }, [isCrew, chemRows, fieldRows, allProducts, customerPricingTier, jobStockPath]);
+  }, [isCrew, billedChemRows, fieldRows, allProducts, customerPricingTier, vendorSourcingOn]);
 
   // SAFE-SCOPE U7: a job is "multi-owner" when its fields' billed shares span more
   // than one distinct customer — the same customer set transfer_job_to_invoice
@@ -2756,7 +2756,7 @@ export default function JobDetail() {
     [allFields],
   );
   const totalAcres = sumAcres(fieldRows);
-  // #53/#54: a customer-supplied product, or a batch vendor-sourced product when enabled,
+  // #53/#54: a customer-supplied product (on a batch job: vendor "Customer", Mason 2026-12-02)
   // contributes 0 to both job totals (mirrors the server's $0 line).
   // EXACT MONEY. These two totals are SAVED (jobs.total_cost_cents / total_price_cents at
   // the save_job call below), so they are authoritative, not display. They previously
@@ -2764,7 +2764,7 @@ export default function JobDetail() {
   // `safe_cents_qty` whenever the true product lands on a half cent — e.g. 25c x 0.58 is
   // exactly 14.50, which the server rounds to 15c while Math.round(0.58 * 25) gives 14c.
   // centsTimesQuantity reproduces safe_cents_qty exactly (see money.ts).
-  const { totalCostCents, totalPriceCents } = calculateJobChemicalTotals(chemRows);
+  const { totalCostCents, totalPriceCents } = calculateJobChemicalTotals(billedChemRows);
 
   // Loader worksheet (#10) — the spray tank is sized by SPRAY VOLUME, not by the
   // sum of chemical gallons. Spray volume = total acres × the carrier rate (gal/
@@ -3305,9 +3305,8 @@ export default function JobDetail() {
       }));
 
       const chemsPayload = buildJobChemicalsPayload(
-        chemRows,
-        jobSupportsVendorSourcing(FIELD_SOURCED_FROM_DB_READY, !isCrew, jobStockPath)
-          && chemicalSourceDataAvailable,
+        billedChemRows,
+        vendorSourcingOn && chemicalSourceDataAvailable,
       );
 
       const newAssigneeIsApplicator = applicators.some((p) => p.id === applicatorId && p.role === 'applicator');
@@ -4247,27 +4246,28 @@ export default function JobDetail() {
       sort_order: chemRows.length,
     }]);
   };
-  const updateChemSourceVendor = (i: number, vendorId: string | null) => {
-    const updated = [...chemRows];
-    if (!updated[i]) return;
-    updated[i] = { ...updated[i], source_vendor_id: vendorId };
-    setChemRows(updated);
-  };
   const removeChemRow = (i: number) => setChemRows(chemRows.filter((_, idx) => idx !== i));
-  const toggleChemSupplied = (i: number) => {
+  const setChemSupplied = (i: number, patch: Partial<ChemRow>, nextSupplied: boolean) => {
     const updated = [...chemRows];
     const row = updated[i];
-    updated[i] = { ...row, customer_supplied: !row.customer_supplied };
-    // Un-ticking makes the line billable again. A customer-supplied line may have been saved at $0
-    // only because its product stated no price then, so a $0 or blank price is re-priced from the
+    if (!row) return;
+    // As it bills now: on a batch job the vendor, not the stored tick, decides.
+    const wasSupplied = billedChemRows[i]?.customer_supplied ?? row.customer_supplied;
+    updated[i] = { ...row, ...patch, customer_supplied: nextSupplied };
+    if (!wasSupplied || nextSupplied) {
+      setChemRows(updated);
+      return;
+    }
+    // Un-ticking (or, on a batch job, moving off vendor "Customer") makes the line billable again.
+    // A customer-supplied line may have been saved at $0 only because its product stated no price then, so a $0 or blank price is re-priced from the
     // catalog at the customer's tier now (a stated $0 included). With no stated price, or no known
     // tier, it is blanked and chemRowDefects asks for one, instead of billing it at $0.
     // Blank, or any exact spelling of zero ('0', '0.0'): a malformed price such as '0.5' stays for
     // chemRowDefects to refuse.
     const rawPrice = row.price_per_unit_cents.trim();
     const blankOrZero = rawPrice === '' || (isExactDecimalText(rawPrice) && Number(rawPrice) === 0);
-    if (row.customer_supplied && row.product_id && blankOrZero) {
-      const p = allProducts.find((ap) => ap.id === row.product_id);
+    const p = row.product_id ? allProducts.find((ap) => ap.id === row.product_id) : undefined;
+    if (row.product_id && blankOrZero) {
       const tier = customerPricingTier === 1 || customerPricingTier === 2 || customerPricingTier === 3
         ? customerPricingTier
         : null;
@@ -4275,7 +4275,24 @@ export default function JobDetail() {
       // Priced per the line's own billed unit (its quantity is in it), not the rate's.
       updated[i].price_per_unit_cents = p ? priceTextInLineUnit(p.unit_size, row.unit, statedCents) : '';
     }
+    // Batch save_job costs a line that leaves "Customer" from the product's current cost (it skips
+    // the $0 saved Customer line), so show that estimate instead of the $0 it was saved at.
+    // shortcut: an estimate; save_job prefers a same-product saved line's cost and owns the stored
+    // total. Show the server's cost if the flag-flip PR needs exact admin cost parity.
+    const rawCost = row.cost_per_unit_cents.trim();
+    if (vendorSourcingOn && p && (rawCost === '' || (isExactDecimalText(rawCost) && Number(rawCost) === 0))) {
+      updated[i].cost_per_unit_cents = priceTextInLineUnit(p.unit_size, row.unit, Math.round((p.current_cost || 0) * 100)) || rawCost;
+    }
     setChemRows(updated);
+  };
+  const toggleChemSupplied = (i: number) => {
+    if (chemRows[i]) setChemSupplied(i, {}, !chemRows[i].customer_supplied);
+  };
+  // On a batch job picking the vendor sets customer supplied: "Customer" is $0, any other vendor bills.
+  const updateChemSourceVendor = (i: number, vendorId: string | null) => {
+    if (!chemRows[i]) return;
+    setChemSupplied(i, { source_vendor_id: vendorId },
+      customerSuppliedFromSourceVendor(vendorId, sourceVendorOptions) ?? chemRows[i].customer_supplied);
   };
   const updateChemRow = (i: number, key: keyof ChemRow, value: string) => {
     // Picking a product prices it at the customer's tier: never at a guessed one.
@@ -5202,8 +5219,6 @@ export default function JobDetail() {
                         canEdit={canEdit}
                         sourceVendorId={c.source_vendor_id ?? null}
                         vendors={sourceVendorOptions}
-                        batchVendorRequired={FIELD_SOURCED_FROM_DB_READY
-                          && batchCustomerSuppliedLineNeedsVendor(jobStockPath, c.customer_supplied, c.source_vendor_id)}
                         vendorListLoadFailed={sourceVendorsLoadFailed}
                         onChange={(vendorId) => updateChemSourceVendor(i, vendorId)}
                       />
@@ -5213,15 +5228,17 @@ export default function JobDetail() {
                       <input
                         type="checkbox"
                         id={`cust-supp-${i}`}
-                        checked={c.customer_supplied}
+                        checked={billedChemRows[i]?.customer_supplied ?? c.customer_supplied}
                         onChange={() => toggleChemSupplied(i)}
-                        disabled={!canEdit}
+                        disabled={!canEdit || vendorSourcingOn}
                         className="h-4 w-4 rounded border-gray-300 text-crx-green focus:ring-crx-green disabled:opacity-50"
                       />
                       <label htmlFor={`cust-supp-${i}`} className="text-xs font-medium text-secondary select-none">
                         {isCrew
                           ? 'Customer supplied — apply it without deducting from our inventory'
-                          : 'Customer supplied — apply it, but don’t deduct our inventory or bill for this product'}
+                          : vendorSourcingOn
+                            ? 'Customer supplied — set by Sourced from: pick "Customer" when the grower supplied it'
+                            : 'Customer supplied — apply it, but don’t deduct our inventory or bill for this product'}
                       </label>
                     </div>
                     {/* §5 Label-Rate Guardrails: rate-vs-max + PHI-vs-harvest on the job mix

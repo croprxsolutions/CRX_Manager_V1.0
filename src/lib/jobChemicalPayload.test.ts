@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { buildJobChemicalsPayload, calculateJobChemicalTotals, type JobChemicalPayloadSource } from './jobChemicalPayload';
+import {
+  buildJobChemicalsPayload, calculateJobChemicalTotals, withVendorDecidedSupply, type JobChemicalPayloadSource,
+} from './jobChemicalPayload';
 import {
   jobStockPathFromFieldBatchSetting,
   jobStockPathForSourcing,
@@ -203,6 +205,56 @@ describe('buildJobChemicalsPayload', () => {
       expect(calculateJobChemicalTotals([vendorLine])).toEqual({
         totalCostCents: 10000,
         totalPriceCents: 7500,
+      });
+    });
+
+    describe('on a batch job the vendor picked decides, not the checkbox (Mason, 2026-12-02)', () => {
+      const vendors = [
+        { id: 'customer', name: 'Customer', isCustomerSource: true },
+        { id: 'partner', name: 'Spray Partner', isCustomerSource: false },
+      ];
+      const line = (overrides: Partial<JobChemicalPayloadSource>) => row({
+        quantity: '2', cost_per_unit_cents: '1500', price_per_unit_cents: '2000', ...overrides,
+      });
+
+      it('vendor Customer with the box unticked bills $0 and is sent as customer supplied at $0', () => {
+        const billed = withVendorDecidedSupply([line({ source_vendor_id: 'customer', customer_supplied: false })], true, vendors);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 0, totalPriceCents: 0 });
+        expect(buildJobChemicalsPayload(billed, true)[0]).toMatchObject({
+          customer_supplied: true, cost_per_unit_cents: 0, price_per_unit_cents: 0, source_vendor_id: 'customer',
+        });
+      });
+
+      it('another vendor with the box ticked bills normally', () => {
+        const billed = withVendorDecidedSupply([line({ source_vendor_id: 'partner', customer_supplied: true })], true, vendors);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 3000, totalPriceCents: 4000 });
+        expect(buildJobChemicalsPayload(billed, true)[0]).toMatchObject({ customer_supplied: false, price_per_unit_cents: 2000 });
+      });
+
+      it('CRX stock (no vendor) bills even with a stale tick; a plain line is unchanged', () => {
+        const stale = line({ source_vendor_id: null, customer_supplied: true });
+        const plain = line({ source_vendor_id: null, customer_supplied: false });
+        const billed = withVendorDecidedSupply([stale, plain], true, vendors);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 6000, totalPriceCents: 8000 });
+        expect(billed[1]).toBe(plain);
+      });
+
+      it('a vendor missing from the list is left exactly as typed (its price is never zeroed)', () => {
+        const saved = line({ source_vendor_id: 'unknown', customer_supplied: true });
+        expect(withVendorDecidedSupply([saved], true, vendors)[0]).toBe(saved);
+      });
+
+      it('old-path job (or sources not read yet): the checkbox still decides, rows untouched', () => {
+        const rows = [line({ source_vendor_id: 'customer', customer_supplied: false }), line({ customer_supplied: true })];
+        const billed = withVendorDecidedSupply(rows, false, vendors);
+        expect(billed).toBe(rows);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 3000, totalPriceCents: 4000 });
+      });
+
+      it('the Customer line keeps its typed price in the editor rows, so switching back restores it', () => {
+        const rows = [line({ source_vendor_id: 'customer' })];
+        withVendorDecidedSupply(rows, true, vendors);
+        expect(rows[0].price_per_unit_cents).toBe('2000');
       });
     });
 

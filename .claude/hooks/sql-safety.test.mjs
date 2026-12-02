@@ -181,6 +181,24 @@ try {
     new_string: "-- lf migration, edited",
   });
   ok(isAllow(r), "LF disk: a benign Edit on a benign file is allowed (unchanged behavior)");
+
+  // ── Rule 7 and earlier unapplied migrations (#2769, 2026-12-01): a column
+  // added by an EARLIER migration file that is not live yet is not a typo, so
+  // an INSERT naming it is allowed. A column only a LATER file adds, or no file
+  // adds, is still denied. ──
+  const migDir = path.join(tmp, "supabase", "migrations");
+  const earlierMig = path.join(migDir, "20260801000000_earlier.sql");
+  const laterMig = path.join(migDir, "20260901000000_later.sql");
+  writeFileSync(earlierMig, "ALTER TABLE public.invoices ADD COLUMN IF NOT EXISTS already_counted boolean;\n");
+  writeFileSync(laterMig, "ALTER TABLE invoices ADD COLUMN later_col text;\n");
+  r = runHook("Write", { content: "INSERT INTO invoices (id, status, already_counted) VALUES (1, 'x', true);\n" });
+  ok(isAllow(r), "rule 7: a column an earlier unapplied migration adds is allowed");
+  r = runHook("Write", { content: "INSERT INTO invoices (id, status, later_col) VALUES (1, 'x', 'y');\n" });
+  ok(isDeny(r) && r.stdout.includes("later_col"), "rule 7: a column only a LATER migration adds is still denied");
+  r = runHook("Write", { content: "INSERT INTO invoices (id, status, misspeled) VALUES (1, 'x', 'y');\n" });
+  ok(isDeny(r) && r.stdout.includes("misspeled"), "rule 7: a column no migration adds is still denied");
+  unlinkSync(earlierMig);
+  unlinkSync(laterMig);
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

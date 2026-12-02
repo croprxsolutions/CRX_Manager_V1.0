@@ -14,12 +14,13 @@
 //      (B1 follow-on: issue_return_credit wrote returns.credited_by before the column existed)
 //   8. nextval()/currval()/setval() or '<name>_seq'::regclass referencing a sequence
 //      that doesn't exist live (B6: cm_invoice_number_seq was disk-only for months)
-//   Carve-outs: tables CREATEd, columns ADDed (ALTER TABLE ... ADD COLUMN), columns
+//   Carve-outs: tables CREATEd, columns ADDed (ALTER TABLE ... ADD COLUMN; for rule 7 also
+//   in an EARLIER-stamped migration file in the same folder), columns
 //   with DROP NOT NULL, and sequences CREATEd in the SAME file are exempt.
 //   Marker `-- sql-safety: exempt-registry` skips rules 6-8 only (rules 1-5 always run).
 //   Rules 6-8 fail-open when the registry is missing or still v1-shaped.
 
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { readStaleFlag } from "./registry-freshness-lib.mjs";
@@ -243,6 +244,29 @@ if (!registryExempt && hasV2) {
     }
   }
 
+  // Rule 7 carve-out (#2769, 2026-12-01): a column ADDed by an EARLIER migration
+  // file in this folder (by filename stamp) is not live yet but is not a typo
+  // either; it applies first. Read lazily, only when an INSERT names an unknown column.
+  let earlierAdded;
+  function earlierMigrationAddedCols() {
+    if (earlierAdded) return earlierAdded;
+    earlierAdded = {};
+    try {
+      const dir = path.dirname(filePath);
+      const self = path.basename(filePath);
+      for (const f of readdirSync(dir)) {
+        if (!f.endsWith(".sql") || f >= self) continue;
+        const text = readFileSync(path.join(dir, f), "utf8").replace(/--[^\n]*/g, "");
+        for (const am of text.matchAll(/ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?(\w+)\b([\s\S]*?)(?=;|$)/gi)) {
+          for (const cm of am[2].matchAll(/ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)"?/gi)) {
+            (earlierAdded[am[1]] = earlierAdded[am[1]] || new Set()).add(cm[1]);
+          }
+        }
+      }
+    } catch { /* unreadable folder: no carve-out, rule 7 judges as before */ }
+    return earlierAdded;
+  }
+
   // Rule 7 — INSERT INTO <table> (...) listing a column that doesn't exist live.
   const insRe = /INSERT\s+INTO\s+(?:public\.)?(\w+)\s*\(([^)]+)\)/gi;
   while ((m6 = insRe.exec(sql)) !== null) {
@@ -252,7 +276,7 @@ if (!registryExempt && hasV2) {
     const cols = m6[2].split(",").map(c => c.replace(/"/g, "").trim());
     if (!cols.every(c => /^\w+$/.test(c))) continue; // not a plain column list — skip
     const allowed = new Set([...known, ...(inFileAddedCols[tbl] || [])]);
-    const unknown = cols.filter(c => !allowed.has(c));
+    const unknown = cols.filter(c => !allowed.has(c) && !earlierMigrationAddedCols()[tbl]?.has(c));
     if (unknown.length > 0) {
       violations.push(
         `INSERT INTO ${tbl} (...${unknown.join(", ")}...) — column(s) do not exist live ` +

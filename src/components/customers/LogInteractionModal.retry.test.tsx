@@ -42,6 +42,7 @@ vi.mock('../../lib/activityLogger', () => ({ logActivity: logActivitySpy }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import LogInteractionModal from './LogInteractionModal';
+import { Sentry } from '../../lib/sentry';
 
 const SUCCESS = {
   data: { success: true, interaction_id: 'int-1', follow_up_requested: false, follow_up_note_id: null, follow_up_error: null },
@@ -262,6 +263,40 @@ describe('LogInteractionModal retry-safe logging', () => {
     expect(baseProps.onClose).not.toHaveBeenCalled();
     expect(baseProps.onLogged).not.toHaveBeenCalled();
     expect(newDraft).toHaveValue('New customer draft');
+  });
+
+  it('reports an earlier save failure after the customer changes without affecting the new draft', async () => {
+    let failSave!: (error: Error) => void;
+    rpcSpy.mockImplementationOnce(() => new Promise((_resolve, reject) => { failSave = reject; }));
+    const view = render(<LogInteractionModal open {...baseProps} />);
+    await modalReady();
+    await fillSummaryAndSave();
+    view.rerender(<LogInteractionModal open {...baseProps} customerId="customer-2" customerName="Farm Gamma" />);
+    const newDraft = screen.getByRole('textbox', { name: 'Summary' });
+    fireEvent.change(newDraft, { target: { value: 'New customer draft' } });
+    await act(async () => failSave(new Error('network timeout')));
+
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), { extra: { context: 'LogInteractionModal.save' } });
+    expect(toastSpy).toHaveBeenCalledWith('error', expect.stringContaining('Farm Beta'));
+    expect(baseProps.onClose).not.toHaveBeenCalled();
+    expect(baseProps.onLogged).not.toHaveBeenCalled();
+    expect(newDraft).toHaveValue('New customer draft');
+  });
+
+  it('keeps the sent contact stable when a lookup recovers before retrying a save', async () => {
+    lookupSpy.mockImplementationOnce(async () => ({ data: null, error: new Error('Lookup failed') }));
+    rpcSpy.mockResolvedValueOnce({ data: null, error: new Error('network timeout') }).mockResolvedValueOnce(SUCCESS);
+    render(<LogInteractionModal open {...baseProps} />);
+    const retryOptions = await screen.findByRole('button', { name: 'Retry options' });
+    await fillSummaryAndSave();
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith('error', expect.any(String)));
+    lookupSpy.mockResolvedValueOnce({ data: [{ id: 'primary', name: 'Primary Person', is_primary: true }], error: null });
+    fireEvent.click(retryOptions);
+    await screen.findByRole('option', { name: 'Primary Person (Primary)' });
+    await clickSave();
+    await waitFor(() => expect(rpcSpy).toHaveBeenCalledTimes(2));
+    expect(rpcSpy.mock.calls[1][1].p_contact_id).toBeUndefined();
+    expect(sentKey(1)).toBe(sentKey(0));
   });
 
   it('a same-session retry after a failed save reuses the SAME idempotency key', async () => {

@@ -71,6 +71,25 @@ function optionErrorLabel(contactsFailed: boolean, assigneesFailed: boolean) {
   return assigneesFailed ? 'Assignee' : '';
 }
 
+const chips = <T extends string>(label: string, options: T[], value: T | null, onChange: (item: T) => void) => (
+  <fieldset>
+    <legend className="mb-2 text-sm font-medium text-secondary">{label}</legend>
+    <div className="flex flex-wrap gap-2">
+      {options.map((item) => (
+        <button
+          type="button"
+          key={item}
+          aria-pressed={value === item}
+          onClick={() => onChange(item)}
+          className={`min-h-11 rounded-lg px-3 text-sm capitalize ${value === item ? 'bg-crx-green text-white' : 'border border-gray-200 text-secondary'}`}
+        >
+          {item.replace(/_/g, ' ')}
+        </button>
+      ))}
+    </div>
+  </fieldset>
+);
+
 export default function LogInteractionModal({ open, ...props }: LogInteractionModalProps) {
   return open ? <InteractionForm key={JSON.stringify([props.customerId, props.userId])} {...props} /> : null;
 }
@@ -119,17 +138,35 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
   function settleSave(result: LogInteractionResult) {
     resetKey(); // the action committed — the next log is a new intent
     void logActivity({ event: 'call_logged', description: `${type === 'call' ? 'Logged call' : `Logged ${type}`} — ${outcome ? outcome.replace(/_/g, ' ') : 'no outcome'}`, performedBy: userId, entityType: 'customer_interaction', entityId: result.interaction_id, customerId });
-    if (!activeForm.current) return;
     if (followUp && !result.follow_up_note_id) {
       Sentry.captureException(new Error(result.follow_up_error || 'interaction follow-up insert failed'), { extra: { context: 'LogInteractionModal.followUp' } });
-      setSavedDraftNotice('follow_up_failed');
-      toast('warning', 'Interaction logged. The follow-up could not be created.');
-      onLogged?.();
+      toast('warning', 'Interaction logged for ' + customerName + '. The follow-up could not be created.');
+      if (activeForm.current) {
+        setSavedDraftNotice('follow_up_failed');
+        onLogged?.();
+      }
       return;
     }
+    if (!activeForm.current) return;
     toast('success', result.follow_up_note_id ? 'Interaction logged. Follow-up saved on Team Board.' : 'Interaction logged');
     onLogged?.();
     onClose();
+  }
+
+  function reportSaveFailure(error: unknown) {
+    // A replay mismatch means the earlier version committed. The old form can
+    // report it, but only the current form may change the visible draft.
+    if (hasRpcCode(error, RpcErrorCodes.INTERACTION_REPLAY_PAYLOAD_MISMATCH)) {
+      toast('warning', 'Your earlier attempt already saved the interaction for ' + customerName + '.');
+      if (activeForm.current) {
+        setSavedDraftNotice('earlier_attempt');
+        onLogged?.();
+      }
+      return;
+    }
+    Sentry.captureException(toSentryError(error), { extra: { context: 'LogInteractionModal.save' } });
+    const message = sanitizeError(error);
+    toast('error', activeForm.current ? message : 'Interaction for ' + customerName + ' could not be saved. ' + message);
   }
 
   const save = async () => {
@@ -137,6 +174,8 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
     const validated = validateDraft();
     if (!validated) return;
     const { occurredAtIso, duration } = validated;
+    // Retrying a lookup must not silently change the contact on a pending intent.
+    setContactId(contactId);
     savingRef.current = true;
     setSaving(true);
     try {
@@ -161,41 +200,13 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
       const result = assertRpcResult<LogInteractionResult>(data, 'log_customer_interaction');
       settleSave(result);
     } catch (error: unknown) {
-      if (!activeForm.current) return;
-      // The earlier attempt COMMITTED (response was lost) and the form was
-      // edited before retrying — the server refuses to silently acknowledge
-      // the old values. Refresh the timeline so the rep sees what saved.
-      if (hasRpcCode(error, RpcErrorCodes.INTERACTION_REPLAY_PAYLOAD_MISMATCH)) {
-        setSavedDraftNotice('earlier_attempt');
-        toast('warning', 'Your earlier attempt already saved this interaction.');
-        onLogged?.();
-        return;
-      }
-      Sentry.captureException(toSentryError(error), { extra: { context: 'LogInteractionModal.save' } });
-      toast('error', sanitizeError(error));
+      reportSaveFailure(error);
     } finally {
       savingRef.current = false;
       if (activeForm.current) setSaving(false);
     }
   };
-  const chips = <T extends string>(label: string, options: T[], value: T | null, onChange: (item: T) => void) => (
-    <fieldset>
-      <legend className="mb-2 text-sm font-medium text-secondary">{label}</legend>
-      <div className="flex flex-wrap gap-2">
-        {options.map((item) => (
-          <button
-            type="button"
-            key={item}
-            aria-pressed={value === item}
-            onClick={() => onChange(item)}
-            className={`min-h-11 rounded-lg px-3 text-sm capitalize ${value === item ? 'bg-crx-green text-white' : 'border border-gray-200 text-secondary'}`}
-          >
-            {item.replace(/_/g, ' ')}
-          </button>
-        ))}
-      </div>
-    </fieldset>
-  );
+
 
   return (
     <Modal

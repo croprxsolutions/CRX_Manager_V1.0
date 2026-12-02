@@ -103,6 +103,20 @@ describe('sanitizeError', () => {
     expect(applied).toContain('applied to an invoice');
     expect(applied).not.toContain('PREPAY_CHECK_APPLIED');
   });
+  it('tells the clerk a payment met a changed invoice list, and keeps the malformed case apart', () => {
+    const stale = sanitizeError({ message: "STALE_INVOICE_LIST: this customer's open invoices changed after the payment was allocated; nothing was saved" });
+    expect(stale).toContain('allocate it again');
+    expect(stale).not.toContain('STALE_INVOICE_LIST');
+    const invalid = sanitizeError({ message: 'STALE_INVOICE_LIST_INVALID: the invoice list sent is not a list' });
+    expect(invalid).toContain('could not be checked');
+    expect(invalid).not.toContain('STALE_INVOICE_LIST');
+  });
+  it('tells the editor a draft was posted after they opened it, never that it saved', () => {
+    const message = sanitizeError({ message: 'INVOICE_SAVE_NOT_DRAFT: this invoice is no longer a draft (it was posted, voided or cancelled after you opened it); nothing was saved. Reload it to see the current version' });
+    expect(message).toContain('Nothing was saved');
+    expect(message).toContain('Reload');
+    expect(message).not.toContain('INVOICE_SAVE_NOT_DRAFT');
+  });
   it('explains an UNKNOWN_STORAGE_LOCATION refusal without the raw token (KI-85)', () => {
     const message = sanitizeError({ message: 'UNKNOWN_STORAGE_LOCATION: stock can be received only into Main Warehouse until stock transfers between warehouses exist' });
     expect(message).toContain('only into Main Warehouse');
@@ -124,12 +138,28 @@ describe('sanitizeError', () => {
   ])('explains a delivery-line refusal %s (20270126110000) without the raw token', (token, sentence) => {
     expect(sanitizeError({ code: '23514', message: `${token}: ${sentence}` })).toBe(`Nothing was saved. ${sentence}`);
   });
+  // The RAISE texts of 20270407110000_cancel_remaining_releases_undelivered_only.sql (A3) with the values filled in.
+  it.each([
+    ['ORDER_LOAD_OUT', 'delivery D-1042 with Sam Driver is out. Complete it or cancel it, then Cancel Remaining'],
+    ['ORDER_LOAD_OUT', 'deliveries D-1042 with Sam Driver, D-1043 are out. Complete or cancel them, then Cancel Remaining'],
+    ['COMMISSION_SPLIT_INVALID', 'the open commission shares on order ORD-2026-0042 add up to 60%, not 100%. Fix the commission split, then Cancel Remaining'],
+    ['ORDER_LOAD_OUT', 'delivery D-1042 with its assigned driver is out. Complete it or cancel it, then Cancel Remaining'],
+    ['ORDER_LOAD_OUT', 'delivery D-1042 with Sam Driver is out. Complete it or cancel it, then cancel the order'],
+  ])('explains a Cancel Remaining refusal %s (A3) without the raw token', (token, sentence) => {
+    expect(sanitizeError({ code: 'P0001', message: `${token}: ${sentence}` }))
+      .toBe(`Nothing was changed. ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`);
+  });
+  it('leaves a quote split refusal (COMMISSION_SPLIT_INVALID: recipient is required) to the generic path', () => {
+    expect(sanitizeError({ code: 'P0001', message: 'COMMISSION_SPLIT_INVALID: recipient is required' }))
+      .not.toMatch(/^Nothing was changed\./);
+  });
   it.each([
     ['DELIVERY_QUANTITIES_STALE', "this delivery's lines changed since the screen loaded them; reload it and enter the quantities again."],
     ['DELIVERY_QUANTITIES_INVALID', 'every delivered quantity must be a number; reload the delivery and enter the quantities again.'],
     ['DELIVERY_NOTHING_DELIVERED', 'every product on it has a delivered quantity of zero (anything under 0.01 counts as zero). If nothing was delivered, call the office.'],
     ['DELIVERY_LOAD_CHANGED', 'the products or delivered amounts on this delivery changed after the customer signed. Reload the delivery, check the products and amounts with the customer and get a new signature. If the customer already has the goods, call the office.'],
     ['PAPER_TICKET_LOAD_CHANGED', 'the products or delivered amounts on this delivery changed after the ticket photo was taken. Get the ticket signed for the current products and amounts and add a new photo of it. If the customer already has the goods, call the office.'],
+    ['LEFT_AT_SITE_LOAD_CHANGED', 'the products or delivered amounts on this delivery changed after the drop-location photo was taken. Take a new photo of where the delivery was left, for the current products and amounts.'],
   ])('explains a refused partial completion %s (20270203120000) without the raw token', (token, sentence) => {
     expect(sanitizeError({ code: '23514', message: `${token}: ${sentence}` }))
       .toBe(`The delivery was not completed. ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`);
@@ -528,6 +558,27 @@ describe('sanitizeError', () => {
     expect(sanitizeError("BILLING_M4_OFF: sales tax isn't switched on yet; it turns on with commission")).toBe(
       "Nothing was changed. Sales tax and standing discounts aren't switched on yet; they turn on with commission",
     );
+    expect(sanitizeError("ORDER_REP_ADMIN_ONLY: only an admin can change a sale's rep")).toBe(
+      "Nothing was changed. Only an admin can change a sale's rep",
+    );
+    expect(sanitizeError('ORDER_REP_NOT_A_REP: pick an active sales rep, or no rep')).toBe(
+      'Nothing was changed. Pick an active sales rep, or no rep',
+    );
+    expect(sanitizeError("ORDER_REP_BILLED: this sale is already billed, so its rep can't change")).toBe(
+      "Nothing was changed. This sale is already billed, so its rep can't change. Void and reissue its invoices to change it",
+    );
+    expect(sanitizeError("ORDER_REP_DRAFTS_OPEN: void this sale's draft invoices first, then change the rep")).toBe(
+      "Nothing was changed. Void this sale's draft invoices first, then change the rep",
+    );
+    expect(sanitizeError('ORDER_REP_STALE: this sale changed since you opened it. Reload it, then change the rep')).toBe(
+      'Nothing was changed. This sale changed since you opened it. Reload it, then change the rep',
+    );
+    expect(sanitizeError("ORDER_REP_NOT_FOUND: that sale doesn't exist")).toBe(
+      'Nothing was changed. That sale no longer exists. Refresh the page',
+    );
+    expect(sanitizeError("ORDER_REP_ORDER_CLOSED: a cancelled or voided sale can't change its rep")).toBe(
+      "Nothing was changed. A cancelled or voided sale can't change its rep",
+    );
     expect(sanitizeError("BILL_SPLIT_SLIVER_LOCKED: this payer's draft has a product line with no quantity")).toBe(
       "Nothing was saved. This payer's draft has a product line with no quantity, so it can't be edited. Post it as drafted, or void the group",
     );
@@ -622,6 +673,13 @@ describe('sanitizeError', () => {
     expect(sanitizeError(
       'duplicate key value violates unique constraint "products_active_name_unique"'
     )).toBe('Another active product already has this name');
+  });
+
+  it('explains why a linked paying farm cannot be removed from a job split', () => {
+    expect(sanitizeError({
+      code: '23503',
+      message: 'update or delete on table "job_field_shares" violates foreign key constraint "job_payer_program_links_saved_split_fk" on table "job_payer_program_links"',
+    })).toContain('Ask the rep responsible for this job or an admin to remove the paying farm’s plan link');
   });
 
   it('sanitizes foreign key constraint violations', () => {

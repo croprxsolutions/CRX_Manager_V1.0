@@ -1052,7 +1052,10 @@ function readLiveLedgerStatements(names) {
   }
 }
 
-export function findAppliedHistory(root, baseSha, headSha, { readLedger = readLiveLedgerStatements } = {}) {
+// Only a review pinned to origin/main (every solTargetRef case except a named feature branch) reads the live ledger; a staging
+// review always gets the full migration review, so it never touches production.
+export function findAppliedHistory(root, baseSha, headSha, { target, readLedger = readLiveLedgerStatements } = {}) {
+  if (target !== GUARDED_BASE) return [];
   const addedFiles = addedMigrationFiles(root, baseSha, headSha);
   if (!addedFiles.length) return [];
   const names = addedFiles.map((file) => MIGRATION_FILE_RE.exec(file)[1]);
@@ -3544,7 +3547,7 @@ export function run(argv = process.argv.slice(2)) {
     );
     return 1;
   }
-  const appliedHistory = findAppliedHistory(root, baseBefore, headBefore);
+  const appliedHistory = findAppliedHistory(root, baseBefore, headBefore, { target });
   for (const item of appliedHistory) {
     process.stdout.write(`Applied history (identical to the live ledger): ${item.name} sha256 ${item.sha256}\n`);
   }

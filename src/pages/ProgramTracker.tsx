@@ -52,9 +52,9 @@ export default function ProgramTracker() {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const { data, error } = await supabase.rpc('get_program_completion', { p_season: season });
+      const { data, error } = await supabase.rpc('get_payer_program_completion', { p_season: season });
       if (error) throw error;
-      const result = assertRpcResult<ProgramRow[]>(data, 'get_program_completion');
+      const result = assertRpcResult<ProgramRow[]>(data, 'get_payer_program_completion');
       if (seq !== loadSeqRef.current) return;
       setPrograms(result);
       setLoadError(false);
@@ -100,20 +100,20 @@ export default function ProgramTracker() {
       <div className="flex gap-3 flex-wrap">
         <div>
           <label className="block text-xs text-secondary mb-1">Season</label>
-          <select value={season} onChange={(e) => setSeason(Number(e.target.value))} className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green">
+          <select aria-label="Season" value={season} onChange={(e) => setSeason(Number(e.target.value))} className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green">
             {[computeSeason() - 1, computeSeason(), computeSeason() + 1].map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
         </div>
         <div>
           <label className="block text-xs text-secondary mb-1">Customer</label>
-          <select value={customerFilter} onChange={(e) => setCustomerFilter(e.target.value)} className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green">
+          <select aria-label="Customer" value={customerFilter} onChange={(e) => setCustomerFilter(e.target.value)} className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green">
             <option value="">All Customers</option>
             {uniqueCustomers.map(([cid, name]) => <option key={cid} value={cid}>{name}</option>)}
           </select>
         </div>
         <div>
           <label className="block text-xs text-secondary mb-1">Status</label>
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green">
+          <select aria-label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green">
             <option value="">All</option>
             <option value="not_started">Not Started</option>
             <option value="in_progress">In Progress</option>

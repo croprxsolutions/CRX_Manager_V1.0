@@ -138,6 +138,12 @@ export const RpcErrorCodes = {
   // refusal. Registering the token here lets the caller use the object-aware
   // hasRpcCode() instead.
   SHARE_NOT_100: 'SHARE_NOT_100',
+  PAYER_PROGRAM_ACCESS_DENIED: 'PAYER_PROGRAM_ACCESS_DENIED',
+  PAYER_PROGRAM_NOT_OWNER: 'PAYER_PROGRAM_NOT_OWNER',
+  PAYER_PROGRAM_LINK_CHANGED: 'PAYER_PROGRAM_LINK_CHANGED',
+  PAYER_PROGRAM_PLAN_UNAVAILABLE: 'PAYER_PROGRAM_PLAN_UNAVAILABLE',
+  PAYER_PROGRAM_JOB_UNAVAILABLE: 'PAYER_PROGRAM_JOB_UNAVAILABLE',
+  PAYER_PROGRAM_BUSY: 'PAYER_PROGRAM_BUSY',
   // The product rate lock (migration 20261107060000): a rate change while locked, a correction of a
   // product changed since it was loaded, and a correction once rates were unlocked.
   PRODUCT_RATES_LOCKED: 'PRODUCT_RATES_LOCKED',
@@ -426,6 +432,10 @@ export const RpcErrorCodes = {
   OFFLINE_ACTION_NOT_REVIEWABLE: 'OFFLINE_ACTION_NOT_REVIEWABLE',
   OFFLINE_ACTION_ALREADY_RESOLVED: 'OFFLINE_ACTION_ALREADY_RESOLVED',
   IDEMPOTENCY_ARGUMENT_MISMATCH: 'IDEMPOTENCY_ARGUMENT_MISMATCH',
+  // allocate_payment (20270316150000): the open invoices sent are no longer the customer's open invoices at those
+  // balances (nothing saved), or the list sent is malformed.
+  STALE_INVOICE_LIST: 'STALE_INVOICE_LIST',
+  STALE_INVOICE_LIST_INVALID: 'STALE_INVOICE_LIST_INVALID',
   // check_idempotency (20260714230000_gauntlet_core_guards.sql) — raised when a
   // key already on file was minted for a DIFFERENT operation string. RPCs whose
   // operation scope includes the payload (the EDIT path of

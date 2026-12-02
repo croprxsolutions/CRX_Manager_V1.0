@@ -15,6 +15,21 @@ function hasStagingMapsProof(environment: NodeJS.ProcessEnv): boolean {
   return environment.VERCEL_TARGET_ENV === 'staging' && environment.VERCEL_GIT_COMMIT_REF === 'staging';
 }
 
+function stagingGoogleBrowserKeys(environment: NodeJS.ProcessEnv): Plugin {
+  const staging = hasStagingMapsProof(environment);
+  return {
+    name: 'staging-google-browser-keys',
+    apply: 'build',
+    // Reuse only the two website-restricted keys on the protected staging build.
+    config: () => ({
+      define: {
+        'import.meta.env.VITE_GOOGLE_MAP_TILES_KEY': JSON.stringify(staging ? environment.CRX_STEP0_GOOGLE_MAP_TILES_KEY ?? '' : ''),
+        'import.meta.env.VITE_GOOGLE_PLACES_KEY': JSON.stringify(staging ? environment.CRX_STEP0_GOOGLE_PLACES_KEY ?? '' : ''),
+      },
+    }),
+  };
+}
+
 function stagingMapsProofPlugin(environment: NodeJS.ProcessEnv): Plugin | undefined {
   if (!hasStagingMapsProof(environment)) return;
   return {
@@ -70,6 +85,7 @@ if (liveSchemaTests && liveSchemaUrl !== liveSchemaProductionUrl) {
 // https://vitejs.dev/config/
 export const createAppViteConfig = (environment = process.env) => defineConfig({
   plugins: [
+    stagingGoogleBrowserKeys(environment),
     react(),
     tailwindcss(),
     // Upload sourcemaps to Sentry during production builds, then delete them
@@ -140,7 +156,7 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
             { name: 'vendor-react', test: /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/ },
             { name: 'vendor-supabase', test: /[\\/]node_modules[\\/]@supabase[\\/]/ },
             { name: 'vendor-ui', test: /[\\/]node_modules[\\/]lucide-react[\\/]/ },
-            { name: 'vendor-mapbox', test: /[\\/]node_modules[\\/]mapbox-gl[\\/]/ },
+            { name: 'vendor-maplibre', test: /[\\/]node_modules[\\/]maplibre-gl[\\/]/ },
           ],
         },
       },

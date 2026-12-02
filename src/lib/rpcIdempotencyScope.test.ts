@@ -219,11 +219,14 @@ const ALIAS_SCOPED: Record<string, string> = {
 };
 
 /**
- * Internal non-RPC functions that deliberately inspect another operation's
- * idempotency row. These do not read or write a cache under their own function
- * name, so treating the referenced operation as an alias would be misleading.
+ * Functions that deliberately use another operation's existing receipt.
+ * They do not create or return their own cached result under that name.
  */
-const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
+const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
+  // The checked save delegates to the original writer and marks only a newly
+  // bound receipt. The sender locks that actor's receipt and records delivery.
+  create_direct_order_with_credit_notice: ['create_direct_order'],
+  send_direct_order_credit_notice: ['create_direct_order'],
   _guard_idempotency_key_insert: ['allocate_payment'],
   // Direct EXECUTE is revoked (live 2026-09-05: proacl `postgres=X/postgres`;
   // anon and authenticated both false, while the public create_quick_delivery
@@ -258,6 +261,17 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // (20261019235000) re-emits the body only to retarget its keyless per-delivery cancel; changing
   // the literal would orphan the wrapper's receipt binding.
   _batch_cancel_deliveries_replay_impl_20261015: ['batch_cancel_deliveries'],
+  // Direct EXECUTE is revoked. Replay-binding batch 1 renamed the live admin_update_profile body to this name
+  // (ALTER FUNCTION ... RENAME TO), so it kept the public operation literal, which the wrapper binds. M8
+  // (20270405130000) re-emits it only to accept the office role; changing the literal would orphan receipts.
+  _admin_update_profile_replay_impl_20261015: ['admin_update_profile'],
+  // Same shape: each body was renamed behind its public wrapper (ALTER FUNCTION ... RENAME TO), keeping the
+  // wrapper's operation literal, and M8 (20270405130000) re-emits it only to add the office role.
+  _create_direct_order_below_cost_impl_20260810: ['create_direct_order'],
+  _create_prepay_check_splits_replay_impl_20261015: ['create_prepay_check_splits'],
+  _post_invoice_customer_scope_impl: ['post_invoice'],
+  _post_invoice_idem_impl_20260721: ['post_invoice'],
+  _post_invoice_group_customer_scope_impl: ['post_invoice_group'],
   // Direct EXECUTE is revoked (postgres-only). 20260716202000 renamed the live complete_delivery body to this
   // name with ALTER FUNCTION ... RENAME TO, so its replay lookup kept the public 'complete_delivery' literal and
   // the public wrappers bind that same receipt. #2135 (20270213100000) re-emits it only to drop its duplicate
@@ -350,6 +364,9 @@ const INTERNAL_OPERATION_REFERENCES: Record<string, string[]> = {
   // orphan existing receipts.
   _manual_inventory_add_replay_impl_20261015: ['manual_inventory_add'],
   _complete_job_replay_impl_20261015: ['complete_job'],
+  // Same rename for create_application_record_from_blend_ticket (20261016140000), which kept its documented
+  // alias literal. 20270410150000 (count once) re-emits the body only to count a job's stock once.
+  _create_app_record_from_bt_replay_impl_20261015: ['create_app_record_from_bt'],
   // Same rename for start_job; 20261217100000 (KI-73 part C) re-emits it only to end whole-job access with
   // the job. Changing the literal would orphan existing receipts.
   _start_job_replay_impl_20261015: ['start_job'],
@@ -724,7 +741,7 @@ describe('Idempotency operation literals in latest disk migrations', () => {
       const expected = new Set([
         fnName,
         ALIAS_SCOPED[fnName],
-        ...(INTERNAL_OPERATION_REFERENCES[fnName] || []),
+        ...(OTHER_OPERATION_REFERENCES[fnName] || []),
       ].filter(Boolean));
       for (const lit of literals) {
         if (!expected.has(lit)) {

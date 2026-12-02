@@ -24,6 +24,7 @@ import ConfirmModal from '../components/ui/ConfirmModal';
 import PageHeader from '../components/ui/PageHeader';
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import CustomerSearchPicker, { CUSTOMER_SEARCH_SELECT, type CustomerSearchResult } from '../components/customers/CustomerSearchPicker';
+import DatePicker from '../components/ui/DatePicker';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
@@ -34,8 +35,18 @@ import {
   duplicatePaymentMessage,
   findDuplicatePayment,
 } from '../lib/paymentDuplicate';
+import {
+  closedPeriodMessage,
+  findClosedPeriod,
+  oldPaymentDateDays,
+  oldPaymentDateMessage,
+  paymentDateProblem,
+  paymentDateRefusal,
+} from '../lib/paymentDateCheck';
+import { daysSinceBusinessDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { Sentry } from '../lib/sentry';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
@@ -89,13 +100,66 @@ interface PaymentEntry {
   customerId: string;
   cents: number;
   method: string;
+  // The one number box: a check's number goes to check_number, any other method's to reference_number.
+  checkNumber: string;
   reference: string;
+  // The day for the warnings. Sent only when picked: an untouched date is left to the database, which
+  // dates it today in Chicago by its own clock and lets an unchanged retry after midnight replay the save.
+  paymentDate: string;
+  dateChosen: boolean;
   notes: string;
   allocations: { invoice_id: string; amount_cents: number }[];
+  // Every open invoice on screen when the check was allocated, at the balance shown (an empty list included):
+  // allocate_payment refuses the check if they changed since (Mason, 2026-11-29).
+  openInvoices: { invoice_id: string; balance_cents: number }[];
 }
+
+/** A validated payment waiting on one warning that names every question it raises (a duplicate, an old date,
+ * invoices dated after the payment, all prepay). */
+interface PaymentToConfirm {
+  payment: PaymentEntry;
+  match: DuplicatePayment | null;
+  oldDays: number | null;
+  laterInvoices: string[];
+}
+
+const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
 
 const prepayMessage = (cents: number): string =>
   `No invoices allocated. ${fmt(cents)} will be added as prepay credit. Continue?`;
+
+// A payment received before its invoice existed is usually a wrong date: the statement would show it first.
+const laterInvoiceMessage = (numbers: string[], day: string): string =>
+  `${numbers.join(', ')} ${numbers.length === 1 ? 'is' : 'are'} dated after this payment `
+  + `(${parseLocalDate(day).toLocaleDateString('en-US')}). Check the payment date before saving.`;
+
+function confirmTitle({ match, oldDays, laterInvoices }: PaymentToConfirm): string {
+  if (match) return 'Possible Duplicate Payment';
+  if (oldDays !== null) return `Record a payment dated ${oldDays} days ago?`;
+  return laterInvoices.length > 0 ? 'Pay an invoice dated after this payment?' : 'Full Prepay Credit';
+}
+
+function confirmMessage({ payment, match, oldDays, laterInvoices }: PaymentToConfirm): string {
+  return [
+    ...(match ? [duplicatePaymentMessage(match, payment.cents)] : []),
+    ...(oldDays !== null ? [oldPaymentDateMessage(payment.paymentDate, oldDays)] : []),
+    ...(laterInvoices.length > 0 ? [laterInvoiceMessage(laterInvoices, payment.paymentDate)] : []),
+    ...(payment.allocations.length === 0 ? [prepayMessage(payment.cents)] : []),
+  ].join(' ');
+}
+
+function confirmLabel({ match, oldDays, laterInvoices }: PaymentToConfirm): string {
+  if (match) return 'Record Anyway';
+  return oldDays !== null || laterInvoices.length > 0 ? 'Record payment' : 'Continue';
+}
+
+/** The short line under the payment date: how far back it is, so a carried-over date is noticed. */
+function paymentDateHelper(day: string, today: string, keptFromLastCheck: boolean): string {
+  if (day === today) return 'The day the payment was received';
+  const days = daysSinceBusinessDate(day);
+  const back = days === 1 ? '1 day before today' : `${days} days before today`;
+  return keptFromLastCheck ? `Kept from the last check: ${back}. Change it if this one came another day.` : back;
+}
 
 /* ─── Component ────────────────────────────────────────────────────────── */
 
@@ -106,9 +170,15 @@ export default function PaymentAllocation() {
   const canPayFullBalance = role === 'admin';
   const { toast } = useToast();
   const allocatePaymentIdem = useIdempotencyKey('allocate_payment', profile?.id || '');
+  // True from the first save attempt until one is confirmed: a retry must reach allocate_payment, which
+  // replays a save that committed before its reply was lost even if the month has since been closed.
+  const saveUnresolvedRef = useRef(false);
 
   // Customer: the shared customer box (type to search, arrow keys, Enter to choose).
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerOption | null>(null);
+  // Read when a late refusal lands: it reloads the list only if that customer is still the one on screen.
+  // Set with the customer itself (not after render), so a reply landing mid-switch already sees the new one.
+  const selectedCustomerIdRef = useRef<string | null>(null);
   // What the customer box shows while it is being edited; null once a pick, blur or Escape settles it.
   const [customerBoxText, setCustomerBoxText] = useState<string | null>(null);
   // A customer chosen in the box sends the cursor straight to the check amount.
@@ -122,8 +192,16 @@ export default function PaymentAllocation() {
   // Payment fields
   const [checkAmountInput, setCheckAmountInput] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('check');
+  // Check # when the method is Check, Reference # otherwise (one box; the method decides where it is saved).
   const [referenceNumber, setReferenceNumber] = useState('');
   const [notes, setNotes] = useState('');
+  // The day the payment was received (Central business day). undefined = not changed: it follows
+  // today, so a page left open past midnight still dates today; null = the field was emptied.
+  const [paymentDateInput, setPaymentDateInput] = useState<string | null | undefined>(undefined);
+  // The date this check started with. A date kept from the last check is not an unsaved change.
+  const [startingPaymentDate, setStartingPaymentDate] = useState<string | null | undefined>(undefined);
+  // Why the database (or the closed-month check) refused this date; cleared when the date changes.
+  const [paymentDateRefused, setPaymentDateRefused] = useState<string | null>(null);
 
   // Invoice list + allocations
   const [invoices, setInvoices] = useState<PaymentAllocationEntry[]>([]);
@@ -141,8 +219,7 @@ export default function PaymentAllocation() {
   const [retryRefused, setRetryRefused] = useState(false);
 
   // A payment waiting on the user's answer. Each holds what was validated, so the answer saves exactly that.
-  const [prepayPayment, setPrepayPayment] = useState<PaymentEntry | null>(null);
-  const [duplicatePayment, setDuplicatePayment] = useState<{ match: DuplicatePayment; payment: PaymentEntry } | null>(null);
+  const [paymentToConfirm, setPaymentToConfirm] = useState<PaymentToConfirm | null>(null);
 
   // Leaving the page during the duplicate check drops the save.
   const mountedRef = useRef(true);
@@ -159,11 +236,18 @@ export default function PaymentAllocation() {
 
   /* ── Load invoices when customer selected ──────────────────────────── */
 
-  const fetchInvoices = useCallback(async (customerId: string) => {
+  // The list on screen, read when a same-customer reload lands.
+  const invoicesRef = useRef(invoices);
+  useEffect(() => { invoicesRef.current = invoices; }, [invoices]);
+
+  // keepAllocations: a reload of the same customer keeps the amounts on screen only when the open invoices
+  // and their balances are unchanged; otherwise they clear and the clerk is told to allocate again
+  // (Mason, 2026-11-27), so a check is never posted against a list that has since changed.
+  const fetchInvoices = useCallback(async (customerId: string, keepAllocations = false) => {
     const seq = ++invoiceLoadSeq.current;
     setLoadingInvoices(true);
     // The previous customer's invoices must never stay on screen to be paid against.
-    setInvoices([]);
+    if (!keepAllocations) setInvoices([]);
     const today = new Date();
     // Every open invoice, page by page: a check could only be applied to the
     // customer's first 200 before (2026-10-20 Goal 4 part 2).
@@ -204,32 +288,53 @@ export default function PaymentAllocation() {
       allocated_cents: 0,
     }));
 
-    setInvoices(mapped);
+    const prev = invoicesRef.current;
+    const unchanged = prev.length === mapped.length
+      && mapped.every((inv, i) => prev[i].invoice_id === inv.invoice_id && prev[i].balance_cents === inv.balance_cents);
+    if (keepAllocations && unchanged) {
+      setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents })));
+    } else {
+      if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0)) {
+        toast('warning', STALE_LIST_MESSAGE);
+      }
+      setInvoices(mapped);
+    }
     setLoadingInvoices(false);
   }, [toast]);
 
   const selectCustomer = useCallback((c: CustomerOption) => {
-    focusAmountAfterPick.current = true;
     setCustomerBoxText(null);
+    // Re-picking the farm already chosen reloads its invoices (one may have been posted since) and keeps
+    // the typed check and the amounts on invoices still open. A saved check still starts fresh.
+    if (selectedCustomer?.id === c.id && !lastResult) {
+      fetchInvoices(c.id, true);
+      return;
+    }
+    focusAmountAfterPick.current = true;
     // Switching to another farm starts a fresh check, so one farm's check can't be posted to another (Mason, 2026-11-25).
+    // The date goes back to the one this check started with, so an abandoned date is not carried.
     if (selectedCustomer && selectedCustomer.id !== c.id) {
       setCheckAmountInput('');
       setReferenceNumber('');
       setNotes('');
+      setPaymentDateInput(startingPaymentDate);
+      setPaymentDateRefused(null);
     }
+    selectedCustomerIdRef.current = c.id;
     setSelectedCustomer(c);
     prepayReadSeq.current += 1;
     setPrepayBalanceCents(c.prepay_balance_cents);
     setLastResult(null);
     setRetryRefused(false);
     fetchInvoices(c.id);
-  }, [fetchInvoices, selectedCustomer]);
+  }, [fetchInvoices, selectedCustomer, lastResult, startingPaymentDate]);
 
   const clearCustomer = useCallback(() => {
     // A load still running for the cleared customer must not refill the list.
     invoiceLoadSeq.current += 1;
     setLoadingInvoices(false);
     setInvoicesFailed(false);
+    selectedCustomerIdRef.current = null;
     setSelectedCustomer(null);
     setCustomerBoxText(null);
     prepayReadSeq.current += 1;
@@ -238,9 +343,14 @@ export default function PaymentAllocation() {
     setCheckAmountInput('');
     setReferenceNumber('');
     setNotes('');
+    // An unsaved check's picked date goes with it; a saved check's date is kept for the next one.
+    if (!lastResult) {
+      setPaymentDateInput(startingPaymentDate);
+      setPaymentDateRefused(null);
+    }
     setLastResult(null);
     setRetryRefused(false);
-  }, []);
+  }, [lastResult, startingPaymentDate]);
 
   // The customer changes only when one is picked from the list. A stray keystroke keeps the
   // chosen customer and the typed allocations; Escape or "keep" puts the name back. While a search
@@ -337,9 +447,17 @@ export default function PaymentAllocation() {
     return invoices.some((inv) => inv.allocated_cents > inv.balance_cents);
   }, [invoices]);
 
+  const businessToday = todayInBusinessTz();
+  const paymentDate = paymentDateInput === undefined ? businessToday : paymentDateInput;
+  const paymentDateChanged = paymentDate !== (startingPaymentDate === undefined ? businessToday : startingPaymentDate);
+  // A date after today or an emptied field: shown under the field, and Apply Payment stays off.
+  const paymentDateError = paymentDateProblem(paymentDate, businessToday);
+  const isCheck = paymentMethod === 'check';
+
   // Typed payment details not yet saved: leaving the page (a link, Back, closing the tab) asks first.
   const hasUnsavedPayment = !lastResult
-    && (checkAmountInput.trim() !== '' || hasAllocations || referenceNumber.trim() !== '' || notes.trim() !== '');
+    && (checkAmountInput.trim() !== '' || hasAllocations || referenceNumber.trim() !== '' || notes.trim() !== ''
+      || paymentDateChanged);
   const leaveBlocker = useUnsavedChanges(hasUnsavedPayment);
   // Where this customer's prepay credit is applied to invoices (Prepay > Apply), for those who may open it.
   const canApplyPrepay = hasPageAccess(role, deniedPages ?? [], 'prepay');
@@ -350,33 +468,33 @@ export default function PaymentAllocation() {
   // prepay credit by default, so nothing is applied until they have loaded.
   const invoicesNotReady = loadingInvoices || invoicesFailed;
 
+  // Why Apply Payment cannot go ahead with what is on screen, or null.
+  const entryProblem = (): string | null => {
+    if (invoicesNotReady) return 'Wait for the open invoices to load before applying the check.';
+    if (checkAmountRefused) return MONEY_PRECISION_MESSAGE;
+    if (checkCents <= 0) return 'Enter a check amount';
+    if (totalAllocated > checkCents) return 'Allocations exceed check amount';
+    if (hasValidationError) return 'Some allocations exceed invoice balances';
+    return paymentDateError;
+  };
+
   const handleSubmit = async () => {
     if (!selectedCustomer || !profile || customerBeingChanged) return;
-    if (invoicesNotReady) {
-      toast('error', 'Wait for the open invoices to load before applying the check.');
-      return;
-    }
-    if (checkAmountRefused) {
-      toast('error', MONEY_PRECISION_MESSAGE);
-      return;
-    }
-    if (checkCents <= 0) {
-      toast('error', 'Enter a check amount');
-      return;
-    }
-    if (totalAllocated > checkCents) {
-      toast('error', 'Allocations exceed check amount');
-      return;
-    }
-    if (hasValidationError) {
-      toast('error', 'Some allocations exceed invoice balances');
+    const problem = entryProblem();
+    // For the warnings, an untouched date is today as of this click (a page left open past midnight).
+    const day = paymentDateInput === undefined ? todayInBusinessTz() : paymentDateInput;
+    if (problem || !day) {
+      toast('error', problem ?? 'Enter the payment date');
       return;
     }
     const payment: PaymentEntry = {
       customerId: selectedCustomer.id,
       cents: checkCents,
       method: paymentMethod,
-      reference: referenceNumber,
+      checkNumber: isCheck ? referenceNumber : '',
+      reference: isCheck ? '' : referenceNumber,
+      paymentDate: day,
+      dateChosen: paymentDateInput !== undefined,
       notes,
       allocations: invoices
         .filter((inv) => inv.allocated_cents > 0)
@@ -384,12 +502,18 @@ export default function PaymentAllocation() {
           invoice_id: inv.invoice_id,
           amount_cents: inv.allocated_cents,
         })),
+      openInvoices: invoices.map((inv) => ({ invoice_id: inv.invoice_id, balance_cents: inv.balance_cents })),
     };
     setRetryRefused(false);
+    setPaymentDateRefused(null);
     setSubmitting(true);
     let match: DuplicatePayment | null;
+    let closedPeriod: Awaited<ReturnType<typeof findClosedPeriod>>;
     try {
-      match = await findDuplicatePayment(payment.customerId, payment.cents, payment.reference);
+      [match, closedPeriod] = await Promise.all([
+        findDuplicatePayment(payment.customerId, payment.cents, payment.checkNumber || payment.reference),
+        findClosedPeriod(payment.paymentDate),
+      ]);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'duplicate_payment_check' } });
       if (mountedRef.current) toast('error', DUPLICATE_CHECK_FAILED_MESSAGE);
@@ -398,28 +522,40 @@ export default function PaymentAllocation() {
     }
     if (!mountedRef.current) return;
     setSubmitting(false);
-    if (match) {
-      setDuplicatePayment({ match, payment });
+    // A closed month: say so plainly instead of letting allocate_payment refuse it.
+    if (closedPeriod && !saveUnresolvedRef.current) {
+      refuseDate(closedPeriodMessage(payment.paymentDate, closedPeriod));
       return;
     }
-    // Confirm if 100% of check goes to prepay (no invoice allocations)
-    if (payment.allocations.length === 0) {
-      setPrepayPayment(payment);
+    // Ask first for a likely duplicate, an old date, an invoice dated after the payment, or a check going
+    // 100% to prepay (no invoice allocations).
+    const oldDays = oldPaymentDateDays(payment.paymentDate);
+    const laterInvoices = invoices
+      .filter((inv) => inv.allocated_cents > 0 && inv.invoice_date > payment.paymentDate)
+      .map((inv) => inv.invoice_number);
+    if (match || oldDays !== null || laterInvoices.length > 0 || payment.allocations.length === 0) {
+      setPaymentToConfirm({ payment, match, oldDays, laterInvoices });
       return;
     }
 
     void executeSubmit(payment);
   };
 
+  // Under the date field and as a toast: the field can be scrolled away above a long invoice list.
+  const refuseDate = (message: string) => {
+    setPaymentDateRefused(message);
+    toast('error', message);
+  };
+
   const executeSubmit = async (payment: PaymentEntry) => {
     if (!profile) return;
-    setPrepayPayment(null);
-    setDuplicatePayment(null);
+    setPaymentToConfirm(null);
     if (invoicesNotReady) {
       toast('error', 'Wait for the open invoices to load before applying the check.');
       return;
     }
     setSubmitting(true);
+    const earlierAttemptUnresolved = saveUnresolvedRef.current;
     try {
       const args = {
         p_customer_id: payment.customerId,
@@ -427,10 +563,15 @@ export default function PaymentAllocation() {
         p_allocations: payment.allocations,
         p_payment_method: payment.method,
         p_reference_number: payment.reference || undefined,
+        p_check_number: payment.checkNumber || undefined,
+        p_payment_date: payment.dateChosen ? payment.paymentDate : undefined,
         p_notes: payment.notes || undefined,
+        p_expected_open_invoices: payment.openInvoices,
       };
       // One key for this check until it is confirmed: allocate_payment compares a retry's arguments with the
-      // first attempt's, so an edited retry after a lost reply is refused instead of saving a second payment.
+      // first attempt's (the payment date and check number included), so an edited retry after a lost reply
+      // is refused instead of saving a second payment. A new key per date would let that edit save twice.
+      saveUnresolvedRef.current = true;
       const { data, error } = await supabase.rpc('allocate_payment', {
         ...args,
         p_performed_by: profile.id,
@@ -440,6 +581,7 @@ export default function PaymentAllocation() {
       if (error) throw error;
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
       allocatePaymentIdem.resetKey();
+      saveUnresolvedRef.current = false;
       setLastResult(result);
 
       const parts = [`Applied ${fmt(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
@@ -448,8 +590,26 @@ export default function PaymentAllocation() {
       }
       toast('success', parts.join('. '));
     } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
-      if (hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH)) setRetryRefused(true);
+      const staleList = hasRpcCode(err, RpcErrorCodes.STALE_INVOICE_LIST);
+      // An expected refusal, not a failure: kept out of Sentry.
+      if (!staleList) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
+      const retryRefused = hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH);
+      // A definite refusal of a first attempt means it rolled back: nothing was saved. Any other failure (a lost
+      // reply, a connection ended mid-statement) may have saved, and so may an earlier attempt still unanswered.
+      // The mismatch refusal arrives as P0001 but says an earlier attempt may have saved, so it is kept out.
+      if (!earlierAttemptUnresolved && !retryRefused && isDefinitiveRpcRejection(err)) {
+        saveUnresolvedRef.current = false;
+      }
+      const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
+      if (staleList) {
+        // Nothing was saved. The amounts clear and the list reloads; the check's details stay to allocate again.
+        // Only the farm still on screen is cleared and reloaded, so only then does the warning say so.
+        if (selectedCustomerIdRef.current === payment.customerId) {
+          toast('warning', STALE_LIST_MESSAGE);
+          fetchInvoices(payment.customerId);
+        } else toast('warning', "Nothing was saved: that customer's open invoices changed since the check was allocated.");
+      } else if (retryRefused) setRetryRefused(true);
+      else if (dateRefusal) refuseDate(dateRefusal);
       else toast('error', rpcAuthErrorMessage(err) ?? sanitizeError(err));
     }
     setSubmitting(false);
@@ -459,14 +619,23 @@ export default function PaymentAllocation() {
 
   const handleNextCheck = () => {
     // Keep customer, clear amounts
-    setCheckAmountInput('');
-    setReferenceNumber('');
-    setNotes('');
-    setLastResult(null);
+    startNextCheck();
     if (selectedCustomer) {
       fetchInvoices(selectedCustomer.id);
       void refreshPrepayBalance(selectedCustomer.id);
     }
+  };
+
+  // A saved check's date stays for the next check, so a stack received on one day is entered in a row.
+  // An unsaved check's date is dropped like its amount.
+  const startNextCheck = () => {
+    setCheckAmountInput('');
+    setReferenceNumber('');
+    setNotes('');
+    if (lastResult) setStartingPaymentDate(paymentDateInput);
+    else setPaymentDateInput(startingPaymentDate);
+    setPaymentDateRefused(null);
+    setLastResult(null);
   };
 
   // The saved check may have added prepay credit: show the balance as it is now, or nothing.
@@ -480,6 +649,7 @@ export default function PaymentAllocation() {
 
   const handleNewCustomer = () => {
     clearCustomer();
+    startNextCheck();
     setPaymentMethod('check');
   };
 
@@ -540,6 +710,9 @@ export default function PaymentAllocation() {
                     if (customer) selectCustomer(customer);
                     else clearCustomer();
                   }}
+                  // Leaving an emptied box keeps a typed check: the name comes back and posting waits for a
+                  // pick or "keep". The X still clears on purpose.
+                  keepLabelOnEmptyBlur={hasUnsavedPayment}
                   select={PAYMENT_CUSTOMER_SELECT}
                   disabled={submitting}
                   placeholder="Search by name or account #..."
@@ -552,7 +725,18 @@ export default function PaymentAllocation() {
                 {customerBeingChanged && (
                   <p className="mt-1 text-xs text-amber-600">
                     You started a new customer search. Pick a customer from the list to switch, or{' '}
-                    <button type="button" className="underline font-medium" onClick={() => setCustomerBoxText(null)}>
+                    <button
+                      type="button"
+                      className="underline font-medium"
+                      // No blur first: an emptied box would clear the farm before the click lands. "Keep" is
+                      // Escape in the box, which puts the name back there and here.
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        document.getElementById('payment-customer')
+                          ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                        setCustomerBoxText(null);
+                      }}
+                    >
                       keep {selectedCustomer.farm_name}
                     </button>
                     .
@@ -622,13 +806,15 @@ export default function PaymentAllocation() {
                 </select>
               </div>
 
-              {/* Reference */}
+              {/* Check # for a check (saved as its check number), Reference # for any other method */}
               <div>
-                <label htmlFor="payment-reference" className="block text-sm font-medium text-nav-dark mb-1">Reference #</label>
+                <label htmlFor="payment-reference" className="block text-sm font-medium text-nav-dark mb-1">
+                  {isCheck ? 'Check #' : 'Reference #'}
+                </label>
                 <input
                   id="payment-reference"
                   type="text"
-                  placeholder="Check # or ref..."
+                  placeholder={isCheck ? 'Check number...' : 'Reference...'}
                   value={referenceNumber}
                   disabled={submitting}
                   onChange={(e) => setReferenceNumber(e.target.value)}
@@ -636,8 +822,27 @@ export default function PaymentAllocation() {
                 />
               </div>
 
+              {/* The day the payment was received: a check from the 30th entered on the 1st belongs to the 30th */}
+              <div>
+                <DatePicker
+                  label="Payment date"
+                  value={paymentDate}
+                  onChange={(day) => {
+                    setPaymentDateInput(day);
+                    setPaymentDateRefused(null);
+                  }}
+                  maxValue={businessToday}
+                  presets={[{ label: 'Today', value: businessToday }]}
+                  disabled={submitting}
+                  error={paymentDateError ?? paymentDateRefused ?? undefined}
+                  helper={paymentDate
+                    ? paymentDateHelper(paymentDate, businessToday, startingPaymentDate !== undefined && !paymentDateChanged)
+                    : undefined}
+                />
+              </div>
+
               {/* Notes, last in the form */}
-              <div className="md:col-span-2 lg:col-span-3">
+              <div className="md:col-span-2 lg:col-span-2">
                 <label htmlFor="payment-notes" className="block text-sm font-medium text-nav-dark mb-1">Notes</label>
                 <input
                   id="payment-notes"
@@ -671,7 +876,8 @@ export default function PaymentAllocation() {
                       size="sm"
                       icon={<Zap className="w-4 h-4" />}
                       onClick={handleAutoAllocate}
-                      disabled={submitting || customerBeingChanged || checkCents <= 0 || invoices.length === 0}
+                      // Locked while the invoices (re)load: a re-pick keeps the old list on screen until the fresh one lands.
+                      disabled={submitting || customerBeingChanged || invoicesNotReady || checkCents <= 0 || invoices.length === 0}
                     >
                       Auto-Allocate
                     </Button>
@@ -694,7 +900,7 @@ export default function PaymentAllocation() {
                       icon={<RotateCcw className="w-4 h-4" />}
                       onClick={handleClearAllocations}
                       showChevron={false}
-                      disabled={submitting || !hasAllocations}
+                      disabled={submitting || loadingInvoices || !hasAllocations}
                     >
                       Clear
                     </Button>
@@ -709,7 +915,8 @@ export default function PaymentAllocation() {
                   // Not "no open invoices": a failed read must not look like a paid-up customer.
                   <LoadFailedState
                     title="Open invoices could not be loaded, so the check cannot be applied"
-                    onRetry={() => { void fetchInvoices(selectedCustomer.id); }}
+                    // Retrying keeps any amounts still on screen (a failed re-pick reload keeps them).
+                    onRetry={() => { void fetchInvoices(selectedCustomer.id, true); }}
                   />
                 ) : invoices.length === 0 ? (
                   <div className="text-center py-12 text-secondary text-sm">
@@ -837,6 +1044,7 @@ export default function PaymentAllocation() {
                     disabled={
                       customerBeingChanged ||
                       invoicesNotReady ||
+                      paymentDateError !== null ||
                       remaining < 0 ||
                       hasValidationError ||
                       checkCents <= 0 ||
@@ -859,29 +1067,14 @@ export default function PaymentAllocation() {
         onLeave={() => leaveBlocker.proceed?.()}
       />
 
+      {/* One warning covers every question: a second modal in the same spot would catch a double tap. */}
       <ConfirmModal
-        open={prepayPayment !== null}
-        onClose={() => setPrepayPayment(null)}
-        onConfirm={() => { if (prepayPayment) void executeSubmit(prepayPayment); }}
-        title="Full Prepay Credit"
-        message={prepayPayment ? prepayMessage(prepayPayment.cents) : ''}
-        confirmLabel="Continue"
-        variant="warning"
-      />
-
-      {/* One warning covers both questions: a second modal in the same spot would catch a double tap. */}
-      <ConfirmModal
-        open={duplicatePayment !== null}
-        onClose={() => setDuplicatePayment(null)}
-        onConfirm={() => { if (duplicatePayment) void executeSubmit(duplicatePayment.payment); }}
-        title="Possible Duplicate Payment"
-        message={duplicatePayment
-          ? [
-              duplicatePaymentMessage(duplicatePayment.match, duplicatePayment.payment.cents),
-              ...(duplicatePayment.payment.allocations.length === 0 ? [prepayMessage(duplicatePayment.payment.cents)] : []),
-            ].join(' ')
-          : ''}
-        confirmLabel="Record Anyway"
+        open={paymentToConfirm !== null}
+        onClose={() => setPaymentToConfirm(null)}
+        onConfirm={() => { if (paymentToConfirm) void executeSubmit(paymentToConfirm.payment); }}
+        title={paymentToConfirm ? confirmTitle(paymentToConfirm) : ''}
+        message={paymentToConfirm ? confirmMessage(paymentToConfirm) : ''}
+        confirmLabel={paymentToConfirm ? confirmLabel(paymentToConfirm) : 'Continue'}
         variant="warning"
       />
     </div>

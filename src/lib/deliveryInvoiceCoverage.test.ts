@@ -8,6 +8,7 @@ import {
   activeInvoiceCountsTowardBilling,
   fetchActiveInvoiceCoveragePages,
   fetchDeliveryBillingRemainders,
+  fetchOrderBillingRemainder,
   unbilledRemainderLabel,
   type ActiveInvoiceCoverageRow,
   type DeliveryInvoiceCoverage,
@@ -199,9 +200,9 @@ describe('activeInvoiceCoversDelivery', () => {
     it('sums the short lines per delivery and labels the rest', async () => {
       const q = remainderQuery({
         data: [
-          { delivery_id: 'd1', delivered_qty: 10, unbilled_qty: 4, unbilled_cents: 16000 },
-          { delivery_id: 'd2', delivered_qty: 3, unbilled_qty: 1.5, unbilled_cents: 501 },
-          { delivery_id: 'd2', delivered_qty: 2, unbilled_qty: 2, unbilled_cents: 1000 },
+          { delivery_id: 'd1', delivered_qty: 10, unbilled_qty: 4, unbilled_cents: 16000, order_rest_cents: 16000 },
+          { delivery_id: 'd2', delivered_qty: 3, unbilled_qty: 1.5, unbilled_cents: 501, order_rest_cents: 500 },
+          { delivery_id: 'd2', delivered_qty: 2, unbilled_qty: 2, unbilled_cents: 1000, order_rest_cents: 1000 },
         ],
         error: null,
       });
@@ -211,9 +212,29 @@ describe('activeInvoiceCoversDelivery', () => {
       expect(supabaseUntyped.from).toHaveBeenCalledWith('delivery_billing_remainders');
       expect(q.in).toHaveBeenCalledWith('delivery_id', ['d1', 'd2']);
       expect(q.gt).toHaveBeenCalledWith('unbilled_qty', 0);
-      expect(data?.get('d1')).toEqual({ deliveredQty: 10, unbilledQty: 4, unbilledCents: 16000 });
+      expect(data?.get('d1')).toEqual({ deliveredQty: 10, unbilledQty: 4, unbilledCents: 16000, orderRestCents: 16000 });
+      expect(data?.get('d2')?.orderRestCents).toBe(1500);
       expect(unbilledRemainderLabel(data!.get('d1')!)).toBe('4 of 10 not billed ($160.00)');
       expect(unbilledRemainderLabel(data!.get('d2')!)).toBe('3.5 of 5 not billed ($15.01)');
+    });
+
+    // Audit 2026-11-30 on #2666: 2.5 gal for $83.33 delivered 1.0 + 1.5, a whole-order invoice bills 0.5. Each row
+    // alone rounds (1666 + 4999); the server prices the line's rest once (6666), so the screen must send that.
+    it('a whole-order rest sends what the server drafts, not the sum of rounded rows', async () => {
+      const q: Record<string, unknown> = {};
+      for (const m of ['select', 'eq']) q[m] = vi.fn(() => q);
+      q.gt = vi.fn(async () => ({
+        data: [
+          { delivered_qty: 1, unbilled_qty: 0.5, unbilled_cents: 1666, order_rest_cents: 1666 },
+          { delivered_qty: 1.5, unbilled_qty: 1.5, unbilled_cents: 4999, order_rest_cents: 5000 },
+        ],
+        error: null,
+      }));
+      vi.mocked(supabaseUntyped.from).mockReturnValue(q as never);
+      const rest = await fetchOrderBillingRemainder('o1');
+      expect(q.eq).toHaveBeenCalledWith('order_id', 'o1');
+      expect(rest).toEqual({ deliveredQty: 2.5, unbilledQty: 2, unbilledCents: 6666, orderRestCents: 6666 });
+      expect(unbilledRemainderLabel(rest!)).toBe('2 of 2.5 not billed ($66.66)');
     });
 
     it('fails the read instead of reporting nothing unbilled', async () => {

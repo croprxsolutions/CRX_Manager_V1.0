@@ -103,7 +103,7 @@ vi.mock('../contexts/AuthContext', () => ({
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockCaptureException } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
-vi.mock('../lib/notificationTriggers', () => ({ notifyDeliveryCompleted: vi.fn() }));
+vi.mock('../lib/notificationTriggers', () => ({ notifySavedDeliveryCompletion: vi.fn() }));
 vi.mock('../lib/deliveryPdf', () => ({ generateBatchDeliveryPdf: mockGenerateBatchDeliveryPdf }));
 // Brand PR B-3: the load sheet prints each line's delivered brands (read per delivery).
 const mockLoadDeliveryBrandInfo = vi.hoisted(() => vi.fn(async () => new Map()));

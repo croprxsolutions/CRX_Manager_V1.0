@@ -106,3 +106,9 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
   - a typo in a late leftover entry on an ended job cannot be corrected through the screens (slice 2.2 correction flow)
   - a count-stock product (`Ea`) can be entered on a load as a fraction (mixer screen should send whole items; same family as the count-unit note)
 - **Fixed here (Codex App P2 on a7487492e):** a blend ticket on a cancelled or deleted batch job can no longer be filed (`BATCH_JOB_ENDED`), the mirror of the cancel guard. Proof case `CX-ended-job-filing`.
+
+## Sol round 10 (2026-12-01, head 7de9609cb, CLEAN)
+
+- No BLOCKER or HIGH. Most MED/LOW notes repeat earlier rounds. Two new MED notes, both switch-on or later-slice work:
+  - a paper blend ticket that is not linked to its job, filed for work already entered as a load, takes stock again (double count); the filing screen should match it to the job, or the field-review close should flag it
+  - add-to-load looks up a stored recipe-line ID against the live recipe, and an office save that only edits notes can renumber those lines; key load lines to a stable line ID (slice 2.2+)

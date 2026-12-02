@@ -1,5 +1,5 @@
 /**
- * Real-schema proof for 20270413100000_product_stock_split.sql (Split stock for real products;
+ * Real-schema proof for 20270413200000_product_stock_split.sql (Split stock for real products;
  * contract docs/plans/2026-12-01-split-stock-real-products-CONTRACT.md).
  *
  * Builds the production baseline plus every earlier migration in a network-disabled container, applies the migration
@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { NAME, USERS, buildContainer, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const migration = '20270413100000_product_stock_split.sql';
+const migration = '20270413200000_product_stock_split.sql';
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const sql = read('../../supabase/migrations/' + migration);
 const reverse = read('./product-stock-split-reverse.sql');

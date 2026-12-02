@@ -88,7 +88,7 @@ Every inventory change creates an `inventory_transactions` record. Here are all 
 | `delivered` | Delivery is completed | - (decreases stock) |
 | `returned` | Customer return is received back (+qty); its cancellation writes -qty | signed: read the stored sign (KI-159) |
 | `adjusted` | Manual inventory adjustment or cycle count variance | +/- (can go either direction) — **see caveat below** |
-| `transferred` | Split stock (`split_product_stock`, `20270413100000`): whole containers moved at Main Warehouse from one product size to a matching-brand size; one row on each product, paired in `product_stock_splits` | Signed: -qty on the source (`from_location`), +qty on the target (`to_location`) |
+| `transferred` | Split stock (`split_product_stock`, `20270413200000`): whole containers moved at Main Warehouse from one product size to a matching-brand size; one row on each product, paired in `product_stock_splits` | Signed: -qty on the source (`from_location`), +qty on the target (`to_location`) |
 | `job_applied` | Product applied during a job or field application (incl. blend-ticket applications) | - (decreases stock) |
 | `prebooked` | A quick delivery creates its order, or an order edit adds a line or raises a quantity | No change to quantity_available (adds to quantity_prebooked) |
 | `released` | An order is cancelled or voided (its undelivered remainder), an order edit removes or lowers a line, or a quick delivery is cancelled. Completing a delivery lowers quantity_prebooked without a `released` row | No change to quantity_available (reduces quantity_prebooked) |

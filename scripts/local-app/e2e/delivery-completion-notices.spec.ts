@@ -10,25 +10,30 @@ const order = id('order');
 const product = id('product');
 const customer = id('customer');
 const invoiceIds = 'SELECT id FROM public.invoices WHERE delivery_id = ' + delivery;
+const signatureBucketUrl = API_URL + '/storage/v1/object/delivery-signatures';
 let deliveryId: string;
 let adminId: string;
 let driverId: string | undefined;
 let seeded = false;
 const noticeKeys: string[] = [];
 
-async function createDriver() {
+function localServiceHeaders() {
   const raw = readFileSync(new URL('../' + STATE_FOLDER + '/local.env', import.meta.url), 'utf8');
   const state = Object.fromEntries(raw.split(/\r?\n/).filter(line => line.includes('=')).map(line => {
     const equals = line.indexOf('=');
     return [line.slice(0, equals), line.slice(equals + 1)];
   }));
   assertLocalState(state);
+  return { Authorization: 'Bearer ' + state.LOCAL_SERVICE_KEY, apikey: state.LOCAL_SERVICE_KEY,
+    'Content-Type': 'application/json' };
+}
+
+async function createDriver() {
   const email = 'completion-notice-driver-' + randomUUID() + '@fixture.example.test';
   const password = randomUUID();
   const response = await fetch(API_URL + '/auth/v1/admin/users', {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + state.LOCAL_SERVICE_KEY, apikey: state.LOCAL_SERVICE_KEY,
-      'Content-Type': 'application/json' },
+    headers: localServiceHeaders(),
     body: JSON.stringify({ email, password, email_confirm: true,
       user_metadata: { role: 'driver', full_name: 'Invented Completion Notice Driver' } }),
   });
@@ -74,6 +79,29 @@ function seedDelivery(status: 'scheduled' | 'in_progress' = 'in_progress') {
   seeded = true;
 }
 
+test.afterEach(async () => {
+  if (!seeded) return;
+  const names = localSql(`SELECT name FROM storage.objects
+    WHERE bucket_id = 'delivery-signatures' AND name LIKE 'signatures/${deliveryId}/%';`);
+  if (!names) return;
+
+  // Storage removes the file bytes and metadata together.
+  const prefixes = names.split(/\r?\n/);
+  const response = await fetch(signatureBucketUrl, {
+    method: 'DELETE',
+    headers: localServiceHeaders(),
+    body: JSON.stringify({ prefixes }),
+  });
+  expect(response.ok, `Delete local delivery signatures via Storage: ${await response.text()}`).toBe(true);
+});
+
+test.afterEach(() => {
+  if (!seeded) return;
+  expect(localSql(`SELECT count(*) FROM storage.objects
+    WHERE bucket_id = 'delivery-signatures' AND name LIKE 'signatures/${deliveryId}/%';`),
+  'Storage cleanup should leave no signature rows for the fixture delivery').toBe('0');
+});
+
 test.afterEach(() => {
   if (seeded) localSql(`
     BEGIN;
@@ -95,7 +123,6 @@ test.afterEach(() => {
     DELETE FROM public.inventory_transactions WHERE delivery_id = ${delivery};
     DELETE FROM public.delivery_remainders WHERE original_delivery_id = ${delivery};
     DELETE FROM public.delivery_receipt_queue WHERE delivery_id = ${delivery};
-    DELETE FROM storage.objects WHERE bucket_id = 'delivery-signatures' AND name LIKE 'signatures/${deliveryId}/%';
     DELETE FROM public.delivery_items WHERE delivery_id = ${delivery};
     DELETE FROM public.deliveries WHERE id = ${delivery};
     DELETE FROM public.order_items WHERE order_id = ${order};
@@ -125,6 +152,16 @@ async function signIn(page: Page, email = process.env.LOCAL_TEST_EMAIL!, passwor
 test('A committed delivery and its alerts recover after both replies are lost', async ({ page }) => {
   test.setTimeout(120_000);
   seedDelivery();
+  const signatureName = `signatures/${deliveryId}/x.png`;
+  const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const uploaded = await fetch(`${signatureBucketUrl}/${signatureName}`, {
+    method: 'POST',
+    headers: { ...localServiceHeaders(), 'Content-Type': 'image/png' },
+    body: new Uint8Array(onePixelPng),
+  });
+  expect(uploaded.ok, 'Upload a local signature for the cleanup hook').toBe(true);
+  expect(localSql(`SELECT count(*) FROM storage.objects
+    WHERE bucket_id = 'delivery-signatures' AND name = '${signatureName}';`)).toBe('1');
   await signIn(page);
 
   const saveKeys: string[] = [];
@@ -159,17 +196,22 @@ test('A committed delivery and its alerts recover after both replies are lost', 
   await section.getByText('Record without proof (admin only)').click();
   await section.locator('#no-proof-reason').fill('Invented customer confirmed the delivery by phone.');
   await section.getByRole('button', { name: 'Complete Delivery', exact: true }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Complete Delivery', exact: true }).click();
+  const [retried] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname.endsWith('/rpc/notify_saved_delivery_completion'), { timeout: 30_000 }),
+    page.getByRole('alertdialog').getByRole('button', { name: 'Complete Delivery', exact: true }).click(),
+  ]);
 
-  await expect.poll(() => noticeKeys.length).toBe(2);
+  expect(retried.ok()).toBe(true);
+  expect(await retried.json()).toEqual({ status: 'sent' });
+  expect(noticeKeys).toHaveLength(2);
   expect(saveKeys).toEqual([saveKeys[0], saveKeys[0]]);
   expect(noticeKeys).toEqual([noticeKeys[0], noticeKeys[0]]);
   expect(directWrites).toBe(0);
   await page.reload();
   await expect(page.getByText(/^completed$/i).first()).toBeVisible();
   expect(localSql("SELECT status FROM public.deliveries WHERE id = " + delivery)).toBe('completed');
-  // The second notice reply is counted before its write commits, so wait for the row.
-  await expect.poll(() => localSql(`
+  expect(localSql(`
     SELECT count(*) FROM public.notifications WHERE related_entity_id = ${delivery}
       AND user_id = '${adminId}' AND created_by = '${adminId}' AND notification_type = 'delivery_completed';`)).toBe('1');
   expect(localSql("SELECT count(*) FROM public.invoices WHERE delivery_id = " + delivery)).toBe('1');
@@ -258,10 +300,11 @@ test('Field Stop records a partial delivery and keeps notices limited to the ass
   expect(saved.postDataJSON().p_lines_seen).toEqual([expect.objectContaining({ quantity: 2, delivered: 1 })]);
   expect(sent.postDataJSON().p_completion_key).toBe(saved.postDataJSON().p_idempotency_key);
   await expect(page.getByRole('button', { name: /Next Stop/i })).toBeVisible({ timeout: 30_000 });
-  expect(localSql(`
-    SELECT count(*) FROM public.notifications WHERE related_entity_id = ${delivery}
-      AND created_by = '${driverId}' AND user_id = '${driverId}'
-      AND notification_type IN ('delivery_completed','delivery_remainder');`)).toBe('2');
+  for (const type of ['delivery_completed', 'delivery_remainder']) {
+    expect(localSql(`
+      SELECT count(*) FROM public.notifications WHERE related_entity_id = ${delivery}
+        AND created_by = '${driverId}' AND user_id = '${driverId}' AND notification_type = '${type}';`), type).toBe('1');
+  }
   expect(localSql(`
     SELECT count(*) FROM public.notifications WHERE related_entity_id = ${delivery} AND user_id <> '${driverId}'
       AND notification_type IN ('delivery_completed','delivery_remainder');`)).toBe('0');

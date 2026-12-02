@@ -289,10 +289,9 @@ export default function FieldView() {
     try {
       const all: DispatchedListRow[] = [];
       for (let from = 0; ; from += PAGE) {
-        const query = supabase
+        const { data, error } = await withMapReadDeadline(supabase
           .rpc('get_dispatched_list')
-          .range(from, from + PAGE - 1);
-        const { data, error } = await (forMap ? withMapReadDeadline(query) : query);
+          .range(from, from + PAGE - 1), forMap);
         if (error) throw error;
         const page = assertRpcResult<DispatchedListRow[]>(data, 'get_dispatched_list');
         const rows = Array.isArray(page) ? page : [];
@@ -326,7 +325,7 @@ export default function FieldView() {
           .eq('applicator_id', profile.id)
           .is('deleted_at', null)
           .or(`status.in.(scheduled,in_progress),and(status.in.(completed,invoiced),updated_at.gte.${sevenDaysAgoIso})`);
-        const legacyRes = await (forMap ? withMapReadDeadline(query) : query);
+        const legacyRes = await withMapReadDeadline(query, forMap);
         if (legacyRes.error) throw legacyRes.error;
         const covered = new Set(grouped.map((c) => c.job_id));
         const legacyRows = (legacyRes.data || []) as unknown as Array<{

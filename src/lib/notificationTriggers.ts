@@ -40,7 +40,10 @@ export async function logNotificationFailure(
   entityId?: string,
   payload?: Record<string, unknown>
 ): Promise<void> {
-  const errorMessage = error instanceof Error ? error.message : String(error);
+  // PostgREST errors are plain objects: keep their code and message, not "[object Object]" (#2812).
+  const { message, code } = (typeof error === 'object' && error !== null ? error : {}) as { message?: unknown; code?: unknown };
+  const errorMessage = typeof message !== 'string' ? String(error)
+    : typeof code === 'string' && code ? `${code}: ${message}` : message;
 
   // Report to Sentry for visibility.
   //

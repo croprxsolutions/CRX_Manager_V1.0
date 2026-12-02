@@ -20,7 +20,7 @@ function fakeMap(token: string) {
     renderableTiles,
     // The map reporting one loaded Mapbox picture tile.
     deliverTile: (sourceId = MAPBOX_PICTURE_SOURCE_ID, state = 'loaded') => sourceData.forEach((handler) => handler({ sourceId, tile: { state } })),
-    deliverUsdaTile: (state = 'loaded') => sourceData.forEach((handler) => handler({ sourceId: USDA_PICTURE_SOURCE_ID, tile: { state } })),
+    deliverUsdaTile: (state = 'loaded', key = 'usda-tile') => sourceData.forEach((handler) => handler({ sourceId: USDA_PICTURE_SOURCE_ID, tile: { state, tileID: { key } } })),
     loadUsdaTile: () => sourceLoading.forEach((handler) => handler({ sourceId: USDA_PICTURE_SOURCE_ID, tile: { state: 'loading' } })),
     map: {
       style: { tileManagers: { [MAPBOX_PICTURE_SOURCE_ID]: { getRenderableIds: renderableTiles } } },
@@ -160,10 +160,10 @@ describe('useMapPicture', () => {
     act(() => result.current.onMapLoad(map as never));
     act(() => deliverUsdaTile());
     act(() => loadUsdaTile());
-    act(() => deliverUsdaTile()); // finished, but no longer on screen
+    act(() => deliverUsdaTile('loaded', 'old view tile')); // finished, but no longer on screen
     act(() => vi.advanceTimersByTime(6_000));
     usdaRenderable.mockReturnValue(['new view tile']);
-    act(() => deliverUsdaTile());
+    act(() => deliverUsdaTile('loaded', 'new view tile'));
     usdaRenderable.mockReturnValue([]);
     act(() => vi.advanceTimersByTime(60_000));
     expect(result.current.displayedPicture).toBe('usda');
@@ -178,6 +178,21 @@ describe('useMapPicture', () => {
     act(() => deliverUsdaTile());
     act(() => loadUsdaTile());
     act(() => deliverUsdaTile());
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('satellite');
+  });
+
+  it('after a pan, a cached tile on screen does not let an old-view tile end the wait', () => {
+    vi.useFakeTimers();
+    const { map, deliverUsdaTile, loadUsdaTile } = fakeMap('pk.test');
+    const usdaRenderable = vi.fn<() => string[]>(() => ['cached']);
+    Object.assign(map.style.tileManagers, { [USDA_PICTURE_SOURCE_ID]: { getRenderableIds: usdaRenderable } });
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => deliverUsdaTile('loaded', 'cached'));
+    act(() => loadUsdaTile());
+    act(() => deliverUsdaTile('loaded', 'old view tile'));
+    usdaRenderable.mockReturnValue([]); // the cached tile leaves the screen; the wait must still be running
     act(() => vi.advanceTimersByTime(12_000));
     expect(result.current.displayedPicture).toBe('satellite');
   });

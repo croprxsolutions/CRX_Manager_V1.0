@@ -34,10 +34,14 @@ function createPictureStyle(token: string | undefined, picture: MapPicture): Sty
   return style;
 }
 
-function hasRenderableTiles(map: MapLibreMap | null, sourceId: string): boolean {
+function renderableTileIds(map: MapLibreMap | null, sourceId: string): string[] {
   // The renderer can already show cached tiles while other requests hang. isSourceLoaded counts failed tiles too.
   // tileManagers is internal to maplibre-gl (pinned in package.json); a rename on upgrade reads as "no tiles", not a crash.
-  return (map?.style?.tileManagers?.[sourceId]?.getRenderableIds().length ?? 0) > 0;
+  return map?.style?.tileManagers?.[sourceId]?.getRenderableIds() ?? [];
+}
+
+function hasRenderableTiles(map: MapLibreMap | null, sourceId: string): boolean {
+  return renderableTileIds(map, sourceId).length > 0;
 }
 
 function applyExtraMapboxPictures(map: MapLibreMap, picture: MapPicture | null) {
@@ -218,8 +222,8 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
     document.addEventListener('visibilitychange', onVisible);
     const onTile = (event: MapSourceDataEvent) => {
       if (!isCurrent() || event.sourceId !== sourceId || event.tile?.state !== 'loaded') return;
-      // After a pan, a late tile from the old view must not end the new view's wait; only one shown now does.
-      if (panned && !hasRenderableTiles(pictureMap, sourceId)) return;
+      // After a pan, a late tile from the old view must not end the new view's wait; only this tile being shown now does.
+      if (panned && !renderableTileIds(pictureMap, sourceId).includes(event.tile.tileID.key)) return;
       settle();
     };
     const onUsdaTileLoading = (event: MapSourceDataEvent) => {

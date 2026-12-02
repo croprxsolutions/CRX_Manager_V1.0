@@ -244,22 +244,42 @@ if (!registryExempt && hasV2) {
     }
   }
 
-  // Rule 7 carve-out (#2769, 2026-12-01): a column ADDed by an EARLIER migration
-  // file in this folder (by filename stamp) is not live yet but is not a typo
-  // either; it applies first. Read lazily, only when an INSERT names an unknown column.
+  // Rule 7 carve-out (#2769, 2026-12-01): a column ADDed by an earlier PENDING
+  // migration (not yet applied live, stamped before this file) is not live yet
+  // but is not a typo either; it applies first. Pending = stamp above the
+  // registry's applied authored high-water and name not in its applied list
+  // (session-staleness.mjs's rule). Applied history is never scanned: the
+  // registry already reflects it, including later drops and renames, and a
+  // pending DROP/RENAME COLUMN removes the name again. No applied list → no
+  // carve-out. Read lazily, only when an INSERT names an unknown column.
   let earlierAdded;
   function earlierMigrationAddedCols() {
     if (earlierAdded) return earlierAdded;
     earlierAdded = {};
     try {
+      const appliedNames = registry?._meta?.applied_migration_names;
+      if (!Array.isArray(appliedNames)) return earlierAdded;
+      const applied = new Set(appliedNames.map(n => String(n).replace(/\.sql$/, "")));
+      const stamps = appliedNames.map(n => (String(n).match(/^(\d{14})_/) || [])[1]).filter(Boolean);
+      const highWater = stamps.length ? stamps.sort().at(-1) : String(registry?._meta?.migrations_high_water || "");
+      if (!/^\d{14}$/.test(highWater)) return earlierAdded;
       const dir = path.dirname(filePath);
       const self = path.basename(filePath);
-      for (const f of readdirSync(dir)) {
-        if (!f.endsWith(".sql") || f >= self) continue;
+      const pending = readdirSync(dir).filter(f => {
+        const stem = f.replace(/\.sql$/, "");
+        return f.endsWith(".sql") && f < self && /^\d{14}_/.test(f) && f.slice(0, 14) > highWater &&
+          !applied.has(stem) && !applied.has(stem.replace(/^\d{14}_/, ""));
+      }).sort();
+      const drop = (t, c) => earlierAdded[t]?.delete(c);
+      for (const f of pending) {
         const text = readFileSync(path.join(dir, f), "utf8").replace(/--[^\n]*/g, "");
         for (const am of text.matchAll(/ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?(\w+)\b([\s\S]*?)(?=;|$)/gi)) {
-          for (const cm of am[2].matchAll(/ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)"?/gi)) {
-            (earlierAdded[am[1]] = earlierAdded[am[1]] || new Set()).add(cm[1]);
+          const t = am[1];
+          for (const cm of am[2].matchAll(/\b(ADD|DROP|RENAME)\s+(?:COLUMN\s+)?(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"?(\w+)"?(?:\s+TO\s+"?(\w+)"?)?/gi)) {
+            const [, op, col, to] = cm;
+            if (/^(?:CONSTRAINT|COLUMN)$/i.test(col)) continue;
+            if (/^ADD$/i.test(op)) (earlierAdded[t] = earlierAdded[t] || new Set()).add(col);
+            else { drop(t, col); if (to) (earlierAdded[t] = earlierAdded[t] || new Set()).add(to); }
           }
         }
       }

@@ -10,10 +10,7 @@ import { supabase, assertRpcResult } from '../lib/db';
 import { Sentry } from '../lib/sentry';
 import { computeSeason } from '../utils/season';
 import { toSentryError } from '../lib/sentryError';
-
-// Money safety: invoiced_amount_cents is bigint cents, display / 100
-const fmtDollars = (cents: number) =>
-  '$' + (cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+import { formatCents } from '../lib/money';
 
 interface ProgramRow {
   customer_id: string;
@@ -39,7 +36,7 @@ export default function ProgramTracker() {
   const [filters, setFilters] = useSearchParams();
   const { toast } = useToast();
   const [programs, setPrograms] = useState<ProgramRow[]>([]);
-  const [pending, setLoading] = useState(true);
+  const [pending, setPending] = useState(true);
   const [loadedSeason, setLoadedSeason] = useState<number | null>(null);
   const [loadError, setLoadError] = useState(false);
   const currentSeason = computeSeason();
@@ -49,7 +46,7 @@ export default function ProgramTracker() {
     : currentSeason;
   const loading = pending || loadedSeason !== season;
   const requestedStatus = filters.get('status') ?? '';
-  const statusFilter = Object.hasOwn(statusLabel, requestedStatus) ? requestedStatus : '';
+  const statusFilter = Object.prototype.hasOwnProperty.call(statusLabel, requestedStatus) ? requestedStatus : '';
   const customerFilter = filters.get('customer') ?? '';
   const setSeason = (value: number) => setFilters((current) => {
     const next = new URLSearchParams(current);
@@ -70,7 +67,7 @@ export default function ProgramTracker() {
   const loadSeqRef = useRef(0);
   const fetchPrograms = useCallback(async () => {
     const seq = ++loadSeqRef.current;
-    setLoading(true);
+    setPending(true);
     try {
       const { data, error } = await supabase.rpc('get_payer_program_completion', { p_season: season });
       if (error) throw error;
@@ -87,7 +84,7 @@ export default function ProgramTracker() {
       setLoadError(true);
     }
     setLoadedSeason(season);
-    setLoading(false);
+    setPending(false);
   }, [season, toast]);
 
   useEffect(() => { fetchPrograms(); }, [fetchPrograms]);
@@ -235,7 +232,7 @@ function ProgramResults({ rows, expandedRows, onToggle }: {
               </div>
             </td>
             <td className="hidden py-2.5 pr-3 text-center lg:table-cell">{p.job_count}</td>
-            <td className="hidden py-2.5 pr-3 text-right font-mono lg:table-cell">{p.invoiced_amount_cents > 0 ? fmtDollars(p.invoiced_amount_cents) : '-'}</td>
+            <td className="hidden py-2.5 pr-3 text-right font-mono lg:table-cell">{p.invoiced_amount_cents > 0 ? formatCents(p.invoiced_amount_cents) : '-'}</td>
             <td className="py-2.5">
               <Badge variant={statusBadge[p.status]}>{statusLabel[p.status]}</Badge>
               <span className="mt-1 block text-xs text-secondary sm:hidden">{Math.min(p.completion_pct, 100)}%</span>
@@ -248,7 +245,7 @@ function ProgramResults({ rows, expandedRows, onToggle }: {
                   <span>Quote {p.quote_number}</span>
                   <span className="lg:hidden">Planned {p.planned_acres.toLocaleString()} ac</span>
                   <span className="lg:hidden">Completed {p.completed_acres.toLocaleString()} ac</span>
-                  <span className="lg:hidden">Invoiced {fmtDollars(p.invoiced_amount_cents)}</span>
+                  <span className="lg:hidden">Invoiced {p.invoiced_amount_cents > 0 ? formatCents(p.invoiced_amount_cents) : '-'}</span>
                   <span>Jobs: {p.job_count}</span>
                   <span>Blend Tickets: {p.blend_ticket_count}</span>
                   {p.completion_pct > 100 && <span className="text-amber-600 font-medium">Over-applied: {p.completion_pct}% of planned acres</span>}

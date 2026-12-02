@@ -221,7 +221,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
         {choicesError && (
           <div className="flex flex-wrap items-center gap-2" role="status">
             <p className="text-sm text-secondary">{choicesError} options could not load. Retry to see the missing options.</p>
-            <Button variant="secondary" showChevron={false} onClick={retryChoices}>Retry options</Button>
+            <Button variant="secondary" showChevron={false} disabled={saving} onClick={retryChoices}>Retry options</Button>
           </div>
         )}
         <label className="block text-sm font-medium text-secondary">

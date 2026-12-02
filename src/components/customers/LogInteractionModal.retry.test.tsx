@@ -220,6 +220,22 @@ describe('LogInteractionModal retry-safe logging', () => {
     expect(logActivitySpy).toHaveBeenCalled();
   });
 
+  it('keeps lookup retry and repeat save disabled while saving', async () => {
+    lookupSpy.mockImplementation(async (table: string) => table === 'customer_contacts'
+      ? { data: null, error: new Error('Lookup failed') }
+      : { data: [], error: null });
+    rpcSpy.mockImplementation(() => new Promise(() => {}));
+    render(<LogInteractionModal open {...baseProps} />);
+    const retry = await screen.findByRole('button', { name: 'Retry options' });
+    const saveButton = screen.getByRole('button', { name: 'Log Call' });
+    await fillSummaryAndSave();
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    fireEvent.click(saveButton);
+    expect(lookupSpy.mock.calls.filter(([table]) => table === 'customer_contacts')).toHaveLength(1);
+    expect(rpcSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps Tab inside the modal while the save is pending and all controls are disabled', async () => {
     rpcSpy.mockImplementation(() => new Promise(() => {}));
     render(<LogInteractionModal open {...baseProps} />);

@@ -13,7 +13,7 @@ const rows = [
     customer_id: 'farm-1', customer_name: 'Alder Farm', quote_id: 'quote-1',
     quote_number: 'Q-1', section_id: 'section-1', program_name: 'Alder Program',
     needed_by_date: null, planned_acres: 100, completed_acres: 100, completion_pct: 100,
-    status: 'completed', job_count: 1, blend_ticket_count: 1, invoiced_amount_cents: 0,
+    status: 'completed', job_count: 1, blend_ticket_count: 1, invoiced_amount_cents: 123456,
   },
   {
     customer_id: 'farm-2', customer_name: 'Pine Farm', quote_id: 'quote-2',
@@ -51,11 +51,27 @@ describe('Program Tracker handoffs', () => {
     fireEvent.click(details);
     expect(details).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('Quote Q-1')).toBeInTheDocument();
+    expect(screen.getByText('Invoiced $1,234.56')).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole('combobox', { name: 'Season' }), { target: { value: '2027' } });
     expect(screen.getByLabelText('Location')).toHaveTextContent('?season=2027&status=completed');
     expect(await screen.findByRole('link', { name: 'Alder Program' })).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Customer' })).toHaveValue('');
+  });
+
+  it('ignores an unsupported season and an inherited property used as a status', async () => {
+    openTracker('?season=1999&status=constructor');
+    expect(await screen.findByRole('link', { name: 'Alder Program' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Pine Program' })).toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledWith('get_payer_program_completion', { p_season: 2027 });
+    expect(screen.getByRole('combobox', { name: 'Status' })).toHaveValue('');
+  });
+
+  it('shows unavailable summary values when loading fails', async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: new Error('Report unavailable') });
+    openTracker();
+    await screen.findByRole('button', { name: 'Try again' });
+    expect(screen.getAllByText('—')).toHaveLength(4);
   });
 
   it('offers a way out when filters hide every result', async () => {

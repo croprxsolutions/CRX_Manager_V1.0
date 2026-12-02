@@ -1376,14 +1376,21 @@ function FieldSetupPage() {
 
           {/* FSA Numbers — Collapsible */}
           <Card>
-            <button
-              type="button"
-              onClick={() => setFsaOpen(!fsaOpen)}
-              className="w-full flex items-center justify-between"
-            >
-              <CardHeader title="FSA" accent="Numbers" />
-              {fsaOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
-            </button>
+            {/* The button lives inside the heading (not the reverse): headings cannot sit inside buttons. */}
+            <h3 className="mb-4 text-lg font-semibold font-heading text-nav-dark">
+              <button
+                type="button"
+                onClick={() => setFsaOpen(!fsaOpen)}
+                aria-expanded={fsaOpen}
+                className="w-full flex items-center justify-between text-left"
+              >
+                <span>
+                  FSA
+                  <span className="split-heading-accent"> Numbers</span>
+                </span>
+                {fsaOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
+              </button>
+            </h3>
             {fsaOpen && (
               <div className="mt-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1415,15 +1422,21 @@ function FieldSetupPage() {
 
           {/* Billing Splits — Collapsible */}
           <Card>
-            <button
-              type="button"
-              onClick={() => setBillingOpen(!billingOpen)}
-              aria-expanded={billingOpen}
-              className="w-full flex items-center justify-between"
-            >
-              <CardHeader title="Default Billing" accent="Splits" />
-              {billingOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
-            </button>
+            {/* The button lives inside the heading (not the reverse): headings cannot sit inside buttons. */}
+            <h3 className="mb-4 text-lg font-semibold font-heading text-nav-dark">
+              <button
+                type="button"
+                onClick={() => setBillingOpen(!billingOpen)}
+                aria-expanded={billingOpen}
+                className="w-full flex items-center justify-between text-left"
+              >
+                <span>
+                  Default Billing
+                  <span className="split-heading-accent"> Splits</span>
+                </span>
+                {billingOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
+              </button>
+            </h3>
             {billingOpen && (
               // Locked while saving: the save reloads the split afterwards, which would drop an edit made meanwhile.
               <fieldset disabled={saving} className="mt-4 min-w-0">

@@ -9,6 +9,7 @@ import {
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { formatCents, formatCentsMinus } from '../../lib/money';
 import { Sentry } from '../../lib/sentry';
+import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
 import Modal from '../ui/Modal';
@@ -285,6 +286,8 @@ export default function ProductStockSplit({ productId, productName, profileId, d
             Once you split stock out of this product, CRX refuses to reverse its earlier receipts and stock counts or cancel its earlier returns, even if you split it back; correct the stock with a stock adjustment instead.
           </p>
           {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+          {/* Past the retry window a lost split can no longer be resent; this is the way out (shown only then). */}
+          {!done && <ClearExpiredIntentButton intent={splitIntent} operation="split_product_stock" />}
           {done ? (
             <SplitDone done={done} productName={productName} targetName={preview?.target_name} />
           ) : (

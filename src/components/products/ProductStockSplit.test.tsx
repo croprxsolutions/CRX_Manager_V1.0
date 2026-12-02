@@ -11,6 +11,7 @@ vi.mock('../../lib/db', async (importOriginal) => ({
   supabaseUntyped: { rpc },
 }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'office', profile: { id: 'u1' } }) }));
 
 const preview = {
   preview_hash: 'h1', source_name: 'Gen Blazer 2.5 gal', target_name: 'Player 2.5 gal', stock_unit: 'gal',
@@ -115,6 +116,26 @@ describe('Split stock', () => {
     const calls = rpc.mock.calls.filter(([name]) => name === 'split_product_stock').map(([, args]) => args);
     expect(calls).toHaveLength(2);
     expect(calls[1]).toEqual(calls[0]);
+  });
+
+  it('offers Office the clear once a lost split is past its retry window', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    expect(screen.queryByText(/clear this/)).toBeNull();
+    cleanup();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 24 * 60 * 60 * 1000);
+    try {
+      rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+      render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+      expect(await screen.findByText(/clear this/)).toBeVisible();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('clears the saved split when the database refuses it', async () => {

@@ -52,6 +52,29 @@ assert.equal(solListLine("SOL NEEDED: PR #7 at abc: touches x"), "SOL LIST: yes:
 assert.equal(solListLine("NO SOL NEEDED: PR #7 at abc: none"), "SOL LIST: no: PR #7 at abc: none");
 assert.match(formatBlock(7, { title: "t", statusCheckRollup: [] }, { nodes: [] }, "SOL NEEDED: x", null), /\n  SOL LIST: yes: x$/);
 
+// TAHA LANE: the merge gate's check (#2842 read READY but the gate refused, 2026-12-01).
+const { findSolProof, solProofLine, tahaLaneLine } = await import("./pr-readiness.mjs");
+const yes = () => true, no = () => false;
+const migration = { filename: "supabase/migrations/20270413190000_x.sql", sql: "update invoices set note = 'x';" };
+assert.equal(tahaLaneLine(7, { files: [{ filename: "docs/a.md" }], tahaApproved: yes }), "  TAHA LANE: no");
+assert.match(tahaLaneLine(7, { files: [migration], tahaApproved: no }), /^  TAHA LANE: needs Taha's GitHub Approve - NOT READY: it changes Taha's areas \(supabase\/migrations\/20270413190000_x\.sql\).*--add-reviewer TahaKhanAbdalli/);
+assert.match(tahaLaneLine(7, { files: [{ filename: "src/pages/Quotes.tsx" }], tahaApproved: no }), /NOT READY/);
+assert.equal(tahaLaneLine(7, { files: [migration], tahaApproved: yes }), "  TAHA LANE: Taha APPROVED this head");
+// Unreadable files, unreadable SQL, or the block's own files: his Approve is not enough, as at the gate.
+// The line then names Mason's override code, not a review request (Terra r1 MED).
+for (const files of [null, [{ ...migration, sql: null }], [{ filename: ".claude/hooks/pr-merge-guard.mjs" }]]) {
+  const line = tahaLaneLine(7, { files, tahaApproved: yes });
+  assert.match(line, /^  TAHA LANE: needs Mason's `taha override` code .* - NOT READY: /);
+  assert.doesNotMatch(line, /add-reviewer/);
+}
+
+// Sol proof: printed only for a Sol-list PR; a found proof never reads as missing.
+assert.equal(solProofLine("NO SOL NEEDED: x", null), null);
+assert.equal(solProofLine("SOL NEEDED: x", { head_sha: HEAD }), "  Sol proof: found (Sol reviewed 282ae54fa945)");
+assert.match(solProofLine("SOL NEEDED: x", null), /^  Sol proof: NONE on this computer - NOT READY/);
+// No readable proof folder finds nothing (a real proof is proven by running it on a PR).
+assert.equal(findSolProof({ view: { headRefOid: HEAD, baseRefOid: OLD, baseRefName: "staging" }, dirs: ["C:/no/such/dir"], gh: () => { throw new Error("no gh"); } }), null);
+
 const thread = (isResolved, isOutdated, login, path) => ({ isResolved, isOutdated, comments: { nodes: [{ author: { login }, path }] } });
 assert.deepEqual(openThreads({ nodes: [
   thread(false, false, "chatgpt-codex-connector", "src/a.ts"),

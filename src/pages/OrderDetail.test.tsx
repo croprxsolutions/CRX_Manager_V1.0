@@ -7,14 +7,13 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 const {
   mockFrom, mockRpc, mockToast, mockNavigate,
-  mockLogActivity, mockNotifyOrderStatusChange, mockSanitizeError,
+  mockLogActivity, mockSanitizeError,
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn().mockImplementation(() => Promise.resolve({ data: null, error: null })),
   mockToast: vi.fn(),
   mockNavigate: vi.fn(),
   mockLogActivity: vi.fn(),
-  mockNotifyOrderStatusChange: vi.fn(),
   mockSanitizeError: vi.fn((e: unknown) => (e as Error)?.message || 'Error'),
 }));
 
@@ -77,7 +76,6 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 }));
 
 vi.mock('../lib/activityLogger', () => ({ logActivity: mockLogActivity }));
-vi.mock('../lib/notificationTriggers', () => ({ notifyOrderStatusChange: mockNotifyOrderStatusChange }));
 vi.mock('../lib/emailService', () => ({
   sendEmail: vi.fn(),
   buildEmailHtml: vi.fn(() => '<p>test</p>'),
@@ -263,7 +261,7 @@ describe('OrderDetail', () => {
       return buildChain({ data: [], error: null });
     });
     mockRpc.mockImplementation((rpcName: string) => Promise.resolve(
-      rpcName === 'cancel_order'
+      rpcName === 'cancel_order_with_notice'
         ? {
             data: {
               mode: 'full_cancel',
@@ -285,7 +283,7 @@ describe('OrderDetail', () => {
     expect(await screen.findByRole('heading', { name: 'Cancel this order?' })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel Order' }));
 
-    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('cancel_order', {
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('cancel_order_with_notice', {
       p_order_id: 'ord-123',
       p_performed_by: 'user-1',
       p_idempotency_key: 'test-idem-key',
@@ -293,7 +291,6 @@ describe('OrderDetail', () => {
     await waitFor(() => {
       expect(orderReads).toBeGreaterThanOrEqual(2);
       expect(mockLogActivity).not.toHaveBeenCalled();
-      expect(mockNotifyOrderStatusChange).not.toHaveBeenCalled();
     });
   });
 
@@ -309,7 +306,7 @@ describe('OrderDetail', () => {
       table === 'orders' ? buildChain({ data: orderData, error: null }) : buildChain({ data: [], error: null }),
     );
     mockRpc.mockImplementation((rpcName: string) => Promise.resolve(
-      rpcName === 'cancel_order'
+      rpcName === 'cancel_order_with_notice'
         ? {
             data: {
               success: true,
@@ -336,7 +333,7 @@ describe('OrderDetail', () => {
     expect(screen.getByText(/Completed deliveries and their invoices stay intact/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel Remaining' }));
 
-    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('cancel_order', {
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('cancel_order_with_notice', {
       p_order_id: 'ord-123',
       p_performed_by: 'user-1',
       p_idempotency_key: 'test-idem-key',
@@ -347,7 +344,6 @@ describe('OrderDetail', () => {
         expect.stringContaining('Remaining quantity cancelled; delivered quantity kept as fulfilled.'),
       );
       expect(mockLogActivity).not.toHaveBeenCalled();
-      expect(mockNotifyOrderStatusChange).not.toHaveBeenCalled();
     });
   });
 

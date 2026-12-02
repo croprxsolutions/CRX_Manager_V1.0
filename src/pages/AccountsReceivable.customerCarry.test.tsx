@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { buildInMemoryQuery, pagedRpcReply } from '../test-utils/inMemoryQuery';
+import { receivedFromSets } from '../test-utils/paymentsReceived';
 
 type Row = Record<string, unknown>;
 
@@ -23,7 +24,7 @@ vi.mock('../lib/db', async () => {
         if (table === 'customers') q.or = () => q;
         return q;
       },
-      rpc: () => pagedRpcReply({ data: [], error: null }),
+      rpc: (name: string) => pagedRpcReply({ data: name === 'get_payments_received' ? receivedFromSets(H.tables.allocation_sets ?? []) : [], error: null }),
     },
   };
 });
@@ -51,7 +52,7 @@ const at = (path: string) => render(
 );
 
 const payment = (id: string, customerId: string, farm: string, check: string) => ({
-  id, customer_id: customerId, total_payment_cents: 1000, total_allocated_cents: 1000, payment_method: 'check',
+  id, entity_type: 'payment', customer_id: customerId, total_payment_cents: 1000, total_allocated_cents: 1000, payment_method: 'check',
   check_number: check, reference_number: null, payment_date: '2026-10-01', season: 2027, is_active: true, notes: null,
   created_at: '2026-10-01T12:00:00Z', customers: { farm_name: farm },
 });

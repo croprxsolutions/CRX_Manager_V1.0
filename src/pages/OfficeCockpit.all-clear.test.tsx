@@ -51,7 +51,9 @@ vi.mock('../lib/db', async () => ({
   supabase: {
     from: vi.fn((table: string) => query(table)),
     rpc: vi.fn((name: string) => paged({
-      data: name === nullRpc ? null : name === 'operational_dashboard_summary' ? {} : [],
+      data: name === nullRpc ? null
+        : name === 'operational_dashboard_summary' ? {}
+          : name === 'get_program_progress_summary' ? { completion_pct: 0 } : [],
       error: null,
     })),
   },
@@ -113,7 +115,7 @@ describe('OfficeCockpit "All clear!" banner', () => {
     }
   });
 
-  it.each(['operational_dashboard_summary', 'get_program_completion'])(
+  it.each(['operational_dashboard_summary', 'get_program_progress_summary'])(
     'stays hidden when %s returns no data and no error',
     async (rpcName) => {
       failTable = null;

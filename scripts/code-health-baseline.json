@@ -309,10 +309,6 @@
     "src/lib/masterMixSummaryPdf.ts": {
       "max-params drawLoadGroup": 1
     },
-    "src/lib/notificationTriggers.ts": {
-      "max-params notifyDeliveryCompleted": 1,
-      "max-depth notifyDeliveryCompleted": 2
-    },
     "src/lib/offlineSync.ts": {
       "complexity processPendingActions": 1,
       "complexity executeAction": 1

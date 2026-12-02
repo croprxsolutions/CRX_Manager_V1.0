@@ -34,6 +34,7 @@ import { Sentry } from '../lib/sentry';
 import { computeBounds } from '../hooks/useFitBounds';
 import {
   buildBoundaryGeometry,
+  boundaryRpcGeometry,
   billableAcres,
   isAcreDivergent,
   acreDivergencePct,
@@ -112,7 +113,6 @@ function fieldPayloadOf(field: Partial<Field>) {
 
 const FIELD_CONTEXT_OVERLAY_STORAGE_KEY = 'crx.fieldSetup.showOtherFieldBoundaries';
 const BOUNDS_CHANGE_EPSILON = 0.000001;
-const MAPBOX_TOKEN_AVAILABLE = Boolean(import.meta.env.VITE_MAPBOX_TOKEN as string | undefined);
 
 interface OverlappingField {
   field_id?: unknown;
@@ -151,6 +151,20 @@ function boundaryPartsFromGeometry(geometry: Polygon | MultiPolygon, fieldId: st
 // One fresh page per field: moving between fields (or to New Field) on the same route would
 // otherwise keep the previous field's form, billing splits and in-flight reads, and Save sends
 // the whole form and split list.
+
+type SavedPartRow = { id: string; polygon_geojson: object; label: string | null; acres: number | null; sort_order: number };
+
+function savedPartsToDrawn(rows: SavedPartRow[]): DrawnPolygon[] {
+  return rows.map((p, i) => ({
+    drawId: p.id,
+    // id MUST mirror drawId so DrawLayer/MapboxDraw maps a later edit/delete of this
+    // saved polygon back to the right row (it matches by feature.id === drawId).
+    polygon: { type: 'Feature' as const, id: p.id, properties: {}, geometry: p.polygon_geojson as GeoJSON.Polygon },
+    acres: p.acres ?? 0,
+    label: p.label || `Part ${i + 1}`,
+  }));
+}
+
 export default function FieldSetup() {
   const { id } = useParams();
   const { profile } = useAuth();
@@ -375,6 +389,7 @@ function FieldSetupPage() {
   // Only the newest field read may set the page: moving to another field (or Try again) can
   // start one while an older read is still in flight.
   const fieldLoadSeqRef = useRef(0);
+  const partEditsRef = useRef(0); // counts drawn-part edits, so a re-read after a save never overwrites one made meanwhile
   // Returns true when the page shows this field's saved state. afterSave: the save already went through, so a failed
   // read says that instead of "Failed to load field" (one message, not a success plus a load error).
   const fetchField = useCallback(async (afterSave = false): Promise<boolean> => {
@@ -461,17 +476,8 @@ function FieldSetupPage() {
       if (superseded()) return false;
       let loadedPolygons: DrawnPolygon[] = [];
       if (!polyError && polyData) {
-        const polyRows = assertRpcResult<Array<{ id: string; polygon_geojson: object; label: string | null; acres: number | null; sort_order: number }>>(polyData, 'get_field_polygons');
-        if (polyRows.length > 0) {
-          loadedPolygons = polyRows.map((p, i) => ({
-            drawId: p.id,
-            // id MUST mirror drawId so DrawLayer/MapboxDraw maps a later edit/delete of this
-            // saved polygon back to the right row (it matches by feature.id === drawId).
-            polygon: { type: 'Feature' as const, id: p.id, properties: {}, geometry: p.polygon_geojson as GeoJSON.Polygon },
-            acres: p.acres ?? 0,
-            label: p.label || `Part ${i + 1}`,
-          }));
-        }
+        const polyRows = assertRpcResult<SavedPartRow[]>(polyData, 'get_field_polygons');
+        loadedPolygons = savedPartsToDrawn(polyRows);
       }
       if (loadedPolygons.length === 0 && loadedBoundary) {
         loadedPolygons = boundaryPartsFromGeometry(loadedBoundary.geometry, id);
@@ -572,7 +578,8 @@ function FieldSetupPage() {
   const billable = billableAcres(field.override_acres, measuredPreview, field.total_acres);
 
   // Duplicate field name check
-  // Only the latest check may set the warning; an older, slower reply is dropped.
+  // Only the latest check may set the warning; an older, slower reply is dropped. Typing clears the warning and cancels
+  // any check in flight, so a reply for the old name cannot show under a new one; blur re-checks.
   const duplicateCheckRef = useRef(0);
   const checkDuplicate = useCallback(async (name: string, customerId: string) => {
     const requestId = ++duplicateCheckRef.current;
@@ -728,6 +735,21 @@ function FieldSetupPage() {
   useEffect(() => { setStaleWarning(null); }, [id]); // the warning belongs to the field it was found on
 
   // ack: the newer version and note texts the user chose to replace; a later change still warns.
+  // The server merges overlapping parts on a boundary save, so the part acres and the billed total on screen
+  // may be stale: re-read the saved parts. A failed read leaves the (correct) saved acres alone.
+  const refreshSavedParts = async (fieldId: string, editsAtSave: number) => {
+    try {
+      const { data, error } = await supabase.rpc('get_field_polygons', { p_field_id: fieldId });
+      if (error) throw error;
+      const rows = assertRpcResult<SavedPartRow[]>(data, 'get_field_polygons');
+      if (rows.length === 0) throw new Error('get_field_polygons returned no parts after a boundary save');
+      if (partEditsRef.current === editsAtSave) setDrawnPolygons(savedPartsToDrawn(rows));
+    } catch (partError) {
+      toast('warning', 'Boundary saved. The part acres on screen may be out of date until you reload the page.');
+      Sentry.captureException(toSentryError(partError), { tags: { source: 'fetch', action: 'reload_field_polygons_after_save' } });
+    }
+  };
+
   const handleSave = async (ack?: SaveAck) => {
     if (!field.field_name) {
       toast('error', 'Field name is required');
@@ -850,10 +872,11 @@ function FieldSetupPage() {
           const geom = buildBoundaryGeometry(drawnPolygons.map((p) => p.polygon), boundaryGeoJSON);
           if (geom) {
             const boundaryIdemKey = saveFieldBoundaryIdem.getKey();
+            const partEditsAtSave = partEditsRef.current;
             try {
               const { data: bData, error: bErr } = await supabase.rpc('set_field_boundary', {
                 p_field_id: savedFieldId,
-                p_boundary_geojson: JSON.stringify(geom),
+                p_boundary_geojson: JSON.stringify(boundaryRpcGeometry(geom)),
                 p_performed_by: profile!.id,
                 p_idempotency_key: boundaryIdemKey,
               });
@@ -863,7 +886,9 @@ function FieldSetupPage() {
               saveFieldBoundaryIdem.resetKey();
               loadedHadBoundaryRef.current = true; // a newly persisted boundary cannot be removed in this editor
               setHasSavedBoundary(true);
-              setGeometryDirty(false);   // boundary persisted — don't re-measure on a later attribute-only save
+              // boundary persisted — don't re-measure on a later attribute-only save; a part edited mid-save stays unsaved
+              setGeometryDirty(partEditsRef.current !== partEditsAtSave);
+              await refreshSavedParts(savedFieldId, partEditsAtSave);
             } catch (geoError) {
               Sentry.captureException(toSentryError(geoError), { tags: { source: 'critical_action', action: 'set_field_boundary' } });
               toast('error', 'Field saved but the boundary could not be measured. Please re-draw and save.');
@@ -963,6 +988,7 @@ function FieldSetupPage() {
   };
 
   const handlePolygonsChange = useCallback((polygons: DrawnPolygon[]) => {
+    partEditsRef.current += 1;
     setDrawnPolygons(polygons);
     const combinedGeometry = buildBoundaryGeometry(polygons.map((polygon) => polygon.polygon), null);
     if (!combinedGeometry) {
@@ -994,7 +1020,7 @@ function FieldSetupPage() {
     void (async () => {
       try {
         const { data, error } = await supabase.rpc('find_overlapping_fields', {
-          p_boundary_geojson: JSON.stringify(geometry),
+          p_boundary_geojson: JSON.stringify(boundaryRpcGeometry(geometry)),
           p_customer_id: field.customer_id,
         });
         if (error) throw error;
@@ -1199,7 +1225,7 @@ function FieldSetupPage() {
                 label="Field Name"
                 required
                 value={field.field_name || ''}
-                onChange={(e) => update('field_name', e.target.value)}
+                onChange={(e) => { update('field_name', e.target.value); checkDuplicate('', field.customer_id || ''); }}
                 onBlur={() => checkDuplicate(field.field_name || '', field.customer_id || '')}
                 placeholder="e.g. North 80"
               />
@@ -1215,7 +1241,7 @@ function FieldSetupPage() {
                   onSelect={(c) => {
                     update('customer_id', c?.id ?? '');
                     setOwnerName(c?.farm_name ?? '');
-                    if (c) checkDuplicate(field.field_name || '', c.id);
+                    checkDuplicate(field.field_name || '', c?.id ?? '');
                   }}
                   placeholder="Search customers..."
                   ariaLabel="Owner (Customer)"
@@ -1350,14 +1376,21 @@ function FieldSetupPage() {
 
           {/* FSA Numbers — Collapsible */}
           <Card>
-            <button
-              type="button"
-              onClick={() => setFsaOpen(!fsaOpen)}
-              className="w-full flex items-center justify-between"
-            >
-              <CardHeader title="FSA" accent="Numbers" />
-              {fsaOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
-            </button>
+            {/* The button lives inside the heading (not the reverse): headings cannot sit inside buttons. */}
+            <h3 className="mb-4 text-lg font-semibold font-heading text-nav-dark">
+              <button
+                type="button"
+                onClick={() => setFsaOpen(!fsaOpen)}
+                aria-expanded={fsaOpen}
+                className="w-full flex items-center justify-between text-left"
+              >
+                <span>
+                  FSA
+                  <span className="split-heading-accent"> Numbers</span>
+                </span>
+                {fsaOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
+              </button>
+            </h3>
             {fsaOpen && (
               <div className="mt-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1389,15 +1422,21 @@ function FieldSetupPage() {
 
           {/* Billing Splits — Collapsible */}
           <Card>
-            <button
-              type="button"
-              onClick={() => setBillingOpen(!billingOpen)}
-              aria-expanded={billingOpen}
-              className="w-full flex items-center justify-between"
-            >
-              <CardHeader title="Default Billing" accent="Splits" />
-              {billingOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
-            </button>
+            {/* The button lives inside the heading (not the reverse): headings cannot sit inside buttons. */}
+            <h3 className="mb-4 text-lg font-semibold font-heading text-nav-dark">
+              <button
+                type="button"
+                onClick={() => setBillingOpen(!billingOpen)}
+                aria-expanded={billingOpen}
+                className="w-full flex items-center justify-between text-left"
+              >
+                <span>
+                  Default Billing
+                  <span className="split-heading-accent"> Splits</span>
+                </span>
+                {billingOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
+              </button>
+            </h3>
             {billingOpen && (
               // Locked while saving: the save reloads the split afterwards, which would drop an edit made meanwhile.
               <fieldset disabled={saving} className="mt-4 min-w-0">
@@ -1571,7 +1610,6 @@ function FieldSetupPage() {
               accent="Location"
               action={
                 <div className="flex items-center gap-1">
-                  {MAPBOX_TOKEN_AVAILABLE && (
                     <span title={isBoundaryDrawing ? 'Finish or cancel the boundary sketch before adopting a USDA boundary' : 'Click a USDA field boundary on the map to preview it'}>
                       <Button
                         type="button"
@@ -1585,7 +1623,6 @@ function FieldSetupPage() {
                         {adoptCsbMode ? 'Cancel USDA' : 'Adopt USDA boundary'}
                       </Button>
                     </span>
-                  )}
                   <button
                     type="button"
                     onClick={() => setShowOtherFieldBoundaries((show) => !show)}

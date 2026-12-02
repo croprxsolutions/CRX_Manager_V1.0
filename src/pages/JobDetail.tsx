@@ -1,3 +1,5 @@
+import PayerProgramLinks from '../components/jobs/PayerProgramLinks';
+import { hasPageAccess } from '../lib/pagePermissions';
 import { toSentryError } from '../lib/sentryError';
 import { useEffect, useLayoutEffect, useRef, useState , useCallback, useMemo, lazy, Suspense } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
@@ -37,6 +39,7 @@ import { generateChemicalApplicationReportPdf } from '../lib/chemicalApplication
 import { fetchJobBilledCustomerRows, resolveBilledCustomers } from '../lib/billedCustomersResolver';
 import { generateLoaderWorksheetPdf } from '../lib/loaderWorksheetPdf';
 import { fetchLoaderWorksheetData } from '../lib/loaderWorksheetFetch';
+import { readCrewJobsUnchanged } from '../lib/crewJobSnapshot';
 import { newJobLoaderPrint } from '../lib/newJobLoaderPrint';
 import { computeLoaderWorksheet, isGallonCapacityUnit } from '../lib/loaderWorksheet';
 import { stampJobPrinted } from '../lib/printStamp';
@@ -385,6 +388,14 @@ async function fetchCrewJobDetailRows(jobId: string) {
       : payer.farm_name);
   }
   return { chemicals, shares, payerLabels: payers === null ? null : payerLabels };
+}
+
+// Crew read the job and its rows in two requests; they are read together and read again if an office save landed between.
+async function readCrewJobDetail(jobId: string) {
+  return readCrewJobsUnchanged([jobId], async () => {
+    const record = await fetchJobDetailRecord(jobId, false);
+    return { record, rows: record.error ? undefined : await fetchCrewJobDetailRows(jobId) };
+  });
 }
 
 async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
@@ -2305,7 +2316,19 @@ export default function JobDetail() {
       }
     };
     let before = await readVersion();
-    let loaded = await fetchJobDetailRecord(id!, isEditable);
+    let crewRows: Awaited<ReturnType<typeof fetchCrewJobDetailRows>> | undefined;
+    let loaded: Awaited<ReturnType<typeof fetchJobDetailRecord>>;
+    try {
+      if (isEditable) loaded = await fetchJobDetailRecord(id!, true);
+      else ({ record: loaded, rows: crewRows } = await readCrewJobDetail(id!));
+    } catch (crewErr) {
+      if (!isCurrentLoad()) return false;
+      baselineSettleGuardRef.current = false;
+      Sentry.captureException(toSentryError(crewErr), { tags: { source: 'fetch', page: 'job-detail' } });
+      toast('error', 'Could not load job details');
+      navigate('/jobs');
+      return false;
+    }
     let loadedVersion: JobEditVersion | null = null;
     // Read again after the select: if rev moved, something wrote the job while the form loaded (maybe changing a value
     // and putting it back), so the form may not be the state the version describes. Reload, up to 3 tries; after
@@ -2335,7 +2358,7 @@ export default function JobDetail() {
     const j = data as unknown as JobDbRow;
     let crewPayerLabels: Map<string, string> | null | undefined;
     if (isCrew) {
-      const { chemicals, shares, payerLabels } = await fetchCrewJobDetailRows(id!);
+      const { chemicals, shares, payerLabels } = crewRows ?? await fetchCrewJobDetailRows(id!);
       if (!isCurrentLoad()) return false;
       if (chemicals.error || shares.error) {
         baselineSettleGuardRef.current = false;
@@ -5443,6 +5466,11 @@ export default function JobDetail() {
 
       {/* ─────────────── APPLIED INFO ─────────────── */}
         <SectionCard id="job-applied" icon={<ClipboardList className="w-5 h-5" />} title="Applied Info">
+          {id && profile && !isNew && !isDeleted && status !== 'cancelled' && isEditable
+            && hasPageAccess(role, profile.denied_pages ?? [], 'jobs')
+            && hasPageAccess(role, profile.denied_pages ?? [], 'program-tracker') && (
+            <PayerProgramLinks jobId={id} actorId={profile.id} />
+          )}
           {/* As-applied entry records (#17): MANY per job — applicator, vehicle,
               date. This is the Phase-2 foundation that #18 (acres), #19
               (weather), #20 (tach), #21 (crew) extend off each record's id.

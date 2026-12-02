@@ -19861,6 +19861,19 @@ export type Database = {
         }
         Returns: Json
       }
+      create_direct_order_with_credit_notice: {
+        Args: {
+          p_customer_id: string
+          p_customer_po_number?: string
+          p_idempotency_key?: string
+          p_items?: Json
+          p_notes?: string
+          p_order_date: string
+          p_order_name?: string
+          p_performed_by?: string
+        }
+        Returns: Json
+      }
       create_followup_delivery: {
         Args: {
           p_idempotency_key?: string
@@ -22601,6 +22614,10 @@ export type Database = {
           p_picks: Json
           p_rup_default: string
         }
+        Returns: Json
+      }
+      send_direct_order_credit_notice: {
+        Args: { p_idempotency_key?: string }
         Returns: Json
       }
       set_active_ingredient_modes: {

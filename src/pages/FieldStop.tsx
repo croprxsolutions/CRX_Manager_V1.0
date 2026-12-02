@@ -716,7 +716,8 @@ export default function FieldStop() {
       });
 
       // From a driver the server sends no admin or commission alerts (notif_insert, 20260707010000,
-      // always refused those browser writes); a remainder still reaches the delivery's non-admin creator.
+      // always refused those browser writes); a remainder reaches the delivery's creator only when that
+      // creator is this driver (20270315140000), so a sales rep who created it gets nothing.
       await notifySavedDeliveryCompletion(delivery.id, idemKey, completionNoticeIdem.getKeyFor(idemKey));
 
       // KI-25: the receipt was recorded with the completion; the server emails it (or lists it for the office).

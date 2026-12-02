@@ -40,6 +40,18 @@ describe('createBoundaryLabels', () => {
     expect(label.latitude < 2 || label.latitude > 4 || label.longitude < 3 || label.longitude > 7).toBe(true);
   });
 
+  it('does not place a label on the tip of a hole', () => {
+    const [label] = createBoundaryLabels(collection([
+      [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+      [[4, 2], [6, 2], [5, 4], [4, 2]],
+    ]));
+    // The vertex centroid is (5, 4), the hole's top corner.
+    expect([label.longitude, label.latitude]).not.toEqual([5, 4]);
+    expect(label.latitude).toBeGreaterThan(0);
+    expect(label.latitude).toBeLessThan(10);
+    expect(label.latitude <= 2 || label.latitude >= 4 || Math.abs(label.longitude - 5) > (label.latitude - 2) / 2).toBe(true);
+  });
+
   it('skips an outline with no usable corners instead of producing a bad map position', () => {
     expect(createBoundaryLabels(collection([]))).toEqual([]);
     expect(createBoundaryLabels(collection([[]]))).toEqual([]);

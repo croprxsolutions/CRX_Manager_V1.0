@@ -21,22 +21,23 @@ function interiorPoint(rings: GeoJSONPolygon['coordinates'], point: number[]): n
   const ys = [...new Set(rings.flatMap((ring) => ring.map((p) => p[1])))].sort((a, b) => a - b);
   for (const y of [point[1], ...ys.slice(1).map((value, i) => (value + ys[i]) / 2)]) {
     const xs: number[] = [];
-    const horizontalEdges: Array<[number, number]> = [];
+    // Spans of this scanline that lie on a ring: horizontal edges and single vertices.
+    const onRing: Array<[number, number]> = [];
     for (const ring of rings) {
       for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
         const a = ring[j], b = ring[i];
         if ((a[1] > y) !== (b[1] > y)) xs.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
-        if (a[1] === y && b[1] === y) horizontalEdges.push([Math.min(a[0], b[0]), Math.max(a[0], b[0])]);
+        if (a[1] === y) onRing.push(b[1] === y ? [Math.min(a[0], b[0]), Math.max(a[0], b[0])] : [a[0], a[0]]);
       }
     }
     xs.sort((a, b) => a - b);
     let best: number[] | null = null;
     let width = 0;
-    const onHorizontalEdge = (x: number) => horizontalEdges.some(([left, right]) => x >= left && x <= right);
+    const onBoundary = (x: number) => onRing.some(([left, right]) => x >= left && x <= right);
     for (let i = 0; i + 1 < xs.length; i += 2) {
-      if (y === point[1] && point[0] > xs[i] && point[0] < xs[i + 1] && !onHorizontalEdge(point[0])) return point;
+      if (y === point[1] && point[0] > xs[i] && point[0] < xs[i + 1] && !onBoundary(point[0])) return point;
       const midpoint = (xs[i] + xs[i + 1]) / 2;
-      if (xs[i + 1] - xs[i] > width && !onHorizontalEdge(midpoint)) {
+      if (xs[i + 1] - xs[i] > width && !onBoundary(midpoint)) {
         width = xs[i + 1] - xs[i];
         best = [midpoint, y];
       }

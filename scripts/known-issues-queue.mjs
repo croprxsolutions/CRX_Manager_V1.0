@@ -48,7 +48,7 @@ export function classify(entry, inFlightPrs = []) {
   // "un-parked", "not parked" and "no longer parked" are not a park. A park stays until someone
   // edits the entry: the status text is shown so its date can be read by hand.
   // shortcut: no date parsing (Sol found it fragile); parse dates if stale parks start piling up.
-  if (/(?<!\bun-?|\bnot |no longer )\bparked\b/i.test(statusText)) return { lane: "SKIP", reason: `parked (${statusText}); leave it until the entry is un-parked` };
+  if (/(?<!\bun-?|\bnot(?:\s+yet)?\s+|\bno\s+longer\s+)\bparked\b/i.test(statusText)) return { lane: "SKIP", reason: `parked (${statusText}); leave it until the entry is un-parked` };
   if (!["OPEN", "PARTIAL", "UNVERIFIED"].includes(status)) return { lane: "SKIP", reason: `status not recognised (${status}); fix the entry` };
   if (/\btaha\b(?! review)/i.test(owner)) return { lane: "SKIP", reason: "Taha owns it" };
   const topic = `${title} ${area}`;

@@ -51,7 +51,7 @@ assert.deepEqual(classify(entry("**Severity:** HIGH. **Area:** Maps. **Status:**
 assert.match(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** PARKED until 2027-01-05.")).reason, /^parked \(PARKED until 2027-01-05\)/);
 assert.match(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN (parked).")).reason, /^parked \(OPEN \(parked\)\)/);
 // An un-park is not a park (Sol review).
-for (const s of ["no longer parked", "un-parked", "unparked", "not parked"]) assert.equal(lane(entry(`**Severity:** LOW. **Area:** Maps. **Status:** OPEN (${s}).`)), "WORK", s);
+for (const s of ["no longer parked", "no longer  parked", "un-parked", "unparked", "not parked", "not yet parked"]) assert.equal(lane(entry(`**Severity:** LOW. **Area:** Maps. **Status:** OPEN (${s}).`)), "WORK", s);
 
 // Mason's own field billing stays workable even though it says "invoice".
 assert.equal(lane(entry("**Severity:** LOW. **Area:** field application job invoices. **Status:** OPEN.", "Mason (field billing work)")), "WORK");

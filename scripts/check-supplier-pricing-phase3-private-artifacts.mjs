@@ -647,7 +647,7 @@ export function checkCommitMessagePrivateArtifactContainment(file) {
   }
 }
 
-function sameFileIdentity(left, right) { return left.dev === right.dev && left.ino === right.ino; }
+function sameFileIdentity(left, right) { return typeof left.ino === 'bigint' && typeof right.ino === 'bigint' && left.dev === right.dev && left.ino === right.ino; }
 function sameWorktreeStatIdentity(left, right) {
   return sameFileIdentity(left, right)
     && left.size === right.size

@@ -26,7 +26,7 @@ interface ModalProps {
 /** A button in an alert-layout footer: 48px full width on the phone sheet, 40px inline from md up. */
 export const ALERT_BUTTON = 'min-h-12 w-full md:min-h-10 md:w-auto max-md:rounded-xl max-md:text-base';
 
-const FOCUSABLE = ':is(a[href], button, textarea, input:not([type="hidden"]), select, [tabindex]):not(:disabled, [tabindex="-1"])';
+const FOCUSABLE = ':is(a[href], button, textarea, input, select, [tabindex]):not(:disabled, [tabindex="-1"], input[type="hidden"])';
 
 // The non-alert panel's size: full screen on phones, then a width (and, for wide, a height) from md up.
 function panelSizeClassFor(size: ModalProps['size'], maxWidth: ModalProps['maxWidth']) {
@@ -117,7 +117,7 @@ export default function Modal({
     document.body.style.overflow = 'hidden';
     const frame = requestAnimationFrame(() => {
       const panel = dialogRef.current;
-      const preferred = panel?.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)');
+      const preferred = panel?.querySelector<HTMLElement>('[data-autofocus]:not(:disabled, input[type="hidden"])');
       const focusable = panel?.querySelectorAll<HTMLElement>(FOCUSABLE);
       if (preferred) {
         preferred.focus();

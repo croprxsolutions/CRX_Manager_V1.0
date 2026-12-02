@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { PhoneCall } from 'lucide-react';
 import { sanitizeError, assertRpcResult, hasRpcCode, RpcErrorCodes, supabase } from '../../lib/db';
 import { logActivity } from '../../lib/activityLogger';
@@ -78,6 +78,11 @@ export default function LogInteractionModal({ open, ...props }: LogInteractionMo
 function InteractionForm({ onClose, customerId, userId, customerName, onLogged }: Omit<LogInteractionModalProps, 'open'>) {
   const { toast } = useToast();
   const savingRef = useRef(false);
+  const activeForm = useRef(false);
+  useLayoutEffect(() => {
+    activeForm.current = true;
+    return () => { activeForm.current = false; };
+  }, []);
   const [focusSummary] = useState(() => window.matchMedia?.('(min-width: 768px) and (pointer: fine)')?.matches ?? false);
   // Retry-safe logging: the key survives a failed attempt so the server can
   // deduplicate a retry after a network timeout (the response may have been
@@ -140,6 +145,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
       const result = assertRpcResult<LogInteractionResult>(data, 'log_customer_interaction');
       resetKey(); // the action committed — the next log is a new intent
       void logActivity({ event: 'call_logged', description: `${type === 'call' ? 'Logged call' : `Logged ${type}`} — ${outcome ? outcome.replace(/_/g, ' ') : 'no outcome'}`, performedBy: userId, entityType: 'customer_interaction', entityId: result.interaction_id, customerId });
+      if (!activeForm.current) return;
       if (followUp && !result.follow_up_note_id) {
         Sentry.captureException(new Error(result.follow_up_error || 'interaction follow-up insert failed'), { extra: { context: 'LogInteractionModal.followUp' } });
         setSavedDraftNotice('follow_up_failed');
@@ -151,6 +157,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
       onLogged?.();
       onClose();
     } catch (error: unknown) {
+      if (!activeForm.current) return;
       // The earlier attempt COMMITTED (response was lost) and the form was
       // edited before retrying — the server refuses to silently acknowledge
       // the old values. Refresh the timeline so the rep sees what saved.
@@ -164,7 +171,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
       toast('error', sanitizeError(error));
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      if (activeForm.current) setSaving(false);
     }
   };
   const chips = <T extends string>(label: string, options: T[], value: T | null, onChange: (item: T) => void) => (

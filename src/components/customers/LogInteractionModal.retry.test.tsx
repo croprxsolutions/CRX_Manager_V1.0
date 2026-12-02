@@ -247,6 +247,23 @@ describe('LogInteractionModal retry-safe logging', () => {
     expect(panel).toHaveFocus();
   });
 
+  it('does not close a new customer draft when the previous save finishes', async () => {
+    let finishSave!: (value: typeof SUCCESS) => void;
+    rpcSpy.mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve; }));
+    const view = render(<LogInteractionModal open {...baseProps} />);
+    await modalReady();
+    await fillSummaryAndSave();
+    view.rerender(<LogInteractionModal open {...baseProps} customerId="customer-2" customerName="Farm Gamma" />);
+    const newDraft = screen.getByRole('textbox', { name: 'Summary' });
+    fireEvent.change(newDraft, { target: { value: 'New customer draft' } });
+    await act(async () => finishSave(SUCCESS));
+
+    expect(logActivitySpy).toHaveBeenCalledTimes(1);
+    expect(baseProps.onClose).not.toHaveBeenCalled();
+    expect(baseProps.onLogged).not.toHaveBeenCalled();
+    expect(newDraft).toHaveValue('New customer draft');
+  });
+
   it('a same-session retry after a failed save reuses the SAME idempotency key', async () => {
     rpcSpy.mockResolvedValueOnce({ data: null, error: new Error('network timeout') });
     rpcSpy.mockResolvedValueOnce(SUCCESS);

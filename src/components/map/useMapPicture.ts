@@ -38,7 +38,7 @@ const PICTURE_DEADLINE_MS = 12_000;
 
 function hasRenderableTiles(map: MapLibreMap | null, sourceId: string): boolean {
   // The renderer can already show cached tiles while other requests hang. isSourceLoaded counts failed tiles too.
-  // tileManagers is internal to maplibre-gl (pinned in package.json); a rename on upgrade reads as "no tiles", not a crash.
+  // tileManagers is internal to maplibre-gl (pinned in package.json) but typed, so a rename on upgrade fails the type-check.
   return (map?.style?.tileManagers?.[sourceId]?.getRenderableIds().length ?? 0) > 0;
 }
 
@@ -175,29 +175,36 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
   }, []);
   // Once the Mapbox picture on screen has delivered a tile, a no-status error is patchy signal, not a dead host.
   const mapboxTileSeenRef = useRef(false);
-  const cacheAllowed = useRef(true);
+  // Since the wait last settled: did a Mapbox error arrive, and has a fresh Mapbox tile loaded?
+  const mapboxErrored = useRef(false);
+  const mapboxFreshTile = useRef(false);
   const mapboxError = useCallback((fallBack: boolean) => {
-    cacheAllowed.current = false;
+    mapboxErrored.current = true;
     if (fallBack) failPicture('mapbox');
   }, [failPicture]);
   // Each Mapbox or USDA picture must show a tile within 12 s, at first load or after a switch;
-  // tiles that hang without an error then fall back instead of staying blank. Mapbox ends the wait
-  // on its first tile. USDA is judged only at the deadline (is any tile on screen now?), and every
-  // new USDA tile request restarts the clock, so a pan into an area that never loads still falls
-  // back. A hidden tab loads no tiles, so the wait keeps restarting while hidden and starts a full
-  // 12 s again when shown.
+  // tiles that hang without an error then fall back instead of staying blank. The picture is
+  // judged only at the deadline (is any tile on screen now?), and every new tile request restarts
+  // the clock, so a pan into an area that never loads still falls back. A finished tile never ends
+  // the wait early, because it may belong to a view already panned away. A hidden tab loads no
+  // tiles, so the wait keeps restarting while hidden and starts a full 12 s again when shown.
   useEffect(() => {
     mapboxTileSeenRef.current = false;
-    cacheAllowed.current = true;
+    mapboxErrored.current = false;
+    mapboxFreshTile.current = false;
     if (!displayedPicture || displayedPicture === 'google') return;
     const isUsda = displayedPicture === 'usda';
     const sourceId = pictureSourceId(displayedPicture);
     let timer: ReturnType<typeof setTimeout>;
-    let tileSeen = false;
+    let settled = false;
     const isCurrent = () => mapRef.current === pictureMap && displayedRef.current === displayedPicture;
+    // After a Mapbox error, cached tiles alone may hide a dead host; they count once a fresh tile has loaded.
+    const pictureShown = () => hasRenderableTiles(pictureMap, sourceId)
+      && (isUsda || mapboxFreshTile.current || !mapboxErrored.current);
     const settle = () => {
-      tileSeen = true;
-      mapboxTileSeenRef.current = !isUsda;
+      settled = true;
+      mapboxErrored.current = false;
+      mapboxFreshTile.current = false;
       clearTimeout(timer);
     };
     const wait = () => {
@@ -205,7 +212,7 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
         if (!isCurrent()) return;
         // A pending Google switch keeps the wait alive, so the picture still falls back if that switch is abandoned.
         if (document.hidden || googleIntent.current) wait();
-        else if (cacheAllowed.current && hasRenderableTiles(pictureMap, sourceId)) settle();
+        else if (pictureShown()) settle();
         else if (!isUsda) mapboxError(true);
         // USDA only falls back when something else is left to show; otherwise a slow USDA stays up.
         else if (nextMapPicture(choice.current, new Set([...failedProviders.current, 'usda']), mapboxAvailable, googleAvailable)) failPicture('usda');
@@ -213,18 +220,19 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
     };
     wait();
     const onVisible = () => {
-      if (document.hidden || tileSeen) return;
+      if (document.hidden || settled) return;
       clearTimeout(timer);
       wait();
     };
     document.addEventListener('visibilitychange', onVisible);
     const onMapboxTile = (event: MapSourceDataEvent) => {
-      if (isCurrent() && event.sourceId === sourceId && event.tile?.state === 'loaded') settle();
+      if (!isCurrent() || event.sourceId !== sourceId || event.tile?.state !== 'loaded') return;
+      mapboxTileSeenRef.current = true;
+      mapboxFreshTile.current = true;
     };
-    // A finished USDA tile may belong to a view already panned away, so USDA never ends the wait early.
-    const onUsdaTileLoading = (event: MapSourceDataEvent) => {
+    const onTileLoading = (event: MapSourceDataEvent) => {
       if (!isCurrent() || event.sourceId !== sourceId || !event.tile) return;
-      tileSeen = false;
+      settled = false;
       clearTimeout(timer);
       wait();
     };
@@ -232,12 +240,12 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
       pictureMap?.off('remove', stop);
-      if (isUsda) pictureMap?.off('sourcedataloading', onUsdaTileLoading);
-      else pictureMap?.off('sourcedata', onMapboxTile);
+      pictureMap?.off('sourcedataloading', onTileLoading);
+      if (!isUsda) pictureMap?.off('sourcedata', onMapboxTile);
     };
     pictureMap?.on('remove', stop);
-    if (isUsda) pictureMap?.on('sourcedataloading', onUsdaTileLoading);
-    else pictureMap?.on('sourcedata', onMapboxTile);
+    pictureMap?.on('sourcedataloading', onTileLoading);
+    if (!isUsda) pictureMap?.on('sourcedata', onMapboxTile);
     return stop;
   }, [displayedPicture, displayedRef, failPicture, googleIntent, mapRef, mapboxError, pictureMap, choice, failedProviders, mapboxAvailable, googleAvailable]);
   const onRasterError = useCallback((event: MapPictureErrorEvent) => {

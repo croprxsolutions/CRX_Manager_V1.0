@@ -166,9 +166,9 @@ function emptyCompleteForm(): CompleteForm {
 
 type ViewMode = 'list' | 'map';
 
-function crewMarkerScope(profile: Profile | null, loading: boolean, assignmentsChecked: boolean,
+function crewMarkerScope(profile: Profile | null, mapLoading: boolean, assignmentsChecked: boolean,
   { savedCopyAt, isOnline, mapAssignmentFailed, mapReadFailed }: { savedCopyAt: string | null; isOnline: boolean; mapAssignmentFailed: boolean; mapReadFailed: boolean }) {
-  const mapChecking = loading || !assignmentsChecked;
+  const mapChecking = mapLoading || !assignmentsChecked;
   const markerUser = {
     actorId: profile?.id ?? '',
     office: profile?.role === 'admin' || profile?.role === 'sales_rep',
@@ -186,10 +186,10 @@ function isAccessRefusal(error: unknown): boolean {
     || (typeof code === 'string' && (code === '42501' || /^PGRST30[1-3]$/.test(code.trim().toUpperCase())));
 }
 
-function jobLoadFallback(error: unknown, actorId: string | undefined, forMap: boolean) {
+function jobLoadFallback(error: unknown, actorId: string | undefined, keepCurrentJobs: boolean) {
   const lostSignal = isNetworkFailure(error);
   // A map recheck keeps the loaded list through any temporary failure; the map-check warning still blocks new pins.
-  if (forMap && !isAccessRefusal(error)) return { kind: 'keep-current' } as const;
+  if (keepCurrentJobs && !isAccessRefusal(error)) return { kind: 'keep-current' } as const;
   const saved = savedCopyAfterFailure<FieldViewJobCard[]>(MY_DAY_SNAPSHOT, actorId, lostSignal);
   return saved && Array.isArray(saved.data) ? { kind: 'saved', saved } as const : { kind: 'unavailable' } as const;
 }
@@ -234,7 +234,8 @@ export default function FieldView() {
   const completeIdem = useIdempotencyKey('complete_job', profile?.id || '');
   const today = useMemo(() => localToday(), []);
 
-  const [loading, setLoading] = useState(true);
+  const [jobLoad, setJobLoad] = useState<ViewMode | null>('list');
+  const loading = jobLoad !== null;
   const [fetchError, setFetchError] = useState(false);
   const [mapAssignmentFailed, setMapAssignmentFailed] = useState(false);
   // When the job list failed to load and today's saved copy is shown instead (read-only): when it was loaded.
@@ -268,12 +269,15 @@ export default function FieldView() {
   const [mapActorId, setMapActorId] = useState<string>();
   const [mapReadFailed, setMapReadFailed] = useState(false);
   const [mapCheckedCards, setMapCheckedCards] = useState(cards);
-  const { mapChecking, markerUser } = crewMarkerScope(profile, loading, cards === mapCheckedCards, {
-    savedCopyAt, isOnline, mapAssignmentFailed, mapReadFailed,
+  // A background list reload can wait for signal. Keep pins read-only and let crews recheck from the map.
+  const mapNeedsRecheck = mapAssignmentFailed || jobLoad === 'list';
+  const { mapChecking, markerUser } = crewMarkerScope(profile, jobLoad === 'map', cards === mapCheckedCards, {
+    savedCopyAt, isOnline, mapAssignmentFailed: mapNeedsRecheck, mapReadFailed,
   });
   const mapRef = useRef<MapRef | null>(null);
   const [jobsByField, setJobsByField] = useState<Map<string, string[]>>(() => new Map());
   const jobLoadSequence = useRef(0);
+  const hasJobResult = useRef(false);
 
   // --- Load "my jobs" (the dispatched-location rows for the caller) -----------------
   const fetchCards = useCallback(async (forMap = false) => {
@@ -281,13 +285,14 @@ export default function FieldView() {
     const applyLatest = (update: () => void) => {
       if (sequence === jobLoadSequence.current) update();
     };
-    setLoading(true);
+    setJobLoad(forMap ? 'map' : 'list');
     try {
       const all: DispatchedListRow[] = [];
       for (let from = 0; ; from += PAGE) {
-        const { data, error } = await withMapReadDeadline(supabase
+        const query = supabase
           .rpc('get_dispatched_list')
-          .range(from, from + PAGE - 1));
+          .range(from, from + PAGE - 1);
+        const { data, error } = await (forMap ? withMapReadDeadline(query) : query);
         if (error) throw error;
         const page = assertRpcResult<DispatchedListRow[]>(data, 'get_dispatched_list');
         const rows = Array.isArray(page) ? page : [];
@@ -317,10 +322,11 @@ export default function FieldView() {
       // linger for legacy jobs is harmless.
       if (profile?.id) {
         const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-        const legacyRes = await withMapReadDeadline(selectLegacyAssignedJobs(office)
+        const query = selectLegacyAssignedJobs(office)
           .eq('applicator_id', profile.id)
           .is('deleted_at', null)
-          .or(`status.in.(scheduled,in_progress),and(status.in.(completed,invoiced),updated_at.gte.${sevenDaysAgoIso})`));
+          .or(`status.in.(scheduled,in_progress),and(status.in.(completed,invoiced),updated_at.gte.${sevenDaysAgoIso})`);
+        const legacyRes = await (forMap ? withMapReadDeadline(query) : query);
         if (legacyRes.error) throw legacyRes.error;
         const covered = new Set(grouped.map((c) => c.job_id));
         const legacyRows = (legacyRes.data || []) as unknown as Array<{
@@ -356,10 +362,11 @@ export default function FieldView() {
     } catch (err) {
       applyLatest(() => {
         Sentry.captureException(err, { tags: { source: 'fetch', action: 'field_view_my_jobs' } });
-        const fallback = jobLoadFallback(err, profile?.id, forMap);
+        setMapAssignmentFailed(forMap);
+        // If the map superseded the initial load, there is no list result to preserve yet.
+        const fallback = jobLoadFallback(err, profile?.id, forMap && hasJobResult.current);
         if (fallback.kind === 'keep-current') {
           // Checking pins must not turn an already loaded job into a read-only copy.
-          setMapAssignmentFailed(true);
           return;
         }
         if (fallback.kind === 'saved') {
@@ -379,11 +386,15 @@ export default function FieldView() {
         }
       });
     } finally {
-      applyLatest(() => setLoading(false));
+      applyLatest(() => {
+        hasJobResult.current = true;
+        setJobLoad(null);
+      });
     }
   }, [toast, profile?.id, office]);
 
   useEffect(() => {
+    hasJobResult.current = false;
     void fetchCards();
     return () => { jobLoadSequence.current += 1; };
   }, [fetchCards]);
@@ -509,10 +520,17 @@ export default function FieldView() {
   }, [view]);
 
   const visibleCards = useMemo(() => filterFieldViewCards(cards, search), [cards, search]);
-  const { active: activeCards, done: doneCards } = useMemo(
-    () => groupFieldViewCards(visibleCards, today),
-    [visibleCards, today]
+  const { active: allActiveCards, done: allDoneCards } = useMemo(
+    () => groupFieldViewCards(cards, today),
+    [cards, today]
   );
+  const { activeCards, doneCards } = useMemo(() => {
+    const visible = new Set(visibleCards);
+    return {
+      activeCards: allActiveCards.filter((card) => visible.has(card)),
+      doneCards: allDoneCards.filter((card) => visible.has(card)),
+    };
+  }, [visibleCards, allActiveCards, allDoneCards]);
 
   const { fieldToJob, fieldJobCards } = useMemo(() => {
     const visibleFieldJobs = new Map<string, string>();
@@ -526,6 +544,7 @@ export default function FieldView() {
           ? [card] : [];
       });
       if (candidates.length === 0) continue;
+      // Keep the marker's job scope stable when the list search changes.
       visibleFieldJobs.set(fieldId, candidates[0].job_id);
       fieldJobCards.set(fieldId, candidates);
     }
@@ -1098,8 +1117,8 @@ export default function FieldView() {
             <button
               onClick={() => {
                 if (view === 'map') return;
-                // Check even on the first open. If the list is still loading, keep its normal failure handling.
-                if (isOnline && (mapOpenCount === 0 || !mapChecking)) void fetchCards(!loading);
+                // A map recheck can supersede a list read that is still waiting for signal.
+                if (isOnline && (mapOpenCount === 0 || jobLoad === 'list' || !mapChecking)) void fetchCards(true);
                 setMapOpenCount((count) => count + 1);
                 setView('map');
               }}
@@ -1142,7 +1161,7 @@ export default function FieldView() {
         what="your jobs"
         savedAt={savedCopyAt}
         blocked="You can't start or complete jobs until signal returns."
-        onRetry={() => void fetchCards()}
+        onRetry={() => void fetchCards(view === 'map')}
         retrying={loading}
         className="m-3 sm:mx-4 mb-0"
       />
@@ -1151,7 +1170,7 @@ export default function FieldView() {
       {/* Preserve the marker draft and retry ID when someone checks their job list. */}
       {mapOpenCount > 0 && (
         <div hidden={view !== 'map'} className="m-3 rounded-xl border border-gray-200">
-          <FieldMapReadWarning jobsFailed={fetchError} fieldsFailed={mapReadFailed} mapAssignmentFailed={mapAssignmentFailed}
+          <FieldMapReadWarning jobsFailed={fetchError} fieldsFailed={mapReadFailed} mapAssignmentFailed={mapNeedsRecheck}
             savedCopyAt={savedCopyAt} offline={!isOnline} loading={mapChecking} retry={() => void fetchCards(true)} />
           <ErrorBoundary inline>
             <CrewFieldMarkerMap
@@ -1165,10 +1184,11 @@ export default function FieldView() {
               onFieldClick={(fieldId) => {
                 const candidates = fieldJobCards.get(fieldId);
                 if (!candidates?.length) return;
-                const matches = candidates.filter((card) => visibleCards.includes(card));
-                const choices = matches.length > 0 ? matches : candidates;
-                const card = choices.find((candidate) => !isTerminalJobStatus(candidate.job_status)) ?? choices[0];
-                if (matches.length === 0) setSearch('');
+                const matchesField = (card: FieldViewJobCard) => candidates.includes(card);
+                const visibleMatch = activeCards.find(matchesField) ?? doneCards.find(matchesField);
+                const card = visibleMatch ?? allActiveCards.find(matchesField) ?? allDoneCards.find(matchesField);
+                if (!card) return;
+                if (!visibleMatch) setSearch('');
                 setView('list');
                 setExpandedId(card.job_id);
               }}

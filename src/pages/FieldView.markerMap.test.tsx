@@ -1,12 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { localToday } from '../lib/dateUtils';
 import FieldView from './FieldView';
 
 const fixtures = vi.hoisted(() => ({
   mapReads: vi.fn(), jobReads: vi.fn(), toast: vi.fn(),
   queued: new Set<string>(),
   jobGate: null as Promise<void> | null,
+  legacyGate: null as Promise<void> | null,
   locationGate: null as Promise<void> | null,
   geometryGate: null as Promise<void> | null,
   geometryError: null as { message: string } | null,
@@ -14,6 +16,8 @@ const fixtures = vi.hoisted(() => ({
   dispatchError: null as { message: string; code?: string } | null,
   wholeJobStatus: 'scheduled',
   splitJobStatus: 'scheduled',
+  wholeJobDate: null as string | null,
+  splitJobDate: null as string | null,
   omitGeometry: false,
   omitLocation: false,
   unlinkedLocation: false,
@@ -53,8 +57,8 @@ vi.mock('../lib/db', async (importOriginal) => ({
   supabase: {
     from: (table: string) => ({
       select: () => table === 'job_chemicals_crew' ? reply([]) : table === 'jobs_crew' ? reply([{
-        id: 'whole-job', job_number: 'J-100', status: fixtures.wholeJobStatus, job_date: null, customer: { farm_name: 'Whole job farm' },
-      }]) : {
+        id: 'whole-job', job_number: 'J-100', status: fixtures.wholeJobStatus, job_date: fixtures.wholeJobDate, customer: { farm_name: 'Whole job farm' },
+      }], null, fixtures.legacyGate) : {
         in: (column: 'id' | 'job_id', ids: string[]) => {
           fixtures.mapReads(column, ids);
           const rows = jobFields.filter((row) => ids.includes(row[column]) && !(fixtures.omitLocation && row.id === 'my-location'));
@@ -75,7 +79,8 @@ vi.mock('../lib/db', async (importOriginal) => ({
       fixtures.jobReads();
       return reply([{
         dispatch_id: 'dispatch', job_field_id: fixtures.movedField ? 'other-location' : 'my-location', job_id: 'split-job', job_number: 'J-101',
-        job_status: fixtures.splitJobStatus, field_id: fixtures.movedField ? 'other-field' : 'my-field', dispatch_status: 'dispatched', assignee_kind: 'applicator',
+        job_status: fixtures.splitJobStatus, job_date: fixtures.splitJobDate, field_id: fixtures.movedField ? 'other-field' : 'my-field',
+        dispatch_status: 'dispatched', assignee_kind: 'applicator',
         applicator_id: 'user-1', field_name: 'My dispatched field', customer_name: 'Split job farm',
       }], fixtures.dispatchError);
     },
@@ -108,6 +113,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixtures.queued = new Set();
   fixtures.jobGate = null;
+  fixtures.legacyGate = null;
   fixtures.locationGate = null;
   fixtures.geometryGate = null;
   fixtures.geometryError = null;
@@ -115,6 +121,8 @@ beforeEach(() => {
   fixtures.dispatchError = null;
   fixtures.wholeJobStatus = 'scheduled';
   fixtures.splitJobStatus = 'scheduled';
+  fixtures.wholeJobDate = null;
+  fixtures.splitJobDate = null;
   fixtures.omitGeometry = false;
   fixtures.omitLocation = false;
   fixtures.unlinkedLocation = false;
@@ -143,7 +151,7 @@ it('rechecks dispatch on first Map open and keeps the same map mounted while fie
   const region = screen.getByRole('region', { name: 'Marker fields' });
   const map = within(region);
   expect(fixtures.jobReads).toHaveBeenCalledTimes(2);
-  expect(map.getByRole('heading', { name: 'Whole-job field' })).toBeVisible();
+  expect(await map.findByRole('heading', { name: 'Whole-job field' })).toBeVisible();
   expect(map.getByRole('button', { name: 'Add marker' })).toBeDisabled();
   await act(async () => finish());
   expect(map.getByRole('heading', { name: 'Other crew field' })).toBeVisible();
@@ -169,6 +177,57 @@ it('loads the first map when the original list read is still pending', async () 
   expect(map.queryByRole('heading', { name: 'My dispatched field' })).not.toBeInTheDocument();
 });
 
+it.each(['mount', 'reload', 'sent completion'] as const)('waits for slow My Day reads after %s', async (source) => {
+  localStorage.clear();
+  if (source === 'sent completion') fixtures.queued = new Set(['whole-job']);
+  const view = source === 'mount' ? undefined : render(fieldView());
+  if (view) await screen.findByText('J-100');
+
+  vi.useFakeTimers();
+  let finish = () => {};
+  fixtures.jobGate = new Promise<void>((resolve) => { finish = resolve; });
+  if (source === 'mount') render(fieldView());
+  if (source === 'reload') fireEvent.click(screen.getByRole('button', { name: 'Reload my jobs' }));
+  if (source === 'sent completion') {
+    fixtures.queued = new Set();
+    view?.rerender(fieldView());
+  }
+  await act(async () => vi.advanceTimersByTimeAsync(16_000));
+  expect(screen.queryByText("Couldn't load your jobs")).not.toBeInTheDocument();
+  expect(screen.queryByText(/saved copy/i)).not.toBeInTheDocument();
+  expect(screen.queryByText('J-100')).not.toBeInTheDocument();
+
+  fixtures.jobGate = null;
+  await act(async () => finish());
+  expect(screen.getByText('J-100')).toBeVisible();
+});
+
+it('lets the map retry after a timeout during initial list load without showing an empty My Day', async () => {
+  localStorage.clear();
+  vi.useFakeTimers();
+  let finishList = () => {};
+  fixtures.jobGate = new Promise<void>((resolve) => { finishList = resolve; });
+  render(fieldView());
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  fixtures.jobGate = new Promise<void>(() => {});
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+
+  await act(async () => vi.advanceTimersByTimeAsync(14_999));
+  expect(screen.getByText('Checking assigned fields…')).toBeVisible();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(screen.getByRole('button', { name: 'Reload map' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  expect(screen.getByText("Couldn't load your jobs")).toBeVisible();
+  expect(screen.queryByText(/No jobs assigned to you right now/)).not.toBeInTheDocument();
+
+  fixtures.jobGate = null;
+  fixtures.movedField = true;
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Map' })));
+  await act(async () => finishList());
+  expect(screen.getByRole('heading', { name: 'Other crew field' })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'My dispatched field' })).not.toBeInTheDocument();
+});
+
 it.each([
   { status: 'completed', search: '', job: 'J-100' },
   { status: 'cancelled', search: '', job: 'J-100' },
@@ -176,7 +235,8 @@ it.each([
   { status: 'completed', search: 'farm', job: 'J-100' },
   { status: 'completed', search: ' split JOB ', job: 'J-101' },
   { status: 'scheduled', search: ' whole JOB ', job: 'J-100' },
-  { status: 'scheduled', search: '', job: 'J-101' },
+  { status: 'scheduled', search: '', job: 'J-100' },
+  { status: 'scheduled', search: 'no matching job', job: 'J-100' },
 ])('opens $job on a shared field tap with $status and search "$search"', async ({ status, search, job }) => {
   fixtures.sharedField = true;
   fixtures.splitJobStatus = status;
@@ -188,10 +248,23 @@ it.each([
   const field = await screen.findByRole('button', { name: 'My dispatched field' });
   await act(async () => fireEvent.click(field));
   expect(screen.getByRole('button', { name: new RegExp(job) })).toHaveAttribute('aria-expanded', 'true');
-  expect(screen.getByRole('textbox', { name: 'Search job number or customer' })).toHaveValue(search);
+  expect(screen.getByRole('textbox', { name: 'Search job number or customer' })).toHaveValue(search === 'no matching job' ? '' : search);
 });
 
-it.each(['jobGate', 'locationGate', 'geometryGate'] as const)('warns at the read deadline and ignores the late %s reply after Retry', async (gate) => {
+it.each([
+  { wholeDate: '2000-01-01', splitDate: localToday(), job: 'J-101' },
+  { wholeDate: '2000-01-01', splitDate: '2000-01-02', job: 'J-100' },
+])('opens the first active job in display order ($job) for a shared field', async ({ wholeDate, splitDate, job }) => {
+  fixtures.sharedField = true;
+  fixtures.wholeJobDate = wholeDate;
+  fixtures.splitJobDate = splitDate;
+  render(fieldView());
+  const map = await openMap();
+  await act(async () => fireEvent.click(map.getByRole('button', { name: 'My dispatched field' })));
+  expect(screen.getByRole('button', { name: new RegExp(job) })).toHaveAttribute('aria-expanded', 'true');
+});
+
+it.each(['jobGate', 'legacyGate', 'locationGate', 'geometryGate'] as const)('warns at the read deadline and ignores the late %s reply after Retry', async (gate) => {
   render(fieldView());
   const map = await openMap();
   expect(map.getByRole('heading', { name: 'My dispatched field' })).toBeVisible();
@@ -304,22 +377,27 @@ it.each(['omitLocation', 'omitGeometry', 'unlinkedLocation'] as const)('labels a
   expect(screen.getByText(/Couldn't check all assigned fields/)).toBeInTheDocument();
 });
 
-it('keeps the marker draft mounted while a sent completion refreshes the job list', async () => {
+it('keeps the map usable for rechecking and retains the draft during a slow list refresh after send', async () => {
   fixtures.queued = new Set(['whole-job']);
   const view = render(fieldView());
   const map = await openMap();
   await map.findByRole('heading', { name: 'Whole-job field' });
   const note = map.getByRole('textbox', { name: 'Draft marker note' });
   fireEvent.change(note, { target: { value: 'Keep this draft' } });
+  vi.useFakeTimers();
   let finish = () => {};
   fixtures.jobGate = new Promise<void>((resolve) => { finish = resolve; });
   fixtures.queued = new Set();
   view.rerender(fieldView());
-  await waitFor(() => expect(fixtures.jobReads).toHaveBeenCalledTimes(3));
+  await act(async () => vi.advanceTimersByTimeAsync(16_000));
+  expect(fixtures.jobReads).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole('button', { name: 'Reload map' })).toBeEnabled();
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeDisabled();
   expect(note).toBeInTheDocument();
   expect(note).toHaveValue('Keep this draft');
   fixtures.jobGate = null;
   await act(async () => finish());
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeEnabled();
   expect(map.getByRole('textbox', { name: 'Draft marker note' })).toHaveValue('Keep this draft');
 });
 

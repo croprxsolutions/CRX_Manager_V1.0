@@ -61,8 +61,9 @@ export function checkCounts(rollup = []) {
 export const MAIN_CI_WORKFLOW = "CI -- Lint, Type Check, Test, Build";
 export function mainCiLine(n, rollup = []) {
   if (rollup.some((c) => c.workflowName === MAIN_CI_WORKFLOW && c.name === "Lint, Type Check, Test, Build")) return "  main CI run on head: yes";
-  return `  main CI run on head: NO - NOT READY: "${MAIN_CI_WORKFLOW}" has not run on this head`
-    + ` (GitHub may have dropped the event: gh pr close ${n} && gh pr reopen ${n})`;
+  return `  main CI run on head: NO - NOT READY: "${MAIN_CI_WORKFLOW}" has not run on this head.`
+    + ` Right after a push it may still be starting; if it is still missing after ~10 min, GitHub dropped the event:`
+    + ` retrigger with gh pr close ${n} && gh pr reopen ${n} (reopen at once; check auto-merge afterwards)`;
 }
 
 // Outdated threads are left out: they never hold a merge (AGENTS.md, review threads).

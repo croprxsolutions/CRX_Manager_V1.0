@@ -108,7 +108,6 @@ assert.match(tahaApprovalLine(7, { ...labelled, reviews: [taha("APPROVED"), taha
 assert.equal(tahaApprovalLine(7, { ...labelled, reviews: [taha("APPROVED"), taha("COMMENTED")] }), "  ready-for-taha: Taha APPROVED the head");
 assert.equal(formatBlock(7, { ...labelled, title: "t", statusCheckRollup: [] }, { nodes: [] }, "NO SOL NEEDED: x", null).split("\n")[3].startsWith("  ready-for-taha: waiting"), true);
 
-console.log("pr-readiness.test: all assertions passed");
 
 // Main CI suite: a head with only Vercel's checks (GitHub dropped the PR event, #2881 on 2026-12-02) is NOT READY.
 const vercelOnly = [
@@ -123,3 +122,4 @@ const withCi = [...vercelOnly, { __typename: "CheckRun", workflowName: "CI -- Li
 assert.equal(mainCiLine(7, withCi), "  main CI run on head: yes");
 const ciBlock = formatBlock(7, { title: "t", statusCheckRollup: vercelOnly }, { nodes: [] }, "NO SOL NEEDED: x", null);
 assert.match(ciBlock, /\n  checks: 2 total, 0 pending, 0 bad\n  main CI run on head: NO - NOT READY/);
+console.log("pr-readiness.test: all assertions passed");

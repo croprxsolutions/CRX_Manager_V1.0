@@ -90,12 +90,11 @@ function SkeletonCard() {
   );
 }
 
-export default function TodaysDeliveries() {
+function useTeamBoardDeliveries() {
   const { toast } = useToast();
   const [data, setData] = useState<TeamBoardDeliveryData | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
-  const [tomorrowOpen, setTomorrowOpen] = useState(false);
 
   const fetchDeliveries = async () => {
     setLoading(true);
@@ -123,6 +122,13 @@ export default function TodaysDeliveries() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  return { data, loading, failed, fetchDeliveries };
+}
+
+export default function TodaysDeliveries() {
+  const { data, loading, failed, fetchDeliveries } = useTeamBoardDeliveries();
+  const [tomorrowOpen, setTomorrowOpen] = useState(false);
+
   return (
     <Card padding={true}>
       {/* Section header */}
@@ -148,7 +154,7 @@ export default function TodaysDeliveries() {
           className="flex items-center gap-2 px-3 py-2 mb-4 text-sm font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors"
         >
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-          {data.unassigned_count} {data.unassigned_count === 1 ? 'delivery' : 'deliveries'} today {data.unassigned_count === 1 ? 'has' : 'have'} no driver assigned
+          {data.unassigned_count} {data.unassigned_count === 1 ? 'delivery today has' : 'deliveries today have'} no driver assigned
         </Link>
       )}
 

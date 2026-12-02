@@ -842,11 +842,14 @@ ${error.stack ?? ''}`)}`);
   await expect(page.getByText(/Tap each corner of the field/)).toBeVisible();
   const { box: phoneMap } = await mapCanvas(page);
   const phoneCenterX = phoneMap.x + phoneMap.width / 2;
-  const phoneCenterY = phoneMap.y + phoneMap.height / 2;
+  // On a phone the drawing card covers the lower map, and a tap on the card is not a corner: stay above it,
+  // and right of the layer button.
+  const drawingCard = await page.getByText(/Tap each corner of the field/).boundingBox();
+  const lowestCorner = Math.min(phoneMap.y + phoneMap.height / 2, (drawingCard?.y ?? Infinity) - 20);
   for (const point of [
-    { x: phoneCenterX - 45, y: phoneCenterY - 45 },
-    { x: phoneCenterX + 45, y: phoneCenterY - 45 },
-    { x: phoneCenterX + 45, y: phoneCenterY + 45 },
+    { x: phoneCenterX - 15, y: lowestCorner - 80 },
+    { x: phoneCenterX + 60, y: lowestCorner - 80 },
+    { x: phoneCenterX + 60, y: lowestCorner },
   ]) await page.mouse.click(point.x, point.y);
   await expect(page.getByText(/(?:[3-9]|\d{2,}) corners placed/)).toBeVisible();
   await page.locator('.crx-map-locate-control').scrollIntoViewIfNeeded();

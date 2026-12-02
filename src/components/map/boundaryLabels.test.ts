@@ -49,7 +49,9 @@ describe('createBoundaryLabels', () => {
     expect([label.longitude, label.latitude]).not.toEqual([5, 4]);
     expect(label.latitude).toBeGreaterThan(0);
     expect(label.latitude).toBeLessThan(10);
-    expect(label.latitude <= 2 || label.latitude >= 4 || Math.abs(label.longitude - 5) > (label.latitude - 2) / 2).toBe(true);
+    // Not inside the hole and not on any of its edges (the hole is 2 wide at y = 2, narrowing to its tip at y = 4).
+    const inOrOnHole = label.latitude >= 2 && label.latitude <= 4 && Math.abs(label.longitude - 5) <= (4 - label.latitude) / 2;
+    expect(inOrOnHole).toBe(false);
   });
 
   it('skips an outline with no usable corners instead of producing a bad map position', () => {

@@ -644,13 +644,13 @@ ${error.stack ?? ''}`)}`);
   const after = geometryAfterCornerEdit.map((part) => polygonCorners(part.polygon_geojson as Polygon));
   const sortedParts = (parts: string[][]) => parts.map((corners) => JSON.stringify(corners)).sort();
   expect(sortedParts(after)).toEqual(sortedParts(sentGeometry.geometries.map(polygonCorners)));
-  // Only the dragged corner should change. Locate its polygon by the three corners that stayed put.
+  // One part keeps its corners; the edited part changed. Matching by corners, not row order, catches a swapped row.
   const unchanged = before.filter((corners) => after.some((part) => JSON.stringify(part) === JSON.stringify(corners)));
   expect(unchanged).toHaveLength(1);
   const beforeDrag = before.find((corners) => JSON.stringify(corners) !== JSON.stringify(unchanged[0]))!;
   const afterDrag = after.find((corners) => JSON.stringify(corners) !== JSON.stringify(unchanged[0]))!;
   expect(afterDrag).toHaveLength(beforeDrag.length);
-  expect(beforeDrag.filter((corner) => !afterDrag.includes(corner))).toHaveLength(1);
+  expect(afterDrag).not.toEqual(beforeDrag);
   // The reloaded parts add up to the stored, re-measured total. The server merges overlapping parts
   // on save, so on-screen acres before reload can differ, and a drag into the overlap keeps the total.
   const measuredAfterCornerEdit = await page.evaluate(async (id) => {

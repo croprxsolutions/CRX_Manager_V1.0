@@ -36,7 +36,8 @@ function createPictureStyle(token: string | undefined, picture: MapPicture): Sty
 
 function hasRenderableTiles(map: MapLibreMap | null, sourceId: string): boolean {
   // The renderer can already show cached tiles while other requests hang. isSourceLoaded counts failed tiles too.
-  return (map?.style?.tileManagers[sourceId]?.getRenderableIds().length ?? 0) > 0;
+  // tileManagers is internal to maplibre-gl (pinned in package.json); a rename on upgrade reads as "no tiles", not a crash.
+  return (map?.style?.tileManagers?.[sourceId]?.getRenderableIds().length ?? 0) > 0;
 }
 
 function applyExtraMapboxPictures(map: MapLibreMap, picture: MapPicture | null) {

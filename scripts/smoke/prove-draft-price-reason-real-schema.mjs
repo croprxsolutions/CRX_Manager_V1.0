@@ -53,6 +53,9 @@
  *  25 remedy    That line removed and all 20 put back on the order line: saved, one line of 20 on its order line (Sol r4
  *               HIGH 4), every phase
  *  26 charge    A charge line naming a product on the order is not refused by the new rule (Sol r4 MED 6), every phase
+ *  28 per load  Two loads, two drafts: the second (Adjuvant only) adding Herbicide is refused by the delivery cap
+ *               (DELIVERY_INVOICE_EXCEEDS_DELIVERED), never by Option A, which counts only this draft's order-linked
+ *               products (desk MED); it adding a second Adjuvant line: PRODUCT_ALREADY_ON_ORDER
  *  27 zero      An old $30.00 order line with a $0 dollar cost (cents snapshot $36.47), its draft at $0: the rep's $31.00 needs
  *               an admin, judged against the larger of the two costs (final Sol HIGH 1), every phase
  * Case 19 before the candidate (asserted): the rep's $39.00 is refused against today's cost, so the return credits $80.00
@@ -269,8 +272,12 @@ function runAll(phase) {
     UPDATE public.order_items SET price_per_unit = 30, total_price = 300 WHERE id = '${b.h1.herb}';
     UPDATE public.order_items SET price_per_unit = 30, total_price = 300, cost_per_unit = 0 WHERE id = '${b.zero.herb}'; COMMIT;`);
   const twoLoads = booking(t('two'));
+  // 28: a sale delivered in two loads, Herbicide on the first, Adjuvant on the second (one draft each).
+  const perLoad = booking(t('perload'));
   const inv = Object.fromEntries(keys.map((k) => [k, deliver(b[k], t(k))]));
   const first = deliver(twoLoads, t('two-1'), { [twoLoads.herb]: 4 });
+  const load1 = deliver(perLoad, t('perload-1'), { [perLoad.herb]: 10 });
+  const load2 = deliver(perLoad, t('perload-2'));
   // 27: the $30.00 legacy line's draft carries a $0 cost too (its order line keeps the $36.47 cents snapshot).
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
     UPDATE public.invoice_items SET cost_cents = 0 WHERE invoice_id = '${inv.zero}' AND product_id = '${P.herb}'; COMMIT;`);
@@ -425,6 +432,16 @@ function runAll(phase) {
   // 27 (final Sol HIGH 1): an old $30.00 order line with a $0 dollar cost and a $36.47 cents snapshot, its draft at a $0
   // cost; the rep raises it to $31.00, above the order price but under the real cost: needs an admin.
   out.zero = save(REP, inv.zero, t('zero'), { unit_price_cents: 3100, price_change_reason: 'Legacy zero cost' });
+  // 28 (desk MED, Taha 2 Dec): Option A counts only products with an order-linked line ON THIS DRAFT. The first load's
+  // draft bills 6 of its 10 Herbicide; the second load's draft (Adjuvant only) adding the other 4 Herbicide is refused
+  // by the delivery cap (a delivery's invoice bills only what that delivery carried, 20261010120000), never by
+  // Option A. The same second draft adding 2 Adjuvant (it has an Adjuvant order line) on another line: Option A.
+  out.perload = { trim: save(REP, load1, t('perload-trim'), { quantity: 6 }) };
+  out.perload.herb = save(REP, load2, t('perload-herb'), {}, [{ product_id: P.herb, description: 'Billed on this load', quantity: 4,
+    unit_price_cents: 4500, extended_cents: 18000, cost_cents: 0, sort_order: 9, unit_size: 'gal' }]);
+  out.perload.adj = save(REP, load2, t('perload-adj'), {}, [{ product_id: P.adj, description: 'Added', quantity: 2,
+    unit_price_cents: 900, extended_cents: 1800, cost_cents: 500, sort_order: 10, unit_size: 'gal', price_change_reason: 'Split' }],
+    { quantity: 18 });
   // 16 (Sol r1 HIGH 2): an old order line with no dollar cost (0) but the draft keeps $36.47; today's cost falls to
   // $30.00. The rep's $35.00 is under the kept cost. Last in the phase: it changes today's cost.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -464,6 +481,7 @@ function show(label, r) {
   console.log(`[d815] ${label} 25 old added line removed, 20 back on the order line: ${e(r.legacyfix.r)}; Adjuvant ${JSON.stringify(r.legacyfix.adj)}`);
   console.log(`[d815] ${label} 26 a charge line naming a product on the order: ${e(r.charge)}`);
   console.log(`[d815] ${label} 27 legacy $0 cost, $30.00 line raised to $31.00 (snapshot $36.47): ${e(r.zero)}`);
+  console.log(`[d815] ${label} 28 per load: first draft to 6 ${e(r.perload.trim)} | second draft adds 4 Herbicide ${e(r.perload.herb)} | adds 2 Adjuvant ${e(r.perload.adj)}`);
   console.log(`[d815] ${label} 23 old tab: raise ${e(r.oldtab.raise)} | $40 back after $42 ${e(r.oldtab.back)} (line ${r.oldtab.line.price}) | note ${e(r.oldtab.note)}`);
   console.log(`[d815] ${label} 14 log read: rep ${r.read.rep}, admin ${r.read.admin}`);
 }
@@ -494,6 +512,9 @@ function assertSame(r, when) {
   assert.doesNotMatch(r.charge.error ?? '', /^PRODUCT_ALREADY_ON_ORDER/, `${when}: a charge line is not refused by the order-product rule`);
   assert.match(r.zero.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: a raise under the real $36.47 cost needs an admin though the line's dollar cost is $0 (final Sol HIGH 1)`);
   assert.doesNotMatch(r.zero.error, /locked_unit_cost_cents/, `${when}: the rep sees no cost`);
+  assert.equal(r.perload.trim.ok, true, `${when}: the first load's draft bills 6 ${r.perload.trim.error}`);
+  assert.match(r.perload.herb.error ?? '', /^DELIVERY_INVOICE_EXCEEDS_DELIVERED/,
+    `${when}: a product this load did not carry is refused by the delivery cap, not Option A (desk MED)`);
   assert.match(r.h1.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, `${when}: a raise still under the kept cost needs an admin`);
   assert.equal(r.stale.first.ok, true, `${when}: first view ${r.stale.first.error}`);
   assert.equal(r.read.rep, 0, `${when}: a rep reads no audit row`);
@@ -525,6 +546,7 @@ function assertBroken(r, when) {
   assert.equal(r.added.logs.length, 0, `${when}: nothing is logged`);
   assert.equal(r.legacyadd.reprice.ok, true, `${when}: an added line's reprice saves`);
   assert.equal(r.legacyadd.qty.ok, true, `${when}: an added line's quantity change saves`);
+  assert.equal(r.perload.adj.ok, true, `${when}: the second draft adds a line for its own order product`);
   assert.equal(r.legacy.ok, true, `${when}: the old $0 line is judged against today's $30.00 and saves at $35.00`);
   assert.equal(r.upper.ok, true, `${when}: a raise saves with no reason`);
   assert.equal(r.oldtab.raise.ok, true, `${when}: an old tab's raise saves`);
@@ -570,6 +592,7 @@ function assertFixed(r) {
     "the order line's own reprice is logged");
   assert.match(r.legacyadd.reprice.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'a line added before d8/15 cannot be repriced');
   assert.match(r.legacyadd.qty.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'nor can its quantity change (Sol r4 HIGH 3)');
+  assert.match(r.perload.adj.error ?? '', /^PRODUCT_ALREADY_ON_ORDER:/, 'a draft cannot add a line for a product it has an order line for');
   assert.match(r.legacy.error ?? '', /^BELOW_COST_ADMIN_REQUIRED:/, 'judged against the $36.47 the draft keeps (Sol r1 HIGH 2)');
   assert.match(r.upper.error ?? '', /^PRICE_CHANGE_REASON_REQUIRED:/, 'any id spelling is checked (Sol r1 HIGH 3)');
   assert.match(r.stale.second.error ?? '', /^INVOICE_PRICE_STALE:/, 'a save from an older view is refused (Sol r1 HIGH 5)');

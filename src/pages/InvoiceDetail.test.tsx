@@ -2851,7 +2851,8 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
       // The products on the sale's order (a line added for one before Option A is read-only).
       if (table === 'order_items') {
         return buildChain({ data: [{ product_id: 'prod-herb', price_per_unit: 40, quote_item_id: 'qi-herb' },
-          { product_id: 'prod-oil', price_per_unit: 15, quote_item_id: null }], error: null });
+          { product_id: 'prod-oil', price_per_unit: 15, quote_item_id: null },
+          { product_id: 'prod-other-load', price_per_unit: 20, quote_item_id: null }], error: null });
       }
       return buildChain({ data: [], error: null });
     });
@@ -2993,6 +2994,16 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     expect(screen.getAllByRole('spinbutton', { name: 'Quantity for Crop oil concentrate' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Remove Crop oil concentrate' })).toHaveLength(2);
     expect(price('Spreader sticker')).toBeInTheDocument();
+  });
+
+  it('a line for an order product with no order line on THIS invoice (billed on another load) stays editable (desk MED)', async () => {
+    setup(undefined, [{ id: 'line-other-load', order_item_id: null, product_id: 'prod-other-load', product: { product_name: 'Surfactant' },
+      description: 'Surfactant', quantity: 1, unit_price_cents: 2000, extended_cents: 2000, cost_cents: 900, sort_order: 3,
+      unit_size: 'gal', order_item: null }]);
+    renderInvoiceDetail('inv-d815');
+    await loaded();
+    expect(price('Surfactant')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Quantity for Surfactant' })).toBeInTheDocument();
   });
 
   it("an earlier invoice's refusal that lands after moving to the next invoice shows nothing there (Sol r4 MED 7)", async () => {

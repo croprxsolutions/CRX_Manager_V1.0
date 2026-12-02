@@ -92,7 +92,7 @@ export function formatBlock(n, view, threadsNode, sol, teammates) {
   const threads = openThreads(threadsNode);
   return [
     `#${n} ${view.title}`,
-    `  head=${view.headRefOid} author=${view.author?.login} draft=${view.isDraft} mergeState=${view.mergeStateStatus}`,
+    `  state=${view.state} head=${view.headRefOid} author=${view.author?.login} draft=${view.isDraft} mergeState=${view.mergeStateStatus}`,
     teammateLines(n, teammates),
     ...[tahaApprovalLine(n, view)].filter(Boolean),
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`
@@ -119,7 +119,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   for (const n of prs) {
     try {
       const view = JSON.parse(gh(["pr", "view", n, "--repo", REPO, "--json",
-        "title,author,headRefOid,mergeStateStatus,isDraft,statusCheckRollup,comments,reviews,labels"]));
+        "title,state,author,headRefOid,mergeStateStatus,isDraft,statusCheckRollup,comments,reviews,labels"]));
       const threads = { nodes: [] };
       for (let after = null, page; !page || page.pageInfo.hasNextPage; after = page.pageInfo.endCursor) {
         page = JSON.parse(gh(["api", "graphql", "-F", `n=${n}`, "-f", `query=${THREADS_QUERY}`, ...(after ? ["-f", `after=${after}`] : [])]))

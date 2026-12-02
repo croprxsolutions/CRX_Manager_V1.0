@@ -10,3 +10,7 @@ limit (a retry of a save that included a rep is refused as a different request a
 fingerprint ends that loop. The receipt limit creates nothing twice and only applies in an emergency rollback.
 **What this forbids/implies:** the apply and the rollback refuse any function whose fingerprint differs from the
 reviewed one; a change to default privileges or a trigger's definition is not caught by these checks.
+
+**Follow-up (Taha, 2026-12-02):** "#2836: (b) accept, push". The check-then-drop window (a grant changed between the
+fingerprint check and the drop would be restored) is accepted by Taha, 2 Dec, as a residual, the same as B18's accepted
+check-to-lock gap. No more Sol rounds on #2836; its open MEDs and LOWs are listed in the PR body.

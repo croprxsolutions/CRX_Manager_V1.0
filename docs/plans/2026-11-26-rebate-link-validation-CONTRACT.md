@@ -12,7 +12,7 @@ Ship the checked database wrapper first. It preserves the current RPC signature 
 
 Prove both roles on invented data. The ordinary primary and a positive secondary payer succeed. A fully displaced primary, a card payer overridden on all lines, an unrelated customer, and an explicit product mismatch are refused. A no-line order uses the card. Prove unlinked claims, missing references and an exact retry after changing eligibility. A rep with the page hidden gets no program or claim rows and cannot create a claim. Run the approved browser flow with the same database candidate, including hiding the page for an individual rep.
 
-The database PR includes `20270314170000_validate_rebate_claim_links.sql`, the migration record, a changelog note and the isolated database prover. It requires Luna, Opus and Sol pre-PR reviews. The screen PR includes the Rebates route and controls, readable link-error messages and tests.
+The database PR includes `20270413180000_validate_rebate_claim_links.sql`, the migration record, a changelog note and the isolated database prover. It requires Luna, Opus and Sol pre-PR reviews. The screen PR includes the Rebates route and controls, readable link-error messages and tests.
 
 ## Local proof
 

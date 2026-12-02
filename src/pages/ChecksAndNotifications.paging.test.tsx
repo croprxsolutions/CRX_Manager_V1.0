@@ -15,6 +15,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { buildInMemoryQuery, pagedRpcReply, SERVER_ROW_CAP } from '../test-utils/inMemoryQuery';
 
 type Row = Record<string, unknown>;
+type SubscriptionStatus = 'SUBSCRIBED' | 'CHANNEL_ERROR' | 'TIMED_OUT' | 'CLOSED';
 
 const H = vi.hoisted(() => ({
   tables: {} as Record<string, Row[]>,
@@ -30,7 +31,18 @@ const H = vi.hoisted(() => ({
   notificationRequests: 0,
   notificationRanges: vi.fn(),
   listeners: new Map<string, { filter?: string; event: string; receive: (payload: Row) => void }[]>(),
+  statusListeners: new Map<string, (status: SubscriptionStatus) => void>(),
 }));
+
+function emitNotificationStatus(status: SubscriptionStatus) {
+  for (const [name, listener] of H.statusListeners) {
+    if (status === 'CLOSED') {
+      H.listeners.delete(name);
+      H.statusListeners.delete(name);
+    }
+    listener(status);
+  }
+}
 
 function emitNotificationChange(eventType: 'INSERT' | 'UPDATE', row: Row) {
   for (const { filter, event, receive } of [...H.listeners.values()].flat()) {
@@ -114,13 +126,17 @@ vi.mock('../lib/db', async () => {
           bindings.push({ filter, event, receive });
           return channel;
         },
-        subscribe() {
+        subscribe(onStatus?: (status: SubscriptionStatus) => void) {
           H.listeners.set(name, bindings);
+          if (onStatus) H.statusListeners.set(name, onStatus);
         },
       };
       return channel;
     },
-    removeChannel: ({ name }: { name: string }) => H.listeners.delete(name),
+    removeChannel({ name }: { name: string }) {
+      H.listeners.delete(name);
+      H.statusListeners.delete(name);
+    },
   };
   return { ...actual, supabase: client, supabaseUntyped: client };
 });
@@ -175,6 +191,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 const renderAt = (ui: React.ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>);
@@ -391,6 +408,138 @@ describe('notifications past the 1,000-row server cap (L9, L10-1)', () => {
     ]]);
   });
 
+  it.each(['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'] as const)('catches up once after %s, with no reload on first subscribe', async (downStatus) => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    H.tables.notifications = [notification(0)];
+    renderAt(<Notifications />);
+    await screen.findByText('1 unread · 1 total');
+    const requests = H.notificationRequests;
+    vi.useFakeTimers();
+
+    emitNotificationStatus('SUBSCRIBED');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRequests).toBe(requests);
+
+    visibility.mockReturnValue('hidden');
+    fireEvent(document, new Event('visibilitychange'));
+    emitNotificationStatus(downStatus);
+    H.tables.notifications[0].is_read = true;
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    visibility.mockReturnValue('visible');
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRequests).toBe(requests);
+
+    emitNotificationStatus('SUBSCRIBED');
+    emitNotificationStatus('SUBSCRIBED');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRequests).toBe(requests + 1);
+    expect(screen.getByText('0 unread · 1 total')).toBeInTheDocument();
+
+    emitNotificationUpdate({ ...notification(0), is_read: false });
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+    expect(H.notificationRequests).toBe(requests + 1);
+    expect(screen.getByText('1 unread · 1 total')).toBeInTheDocument();
+  });
+
+  it('catches up after 30 seconds hidden and skips shorter tab switches', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    H.tables.notifications = [notification(0), notification(1)];
+    renderAt(<Notifications />);
+    await screen.findByText('2 unread · 2 total');
+    const requests = H.notificationRequests;
+    vi.useFakeTimers();
+
+    visibility.mockReturnValue('hidden');
+    fireEvent(document, new Event('visibilitychange'));
+    H.tables.notifications.pop();
+    await act(async () => vi.advanceTimersByTimeAsync(29_999));
+    visibility.mockReturnValue('visible');
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRequests).toBe(requests);
+    expect(screen.getByText('Note 0001')).toBeInTheDocument();
+
+    visibility.mockReturnValue('hidden');
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(H.notificationRequests).toBe(requests);
+    visibility.mockReturnValue('visible');
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByText('1 unread · 1 total')).toBeInTheDocument();
+    expect(screen.queryByText('Note 0001')).not.toBeInTheDocument();
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRequests).toBe(requests + 1);
+  });
+
+  it('coalesces reconnects during a running catch-up into one follow-up full read', async () => {
+    H.tables.notifications = many(notification);
+    renderAt(<Notifications />);
+    const total = TOTAL.toLocaleString();
+    await screen.findByText(`${total} unread · ${total} total`);
+    const fullReadRanges = [...H.notificationRanges.mock.calls];
+    expect(fullReadRanges.some(([from]) => from > 0)).toBe(true);
+    H.notificationRanges.mockClear();
+    vi.useFakeTimers();
+    let release = () => {};
+    const holdNames = new Promise<void>((resolve) => { release = resolve; });
+    H.nameRows.mockImplementationOnce(async (rows) => {
+      await holdNames;
+      return rows;
+    });
+    const reconnect = () => {
+      emitNotificationStatus('CHANNEL_ERROR');
+      emitNotificationStatus('SUBSCRIBED');
+    };
+
+    emitNotificationStatus('SUBSCRIBED');
+    H.tables.notifications[0].is_read = true;
+    reconnect();
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    reconnect();
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+    expect(H.notificationRanges.mock.calls).toEqual(fullReadRanges);
+    expect(screen.getByText(`${total} unread · ${total} total`)).toBeInTheDocument();
+    H.notificationRanges.mockClear();
+
+    H.tables.notifications[TOTAL - 1].is_read = true;
+    reconnect();
+    reconnect();
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRanges).not.toHaveBeenCalled();
+    await act(async () => release());
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRanges.mock.calls).toEqual(fullReadRanges);
+    expect(screen.getByText(`${(TOTAL - 2).toLocaleString()} unread · ${total} total`)).toBeInTheDocument();
+  });
+
+  it('keeps a catch-up queued behind a read that already took its snapshot', async () => {
+    H.tables.notifications = [notification(0)];
+    let release = () => {};
+    const holdNames = new Promise<void>((resolve) => { release = resolve; });
+    H.nameRows.mockImplementationOnce(async (rows) => {
+      await holdNames;
+      return rows;
+    });
+    renderAt(<Notifications />);
+    await waitFor(() => expect(H.nameRows).toHaveBeenCalledTimes(1));
+    const requests = H.notificationRequests;
+    vi.useFakeTimers();
+
+    emitNotificationStatus('SUBSCRIBED');
+    emitNotificationStatus('CHANNEL_ERROR');
+    H.tables.notifications[0].is_read = true;
+    emitNotificationStatus('SUBSCRIBED');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRequests).toBe(requests);
+
+    await act(async () => release());
+    expect(H.notificationRequests).toBe(requests + 1);
+    expect(screen.getByText('0 unread · 1 total')).toBeInTheDocument();
+  });
+
   it('coalesces inserts into one first-page read and keeps older rows, including displaced ones', async () => {
     H.tables.notifications = many(notification);
     renderAt(<Notifications />);
@@ -444,6 +593,88 @@ describe('notifications past the 1,000-row server cap (L9, L10-1)', () => {
     expect(H.notificationRequests).toBe(requests + 2);
     expect(screen.getByText('Note 0001')).toBeInTheDocument();
     expect(screen.getByText('1 unread · 2 total')).toBeInTheDocument();
+  });
+
+  it('retries a failed catch-up as a full refresh when a live event arrives', async () => {
+    H.tables.notifications = many(notification);
+    renderAt(<Notifications />);
+    const total = TOTAL.toLocaleString();
+    await screen.findByText(`${total} unread · ${total} total`);
+    const requests = H.notificationRequests;
+    vi.useFakeTimers();
+
+    emitNotificationStatus('SUBSCRIBED');
+    emitNotificationStatus('CHANNEL_ERROR');
+    H.tables.notifications[TOTAL - 1].is_read = true;
+    H.failNextNotificationRead = true;
+    emitNotificationStatus('SUBSCRIBED');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRequests).toBe(requests + 1);
+    expect(screen.getByText(`${total} unread · ${total} total`)).toBeInTheDocument();
+
+    H.notificationRanges.mockClear();
+    emitNotificationUpdate(H.tables.notifications[0]);
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+    expect(H.notificationRanges.mock.calls.some(([from]) => from > 0)).toBe(true);
+    expect(screen.getByText(`${(TOTAL - 1).toLocaleString()} unread · ${total} total`)).toBeInTheDocument();
+    const recoveredRequests = H.notificationRequests;
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(H.notificationRequests).toBe(recoveredRequests);
+  });
+
+  it('automatically retries a failed catch-up after 15 seconds without another live event', async () => {
+    H.tables.notifications = [notification(0)];
+    renderAt(<Notifications />);
+    await screen.findByText('1 unread · 1 total');
+    const requests = H.notificationRequests;
+    vi.useFakeTimers();
+
+    H.tables.notifications[0].is_read = true;
+    H.failNextNotificationRead = true;
+    emitNotificationStatus('CHANNEL_ERROR');
+    emitNotificationStatus('SUBSCRIBED');
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+    expect(H.notificationRequests).toBe(requests + 1);
+
+    await act(async () => vi.advanceTimersByTimeAsync(14_999));
+    expect(H.notificationRequests).toBe(requests + 1);
+    expect(screen.getByText('1 unread · 1 total')).toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(H.notificationRequests).toBe(requests + 2);
+    expect(screen.getByText('0 unread · 1 total')).toBeInTheDocument();
+  });
+
+  it('shows the load failure after two automatic retries and recovers with Try again', async () => {
+    H.tables.notifications = [notification(0)];
+    renderAt(<Notifications />);
+    await screen.findByText('1 unread · 1 total');
+    const requests = H.notificationRequests;
+    vi.useFakeTimers();
+
+    H.tables.notifications.push(notification(1));
+    H.failNextNotificationRead = true;
+    emitNotificationStatus('CHANNEL_ERROR');
+    emitNotificationStatus('SUBSCRIBED');
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+
+    H.failNextNotificationRead = true;
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(H.notificationRequests).toBe(requests + 2);
+    await act(async () => vi.advanceTimersByTimeAsync(59_999));
+    expect(H.notificationRequests).toBe(requests + 2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    H.failNextNotificationRead = true;
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(H.notificationRequests).toBe(requests + 3);
+    expect(screen.getByRole('alert')).toHaveTextContent('Notifications could not be loaded');
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(H.notificationRequests).toBe(requests + 3);
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })));
+    expect(H.notificationRequests).toBe(requests + 4);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('Note 0001')).toBeInTheDocument();
   });
 
   it('recovers from an initial load failure when a notice arrives', async () => {

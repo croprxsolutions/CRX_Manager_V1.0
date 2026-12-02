@@ -45,6 +45,13 @@ assert.equal(lane(withBody("Blend draft: the shared below-cost list misses the g
 assert.equal(lane(entry("**Severity:** MED. **Area:** Field Setup. **Status:** PARTIAL.", "Mason decision")), "SKIP");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Vehicles. **Status:** OPEN.", "Claude, at the rollout handoff from Mason")), "SKIP");
 assert.equal(lane(open, [2900]), "SKIP");
+// Parked items skip with their own reason (the status text, so its date is visible), not the generic "qualified" one.
+assert.deepEqual(classify(entry("**Severity:** HIGH. **Area:** Maps. **Status:** OPEN, MUST FIX (parked; build starts after 2026-12-15).")),
+  { lane: "SKIP", reason: "parked (OPEN, MUST FIX (parked; build starts after 2026-12-15)); leave it until the entry is un-parked" });
+assert.match(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** PARKED until 2027-01-05.")).reason, /^parked \(PARKED until 2027-01-05\)/);
+assert.match(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN (parked).")).reason, /^parked \(OPEN \(parked\)\)/);
+// An un-park is not a park (Sol review).
+for (const s of ["no longer parked", "no longer  parked", "un-parked", "unparked", "not parked", "not yet parked"]) assert.equal(lane(entry(`**Severity:** LOW. **Area:** Maps. **Status:** OPEN (${s}).`)), "WORK", s);
 
 // Mason's own field billing stays workable even though it says "invoice".
 assert.equal(lane(entry("**Severity:** LOW. **Area:** field application job invoices. **Status:** OPEN.", "Mason (field billing work)")), "WORK");

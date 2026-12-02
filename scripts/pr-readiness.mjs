@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Usage: npm run pr-readiness -- <pr-number> [<pr-number> ...]
 // One read-only block per PR for the merge captain: merge state, checks, whether
-// the Codex GitHub App reviewed the exact head, open review threads, and the
-// sol-needed verdict. It never pushes, comments or merges; the merge gates still
+// the Codex GitHub App reviewed the exact head, open review threads, and whether
+// the PR is on the Sol list. It never pushes, comments or merges; the merge gates still
 // decide (`.claude/commands/ship.md` Step 8). There is deliberately no overall
 // READY line: this script does not check everything the gates do (Sol, 2026-11-08).
 // Exit 0 means every PR was read, not that any is ready.
@@ -27,18 +27,27 @@ export function codexReviewedHead(view) {
   return byComment || byReview;
 }
 
+// A cancelled run is not counted bad when the same check of the same workflow passed on this head in
+// a run that started later (a re-run of a superseded run); it is still listed as "cancelled, passed
+// later" so nothing disappears (start times and workflow names cannot prove which attempt won; the
+// merge gates decide). A cancel newer than every pass, or with no start time, counts as bad.
 export function checkCounts(rollup = []) {
   const bad = [];
+  const cancelledPassed = [];
   let pending = 0;
+  const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
+  const passedLater = (c) => Boolean(c.startedAt) && rollup.some((p) => p !== c && key(p) === key(c)
+    && p.status === "COMPLETED" && p.conclusion === "SUCCESS" && Boolean(p.startedAt) && Date.parse(p.startedAt) > Date.parse(c.startedAt));
   for (const c of rollup) {
     const name = c.name || c.context || "?";
+    if (c.status === "COMPLETED" && c.conclusion === "CANCELLED" && passedLater(c)) { cancelledPassed.push(name); continue; }
     if (c.__typename === "StatusContext") {
       if (c.state === "PENDING" || c.state === "EXPECTED") pending++;
       else if (c.state !== "SUCCESS") bad.push(name);
     } else if (c.status !== "COMPLETED") pending++;
     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion)) bad.push(name);
   }
-  return { total: rollup.length, pending, bad };
+  return { total: rollup.length, pending, bad, cancelledPassed };
 }
 
 // Outdated threads are left out: they never hold a merge (AGENTS.md, review threads).
@@ -72,18 +81,25 @@ export function tahaApprovalLine(n, view) {
     + ` (after any push: gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
+// sol-needed says "SOL NEEDED" for a PR on the Sol list, which reads as "Sol is missing".
+// Here it only means the list: whether a clean Sol proof exists is the merge gate's call.
+export function solListLine(sol) {
+  return String(sol).replace(/^NO SOL NEEDED: /, "SOL LIST: no: ").replace(/^SOL NEEDED: /, "SOL LIST: yes: ");
+}
+
 export function formatBlock(n, view, threadsNode, sol, teammates) {
-  const { total, pending, bad } = checkCounts(view.statusCheckRollup);
+  const { total, pending, bad, cancelledPassed } = checkCounts(view.statusCheckRollup);
   const threads = openThreads(threadsNode);
   return [
     `#${n} ${view.title}`,
-    `  head=${view.headRefOid} author=${view.author?.login} draft=${view.isDraft} mergeState=${view.mergeStateStatus}`,
+    `  state=${view.state} head=${view.headRefOid} author=${view.author?.login} draft=${view.isDraft} mergeState=${view.mergeStateStatus}`,
     teammateLines(n, teammates),
     ...[tahaApprovalLine(n, view)].filter(Boolean),
-    `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`,
+    `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`
+      + (cancelledPassed.length ? `; ${cancelledPassed.length} cancelled, passed later (${cancelledPassed.join("; ")})` : ""),
     `  codex App on head: ${codexReviewedHead(view) ? "yes" : "NO"}`,
     `  open threads: ${threads.length}${threads.map((t) => `\n    - ${t}`).join("")}`,
-    `  ${sol}`,
+    `  ${solListLine(sol)}`,
   ].join("\n");
 }
 
@@ -103,7 +119,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   for (const n of prs) {
     try {
       const view = JSON.parse(gh(["pr", "view", n, "--repo", REPO, "--json",
-        "title,author,headRefOid,mergeStateStatus,isDraft,statusCheckRollup,comments,reviews,labels"]));
+        "title,state,author,headRefOid,mergeStateStatus,isDraft,statusCheckRollup,comments,reviews,labels"]));
       const threads = { nodes: [] };
       for (let after = null, page; !page || page.pageInfo.hasNextPage; after = page.pageInfo.endCursor) {
         page = JSON.parse(gh(["api", "graphql", "-F", `n=${n}`, "-f", `query=${THREADS_QUERY}`, ...(after ? ["-f", `after=${after}`] : [])]))

@@ -147,11 +147,17 @@ async function expectPhoneDrawingOffsets(page: Page, drawing: boolean) {
     drawingClass: document.querySelector('.crx-field-setup-drawing') !== null,
     topRight: getComputedStyle(document.querySelector('.maplibregl-ctrl-top-right')!).top,
     attributionMargin: getComputedStyle(document.querySelector('.maplibregl-ctrl-attrib')!).marginBottom,
+    notice: (() => {
+      const notice = document.querySelector('.crx-map-picture-notice');
+      return notice ? getComputedStyle(notice).display : null;
+    })(),
   }));
   expect(offsets.drawingClass).toBe(drawing);
   if (drawing) {
     expect(offsets.topRight).toBe('68px');
     expect(offsets.attributionMargin).toBe('180px');
+    // The picture notice would sit mid-map over the drawing area on a phone (#2904).
+    expect(offsets.notice ?? 'none').toBe('none');
   } else {
     expect(offsets.topRight).not.toBe('68px');
     expect(offsets.attributionMargin).not.toBe('180px');

@@ -35,6 +35,10 @@ DECLARE
   v_record uuid := gen_random_uuid();
   v_count int;
   v_err text;
+  -- After the crew lockdown (20270314160000) an applicator reads billing splits only through the crew view.
+  v_fbd text := CASE WHEN to_regclass('public.field_billing_defaults_crew') IS NOT NULL
+                     THEN 'field_billing_defaults_crew' ELSE 'field_billing_defaults' END;
+  v_fbd_count int;
 BEGIN
   -- 0. Fixtures: three logins (profiles from handle_new_user's direct-SQL path).
   INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
@@ -74,7 +78,9 @@ BEGIN
   IF v_count <> 2 OR EXISTS (SELECT 1 FROM public.fields WHERE id = v_field_elsewhere) THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a. the dispatched applicator read % of the three fields, expected the two of their job', v_count;
   END IF;
-  IF (SELECT count(*) FROM public.field_billing_defaults WHERE field_id IN (v_field_sent, v_field_same_job, v_field_elsewhere)) <> 2
+  EXECUTE format('SELECT count(*) FROM public.%I WHERE field_id IN ($1, $2, $3)', v_fbd)
+    INTO v_fbd_count USING v_field_sent, v_field_same_job, v_field_elsewhere;
+  IF v_fbd_count <> 2
      OR (SELECT count(*) FROM public.field_polygons WHERE field_id = v_field_same_job) <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a. billing splits or boundary parts do not follow the whole job';
   END IF;

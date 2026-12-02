@@ -33,7 +33,7 @@ async function sha256Hex(value: string): Promise<string> {
  * Log a notification failure to the failed_notifications table.
  * This replaces silent console.error swallowing with persistent tracking.
  */
-async function logNotificationFailure(
+export async function logNotificationFailure(
   notificationType: string,
   error: unknown,
   entityType?: string,
@@ -253,7 +253,7 @@ export async function notifyDamagedReceiving(
 
 /**
  * Notify admins when a customer's credit limit is exceeded by a new order.
- * Call this from NewOrder after order creation.
+ * Browser sender for Quote Builder and Quotes. New Order sends through send_direct_order_credit_notice instead.
  */
 export async function notifyCreditLimitExceeded(
   customerName: string,

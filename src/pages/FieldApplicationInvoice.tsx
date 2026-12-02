@@ -1397,7 +1397,9 @@ export default function FieldApplicationInvoice() {
       }
     }
     setChemicals(
-      (items as Array<Record<string, unknown>>).map((it, idx) => {
+      // The application fee and fuel surcharge lines (both is_application_fee) are rebuilt by
+      // every save. Loaded as chemicals, the fee's cents-per-acre would be billed as a rate.
+      (items as Array<Record<string, unknown>>).filter((it) => it.is_application_fee !== true).map((it, idx) => {
         const pid = it.product_id as string | null;
         const label = pid ? (labelByProduct.get(pid) ?? null) : null;
         // #1983: a product line saved with no sold unit shows the product's sold unit (the unit its

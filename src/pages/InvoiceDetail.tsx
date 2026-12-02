@@ -396,7 +396,14 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const [orderProductIds, setOrderProductIds] = useState<ReadonlySet<string>>(() => new Set());
   // The invoice on screen, so a late save answer never marks the lines of another invoice opened since.
   const invoiceIdRef = useRef(id);
-  useEffect(() => { invoiceIdRef.current = id; }, [id]);
+  // Final Sol HIGH 6: each visit of an invoice gets its own token, moved on when the screen leaves it (another invoice,
+  // the same one reopened, or another page), so a save's late answer can tell it no longer owns the screen.
+  const screenTokenRef = useRef(0);
+  useEffect(() => {
+    invoiceIdRef.current = id;
+    screenTokenRef.current += 1;
+    return () => { screenTokenRef.current += 1; };
+  }, [id]);
 
   // Related deliveries (cross-link via shared order)
   const [relatedDeliveries, setRelatedDeliveries] = useState<Array<{
@@ -1393,6 +1400,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
         const idemKey = saveIdem.getKey();
         const savingInvoiceId = id;
+        const savingToken = screenTokenRef.current;
+        const stillHere = () => screenTokenRef.current === savingToken && invoiceIdRef.current === savingInvoiceId;
         const intent = JSON.stringify({ invoice: payload, items: itemsPayload });
         const capability = await supabase
           .from('idempotency_keys')
@@ -1418,7 +1427,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           // Decisions 8 + 15 (Taha, 2026-12-01): a rep's refused line keeps a "Needs an admin" note until its price
           // changes, and an admin's approval box opens with the reason already typed for the price change.
           onAdminRequired: (detail) => {
-            if (invoiceIdRef.current !== savingInvoiceId) return;
+            if (!stillHere()) return;
             // The refused line: its product at the refused price (Sol r1), or every line of the product if none matches.
             setItems((prev) => {
               const productId = detail?.product_id ?? null;
@@ -1429,7 +1438,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             });
           },
           // Sol final HIGH 4: once another invoice is open, this save's answer shows and retries nothing there.
-          isCurrent: () => invoiceIdRef.current === savingInvoiceId,
+          isCurrent: stillHere,
           // Only the reasons typed for the lines the prompt lists (Sol r1).
           initialReason: (detail) => {
             const names = new Set((detail?.lines ?? []).map((line) => line.product_name).filter(Boolean));
@@ -1455,7 +1464,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             return 'reconciled';
           }
           // Sol r4: a refusal for an invoice no longer on screen says nothing on the one that is.
-          if (invoiceIdRef.current !== savingInvoiceId && (isPriceStale(error) || priceReasonRefusal(error)
+          if (!stillHere() && (isPriceStale(error) || priceReasonRefusal(error)
             || /^(INVOICE_SCREEN_OUT_OF_DATE|PRODUCT_ALREADY_ON_ORDER)/.test(errorMessage(error)))) return 'blocked';
           if (isPriceStale(error)) {
             toast('error', PRICE_STALE_TOAST);
@@ -1472,7 +1481,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           }
           const refusedLines = priceReasonRefusal(error);
           if (refusedLines) {
-            if (invoiceIdRef.current !== savingInvoiceId) return 'blocked';
+            if (!stillHere()) return 'blocked';
             const refused = (it: LineItem) => Boolean(it.id) && refusedLines.includes(it.id as string);
             // A refused line this screen does not see as changed means the invoice moved on since it loaded.
             if (!items.some((it) => refused(it) && needsPriceReason(it))) {

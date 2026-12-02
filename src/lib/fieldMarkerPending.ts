@@ -74,16 +74,26 @@ function cleanupToken() {
   try { return localStorage.getItem(CLEAR_REQUIRED_KEY); } catch { return undefined; }
 }
 
-// The token names the sign-in that ended, so a late sign-out in an old tab spares a newer sign-in's saves (#2624).
-function requestCleanup(ended: LocalSession) {
-  try { localStorage.setItem(CLEAR_REQUIRED_KEY, `${ended.id}:${crypto.randomUUID()}`); } catch { /* Try the IndexedDB clear anyway. */ }
+/** The sign-ins a cleanup token names; empty means every sign-in (also a token from an older version). */
+function cleanupScope(token: string | null | undefined) {
+  return token?.includes(':') ? token.slice(0, token.indexOf(':')).split(',').filter(Boolean) : [];
 }
 
-/** True when a cleanup token requires clearing this sign-in's saves. A token with no sign-in (or from an older version) clears every sign-in. */
+// The token names the sign-ins that ended, so a late sign-out in an old tab spares a newer sign-in's saves (#2624).
+// It adds to an outstanding token rather than replacing it, so two close sign-outs both stay pending.
+function requestCleanup(ended: LocalSession) {
+  try {
+    const outstanding = cleanupToken();
+    const scope = outstanding && !cleanupScope(outstanding).length ? [] : [...new Set([...cleanupScope(outstanding), ended.id])];
+    localStorage.setItem(CLEAR_REQUIRED_KEY, `${scope.join(',')}:${crypto.randomUUID()}`);
+  } catch { /* Try the IndexedDB clear anyway. */ }
+}
+
+/** True when a cleanup token requires clearing this sign-in's saves. */
 function cleanupClears(token: string | null | undefined, session: LocalSession | null | undefined) {
   if (!token || !session) return false;
-  const scope = token.includes(':') ? token.slice(0, token.indexOf(':')) : '';
-  return !scope || scope === session.id;
+  const scope = cleanupScope(token);
+  return !scope.length || scope.includes(session.id);
 }
 
 function finishCleanup(token: string | null | undefined) {

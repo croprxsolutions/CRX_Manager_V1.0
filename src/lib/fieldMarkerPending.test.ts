@@ -122,6 +122,24 @@ describe('pending pin storage', () => {
     expect(await readPendingMarker('crew-a', placement.field_id)).toEqual(placement);
   });
 
+  it('keeps a newer sign-out pending when an old tab signs out before its clear finishes', async () => {
+    vi.resetModules();
+    const oldTab = await import('./fieldMarkerPending');
+    await oldTab.syncPendingMarkerSession(auth('crew-a'));
+    await syncPendingMarkerSession(null);
+    await syncPendingMarkerSession(auth('crew-a', sessionB));
+    await reservePendingMarker('crew-a', placement);
+    const device = globalThis.indexedDB;
+    vi.stubGlobal('indexedDB', undefined);
+    expect(await syncPendingMarkerSession(null)).toBe(false);
+    vi.stubGlobal('indexedDB', device);
+    await oldTab.syncPendingMarkerSession(null);
+    vi.resetModules();
+    const reloaded = await import('./fieldMarkerPending');
+    await reloaded.syncPendingMarkerSession(auth('crew-a', sessionB));
+    expect(await reloaded.readPendingMarker('crew-a', placement.field_id)).toBeNull();
+  });
+
   it('still clears the ended sign-in when its sign-out is handled late (#2624)', async () => {
     vi.resetModules();
     const oldTab = await import('./fieldMarkerPending');

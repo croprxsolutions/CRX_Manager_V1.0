@@ -116,6 +116,22 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
     return { occurredAtIso: occurredDate.toISOString(), duration };
   }
 
+  function settleSave(result: LogInteractionResult) {
+    resetKey(); // the action committed — the next log is a new intent
+    void logActivity({ event: 'call_logged', description: `${type === 'call' ? 'Logged call' : `Logged ${type}`} — ${outcome ? outcome.replace(/_/g, ' ') : 'no outcome'}`, performedBy: userId, entityType: 'customer_interaction', entityId: result.interaction_id, customerId });
+    if (!activeForm.current) return;
+    if (followUp && !result.follow_up_note_id) {
+      Sentry.captureException(new Error(result.follow_up_error || 'interaction follow-up insert failed'), { extra: { context: 'LogInteractionModal.followUp' } });
+      setSavedDraftNotice('follow_up_failed');
+      toast('warning', 'Interaction logged. The follow-up could not be created.');
+      onLogged?.();
+      return;
+    }
+    toast('success', result.follow_up_note_id ? 'Interaction logged. Follow-up saved on Team Board.' : 'Interaction logged');
+    onLogged?.();
+    onClose();
+  }
+
   const save = async () => {
     if (savingRef.current) return;
     const validated = validateDraft();
@@ -143,19 +159,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
       });
       if (error) throw error;
       const result = assertRpcResult<LogInteractionResult>(data, 'log_customer_interaction');
-      resetKey(); // the action committed — the next log is a new intent
-      void logActivity({ event: 'call_logged', description: `${type === 'call' ? 'Logged call' : `Logged ${type}`} — ${outcome ? outcome.replace(/_/g, ' ') : 'no outcome'}`, performedBy: userId, entityType: 'customer_interaction', entityId: result.interaction_id, customerId });
-      if (!activeForm.current) return;
-      if (followUp && !result.follow_up_note_id) {
-        Sentry.captureException(new Error(result.follow_up_error || 'interaction follow-up insert failed'), { extra: { context: 'LogInteractionModal.followUp' } });
-        setSavedDraftNotice('follow_up_failed');
-        toast('warning', 'Interaction logged. The follow-up could not be created.');
-        onLogged?.();
-        return;
-      }
-      toast('success', result.follow_up_note_id ? 'Interaction logged. Follow-up saved on Team Board.' : 'Interaction logged');
-      onLogged?.();
-      onClose();
+      settleSave(result);
     } catch (error: unknown) {
       if (!activeForm.current) return;
       // The earlier attempt COMMITTED (response was lost) and the form was

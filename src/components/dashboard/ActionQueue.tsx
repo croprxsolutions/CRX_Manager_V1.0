@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Receipt,
   FileText,
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { supabase, assertRpcResult } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
+import { hasPageAccess } from '../../lib/pagePermissions';
 import { LoadFailedState } from '../ui/EmptyState';
 import { useAuth } from '../../contexts/AuthContext';
 import QuickTaskModal from '../team/QuickTaskModal';
@@ -30,6 +31,7 @@ interface CategoryConfig {
   textColor: string;
   entityPath: string;
   entityType: LinkedEntityType;
+  listPage?: { key: string; path: string };
   highPriority?: boolean;
   formatSubtitle: (item: ActionQueueItem) => string;
 }
@@ -163,6 +165,7 @@ const CATEGORIES: CategoryConfig[] = [
     iconColor: 'text-sky-600', textColor: 'text-sky-800',
     entityPath: '/jobs/',
     entityType: 'job',
+    listPage: { key: 'jobs', path: '/jobs?needsDispatch=1' },
     formatSubtitle: (item) => {
       const date = item.scheduled_date
         ? new Date(item.scheduled_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
@@ -190,7 +193,7 @@ function groupCount(serverCount: number | undefined, loaded: number, dismissed: 
 
 export default function ActionQueue() {
   const navigate = useNavigate();
-  const { profile } = useAuth();
+  const { profile, role, deniedPages } = useAuth();
   const [data, setData] = useState<ActionGroups>({});
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -199,11 +202,13 @@ export default function ActionQueue() {
   const [taskModal, setTaskModal] = useState<{ open: boolean; entityType: LinkedEntityType; entityId: string; title: string; priority: 'high' | 'medium' }>({
     open: false, entityType: 'delivery', entityId: '', title: '', priority: 'medium',
   });
-  const [dismissed, setDismissed] = useState<Set<string>>(() => {
+  const [dismissed, setDismissed] = useState<Map<string, string | null>>(() => {
     try {
       const stored = sessionStorage.getItem('crx-aq-dismissed');
-      return stored ? new Set(JSON.parse(stored)) : new Set();
-    } catch { return new Set(); }
+      const entries: (string | [string, string | null])[] = stored ? JSON.parse(stored) : [];
+      // Earlier sessions stored only IDs. Keep those rows dismissed too.
+      return new Map(entries.map(entry => typeof entry === 'string' ? [entry, null] : entry));
+    } catch { return new Map(); }
   });
 
   const fetchData = useCallback(async () => {
@@ -233,10 +238,10 @@ export default function ActionQueue() {
     setExpanded((prev) => ({ ...prev, [key]: prev[key] === false }));
   }, []);
 
-  const dismissItem = useCallback((itemId: string) => {
+  const dismissItem = useCallback((itemId: string, categoryKey: string) => {
     setDismissed((prev) => {
-      const next = new Set(prev);
-      next.add(itemId);
+      const next = new Map(prev);
+      next.set(itemId, categoryKey);
       try { sessionStorage.setItem('crx-aq-dismissed', JSON.stringify([...next])); } catch { /* ignore */ }
       return next;
     });
@@ -275,12 +280,15 @@ export default function ActionQueue() {
     );
   }
 
+  const dismissedCategories = new Set(dismissed.values());
   const visibleCategories = CATEGORIES
     .map((cat) => {
       const loaded = data[cat.key] || [];
       const items = loaded.filter((item) => !dismissed.has(item.id));
-      const { count, atLeast } = groupCount(counts[cat.key], loaded.length, loaded.length - items.length);
-      return { ...cat, items, count, plus: atLeast ? '+' : '' };
+      const dismissedCount = loaded.length - items.length;
+      const { count, atLeast } = groupCount(counts[cat.key], loaded.length, dismissedCount);
+      const hasDismissedItems = dismissedCount > 0 || dismissedCategories.has(cat.key);
+      return { ...cat, items, count, hasDismissedItems, plus: atLeast ? '+' : '' };
     })
     .filter((cat) => cat.items.length > 0 || cat.count > 0 || cat.plus);
 
@@ -358,7 +366,7 @@ export default function ActionQueue() {
                           <ListTodo className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          onClick={(e) => { e.stopPropagation(); dismissItem(item.id); }}
+                          onClick={(e) => { e.stopPropagation(); dismissItem(item.id, cat.key); }}
                           className="shrink-0 text-xs px-2 py-2 rounded text-secondary hover:text-gray-600 hover:bg-white/80"
                           aria-label="Dismiss for today"
                         >
@@ -370,6 +378,14 @@ export default function ActionQueue() {
                       <div className={`text-center text-xs font-medium ${cat.iconColor} py-2`}>
                         {moreCount > 0 ? `${cat.plus ? `${moreCount}+` : `+${moreCount}`} more items` : 'More items may be available'}
                       </div>
+                    )}
+                    {cat.listPage && hasPageAccess(role, deniedPages, cat.listPage.key) && (
+                      <Link
+                        to={cat.listPage.path}
+                        className={`block px-3 py-2 text-center text-xs font-medium underline ${cat.textColor} hover:bg-white/50 focus-visible:outline-2 focus-visible:-outline-offset-2`}
+                      >
+                        View all{cat.hasDismissedItems ? ' (including dismissed)' : ''}: {cat.label}
+                      </Link>
                     )}
                   </div>
                 )}

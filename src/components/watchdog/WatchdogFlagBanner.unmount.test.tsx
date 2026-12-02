@@ -26,7 +26,8 @@
  * the setState never runs, so there is nothing to throw.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, act } from '@testing-library/react';
+import { render, act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { ToastProvider } from '../ui/Toast';
 
 const rpc = vi.fn();
 
@@ -46,6 +47,45 @@ vi.mock('../../hooks/useIdempotencyKey', () => ({
 }));
 
 import WatchdogFlagBanner from './WatchdogFlagBanner';
+
+it.each([{ jobId: 'job-1' }, { invoiceId: 'invoice-1' }])('shows a failed dismissal and permits retry for %j', async (scope) => {
+  const dismiss = vi.fn()
+    .mockResolvedValueOnce({ data: null, error: new Error('Offline') })
+    .mockResolvedValueOnce({ data: { success: true }, error: null });
+  const read = vi.fn()
+    .mockResolvedValueOnce({ data: [{ id: 'flag-1', flag_type: 'acre_divergence', message: 'Check acres' }], error: null })
+    .mockResolvedValueOnce({ data: [], error: null });
+  rpc.mockImplementation((name: string) => name === 'dismiss_watchdog_flag' ? dismiss() : read());
+  render(<ToastProvider><WatchdogFlagBanner {...scope} /></ToastProvider>);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Dismiss' }));
+  const retry = screen.getByRole('button', { name: 'Looks fine' });
+  fireEvent.click(retry);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm the flag was dismissed. Try again.');
+  expect(screen.getByText('Check acres')).toBeInTheDocument();
+  expect(retry).toBeEnabled();
+  expect(read).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.queryByText('Check acres')).not.toBeInTheDocument());
+  expect(dismiss).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a flag available for retry after a failed dismissal outside ToastProvider', async () => {
+  const dismiss = vi.fn().mockResolvedValue({ data: null, error: new Error('Offline') });
+  rpc.mockImplementation((name: string) => name === 'dismiss_watchdog_flag'
+    ? dismiss()
+    : Promise.resolve({ data: [{ id: 'flag-1', flag_type: 'acre_divergence', message: 'Check acres' }], error: null }));
+  render(<WatchdogFlagBanner jobId="job-1" />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Dismiss' }));
+  const retry = screen.getByRole('button', { name: 'Looks fine' });
+  fireEvent.click(retry);
+
+  await waitFor(() => expect(retry).toBeEnabled());
+  expect(dismiss).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('Check acres')).toBeInTheDocument();
+});
 
 describe('WatchdogFlagBanner — a load that outlives the component', () => {
   let windowDescriptor: PropertyDescriptor | undefined;

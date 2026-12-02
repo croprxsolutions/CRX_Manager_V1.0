@@ -14,6 +14,7 @@ import { logActivity } from '../../lib/activityLogger';
 import { useAuth } from '../../contexts/AuthContext';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { Sentry } from '../../lib/sentry';
+import { useToast } from '../ui/Toast';
 import type {
   WatchdogFlag,
   WatchdogFlagType,
@@ -189,6 +190,7 @@ interface FlagItemProps {
 }
 
 function FlagItem({ flag, profileId, onDismissed }: FlagItemProps) {
+  const { toast } = useToast();
   const [pending, setPending]     = useState(false);
   const [dismissing, setDismissing] = useState(false);
   const dismissIdem = useIdempotencyKey('dismiss_watchdog_flag', profileId ?? 'anon');
@@ -233,10 +235,11 @@ function FlagItem({ flag, profileId, onDismissed }: FlagItemProps) {
       Sentry.captureException(err, {
         tags: { component: 'WatchdogFlagBanner', action: 'dismiss' },
       });
+      if (mounted.current) toast('error', 'Could not confirm the flag was dismissed. Try again.');
     } finally {
       if (mounted.current) setDismissing(false);
     }
-  }, [flag, profileId, dismissIdem, onDismissed]);
+  }, [flag, profileId, dismissIdem, onDismissed, toast]);
 
   return (
     <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">

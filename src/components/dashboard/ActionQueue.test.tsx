@@ -5,6 +5,9 @@ import ActionQueue from './ActionQueue';
 
 const mockRpc = vi.fn();
 const mockNavigate = vi.fn();
+const auth = { role: 'admin', deniedPages: [] as string[] };
+
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => auth }));
 
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -24,6 +27,8 @@ describe('ActionQueue', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
+    auth.role = 'admin';
+    auth.deniedPages = [];
   });
 
   it('shows loading skeleton initially', () => {
@@ -31,6 +36,59 @@ describe('ActionQueue', () => {
     renderQueue();
     expect(screen.getByText('Action Queue')).toBeInTheDocument();
     expect(document.querySelectorAll('.animate-pulse').length).toBeGreaterThan(0);
+  });
+
+  it('offers full filtered lists only for queue sources with matching destinations', async () => {
+    mockRpc.mockResolvedValue({
+      data: {
+        counts: {
+          due_today_not_started: 17, unassigned_jobs: 12, overdue_invoices: 8, cancelled_posted: 8,
+          overdue_deliveries: 8, low_stock: 8, expiring_quotes: 8, unassigned_deliveries: 8, unbilled_deliveries: 8,
+        },
+      },
+      error: null,
+    });
+    renderQueue();
+
+    expect(await screen.findByRole('link', { name: 'View all: Unassigned Jobs' }))
+      .toHaveAttribute('href', '/jobs?needsDispatch=1');
+    expect(screen.getByText('Due today — not started (17)')).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /view all/i })).toHaveLength(1);
+  });
+
+  it('omits the full-list link when the destination page is denied', async () => {
+    auth.role = 'sales_rep';
+    auth.deniedPages = ['jobs'];
+    mockRpc.mockResolvedValue({ data: { counts: { unassigned_jobs: 12, due_today_not_started: 17 } }, error: null });
+    renderQueue();
+
+    expect(await screen.findByText('Unassigned Jobs (12)')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /view all.*unassigned jobs/i })).not.toBeInTheDocument();
+  });
+
+  it('adds the dismissed label only after dismissing a job in the linked group', async () => {
+    sessionStorage.setItem('crx-aq-dismissed', JSON.stringify(['inv-1']));
+    mockRpc.mockResolvedValue({
+      data: {
+        overdue_invoices: [{ id: 'inv-1', primary_text: 'INV-001' }],
+        unassigned_jobs: [{ id: 'job-1', primary_text: 'JOB-001' }],
+        counts: { unassigned_jobs: 12 },
+      },
+      error: null,
+    });
+    const { unmount } = renderQueue();
+
+    expect(await screen.findByRole('link', { name: 'View all: Unassigned Jobs' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss for today' }));
+    expect(screen.getByRole('button', { name: 'Unassigned Jobs (11)' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View all (including dismissed): Unassigned Jobs' }))
+      .toHaveAttribute('href', '/jobs?needsDispatch=1');
+
+    unmount();
+    mockRpc.mockResolvedValue({ data: { counts: { unassigned_jobs: 12 } }, error: null });
+    renderQueue();
+    expect(await screen.findByRole('link', { name: 'View all (including dismissed): Unassigned Jobs' }))
+      .toBeInTheDocument();
   });
 
   it('shows All Clear when no items', async () => {

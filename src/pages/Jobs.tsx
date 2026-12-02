@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Plus, Download, FileText, Trash2, ChevronDown, ChevronRight, Tag, Tags, Search, SlidersHorizontal, Users, Layers, Pencil, Settings2, Truck, FlaskConical, ClipboardList, PackageOpen, Beaker, Printer, Map as MapIcon } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -236,6 +236,7 @@ function OverflowChips({ items, expanded, onToggle, jobId, field }: {
 
 export default function Jobs() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { toast } = useToast();
   const { role, profile } = useAuth();
   // edit_jobs lets only an admin delete a completed job; a rep is never offered one, and no other role may delete.
@@ -852,7 +853,7 @@ export default function Jobs() {
   // filter (not plumbed into the shared JobFilters/jobFilters.ts facts system,
   // to keep this change additive and low-risk). Off by default. Declared before
   // clearAll, which resets it.
-  const [needsDispatchOnly, setNeedsDispatchOnly] = useState(false);
+  const [needsDispatchOnly, setNeedsDispatchOnly] = useState(() => searchParams.get('needsDispatch') === '1');
 
   // CLEAR ALL: reset BOTH draft and applied back to empty (criterion #3).
   const clearAll = useCallback(() => {

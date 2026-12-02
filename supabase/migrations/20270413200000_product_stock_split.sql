@@ -223,12 +223,12 @@ BEGIN
   SELECT * INTO v_tgt_hist FROM public._product_stock_split_history(p_target);
   v_stock := (SELECT COALESCE(SUM(quantity_available), 0) FROM public.inventory WHERE product_id = p_source);
   IF abs(v_stock - v_hist.total) > 0.01 THEN
-    RAISE EXCEPTION 'STOCK_SPLIT_HISTORY_MISMATCH: "%"''s stock (%) does not match its history (%); count it first',
+    RAISE EXCEPTION 'STOCK_SPLIT_HISTORY_MISMATCH: "%"''s stock (%) does not match its history (%); a stock count cannot fix this, so ask an admin to correct its stock history first',
       s.product_name, trim_scale(v_stock), trim_scale(v_hist.total);
   END IF;
   v_stock := (SELECT COALESCE(SUM(quantity_available), 0) FROM public.inventory WHERE product_id = p_target);
   IF abs(v_stock - v_tgt_hist.total) > 0.01 THEN
-    RAISE EXCEPTION 'STOCK_SPLIT_HISTORY_MISMATCH: "%"''s stock (%) does not match its history (%); count it first',
+    RAISE EXCEPTION 'STOCK_SPLIT_HISTORY_MISMATCH: "%"''s stock (%) does not match its history (%); a stock count cannot fix this, so ask an admin to correct its stock history first',
       t.product_name, trim_scale(v_stock), trim_scale(v_tgt_hist.total);
   END IF;
 
@@ -389,11 +389,12 @@ BEGIN
   RETURNING id INTO v_in;
   INSERT INTO public.product_stock_splits (source_product_id, target_product_id, containers, quantity, stock_unit,
     lot_number, reason, source_before, source_after, target_before, target_after, out_transaction_id,
-    in_transaction_id, idempotency_key, request_fingerprint, performed_by)
+    in_transaction_id, idempotency_key, request_fingerprint, performed_by, created_at)
   VALUES (p_source_product_id, p_target_product_id, p_containers, v_qty, v_unit, v_lot, v_reason,
     (v_now->>'source_before')::numeric, (v_now->>'source_after')::numeric,
     (v_now->>'target_before')::numeric, (v_now->>'target_after')::numeric,
-    v_out, v_in, p_idempotency_key, v_fp, v_actor)
+    -- Stamped after the stock-row locks, so it is later than any receipt or return those locks waited for.
+    v_out, v_in, p_idempotency_key, v_fp, v_actor, clock_timestamp())
   RETURNING * INTO v_row;
 
   IF (SELECT quantity_available FROM public.inventory WHERE product_id = p_source_product_id AND location = 'Main Warehouse')
@@ -413,5 +414,81 @@ $function$;
 ALTER FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 GRANT EXECUTE ON FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text) TO authenticated;
+
+-- ---------------------------------------------------------------------------------------------
+-- Split back before undoing a receipt or a received return (Mason, 2026-12-02, Sol round 4)
+-- ---------------------------------------------------------------------------------------------
+-- A split does not record which receipt's units it moved, so taking a receipt or a received return back off a
+-- product is refused while any stock split OUT of that product since the stock came in is still on another product
+-- (moved there less moved back, per other product). Splitting it back clears the refusal. Both callers already hold
+-- the product's Main Warehouse stock row; locking it here also covers a raw delete, so a split cannot slip in between.
+
+-- NULL when nothing split out of the product since p_since is still elsewhere; otherwise what is still out, for the message.
+CREATE FUNCTION public._product_stock_split_still_out(p_product_id uuid, p_since timestamptz) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+  SELECT format('%s %s of "%s" was split to "%s"', trim_scale(sum(m.qty)), max(m.unit), max(src.product_name), o.product_name)
+    FROM (SELECT target_product_id AS other, quantity AS qty, stock_unit AS unit FROM public.product_stock_splits
+           WHERE source_product_id = p_product_id AND created_at >= p_since
+          UNION ALL
+          SELECT source_product_id, -quantity, stock_unit FROM public.product_stock_splits
+           WHERE target_product_id = p_product_id AND created_at >= p_since) m
+    JOIN public.products o ON o.id = m.other
+    JOIN public.products src ON src.id = p_product_id
+   GROUP BY o.id, o.product_name
+  HAVING sum(m.qty) > 0
+   ORDER BY o.product_name, o.id
+   LIMIT 1;
+$function$;
+ALTER FUNCTION public._product_stock_split_still_out(uuid, timestamptz) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._product_stock_split_still_out(uuid, timestamptz) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+
+-- Receipt reversal deletes the receiving record (reverse_receiving_record, or a raw delete through its delete trigger).
+CREATE FUNCTION public._product_stock_split_guard_receipt_reversal() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+DECLARE
+  v_out text;
+BEGIN
+  IF OLD.storage_location = 'Main Warehouse' THEN
+    PERFORM 1 FROM public.inventory WHERE product_id = OLD.product_id AND location = 'Main Warehouse' FOR UPDATE;
+    -- The earlier of the two times, so a back-dated receipt never hides a split.
+    v_out := public._product_stock_split_still_out(OLD.product_id, LEAST(OLD.received_at, OLD.created_at));
+    IF v_out IS NOT NULL THEN
+      RAISE EXCEPTION 'STOCK_SPLIT_REVERSE_FIRST: % after this receipt; split it back first, then reverse the receipt', v_out;
+    END IF;
+  END IF;
+  RETURN OLD;
+END;
+$function$;
+ALTER FUNCTION public._product_stock_split_guard_receipt_reversal() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._product_stock_split_guard_receipt_reversal() FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+CREATE TRIGGER product_stock_split_guard_receipt_reversal
+  BEFORE DELETE ON public.receiving_records
+  FOR EACH ROW EXECUTE FUNCTION public._product_stock_split_guard_receipt_reversal();
+
+-- Cancelling a received return takes its restocked items back off Main Warehouse (cancel_return), then sets the status.
+CREATE FUNCTION public._product_stock_split_guard_return_cancel() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+DECLARE
+  v_product uuid;
+  v_out text;
+BEGIN
+  FOR v_product IN SELECT DISTINCT ri.product_id FROM public.return_items ri
+                    WHERE ri.return_id = OLD.id AND ri.restocked AND ri.product_id IS NOT NULL
+                    ORDER BY ri.product_id LOOP
+    PERFORM 1 FROM public.inventory WHERE product_id = v_product AND location = 'Main Warehouse' FOR UPDATE;
+    v_out := public._product_stock_split_still_out(v_product, COALESCE(OLD.received_at, '-infinity'::timestamptz));
+    IF v_out IS NOT NULL THEN
+      RAISE EXCEPTION 'STOCK_SPLIT_REVERSE_FIRST: % after this return was received; split it back first, then cancel the return', v_out;
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END;
+$function$;
+ALTER FUNCTION public._product_stock_split_guard_return_cancel() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._product_stock_split_guard_return_cancel() FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+CREATE TRIGGER product_stock_split_guard_return_cancel
+  BEFORE UPDATE OF status ON public.returns
+  FOR EACH ROW WHEN (OLD.status = 'received' AND NEW.status = 'cancelled')
+  EXECUTE FUNCTION public._product_stock_split_guard_return_cancel();
 
 NOTIFY pgrst, 'reload schema';

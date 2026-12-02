@@ -21,7 +21,8 @@ const sweep = read('../db-invariant-sweeps/predicates/stock-matches-history.sql'
 const objects = `SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN (
   'preview_product_stock_split', 'split_product_stock', 'refuse_product_stock_split_mutation',
   '_product_stock_split_actor', '_product_stock_split_brands', '_product_stock_split_pair_refusal',
-  '_product_stock_split_history', '_product_stock_split_preview', '_product_stock_split_receipt')`;
+  '_product_stock_split_history', '_product_stock_split_preview', '_product_stock_split_receipt',
+  '_product_stock_split_still_out', '_product_stock_split_guard_receipt_reversal', '_product_stock_split_guard_return_cancel')`;
 const apply = () => psql('BEGIN;\n' + sql + '\nCOMMIT;');
 const signedIn = (uid) => `SET LOCAL ROLE authenticated;
   SELECT set_config('request.jwt.claim.sub', '${uid}', true);
@@ -45,7 +46,7 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 function racePair(tag) {
   psql(`BEGIN; ${signedIn(USERS.admin)}
   DO $seed$
-  DECLARE v jsonb; a uuid; b uuid; po uuid; line uuid;
+  DECLARE v jsonb; a uuid; b uuid;
   BEGIN
     v := public.create_product_with_parent(jsonb_build_object('name','Race A ${tag}','product_form','liquid','category','Herbicide'),
       jsonb_build_object('product_name','Race A ${tag} 2.5 gal','sku','RACE-A-${tag}','inventory_unit','Gal','container_size',2.5,
@@ -58,17 +59,31 @@ function racePair(tag) {
         'container_unit','Gal','container_type','Jug'), '${tag}-b');
     b := (v->>'product_id')::uuid;
     PERFORM public.upsert_parent_brand((v->>'parent_id')::uuid, b, 'Player', '100-1', 'Invented', true, NULL, NULL, p_idempotency_key => '${tag}-bb1');
-    po := (public.save_purchase_order(NULL, jsonb_build_object('vendor','Invented Race Vendor ${tag}','status','draft'),
-      jsonb_build_array(jsonb_build_object('product_id',a,'product_name','Race A ${tag} 2.5 gal','quantity_ordered',100,
-        'unit_cost_cents',1000,'unit_size','Gal')), '${USERS.admin}', '${tag}-po')->>'po_id')::uuid;
-    PERFORM public.submit_purchase_order(po, '${USERS.admin}', '${tag}-submit');
-    SELECT id INTO STRICT line FROM public.purchase_order_items WHERE purchase_order_id = po;
-    PERFORM public.receive_po_items_with_excess_notice(jsonb_build_array(jsonb_build_object('po_item_id',line,'quantity',100,
-      'storage_location','Main Warehouse','condition','good')), '${USERS.admin}', '${tag}-receive', false);
   END $seed$;
   COMMIT;`);
   const id = (k) => scalar(`SELECT id FROM public.products WHERE sku = 'RACE-${k}-${tag}'`);
-  return { a: id('A'), b: id('B') };
+  const pair = { a: id('A'), b: id('B') };
+  receive(pair.a, 100, tag);
+  return pair;
+}
+
+/** Receives `qty` Gal of `product` at Main Warehouse through a submitted PO; returns the receiving record id. */
+function receive(product, qty, tag) {
+  psql(`BEGIN; ${signedIn(USERS.admin)}
+  DO $receive$
+  DECLARE po uuid; line uuid;
+  BEGIN
+    po := (public.save_purchase_order(NULL, jsonb_build_object('vendor','Invented Race Vendor ${tag}','status','draft'),
+      jsonb_build_array(jsonb_build_object('product_id','${product}'::uuid,'product_name','Race ${tag}','quantity_ordered',${qty},
+        'unit_cost_cents',1000,'unit_size','Gal')), '${USERS.admin}', '${tag}-po')->>'po_id')::uuid;
+    PERFORM public.submit_purchase_order(po, '${USERS.admin}', '${tag}-submit');
+    SELECT id INTO STRICT line FROM public.purchase_order_items WHERE purchase_order_id = po;
+    PERFORM public.receive_po_items_with_excess_notice(jsonb_build_array(jsonb_build_object('po_item_id',line,'quantity',${qty},
+      'storage_location','Main Warehouse','condition','good')), '${USERS.admin}', '${tag}-receive', false);
+  END $receive$;
+  COMMIT;`);
+  return scalar(`SELECT rr.id FROM public.receiving_records rr JOIN public.purchase_orders po ON po.id = rr.purchase_order_id
+    WHERE po.vendor = 'Invented Race Vendor ${tag}'`);
 }
 
 try {
@@ -78,7 +93,7 @@ try {
   const customer = scalar(`SELECT id FROM public.customers WHERE farm_name = 'Invented Race Farm'`);
 
   apply();
-  assert.equal(scalar(objects), '9');
+  assert.equal(scalar(objects), '12');
   assert.equal(scalar(`SELECT count(*) FROM pg_proc WHERE oid IN ('public.preview_product_stock_split(uuid,uuid,integer)'::regprocedure,
       'public.split_product_stock(uuid,uuid,integer,text,text,jsonb,text)'::regprocedure)
     AND prosecdef AND proconfig @> ARRAY['search_path=public, pg_temp']
@@ -98,7 +113,7 @@ try {
   assert.equal(scalar(objects), '0');
   assert.equal(scalar(`SELECT to_regclass('public.product_stock_splits') IS NULL`), 't');
   apply();
-  assert.equal(scalar(objects), '9');
+  assert.equal(scalar(objects), '12');
   console.log('[split] reverse and re-apply pass');
 
   // Race 1: the split holds A's stock row; a hold for 10 waits, then finds no free stock left.
@@ -154,12 +169,97 @@ try {
   assert.equal(scalar(`SELECT count(*) FROM public.product_stock_splits WHERE idempotency_key = 'race-3-same'`), '1');
   console.log('[split] double-submit pass');
 
+  // Sol round 4: taking a receipt or a received return back is refused while stock split out of the product since
+  // then is still on another product; splitting it back clears it. Each step commits on its own.
+  const asAdmin = (body) => psql(`BEGIN; ${signedIn(USERS.admin)} ${body} COMMIT;`, { allowFailure: true });
+  const split = (from, to, n, key) => {
+    const res = asAdmin(`SELECT public.split_product_stock('${from}', '${to}', ${n}, NULL, 'proof',
+      public.preview_product_stock_split('${from}', '${to}', ${n}), '${key}');`);
+    assert.equal(res.status, 0, res.stderr);
+  };
+  const stock = (id) => scalar(`SELECT trim_scale(COALESCE(sum(quantity_available), 0)) FROM public.inventory WHERE product_id = '${id}'`);
+  const reverseReceipt = (rec, key) => asAdmin(`SELECT public.reverse_receiving_record('${rec}', 'sent back to supplier', '${USERS.admin}', '${key}');`);
+  const receipts = (rec) => scalar(`SELECT count(*) FROM public.receiving_records WHERE id = '${rec}'`);
+
+  // No split: the receipt reverses as before.
+  p = racePair('rn');
+  let rec = scalar(`SELECT id FROM public.receiving_records WHERE product_id = '${p.a}'`);
+  let res = reverseReceipt(rec, 'rn-reverse');
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual([stock(p.a), receipts(rec)], ['0', '0']);
+
+  // Split 40 of the receipt to B: reversing (and a raw delete) is refused, nothing moves; split back, then it reverses.
+  p = racePair('rv');
+  rec = scalar(`SELECT id FROM public.receiving_records WHERE product_id = '${p.a}'`);
+  split(p.a, p.b, 16, 'rv-split');
+  res = reverseReceipt(rec, 'rv-reverse-1');
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST: 40 Gal of "Race A rv 2\.5 gal" was split to "Race B rv 2\.5 gal" after this receipt/, res.stderr);
+  res = psql(`DELETE FROM public.receiving_records WHERE id = '${rec}';`, { allowFailure: true });
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST/, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), receipts(rec)], ['60', '40', '1']);
+  split(p.b, p.a, 8, 'rv-back-half');
+  res = reverseReceipt(rec, 'rv-reverse-2');
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST: 20 Gal/, res.stderr);
+  split(p.b, p.a, 8, 'rv-back-rest');
+  res = reverseReceipt(rec, 'rv-reverse-3');
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), receipts(rec)], ['0', '0', '0']);
+
+  // A split made before a later receipt does not block that receipt; the earlier receipt stays blocked.
+  p = racePair('rt');
+  const earlier = scalar(`SELECT id FROM public.receiving_records WHERE product_id = '${p.a}'`);
+  split(p.a, p.b, 16, 'rt-split');
+  const later = receive(p.a, 20, 'rt2');
+  res = reverseReceipt(later, 'rt-reverse-later');
+  assert.equal(res.status, 0, res.stderr);
+  res = reverseReceipt(earlier, 'rt-reverse-earlier');
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST/, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b)], ['60', '40']);
+
+  // A received return of 40 restocked on A (seeded as receive_return leaves it), then cancelled through cancel_return.
+  const receivedReturn = (product, tag) => {
+    const ret = scalar(`SELECT gen_random_uuid()`);
+    psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      INSERT INTO public.orders (id, order_number, customer_id) VALUES ('${ret}', 'PROOF-${tag}', '${customer}');
+      INSERT INTO public.returns (id, return_number, customer_id, order_id, reason, status, requested_by, received_by, received_at)
+        VALUES ('${ret}', 'RET-PROOF-${tag}', '${customer}', '${ret}', 'overstock', 'received', '${USERS.admin}', '${USERS.admin}', now());
+      INSERT INTO public.return_items (return_id, product_id, product_name, quantity, condition, restocked, restocked_quantity)
+        VALUES ('${ret}', '${product}', 'Race ${tag}', 40, 'unopened', true, 40);
+      UPDATE public.inventory SET quantity_available = quantity_available + 40 WHERE product_id = '${product}' AND location = 'Main Warehouse';
+      INSERT INTO public.inventory_transactions (product_id, transaction_type, quantity, to_location, performed_by, notes)
+        VALUES ('${product}', 'returned', 40, 'Main Warehouse', '${USERS.admin}', 'proof return restock');
+      COMMIT;`);
+    return ret;
+  };
+  const cancelReturn = (ret, key) => asAdmin(`SELECT public.cancel_return('${ret}', 'customer took it back', '${USERS.admin}', '${key}');`);
+  const returnStatus = (ret) => scalar(`SELECT status FROM public.returns WHERE id = '${ret}'`);
+
+  // No split: the return cancels as before.
+  p = racePair('cn');
+  let ret = receivedReturn(p.a, 'cn');
+  res = cancelReturn(ret, 'cn-cancel');
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual([stock(p.a), returnStatus(ret)], ['100', 'cancelled']);
+
+  // Split the 40 to B: cancelling is refused although A still has 100 on hand; split back, then it cancels.
+  p = racePair('cv');
+  ret = receivedReturn(p.a, 'cv');
+  split(p.a, p.b, 16, 'cv-split');
+  res = cancelReturn(ret, 'cv-cancel-1');
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST: 40 Gal of "Race A cv 2\.5 gal" was split to "Race B cv 2\.5 gal" after this return was received/, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), returnStatus(ret)], ['100', '40', 'received']);
+  split(p.b, p.a, 16, 'cv-back');
+  res = cancelReturn(ret, 'cv-cancel-2');
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), returnStatus(ret)], ['100', '0', 'cancelled']);
+  console.log('[split] receipt reversal and return cancel after a split pass');
+
   // The real stock-matches-history sweep finds nothing; reverse now refuses (splits exist).
   assert.equal(scalar(`SELECT count(*) FROM (${sweep}) s`), '0');
   const refused = psql('BEGIN;\n' + reverse + '\nCOMMIT;', { allowFailure: true });
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /PRODUCT_STOCK_SPLITS_EXIST/);
-  assert.equal(scalar(objects), '9');
+  assert.equal(scalar(objects), '12');
   console.log('PRODUCT_STOCK_SPLIT_PROOF_PASS');
 } finally {
   if (!process.env.KEEP_CONTAINER) removeContainer();

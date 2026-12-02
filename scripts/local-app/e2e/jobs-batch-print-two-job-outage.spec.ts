@@ -370,7 +370,8 @@ test('two selected office jobs preserve stops and hazards during a Mapbox static
       if (seeded) removeJobs(fixture.jobs);
     } catch (error) {
       checks.push('| Synthetic fixture cleanup | FAIL | See the local SQL error in the Playwright output. |');
-      throw error;
+      // A soft assertion fails the test without throwing from finally (no-unsafe-finally).
+      expect.soft(error, 'Synthetic fixture cleanup').toBeUndefined();
     } finally {
       const evidence = [
         '# Two-job Mapbox outage batch print',

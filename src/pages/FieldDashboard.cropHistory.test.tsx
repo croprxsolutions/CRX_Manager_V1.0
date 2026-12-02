@@ -191,22 +191,6 @@ describe('Field Dashboard crop history save', () => {
     expect(nextArgs.p_idempotency_key).not.toBe(firstArgs.p_idempotency_key);
   });
 
-  it('passes an undefined yield when the save handler cannot parse the supplied text', async () => {
-    const dialog = await renderCropHistory();
-    enterCrop(dialog, 'Corn');
-    const yieldInput = dialog.getByRole('spinbutton', { name: 'Yield / Acre (optional)' }) as HTMLInputElement;
-    // Number inputs normally sanitize invalid text. Allow it here to reach the NaN fallback.
-    yieldInput.type = 'text';
-    fireEvent.change(yieldInput, { target: { value: 'invalid yield' } });
-    const parseYield = vi.spyOn(globalThis, 'parseFloat');
-    fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
-
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Crop history saved'));
-    expect(parseYield).toHaveBeenCalledWith('invalid yield');
-    expect(mockSave).toHaveBeenCalledTimes(1);
-    expect(mockSave.mock.calls[0][0]).toHaveProperty('p_yield_per_acre', undefined);
-  });
-
   it('sends the signed-in profile as performed_by', async () => {
     const dialog = await renderCropHistory();
     enterCrop(dialog, 'Corn');

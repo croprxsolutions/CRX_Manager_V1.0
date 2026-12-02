@@ -315,7 +315,6 @@ function FieldSetupPage() {
   // Keep the unsaved placement visible even when saved symbols are filtered.
   const obstaclesForMap = markersReady && editor.preview ? [...visibleMarkers, editor.preview] : visibleMarkers;
 
-  const handleMapLoad = useCallback(() => setMarkerMapReady(true), []);
   useEffect(() => {
     // Reloading the saved field replaces the map with a loading skeleton.
     if (loading) setMarkerMapReady(false);
@@ -1691,7 +1690,7 @@ function FieldSetupPage() {
               showFollowMe
               followMePaused={mapSearchFocused || isBoundaryDrawing || measuring || editor.placing || adoptCsbMode}
               showLayerToggle
-              onMapLoad={handleMapLoad}
+              onReadyChange={setMarkerMapReady}
               onMapMoveEnd={handleMapMoveEnd}
               onMapClick={handleMapClick}
               className={`h-[400px] w-full ${isBoundaryDrawing ? 'crx-field-setup-drawing' : ''} ${editor.placing || adoptCsbMode || measuring ? 'cursor-crosshair' : ''}`}

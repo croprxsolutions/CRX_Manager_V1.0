@@ -30,13 +30,13 @@ vi.mock('../../hooks/useFieldMarkers', () => ({
   }),
 }));
 vi.mock('./CRXMap', () => ({
-  default: function MockMap({ children, onMapLoad }: CRXMapProps) {
+  default: function MockMap({ children, onMapLoad, onReadyChange }: CRXMapProps) {
     useEffect(() => {
-      if (mapLoads) onMapLoad?.(mockMap);
-    }, [onMapLoad]);
+      if (mapLoads) { onMapLoad?.(mockMap); onReadyChange?.(true); }
+    }, [onMapLoad, onReadyChange]);
     return (
       <div>
-        <button type="button" onClick={() => onMapLoad?.(mockMap)}>Finish mock map load</button>
+        <button type="button" onClick={() => { onMapLoad?.(mockMap); onReadyChange?.(true); }}>Finish mock map load</button>
         {children}
       </div>
     );

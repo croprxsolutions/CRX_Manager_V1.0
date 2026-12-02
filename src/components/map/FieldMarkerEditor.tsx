@@ -5,14 +5,22 @@ import Button from '../ui/Button';
 import ConfirmModal from '../ui/ConfirmModal';
 import { MarkerKindSelect } from './FieldMarkerPanel';
 
+type MarkerEditor = ReturnType<typeof useFieldMarkerEditor>;
+
+/** Names the marker and its field, so a Delete tapped on the wrong row is caught in the dialog (#2654). */
+function deleteMessage(target: NonNullable<MarkerEditor['target']>, fieldName: string | undefined): string {
+  const note = target.label?.trim();
+  return `Delete ${fieldObstacleName(target)}${note ? ` “${note}”` : ''} from ${fieldName || 'this field'}? `
+    + 'The pin will be removed from this field’s maps and future printouts.';
+}
+
 export default function FieldMarkerEditor({ editor, fieldName, ready, unavailable }: {
-  editor: ReturnType<typeof useFieldMarkerEditor>;
+  editor: MarkerEditor;
   fieldName: string | undefined;
   ready: boolean;
   unavailable: boolean;
 }) {
   const { draft, placing, saving, target } = editor;
-  const note = target?.label?.trim();
   const focusForm = useCallback((form: HTMLFormElement | null) => {
     // On a phone the editor can open above the visible screen; bring it into view before focusing.
     form?.scrollIntoView?.({ block: 'nearest' });
@@ -51,7 +59,7 @@ export default function FieldMarkerEditor({ editor, fieldName, ready, unavailabl
       )}
       <ConfirmModal open={target !== null} onClose={editor.cancel} onConfirm={() => void editor.remove()}
         title="Delete field marker?"
-        message={target ? `Delete ${fieldObstacleName(target)}${note ? ` “${note}”` : ''} from ${fieldName || 'this field'}? The pin will be removed from this field’s maps and future printouts.` : ''}
+        message={target ? deleteMessage(target, fieldName) : ''}
         confirmLabel="Delete marker" loading={saving} />
     </>
   );

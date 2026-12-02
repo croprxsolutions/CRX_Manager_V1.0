@@ -109,13 +109,13 @@ vi.mock('../hooks/useUnsavedChanges', () => ({
 let mapLoads = true;
 const mockMap = {} as MapRef;
 vi.mock('../components/map/CRXMap', () => ({
-  default: function MockMap({ children, onMapClick, onMapLoad }: CRXMapProps) {
+  default: function MockMap({ children, onMapClick, onMapLoad, onReadyChange }: CRXMapProps) {
     useEffect(() => {
-      if (mapLoads) onMapLoad?.(mockMap);
-    }, [onMapLoad]);
+      if (mapLoads) { onMapLoad?.(mockMap); onReadyChange?.(true); }
+    }, [onMapLoad, onReadyChange]);
     return (
       <div>
-        <button type="button" onClick={() => onMapLoad?.(mockMap)}>Finish mock map load</button>
+        <button type="button" onClick={() => { onMapLoad?.(mockMap); onReadyChange?.(true); }}>Finish mock map load</button>
         <button type="button" onClick={() => onMapClick?.(-89.04, 39.16)}>Mock map click</button>
         {children}
       </div>

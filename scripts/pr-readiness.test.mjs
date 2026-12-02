@@ -32,10 +32,14 @@ const counts = checkCounts([
 assert.deepEqual(counts, { total: 6, pending: 2, bad: ["lint", "CodeRabbit"] });
 
 // A cancelled run does not count as bad when the same check passed on the head; alone, it does.
-const run = (name, conclusion, workflowName = "CI") => ({ __typename: "CheckRun", name, workflowName, status: "COMPLETED", conclusion });
+const run = (name, conclusion, workflowName = "CI", startedAt = conclusion === "CANCELLED" ? "2026-12-01T10:00:00Z" : "2026-12-01T11:00:00Z") =>
+  ({ __typename: "CheckRun", name, workflowName, startedAt, status: "COMPLETED", conclusion });
 assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: [] });
 assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("lint", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
 assert.deepEqual(checkCounts([run("build", "FAILURE"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
+// A cancel newer than the pass, or without a start time, still counts (Terra r2 HIGH).
+assert.deepEqual(checkCounts([run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z")]), { total: 2, pending: 0, bad: ["build"] });
+assert.deepEqual(checkCounts([run("build", "CANCELLED", "CI", null), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
 // Same check name in another workflow does not excuse it (Terra r1 MED).
 assert.deepEqual(checkCounts([run("build", "CANCELLED", "B"), run("build", "SUCCESS", "A")]), { total: 2, pending: 0, bad: ["build"] });
 

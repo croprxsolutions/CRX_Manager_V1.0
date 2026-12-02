@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 import { localSql } from './local-db';
 
 // Field marker save recovery: #2653 (refused save frees the slot), #2623 (discard a pending save
@@ -72,7 +72,7 @@ test('Field marker saves recover from refusals, lost receipts and dropped reads'
     });
 
     await test.step('#2623: a pending save whose receipt cannot be checked can be discarded', async () => {
-      const offline = (route: { abort: () => Promise<void> }) => route.abort('internetdisconnected');
+      const offline = (route: Route) => route.abort('internetdisconnected');
       await page.route('**/rest/v1/field_obstacles**', offline);
       await addMarker.click();
       await clickMap(page);

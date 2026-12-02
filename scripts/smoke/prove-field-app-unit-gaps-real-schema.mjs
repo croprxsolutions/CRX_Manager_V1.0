@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Run with Docker: node scripts/smoke/prove-field-app-unit-gaps-real-schema.mjs
 // Replays the checked-in schema and migrations in a network-disabled container.
-// Each save calls the public RPC as a signed-in admin and rolls back its invoice.
+// Each probe calls the public RPC as a signed-in admin and rolls back its invoices and receipts.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -23,6 +23,7 @@ const products = [
   { id: id('d2'), unit: 'MG', cost: 2, price: 3, qty: '28349.5247', costCents: 56699, saleCents: 85049 },
   { id: id('d3'), unit: 'Lb', cost: 1200, price: 2600, qty: '0.0625', costCents: 75, saleCents: 163 },
 ];
+let saveProbeNumber = 0;
 
 function seed(field, override = 'NULL') {
   // Store the product's own rate unit so the fixture passes the existing product guard before the fix.
@@ -47,12 +48,17 @@ function location(field) {
   return { field_id: field, map_number: 1, total_acres: 100, planted_acres: 100, applied_acres: 1, sort_order: 0 };
 }
 
-function save(field, chemical) {
+function saveCall(field, chemical) {
   const line = { description: 'Proof chemical', rate_per_acre: 1, sort_order: 0, ...chemical };
-  const call = `public.save_field_app_invoice(NULL,
+  const key = `proof-1933-save-${++saveProbeNumber}`;
+  return `public.save_field_app_invoice(NULL,
     jsonb_build_object('invoice_date', (now() AT TIME ZONE 'America/Chicago')::date, 'salesman_id', '${USERS.admin}'),
-    ${json([location(field)])}, ${json([line])}, '${USERS.admin}', NULL, 'proof-1933-save')`;
-  const observation = line.rate_per_acre === 0
+    ${json([location(field)])}, ${json([line])}, '${USERS.admin}', NULL, '${key}')`;
+}
+
+function save(field, chemical) {
+  const call = saveCall(field, chemical);
+  const observation = chemical.rate_per_acre === 0
     ? `SELECT count(*) INTO v FROM public.invoice_items WHERE invoice_id = (r->'invoice_ids'->>0)::uuid;`
     : `SELECT concat_ws('|', ii.quantity, coalesce(nullif(ii.unit_size, ''), '-'), ii.unit_price_cents, ii.extended_cents,
       ii.cost_cents, ii.total_applied, coalesce(nullif(ii.total_applied_unit, ''), '-'), i.total_cost_cents, i.total_amount_cents)
@@ -68,6 +74,21 @@ function save(field, chemical) {
 
 function productLine(product) {
   return { product_id: product.id, rate_unit: 'oz', unit_size: product.unit, cost_cents: product.cost, manual_override: false };
+}
+
+function assertDistinctSaves() {
+  const line = productLine(products[0]);
+  const first = saveCall(BILLED, line);
+  const second = saveCall(BILLED, { ...line, rate_per_acre: 2 });
+  // Keep both receipts in one transaction so a shared key would be observable.
+  const stored = attempt(USERS.admin, `
+    ${asUser(`r := ${first}; r2 := ${second};`)}
+    SELECT string_agg(concat_ws('|', quantity, extended_cents), '|' ORDER BY quantity) INTO v
+      FROM public.invoice_items
+     WHERE invoice_id IN ((r->'invoice_ids'->>0)::uuid, (r2->'invoice_ids'->>0)::uuid)
+       AND description = 'Proof chemical';`);
+  assert.equal(stored, 'ok|28.3495|11396|56.6990|22793',
+    'different rates save their own gram quantities and charges while both receipts exist');
 }
 
 function previewChemicalTotals() {
@@ -122,6 +143,7 @@ try {
   seed(BILLED);
   assert.equal(previewChemicalTotals(), 'ok|0|0|163', 'Preview omits the g and MG charges before the migration');
   compareSaves(BILLED);
+  assertDistinctSaves();
   assert.equal(previewChemicalTotals(), 'ok|0|0|163', 'Preview still omits the g and MG charges once Save bills them');
   assert.equal(save(BILLED, { ...productLine(products[1]), rate_per_acre: 3527.39599999 }),
     'ok|99999999.9997|MG|3|300000000|2|3527.3960|oz|200000000|300000000',
@@ -150,7 +172,7 @@ try {
     AND NOT has_function_privilege('authenticated', '${PRIVATE_CONVERTER}', 'EXECUTE')
     AND NOT has_function_privilege('service_role', '${PRIVATE_CONVERTER}', 'EXECUTE')`), 't',
   'the converter is private to the writer owner');
-  console.log('[current schema] Preview omissions, billed controls, sub-cent refusals, quantity limit, manual cost and private converter passed');
+  console.log('[current schema] Preview omissions, distinct billed saves, sub-cent refusals, quantity limit, manual cost and private converter passed');
 } finally {
   removeContainer();
 }

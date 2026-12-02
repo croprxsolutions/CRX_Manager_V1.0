@@ -56,10 +56,20 @@ describe('CRXMap loading spinner after a picture fallback', () => {
     expect(screen.queryByText('Loading map...')).toBeNull();
   });
 
+  it('reports the map usable after the fallback even with no load event (#2655 Add marker)', () => {
+    picture.value = fellBack;
+    styleLoaded.value = true;
+    const onReadyChange = vi.fn();
+    render(<CRXMap center={[-89, 40]} onReadyChange={onReadyChange} />);
+    expect(onReadyChange).toHaveBeenLastCalledWith(true);
+  });
+
   it('keeps the spinner when the map itself has not loaded', () => {
     picture.value = fellBack;
     styleLoaded.value = false;
-    render(<CRXMap center={[-89, 40]} />);
+    const onReadyChange = vi.fn();
+    render(<CRXMap center={[-89, 40]} onReadyChange={onReadyChange} />);
+    expect(onReadyChange).not.toHaveBeenCalledWith(true);
     expect(screen.getByText('Loading map...')).toBeInTheDocument();
   });
 

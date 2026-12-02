@@ -841,16 +841,21 @@ ${error.stack ?? ''}`)}`);
   // Corners tapped before drawing starts are lost; wait for the drawing prompt first.
   await expect(page.getByText(/Tap each corner of the field/)).toBeVisible();
   const { box: phoneMap } = await mapCanvas(page);
-  const phoneCenterX = phoneMap.x + phoneMap.width / 2;
-  // On a phone the drawing card covers the lower map, and a tap on the card is not a corner: stay above it,
-  // and right of the layer button.
-  const drawingCard = await page.getByText(/Tap each corner of the field/).boundingBox();
-  const lowestCorner = Math.min(phoneMap.y + phoneMap.height / 2, (drawingCard?.y ?? Infinity) - 20);
-  for (const point of [
-    { x: phoneCenterX - 15, y: lowestCorner - 80 },
-    { x: phoneCenterX + 60, y: lowestCorner - 80 },
-    { x: phoneCenterX + 60, y: lowestCorner },
-  ]) await page.mouse.click(point.x, point.y);
+  // On a phone the drawing card, picture notice, attribution and buttons cover much of the map, and a tap
+  // on any of them is not a corner. Find three spots where the map itself is on top.
+  const phoneCorners = await page.evaluate(({ x, y, width, height }) => {
+    const canvas = document.querySelector('.maplibregl-canvas');
+    const clear = ([px, py]: number[]) => document.elementFromPoint(px, py) === canvas;
+    for (let top = y + 10; top + 60 < y + height - 10; top += 10) {
+      for (let left = x + 10; left + 75 < x + width - 10; left += 10) {
+        const points = [[left, top], [left + 75, top], [left + 75, top + 60]];
+        if (points.every(clear)) return points.map(([px, py]) => ({ x: px, y: py }));
+      }
+    }
+    return null;
+  }, phoneMap);
+  expect(phoneCorners, 'no clear map area for three phone corners').not.toBeNull();
+  for (const point of phoneCorners ?? []) await page.mouse.click(point.x, point.y);
   await expect(page.getByText(/(?:[3-9]|\d{2,}) corners placed/)).toBeVisible();
   await page.locator('.crx-map-locate-control').scrollIntoViewIfNeeded();
   await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText(

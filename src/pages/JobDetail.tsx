@@ -54,7 +54,7 @@ import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
 import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dateUtils';
-import { isExactDecimalText, quantitySurvivesSave } from '../lib/money';
+import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
 import { applyChemEdit, autofillPriceText, priceTextInLineUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, reconcileChemAutofillUnits, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
 import { compareToMaxRate, normalizeRateUnit, phiHarvestWarning } from '../lib/labelGuardrails';
 import { rateUnitOptionsForProduct, asProductForm } from '../lib/units';
@@ -439,7 +439,7 @@ async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
 
 // Blank, or any exact spelling of zero ('0', '0.0'): a malformed amount such as '0.5' stays for
 // chemRowDefects to refuse.
-const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(raw) && Number(raw) === 0);
+const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(raw) && !/[1-9]/.test(raw));
 
 // A line that stops being customer supplied (un-ticked, or on a batch job moved off vendor
 // "Customer") bills again. It may have been saved at $0 only because it was customer supplied, so
@@ -460,7 +460,7 @@ function amountsWhenBillableAgain(
   // shortcut: an estimate from the product's current cost; save_job prefers a same-product saved
   // line's cost and owns the stored total. Show the server's cost if exact admin cost parity is needed.
   if (batchJob && p && isBlankOrZeroAmount(rawCost)) {
-    out.cost_per_unit_cents = priceTextInLineUnit(p.unit_size, row.unit, Math.round((p.current_cost || 0) * 100)) || rawCost;
+    out.cost_per_unit_cents = priceTextInLineUnit(p.unit_size, row.unit, quantityTimesDollarsCents(1, p.current_cost || 0)) || rawCost;
   }
   return out;
 }

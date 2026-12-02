@@ -169,8 +169,8 @@ try {
   assert.equal(scalar(`SELECT count(*) FROM public.product_stock_splits WHERE idempotency_key = 'race-3-same'`), '1');
   console.log('[split] double-submit pass');
 
-  // Sol round 4: taking a receipt or a received return back is refused while stock split out of the product since
-  // then is still on another product; splitting it back clears it. Each step commits on its own.
+  // Strict block (Mason, 2026-12-02): taking a receipt or a received return back is refused once any stock was split
+  // out of the product since then; splitting it back does not clear it. Each step commits on its own.
   const asAdmin = (body) => psql(`BEGIN; ${signedIn(USERS.admin)} ${body} COMMIT;`, { allowFailure: true });
   const split = (from, to, n, key) => {
     const res = asAdmin(`SELECT public.split_product_stock('${from}', '${to}', ${n}, NULL, 'proof',
@@ -188,22 +188,33 @@ try {
   assert.equal(res.status, 0, res.stderr);
   assert.deepEqual([stock(p.a), receipts(rec)], ['0', '0']);
 
-  // Split 40 of the receipt to B: reversing (and a raw delete) is refused, nothing moves; split back, then it reverses.
+  // Split 40 of the receipt to B: reversing (and a raw delete) is refused, nothing moves; splitting all of it back
+  // still leaves it refused (no netting, so an earlier inbound split can never mask a later outbound one).
   p = racePair('rv');
   rec = scalar(`SELECT id FROM public.receiving_records WHERE product_id = '${p.a}'`);
   split(p.a, p.b, 16, 'rv-split');
+  // The split's key never expires in the shared cache, so no other operation can reuse it.
+  assert.equal(scalar(`SELECT expires_at = 'infinity' FROM public.idempotency_keys WHERE idempotency_key = 'rv-split'`), 't');
   res = reverseReceipt(rec, 'rv-reverse-1');
-  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST: 40 Gal of "Race A rv 2\.5 gal" was split to "Race B rv 2\.5 gal" after this receipt/, res.stderr);
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_BLOCKED: 40 Gal of "Race A rv 2\.5 gal" was split to "Race B rv 2\.5 gal" after this receipt, so it can no longer be reversed; correct the stock with a stock adjustment, or ask an admin/, res.stderr);
   res = psql(`DELETE FROM public.receiving_records WHERE id = '${rec}';`, { allowFailure: true });
-  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST/, res.stderr);
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_BLOCKED/, res.stderr);
   assert.deepEqual([stock(p.a), stock(p.b), receipts(rec)], ['60', '40', '1']);
-  split(p.b, p.a, 8, 'rv-back-half');
+  split(p.b, p.a, 16, 'rv-back');
   res = reverseReceipt(rec, 'rv-reverse-2');
-  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST: 20 Gal/, res.stderr);
-  split(p.b, p.a, 8, 'rv-back-rest');
-  res = reverseReceipt(rec, 'rv-reverse-3');
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_BLOCKED: 40 Gal/, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), receipts(rec)], ['100', '0', '1']);
+
+  // A split INTO the product does not block its receipt.
+  p = racePair('ri');
+  const other = receive(p.b, 40, 'ri-b');
+  split(p.b, p.a, 16, 'ri-split-in');
+  res = reverseReceipt(other, 'ri-reverse-b');
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_BLOCKED/, res.stderr);
+  rec = scalar(`SELECT id FROM public.receiving_records WHERE product_id = '${p.a}'`);
+  res = reverseReceipt(rec, 'ri-reverse-a');
   assert.equal(res.status, 0, res.stderr);
-  assert.deepEqual([stock(p.a), stock(p.b), receipts(rec)], ['0', '0', '0']);
+  assert.deepEqual([stock(p.a), stock(p.b)], ['40', '0']);
 
   // A split made before a later receipt does not block that receipt; the earlier receipt stays blocked.
   p = racePair('rt');
@@ -213,7 +224,7 @@ try {
   res = reverseReceipt(later, 'rt-reverse-later');
   assert.equal(res.status, 0, res.stderr);
   res = reverseReceipt(earlier, 'rt-reverse-earlier');
-  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST/, res.stderr);
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_BLOCKED/, res.stderr);
   assert.deepEqual([stock(p.a), stock(p.b)], ['60', '40']);
 
   // A received return of 40 restocked on A (seeded as receive_return leaves it), then cancelled through cancel_return.
@@ -241,17 +252,17 @@ try {
   assert.equal(res.status, 0, res.stderr);
   assert.deepEqual([stock(p.a), returnStatus(ret)], ['100', 'cancelled']);
 
-  // Split the 40 to B: cancelling is refused although A still has 100 on hand; split back, then it cancels.
+  // Split 40 to B: cancelling is refused although A still has 100 on hand, and stays refused after a full split back.
   p = racePair('cv');
   ret = receivedReturn(p.a, 'cv');
   split(p.a, p.b, 16, 'cv-split');
   res = cancelReturn(ret, 'cv-cancel-1');
-  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_FIRST: 40 Gal of "Race A cv 2\.5 gal" was split to "Race B cv 2\.5 gal" after this return was received/, res.stderr);
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_BLOCKED: 40 Gal of "Race A cv 2\.5 gal" was split to "Race B cv 2\.5 gal" after this return was received, so it can no longer be cancelled; correct the stock with a stock adjustment, or ask an admin/, res.stderr);
   assert.deepEqual([stock(p.a), stock(p.b), returnStatus(ret)], ['100', '40', 'received']);
   split(p.b, p.a, 16, 'cv-back');
   res = cancelReturn(ret, 'cv-cancel-2');
-  assert.equal(res.status, 0, res.stderr);
-  assert.deepEqual([stock(p.a), stock(p.b), returnStatus(ret)], ['100', '0', 'cancelled']);
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_BLOCKED/, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), returnStatus(ret)], ['140', '0', 'received']);
   console.log('[split] receipt reversal and return cancel after a split pass');
 
   // The real stock-matches-history sweep finds nothing; reverse now refuses (splits exist).

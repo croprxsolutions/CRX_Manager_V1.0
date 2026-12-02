@@ -2,6 +2,9 @@
 -- Drops the Split stock functions and record table ONLY while no split has been recorded. Once a split exists,
 -- undo it by splitting back (the record and both ledger rows stay); never delete product_stock_splits rows.
 -- Lock before any query, so even a REPEATABLE READ snapshot is taken after every earlier split has committed.
+-- Receipt and return tables first: a receipt reversal or return cancel locks its table, then reads the split
+-- table in its guard trigger, so the same order here means rollback waits instead of deadlocking.
+LOCK TABLE public.receiving_records, public.returns IN SHARE ROW EXCLUSIVE MODE;
 LOCK TABLE public.product_stock_splits IN ACCESS EXCLUSIVE MODE;
 DO $reverse$
 BEGIN

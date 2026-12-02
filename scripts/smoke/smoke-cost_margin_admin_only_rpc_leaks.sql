@@ -209,7 +209,7 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: inventory cost report locations differ from the stock rows for active product(s) %', v_bad_location;
   END IF;
   SELECT count(*) FILTER (WHERE n >= 2), count(*) FILTER (WHERE n = 0) INTO v_multi_location, v_no_stock
-    FROM (SELECT (SELECT count(*) FROM public.inventory inv WHERE inv.product_id = pr.id) AS n
+    FROM (SELECT (SELECT count(DISTINCT inv.location) FROM public.inventory inv WHERE inv.product_id = pr.id) AS n
             FROM public.products pr WHERE pr.is_active) c;
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);

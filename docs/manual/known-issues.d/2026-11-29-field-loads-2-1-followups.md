@@ -1,6 +1,6 @@
 ## 2026-11-29 — Field loads and stock (slice 2.1): follow-ups left for later slices
 
-**Severity:** LOW–MED. **Area:** field application loads and stock (`20270410165000_field_loads_and_stock.sql`). **Status:** OPEN.
+**Severity:** LOW–MED. **Area:** field application loads and stock (`20270413210000_field_loads_and_stock.sql`). **Status:** OPEN.
 **Owner:** field application lanes (2.2, 2.5, 2.7, office lane); items marked Taha need him. **Tracked:** the slice 2.1 PR, "Follow-ups" section.
 
 None of these is live: the release switch `field_batch_stock_enabled` stays off in production, and batch jobs cannot be created until it is on.

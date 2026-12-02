@@ -21,7 +21,7 @@ Read at `origin/staging` `bfb4afa55` (2026-12-01). Replaces the staging-only fak
 - Q4 Undo: **none**; split back the other way.
 - Q5 Lot: optional, **recorded on the move only**.
 - Q6 Cost: catalog costs **shown, never changed**.
-- Q7 Target: **only a product whose brands are all on the source's brand list** (shared Gen Blazer → Player-only). Stock received under the wrong product is fixed the existing way (reverse the receipt, receive again).
+- Q7 Target: **only a product whose brands are all on the source's brand list** (shared Gen Blazer → Player-only). Stock received under the wrong product is fixed the existing way (reverse the receipt, receive again) only while none of it has been split out; after a split out, the receipt (and a received return or a stock count that added stock) can no longer be undone and is corrected with a stock adjustment (Mason, 2026-12-02, strict block).
 
 ## Behavior
 

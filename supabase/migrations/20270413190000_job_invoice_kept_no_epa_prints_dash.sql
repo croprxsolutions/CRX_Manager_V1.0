@@ -7,7 +7,7 @@
 -- keeps its actor binding and p_idempotency_key; the new helper and the line trigger function are not callable by API roles.
 --
 -- Written 2026-12-01. STATUS: NOT APPLIED (local candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270413150000_job_invoice_kept_no_epa_prints_dash.md. Re-read the live ledger before applying.
+-- docs/reference/migrations.d/20270413190000_job_invoice_kept_no_epa_prints_dash.md. Re-read the live ledger before applying.
 --
 -- WHY: _job_kept_epa returns NULL for "kept with no number" as well as for "Not recorded" and "nothing kept", so Create
 --   Invoice fell back to the catalog's current number, and _fill_invoice_line_epa fills any blank line from the catalog.

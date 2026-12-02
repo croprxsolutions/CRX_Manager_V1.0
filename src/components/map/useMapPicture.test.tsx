@@ -149,6 +149,37 @@ describe('useMapPicture', () => {
     expect(result.current.displayedPicture).toBe('satellite');
   });
 
+  it('after a pan, a late tile from the old view does not end the wait, but a visible tile does', () => {
+    vi.useFakeTimers();
+    const { map, deliverUsdaTile, loadUsdaTile } = fakeMap('pk.test');
+    const usdaRenderable = vi.fn<() => string[]>(() => []);
+    Object.assign(map.style.tileManagers, { [USDA_PICTURE_SOURCE_ID]: { getRenderableIds: usdaRenderable } });
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => deliverUsdaTile());
+    act(() => loadUsdaTile());
+    act(() => deliverUsdaTile()); // finished, but no longer on screen
+    act(() => vi.advanceTimersByTime(6_000));
+    usdaRenderable.mockReturnValue(['new view tile']);
+    act(() => deliverUsdaTile());
+    usdaRenderable.mockReturnValue([]);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('after a pan, falls back when only an old-view tile arrives', () => {
+    vi.useFakeTimers();
+    const { map, deliverUsdaTile, loadUsdaTile } = fakeMap('pk.test');
+    Object.assign(map.style.tileManagers, { [USDA_PICTURE_SOURCE_ID]: { getRenderableIds: () => [] } });
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => deliverUsdaTile());
+    act(() => loadUsdaTile());
+    act(() => deliverUsdaTile());
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('satellite');
+  });
+
   it('keeps USDA when it delivers a tile, or when nothing else is left to show', () => {
     vi.useFakeTimers();
     try {

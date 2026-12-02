@@ -190,9 +190,11 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
     const sourceId = pictureSourceId(displayedPicture);
     let timer: ReturnType<typeof setTimeout>;
     let tileSeen = false;
+    let panned = false;
     const isCurrent = () => mapRef.current === pictureMap && displayedRef.current === displayedPicture;
     const settle = () => {
       tileSeen = true;
+      panned = false;
       mapboxTileSeenRef.current = !isUsda;
       clearTimeout(timer);
     };
@@ -215,12 +217,16 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
     };
     document.addEventListener('visibilitychange', onVisible);
     const onTile = (event: MapSourceDataEvent) => {
-      if (isCurrent() && event.sourceId === sourceId && event.tile?.state === 'loaded') settle();
+      if (!isCurrent() || event.sourceId !== sourceId || event.tile?.state !== 'loaded') return;
+      // After a pan, a late tile from the old view must not end the new view's wait; only one shown now does.
+      if (panned && !hasRenderableTiles(pictureMap, sourceId)) return;
+      settle();
     };
     const onUsdaTileLoading = (event: MapSourceDataEvent) => {
       // Panning after a successful USDA load can leave a new view waiting on its first usable tile.
       if (!isCurrent() || !tileSeen || event.sourceId !== sourceId || !event.tile) return;
       tileSeen = false;
+      panned = true;
       wait();
     };
     const stop = () => {

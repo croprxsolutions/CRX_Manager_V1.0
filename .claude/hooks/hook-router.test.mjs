@@ -167,6 +167,7 @@ eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "git status" }
   eq(await warn({ number: 9, state: "OPEN", mergeStateStatus: "CLEAN" }), "", "clean PR is silent");
   eq(await warn({ number: 9, state: "MERGED", mergeStateStatus: "DIRTY" }), "⚠️ PR #9 is merged; this push reaches no open PR. Open a new PR for these commits.", "merged PR's branch warns");
   eq(await warn({ number: 2853, state: "CLOSED", mergeStateStatus: "UNKNOWN" }), "⚠️ PR #2853 is closed; this push reaches no open PR. Open a new PR for these commits.", "closed PR's branch warns without a retry");
+  eq(await warn({ state: "OPEN", mergeStateStatus: "UNKNOWN" }, { number: 10, state: "CLOSED", mergeStateStatus: "UNKNOWN" }), "⚠️ PR #10 is closed; this push reaches no open PR. Open a new PR for these commits.", "a PR closed between the first look and the retry still warns (Terra MED)");
   eq(await warn(new Error("ETIMEDOUT")), "", "gh error or timeout is silent");
   // Expected values go through path.resolve: CI runs on Linux, where "C:/a b" is a relative path.
   eq(pushDir('git -C "C:/a b" push', "C:/cwd"), path.resolve("C:/cwd", "C:/a b"), "git -C folder wins");

@@ -57,13 +57,14 @@ async function ghPrState(dir, branch) {
 export async function dirtyWarning(dir, { view = ghPrState, delayMs = RETRY_DELAY_MS, branch = null } = {}) {
   try {
     let pr = await view(dir, branch);
+    // Closed and merged PRs always answer UNKNOWN, so only an open PR is retried.
+    if (pr?.state === "OPEN" && pr?.mergeStateStatus === "UNKNOWN") {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      pr = await view(dir, branch);
+    }
     // A push to a closed or merged PR's branch reaches no PR, so nobody sees it (#2853 -> #2877).
     if (pr?.state === "CLOSED" || pr?.state === "MERGED") {
       return `⚠️ PR #${pr.number} is ${pr.state.toLowerCase()}; this push reaches no open PR. Open a new PR for these commits.`;
-    }
-    if (pr?.mergeStateStatus === "UNKNOWN") {
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-      pr = await view(dir, branch);
     }
     if (pr?.state !== "OPEN" || pr?.mergeStateStatus !== "DIRTY") return "";
     return `⚠️ PR #${pr.number} conflicts with its base; GitHub runs no full CI until you merge the base in.`;

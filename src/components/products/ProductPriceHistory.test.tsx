@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useLoad } from '../../hooks/useLoad';
 import { getProductPriceHistory } from '../../lib/supplierPricing';
@@ -44,6 +44,12 @@ describe('ProductPriceHistory', () => {
         { id: 'vendor-2', name: 'Van Diest' },
       ],
       points: [
+        {
+          stream: 'selected_cost_basis', source_id: 'legacy-cost', vendor_id: null,
+          supplier_name: null, cost_cents: 1_800n, normalized_cost_cents: null,
+          occurred_at: '2026-06-30T12:00:00Z', detail: 'legacy_frontend',
+          provenance: { legacy_cost_history: true },
+        },
         {
           stream: 'supplier_observation', source_id: 'observation-1', vendor_id: 'vendor-1',
           supplier_name: 'The Andersons', cost_cents: 10_000n, normalized_cost_cents: 2_000n,
@@ -100,17 +106,17 @@ describe('ProductPriceHistory', () => {
     await screen.findByText('supplier unknown');
     expect(screen.getAllByText('The Andersons')).toHaveLength(2);
     expect(screen.getAllByText('Van Diest')).toHaveLength(2);
-    expect(screen.getByText('CRX selected basis')).toBeInTheDocument();
+    expect(screen.getAllByText('CRX selected basis')).toHaveLength(2);
     expect(screen.getByText(/Vendor price list/)).toBeInTheDocument();
     expect(screen.getAllByText('Received PO cost').length).toBeGreaterThan(0);
     const chart = screen.getByRole('img', { name: 'Product supplier price history chart' });
-    // Audit 2026-11-24 #2: only per-inventory-unit costs share the chart; the two package-unit
-    // costs ($90.00 quote, $22.00 PO) are listed, labelled, and left off it.
+    // Audit 2026-11-24 #2: only per-inventory-unit costs share the chart.
     expect(chart.querySelectorAll('circle')).toHaveLength(2);
-    expect([...chart.querySelectorAll('title')].map((t) => t.textContent).join(' ')).not.toMatch(/\$90\.00|\$22\.00/);
+    expect([...chart.querySelectorAll('title')].map((t) => t.textContent).join(' ')).not.toMatch(/\$90\.00|\$22\.00|\$18\.00/);
     expect(screen.getByText('Cost per inventory unit')).toBeInTheDocument();
-    expect(screen.getByRole('note')).toHaveTextContent('2 costs are recorded in a unit that could not be converted');
-    expect(screen.getAllByText('as recorded, not per inventory unit')).toHaveLength(2);
+    expect(screen.getByRole('note')).toHaveTextContent('The chart leaves out 3 unconverted costs.');
+    expect(screen.getAllByText('not converted')).toHaveLength(3);
+    expect(within(screen.getByText('$18.00')).getByText('not converted')).toBeInTheDocument();
     expect(screen.getAllByText('per inventory unit')).toHaveLength(2);
     const selectButtons = screen.getAllByRole('button', { name: 'Select as cost basis' });
     expect(selectButtons).toHaveLength(2);
@@ -128,7 +134,8 @@ describe('ProductPriceHistory', () => {
     expect(screen.getAllByText('The Andersons')).toHaveLength(2);
     expect(screen.getAllByText('Van Diest')).toHaveLength(1);
     expect(screen.queryByText('supplier unknown')).not.toBeInTheDocument();
-    expect(screen.getByText('CRX selected basis')).toBeInTheDocument();
+    expect(screen.getAllByText('CRX selected basis')).toHaveLength(2);
+    expect(screen.getByRole('note')).toHaveTextContent('The chart leaves out 1 unconverted cost.');
   });
 
   it('places points on a real date axis, not evenly spaced (To-Do 0.4)', async () => {

@@ -198,7 +198,8 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
     let timer: ReturnType<typeof setTimeout>;
     let settled = false;
     const isCurrent = () => mapRef.current === pictureMap && displayedRef.current === displayedPicture;
-    // After a Mapbox error, cached tiles alone may hide a dead host; they count once a fresh tile has loaded.
+    // After a Mapbox error, cached tiles alone may hide a dead host; they count once a fresh tile has loaded
+    // in the same wait (before or after the error). Repeated errors still fall back through recordRecentError.
     const pictureShown = () => hasRenderableTiles(pictureMap, sourceId)
       && (isUsda || mapboxFreshTile.current || !mapboxErrored.current);
     const settle = () => {

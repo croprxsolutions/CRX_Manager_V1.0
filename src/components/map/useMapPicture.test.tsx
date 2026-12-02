@@ -363,6 +363,21 @@ describe('useMapPicture', () => {
     expect(result.current.displayedPicture).toBe('satellite');
   });
 
+  it('after a pan, does not trust tiles left on screen once Mapbox errors and no fresh tile loads', () => {
+    vi.useFakeTimers();
+    const { map, deliverTile, loadTile, renderableTiles } = fakeMap('pk.test');
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => deliverTile());
+    renderableTiles.mockReturnValue(['old view tile']);
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('satellite');
+    act(() => loadTile()); // the pan
+    act(() => result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } }));
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
   it('does not trust the cache when returning to a Mapbox picture that now errors', () => {
     vi.useFakeTimers();
     try {

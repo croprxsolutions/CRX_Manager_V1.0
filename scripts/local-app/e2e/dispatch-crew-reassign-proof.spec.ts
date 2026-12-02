@@ -214,7 +214,7 @@ const allAbsent = (state: Awaited<ReturnType<typeof hazardState>>) => Object.val
 
 test('real Dispatch reassignment moves a mapped field and its washout between crew accounts', async ({ page: office, browser }, info) => {
   test.setTimeout(180_000);
-  if (!IS_SCREEN_WALK) throw new Error('Use this checkout’s walkthrough.mjs test command for this proof.');
+  test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
 
   const checks = [
     ['Fixtures and three signed-in accounts', 'NOT RUN', ''],

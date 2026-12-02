@@ -22676,6 +22676,7 @@ export type Database = {
           p_notes?: Json
           p_payers: Json
           p_reason?: string
+          p_seen?: Json
         }
         Returns: Json
       }

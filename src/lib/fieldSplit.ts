@@ -94,6 +94,8 @@ const SERVER_MESSAGES: Array<[string, string]> = [
   ['FIELD_SPLIT_DATE_REQUIRED', 'Choose the date the split starts.'],
   ['FIELD_SPLIT_STARTS_TODAY_UNTIL_FP4', 'A change to who pays can only start today. Reload the page and save again.'],
   ['FIELD_PAYER_NOTES_NOT_ON_FIELD', 'Notes can only be kept for customers on this field.'],
+  ['FIELD_SPLIT_CHANGED_SINCE_LOADED', 'Someone saved a newer split after you opened this field. Reload the page to see it.'],
+  ['FIELD_PAYER_NOTE_CHANGED_SINCE_LOADED', 'Someone changed a payer note after you opened this field. Reload the page to see it.'],
   ['IDEMPOTENCY_PAYLOAD_CONFLICT', 'An earlier save of this split is still being checked. Reload the page and try again.'],
 ];
 
@@ -110,7 +112,9 @@ function readKeys(slot: string): Record<string, string> {
   let text: string | null = null;
   try { text = window.sessionStorage.getItem(slot); } catch { /* storage blocked: use the in-memory copy */ }
   try {
-    const parsed: unknown = JSON.parse(text ?? memoryKeys.get(slot) ?? '{}');
+    // The in-memory copy is written with every key and cleared on confirm, so it is never older than storage: reading
+    // it first keeps a retry's key when storage is full and the new key could not be saved there.
+    const parsed: unknown = JSON.parse(memoryKeys.get(slot) ?? text ?? '{}');
     return parsed && typeof parsed === 'object' ? parsed as Record<string, string> : {};
   } catch { return {}; }
 }
@@ -132,6 +136,6 @@ export function splitSaveKey(userId: string, fieldId: string, requestFingerprint
  */
 export function clearSplitSaveKey(userId: string, fieldId: string): void {
   const slot = `${KEY_PREFIX}${userId}:${fieldId}`;
-  memoryKeys.delete(slot);
+  memoryKeys.set(slot, '{}'); // not deleted: if storage cannot be cleared, an old stored key must not come back
   try { window.sessionStorage.removeItem(slot); } catch { /* nothing stored */ }
 }

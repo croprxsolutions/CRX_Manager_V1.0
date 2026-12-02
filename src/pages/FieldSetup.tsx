@@ -644,7 +644,8 @@ function FieldSetupPage() {
     splitChanged: boolean,
     notesChanges: Array<{ customer_id: string; notes: string | null }>,
     isNew: boolean,
-  ): Promise<boolean> => {
+    ack?: SaveAck,
+  ): Promise<boolean | 'stale'> => {
     const request = {
       p_field_id: savedFieldId,
       // shortcut: Mason 2026-11-24, a split change starts today (Central) until FP-4; the date picker returns with FP-4.
@@ -660,9 +661,16 @@ function FieldSetupPage() {
       p_notes: notesChanges.length > 0 ? notesChanges : null,
       p_reason: 'Saved from Field Setup',
     };
+    // What this screen last showed (or the newer state the user just chose to replace): the database refuses once more
+    // if someone saved since. A new field has nothing to compare against.
+    const seen = isNew ? null : {
+      version_id: ack?.versionId ?? seenVersionIdRef.current,
+      notes: notesChanges.map((c) => ({ customer_id: c.customer_id, notes: (ack?.notes?.[c.customer_id] ?? seenNotesRef.current[c.customer_id] ?? '').trim() || null })),
+    };
     try {
       const { data: sData, error: sErr } = await supabase.rpc('set_field_billing_split', {
         ...request,
+        p_seen: seen as unknown as Json,
         p_payers: request.p_payers as unknown as Json, // null = no split change (notes only)
         p_notes: request.p_notes as unknown as Json,
         // Same request, same key, across retries and reloads (contract rule 3).
@@ -670,6 +678,7 @@ function FieldSetupPage() {
         // is a new change, not a replay of an old lost reply.
         p_idempotency_key: splitSaveKey(profile!.id, savedFieldId, fingerprintIntentPayload({
           ...request,
+          seen,
           base: inForceSplit?.id ?? null,
           baseNotes: Object.entries(loadedNotesRef.current).sort(([a], [b]) => a.localeCompare(b)),
         })),
@@ -679,6 +688,8 @@ function FieldSetupPage() {
       clearSplitSaveKey(profile!.id, savedFieldId);
     } catch (splitError) {
       const message = splitSaveErrorMessage((splitError as { message?: string } | null)?.message ?? 'Failed to save the billing split.');
+      // Someone saved after this screen loaded: the caller shows what changed and lets the user save anyway.
+      if (!isNew && /_CHANGED_SINCE_LOADED/.test((splitError as { message?: string } | null)?.message ?? '')) return 'stale';
       Sentry.captureException(toSentryError(splitError), { tags: { source: 'critical_action', action: 'set_field_billing_split' } });
       toast('error', isNew ? `Field created, but its billing split was not saved: ${message} Enter it again and save.` : message);
       return false;
@@ -717,6 +728,11 @@ function FieldSetupPage() {
         }
         return merged;
       });
+      // The saved state moved (maybe our own lost reply): every earlier unconfirmed retry key is for an older state, so a
+      // later identical edit (A to B to A to B) must write again, not replay an old reply.
+      if (data.inForce?.id !== inForceSplit?.id || JSON.stringify(Object.entries(data.notes).sort()) !== JSON.stringify(Object.entries(loadedNotesRef.current).sort())) {
+        clearSplitSaveKey(profile!.id, fieldId);
+      }
       loadedSplitsRef.current = rows;
       loadedNotesRef.current = data.notes;
       setSplitHistory(data.history);
@@ -748,6 +764,20 @@ function FieldSetupPage() {
       toast('warning', 'Boundary saved. The part acres on screen may be out of date until you reload the page.');
       Sentry.captureException(toSentryError(partError), { tags: { source: 'fetch', action: 'reload_field_polygons_after_save' } });
     }
+  };
+
+  // Reads the saved split and notes and returns what someone else changed since this screen last showed them, if anything.
+  const findStaleWarning = async (
+    fieldId: string, splitChanged: boolean, notesChanges: Array<{ customer_id: string; notes: string | null }>, ack?: SaveAck,
+  ): Promise<StaleWarning | null> => {
+    const now = await loadFieldSplit(fieldId, localToday());
+    const latest = now.history[0] ?? null;
+    const split = splitChanged && latest && latest.id !== (ack?.versionId ?? seenVersionIdRef.current) ? latest : null;
+    const names = new Map([...pastPayers, ...billingSplits].map((p) => [p.customer_id, p.customer_name]));
+    const notes = staleNoteIds(notesChanges, seenNotesRef.current, now.notes, ack?.notes).map((cid) => ({
+      customer_id: cid, name: names.get(cid) ?? 'a payer', theirs: (now.notes[cid] ?? '').trim(),
+    }));
+    return split || notes.length > 0 ? { split, notes, ack } : null;
   };
 
   const handleSave = async (ack?: SaveAck) => {
@@ -782,20 +812,14 @@ function FieldSetupPage() {
     if ((splitChanged || notesChanges.length > 0) && !isNew && id) {
       const seq = fieldLoadSeqRef.current;
       try {
-        const now = await loadFieldSplit(id, localToday());
-        const latest = now.history[0] ?? null;
-        const split = splitChanged && latest && latest.id !== (ack?.versionId ?? seenVersionIdRef.current) ? latest : null;
-        const names = new Map([...pastPayers, ...billingSplits].map((p) => [p.customer_id, p.customer_name]));
-        const notes = staleNoteIds(notesChanges, seenNotesRef.current, now.notes, ack?.notes).map((cid) => ({
-          customer_id: cid, name: names.get(cid) ?? 'a payer', theirs: (now.notes[cid] ?? '').trim(),
-        }));
-        if (seq === fieldLoadSeqRef.current && (split || notes.length > 0)) {
-          setStaleWarning({ split, notes, ack });
+        const warning = await findStaleWarning(id, splitChanged, notesChanges, ack);
+        if (seq === fieldLoadSeqRef.current && warning) {
+          setStaleWarning(warning);
           setSaving(false);
           return;
         }
       } catch (checkError) {
-        // Only a warning: a failed check must not stop the save.
+        // A failed read does not stop the save: the database refuses it once if someone saved since this screen loaded.
         Sentry.captureException(toSentryError(checkError), { tags: { source: 'fetch', action: 'check_field_split_changed' } });
       }
     }
@@ -934,9 +958,16 @@ function FieldSetupPage() {
         // Split and payer notes: one dated version per split change; notes never make a version.
         // On an existing field a failed earlier step stops here: the split waits for the retry, so the form keeps every
         // unsaved edit. A new field still saves it, because the page moves to the created field either way.
-        const splitResult = (isNew || !persistError) && (splitChanged || notesChanges.length > 0)
-          ? await saveSplitAndNotes(savedFieldId, splitChanged, notesChanges, isNew)
+        let splitResult = (isNew || !persistError) && (splitChanged || notesChanges.length > 0)
+          ? await saveSplitAndNotes(savedFieldId, splitChanged, notesChanges, isNew, ack)
           : null;
+        let staleFound: StaleWarning | null = null;
+        if (splitResult === 'stale') {
+          // The database refused: show what changed; Save mine anyway resends from that newer state.
+          try { staleFound = await findStaleWarning(savedFieldId, splitChanged, notesChanges, ack); } catch { /* shown as a plain refusal below */ }
+          if (staleFound) persistError = true;
+          else { toast('error', splitSaveErrorMessage('FIELD_SPLIT_CHANGED_SINCE_LOADED')); splitResult = false; }
+        }
         const splitSaved = splitResult === true;
         if (splitResult === false) {
           persistError = true;
@@ -947,6 +978,7 @@ function FieldSetupPage() {
         const savedAcres = acresPatch;
         if (persistError) {
           if (savedAcres) setField((f) => ({ ...f, ...savedAcres }));
+          if (staleFound) setStaleWarning(staleFound);
           // An existing field stays dirty so the user retries. A brand-new field moves to the created
           // record so a retry edits it: Stay on /fields/new would create a second field, so the real
           // unsaved-changes prompt must not stop this move. That page reloads from the database.

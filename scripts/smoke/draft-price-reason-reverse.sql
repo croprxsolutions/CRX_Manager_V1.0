@@ -19,7 +19,7 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE (p.oid, md5(replace(p.prosrc, chr(13), ''))) IN (
         ('public.save_invoice(jsonb,jsonb,text)'::regprocedure, '7fe39dce133e85b55af9ca6dfc10b79c'),
         ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)'::regprocedure, '583101c1540c5f4964c4aa0038595f99'),
-        ('public._enforce_below_cost_line()'::regprocedure, '94913d21a556ff3595ae588c1af4c1b4'))) <> 3 THEN
+        ('public._enforce_below_cost_line()'::regprocedure, 'cb40039911f436c50d72e7dd54c5bdd8'))) <> 3 THEN
     RAISE EXCEPTION 'DRAFT_PRICE_REASON_REVERSE_DRIFT: the 20270413160000 bodies are not all installed';
   END IF;
 END

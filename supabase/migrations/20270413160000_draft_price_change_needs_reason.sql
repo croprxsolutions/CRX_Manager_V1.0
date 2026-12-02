@@ -33,7 +33,9 @@
 --      the same product and unit at no larger quantity keeps its order line and kept cost even when its price changed
 --      (before: only at its saved price).
 --   3. _enforce_below_cost_line (from the A1 body 20270410100000): an order-linked draft line written by save_invoice
---      as its order line's product is judged against the cost it carries, its kept cost (Q1), as A1 judges order lines;
+--      as its order line's product is judged against the cost it carries, its kept cost (Q1), as A1 judges order lines
+--      (the larger of the line's own cost and its order line's cents snapshot, so an old $0 dollar cost is not a pass,
+--      final Sol HIGH 1);
 --      a raise above the order price stays exempt only at or above that cost (Sol r1). Below cost still needs an
 --      admin, whose approval is logged at the kept cost.
 --
@@ -930,7 +932,9 @@ BEGIN
                 OR (COALESCE(v_operation, '') = 'save_invoice'
                     AND NEW.unit_price_cents > round(oi.price_per_unit * 100)::bigint
                     -- d8/15 (Sol r1): a raise above the order price that is still under the line's cost is judged.
-                    AND NEW.unit_price_cents >= COALESCE(NEW.cost_cents, 0)))
+                    -- Final Sol HIGH 1: the line's cost here is the larger of its own and its order line's cents
+                    -- snapshot, so an old $0 dollar cost cannot let a price under the real cost through.
+                    AND NEW.unit_price_cents >= GREATEST(COALESCE(NEW.cost_cents, 0), COALESCE(oi.cost_at_time_cents, 0))))
            AND round(COALESCE(oi.cost_per_unit, 0) * 100)::bigint = NEW.cost_cents
            AND COALESCE(NEW.quantity, 0) >= 0
            AND COALESCE(NEW.quantity, 0) <= COALESCE(oi.total_units_needed, 0)
@@ -957,11 +961,13 @@ BEGIN
     -- cost (the rebuild keeps it from the saved line; a caller cannot set it), as an order line is under
     -- update_order_items. That cost is the one stored and logged. Any other invoice line is judged against today's cost,
     -- as before.
-    IF v_operation = 'save_invoice' AND NEW.order_item_id IS NOT NULL AND NEW.product_id IS NOT NULL
-       AND NEW.cost_cents > 0
-       AND EXISTS (SELECT 1 FROM public.order_items oi
-                    WHERE oi.id = NEW.order_item_id AND oi.product_id IS NOT DISTINCT FROM NEW.product_id) THEN
-      v_kept_cents := NEW.cost_cents;
+    -- Final Sol HIGH 1: that cost is the larger of the line's own and its order line's cents snapshot, so an old $0
+    -- dollar cost is judged against the real cost; with neither above zero, today's cost as before.
+    IF v_operation = 'save_invoice' AND NEW.order_item_id IS NOT NULL AND NEW.product_id IS NOT NULL THEN
+      SELECT NULLIF(GREATEST(COALESCE(NEW.cost_cents, 0), COALESCE(oi.cost_at_time_cents, 0)), 0)
+        INTO v_kept_cents
+        FROM public.order_items oi
+       WHERE oi.id = NEW.order_item_id AND oi.product_id IS NOT DISTINCT FROM NEW.product_id;
     END IF;
     v_is_application_fee := COALESCE(NEW.is_application_fee, false);
     IF v_is_application_fee AND NEW.product_id IS NOT NULL THEN
@@ -1262,7 +1268,7 @@ BEGIN
     SELECT * FROM (VALUES
       ('public.save_invoice(jsonb,jsonb,text)', '7fe39dce133e85b55af9ca6dfc10b79c'),
       ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '583101c1540c5f4964c4aa0038595f99'),
-      ('public._enforce_below_cost_line()', '94913d21a556ff3595ae588c1af4c1b4')
+      ('public._enforce_below_cost_line()', 'cb40039911f436c50d72e7dd54c5bdd8')
     ) AS t(sig, body_md5)
   LOOP
     IF (SELECT count(*) FROM pg_proc p

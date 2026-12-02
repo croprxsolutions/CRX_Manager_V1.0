@@ -9,7 +9,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
+import { isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
 import { firstAcceptedProof, headContainsBaseOnGitHub, mergeBaseOnGitHub, proofSearchDirs, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "../.claude/hooks/sol-accept-lib.mjs";
 import { solRiskOnGitHub } from "../.claude/hooks/sol-risk-lib.mjs";
@@ -115,8 +115,13 @@ export function tahaLaneLine(n, { files, tahaApproved }) {
   let approved = false;
   const refusal = tahaLaneGate({ prefix: "pr-readiness", pullRequest: Number(n), headSha: "", files, dirs: [], tahaApproved, notice: () => { approved = true; } });
   if (!refusal) return approved ? "  TAHA LANE: Taha APPROVED this head" : "  TAHA LANE: no";
-  return `  TAHA LANE: needs Taha's GitHub Approve - NOT READY: ${tahaLaneProblem({ files })?.reason || "the merge gate refuses it"}`
-    + ` (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
+  const problem = tahaLaneProblem({ files });
+  // Where the gate ignores his Approve, asking him for one does not help.
+  const unreadable = !Array.isArray(files) || files.some((e) => e && "sql" in e && e.sql === null) || !problem?.files.length;
+  if (unreadable || problem.files.some(isTahaGateWiring)) {
+    return `  TAHA LANE: needs Mason's \`taha override\` code (Taha's Approve is not enough here) - NOT READY: ${problem?.reason || "the merge gate refuses it"}`;
+  }
+  return `  TAHA LANE: needs Taha's GitHub Approve - NOT READY: ${problem.reason} (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
 // Sol proof: the merge gate's own search and acceptance rules (pr-merge-guard.mjs, "require the fresh, bound Sol

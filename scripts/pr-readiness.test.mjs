@@ -61,9 +61,12 @@ assert.match(tahaLaneLine(7, { files: [migration], tahaApproved: no }), /^  TAHA
 assert.match(tahaLaneLine(7, { files: [{ filename: "src/pages/Quotes.tsx" }], tahaApproved: no }), /NOT READY/);
 assert.equal(tahaLaneLine(7, { files: [migration], tahaApproved: yes }), "  TAHA LANE: Taha APPROVED this head");
 // Unreadable files, unreadable SQL, or the block's own files: his Approve is not enough, as at the gate.
-assert.match(tahaLaneLine(7, { files: null, tahaApproved: yes }), /NOT READY/);
-assert.match(tahaLaneLine(7, { files: [{ ...migration, sql: null }], tahaApproved: yes }), /NOT READY/);
-assert.match(tahaLaneLine(7, { files: [{ filename: ".claude/hooks/pr-merge-guard.mjs" }], tahaApproved: yes }), /NOT READY/);
+// The line then names Mason's override code, not a review request (Terra r1 MED).
+for (const files of [null, [{ ...migration, sql: null }], [{ filename: ".claude/hooks/pr-merge-guard.mjs" }]]) {
+  const line = tahaLaneLine(7, { files, tahaApproved: yes });
+  assert.match(line, /^  TAHA LANE: needs Mason's `taha override` code .* - NOT READY: /);
+  assert.doesNotMatch(line, /add-reviewer/);
+}
 
 // Sol proof: printed only for a Sol-list PR; a found proof never reads as missing.
 assert.equal(solProofLine("NO SOL NEEDED: x", null), null);

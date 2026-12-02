@@ -182,6 +182,7 @@ export function pickPr(sha, pulls) {
 // so the PR's own proof line still decides the gate.
 export const GATE_COMMIT_AS_PR = {
   '54b58ab17f811e41bb05436c98b69e2abb8f2f7f': { pr: 2422, reason: "#2422's code, pushed to staging unlinked; its merge commit 1dbeae322 is empty" },
+  '84fc1cb1ea7cf5d77c33e489226cf2f7c15a8634': { pr: 2880, reason: "#2880's squash merge; GitHub links the sha to no merged PR (Actions/Webhooks outage 2026-12-02)" },
 };
 // A merged PR that isn't release work and can't carry a label: left out of the release list.
 export const GATE_SKIP_PRS = {

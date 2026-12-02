@@ -303,6 +303,7 @@ test("only Taha's hotfix-backport label, added after the latest push, lets a bac
 test('release-gate exemptions name exactly one commit (as #2422) and one back-merge PR (#2494)', () => {
   const unlinked = '54b58ab17f811e41bb05436c98b69e2abb8f2f7f';
   assert.deepEqual(gateEntry(unlinked, []), { prNumber: 2422 });
+  assert.deepEqual(gateEntry('84fc1cb1ea7cf5d77c33e489226cf2f7c15a8634', []), { prNumber: 2880 });
   assert.deepEqual(gateEntry('54b58ab17f811e41bb05436c98b69e2abb8f2f7e', []), { pr: null }, 'any other unlinked commit stays an orphan');
   assert.deepEqual(gateEntry('54b58ab17', []), { pr: null }, 'a short sha is not the exemption');
   const pr = (number, head) => ({ number, merge_commit_sha: 'abc', base: { ref: 'staging' }, merged_at: 'x', head: { ref: head } });

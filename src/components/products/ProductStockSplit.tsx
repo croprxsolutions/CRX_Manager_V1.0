@@ -220,6 +220,13 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     }
   }
 
+  function showIntentError(err: unknown) {
+    const message = err instanceof Error ? err.message : '';
+    if (message === UNCERTAIN_MUTATION_INTENT_CONFLICT) setError(UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE);
+    else if (message === UNCERTAIN_MUTATION_RETRY_EXPIRED) setError(UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE);
+    else fail(err, 'product_stock_split_intent');
+  }
+
   async function confirm() {
     if (!preview || busy) return;
     if (splitIntent.isForeignIntentLocked) { setError(UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE); return; }
@@ -241,10 +248,7 @@ export default function ProductStockSplit({ productId, productName, profileId, d
         saved ? { requireIdempotencyKey: splitIntent.getPendingIdempotencyKey() ?? '' } : undefined);
       key = splitIntent.getIdempotencyKey();
     } catch (err) {
-      const message = err instanceof Error ? err.message : '';
-      if (message === UNCERTAIN_MUTATION_INTENT_CONFLICT) setError(UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE);
-      else if (message === UNCERTAIN_MUTATION_RETRY_EXPIRED) setError(UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE);
-      else fail(err, 'product_stock_split_intent');
+      showIntentError(err);
       setBusy(false);
       return;
     }

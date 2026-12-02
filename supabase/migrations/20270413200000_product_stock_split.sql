@@ -491,4 +491,34 @@ CREATE TRIGGER product_stock_split_guard_return_cancel
   FOR EACH ROW WHEN (OLD.status = 'received' AND NEW.status = 'cancelled')
   EXECUTE FUNCTION public._product_stock_split_guard_return_cancel();
 
+-- Reversing a completed stock count takes each counted line's variance back off its stock row
+-- (reverse_completed_cycle_count, which locks those rows first), then sets the count completed -> cancelled.
+-- Strict block extended here (Mason, 2026-12-02: "Yes, extend it"): a Main Warehouse line whose count ADDED
+-- stock is refused once any stock was split out of that product since the count completed.
+CREATE FUNCTION public._product_stock_split_guard_count_reversal() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+DECLARE
+  v_product uuid;
+  v_out text;
+BEGIN
+  FOR v_product IN SELECT DISTINCT cci.product_id FROM public.cycle_count_items cci
+                     JOIN public.inventory i ON i.id = cci.inventory_id AND i.location = 'Main Warehouse'
+                    WHERE cci.cycle_count_id = OLD.id AND cci.is_counted AND cci.variance > 0
+                    ORDER BY cci.product_id LOOP
+    PERFORM 1 FROM public.inventory WHERE product_id = v_product AND location = 'Main Warehouse' FOR UPDATE;
+    v_out := public._product_stock_split_still_out(v_product, COALESCE(OLD.completed_at, '-infinity'::timestamptz));
+    IF v_out IS NOT NULL THEN
+      RAISE EXCEPTION 'STOCK_SPLIT_REVERSE_BLOCKED: % after this count was completed, so it can no longer be reversed; correct the stock with a stock adjustment, or ask an admin', v_out;
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END;
+$function$;
+ALTER FUNCTION public._product_stock_split_guard_count_reversal() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._product_stock_split_guard_count_reversal() FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+CREATE TRIGGER product_stock_split_guard_count_reversal
+  BEFORE UPDATE OF status ON public.cycle_counts
+  FOR EACH ROW WHEN (OLD.status = 'completed' AND NEW.status = 'cancelled')
+  EXECUTE FUNCTION public._product_stock_split_guard_count_reversal();
+
 NOTIFY pgrst, 'reload schema';

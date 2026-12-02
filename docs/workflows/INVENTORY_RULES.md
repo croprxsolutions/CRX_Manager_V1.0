@@ -135,13 +135,15 @@ Admins fill totes from the tote's product page (Tote Fill card, with history and
   `reverse_receiving_record` / the `receiving_records` delete trigger subtract
   the full reversed quantity so the ledger always equals the applied change; a
   negative snapshot is surfaced for reconciliation rather than silently clamped.
-- **No reversing a receipt or cancelling a return after a split** (Mason, 2026-12-02,
+- **No reversing a receipt, cancelling a return or reversing a count after a split** (Mason, 2026-12-02,
   "Strict block for #2835", enforced in `20270413200000`): once any stock has been split
   out of a product after a receipt or a received customer return came in, reversing that
   receipt or cancelling that return is refused with `STOCK_SPLIT_REVERSE_BLOCKED`, naming
   the first split. Splitting back does not lift it. Correct the stock with a stock
   adjustment instead, or ask an admin. A split does not record which receipt's jugs it
   moved, so any split out since the stock came in counts; a split INTO the product does not.
+  The same applies to reversing a completed stock count that ADDED stock to a product
+  ("Yes, extend it", 2026-12-02); a count that removed stock still reverses.
 
 ### Blend tickets take stock through application records only (KI-93, `20261107050000`)
 

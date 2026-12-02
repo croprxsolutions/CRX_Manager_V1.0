@@ -22,7 +22,8 @@ const objects = `SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::reg
   'preview_product_stock_split', 'split_product_stock', 'refuse_product_stock_split_mutation',
   '_product_stock_split_actor', '_product_stock_split_brands', '_product_stock_split_pair_refusal',
   '_product_stock_split_history', '_product_stock_split_preview', '_product_stock_split_receipt',
-  '_product_stock_split_still_out', '_product_stock_split_guard_receipt_reversal', '_product_stock_split_guard_return_cancel')`;
+  '_product_stock_split_still_out', '_product_stock_split_guard_receipt_reversal', '_product_stock_split_guard_return_cancel',
+  '_product_stock_split_guard_count_reversal')`;
 const apply = () => psql('BEGIN;\n' + sql + '\nCOMMIT;');
 const signedIn = (uid) => `SET LOCAL ROLE authenticated;
   SELECT set_config('request.jwt.claim.sub', '${uid}', true);
@@ -93,7 +94,7 @@ try {
   const customer = scalar(`SELECT id FROM public.customers WHERE farm_name = 'Invented Race Farm'`);
 
   apply();
-  assert.equal(scalar(objects), '12');
+  assert.equal(scalar(objects), '13');
   assert.equal(scalar(`SELECT count(*) FROM pg_proc WHERE oid IN ('public.preview_product_stock_split(uuid,uuid,integer)'::regprocedure,
       'public.split_product_stock(uuid,uuid,integer,text,text,jsonb,text)'::regprocedure)
     AND prosecdef AND proconfig @> ARRAY['search_path=public, pg_temp']
@@ -113,7 +114,7 @@ try {
   assert.equal(scalar(objects), '0');
   assert.equal(scalar(`SELECT to_regclass('public.product_stock_splits') IS NULL`), 't');
   apply();
-  assert.equal(scalar(objects), '12');
+  assert.equal(scalar(objects), '13');
   console.log('[split] reverse and re-apply pass');
 
   // Race 1: the split holds A's stock row; a hold for 10 waits, then finds no free stock left.
@@ -265,12 +266,72 @@ try {
   assert.deepEqual([stock(p.a), stock(p.b), returnStatus(ret)], ['140', '0', 'received']);
   console.log('[split] receipt reversal and return cancel after a split pass');
 
+  // Strict block extended to stock-count reversal (Mason, 2026-12-02: "Yes, extend it"). A count of the whole
+  // Main Warehouse where only `product` is counted, at its on-hand plus `delta`, completed through the real RPCs.
+  const countBy = (product, delta, tag) => {
+    const res = asAdmin(`DO $count$
+      DECLARE v jsonb; c uuid; it uuid;
+      BEGIN
+        v := public.create_cycle_count('Main Warehouse', 'proof-${tag}', '${USERS.admin}', '${tag}-count');
+        c := (v->>'cycle_count_id')::uuid;
+        SELECT cci.id INTO STRICT it FROM public.cycle_count_items cci
+          JOIN public.inventory i ON i.id = cci.inventory_id AND i.location = 'Main Warehouse'
+         WHERE cci.cycle_count_id = c AND cci.product_id = '${product}';
+        PERFORM public.update_cycle_count_item(it, (SELECT quantity_available FROM public.inventory
+          WHERE product_id = '${product}' AND location = 'Main Warehouse') + ${delta}, NULL, '${USERS.admin}', '${tag}-item');
+        PERFORM public.complete_cycle_count(c, '${USERS.admin}', '${tag}-complete',
+          (SELECT item_revision FROM public.cycle_counts WHERE id = c));
+      END $count$;`);
+    assert.equal(res.status, 0, res.stderr);
+    return scalar(`SELECT id FROM public.cycle_counts WHERE notes = 'proof-${tag}'`);
+  };
+  const reverseCount = (count, key) => asAdmin(`SELECT public.reverse_completed_cycle_count('${count}', '${USERS.admin}', '${key}');`);
+  const countStatus = (count) => scalar(`SELECT status FROM public.cycle_counts WHERE id = '${count}'`);
+
+  // No split: a count that added 40 reverses as before.
+  p = racePair('kn');
+  let count = countBy(p.a, 40, 'kn');
+  assert.equal(stock(p.a), '140');
+  res = reverseCount(count, 'kn-reverse');
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual([stock(p.a), countStatus(count)], ['100', 'cancelled']);
+
+  // Count adds 40, then 40 split out: reversal refused, nothing moves, still refused after splitting back.
+  p = racePair('kv');
+  count = countBy(p.a, 40, 'kv');
+  split(p.a, p.b, 16, 'kv-split');
+  res = reverseCount(count, 'kv-reverse-1');
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_BLOCKED: 40 Gal of "Race A kv 2\.5 gal" was split to "Race B kv 2\.5 gal" after this count was completed, so it can no longer be reversed; correct the stock with a stock adjustment, or ask an admin/, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), countStatus(count)], ['100', '40', 'completed']);
+  split(p.b, p.a, 16, 'kv-back');
+  res = reverseCount(count, 'kv-reverse-2');
+  assert.match(res.stderr, /STOCK_SPLIT_REVERSE_BLOCKED/, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), countStatus(count)], ['140', '0', 'completed']);
+
+  // A split INTO the counted product does not block.
+  p = racePair('ki');
+  receive(p.b, 40, 'ki-b');
+  count = countBy(p.a, 40, 'ki');
+  split(p.b, p.a, 16, 'ki-split-in');
+  res = reverseCount(count, 'ki-reverse');
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), countStatus(count)], ['140', '0', 'cancelled']);
+
+  // A count that REMOVED stock still reverses after a split out (it puts the 40 back on the same product).
+  p = racePair('kr');
+  count = countBy(p.a, -40, 'kr');
+  split(p.a, p.b, 16, 'kr-split');
+  res = reverseCount(count, 'kr-reverse');
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual([stock(p.a), stock(p.b), countStatus(count)], ['60', '40', 'cancelled']);
+  console.log('[split] count reversal after a split pass');
+
   // The real stock-matches-history sweep finds nothing; reverse now refuses (splits exist).
   assert.equal(scalar(`SELECT count(*) FROM (${sweep}) s`), '0');
   const refused = psql('BEGIN;\n' + reverse + '\nCOMMIT;', { allowFailure: true });
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /PRODUCT_STOCK_SPLITS_EXIST/);
-  assert.equal(scalar(objects), '12');
+  assert.equal(scalar(objects), '13');
   console.log('PRODUCT_STOCK_SPLIT_PROOF_PASS');
 } finally {
   if (!process.env.KEEP_CONTAINER) removeContainer();

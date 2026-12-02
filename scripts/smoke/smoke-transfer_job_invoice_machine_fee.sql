@@ -127,11 +127,12 @@ BEGIN
   INSERT INTO application_services (name, default_rate_per_acre_cents, cost_per_acre_cents, is_active, created_by) VALUES ('[SMOKE] Hagie '||v_sfx, 1300, 500, true, v_admin) RETURNING id INTO v_svc;
 
   -- A: single customer + flat line + fee + service FK + forged-actor reject
-  -- Use 1c job line costs so the invoice total proves it uses the catalog costs.
+  -- With the 20270207 transfer helper, 1c job line costs prove the invoice uses catalog costs;
+  -- older schemas (historical provers) copy the job-line cost, so there the lines carry the catalog cost.
   INSERT INTO jobs (job_number, customer_id, status, job_date, season, application_service_id, total_price_cents, total_cost_cents, created_by) VALUES ('[SMOKE] JOBA-'||v_sfx, v_cust, 'scheduled', CURRENT_DATE-3, 2026, v_svc, 26998, 12, v_admin) RETURNING id INTO v_job;
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job, v_field, 100, 1);
-  INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order) VALUES (v_job, v_prodA, 10, 'GL', 0.5, 'PT', 1, 2500, 1);
-  INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order) VALUES (v_job, v_prodB, 2, 'GL', NULL, NULL, 1, 999, 2);
+  INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order) VALUES (v_job, v_prodA, 10, 'GL', 0.5, 'PT', CASE WHEN to_regprocedure('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)') IS NOT NULL THEN 1 ELSE 1000 END, 2500, 1);
+  INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order) VALUES (v_job, v_prodB, 2, 'GL', NULL, NULL, CASE WHEN to_regprocedure('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)') IS NOT NULL THEN 1 ELSE 444 END, 999, 2);
   UPDATE jobs SET status='in_progress' WHERE id=v_job; UPDATE jobs SET status='completed' WHERE id=v_job;
   BEGIN PERFORM transfer_job_to_invoice(v_job, v_forged, NULL); RAISE EXCEPTION 'SMOKE_FAIL: forged actor allowed';
   EXCEPTION WHEN OTHERS THEN IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF; IF SQLERRM NOT LIKE 'ACTOR_MISMATCH%' THEN RAISE EXCEPTION 'SMOKE_FAIL: expected ACTOR_MISMATCH got %', SQLERRM; END IF; END;

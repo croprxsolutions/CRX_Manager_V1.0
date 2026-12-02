@@ -1,18 +1,24 @@
 // Local Docker proof for the five #2488 fixture chains.
-// Run from the repo root: node scripts/smoke/prove-smoke-fixture-field-split.mjs
+// Run from the repo root: node scripts/smoke/prove-smoke-fixture-field-split.mjs [--stop-before=<migration file prefix>] [chain.sql ...]
+// --stop-before replays an older schema, the way the historical real-schema provers run these chains.
 import { readFileSync } from 'node:fs';
 import { buildContainer, psql, removeContainer, seedUsers } from './undo-paths/harness.mjs';
 
-const chains = [
+const args = process.argv.slice(2);
+const stopBefore = args.find((a) => a.startsWith('--stop-before='))?.slice('--stop-before='.length);
+const picked = args.filter((a) => !a.startsWith('--'));
+const allChains = [
   'smoke-billed-job-immutability.sql',
   'smoke-field-invoice-loop.sql',
   'smoke-transfer-invoice-to-job.sql',
   'smoke-transfer_job_invoice_column_fixes.sql',
   'smoke-transfer_job_invoice_machine_fee.sql',
 ];
+const chains = picked.length ? allChains.filter((c) => picked.includes(c)) : allChains;
+if (picked.length && chains.length !== picked.length) throw new Error(`unknown chain in ${picked.join(', ')}`);
 
 try {
-  buildContainer();
+  buildContainer({ stopBefore });
   seedUsers();
 
   let passed = 0;

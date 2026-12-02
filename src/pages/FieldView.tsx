@@ -166,16 +166,18 @@ function emptyCompleteForm(): CompleteForm {
 
 type ViewMode = 'list' | 'map';
 
-function crewMarkerScope(profile: Profile | null, mapLoading: boolean, assignmentsChecked: boolean,
-  { savedCopyAt, isOnline, mapAssignmentFailed, mapReadFailed }: { savedCopyAt: string | null; isOnline: boolean; mapAssignmentFailed: boolean; mapReadFailed: boolean }) {
-  const mapChecking = mapLoading || !assignmentsChecked;
+function crewMarkerScope(profile: Profile | null, jobLoad: ViewMode | null, assignmentsChecked: boolean,
+  { savedCopyAt, isOnline, mapAssignmentFailed: assignmentReadFailed, mapReadFailed }: { savedCopyAt: string | null; isOnline: boolean; mapAssignmentFailed: boolean; mapReadFailed: boolean }) {
+  const mapChecking = jobLoad === 'map' || !assignmentsChecked;
+  // A background list reload can wait for signal. Keep pins read-only and let crews recheck from the map.
+  const mapAssignmentFailed = assignmentReadFailed || jobLoad === 'list';
   const markerUser = {
     actorId: profile?.id ?? '',
     office: profile?.role === 'admin' || profile?.role === 'sales_rep',
     // A failed boundary read leaves outlines possibly stale, so new pins wait for a clean recheck.
     placementAllowed: isOnline && !(mapChecking || savedCopyAt || mapAssignmentFailed || mapReadFailed),
   };
-  return { mapChecking, markerUser };
+  return { mapChecking, mapAssignmentFailed, markerUser };
 }
 
 /** Sign-in or permission refusals: the crew member may have lost access, so a loaded list must not survive them. */
@@ -269,10 +271,8 @@ export default function FieldView() {
   const [mapActorId, setMapActorId] = useState<string>();
   const [mapReadFailed, setMapReadFailed] = useState(false);
   const [mapCheckedCards, setMapCheckedCards] = useState(cards);
-  // A background list reload can wait for signal. Keep pins read-only and let crews recheck from the map.
-  const mapNeedsRecheck = mapAssignmentFailed || jobLoad === 'list';
-  const { mapChecking, markerUser } = crewMarkerScope(profile, jobLoad === 'map', cards === mapCheckedCards, {
-    savedCopyAt, isOnline, mapAssignmentFailed: mapNeedsRecheck, mapReadFailed,
+  const { mapChecking, mapAssignmentFailed: mapNeedsRecheck, markerUser } = crewMarkerScope(profile, jobLoad, cards === mapCheckedCards, {
+    savedCopyAt, isOnline, mapAssignmentFailed, mapReadFailed,
   });
   const mapRef = useRef<MapRef | null>(null);
   const [jobsByField, setJobsByField] = useState<Map<string, string[]>>(() => new Map());

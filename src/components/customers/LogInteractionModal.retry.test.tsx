@@ -260,6 +260,7 @@ describe('LogInteractionModal retry-safe logging', () => {
     await act(async () => finishSave(SUCCESS));
 
     expect(logActivitySpy).toHaveBeenCalledTimes(1);
+    expect(toastSpy).toHaveBeenCalledWith('success', 'Interaction logged for Farm Beta');
     expect(baseProps.onClose).not.toHaveBeenCalled();
     expect(baseProps.onLogged).not.toHaveBeenCalled();
     expect(newDraft).toHaveValue('New customer draft');
@@ -277,7 +278,7 @@ describe('LogInteractionModal retry-safe logging', () => {
     await act(async () => failSave(new Error('network timeout')));
 
     expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), { extra: { context: 'LogInteractionModal.save' } });
-    expect(toastSpy).toHaveBeenCalledWith('error', expect.stringContaining('Farm Beta'));
+    expect(toastSpy).toHaveBeenCalledWith('warning', 'Could not confirm the interaction was saved for Farm Beta. Check their timeline before logging it again.');
     expect(baseProps.onClose).not.toHaveBeenCalled();
     expect(baseProps.onLogged).not.toHaveBeenCalled();
     expect(newDraft).toHaveValue('New customer draft');

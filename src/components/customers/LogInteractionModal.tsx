@@ -147,8 +147,9 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
       }
       return;
     }
+    const savedMessage = activeForm.current ? 'Interaction logged' : 'Interaction logged for ' + customerName;
+    toast('success', result.follow_up_note_id ? savedMessage + '. Follow-up saved on Team Board.' : savedMessage);
     if (!activeForm.current) return;
-    toast('success', result.follow_up_note_id ? 'Interaction logged. Follow-up saved on Team Board.' : 'Interaction logged');
     onLogged?.();
     onClose();
   }
@@ -165,8 +166,11 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
       return;
     }
     Sentry.captureException(toSentryError(error), { extra: { context: 'LogInteractionModal.save' } });
-    const message = sanitizeError(error);
-    toast('error', activeForm.current ? message : 'Interaction for ' + customerName + ' could not be saved. ' + message);
+    if (activeForm.current) {
+      toast('error', sanitizeError(error));
+    } else {
+      toast('warning', 'Could not confirm the interaction was saved for ' + customerName + '. Check their timeline before logging it again.');
+    }
   }
 
   const save = async () => {

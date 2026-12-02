@@ -110,6 +110,12 @@ interface BrandDocumentsProps {
   onReload: (includeBrand?: boolean) => void;
 }
 
+// The server refused the request outright, so nothing could have been committed.
+function isRefusedSave(error: unknown): boolean {
+  return !!error && typeof error === 'object' && 'message' in error
+    && /^(?:BRAND_DOCUMENT_URL_(?:INVALID|BLOCKED):|(?:BRAND_DOCUMENT_INVALID|ADMIN_REQUIRED|NOT_AUTHORIZED)$)/.test(String(error.message));
+}
+
 export default function BrandDocuments({ target, brandName, links, canEdit, userId, onReload }: BrandDocumentsProps) {
   const { toast } = useToast();
   const [manageOpen, setManageOpen] = useState(false);
@@ -143,10 +149,8 @@ export default function BrandDocuments({ target, brandName, links, canEdit, user
       onReload();
     } catch (error) {
       if (!isBrandDocumentConflict(error)) {
-        const refused = !!error && typeof error === 'object' && 'message' in error
-          && /^(?:BRAND_DOCUMENT_URL_(?:INVALID|BLOCKED):|(?:BRAND_DOCUMENT_INVALID|ADMIN_REQUIRED|NOT_AUTHORIZED)$)/.test(String(error.message));
         // A lost reply may hide a committed create: lock the form to an exact replay of that request.
-        if (createsSupplement) setPendingCreate(refused ? null : { target: requestTarget, change: requestChange, key });
+        if (createsSupplement) setPendingCreate(isRefusedSave(error) ? null : { target: requestTarget, change: requestChange, key });
         throw error;
       }
       const hiddenMessage = hiddenBrandDocumentMessage(error);

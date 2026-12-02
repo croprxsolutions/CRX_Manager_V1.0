@@ -89,11 +89,10 @@ export default function BrandDocumentWorkbookPanel({ parsed, profileId, parentBu
         try {
           await changeBrandDocumentLinks(row.target, row.changes, getKeyFor(intent));
         } catch (err) {
-          if (active.current) {
-            const conflict = workbookConflictMessage(row.brandName, err);
-            if (conflict) resetKeyFor(intent);
-            setSaveError({ message: conflict ?? `${row.brandName} · ${sanitizeError(err)}`, stale: conflict !== null });
-          }
+          if (!active.current) return;
+          const conflict = workbookConflictMessage(row.brandName, err);
+          if (conflict) resetKeyFor(intent);
+          setSaveError({ message: conflict ?? `${row.brandName} · ${sanitizeError(err)}`, stale: conflict !== null });
           return;
         }
         if (!active.current) return;

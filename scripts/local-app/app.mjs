@@ -646,8 +646,9 @@ export async function test(spec = process.argv[3], {
       if (after.commit !== before.commit || after.workingTreeFingerprint !== before.workingTreeFingerprint) {
         throw new Refused('This checkout changed during the browser test. Run it again to record proof for this version.');
       }
-      // Let the watcher handle changes queued while the synchronous snapshot ran.
-      await new Promise(setImmediate);
+      // Give the OS watcher time to deliver events from the last moments of the run (an edit-then-restore leaves the fingerprint unchanged).
+      // shortcut: a fixed 500 ms settle window, not a guarantee; add a watcher flush/sequence marker if a slower filesystem still slips through.
+      await new Promise((resolve) => setTimeout(resolve, 500));
       monitor.assertUnchanged();
       const { build, startedAt, artifacts } = evidence;
       const record = {

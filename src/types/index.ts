@@ -784,6 +784,7 @@ export type RecordingConsentStatus = 'granted' | 'announced' | 'declined' | 'not
 
 export interface CustomerInteraction {
   id: string;
+  callback_note_id: string | null;
   customer_id: string;
   contact_id: string | null;
   interaction_type: InteractionType;

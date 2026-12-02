@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, relative } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
+import type { Map as MapLibreMap } from 'maplibre-gl';
 import { IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
@@ -152,6 +153,29 @@ function hazardPopup(page: Page) {
   return page.locator('.maplibregl-popup').getByText(hazardName, { exact: true });
 }
 
+function hazardBoundary(page: Page, controlId: string) {
+  return page.evaluate(({ hazardId, longitude, controlId }) => {
+    // The polygon has no DOM node. Read the MapLibre instance from react-map-gl's
+    // context on its child container so this proof needs no app-only test hook.
+    type MapChild = HTMLElement & Record<string, {
+      return?: { memoizedProps?: { value?: { map?: { getMap(): MapLibreMap } } } };
+    }>;
+    const child = document.querySelector<MapChild>('.maplibregl-map > [mapboxgl-children]');
+    const fiberKey = child && Object.keys(child).find(key => key.startsWith('__reactFiber$'));
+    const map = child && fiberKey && child[fiberKey]?.return?.memoizedProps?.value?.map?.getMap();
+    const layers = ['field-boundaries-fill', 'field-boundaries-outline'];
+    if (!map || !layers.every(id => map.getLayer(id))) return null;
+
+    // An offscreen fixture or a map still loading must never count as absence.
+    const { x, y } = map.project([longitude, 40]);
+    const { clientWidth, clientHeight } = map.getCanvas();
+    if (x <= 0 || x >= clientWidth || y <= 0 || y >= clientHeight) return null;
+    const features = map.queryRenderedFeatures({ layers });
+    if (!features.some(feature => feature.properties?.id === controlId)) return null;
+    return Number(features.some(feature => feature.properties?.id === hazardId));
+  }, { hazardId: hazard.id, longitude: hazard.longitude, controlId });
+}
+
 async function expectField(page: Page, name: string) {
   await expect(fieldPanel(page, name)).toBeVisible();
   await expect(fieldLabel(page, name)).toBeVisible();
@@ -168,23 +192,25 @@ async function expectNoField(page: Page, name: string) {
   await expect(fieldLabel(page, name)).toHaveCount(0);
 }
 
-async function inspectHazard(page: Page) {
+async function inspectHazard(page: Page, controlId: string) {
   await expectField(page, hazard.name);
+  await expect.poll(() => hazardBoundary(page, controlId), { message: 'The transferred field boundary must be rendered' }).toBe(1);
   await hazardPin(page).click();
   await expect(hazardPopup(page)).toBeVisible();
   await expect(page.locator('.maplibregl-popup').getByText('Washout', { exact: true })).toBeVisible();
 }
 
 async function hazardState(page: Page) {
-  const [panel, label, pin, popup] = await Promise.all([
+  const [panel, label, pin, popup, boundary] = await Promise.all([
     fieldPanel(page, hazard.name).count(), fieldLabel(page, hazard.name).count(),
     hazardPin(page).count(), hazardPopup(page).count(),
+    hazardBoundary(page, aControl.id),
   ]);
-  return { panel, label, pin, popup };
+  return { panel, label, pin, popup, boundary };
 }
 
-const absent = { panel: 0, label: 0, pin: 0, popup: 0 };
-const allAbsent = (state: typeof absent) => Object.values(state).every(count => count === 0);
+const absent = { panel: 0, label: 0, pin: 0, popup: 0, boundary: 0 };
+const allAbsent = (state: Awaited<ReturnType<typeof hazardState>>) => Object.values(state).every(count => count === 0);
 
 test('real Dispatch reassignment moves a mapped field and its washout between crew accounts', async ({ page: office, browser }, info) => {
   test.setTimeout(180_000);
@@ -325,9 +351,9 @@ test('real Dispatch reassignment moves a mapped field and its washout between cr
       await openMyDayMap(pageA);
       await expectControlField(pageA, aControl.name);
       await expectNoField(pageA, bControl.name);
-      await inspectHazard(pageA);
+      await inspectHazard(pageA, aControl.id);
       await capture(pageA, '03-a-before-transfer', true);
-      return 'A’s actual map pin opened the named Washout popup. B had only its own control field, and A could not see B’s control.';
+      return 'A’s map rendered the field boundary, and its pin opened the named Washout popup. B had only its own control field, and A could not see B’s control.';
     });
 
     let aNavigations = 0;
@@ -361,7 +387,7 @@ test('real Dispatch reassignment moves a mapped field and its washout between cr
       return 'Reassign and Save updated the same Dispatch card to B. The local database confirmed B as the saved assignee.';
     });
 
-    let passiveState = absent;
+    let passiveState: Awaited<ReturnType<typeof hazardState>> = absent;
     await check(4, async () => {
       // Observation window for unsolicited removal. No action targets A during this time.
       await new Promise(resolve => setTimeout(resolve, passiveWindowMs));
@@ -394,6 +420,7 @@ test('real Dispatch reassignment moves a mapped field and its washout between cr
         expect(aNavigations, 'Handling visibility change must keep A on the same document').toBe(0);
         checks[5][2] = `After visibility resume, map elements: ${JSON.stringify(afterResume)}. Assignment read HTTP statuses: ${JSON.stringify(assignmentResponses.slice(readsBeforeResume))}.`;
         await capture(pageA, '06-a-after-visibility-resume');
+        expect(afterResume.boundary, 'A’s original map must stop rendering the transferred boundary on resume').toBe(0);
         removedAt = 'after a visible-tab visibilitychange event in the original tab';
         if (!allAbsent(afterResume)) {
           removedAt = 'after a full reload and reopening Map';
@@ -408,7 +435,7 @@ test('real Dispatch reassignment moves a mapped field and its washout between cr
       await expect(pageA.getByRole('button', { name: 'Reload map', exact: true })).toHaveCount(0);
       await capture(pageA, '07-a-revoked', true);
       await capture(office, '05-office-reassigned');
-      return [checks[5][2], `Field panel, boundary label, pin and popup were all absent ${removedAt}. A’s control field remained visible.`].filter(Boolean).join(' ');
+      return [checks[5][2], `Field panel, boundary polygon, boundary label, pin and popup were all absent ${removedAt}. A’s control field remained visible.`].filter(Boolean).join(' ');
     });
 
     await check(6, async () => {
@@ -417,10 +444,10 @@ test('real Dispatch reassignment moves a mapped field and its washout between cr
       await openMyDayMap(pageB);
       await expectControlField(pageB, bControl.name);
       await expectNoField(pageB, aControl.name);
-      await inspectHazard(pageB);
+      await inspectHazard(pageB, bControl.id);
       await expectNoField(pageA, bControl.name);
       await capture(pageB, '08-b-received-same-hazard', true);
-      return 'B’s existing account opened the same uniquely named Washout popup on the transferred field. Each account still saw only its own control.';
+      return 'B’s existing account saw the transferred boundary and opened the same uniquely named Washout popup. Each account still saw only its own control.';
     });
   } finally {
     await Promise.allSettled([crewA.close(), crewB.close()]);

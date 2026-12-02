@@ -38,6 +38,8 @@ function createBoundaryGeojson(
         const geometry = typeof field.boundary_geojson === 'string'
           ? JSON.parse(field.boundary_geojson)
           : field.boundary_geojson;
+        // A stored 'null' or a shape with no rings draws nothing and would break label placement.
+        if (!geometry || typeof geometry !== 'object' || !Array.isArray(geometry.coordinates) || geometry.coordinates.length === 0) return null;
         const acres = field.billable_acres ?? billableAcres(field.override_acres, field.measured_acres, field.total_acres);
         const name = labelById?.get(field.id)
           ? `${labelById.get(field.id)} · ${field.field_name}`

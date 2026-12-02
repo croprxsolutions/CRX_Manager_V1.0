@@ -12,6 +12,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, sanitizeError, assertRpcResult, hasRpcCode, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
 import { asProductForm } from '../lib/units';
+import { fieldAppPricedQuantity } from '../lib/chemCalculator';
 import { assertInvoiceLifecycleSendable, assertInvoiceSendable } from '../lib/invoiceSendDisposition';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
@@ -21,7 +22,7 @@ import { createdInvoiceAddressSearch, createdInvoiceIdFromAddress } from '../lib
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { logActivity } from '../lib/activityLogger';
 import { Sentry } from '../lib/sentry';
-import { formatCents as fmt } from '../lib/money';
+import { centsTimesQuantity, formatCents as fmt } from '../lib/money';
 import { DISCOUNT_EARNED_INPUT_MESSAGE, parseDiscountEarnedCents } from '../lib/parseCents';
 import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz } from '../lib/dateUtils';
 import { RECEIPT_TERMS, dueDateFromTerms } from '../lib/paymentTerms';
@@ -242,6 +243,55 @@ const TABS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
   { key: 'notifications', label: 'Notifications', icon: <Bell className="w-4 h-4" /> },
 ];
 
+// Dry ounces per metric unit, matching the standalone invoice writer's seeded factors.
+const METRIC_DRY_OZ = new Map([
+  ['g', 0.03527396], ['gram', 0.03527396], ['grams', 0.03527396],
+  ['mg', 0.00003527396], ['milligram', 0.00003527396], ['milligrams', 0.00003527396],
+]);
+
+function estimateMetricLine(line: ChemicalLine, appliedAcres: number): number | null {
+  const rate = line.rate_per_acre ?? 0;
+  if (line.product_form !== 'dry' || !line.product_id || rate <= 0 || appliedAcres <= 0) return null;
+  const rateUnit = line.rate_unit.replace(/^ +| +$/g, '').toLowerCase();
+  const soldUnit = (line.unit || line.rate_unit).replace(/^ +| +$/g, '').toLowerCase();
+  if (rateUnit === soldUnit || (!METRIC_DRY_OZ.has(rateUnit) && !METRIC_DRY_OZ.has(soldUnit))) return null;
+
+  const rateFactor = METRIC_DRY_OZ.get(rateUnit) ?? fieldAppPricedQuantity(1, rateUnit, 'oz', 'dry');
+  const soldFactor = METRIC_DRY_OZ.get(soldUnit) ?? fieldAppPricedQuantity(1, soldUnit, 'oz', 'dry');
+  if (rateFactor == null || soldFactor == null) return null;
+
+  // A loaded line's quantity can already be in the sold unit. Save starts from rate × acres.
+  const pricedQty = rate * appliedAcres * rateFactor / soldFactor;
+  if (!Number.isFinite(pricedQty)) return null;
+  const roundedQty = Math.round(pricedQty * 10_000) / 10_000;
+  const cents = centsTimesQuantity(line.unit_price_cents, roundedQty);
+  return Number.isFinite(cents) ? cents : null;
+}
+
+function estimatePreviewMetricOmissions(chemicals: ChemicalLine[], appliedAcres: number) {
+  let count = 0;
+  let cents = 0;
+  for (const line of chemicals) {
+    const soldUnit = line.unit.replace(/^ +| +$/g, '').toLowerCase();
+    if (!METRIC_DRY_OZ.has(soldUnit) || fieldAppPricedQuantity(1, line.rate_unit, 'oz', 'dry') !== 1) continue;
+    const estimate = estimateMetricLine(line, appliedAcres);
+    if (estimate == null) continue;
+    count += 1;
+    cents += estimate;
+  }
+  return { count, cents };
+}
+
+function fieldAppPricingError(err: unknown): string | null {
+  const message = typeof err === 'object' && err !== null && 'message' in err
+    ? String(err.message)
+    : String(err ?? '');
+  const detail = message.match(/^FIELD_APP_(?:UNIT_UNCONVERTIBLE|UNIT_AMOUNT_TOO_SMALL|QUANTITY_TOO_LARGE):\s*(.+)$/s)?.[1];
+  if (!detail) return null;
+  const clean = detail.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').trim();
+  return clean ? `Nothing was saved. ${clean.charAt(0).toUpperCase()}${clean.slice(1)}` : null;
+}
+
 // Translate the field-app server error codes into plain, actionable sentences for
 // non-technical staff (the page surfaces raw codes like ZERO_APPLIED_ACRES otherwise).
 // Falls back to sanitizeError for anything unrecognized.
@@ -255,7 +305,7 @@ function fieldAppError(err: unknown): string {
   if (hasRpcCode(err, RpcErrorCodes.JOB_BILLED_AS_GROUP)) return 'This job was invoiced as a multi-owner split. To return it to scheduling, void each owner’s invoice — voiding the last one reopens the job.';
   // check_period_open() raises a plain-English sentence ("Date X falls in closed
   // accounting period (...)"), which sanitizeError passes through readably — no token to match.
-  return sanitizeError(err);
+  return fieldAppPricingError(err) ?? sanitizeError(err);
 }
 
 export default function FieldApplicationInvoice() {
@@ -817,6 +867,7 @@ export default function FieldApplicationInvoice() {
     () => locations.reduce((sum, l) => sum + (l.applied_acres || 0), 0),
     [locations]
   );
+  const previewMetricOmissions = previewData ? estimatePreviewMetricOmissions(chemicals, totalAppliedAcres) : null;
 
   // #2: the diluent rate parsed from the input (null when blank/non-numeric),
   // whether the RAW input is a valid save value, and the derived total diluent
@@ -1679,7 +1730,14 @@ export default function FieldApplicationInvoice() {
   };
 
   const handleChemicalsChange = (updated: ChemicalLine[]) => {
-    setChemicals(updated);
+    setChemicals((previous) => {
+      const existing = new Set(previous);
+      return updated.map((line) => {
+        if (existing.has(line)) return line;
+        const estimate = estimateMetricLine(line, totalAppliedAcres);
+        return estimate == null ? line : { ...line, extended_cents: estimate };
+      });
+    });
     setDirty(true);
     invalidatePreview();
   };
@@ -3555,8 +3613,13 @@ export default function FieldApplicationInvoice() {
           <div className="p-4">
             {!previewData && shares.length > 0 && (
               <div className="mb-4 px-3 py-2 bg-amber-50 border-l-4 border-amber-300 text-xs text-amber-800 rounded">
-                Click <strong>Preview</strong> to see exact per-customer amounts (server-computed with tier and service fees applied).
+                Click <strong>Preview</strong> to see per-customer amounts with tier pricing and service fees applied.
               </div>
+            )}
+            {previewMetricOmissions && previewMetricOmissions.count > 0 && (
+              <p role="status" className="mb-4 px-3 py-2 bg-amber-50 border-l-4 border-amber-300 text-sm text-amber-800 rounded">
+                Preview leaves out {previewMetricOmissions.count} gram/milligram {previewMetricOmissions.count === 1 ? 'line' : 'lines'} ({fmt(previewMetricOmissions.cents)} estimated); Save bills them.
+              </p>
             )}
             <CustomerSharesTable
               shares={shares}

@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+// Run with Docker: node scripts/smoke/prove-field-app-unit-gaps-real-schema.mjs
+// Replays the checked-in schema and migrations in a network-disabled container.
+// Each save calls the public RPC as a signed-in admin and rolls back its invoice.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { asUser, attempt, buildContainer, id, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
+
+const CANDIDATE = '20270414030000_field_app_pricing_unit_gaps.sql';
+const RETIRE_PER_ACRE = '20270224110000_retire_per_acre_field_pricing.sql';
+const CONVERTER = 'public.field_app_priced_quantity(numeric,text,text,text)';
+const PRIVATE_CONVERTER = 'public._field_app_invoice_priced_quantity(numeric,text,text,text)';
+const PREVIEW = 'public.preview_field_app_invoice_split(jsonb,jsonb,uuid,uuid,date)';
+const WRITER = 'public._save_field_app_invoice_impl_20260714(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)';
+const SAVE = 'public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)';
+const FARM = id('c1');
+const GROWER = id('f1');
+const BILLED = id('f2');
+const products = [
+  // 402 cents per gram makes the order of rounding observable by one cent.
+  { id: id('d1'), unit: 'g', cost: 123, price: 402, qty: '28.3495', costCents: 3487, saleCents: 11396 },
+  { id: id('d2'), unit: 'MG', cost: 2, price: 3, qty: '28349.5247', costCents: 56699, saleCents: 85049 },
+  { id: id('d3'), unit: 'Lb', cost: 1200, price: 2600, qty: '0.0625', costCents: 75, saleCents: 163 },
+];
+
+function seed(field, override = 'NULL') {
+  // Store the product's own rate unit so the fixture passes the existing product guard before the fix.
+  // The invoice payload below changes the applied rate to oz, as the field-app editor can.
+  const rows = products.map((p) => `('${p.id}', 'Proof ${p.unit}', '1933-${p.unit}', 'dry', '${p.unit}', '${p.unit}',
+    '${p.unit}', '${p.unit}', ${p.cost}::numeric / 100, ${p.price}::numeric / 100, 0, true)`);
+  seedUsers();
+  psql(`INSERT INTO public.customers (id, farm_name, assigned_tier, is_active) VALUES ('${FARM}', '[PROVER] #1933', 1, true);
+    INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active)
+      VALUES ('${field}', '${FARM}', 'Proof field', 100, true);
+    INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents) VALUES
+      ('${field}', '${FARM}', 100, true, ${override});
+    INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit,
+      container_unit, current_cost, tier1_price, tier1_margin, is_active) VALUES ${rows.join(',\n')};`);
+}
+
+function json(value) {
+  return `'${JSON.stringify(value).replaceAll("'", "''")}'::jsonb`;
+}
+
+function location(field) {
+  return { field_id: field, map_number: 1, total_acres: 100, planted_acres: 100, applied_acres: 1, sort_order: 0 };
+}
+
+function save(field, chemical) {
+  const line = { description: 'Proof chemical', rate_per_acre: 1, sort_order: 0, ...chemical };
+  const call = `public.save_field_app_invoice(NULL,
+    jsonb_build_object('invoice_date', (now() AT TIME ZONE 'America/Chicago')::date, 'salesman_id', '${USERS.admin}'),
+    ${json([location(field)])}, ${json([line])}, '${USERS.admin}', NULL, 'proof-1933-save')`;
+  const observation = line.rate_per_acre === 0
+    ? `SELECT count(*) INTO v FROM public.invoice_items WHERE invoice_id = (r->'invoice_ids'->>0)::uuid;`
+    : `SELECT concat_ws('|', ii.quantity, coalesce(nullif(ii.unit_size, ''), '-'), ii.unit_price_cents, ii.extended_cents,
+      ii.cost_cents, ii.total_applied, coalesce(nullif(ii.total_applied_unit, ''), '-'), i.total_cost_cents, i.total_amount_cents)
+      INTO STRICT v
+      FROM public.invoices i JOIN public.invoice_items ii ON ii.invoice_id = i.id
+     WHERE i.id = (r->'invoice_ids'->>0)::uuid
+       AND ii.description IN ('Proof chemical', 'Proof chemical — included in grower share');`;
+  return attempt(USERS.admin, `
+    ${asUser(`r := ${call}; r2 := ${call};`)}
+    IF r IS DISTINCT FROM r2 THEN RAISE EXCEPTION 'Save retry did not return the same receipt'; END IF;
+    ${observation}`);
+}
+
+function productLine(product) {
+  return { product_id: product.id, rate_unit: 'oz', unit_size: product.unit, cost_cents: product.cost, manual_override: false };
+}
+
+function previewChemicalTotals() {
+  const lines = products.map((p, index) => ({
+    ...productLine(p), description: `Proof ${p.unit}`, rate_per_acre: 1, sort_order: index,
+  }));
+  return attempt(USERS.admin, `
+    ${asUser(`r := public.preview_field_app_invoice_split(${json([location(BILLED)])}, ${json(lines)}, NULL, NULL,
+      (now() AT TIME ZONE 'America/Chicago')::date);`)}
+    SELECT string_agg(line->>'extended_cents', '|' ORDER BY ordinal) INTO v
+    FROM jsonb_array_elements(r->'per_customer'->0->'lines') WITH ORDINALITY AS l(line, ordinal)
+    WHERE line->>'kind' = 'chemical';`);
+}
+
+function assertPriced(field, product) {
+  const { unit, qty, price, saleCents, cost, costCents } = product;
+  const expected = field === GROWER
+    ? `ok|${qty}|${unit}|0|0|${cost}|1.0000|oz|${costCents}|250000`
+    : `ok|${qty}|${unit}|${price}|${saleCents}|${cost}|1.0000|oz|${costCents}|${saleCents}`;
+  const line = productLine(product);
+  if (field === GROWER) line.cost_cents = 'ignored in favor of catalog cost';
+  assert.equal(save(field, line), expected, `${unit} on field ${field}`);
+}
+
+function routineShape() {
+  return scalar(`SELECT jsonb_agg(CASE WHEN p.oid = '${WRITER}'::regprocedure THEN to_jsonb(p) - 'prosrc' ELSE to_jsonb(p) END
+    ORDER BY p.oid) FROM pg_proc p
+    WHERE p.oid IN ('${CONVERTER}'::regprocedure, '${PREVIEW}'::regprocedure, '${WRITER}'::regprocedure, '${SAVE}'::regprocedure);`);
+}
+
+function compareSaves(field) {
+  const shape = routineShape();
+  assertPriced(field, products[2]);
+  for (const product of products.slice(0, 2)) {
+    assert.match(save(field, productLine(product)), /^P0001\|FIELD_APP_UNIT_UNCONVERTIBLE:/, `${product.unit} fails before the migration`);
+  }
+
+  const candidate = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
+  psql(`BEGIN;\n${candidate}\nCOMMIT;`);
+  assert.equal(routineShape(), shape, 'the wrapper and shared converter are identical, and the writer retains its settings');
+  for (const product of products) assertPriced(field, product);
+  assert.match(save(field, { ...productLine(products[1]), rate_per_acre: 3527.395999999 }),
+    /^P0001\|FIELD_APP_QUANTITY_TOO_LARGE:/, 'a converted mg quantity that rounds up past the limit is refused');
+}
+
+const manual = { manual_override: true, unit_price_cents: 20, cost_cents: 17 };
+const missing = /^P0001\|FIELD_APP_UNIT_UNCONVERTIBLE: Set the unit for "Proof chemical" before saving its cost\./;
+const subcent = /^P0001\|FIELD_APP_UNIT_AMOUNT_TOO_SMALL:/;
+
+try {
+  buildContainer({ stopBefore: CANDIDATE });
+  seed(BILLED);
+  assert.equal(previewChemicalTotals(), 'ok|0|0|163', 'Preview omits the g and MG charges before the migration');
+  compareSaves(BILLED);
+  assert.equal(previewChemicalTotals(), 'ok|0|0|163', 'Preview still omits the g and MG charges once Save bills them');
+  assert.equal(save(BILLED, { ...productLine(products[1]), rate_per_acre: 3527.39599999 }),
+    'ok|99999999.9997|MG|3|300000000|2|3527.3960|oz|200000000|300000000',
+    'a converted quantity just below the limit still saves');
+  assert.match(save(BILLED, { ...productLine(products[1]), manual_override: true, unit_price_cents: 0.4 }),
+    subcent, 'a positive sub-cent price refuses through the authenticated writer');
+  assert.match(save(BILLED, { ...productLine(products[1]), cost_cents: 0.4 }),
+    subcent, 'a positive sub-cent cost refuses through the authenticated writer');
+  // The real catalog separately enforces whole-cent costs and prices, so the sub-cent
+  // writer probes use the admin's exact inputs without altering catalog constraints.
+  assert.match(save(BILLED, { ...manual, rate_unit: '\t', unit_size: ' ' }), missing, 'billed cost with blank units');
+  assert.equal(save(BILLED, { ...manual, rate_per_acre: 0, cost_cents: 'invalid' }), 'ok|0',
+    'a zero-quantity line does not parse cost or persist a line');
+  assert.equal(scalar(`SELECT public.field_app_priced_quantity(1, 'oz', 'g', 'dry') IS NULL
+    AND public.field_app_priced_quantity(1, 'Dry oz', 'MG', 'dry') IS NULL
+    AND public.field_app_priced_quantity(1, 'MG', 'lb', 'dry') IS NULL
+    AND public._field_app_invoice_priced_quantity(1000, 'milligrams', 'g', 'dry') = 1
+    AND public._field_app_invoice_priced_quantity(1, 'oz', 'MG', 'liquid') IS NULL
+    AND public._field_app_invoice_priced_quantity(1, 'fl oz', 'g', 'dry') IS NULL;`), 't',
+  'the shared converter still refuses the new conversions, and the private one only converts dry units');
+  assert.equal(scalar(`SELECT NOT EXISTS (
+    SELECT 1 FROM pg_proc p
+    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+    WHERE p.oid = '${PRIVATE_CONVERTER}'::regprocedure AND a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+  ) AND NOT has_function_privilege('anon', '${PRIVATE_CONVERTER}', 'EXECUTE')
+    AND NOT has_function_privilege('authenticated', '${PRIVATE_CONVERTER}', 'EXECUTE')
+    AND NOT has_function_privilege('service_role', '${PRIVATE_CONVERTER}', 'EXECUTE')`), 't',
+  'the converter is private to the writer owner');
+  console.log('[current schema] Preview omissions, billed controls, sub-cent refusals, quantity limit, manual cost and private converter passed');
+} finally {
+  removeContainer();
+}
+
+try {
+  // The current schema rejects per-acre prices in field defaults and invoice shares.
+  // Replay to the last schema that allowed them for the retained grower-share branch.
+  buildContainer({ stopBefore: RETIRE_PER_ACRE });
+  seed(GROWER, '250000');
+  compareSaves(GROWER);
+  assert.match(save(GROWER, manual), missing, 'grower-share cost with no unit');
+  assert.equal(save(GROWER, { ...manual, rate_unit: 'oz' }), 'ok|1.0000|oz|0|0|17|1.0000|oz|17|250000');
+  assert.equal(save(GROWER, { ...manual, cost_cents: 0 }), 'ok|1.0000|-|0|0|0|1.0000|-|0|250000');
+  assert.match(save(GROWER, { ...manual, rate_unit: 'MG', cost_cents: 0.4 }),
+    subcent, 'a positive sub-cent cost refuses on a grower-share manual line');
+  console.log('[pre-retirement schema] grower-share controls and refusals passed');
+} finally {
+  removeContainer();
+}
+
+console.log('FIELD_APP_UNIT_GAPS_PROOF_PASS');

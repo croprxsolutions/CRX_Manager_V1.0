@@ -665,7 +665,7 @@ function FieldSetupPage() {
     // What this screen last showed (or the newer state the user just chose to replace): the database refuses once more
     // if someone saved since. A new field has nothing to compare against.
     const seen = isNew ? null : {
-      version_id: ack?.versionId ?? seenVersionIdRef.current,
+      version_id: ack?.versionId ?? seenVersionIdRef.current ?? null,
       notes: notesChanges.map((c) => ({ customer_id: c.customer_id, notes: (ack?.notes?.[c.customer_id] ?? seenNotesRef.current[c.customer_id] ?? '').trim() || null })),
     };
     try {
@@ -810,6 +810,7 @@ function FieldSetupPage() {
     }
 
     setSaving(true);
+    const saveSeq = fieldLoadSeqRef.current; // a warning found after the save must not land on another field's screen
     if ((splitChanged || notesChanges.length > 0) && !isNew && id) {
       const seq = fieldLoadSeqRef.current;
       try {
@@ -979,7 +980,7 @@ function FieldSetupPage() {
         const savedAcres = acresPatch;
         if (persistError) {
           if (savedAcres) setField((f) => ({ ...f, ...savedAcres }));
-          if (staleFound) setStaleWarning(staleFound);
+          if (staleFound && saveSeq === fieldLoadSeqRef.current) setStaleWarning(staleFound);
           // An existing field stays dirty so the user retries. A brand-new field moves to the created
           // record so a retry edits it: Stay on /fields/new would create a second field, so the real
           // unsaved-changes prompt must not stop this move. That page reloads from the database.

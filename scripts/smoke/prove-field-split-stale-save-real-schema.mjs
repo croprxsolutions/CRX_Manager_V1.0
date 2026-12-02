@@ -91,7 +91,8 @@ try {
   // 4. No p_seen, malformed p_seen.
   assert.match(save(USERS.admin, F1, payers([[A, M]]), NONE, 'k4'), /^ok\|.*"wrote_version": true/, 'no p_seen: no check, as before');
   for (const [label, seen] of [['a string', `'"x"'::jsonb`], ['a bad version id', `'{"version_id":"nope"}'::jsonb`],
-    ['no version_id', `'{"notes":[]}'::jsonb`], ['bad note row', `'{"version_id":null,"notes":[{"customer_id":"x","notes":"y"}]}'::jsonb`]]) {
+    ['no version_id', `'{"notes":[]}'::jsonb`],
+    ['a customer listed twice', `'{"version_id":null,"notes":[{"customer_id":"${A}","notes":"x"},{"customer_id":"${A}","notes":"y"}]}'::jsonb`], ['bad note row', `'{"version_id":null,"notes":[{"customer_id":"x","notes":"y"}]}'::jsonb`]]) {
     r = refused(USERS.admin, F1, payers([[A, M]]), NONE, `k-bad-${label}`, seen);
     assert.match(r, /FIELD_SPLIT_SEEN_INVALID/, `${label} refused: ${r}`);
   }

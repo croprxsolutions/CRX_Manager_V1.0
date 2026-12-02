@@ -47,7 +47,7 @@ BEGIN
              SELECT 1 FROM jsonb_array_elements(p_seen->'notes') e
               WHERE jsonb_typeof(e) <> 'object' OR jsonb_typeof(e->'customer_id') IS DISTINCT FROM 'string'
                  OR (e->>'customer_id') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-                 OR jsonb_typeof(e->'notes') NOT IN ('string', 'null'))
+                 OR COALESCE(jsonb_typeof(e->'notes'), 'missing') NOT IN ('string', 'null'))
            OR (SELECT count(DISTINCT e->>'customer_id') FROM jsonb_array_elements(p_seen->'notes') e) <> jsonb_array_length(p_seen->'notes')))) THEN
     RAISE EXCEPTION 'FIELD_SPLIT_SEEN_INVALID: p_seen is {version_id, notes: [{customer_id, notes}]}' USING ERRCODE = '22023';
   END IF;

@@ -51,6 +51,7 @@ export interface BrandDocumentEvent {
 }
 
 const DOCUMENT_HISTORY_PAGE_SIZE = 50;
+const HIDDEN_REPLAY_PREFIX = 'BRAND_DOCUMENT_HIDDEN:';
 
 export function checkedDocumentUrl(input: string): string {
   const raw = input.trim();
@@ -76,9 +77,19 @@ export function checkedDocumentUrl(input: string): string {
   return raw;
 }
 
+function brandDocumentErrorText(error: unknown): string {
+  return error && typeof error === 'object' && 'message' in error ? String(error.message) : '';
+}
+
 export function isBrandDocumentConflict(error: unknown): boolean {
-  return !!error && typeof error === 'object' && 'message' in error
-    && /^BRAND_(?:DOCUMENT_)?CHANGED:/.test(String(error.message));
+  const message = brandDocumentErrorText(error);
+  return message.startsWith(HIDDEN_REPLAY_PREFIX) || /^BRAND_(?:DOCUMENT_)?CHANGED:/.test(message);
+}
+
+export function hiddenBrandDocumentMessage(error: unknown, nextStep = 'Reload to see the current links.'): string | null {
+  return brandDocumentErrorText(error).startsWith(HIDDEN_REPLAY_PREFIX)
+    ? `An admin hid this web address after you first tried to save it. ${nextStep}`
+    : null;
 }
 
 export async function readBrandDocumentLinks(ids: string[], parentBrand: boolean, history = false): Promise<BrandDocumentLink[]> {

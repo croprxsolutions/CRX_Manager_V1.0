@@ -136,6 +136,43 @@ describe('Brand documents on Product Detail', () => {
     expect(screen.getByRole('button', { name: 'Add Supplemental / 24(c)' })).toBeEnabled();
   });
 
+  it.each(['Supplemental / 24(c)', 'SDS'])('retires a refused %s create and refreshes the brand', async (kind) => {
+    hooks.toast.mockClear();
+    hooks.mutate.mockReset().mockRejectedValueOnce(new Error('Connection closed before the response'))
+      .mockRejectedValueOnce({ message: 'BRAND_DOCUMENT_HIDDEN: reload the brand' })
+      .mockResolvedValueOnce(undefined);
+    const reload = vi.fn();
+    render(<BrandDocuments target={target} brandName="Dual II Magnum" links={[]}
+      canEdit userId="admin" onReload={reload} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Manage documents for Dual II Magnum' }));
+
+    function fillCreate() {
+      fireEvent.click(screen.getByRole('button', { name: `Add ${kind}` }));
+      fireEvent.change(screen.getByLabelText(`${kind} link`), { target: { value: label.url } });
+      if (kind === 'Supplemental / 24(c)') {
+        fireEvent.change(screen.getByLabelText('State code'), { target: { value: 'IA' } });
+        fireEvent.change(screen.getByLabelText('Expiration date'), { target: { value: '2027-12-31' } });
+      }
+    }
+
+    fillCreate();
+    fireEvent.click(screen.getByRole('button', { name: 'Save link' }));
+    const retryName = kind === 'Supplemental / 24(c)' ? 'Retry save' : 'Save link';
+    expect(await screen.findByText('Connection closed before the response')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: retryName }));
+    await waitFor(() => expect(reload).toHaveBeenCalledExactlyOnceWith(true));
+    expect(hooks.mutate.mock.calls[1]).toEqual(hooks.mutate.mock.calls[0]);
+    expect(hooks.toast).toHaveBeenCalledExactlyOnceWith('error',
+      'An admin hid this web address after you first tried to save it. Reload to see the current links.');
+    expect(screen.queryByRole('button', { name: 'Retry save' })).not.toBeInTheDocument();
+
+    fillCreate();
+    fireEvent.click(screen.getByRole('button', { name: 'Save link' }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(2));
+    expect(hooks.mutate.mock.calls[2].slice(0, 2)).toEqual(hooks.mutate.mock.calls[0].slice(0, 2));
+    expect(hooks.mutate.mock.calls[2][2]).not.toBe(hooks.mutate.mock.calls[0][2]);
+  });
+
   it('allows correcting a supplemental URL after the server refuses it', async () => {
     hooks.mutate.mockReset().mockRejectedValueOnce({ message: 'BRAND_DOCUMENT_URL_INVALID: enter an HTTPS document link' });
     render(<BrandDocuments target={target} brandName="Dual II Magnum" links={[]}

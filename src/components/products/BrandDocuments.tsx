@@ -3,7 +3,8 @@ import { ExternalLink } from 'lucide-react';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useLoad } from '../../hooks/useLoad';
 import {
-  BRAND_DOCUMENT_TITLES, changeBrandDocumentLinks, checkedDocumentUrl, isBrandDocumentConflict, readBrandDocumentHistory,
+  BRAND_DOCUMENT_TITLES, changeBrandDocumentLinks, checkedDocumentUrl, hiddenBrandDocumentMessage,
+  isBrandDocumentConflict, readBrandDocumentHistory,
   type BrandDocumentChange, type BrandDocumentTarget,
 } from '../../lib/brandDocuments';
 import { BUSINESS_TIMEZONE, todayInBusinessTz } from '../../lib/dateUtils';
@@ -148,8 +149,10 @@ export default function BrandDocuments({ target, brandName, links, canEdit, user
         if (createsSupplement) setPendingCreate(refused ? null : { target: requestTarget, change: requestChange, key });
         throw error;
       }
+      const hiddenMessage = hiddenBrandDocumentMessage(error);
+      if (hiddenMessage) resetKeyFor(intent);
       setPendingCreate(null);
-      toast('error', sanitizeError(error));
+      toast('error', hiddenMessage ?? sanitizeError(error));
       setEdit(null);
       onReload(true);
     } finally {

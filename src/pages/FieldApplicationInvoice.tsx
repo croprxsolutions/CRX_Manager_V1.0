@@ -268,18 +268,18 @@ function estimateMetricLine(line: ChemicalLine, appliedAcres: number): number | 
   return Number.isFinite(cents) ? cents : null;
 }
 
-function estimatePreviewMetricOmissions(chemicals: ChemicalLine[], appliedAcres: number) {
+function countPreviewMetricOmissions(chemicals: ChemicalLine[], appliedAcres: number): number {
+  if (appliedAcres <= 0) return 0;
+
   let count = 0;
-  let cents = 0;
   for (const line of chemicals) {
+    if (line.product_form !== 'dry' || !line.product_id || (line.rate_per_acre ?? 0) <= 0) continue;
     const soldUnit = line.unit.replace(/^ +| +$/g, '').toLowerCase();
-    if (!METRIC_DRY_OZ.has(soldUnit) || fieldAppPricedQuantity(1, line.rate_unit, 'oz', 'dry') !== 1) continue;
-    const estimate = estimateMetricLine(line, appliedAcres);
-    if (estimate == null) continue;
-    count += 1;
-    cents += estimate;
+    if (METRIC_DRY_OZ.has(soldUnit) && fieldAppPricedQuantity(1, line.rate_unit, 'oz', 'dry') === 1) {
+      count += 1;
+    }
   }
-  return { count, cents };
+  return count;
 }
 
 function fieldAppPricingError(err: unknown): string | null {
@@ -867,7 +867,7 @@ export default function FieldApplicationInvoice() {
     () => locations.reduce((sum, l) => sum + (l.applied_acres || 0), 0),
     [locations]
   );
-  const previewMetricOmissions = previewData ? estimatePreviewMetricOmissions(chemicals, totalAppliedAcres) : null;
+  const previewMetricOmissionCount = previewData ? countPreviewMetricOmissions(chemicals, totalAppliedAcres) : 0;
 
   // #2: the diluent rate parsed from the input (null when blank/non-numeric),
   // whether the RAW input is a valid save value, and the derived total diluent
@@ -3616,9 +3616,9 @@ export default function FieldApplicationInvoice() {
                 Click <strong>Preview</strong> to see per-customer amounts with tier pricing and service fees applied.
               </div>
             )}
-            {previewMetricOmissions && previewMetricOmissions.count > 0 && (
+            {previewMetricOmissionCount > 0 && (
               <p role="status" className="mb-4 px-3 py-2 bg-amber-50 border-l-4 border-amber-300 text-sm text-amber-800 rounded">
-                Preview leaves out {previewMetricOmissions.count} gram/milligram {previewMetricOmissions.count === 1 ? 'line' : 'lines'} ({fmt(previewMetricOmissions.cents)} estimated); Save bills them.
+                {previewMetricOmissionCount} {previewMetricOmissionCount === 1 ? 'line' : 'lines'} in g/mg will be priced on Save.
               </p>
             )}
             <CustomerSharesTable

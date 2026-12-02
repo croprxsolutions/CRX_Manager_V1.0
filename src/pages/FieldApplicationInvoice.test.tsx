@@ -1164,18 +1164,19 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(within(row).getByText('$0.00')).toBeInTheDocument();
   });
 
-  it('shows the omitted metric estimate beside the unchanged Preview totals', async () => {
+  it('counts unpriced metric lines beside the Preview totals', async () => {
     const existingFrom = mockFrom.getMockImplementation()!;
     const lines = [
       { id: 'grams', unit: 'g', rateUnit: 'oz', qty: 28.3495, price: 402 },
       { id: 'milligrams', unit: 'MG', rateUnit: 'Dry oz', qty: 28349.5247, price: 3 },
       { id: 'pounds', unit: 'Lb', rateUnit: 'Dry oz', qty: 0.0625, price: 1600 },
       { id: 'gram-rate', unit: 'g', rateUnit: 'g', qty: 1, price: 400 },
+      { id: 'zero-rate-grams', unit: 'g', rateUnit: 'oz', qty: 0, price: 402, rate: 0 },
     ];
     const linesFrom = makeFromMock({
       products: { data: lines.map(({ id, unit }) => ({ id, inventory_unit: unit })) },
-      invoice_items: { data: lines.map(({ id, unit, rateUnit, qty, price }, index) => ({
-        id, product_id: id, description: id, rate_per_acre: 0.025, rate_unit: rateUnit,
+      invoice_items: { data: lines.map(({ id, unit, rateUnit, qty, price, rate = 0.025 }, index) => ({
+        id, product_id: id, description: id, rate_per_acre: rate, rate_unit: rateUnit,
         quantity: qty, unit_size: unit, product_form: 'dry', unit_price_cents: price,
         extended_cents: 0, cost_cents: 0, sort_order: index,
       })) },
@@ -1199,15 +1200,15 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     await screen.findByText(/Field Application INV-1001/);
     fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
     fireEvent.click(await screen.findByTestId('mock-select-one-field'));
-    expect(screen.queryByText(/Preview leaves out/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/will be priced on Save/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
-    expect(await screen.findByText('Preview leaves out 2 gram/milligram lines ($964.45 estimated); Save bills them.')).toBeVisible();
+    expect(await screen.findByText('2 lines in g/mg will be priced on Save.')).toBeVisible();
     expect(screen.getByText(/Grand Total:/)).toHaveTextContent('$5.00');
 
     const dateInput = screen.getByText('Transaction Date').parentElement?.querySelector('input[type="date"]');
     fireEvent.change(dateInput as HTMLInputElement, { target: { value: '2026-04-30' } });
-    expect(screen.queryByText(/Preview leaves out/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/will be priced on Save/)).not.toBeInTheDocument();
   });
 
   it('a reopened draft loads only its chemical lines: the fee and fuel surcharge lines are left for Save to rebuild (Taha, 2026-12-01)', async () => {

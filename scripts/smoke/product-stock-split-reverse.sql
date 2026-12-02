@@ -10,6 +10,11 @@ BEGIN
   END IF;
 END;
 $reverse$;
+DROP TRIGGER product_stock_split_guard_return_cancel ON public.returns;
+DROP TRIGGER product_stock_split_guard_receipt_reversal ON public.receiving_records;
+DROP FUNCTION public._product_stock_split_guard_return_cancel();
+DROP FUNCTION public._product_stock_split_guard_receipt_reversal();
+DROP FUNCTION public._product_stock_split_still_out(uuid, timestamptz);
 DROP FUNCTION public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text);
 DROP FUNCTION public.preview_product_stock_split(uuid, uuid, integer);
 DROP FUNCTION public._product_stock_split_receipt(public.product_stock_splits);

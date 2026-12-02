@@ -59,7 +59,8 @@ vi.mock('../lib/db', () => {
 });
 
 function CurrentPath() {
-  return <output data-testid="current-path">{useLocation().pathname}</output>;
+  const { pathname, search } = useLocation();
+  return <output data-testid="current-path">{pathname}{search}</output>;
 }
 
 describe('Jobs mobile cards', () => {
@@ -90,13 +91,22 @@ describe('Jobs mobile cards', () => {
 });
 
 describe('Jobs Clear All', () => {
-  it('opens the existing needs-dispatch filter from the queue link', async () => {
-    render(<MemoryRouter initialEntries={['/jobs?needsDispatch=1']}><Jobs /></MemoryRouter>);
+  it.each([
+    { control: 'Clear All', buttonName: 'Clear All' },
+    { control: 'Needs Dispatch only', buttonName: /^Needs Dispatch only/ },
+  ])('clears the dispatch filter and its URL parameter with $control', async ({ buttonName }) => {
+    render(
+      <MemoryRouter initialEntries={['/jobs?needsDispatch=1&source=queue']}>
+        <Jobs />
+        <CurrentPath />
+      </MemoryRouter>,
+    );
 
     expect(await screen.findByRole('button', { name: 'Open job JOB-001' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Open job JOB-002' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Clear All' }));
+    fireEvent.click(screen.getByRole('button', { name: buttonName }));
     expect(await screen.findByRole('button', { name: 'Open job JOB-002' })).toBeInTheDocument();
+    expect(screen.getByTestId('current-path')).toHaveTextContent(/^\/jobs\?source=queue$/);
   });
 
   it('stays enabled when "Needs Dispatch only" is the only active filter, and resets it', async () => {

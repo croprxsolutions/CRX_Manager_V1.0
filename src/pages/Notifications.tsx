@@ -143,7 +143,8 @@ function useNotificationInbox(profileId: string | null) {
 
     function handleLoadFailure(error: { message: string }) {
       Sentry.captureException(error, { extra: { context: 'load_notifications' } });
-      if (mode === 'catch-up') {
+      // A failed insert refresh is retried as a full catch-up so a quiet inbox cannot stay stale.
+      if (mode === 'catch-up' || mode === 'insert') {
         pendingCatchUp.current = true;
         const delay = CATCH_UP_RETRY_DELAYS_MS[catchUpRetries.current];
         if (delay === undefined) {
@@ -153,7 +154,6 @@ function useNotificationInbox(profileId: string | null) {
           catchUpRetryTimer.current = setTimeout(() => void load('catch-up'), delay);
         }
       }
-      if (mode === 'insert') pendingInsert.current = true;
       if (mode === 'initial' || knownIds === null) {
         loadedIds.current = null;
         setNotifications([]);

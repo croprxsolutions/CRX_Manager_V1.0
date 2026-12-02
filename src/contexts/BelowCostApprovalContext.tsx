@@ -18,6 +18,32 @@ const BelowCostApprovalContext = createContext<ContextValue>({
   runWithBelowCostApproval: async (attempt) => attempt(null, null),
 });
 
+/** Final Sol HIGH 4/6: a save whose screen has left (another invoice or visit) shows and retries nothing. */
+function assertStillCurrent(options?: BelowCostApprovalOptions) {
+  if (options?.isCurrent?.() === false) throw new BelowCostApprovalHandledError();
+}
+
+type Toast = ReturnType<typeof useToast>['toast'];
+
+/** The two refusals no reason can clear (an admin is needed, or the database wiring is missing): say so and stop. */
+function refuseWithoutPrompt(
+  parsed: NonNullable<ReturnType<typeof parseBelowCostApprovalError>>,
+  product: string,
+  toast: Toast,
+  options?: BelowCostApprovalOptions,
+) {
+  if (parsed.kind === 'admin') {
+    options?.onAdminRequired?.(parsed.detail);
+    toast('error', `Below-cost price requires an admin. Ask an active admin to complete this save for ${product}.`);
+    throw new BelowCostApprovalHandledError();
+  }
+  if (parsed.kind === 'context') {
+    const operation = parsed.detail?.operation || 'unknown operation';
+    toast('error', `Below-cost approval could not be started for ${product}. Database wiring is missing for ${operation}.`);
+    throw new BelowCostApprovalHandledError();
+  }
+}
+
 export function BelowCostApprovalProvider({ children }: { children: ReactNode }) {
   const { toast } = useToast();
   const [detail, setDetail] = useState<BelowCostApprovalDetail | null>(null);
@@ -65,19 +91,10 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
       const parsed = parseBelowCostApprovalError(responseError);
       if (!parsed) return result;
       // A late answer for a screen that has left neither toasts nor takes over the prompt of the one on screen.
-      if (options?.isCurrent && !options.isCurrent()) throw new BelowCostApprovalHandledError();
+      assertStillCurrent(options);
 
       const product = parsed.detail?.product_name || 'this product';
-      if (parsed.kind === 'admin') {
-        options?.onAdminRequired?.(parsed.detail);
-        toast('error', `Below-cost price requires an admin. Ask an active admin to complete this save for ${product}.`);
-        throw new BelowCostApprovalHandledError();
-      }
-      if (parsed.kind === 'context') {
-        const operation = parsed.detail?.operation || 'unknown operation';
-        toast('error', `Below-cost approval could not be started for ${product}. Database wiring is missing for ${operation}.`);
-        throw new BelowCostApprovalHandledError();
-      }
+      refuseWithoutPrompt(parsed, product, toast, options);
       if (reason) {
         // Only a different fingerprint means the list changed; the same one (or none) would just ask again forever.
         if (!parsed.detail?.shown || parsed.detail.shown === detail?.shown) {
@@ -89,7 +106,7 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
       const typed = await requestReason(parsed.detail, options?.initialReason?.(parsed.detail) ?? '');
       if (!typed) throw new BelowCostApprovalHandledError();
       // An approval confirmed after its save's screen left never retries that save.
-      if (options?.isCurrent && !options.isCurrent()) throw new BelowCostApprovalHandledError();
+      assertStillCurrent(options);
       detail = parsed.detail;
       reason = reasonBoundToShownList(typed, detail);
     }

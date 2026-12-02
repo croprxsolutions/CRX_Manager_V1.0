@@ -53,34 +53,28 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.order_create_takes_rep_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'ORDER_CREATE_REP_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
+  -- One fingerprint, here and in the rollback (Taha, 2 Dec): body md5, owner, SECURITY DEFINER, settings, grants and the
+  -- argument list with its defaults. Out of scope: default privileges and trigger definitions.
   IF EXISTS (
     SELECT 1
     FROM (VALUES
-      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text)', '17b893b20a3c90c931e6d13a358338da'),
-      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text)', '8cea53b8f0a37e6f1a4aa3092007dad9'),
-      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text)', 'c157da324c16dd8ab9555fd72145a1ee'),
-      ('public.set_order_salesman(uuid,uuid,bigint,text)', 'e3e779eb6d262640f30b7e3bd00f2ede')
-    ) AS expected(signature, body_hash)
+      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text)', 'efdf3fc280dacb8c6455635755e5b592'),
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text)', '76243877d15e6e27752492119d7e43c6'),
+      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text)', 'b0213f29367d8cc521fbd7ce7cf1046e'),
+      ('public.set_order_salesman(uuid,uuid,bigint,text)', '9d826826e74667b7f621d781c32df134')
+    ) AS expected(signature, fingerprint)
     LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)
-    WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash
-      OR p.proowner IS DISTINCT FROM 'postgres'::regrole
+    WHERE md5(concat_ws('|', md5(replace(p.prosrc, chr(13), '')), p.proowner::regrole::text, p.prosecdef::text,
+            coalesce(p.proconfig::text, ''), coalesce(p.proacl::text, ''), pg_get_function_arguments(p.oid)))
+          IS DISTINCT FROM expected.fingerprint
   ) THEN
-    RAISE EXCEPTION 'ORDER_CREATE_REP_PREFLIGHT: a function this file replaces is not the reviewed body, or this file already ran';
+    RAISE EXCEPTION 'ORDER_CREATE_REP_PREFLIGHT: a function this file replaces is not the reviewed one (body, owner, security, settings, grants or arguments), or this file already ran';
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
         AND proname IN ('create_direct_order', 'create_rush_order', 'create_direct_order_with_credit_notice')) <> 3
      OR to_regprocedure('public._order_create_rep_check_20270412(uuid)') IS NOT NULL
      OR to_regprocedure('public._order_create_set_rep_20270412(uuid,uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'ORDER_CREATE_REP_PREFLIGHT: expected exactly one overload of each function and no helper yet';
-  END IF;
-  IF (SELECT string_agg(p.oid::regprocedure::text || '=' || coalesce(p.proacl::text, ''), '|' ORDER BY p.proname)
-        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-         AND p.proname IN ('create_direct_order', 'create_rush_order', 'create_direct_order_with_credit_notice'))
-     IS DISTINCT FROM
-       'create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text)={postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'
-       || '|create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text)={postgres=X/postgres,authenticated=X/postgres}'
-       || '|create_rush_order(uuid,jsonb,text,text,uuid,text)={postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' THEN
-    RAISE EXCEPTION 'ORDER_CREATE_REP_PREFLIGHT: the grants are not the reviewed ones';
   END IF;
   IF to_regprocedure('public.is_office()') IS NULL OR to_regprocedure('public.is_sales_rep()') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'z_orders_fill_salesman_20270125' AND tgrelid = 'public.orders'::regclass
@@ -374,33 +368,28 @@ NOTIFY pgrst, 'reload schema';
 
 DO $postflight$
 BEGIN
+  -- One fingerprint, here and in the rollback (Taha, 2 Dec): body md5, owner, SECURITY DEFINER, settings, grants and the
+  -- argument list with its defaults. Out of scope: default privileges and trigger definitions.
   IF EXISTS (
     SELECT 1
     FROM (VALUES
-      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '995763b1b1050aa825b08d978aad64f8'),
-      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', 'c7ecf86ffbb2ceefc783a7933735a7a0'),
-      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', 'b08f1c507998fb7854bc55787b13a49d'),
-      ('public._order_create_rep_check_20270412(uuid)', '144a4707106ffd9af98b0dd66472d9b7'),
-      ('public._order_create_set_rep_20270412(uuid,uuid)', 'e3f5df55cbea445a8c8906c6f62b0f4b'),
-      ('public.set_order_salesman(uuid,uuid,bigint,text)', 'e3e779eb6d262640f30b7e3bd00f2ede')
-    ) AS expected(signature, body_hash)
+      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', 'd6baeb8e28a6e7108340d20ec11363d8'),
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', '6650e17f305d3832fa961d43259bb015'),
+      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '0e4923a6f9ec57f3a3b21286431504ef'),
+      ('public._order_create_rep_check_20270412(uuid)', 'dfb9104497ff6aa6a88376709d3e63c9'),
+      ('public._order_create_set_rep_20270412(uuid,uuid)', '924715c6994785f07e075a6f6aa0cd9c'),
+      ('public.set_order_salesman(uuid,uuid,bigint,text)', '9d826826e74667b7f621d781c32df134')
+    ) AS expected(signature, fingerprint)
     LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)
-    WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash
-      OR p.proowner IS DISTINCT FROM 'postgres'::regrole
-  )
-  OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-        AND proname IN ('create_direct_order', 'create_rush_order', 'create_direct_order_with_credit_notice')) <> 3
-  OR (SELECT string_agg(p.oid::regprocedure::text || '=' || coalesce(p.proacl::text, ''), '|' ORDER BY p.proname)
-        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-         AND p.proname IN ('create_direct_order', 'create_rush_order', 'create_direct_order_with_credit_notice',
-                           '_order_create_rep_check_20270412', '_order_create_set_rep_20270412'))
-     IS DISTINCT FROM
-       '_order_create_rep_check_20270412(uuid)={postgres=X/postgres}'
-       || '|_order_create_set_rep_20270412(uuid,uuid)={postgres=X/postgres}'
-       || '|create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)={postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'
-       || '|create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)={postgres=X/postgres,authenticated=X/postgres}'
-       || '|create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)={postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' THEN
-    RAISE EXCEPTION 'ORDER_CREATE_REP_POSTFLIGHT: a function, owner or grant is not as written';
+    WHERE md5(concat_ws('|', md5(replace(p.prosrc, chr(13), '')), p.proowner::regrole::text, p.prosecdef::text,
+            coalesce(p.proconfig::text, ''), coalesce(p.proacl::text, ''), pg_get_function_arguments(p.oid)))
+          IS DISTINCT FROM expected.fingerprint
+  ) THEN
+    RAISE EXCEPTION 'ORDER_CREATE_REP_POSTFLIGHT: a function is not as written (body, owner, security, settings, grants or arguments)';
+  END IF;
+  IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+        AND proname IN ('create_direct_order', 'create_rush_order', 'create_direct_order_with_credit_notice')) <> 3 THEN
+    RAISE EXCEPTION 'ORDER_CREATE_REP_POSTFLIGHT: expected exactly one overload of each function';
   END IF;
 END;
 $postflight$;

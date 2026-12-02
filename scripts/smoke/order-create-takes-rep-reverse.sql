@@ -3,7 +3,8 @@
 -- (20261016140000's body) and create_direct_order_with_credit_notice (20270409140000's body) with their old arguments
 -- and grants, and drops the two helpers. Sales reps already set stay.
 -- Known limit: a create receipt written with a rep keeps that fingerprint, so a retry of it through the old function
--- (within the 24 h replay window) is refused as a different request; the sale itself was created once.
+-- (within the 24 h replay window) is refused as a different request; the refusal carries the sale's order_id and New
+-- Order opens it, so nothing is created twice. Accepted by Taha, 2 Dec.
 -- It refuses autocommit, and any body, owner, setting or grant that is not as 20270412130000 left it.
 -- Proven by scripts/smoke/prove-order-create-takes-rep-real-schema.mjs (the old bodies' md5s come back).
 SET LOCAL lock_timeout = '5s';
@@ -21,40 +22,22 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.order_create_takes_rep_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
-  -- Only the bodies 20270412130000 wrote: a later change to either function is never silently discarded (Sol r1 LOW).
+  -- One fingerprint, here and in 20270412130000 (Taha, 2 Dec): body md5, owner, SECURITY DEFINER, settings, grants and the
+  -- argument list with its defaults. Out of scope: default privileges and trigger definitions.
+  -- A later change, or a grant revoked since (say, to switch a function off), is refused, never silently undone.
   IF EXISTS (
     SELECT 1
     FROM (VALUES
-      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '995763b1b1050aa825b08d978aad64f8'),
-      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', 'c7ecf86ffbb2ceefc783a7933735a7a0'),
-      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', 'b08f1c507998fb7854bc55787b13a49d')
-    ) AS expected(signature, body_hash)
+      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', 'd6baeb8e28a6e7108340d20ec11363d8'),
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', '6650e17f305d3832fa961d43259bb015'),
+      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '0e4923a6f9ec57f3a3b21286431504ef')
+    ) AS expected(signature, fingerprint)
     LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)
-    WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash
+    WHERE md5(concat_ws('|', md5(replace(p.prosrc, chr(13), '')), p.proowner::regrole::text, p.prosecdef::text,
+            coalesce(p.proconfig::text, ''), coalesce(p.proacl::text, ''), pg_get_function_arguments(p.oid)))
+          IS DISTINCT FROM expected.fingerprint
   ) THEN
-    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_PREFLIGHT: the functions are not the ones 20270412130000 wrote';
-  END IF;
-  -- Owner, SECURITY DEFINER, settings and grants as 20270412130000 left them (Sol r3 HIGH, Taha 2 Dec): a grant revoked
-  -- since (say, to switch a function off) or a setting added since is refused here, never silently restored or dropped.
-  IF EXISTS (
-    SELECT 1
-    FROM (VALUES
-      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)'),
-      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)'),
-      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)')
-    ) AS expected(signature)
-    LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)
-    WHERE p.oid IS NULL OR p.proowner IS DISTINCT FROM 'postgres'::regrole OR NOT p.prosecdef
-       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
-  )
-  OR (SELECT string_agg(p.oid::regprocedure::text || '=' || coalesce(p.proacl::text, ''), '|' ORDER BY p.proname)
-        FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-         AND p.proname IN ('create_direct_order', 'create_rush_order', 'create_direct_order_with_credit_notice'))
-     IS DISTINCT FROM
-       'create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)={postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'
-       || '|create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)={postgres=X/postgres,authenticated=X/postgres}'
-       || '|create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)={postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' THEN
-    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_PREFLIGHT: an owner, setting or grant is not as 20270412130000 left it';
+    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_PREFLIGHT: the functions are not as 20270412130000 left them (body, owner, security, settings, grants or arguments)';
   END IF;
 END;
 $preflight$;
@@ -249,5 +232,31 @@ COMMENT ON FUNCTION public.create_direct_order_with_credit_notice(uuid, date, te
 
 DROP FUNCTION public._order_create_set_rep_20270412(uuid, uuid);
 DROP FUNCTION public._order_create_rep_check_20270412(uuid);
+
+DO $postflight$
+BEGIN
+  -- The restored functions match staging's before 20270412130000 exactly (the same fingerprint it checks first).
+  IF EXISTS (
+    SELECT 1
+    FROM (VALUES
+      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text)', 'efdf3fc280dacb8c6455635755e5b592'),
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text)', '76243877d15e6e27752492119d7e43c6'),
+      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text)', 'b0213f29367d8cc521fbd7ce7cf1046e')
+    ) AS expected(signature, fingerprint)
+    LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)
+    WHERE md5(concat_ws('|', md5(replace(p.prosrc, chr(13), '')), p.proowner::regrole::text, p.prosecdef::text,
+            coalesce(p.proconfig::text, ''), coalesce(p.proacl::text, ''), pg_get_function_arguments(p.oid)))
+          IS DISTINCT FROM expected.fingerprint
+  ) THEN
+    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_POSTFLIGHT: a restored function is not the reviewed one';
+  END IF;
+  IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+        AND proname IN ('create_direct_order', 'create_rush_order', 'create_direct_order_with_credit_notice')) <> 3
+     OR to_regprocedure('public._order_create_rep_check_20270412(uuid)') IS NOT NULL
+     OR to_regprocedure('public._order_create_set_rep_20270412(uuid,uuid)') IS NOT NULL THEN
+    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_POSTFLIGHT: expected one overload of each function and no helper';
+  END IF;
+END;
+$postflight$;
 
 NOTIFY pgrst, 'reload schema';

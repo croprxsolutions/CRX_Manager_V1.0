@@ -26,6 +26,9 @@ beforeEach(() => {
 });
 afterEach(() => rpc.mockReset());
 
+// The alert shows before the saved retry finishes; the buttons unlock once it has.
+const ready = () => waitFor(() => expect(screen.getByRole('button', { name: 'Confirm split' })).toBeEnabled());
+
 async function fillAndPreview() {
   rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
   const onStockChanged = vi.fn();
@@ -43,7 +46,7 @@ async function fillAndPreview() {
 describe('Split stock', () => {
   it('shows the split-back rule, previews, then splits with the preview hash', async () => {
     const onStockChanged = await fillAndPreview();
-    expect(screen.getByText(/split it back first/)).toBeVisible();
+    expect(screen.getByText(/even if you split it back/)).toBeVisible();
     rpc.mockResolvedValueOnce({ data: receipt, error: null });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
     expect(await screen.findByText(/Split complete: 5 gal moved to Player 2.5 gal/)).toBeVisible();
@@ -59,6 +62,7 @@ describe('Split stock', () => {
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('the same split is never moved twice');
+    await ready();
     rpc.mockResolvedValueOnce({ data: { ...receipt, replayed: true }, error: null });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
     expect(await screen.findByText(/Split already recorded/)).toBeVisible();
@@ -72,6 +76,7 @@ describe('Split stock', () => {
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
     await screen.findByRole('alert');
+    await ready();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
     fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
@@ -95,6 +100,7 @@ describe('Split stock', () => {
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
     await screen.findByRole('alert');
+    await ready();
     cleanup(); // the reload: everything in memory is gone
     rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
     render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
@@ -102,6 +108,7 @@ describe('Split stock', () => {
     expect(await screen.findByLabelText('Containers to move')).toHaveValue('2');
     expect(screen.getByLabelText('Containers to move')).toBeDisabled();
     expect(screen.getByTestId('split-preview')).toBeVisible();
+    await ready();
     rpc.mockResolvedValueOnce({ data: { ...receipt, replayed: true }, error: null });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
     expect(await screen.findByText(/Split already recorded/)).toBeVisible();

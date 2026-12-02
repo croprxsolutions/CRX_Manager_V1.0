@@ -282,7 +282,7 @@ export default function ProductStockSplit({ productId, productName, profileId, d
             Total stock, cost and receipts stay as they are; both products&apos; stock history shows the move.
           </p>
           <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-amber-900">
-            Before you reverse the receipt or cancel the return this stock came from, split it back first; CRX refuses the reversal or cancel while split stock is still out.
+            Once you split stock out of this product, CRX refuses to reverse its earlier receipts or cancel its earlier returns, even if you split it back; correct the stock with a stock adjustment instead.
           </p>
           {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
           {done ? (

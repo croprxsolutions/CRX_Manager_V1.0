@@ -75,7 +75,7 @@ test('Office splits stock (refusal, lost reply retried with the same key); a rep
     await page.goto(`/products/${source}`);
     await page.getByRole('button', { name: 'Split stock…' }).click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText(/split it back first/)).toBeVisible();
+    await expect(dialog.getByText(/even if you split it back/)).toBeVisible();
     await dialog.getByLabel('Move stock to').selectOption({ label: player });
     await dialog.getByLabel('Lot number (optional)').fill(`LOT-${tag}`);
     await dialog.getByLabel(/Reason/).fill('Invented: Player stock received under the shared product');

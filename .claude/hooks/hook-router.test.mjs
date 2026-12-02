@@ -159,13 +159,14 @@ eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "gh pr create 
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "gh pr ready 12" } }, "codex"), ["./taha-ready-after-sol.mjs"], "marking a PR ready routes the Taha label check");
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "git status" } }, "codex"), [], "a non-push command does not");
 {
-  // Warning only: DIRTY warns, UNKNOWN is retried once, anything else (or a gh failure) is silent.
+  // Warning only: a closed/merged PR warns, DIRTY warns, UNKNOWN is retried once, anything else (or a gh failure) is silent.
   const views = (...answers) => async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a; };
   const warn = (...answers) => dirtyWarning("x", { view: views(...answers), delayMs: 0 });
   eq(await warn({ number: 7, state: "OPEN", mergeStateStatus: "DIRTY" }), "⚠️ PR #7 conflicts with its base; GitHub runs no full CI until you merge the base in.", "DIRTY PR warns");
   eq(await warn({ state: "OPEN", mergeStateStatus: "UNKNOWN" }, { number: 8, state: "OPEN", mergeStateStatus: "DIRTY" }), "⚠️ PR #8 conflicts with its base; GitHub runs no full CI until you merge the base in.", "UNKNOWN is retried once");
   eq(await warn({ number: 9, state: "OPEN", mergeStateStatus: "CLEAN" }), "", "clean PR is silent");
-  eq(await warn({ number: 9, state: "MERGED", mergeStateStatus: "DIRTY" }), "", "closed PR is silent");
+  eq(await warn({ number: 9, state: "MERGED", mergeStateStatus: "DIRTY" }), "⚠️ PR #9 is merged; this push reaches no open PR. Open a new PR for these commits.", "merged PR's branch warns");
+  eq(await warn({ number: 2853, state: "CLOSED", mergeStateStatus: "UNKNOWN" }), "⚠️ PR #2853 is closed; this push reaches no open PR. Open a new PR for these commits.", "closed PR's branch warns without a retry");
   eq(await warn(new Error("ETIMEDOUT")), "", "gh error or timeout is silent");
   // Expected values go through path.resolve: CI runs on Linux, where "C:/a b" is a relative path.
   eq(pushDir('git -C "C:/a b" push', "C:/cwd"), path.resolve("C:/cwd", "C:/a b"), "git -C folder wins");

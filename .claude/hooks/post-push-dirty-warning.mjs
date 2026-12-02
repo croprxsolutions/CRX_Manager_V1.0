@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// PostToolUse after `git push`: warn (never block) when the branch's open PR
-// conflicts with its base. A DIRTY PR gets only light GitHub checks, so real
+// PostToolUse after `git push`: warn (never block) when the branch's PR is
+// already closed or merged, or when its open PR conflicts with its base. A DIRTY PR gets only light GitHub checks, so real
 // failures stayed hidden for about an hour on PR #1989. Fails silent on any gh
 // error, timeout, or missing PR.
 import { execFile } from "node:child_process";
@@ -57,6 +57,10 @@ async function ghPrState(dir, branch) {
 export async function dirtyWarning(dir, { view = ghPrState, delayMs = RETRY_DELAY_MS, branch = null } = {}) {
   try {
     let pr = await view(dir, branch);
+    // A push to a closed or merged PR's branch reaches no PR, so nobody sees it (#2853 -> #2877).
+    if (pr?.state === "CLOSED" || pr?.state === "MERGED") {
+      return `⚠️ PR #${pr.number} is ${pr.state.toLowerCase()}; this push reaches no open PR. Open a new PR for these commits.`;
+    }
     if (pr?.mergeStateStatus === "UNKNOWN") {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
       pr = await view(dir, branch);

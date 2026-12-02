@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { MessageCircle, Send, Reply, Edit2, Trash2, X } from 'lucide-react';
 import { sanitizeError, supabase, checkMutationResult } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
@@ -46,6 +46,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const pendingComment = useRef<{ key: string; id: string } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const fetchProfiles = async () => {
@@ -136,16 +137,22 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     setSending(true);
     const mentions = extractMentions(content);
 
-    // A failed post keeps the draft so the employee can retry (#2715).
+    // A failed post keeps the draft so the employee can retry (#2715). Retrying the same
+    // text reuses its id, so a lost reply cannot post the comment twice.
+    const draftKey = `${parentId ?? ''}\n${content.trim()}`;
+    if (pendingComment.current?.key !== draftKey) pendingComment.current = { key: draftKey, id: crypto.randomUUID() };
     try {
       const commentResult = await supabase.from('team_note_comments').insert({
+        id: pendingComment.current.id,
         note_id: noteId,
         parent_id: parentId,
         created_by: profile.id,
         content: content.trim(),
         mentions,
       }).select();
-      checkMutationResult(commentResult, 'Insert team note comment');
+      // 23505 on our own fresh id means the earlier attempt already saved this exact text.
+      if (commentResult.error?.code !== '23505') checkMutationResult(commentResult, 'Insert team note comment');
+      pendingComment.current = null;
       if (parentId) {
         setReplyText('');
       } else {

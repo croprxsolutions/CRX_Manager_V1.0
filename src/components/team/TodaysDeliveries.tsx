@@ -99,6 +99,7 @@ function useTeamBoardDeliveries() {
   const fetchDeliveries = async () => {
     setLoading(true);
     setFailed(false);
+    setData(null); // never show an older list beside a failed refresh
     try {
       const { data: result, error } = await supabase.rpc('get_team_board_deliveries');
       if (error) {

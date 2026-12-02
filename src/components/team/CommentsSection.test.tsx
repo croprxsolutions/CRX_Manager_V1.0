@@ -79,6 +79,25 @@ describe('CommentsSection', () => {
     expect(await screen.findByText(/no comments yet/i)).toBeInTheDocument();
   });
 
+  it('a retry after a lost reply reuses the comment id and is treated as posted (#2715)', async () => {
+    insertReply
+      .mockRejectedValueOnce(new Error('Lost reply'))
+      .mockResolvedValueOnce({ data: null, error: { code: '23505' } });
+    const { supabase } = await import('../../lib/db');
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    const box = await screen.findByPlaceholderText(/write a comment/i);
+    fireEvent.change(box, { target: { value: 'Driver delayed' } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /send/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(box).toHaveValue(''));
+    const inserts = vi.mocked(supabase.from).mock.results
+      .flatMap((r) => (r.value as { insert: ReturnType<typeof vi.fn> }).insert.mock.calls)
+      .map(([row]) => (row as { id: string }).id);
+    expect(inserts).toHaveLength(2);
+    expect(inserts[1]).toBe(inserts[0]);
+  });
+
   it('a failed post keeps the draft and lets the employee send again (#2715)', async () => {
     insertReply.mockRejectedValueOnce(new Error('Offline'));
     render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);

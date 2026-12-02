@@ -13,4 +13,4 @@ reviewed one; a change to default privileges or a trigger's definition is not ca
 
 **Follow-up (Taha, 2026-12-02):** "#2836: (b) accept, push". The check-then-drop window (a grant changed between the
 fingerprint check and the drop would be restored) is accepted by Taha, 2 Dec, as a residual, the same as B18's accepted
-check-to-lock gap. No more Sol rounds on #2836; its open MEDs and LOWs are listed in the PR body.
+check-to-lock gap. Taha closed Sol review on #2836 after round 5 (2 Dec); its open MEDs and LOWs are listed in the PR body.

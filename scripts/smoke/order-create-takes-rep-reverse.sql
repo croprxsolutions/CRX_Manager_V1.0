@@ -7,6 +7,7 @@
 -- Order opens it, so nothing is created twice. Accepted by Taha, 2 Dec.
 -- It refuses autocommit, and any body, owner, setting or grant that is not as 20270412130000 left it.
 -- Proven by scripts/smoke/prove-order-create-takes-rep-real-schema.mjs (the old bodies' md5s come back).
+-- Run only as one transaction with psql -1 -v ON_ERROR_STOP=1 (or the Supabase migration apply); a plain autocommit psql run is unsupported (Q-A, accepted by Taha 2 Dec).
 SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE order_create_takes_rep_reverse_tx ON COMMIT DROP AS

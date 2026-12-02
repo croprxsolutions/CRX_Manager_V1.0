@@ -1,5 +1,11 @@
 import { useRef, useState } from 'react';
-import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import {
+  UNCERTAIN_MUTATION_INTENT_CONFLICT,
+  UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE,
+  UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE,
+  UNCERTAIN_MUTATION_RETRY_EXPIRED,
+  useUncertainMutationIntent,
+} from '../../hooks/useUncertainMutationIntent';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { formatCents, formatCentsMinus } from '../../lib/money';
 import { Sentry } from '../../lib/sentry';
@@ -34,6 +40,9 @@ interface SplitPreview {
   target_cost_cents?: number | null;
   value_change_cents?: number | null;
 }
+
+/** The exact split sent, saved in this browser until the database answers (it survives a reload). */
+interface SplitIntent { target: string; containers: string; lot: string; reason: string; preview: SplitPreview }
 
 interface SplitReceipt { quantity: number; stock_unit: string; source_after: number; target_after: number; replayed: boolean }
 
@@ -128,12 +137,18 @@ export default function ProductStockSplit({ productId, productName, profileId, d
   const [done, setDone] = useState<SplitReceipt | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  // A confirm with no answer may have committed: its choice (and so its key) stays fixed until it is answered.
-  const [unsure, setUnsure] = useState(false);
   const request = useRef(0);
-  // Same choice, same key: a retry after a lost reply returns the saved split instead of moving it twice.
-  const { getKey, resetKey } = useIdempotencyKey('split_product_stock', profileId,
-    JSON.stringify([productId, target, containers, lot.trim(), reason.trim()]));
+  // A confirm with no answer may have committed. Its exact split and key are saved in this browser (a reload
+  // keeps them) and locked until a retry gets an answer; the database replays a split by its key.
+  const splitIntent = useUncertainMutationIntent<SplitIntent>({
+    operation: 'split_product_stock',
+    userId: profileId,
+    surface: 'product-stock-split',
+    scope: productId,
+    getIntentIdentity: (intent) => [productId, intent.target, intent.containers, intent.lot, intent.reason],
+  });
+  const frozen = splitIntent.isIntentResolved ? null : splitIntent.unresolvedIntent;
+  const unsure = frozen !== null || splitIntent.isForeignIntentLocked;
 
   const fail = (err: unknown, context: string) => {
     const { code, message } = splitErrorMessage(err);
@@ -146,15 +161,13 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     const mine = ++request.current;
     setOpen(true);
     setTargets(null);
-    // Start clean, except after an unanswered confirm: that choice, its preview and its key are retried as they were
-    // (a new preview could fail once the first split has used the stock, and the database replays by key first).
-    if (!unsure) {
-      setTarget('');
-      setContainers('');
-      setLot('');
-      setReason('');
-      setPreview(null);
-    }
+    // Start clean, except after an unanswered confirm: that split, its preview and its key are retried as they
+    // were (a new preview could fail once the first split has used the stock; the database replays by key first).
+    setTarget(frozen?.target ?? '');
+    setContainers(frozen?.containers ?? '');
+    setLot(frozen?.lot ?? '');
+    setReason(frozen?.reason ?? '');
+    setPreview(frozen?.preview ?? null);
     setDone(null);
     setError('');
     setBusy(true);
@@ -197,31 +210,49 @@ export default function ProductStockSplit({ productId, productName, profileId, d
 
   async function confirm() {
     if (!preview || busy) return;
+    if (splitIntent.isForeignIntentLocked) { setError(UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE); return; }
+    if (splitIntent.isRetryExpired) { setError(UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE); return; }
+    const saved = splitIntent.getUnresolvedIntent();
     setBusy(true);
     setError('');
+    let sent: SplitIntent;
+    let key: string;
+    try {
+      // A saved split is retried exactly as sent, only under its own key ('' never matches, so it fails closed).
+      sent = await splitIntent.beginIntent(saved ?? { target, containers, lot: lot.trim(), reason: reason.trim(), preview },
+        saved ? { requireIdempotencyKey: splitIntent.getPendingIdempotencyKey() ?? '' } : undefined);
+      key = splitIntent.getIdempotencyKey();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (message === UNCERTAIN_MUTATION_INTENT_CONFLICT) setError(UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE);
+      else if (message === UNCERTAIN_MUTATION_RETRY_EXPIRED) setError(UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE);
+      else fail(err, 'product_stock_split_intent');
+      setBusy(false);
+      return;
+    }
     try {
       const reply = await supabaseUntyped.rpc('split_product_stock', {
         p_source_product_id: productId,
-        p_target_product_id: target,
-        p_containers: Number(containers),
-        p_lot_number: lot.trim() || null,
-        p_reason: reason.trim(),
-        p_expected: { preview_hash: preview.preview_hash },
-        p_idempotency_key: getKey(),
+        p_target_product_id: sent.target,
+        p_containers: Number(sent.containers),
+        p_lot_number: sent.lot || null,
+        p_reason: sent.reason,
+        p_expected: { preview_hash: sent.preview.preview_hash },
+        p_idempotency_key: key,
       });
       if (reply.error) throw reply.error;
       const receipt = assertRpcResult<SplitReceipt>(reply.data, 'split_product_stock');
-      resetKey();
-      setUnsure(false);
       setDone(receipt);
       onStockChanged();
+      // If this fails the split stays saved; retrying it only replays the receipt.
+      await splitIntent.resolveIntent().catch((err) => Sentry.captureException(err, { extra: { context: 'product_stock_split_resolve' } }));
     } catch (err) {
       const code = fail(err, 'product_stock_split_confirm');
-      // A named refusal rolled everything back; anything else may have committed.
-      setUnsure(!isKnownSplitRefusal(code));
+      // A database refusal rolled everything back and clears the saved split; anything else may have committed.
+      const outcome = await splitIntent.classifyFailure(err);
       setBusy(false);
-      // Show the new numbers; the next confirm reuses the same key.
-      if (code === 'STOCK_SPLIT_PREVIEW_CHANGED') await loadPreview(true);
+      // Show the new numbers for a fresh confirm.
+      if (outcome !== 'uncertain' && code === 'STOCK_SPLIT_PREVIEW_CHANGED') await loadPreview(true);
       return;
     }
     setBusy(false);

@@ -105,6 +105,12 @@ test('Office splits stock (refusal, lost reply retried with the same key); a rep
     await expect(dialog.getByRole('alert')).toHaveText(/the same split is never moved twice/);
     await page.screenshot({ path: info.outputPath('3-lost-reply.png') });
     expect(stock()).toBe('15,5');
+    // Reloaded before the retry: the saved split and its key survive, locked, with the preview it was sent with.
+    await page.reload();
+    await page.getByRole('button', { name: 'Split stock…' }).click();
+    await expect(dialog.getByLabel('Containers to move')).toHaveValue('2');
+    await expect(dialog.getByLabel('Containers to move')).toBeDisabled();
+    await expect(dialog.getByTestId('split-preview')).toContainText('20 → 15 Gal');
     await dialog.getByRole('button', { name: 'Confirm split' }).click();
     await expect(dialog.getByRole('status')).toContainText(`Split already recorded: 5 Gal moved to ${player}`);
     await page.screenshot({ path: info.outputPath('4-retried.png') });

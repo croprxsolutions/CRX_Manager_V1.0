@@ -1,7 +1,9 @@
-import type { ReactNode } from 'react';
+import { useEffect } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
+import type { MapRef } from 'react-map-gl/maplibre';
 import type { Field, FieldMarkerState, FieldObstacle } from '../../types';
+import type { CRXMapProps } from './CRXMap';
 import CrewFieldMarkerMap from './CrewFieldMarkerMap';
 import { deleteFieldMarker } from '../../lib/fieldMarkerData';
 import { readPendingMarker } from '../../lib/fieldMarkerPending';
@@ -18,6 +20,8 @@ const loaded: FieldMarkerState = {
 };
 
 let currentRead = loaded;
+let mapLoads = true;
+const mockMap = {} as MapRef;
 
 vi.mock('../../hooks/useFieldMarkers', () => ({
   useFieldMarkers: () => ({
@@ -25,7 +29,19 @@ vi.mock('../../hooks/useFieldMarkers', () => ({
     refresh: vi.fn(),
   }),
 }));
-vi.mock('./CRXMap', () => ({ default: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
+vi.mock('./CRXMap', () => ({
+  default: function MockMap({ children, onMapLoad, onReadyChange }: CRXMapProps) {
+    useEffect(() => {
+      if (mapLoads) { onMapLoad?.(mockMap); onReadyChange?.(true); }
+    }, [onMapLoad, onReadyChange]);
+    return (
+      <div>
+        <button type="button" onClick={() => { onMapLoad?.(mockMap); onReadyChange?.(true); }}>Finish mock map load</button>
+        {children}
+      </div>
+    );
+  },
+}));
 vi.mock('./FieldBoundaryLayer', () => ({
   default: ({ onFieldClick }: { onFieldClick?: (id: string) => void }) => (
     <button disabled={!onFieldClick} onClick={() => onFieldClick?.(field.id)}>Open field</button>
@@ -40,6 +56,30 @@ vi.mock('../../lib/fieldMarkerPending', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../lib/fieldMarkerPending')>(),
   readPendingMarker: vi.fn().mockResolvedValue(null),
 }));
+
+it('disables adding a pin until the map loads and forwards the loaded map', () => {
+  const onMapLoad = vi.fn();
+  mapLoads = false;
+  try {
+    render(<CrewFieldMarkerMap fields={[field]} actorId="crew-1" jobByField={new Map([[field.id, 'job-1']])} office={false}
+      onFieldClick={vi.fn()} onMapLoad={onMapLoad} />);
+
+    const add = screen.getByRole('button', { name: 'Add marker' });
+    const reason = 'Add marker requires a working map.';
+    expect(add).toBeDisabled();
+    expect(add).toHaveAccessibleDescription(reason);
+    expect(screen.getByText(reason)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Finish mock map load' }));
+    expect(add).toBeEnabled();
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    expect(onMapLoad).toHaveBeenCalledExactlyOnceWith(mockMap);
+  } finally {
+    mapLoads = true;
+  }
+});
 
 it('shows progress while checking the device for a pending marker', async () => {
   let finish = () => {};
@@ -96,6 +136,8 @@ it('waits to allow field navigation until a confirmed delete returns', async () 
     onFieldClick={vi.fn()} onMapLoad={vi.fn()} />);
   expect(screen.getByRole('button', { name: 'Open field' })).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: /^Delete$/ }));
+  expect(screen.getByRole('alertdialog', { name: 'Delete field marker?' }))
+    .toHaveAccessibleDescription('Delete Washout “My washout” from North field? The pin will be removed from this field’s maps and future printouts.');
   fireEvent.click(screen.getByRole('button', { name: 'Delete marker' }));
   expect(screen.getByRole('button', { name: 'Open field' })).toBeDisabled();
   await act(async () => finish());

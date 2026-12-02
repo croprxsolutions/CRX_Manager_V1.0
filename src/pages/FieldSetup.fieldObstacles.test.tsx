@@ -1,7 +1,9 @@
-import type { ReactNode } from 'react';
+import { useEffect } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MarkerPlacement } from '../lib/fieldMarkerData';
+import type { CRXMapProps } from '../components/map/CRXMap';
+import type { MapRef } from 'react-map-gl/maplibre';
 import FieldSetup from './FieldSetup';
 
 const {
@@ -104,19 +106,21 @@ vi.mock('../hooks/useUnsavedChanges', () => ({
   useUnsavedChanges: mockUseUnsavedChanges,
 }));
 
+let mapLoads = true;
+const mockMap = {} as MapRef;
 vi.mock('../components/map/CRXMap', () => ({
-  default: ({
-    children,
-    onMapClick,
-  }: {
-    children: ReactNode;
-    onMapClick?: (longitude: number, latitude: number) => void;
-  }) => (
-    <div>
-      <button type="button" onClick={() => onMapClick?.(-89.04, 39.16)}>Mock map click</button>
-      {children}
-    </div>
-  ),
+  default: function MockMap({ children, onMapClick, onMapLoad, onReadyChange }: CRXMapProps) {
+    useEffect(() => {
+      if (mapLoads) { onMapLoad?.(mockMap); onReadyChange?.(true); }
+    }, [onMapLoad, onReadyChange]);
+    return (
+      <div>
+        <button type="button" onClick={() => { onMapLoad?.(mockMap); onReadyChange?.(true); }}>Finish mock map load</button>
+        <button type="button" onClick={() => onMapClick?.(-89.04, 39.16)}>Mock map click</button>
+        {children}
+      </div>
+    );
+  },
 }));
 
 vi.mock('../components/map/DrawLayer', () => ({
@@ -152,17 +156,6 @@ vi.mock('../components/map/AddressSearch', () => ({ default: () => null }));
 vi.mock('../components/map/FieldBoundaryLayer', () => ({ default: () => null }));
 vi.mock('../components/map/FieldObstacleLayer', () => ({ default: () => null }));
 vi.mock('../components/ui/UnsavedChangesModal', () => ({ default: () => null }));
-vi.mock('../components/ui/ConfirmModal', () => ({
-  default: ({
-    open,
-    onConfirm,
-    confirmLabel = 'Confirm',
-  }: {
-    open: boolean;
-    onConfirm: () => void;
-    confirmLabel?: string;
-  }) => open ? <button type="button" onClick={onConfirm}>{confirmLabel}</button> : null,
-}));
 
 const savedObstacle = {
   id: 'obstacle-1',
@@ -340,6 +333,37 @@ describe('FieldSetup field obstacles', () => {
     configureSupabase();
   });
 
+  it('requires a working map to start a new pin and keeps existing marker actions available', async () => {
+    mapLoads = false;
+    try {
+      render(<FieldSetup />);
+      const add = await screen.findByRole('button', { name: 'Add marker' });
+      const reason = 'Add marker requires a working map.';
+      expect(add).toBeDisabled();
+      expect(add).toHaveAccessibleDescription(reason);
+      expect(screen.getByText(reason)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /^Delete$/ })).toBeEnabled();
+
+      fireEvent.click(add);
+      expect(screen.queryByRole('form', { name: 'Field marker editor' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Finish mock map load' }));
+      expect(add).toBeEnabled();
+      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    } finally {
+      mapLoads = true;
+    }
+  });
+
+  it('names a marker with a blank note without displaying an empty note', async () => {
+    markerRows = [{ ...savedObstacle, label: '  ' }];
+    render(<FieldSetup />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Delete$/ }));
+
+    expect(screen.getByRole('alertdialog', { name: 'Delete field marker?' }))
+      .toHaveAccessibleDescription('Delete Oil well from North 40? The pin will be removed from this field’s maps and future printouts.');
+  });
+
   it('blocks leaving Field Setup until a confirmed marker delete returns', async () => {
     let finish: () => void = () => {};
     mockBeforeMarkerDelete.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
@@ -382,6 +406,8 @@ describe('FieldSetup field obstacles', () => {
     expect(await screen.findByText(/North windmill/)).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole('button', { name: /^Delete$/ })[1]);
+    expect(screen.getByRole('alertdialog', { name: 'Delete field marker?' }))
+      .toHaveAccessibleDescription('Delete Windmill “North windmill” from North 40? The pin will be removed from this field’s maps and future printouts.');
     fireEvent.click(screen.getByRole('button', { name: 'Delete marker' }));
 
     await waitFor(() => expect(screen.queryByText(/North windmill/)).not.toBeInTheDocument());

@@ -93,6 +93,7 @@ export function createFieldMarker(
   placement: MarkerPlacement,
   actorId: string,
   startReservedWrite: <T>(send: (sessionSignal: AbortSignal) => Promise<T>) => Promise<T>,
+  firstSend = false,
 ): Promise<'saved' | 'removed' | 'rejected'> {
   return markerRequest(actorId, async (authorization, signal) => {
     const state = await checkCreateReceipt(placement, authorization, signal);
@@ -112,12 +113,14 @@ export function createFieldMarker(
       }
     });
     if (response.error?.code === '42501') throw new MarkerAccessDenied('Field marker access is unavailable');
-    // Postgres data (22) and integrity (23) errors roll the insert back, so this send did not save (#2653).
-    // A duplicate ID (23505) means an earlier send may have saved: the receipt decides, and a missing receipt stays uncertain.
-    if (/^2[23]/.test(response.error?.code ?? '')) {
+    // Postgres data (22) and integrity (23) errors roll this insert back (#2653). A data error comes from the payload
+    // itself, so an earlier send of the same payload fails too. An integrity error can depend on other rows, so it is
+    // final only on the first send; a retry's earlier send may still commit, and the save stays uncertain.
+    const code = response.error?.code ?? '';
+    if (/^2[23]/.test(code)) {
       const state = await checkCreateReceipt(placement, authorization, signal);
       if (state !== 'missing') return state;
-      if (response.error?.code !== '23505') return 'rejected';
+      if (code.startsWith('22') || (firstSend && code !== '23505')) return 'rejected';
     }
     checkMutationResult(response, 'Add field marker');
     verifyCreatedMarker(response.data, placement, actorId);

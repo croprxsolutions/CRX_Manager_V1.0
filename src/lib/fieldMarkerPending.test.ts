@@ -114,6 +114,14 @@ describe('pending pin storage', () => {
     expect(await oldTab.readPendingMarker('crew-a', placement.field_id)).toEqual(placement);
   });
 
+  it('leaves another tab’s pending save alone when a tab that never signed in sees a sign-out', async () => {
+    await reservePendingMarker('crew-a', placement);
+    vi.resetModules();
+    const freshTab = await import('./fieldMarkerPending');
+    expect(await freshTab.syncPendingMarkerSession(null)).toBe(true);
+    expect(await readPendingMarker('crew-a', placement.field_id)).toEqual(placement);
+  });
+
   it('still clears the ended sign-in when its sign-out is handled late (#2624)', async () => {
     vi.resetModules();
     const oldTab = await import('./fieldMarkerPending');

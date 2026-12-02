@@ -75,8 +75,8 @@ function cleanupToken() {
 }
 
 // The token names the sign-in that ended, so a late sign-out in an old tab spares a newer sign-in's saves (#2624).
-function requestCleanup(ended: LocalSession | null | undefined) {
-  try { localStorage.setItem(CLEAR_REQUIRED_KEY, `${ended?.id ?? ''}:${crypto.randomUUID()}`); } catch { /* Try the IndexedDB clear anyway. */ }
+function requestCleanup(ended: LocalSession) {
+  try { localStorage.setItem(CLEAR_REQUIRED_KEY, `${ended.id}:${crypto.randomUUID()}`); } catch { /* Try the IndexedDB clear anyway. */ }
 }
 
 /** True when a cleanup token requires clearing this sign-in's saves. A token with no sign-in (or from an older version) clears every sign-in. */
@@ -98,7 +98,14 @@ export function syncPendingMarkerSession(session: Session | null) {
   const previous = current;
   previous?.writes.abort();
   const ended = previous?.session;
-  if (!owner) requestCleanup(ended);
+  if (!owner) {
+    if (!ended) {
+      // This tab never held a sign-in, so it ended none; another tab's sign-in may still be live (#2624).
+      current = { session: null, ready: Promise.resolve(true), writes: new AbortController() };
+      return current.ready;
+    }
+    requestCleanup(ended);
+  }
   const next = { session: owner, ready: Promise.resolve(false), writes: new AbortController() };
   current = next;
   next.ready = (async () => {
@@ -113,7 +120,7 @@ export function syncPendingMarkerSession(session: Session | null) {
         // Saves belong to the stored sign-in; any other sign-in's saves were already cleared when it was stored.
         const clear = owner
           ? !sameSession(stored, owner) || cleanupClears(required, stored)
-          : !stored || !ended || sameSession(stored, ended) || cleanupClears(required, stored);
+          : !stored || sameSession(stored, ended ?? null) || cleanupClears(required, stored);
         if (clear) {
           store.clear();
           if (owner) store.add(owner, SESSION_KEY);

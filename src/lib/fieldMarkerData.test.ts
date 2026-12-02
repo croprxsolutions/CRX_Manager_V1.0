@@ -43,10 +43,18 @@ it.each([
   await expect(createFieldMarker(marker, 'crew', sendReserved)).resolves.toBe(expected);
 });
 
-it.each(['22P05', '23514', '22001'])('treats a definite database refusal (%s) as rejected so the pending slot is released (#2653)', async (code) => {
+it.each([
+  { code: '22P05', firstSend: false }, { code: '22001', firstSend: false }, { code: '23514', firstSend: true },
+])('treats a definite database refusal ($code, first send $firstSend) as rejected so the slot is released (#2653)', async ({ code, firstSend }) => {
   rpc.mockReturnValueOnce(receipt('missing')).mockReturnValueOnce(receipt('missing'));
   from.mockReturnValueOnce(insertReply({ data: null, error: { code, message: 'unsupported Unicode escape sequence' } }));
-  await expect(createFieldMarker(marker, 'crew', sendReserved)).resolves.toBe('rejected');
+  await expect(createFieldMarker(marker, 'crew', sendReserved, firstSend)).resolves.toBe('rejected');
+});
+
+it('keeps an integrity refusal on a retry uncertain, since an earlier send may still commit', async () => {
+  rpc.mockReturnValueOnce(receipt('missing')).mockReturnValueOnce(receipt('missing'));
+  from.mockReturnValueOnce(insertReply({ data: null, error: { code: '23503', message: 'field gone' } }));
+  await expect(createFieldMarker(marker, 'crew', sendReserved)).rejects.toMatchObject({ code: '23503' });
 });
 
 it('keeps a duplicate-ID refusal with no receipt uncertain', async () => {

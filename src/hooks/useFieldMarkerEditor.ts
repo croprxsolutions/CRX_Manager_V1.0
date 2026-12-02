@@ -278,7 +278,7 @@ export function useFieldMarkerEditor(
       if (!currentView.current.placementAllowed || currentView.current.forField(field.id).status !== 'complete') {
         return { keepDraft: true, message: 'Check this field before retrying the marker.' };
       }
-      const state = await createFieldMarker(pending, actorId, (send) => startReservedMarkerWrite(actorId, pending, inSameView, send)).catch((error: unknown) => {
+      const state = await createFieldMarker(pending, actorId, (send) => startReservedMarkerWrite(actorId, pending, inSameView, send), !resume).catch((error: unknown) => {
         if (error instanceof MarkerAccessDenied && inSameView()) onAccessDenied?.(field.id);
         throw error;
       });

@@ -1,5 +1,5 @@
 -- Smoke chain: database functions hand cost, profit and margin only to admins
--- (REQUIRES 20261019010000; Goal 1 part 3, step 1).
+-- (REQUIRES 20261019010000; Goal 1 part 3, step 1; the location check REQUIRES 20270315130000, #2667).
 -- One DO block; READ-ONLY (it writes nothing) and always ends in SMOKE_PASS_ROLLBACK.
 -- Proves, as a real signed-in browser session (role authenticated with each live profile's claims)
 -- and as a signed-out visitor (role anon):
@@ -9,7 +9,10 @@
 --     are each refused; a signed-out visitor cannot call them at all;
 --   * the sales detail and summary reports give a sales rep the same rows as an admin, with every
 --     cost, profit and margin value NULL;
---   * get_inventory_position gives a sales rep the same rows as an admin, none carrying current_cost.
+--   * get_inventory_position gives a sales rep the same rows as an admin, none carrying current_cost;
+--   * get_inventory_cost_report names each row's stock location: every active product returns one row
+--     per inventory row with that row's location (a product in two locations gives two rows naming
+--     both), and an active product with no stock row returns one row with a NULL location.
 -- The below-cost refusal message and save_quote's reply need a write to exercise, so they are proven
 -- only in the disposable database (scripts/smoke/prove-cost-margin-admin-only-rpc-leaks-real-schema.mjs).
 -- Each report runs as one literal EXECUTE '…' INTO v_count, picked by its number in a CASE: the
@@ -41,6 +44,10 @@ DECLARE
   v_rep_summary bigint;
   v_rep_summary_cost bigint;
   v_admin_position jsonb;
+  v_cost_rows jsonb;
+  v_bad_location text;
+  v_multi_location bigint;
+  v_no_stock bigint;
   v_rep_position jsonb;
   v_sig text;
 BEGIN
@@ -179,7 +186,31 @@ BEGIN
   SELECT count(*) INTO v_admin_detail FROM public.get_sales_detail_report();
   SELECT count(*) INTO v_admin_summary FROM public.get_sales_summary_report();
   v_admin_position := public.get_inventory_position();
+  -- Naming r.location fails (42703) if the report has no location column.
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('p', r.product_id, 'l', r.location)), '[]'::jsonb)
+    INTO v_cost_rows FROM public.get_inventory_cost_report() r;
   EXECUTE 'RESET ROLE';
+
+  -- Inventory cost report locations, compared as the owner with every row visible.
+  WITH report AS (
+    SELECT (e->>'p')::uuid AS product_id, e->>'l' AS location FROM jsonb_array_elements(v_cost_rows) e
+  ), expected AS (
+    SELECT pr.id AS product_id,
+           COALESCE((SELECT array_agg(inv.location ORDER BY inv.location) FROM public.inventory inv
+                      WHERE inv.product_id = pr.id), ARRAY[NULL::text]) AS locations
+      FROM public.products pr WHERE pr.is_active
+  )
+  SELECT string_agg(x.product_id::text, ', ') INTO v_bad_location
+    FROM (SELECT ex.product_id FROM expected ex
+           WHERE ex.locations IS DISTINCT FROM (SELECT array_agg(rp.location ORDER BY rp.location)
+                                                   FROM report rp WHERE rp.product_id = ex.product_id)
+           ORDER BY ex.product_id LIMIT 10) x;
+  IF v_bad_location IS NOT NULL THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: inventory cost report locations differ from the stock rows for active product(s) %', v_bad_location;
+  END IF;
+  SELECT count(*) FILTER (WHERE n >= 2), count(*) FILTER (WHERE n = 0) INTO v_multi_location, v_no_stock
+    FROM (SELECT (SELECT count(*) FROM public.inventory inv WHERE inv.product_id = pr.id) AS n
+            FROM public.products pr WHERE pr.is_active) c;
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
@@ -208,8 +239,8 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: inventory position no longer hands the admin current_cost';
   END IF;
 
-  RAISE NOTICE 'cost-margin smoke: % sales-detail rows, % summary rows, % inventory rows checked',
-    v_admin_detail, v_admin_summary, jsonb_array_length(v_admin_position);
+  RAISE NOTICE 'cost-margin smoke: % sales-detail rows, % summary rows, % inventory rows checked; inventory cost locations match for % active products in two or more locations and % with no stock row',
+    v_admin_detail, v_admin_summary, jsonb_array_length(v_admin_position), v_multi_location, v_no_stock;
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END
 $$;

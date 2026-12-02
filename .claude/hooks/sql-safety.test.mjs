@@ -222,6 +222,11 @@ try {
   r = runHook("Write", { content: "ALTER TABLE invoices DROP COLUMN already_counted;\n" +
     "INSERT INTO invoices (id, status, already_counted) VALUES (1, 'x', true);\n" });
   ok(isDeny(r) && r.stdout.includes("already_counted"), "rule 7: a pending column this file drops is denied");
+  // A block-commented ADD COLUMN in a pending sibling adds nothing (Codex App P2).
+  fixtures.push(mig("20260806000000_commented.sql",
+    "/* ALTER TABLE invoices ADD COLUMN ghost_col text; */\nSELECT 1;\n"));
+  r = insert("ghost_col");
+  ok(isDeny(r) && r.stdout.includes("ghost_col"), "rule 7: a column only a block-commented ADD names is still denied");
   fixtures.forEach((p) => unlinkSync(p));
 } finally {
   rmSync(tmp, { recursive: true, force: true });

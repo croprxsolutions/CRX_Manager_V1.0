@@ -282,7 +282,8 @@ if (!registryExempt && hasV2) {
           }
         }
       };
-      for (const f of pending) applyAlters(readFileSync(path.join(dir, f), "utf8").replace(/--[^\n]*/g, ""), true);
+      // Strip block comments as well as line comments: commented-out DDL adds nothing.
+      for (const f of pending) applyAlters(readFileSync(path.join(dir, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, ""), true);
       // This file's own DROP/RENAME also removes an earlier pending column (its ADDs
       // are already in-file carve-outs); order inside the file is not modelled, so
       // a removal anywhere in it denies the old name (stricter, never looser).

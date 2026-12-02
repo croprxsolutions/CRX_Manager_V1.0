@@ -1273,6 +1273,7 @@ function FieldSetupPage() {
                   value={field.customer_id || ''}
                   selectedLabel={ownerName}
                   onSelect={(c) => {
+                    if (c?.id !== field.customer_id) setDuplicateWarning('');
                     update('customer_id', c?.id ?? '');
                     setOwnerName(c?.farm_name ?? '');
                     checkDuplicate(field.field_name || '', c?.id ?? '');

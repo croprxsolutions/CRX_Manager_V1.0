@@ -27,6 +27,19 @@ describe('createBoundaryLabels', () => {
     expect(label.latitude).toBeCloseTo(0.01, 6);
   });
 
+  it('places a label strictly inside the field when its centroid is on a horizontal hole edge', () => {
+    const [label] = createBoundaryLabels(collection([
+      [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+      [[3, 2], [7, 2], [7, 4], [3, 4], [3, 2]],
+    ]));
+    // The vertex centroid is (5, 4), on the upper hole edge.
+    expect(label.latitude).toBeGreaterThan(0);
+    expect(label.latitude).toBeLessThan(10);
+    expect(label.longitude).toBeGreaterThan(0);
+    expect(label.longitude).toBeLessThan(10);
+    expect(label.latitude < 2 || label.latitude > 4 || label.longitude < 3 || label.longitude > 7).toBe(true);
+  });
+
   it('skips an outline with no usable corners instead of producing a bad map position', () => {
     expect(createBoundaryLabels(collection([]))).toEqual([]);
     expect(createBoundaryLabels(collection([[]]))).toEqual([]);

@@ -1,9 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const { mockRpc } = vi.hoisted(() => ({ mockRpc: vi.fn() }));
+
 // vi.mock factories are hoisted — cannot reference variables declared outside.
 // Use inline return values instead.
 
 vi.mock('./db', () => ({
+  assertRpcResult: (data: unknown) => {
+    if (data == null) throw new Error('RPC returned no data');
+    return data;
+  },
   supabase: {
     from: vi.fn().mockReturnValue({
       select: vi.fn().mockReturnThis(),
@@ -15,7 +21,7 @@ vi.mock('./db', () => ({
       maybeSingle: vi.fn().mockResolvedValue({ data: null }),
       insert: vi.fn().mockResolvedValue({ data: null, error: null }),
     }),
-    rpc: vi.fn().mockResolvedValue({ data: null, error: null }),
+    rpc: mockRpc,
   },
 }));
 
@@ -27,43 +33,49 @@ vi.mock('./activityLogger', () => ({
 
 // Import after mocks
 import {
-  notifyOrderStatusChange,
   notifyLargeOrder,
+  notifySavedDeliveryCompletion,
 } from './notificationTriggers';
-import { notifyAdmins } from './activityLogger';
+import { createNotification, notifyAdmins } from './activityLogger';
 
+const mockCreateNotification = vi.mocked(createNotification);
 const mockNotifyAdmins = vi.mocked(notifyAdmins);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockRpc.mockReset();
+  mockRpc.mockReturnValue({ throwOnError: vi.fn().mockResolvedValue({ error: null }) });
 });
 
-describe('notifyOrderStatusChange', () => {
-  it('notifies admins with order status info', async () => {
-    await notifyOrderStatusChange('ord-1', 'ORD-001', 'Smith Farms', 'shipped');
+describe('notifySavedDeliveryCompletion', () => {
+  const args = { p_delivery_id: 'delivery-id', p_completion_key: 'saved-key', p_idempotency_key: 'notice-key' };
 
-    expect(mockNotifyAdmins).toHaveBeenCalledWith(
-      expect.stringContaining('shipped'),
-      expect.stringContaining('ORD-001'),
-      'order_status',
-      'order',
-      'ord-1'
-    );
+  it.each([
+    { error: { message: 'Failed to fetch' }, data: null },
+    { error: null, data: { status: 'pending', failed: 1 } },
+  ])('reuses the same notice key after a missing reply or partial send', async firstReply => {
+    mockRpc.mockResolvedValueOnce(firstReply).mockResolvedValueOnce({ data: { status: 'sent' }, error: null });
+    await notifySavedDeliveryCompletion('delivery-id', 'saved-key', 'notice-key');
+    expect(mockRpc.mock.calls).toEqual([
+      ['notify_saved_delivery_completion', args],
+      ['notify_saved_delivery_completion', args],
+    ]);
+    expect(mockCreateNotification).not.toHaveBeenCalled();
+    expect(mockNotifyAdmins).not.toHaveBeenCalled();
   });
 
-  it('replaces first underscore with space in status', async () => {
-    // Note: source uses .replace('_', ' ') which only replaces the FIRST underscore
-    await notifyOrderStatusChange('ord-1', 'ORD-001', 'Farm', 'ready_to_ship');
-
-    const title = mockNotifyAdmins.mock.calls[0][0];
-    expect(title).toContain('ready to');
-  });
-
-  it('does not throw on failure', async () => {
-    mockNotifyAdmins.mockRejectedValueOnce(new Error('fail'));
-    await expect(
-      notifyOrderStatusChange('o', 'O-1', 'C', 'shipped')
-    ).resolves.toBeUndefined();
+  it('logs a disabled sender without retrying an unavailable route or rejecting the saved delivery', async () => {
+    mockRpc.mockResolvedValueOnce({ data: null, error: { message: 'Delivery alerts are temporarily disabled' } });
+    await expect(notifySavedDeliveryCompletion('delivery-id', 'saved-key', 'notice-key')).resolves.toBeUndefined();
+    expect(mockRpc.mock.calls).toEqual([
+      ['notify_saved_delivery_completion', args],
+      ['log_failed_notification', expect.objectContaining({
+        p_entity_id: 'delivery-id',
+        p_error_message: 'Delivery alerts are temporarily disabled',
+      })],
+    ]);
+    expect(mockCreateNotification).not.toHaveBeenCalled();
+    expect(mockNotifyAdmins).not.toHaveBeenCalled();
   });
 });
 

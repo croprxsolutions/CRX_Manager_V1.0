@@ -74,11 +74,8 @@ vi.mock('../lib/db', async () => ({
     || error?.message?.startsWith(`${code}:`) === true
     || error?.message?.startsWith(`${code} `) === true
   ),
-  RpcErrorCodes: {
-    AUTH_REQUIRED: 'AUTH_REQUIRED',
-    ACTOR_MISMATCH: 'ACTOR_MISMATCH',
-    INSUFFICIENT_ROLE: 'INSUFFICIENT_ROLE',
-  },
+  // The real codes: a partial map made unknown tokens `undefined`, so a null error "matched" them.
+  RpcErrorCodes: (await vi.importActual<typeof import('../lib/db')>('../lib/db')).RpcErrorCodes,
 }));
 const authRole = vi.hoisted(() => ({ current: 'admin' }));
 vi.mock('../contexts/AuthContext', () => ({
@@ -285,6 +282,8 @@ function mountWith(
         error: null,
       });
       query.select = (columns: unknown) => {
+        // The crew snapshot check re-reads only id and updated_at; it is not one of the screen's selects.
+        if (columns === 'id, updated_at') return buildChain({ data: [{ id: job.id, updated_at: 'unchanged' }], error: null });
         jobSelects.push({ table, columns });
         return query;
       };

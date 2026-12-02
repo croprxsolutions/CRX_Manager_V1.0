@@ -111,6 +111,12 @@ describe('sanitizeError', () => {
     expect(invalid).toContain('could not be checked');
     expect(invalid).not.toContain('STALE_INVOICE_LIST');
   });
+  it('tells the editor a draft was posted after they opened it, never that it saved', () => {
+    const message = sanitizeError({ message: 'INVOICE_SAVE_NOT_DRAFT: this invoice is no longer a draft (it was posted, voided or cancelled after you opened it); nothing was saved. Reload it to see the current version' });
+    expect(message).toContain('Nothing was saved');
+    expect(message).toContain('Reload');
+    expect(message).not.toContain('INVOICE_SAVE_NOT_DRAFT');
+  });
   it('explains an UNKNOWN_STORAGE_LOCATION refusal without the raw token (KI-85)', () => {
     const message = sanitizeError({ message: 'UNKNOWN_STORAGE_LOCATION: stock can be received only into Main Warehouse until stock transfers between warehouses exist' });
     expect(message).toContain('only into Main Warehouse');
@@ -667,6 +673,13 @@ describe('sanitizeError', () => {
     expect(sanitizeError(
       'duplicate key value violates unique constraint "products_active_name_unique"'
     )).toBe('Another active product already has this name');
+  });
+
+  it('explains why a linked paying farm cannot be removed from a job split', () => {
+    expect(sanitizeError({
+      code: '23503',
+      message: 'update or delete on table "job_field_shares" violates foreign key constraint "job_payer_program_links_saved_split_fk" on table "job_payer_program_links"',
+    })).toContain('Ask the rep responsible for this job or an admin to remove the paying farm’s plan link');
   });
 
   it('sanitizes foreign key constraint violations', () => {

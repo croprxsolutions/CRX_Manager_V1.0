@@ -34,14 +34,12 @@ function createPictureStyle(token: string | undefined, picture: MapPicture): Sty
   return style;
 }
 
-function renderableTileIds(map: MapLibreMap | null, sourceId: string): string[] {
-  // The renderer can already show cached tiles while other requests hang. isSourceLoaded counts failed tiles too.
-  // tileManagers is internal to maplibre-gl (pinned in package.json); a rename on upgrade reads as "no tiles", not a crash.
-  return map?.style?.tileManagers?.[sourceId]?.getRenderableIds() ?? [];
-}
+const PICTURE_DEADLINE_MS = 12_000;
 
 function hasRenderableTiles(map: MapLibreMap | null, sourceId: string): boolean {
-  return renderableTileIds(map, sourceId).length > 0;
+  // The renderer can already show cached tiles while other requests hang. isSourceLoaded counts failed tiles too.
+  // tileManagers is internal to maplibre-gl (pinned in package.json); a rename on upgrade reads as "no tiles", not a crash.
+  return (map?.style?.tileManagers?.[sourceId]?.getRenderableIds().length ?? 0) > 0;
 }
 
 function applyExtraMapboxPictures(map: MapLibreMap, picture: MapPicture | null) {
@@ -182,10 +180,12 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
     cacheAllowed.current = false;
     if (fallBack) failPicture('mapbox');
   }, [failPicture]);
-  // Each Mapbox or USDA picture must deliver a tile within 12 s, at first load or after a switch;
-  // tiles that hang without an error then fall back instead of staying blank. Panning does not
-  // count against it: any arriving tile of that picture ends the wait. A hidden tab loads no
-  // tiles, so the wait keeps restarting while hidden and starts a full 12 s again when shown.
+  // Each Mapbox or USDA picture must show a tile within 12 s, at first load or after a switch;
+  // tiles that hang without an error then fall back instead of staying blank. Mapbox ends the wait
+  // on its first tile. USDA is judged only at the deadline (is any tile on screen now?), and every
+  // new USDA tile request restarts the clock, so a pan into an area that never loads still falls
+  // back. A hidden tab loads no tiles, so the wait keeps restarting while hidden and starts a full
+  // 12 s again when shown.
   useEffect(() => {
     mapboxTileSeenRef.current = false;
     cacheAllowed.current = true;
@@ -194,11 +194,9 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
     const sourceId = pictureSourceId(displayedPicture);
     let timer: ReturnType<typeof setTimeout>;
     let tileSeen = false;
-    let panned = false;
     const isCurrent = () => mapRef.current === pictureMap && displayedRef.current === displayedPicture;
     const settle = () => {
       tileSeen = true;
-      panned = false;
       mapboxTileSeenRef.current = !isUsda;
       clearTimeout(timer);
     };
@@ -211,7 +209,7 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
         else if (!isUsda) mapboxError(true);
         // USDA only falls back when something else is left to show; otherwise a slow USDA stays up.
         else if (nextMapPicture(choice.current, new Set([...failedProviders.current, 'usda']), mapboxAvailable, googleAvailable)) failPicture('usda');
-      }, 12_000);
+      }, PICTURE_DEADLINE_MS);
     };
     wait();
     const onVisible = () => {
@@ -220,31 +218,26 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
       wait();
     };
     document.addEventListener('visibilitychange', onVisible);
-    const onTile = (event: MapSourceDataEvent) => {
-      if (!isCurrent() || event.sourceId !== sourceId || event.tile?.state !== 'loaded') return;
-      // After a pan, a late tile from the old view must not end the new view's wait; only this tile being shown now does.
-      if (panned && !renderableTileIds(pictureMap, sourceId).includes(event.tile.tileID.key)) return;
-      settle();
+    const onMapboxTile = (event: MapSourceDataEvent) => {
+      if (isCurrent() && event.sourceId === sourceId && event.tile?.state === 'loaded') settle();
     };
+    // A finished USDA tile may belong to a view already panned away, so USDA never ends the wait early.
     const onUsdaTileLoading = (event: MapSourceDataEvent) => {
       if (!isCurrent() || event.sourceId !== sourceId || !event.tile) return;
-      // From now on only a tile shown in the current view ends the wait, even if the view moves before the first tile.
-      panned = true;
-      if (!tileSeen) return;
-      // Panning after a successful USDA load can leave a new view waiting on its first usable tile.
       tileSeen = false;
+      clearTimeout(timer);
       wait();
     };
     const stop = () => {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
-      pictureMap?.off('sourcedata', onTile);
       pictureMap?.off('remove', stop);
       if (isUsda) pictureMap?.off('sourcedataloading', onUsdaTileLoading);
+      else pictureMap?.off('sourcedata', onMapboxTile);
     };
-    pictureMap?.on('sourcedata', onTile);
     pictureMap?.on('remove', stop);
     if (isUsda) pictureMap?.on('sourcedataloading', onUsdaTileLoading);
+    else pictureMap?.on('sourcedata', onMapboxTile);
     return stop;
   }, [displayedPicture, displayedRef, failPicture, googleIntent, mapRef, mapboxError, pictureMap, choice, failedProviders, mapboxAvailable, googleAvailable]);
   const onRasterError = useCallback((event: MapPictureErrorEvent) => {

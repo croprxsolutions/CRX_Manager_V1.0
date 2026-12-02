@@ -211,7 +211,8 @@ test('A committed delivery and its alerts recover after both replies are lost', 
   await page.reload();
   await expect(page.getByText(/^completed$/i).first()).toBeVisible();
   expect(localSql("SELECT status FROM public.deliveries WHERE id = " + delivery)).toBe('completed');
-  expect(localSql(`
+  // Poll in case the row lands just after the reply; the count must settle at exactly one.
+  await expect.poll(() => localSql(`
     SELECT count(*) FROM public.notifications WHERE related_entity_id = ${delivery}
       AND user_id = '${adminId}' AND created_by = '${adminId}' AND notification_type = 'delivery_completed';`)).toBe('1');
   expect(localSql("SELECT count(*) FROM public.invoices WHERE delivery_id = " + delivery)).toBe('1');

@@ -92,7 +92,11 @@ for (const [name, blockScreenCheck] of [['the screen check finds the newer split
     await tab2.reload();
     await expect(tab2.getByLabel(`Product share for ${a}`)).toHaveValue('70.00');
     // The local test copy has no realtime service and no outside network: those errors (and the 400 of the refused save) are expected, anything else is not.
-    const unexpected = consoleErrors.filter((e) => !/realtime\/v1\/websocket|ERR_PROXY_CONNECTION_FAILED|status of 400|net::ERR_FAILED/.test(e));
+    // The refused save's own 400 and the deliberately aborted reads are allowed only in the test that causes them.
+    const allowed = blockScreenCheck
+      ? /realtime\/v1\/websocket|ERR_PROXY_CONNECTION_FAILED|status of 400|net::ERR_FAILED/
+      : /realtime\/v1\/websocket|ERR_PROXY_CONNECTION_FAILED/;
+    const unexpected = consoleErrors.filter((e) => !allowed.test(e));
     expect(unexpected).toEqual([]);
     await context.close();
   });

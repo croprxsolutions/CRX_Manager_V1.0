@@ -29,19 +29,23 @@ const counts = checkCounts([
   { __typename: "StatusContext", context: "Vercel", state: "PENDING" },
   { __typename: "StatusContext", context: "CodeRabbit", state: "ERROR" },
 ]);
-assert.deepEqual(counts, { total: 6, pending: 2, bad: ["lint", "CodeRabbit"] });
+assert.deepEqual(counts, { total: 6, pending: 2, bad: ["lint", "CodeRabbit"], cancelledPassed: [] });
 
 // A cancelled run does not count as bad when the same check passed on the head; alone, it does.
 const run = (name, conclusion, workflowName = "CI", startedAt = conclusion === "CANCELLED" ? "2026-12-01T10:00:00Z" : "2026-12-01T11:00:00Z") =>
   ({ __typename: "CheckRun", name, workflowName, startedAt, status: "COMPLETED", conclusion });
-assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: [] });
-assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("lint", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
-assert.deepEqual(checkCounts([run("build", "FAILURE"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
+assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: [], cancelledPassed: ["build"] });
+assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("lint", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"], cancelledPassed: [] });
+assert.deepEqual(checkCounts([run("build", "FAILURE"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"], cancelledPassed: [] });
 // A cancel newer than the pass, or without a start time, still counts (Terra r2 HIGH).
-assert.deepEqual(checkCounts([run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z")]), { total: 2, pending: 0, bad: ["build"] });
-assert.deepEqual(checkCounts([run("build", "CANCELLED", "CI", null), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
+assert.deepEqual(checkCounts([run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z")]), { total: 2, pending: 0, bad: ["build"], cancelledPassed: [] });
+assert.deepEqual(checkCounts([run("build", "CANCELLED", "CI", null), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"], cancelledPassed: [] });
 // Same check name in another workflow does not excuse it (Terra r1 MED).
-assert.deepEqual(checkCounts([run("build", "CANCELLED", "B"), run("build", "SUCCESS", "A")]), { total: 2, pending: 0, bad: ["build"] });
+assert.deepEqual(checkCounts([run("build", "CANCELLED", "B"), run("build", "SUCCESS", "A")]), { total: 2, pending: 0, bad: ["build"], cancelledPassed: [] });
+
+// The cancelled-then-passed check stays visible in the block.
+assert.match(formatBlock(7, { title: "t", statusCheckRollup: [run("build", "CANCELLED"), run("build", "SUCCESS")] }, { nodes: [] }, "NO SOL NEEDED: x", null),
+  /checks: 2 total, 0 pending, 0 bad; 1 cancelled, passed later \(build\)/);
 
 // The Sol line names the list, never "SOL NEEDED".
 assert.equal(solListLine("SOL NEEDED: PR #7 at abc: touches x"), "SOL LIST: yes: PR #7 at abc: touches x");

@@ -46,12 +46,20 @@ assert.equal(lane(entry("**Severity:** MED. **Area:** Field Setup. **Status:** P
 assert.equal(lane(entry("**Severity:** MED. **Area:** Vehicles. **Status:** OPEN.", "Claude, at the rollout handoff from Mason")), "SKIP");
 assert.equal(lane(open, [2900]), "SKIP");
 // Parked items skip with their own reason, not the generic "qualified" one.
-assert.deepEqual(classify(entry("**Severity:** HIGH. **Area:** Maps. **Status:** OPEN, MUST FIX (parked; build starts after 2026-12-15).")),
+assert.deepEqual(classify(entry("**Severity:** HIGH. **Area:** Maps. **Status:** OPEN, MUST FIX (parked; build starts after 2026-12-15)."), [], "2026-12-01"),
   { lane: "SKIP", reason: "parked until 2026-12-15; leave it until it is un-parked" });
-assert.deepEqual(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** PARKED until 2027-01-05.")),
+assert.deepEqual(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** PARKED until 2027-01-05."), [], "2026-12-01"),
   { lane: "SKIP", reason: "parked until 2027-01-05; leave it until it is un-parked" });
 assert.deepEqual(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN (parked).")),
   { lane: "SKIP", reason: "parked; leave it until it is un-parked" });
+// Sol review: an un-park is not a park, a past date ends the park, and a date outside the park clause is not its date.
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN (no longer parked).")), "WORK");
+assert.equal(lane(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN (un-parked).")), "WORK");
+const dated = entry("**Severity:** HIGH. **Area:** Maps. **Status:** OPEN, MUST FIX (parked; build starts after 2026-12-15).");
+assert.match(classify(dated, [], "2026-12-15").reason, /^parked until 2026-12-15/);
+assert.match(classify(dated, [], "2026-12-16").reason, /^status is qualified/);
+assert.equal(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN (follow up after 2026-12-15; parked pending Mason).")).reason,
+  "parked; leave it until it is un-parked");
 
 // Mason's own field billing stays workable even though it says "invoice".
 assert.equal(lane(entry("**Severity:** LOW. **Area:** field application job invoices. **Status:** OPEN.", "Mason (field billing work)")), "WORK");

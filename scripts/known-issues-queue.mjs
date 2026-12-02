@@ -41,13 +41,15 @@ export function parseEntry(name, text) {
 }
 
 // Returns { lane: "WORK" | "SKIP", reason } for one parsed entry.
-export function classify(entry, inFlightPrs = []) {
+export function classify(entry, inFlightPrs = [], today = new Date().toISOString().slice(0, 10)) {
   const { status, statusText = "", owner, area, title, text = "" } = entry;
   if (status === "FIXED") return { lane: "SKIP", reason: "already fixed; its file should be deleted by the fixing PR" };
   if (status === "ACCEPTED") return { lane: "SKIP", reason: "accepted as-is" };
-  if (/\bparked\b/i.test(statusText)) {
-    const until = statusText.match(/\b(?:until|after)\s+(\d{4}-\d{2}-\d{2})/i);
-    return { lane: "SKIP", reason: `parked${until ? ` until ${until[1]}` : ""}; leave it until it is un-parked` };
+  // "un-parked" / "no longer parked" is not a park. A dated park ends on its date; after that the
+  // other rules decide (its "after <date>" wording still skips it as qualified, for a look by hand).
+  if (/(?<!\bun-?|no longer )\bparked\b/i.test(statusText)) {
+    const until = statusText.match(/\bparked\b[^()]*?\b(?:until|after)\s+(\d{4}-\d{2}-\d{2})/i)?.[1];
+    if (!until || until >= today) return { lane: "SKIP", reason: `parked${until ? ` until ${until}` : ""}; leave it until it is un-parked` };
   }
   if (!["OPEN", "PARTIAL", "UNVERIFIED"].includes(status)) return { lane: "SKIP", reason: `status not recognised (${status}); fix the entry` };
   if (/\btaha\b(?! review)/i.test(owner)) return { lane: "SKIP", reason: "Taha owns it" };

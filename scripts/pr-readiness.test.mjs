@@ -32,10 +32,12 @@ const counts = checkCounts([
 assert.deepEqual(counts, { total: 6, pending: 2, bad: ["lint", "CodeRabbit"] });
 
 // A cancelled run does not count as bad when the same check passed on the head; alone, it does.
-const run = (name, conclusion) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion });
+const run = (name, conclusion, workflowName = "CI") => ({ __typename: "CheckRun", name, workflowName, status: "COMPLETED", conclusion });
 assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: [] });
 assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("lint", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
 assert.deepEqual(checkCounts([run("build", "FAILURE"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
+// Same check name in another workflow does not excuse it (Terra r1 MED).
+assert.deepEqual(checkCounts([run("build", "CANCELLED", "B"), run("build", "SUCCESS", "A")]), { total: 2, pending: 0, bad: ["build"] });
 
 // The Sol line names the list, never "SOL NEEDED".
 assert.equal(solListLine("SOL NEEDED: PR #7 at abc: touches x"), "SOL LIST: yes: PR #7 at abc: touches x");

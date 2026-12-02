@@ -27,15 +27,16 @@ export function codexReviewedHead(view) {
   return byComment || byReview;
 }
 
-// A cancelled run is not bad when the same check also passed on this head (a re-run or a
-// superseded workflow run); the rollup only lists runs on the PR's current head.
+// A cancelled run is not bad when the same check of the same workflow also passed on this head
+// (a re-run or a superseded run); the rollup only lists runs on the PR's current head.
 export function checkCounts(rollup = []) {
   const bad = [];
   let pending = 0;
-  const passed = new Set(rollup.filter((c) => c.status === "COMPLETED" && c.conclusion === "SUCCESS").map((c) => c.name));
+  const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
+  const passed = new Set(rollup.filter((c) => c.status === "COMPLETED" && c.conclusion === "SUCCESS").map(key));
   for (const c of rollup) {
     const name = c.name || c.context || "?";
-    if (c.status === "COMPLETED" && c.conclusion === "CANCELLED" && passed.has(c.name)) continue;
+    if (c.status === "COMPLETED" && c.conclusion === "CANCELLED" && passed.has(key(c))) continue;
     if (c.__typename === "StatusContext") {
       if (c.state === "PENDING" || c.state === "EXPECTED") pending++;
       else if (c.state !== "SUCCESS") bad.push(name);

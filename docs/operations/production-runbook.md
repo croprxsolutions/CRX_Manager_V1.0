@@ -34,8 +34,8 @@ The step-by-step procedures live in `DEPLOYMENT.md` and `.claude/commands/ship.m
 Vercel builds a preview for every PR and deploys production when a PR merges into `main`.
 Nobody pushes to `main` directly — the `protect-main` ruleset rejects it.
 
-1. Open a PR, ready (never a draft), once Luna is clean and, for a Sol-list file, Sol has run on the frozen head
-   (the Codex GitHub App reviews a PR when it opens ready). CodeRabbit is advice only (since 2026-10-19 it never
+1. Open a PR, ready, once Luna is clean; only an owner hold (`[HOLD FOR MASON]`) opens as a draft. The Codex GitHub App
+   reviews a PR when it opens ready; for a Sol-list file, Sol then runs on that head (its pre-flight needs the open, ready PR). CodeRabbit is advice only (since 2026-10-19 it never
    approves or blocks) and makes no automatic reviews since 2026-10-21: it reviews a money or
    Mason-named PR when the agent requests it. Fix or answer any comments that arrive before the merge.
 2. The PR merges only through the protected path in `.claude/commands/ship.md` Step 8:

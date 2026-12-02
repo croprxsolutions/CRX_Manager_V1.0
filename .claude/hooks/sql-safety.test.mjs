@@ -215,6 +215,13 @@ try {
     r = insert(col);
     ok(isDeny(r) && r.stdout.includes(col), `rule 7: a column ${why} is still denied`);
   }
+  // The edited file's own DROP/RENAME removes an earlier pending column too (Codex App P1).
+  r = runHook("Write", { content: "ALTER TABLE invoices RENAME COLUMN already_counted TO counted;\n" +
+    "INSERT INTO invoices (id, status, already_counted) VALUES (1, 'x', true);\n" });
+  ok(isDeny(r) && r.stdout.includes("already_counted"), "rule 7: a pending column this file renames away is denied");
+  r = runHook("Write", { content: "ALTER TABLE invoices DROP COLUMN already_counted;\n" +
+    "INSERT INTO invoices (id, status, already_counted) VALUES (1, 'x', true);\n" });
+  ok(isDeny(r) && r.stdout.includes("already_counted"), "rule 7: a pending column this file drops is denied");
   fixtures.forEach((p) => unlinkSync(p));
 } finally {
   rmSync(tmp, { recursive: true, force: true });

@@ -271,18 +271,22 @@ if (!registryExempt && hasV2) {
           !applied.has(stem) && !applied.has(stem.replace(/^\d{14}_/, ""));
       }).sort();
       const drop = (t, c) => earlierAdded[t]?.delete(c);
-      for (const f of pending) {
-        const text = readFileSync(path.join(dir, f), "utf8").replace(/--[^\n]*/g, "");
+      const applyAlters = (text, addsToo) => {
         for (const am of text.matchAll(/ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?(\w+)\b([\s\S]*?)(?=;|$)/gi)) {
           const t = am[1];
           for (const cm of am[2].matchAll(/\b(ADD|DROP|RENAME)\s+(?:COLUMN\s+)?(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"?(\w+)"?(?:\s+TO\s+"?(\w+)"?)?/gi)) {
             const [, op, col, to] = cm;
             if (/^(?:CONSTRAINT|COLUMN)$/i.test(col)) continue;
-            if (/^ADD$/i.test(op)) (earlierAdded[t] = earlierAdded[t] || new Set()).add(col);
-            else { drop(t, col); if (to) (earlierAdded[t] = earlierAdded[t] || new Set()).add(to); }
+            if (/^ADD$/i.test(op)) { if (addsToo) (earlierAdded[t] = earlierAdded[t] || new Set()).add(col); }
+            else { drop(t, col); if (to && addsToo) (earlierAdded[t] = earlierAdded[t] || new Set()).add(to); }
           }
         }
-      }
+      };
+      for (const f of pending) applyAlters(readFileSync(path.join(dir, f), "utf8").replace(/--[^\n]*/g, ""), true);
+      // This file's own DROP/RENAME also removes an earlier pending column (its ADDs
+      // are already in-file carve-outs); order inside the file is not modelled, so
+      // a removal anywhere in it denies the old name (stricter, never looser).
+      applyAlters(sql, false);
     } catch { /* unreadable folder: no carve-out, rule 7 judges as before */ }
     return earlierAdded;
   }

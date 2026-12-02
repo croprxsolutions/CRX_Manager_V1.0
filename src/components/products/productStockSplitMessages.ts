@@ -2,6 +2,7 @@
 const MESSAGES: Record<string, string> = {
   AUTH_REQUIRED: 'Your sign-in has ended. Sign in again, then retry.',
   STOCK_SPLIT_ROLE_REQUIRED: 'Only admins and Office can split stock.',
+  STOCK_SPLIT_PRODUCTS_PAGE_OFF: 'Your Products page is turned off in Page Access, so you cannot split stock. Ask an admin.',
   STOCK_SPLIT_PRODUCT_REQUIRED: 'Choose the product to move the stock to.',
   STOCK_SPLIT_SAME_PRODUCT: 'Choose a different product to move the stock to.',
   STOCK_SPLIT_PRODUCT_NOT_FOUND: 'One of these products no longer exists. Reload the page.',

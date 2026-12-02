@@ -138,6 +138,64 @@ describe('Split stock', () => {
     }
   });
 
+  it('keeps the saved split and its key when a retry is refused before the key is looked up', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    rpc.mockResolvedValueOnce({ data: null, error: { code: 'PGRST301', message: 'JWT expired' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await ready();
+    expect(screen.getByLabelText('Containers to move')).toBeDisabled();
+    rpc.mockResolvedValueOnce({ data: { ...receipt, replayed: true }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByText(/Split already recorded/)).toBeVisible();
+    const keys = rpc.mock.calls.filter(([name]) => name === 'split_product_stock').map(([, args]) => args.p_idempotency_key);
+    expect(new Set(keys).size).toBe(1);
+  });
+
+  it('shows the unanswered split instead of confirming a different preview', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    // The reply was lost; the user changes the amount and previews again on the same page.
+    fireEvent.change(screen.getByLabelText('Containers to move'), { target: { value: '4' } });
+    rpc.mockResolvedValueOnce({ data: { ...preview, preview_hash: 'other' }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await waitFor(() => expect(rpc.mock.calls.filter(([name]) => name === 'preview_product_stock_split')).toHaveLength(3));
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByText(/earlier split that got no answer is shown again/)).toBeVisible();
+    expect(screen.getByLabelText('Containers to move')).toHaveValue('2');
+    expect(rpc.mock.calls.filter(([name]) => name === 'split_product_stock')).toHaveLength(1);
+  });
+
+  it('never saves catalog costs in the browser', async () => {
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    fireEvent.change(await screen.findByLabelText('Move stock to'), { target: { value: 't1' } });
+    fireEvent.change(screen.getByLabelText('Containers to move'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Player stock' } });
+    rpc.mockResolvedValueOnce({ data: { ...preview, source_cost_cents: 1234, target_cost_cents: 1234, value_change_cents: 0 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(await screen.findByText(/Catalog cost per gal/)).toBeVisible();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    cleanup();
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    expect(await screen.findByTestId('split-preview')).toBeVisible();
+    expect(screen.queryByText(/Catalog cost per gal/)).toBeNull();
+    expect(JSON.stringify({ ...window.localStorage })).not.toContain('cost_cents');
+  });
+
   it('clears the saved split when the database refuses it', async () => {
     await fillAndPreview();
     rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'STOCK_SPLIT_NOT_FREE: only 1 gal is free' } });
@@ -196,5 +254,9 @@ describe('splitErrorMessage', () => {
 
   it('words the brand refusal plainly', () => {
     expect(splitErrorMessage({ message: 'STOCK_SPLIT_BRANDS_DIFFER: x' }).message).toMatch(/brands don't match/);
+  });
+
+  it('says plainly when Products is turned off in Page Access', () => {
+    expect(splitErrorMessage({ message: 'STOCK_SPLIT_PRODUCTS_PAGE_OFF: x' }).message).toMatch(/Products page is turned off/);
   });
 });

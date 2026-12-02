@@ -1,0 +1,3 @@
+## 2026-12-02 — Split stock respects Page Access (screen PR #2856)
+
+`20270414000000_product_stock_split_products_page.sql`: an Office user whose Products page is turned off in Settings > Page Access is refused Split stock preview and split in the database (`STOCK_SPLIT_PRODUCTS_PAGE_OFF`), not just hidden on screen, so an already-open page cannot still move stock (Sol round 7 HIGH on #2856; #2835 deferred this check to the screen PR). Admins unchanged. Proof: `scripts/smoke/prove-product-stock-split-real-schema.mjs` (refused with Products off, allowed again once turned back on; reverse and re-apply). Rollback: `scripts/smoke/product-stock-split-products-page-reverse.sql`. Not applied anywhere.

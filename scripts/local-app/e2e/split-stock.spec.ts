@@ -121,7 +121,7 @@ test('Office splits stock (refusal, lost reply retried with the same key); a rep
       WHERE source_product_id = '${source}' AND target_product_id = '${target}' AND performed_by = '${actor}';`))
       .toBe(`1,LOT-${tag},Invented: Player stock received under the shared product`);
 
-    // Reopened as the same Office user: both pages show the new stock.
+    // Reopened as the same Office user: the page loads cleanly and offers a new split (stock checked above).
     await page.getByRole('button', { name: 'Done' }).click();
     await page.reload();
     await expect(page.getByRole('button', { name: 'Split stock…' })).toBeVisible();

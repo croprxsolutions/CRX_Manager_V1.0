@@ -65,6 +65,13 @@ function SplitPreviewDetails({ preview }: { preview: SplitPreview }) {
   );
 }
 
+// The browser's saved retry never keeps admin-only catalog costs (the account may be Office when it is reopened).
+const withoutCosts = ({ source_cost_cents: _s, target_cost_cents: _t, value_change_cents: _v, ...rest }: SplitPreview): SplitPreview => rest;
+
+// Refusals split_product_stock raises only after its replay-by-key lookup.
+const refusedAfterReplay = (code: string | null) => code !== null && code.startsWith('STOCK_SPLIT_')
+  && code !== 'STOCK_SPLIT_ROLE_REQUIRED' && code !== 'STOCK_SPLIT_PRODUCTS_PAGE_OFF';
+
 const cost = (cents: number | null | undefined) => (cents == null ? 'none' : formatCents(cents));
 
 function SplitCostRows({ preview }: { preview: SplitPreview }) {
@@ -72,7 +79,7 @@ function SplitCostRows({ preview }: { preview: SplitPreview }) {
     <>
       <dt className="text-secondary">Catalog cost per {preview.stock_unit} (not changed)</dt>
       <dd>{cost(preview.source_cost_cents)} → {cost(preview.target_cost_cents)}</dd>
-      <dt className="text-secondary">Stock value change</dt>
+      <dt className="text-secondary">Stock value change at catalog cost (estimate)</dt>
       <dd>{preview.value_change_cents == null ? 'Not known (a product has no cost)' : formatCentsMinus(preview.value_change_cents)}</dd>
     </>
   );
@@ -158,17 +165,21 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     return code;
   };
 
+  function showSaved(saved: SplitIntent | null) {
+    setTarget(saved?.target ?? '');
+    setContainers(saved?.containers ?? '');
+    setLot(saved?.lot ?? '');
+    setReason(saved?.reason ?? '');
+    setPreview(saved?.preview ?? null);
+  }
+
   async function openDialog() {
     const mine = ++request.current;
     setOpen(true);
     setTargets(null);
     // Start clean, except after an unanswered confirm: that split, its preview and its key are retried as they
     // were (a new preview could fail once the first split has used the stock; the database replays by key first).
-    setTarget(frozen?.target ?? '');
-    setContainers(frozen?.containers ?? '');
-    setLot(frozen?.lot ?? '');
-    setReason(frozen?.reason ?? '');
-    setPreview(frozen?.preview ?? null);
+    showSaved(frozen);
     setDone(null);
     setError('');
     setBusy(true);
@@ -214,13 +225,19 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     if (splitIntent.isForeignIntentLocked) { setError(UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE); return; }
     if (splitIntent.isRetryExpired) { setError(UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE); return; }
     const saved = splitIntent.getUnresolvedIntent();
+    if (saved && (saved.preview.preview_hash !== preview.preview_hash || saved.target !== target || saved.containers !== containers)) {
+      // An earlier unanswered split (this page or another tab) is saved: show that one, so what is confirmed is what is on screen.
+      showSaved(saved);
+      setError('The earlier split that got no answer is shown again. Confirm to retry it; stock is never moved twice.');
+      return;
+    }
     setBusy(true);
     setError('');
     let sent: SplitIntent;
     let key: string;
     try {
       // A saved split is retried exactly as sent, only under its own key ('' never matches, so it fails closed).
-      sent = await splitIntent.beginIntent(saved ?? { target, containers, lot: lot.trim(), reason: reason.trim(), preview },
+      sent = await splitIntent.beginIntent(saved ?? { target, containers, lot: lot.trim(), reason: reason.trim(), preview: withoutCosts(preview) },
         saved ? { requireIdempotencyKey: splitIntent.getPendingIdempotencyKey() ?? '' } : undefined);
       key = splitIntent.getIdempotencyKey();
     } catch (err) {
@@ -249,6 +266,9 @@ export default function ProductStockSplit({ productId, productName, profileId, d
       await splitIntent.resolveIntent().catch((err) => Sentry.captureException(err, { extra: { context: 'product_stock_split_resolve' } }));
     } catch (err) {
       const code = fail(err, 'product_stock_split_confirm');
+      // A retry refused before the database looked up its key (signed out, role or Page Access) says nothing about the
+      // first try, which may have committed: keep the saved split and its key.
+      if (saved && !refusedAfterReplay(code)) { setBusy(false); return; }
       // A database refusal rolled everything back and clears the saved split; anything else may have committed.
       const outcome = await splitIntent.classifyFailure(err);
       setBusy(false);
@@ -283,7 +303,7 @@ export default function ProductStockSplit({ productId, productName, profileId, d
             Total stock, cost and receipts stay as they are; both products&apos; stock history shows the move.
           </p>
           <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-amber-900">
-            Once you split stock out of this product, CRX refuses to reverse its earlier receipts and stock counts or cancel its earlier returns, even if you split it back; correct the stock with a stock adjustment instead.
+            Once you split stock out of this product, CRX refuses to reverse its earlier receipts or stock counts that added stock, or cancel its earlier returns, even if you split it back; correct the stock with a stock adjustment instead.
           </p>
           {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
           {/* Past the retry window a lost split can no longer be resent; this is the way out (shown only then). */}

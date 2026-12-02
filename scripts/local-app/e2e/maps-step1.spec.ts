@@ -157,8 +157,11 @@ async function expectPhoneDrawingOffsets(page: Page, drawing: boolean) {
     expect(offsets.topRight).toBe('68px');
     expect(offsets.attributionMargin).toBe('180px');
     // The picture notice would sit mid-map over the drawing area on a phone (#2904).
+    // Without a Mapbox token the notice is on screen before drawing, so it must exist and be hidden here.
+    if (!fakeToken) expect(offsets.notice).not.toBeNull();
     expect(offsets.notice ?? 'none').toBe('none');
   } else {
+    if (offsets.notice !== null) expect(offsets.notice).not.toBe('none');
     expect(offsets.topRight).not.toBe('68px');
     expect(offsets.attributionMargin).not.toBe('180px');
   }

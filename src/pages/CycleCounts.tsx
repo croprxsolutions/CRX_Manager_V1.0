@@ -118,6 +118,7 @@ function CountQuantityInput({ itemId, productName, quantity, disabled, drafts, o
       }
       clearTimeout(edit.timer);
       if (reason === 'pause' && text.trimEnd().endsWith('.')) return true;
+      if (saveFailed && reason === 'unmount') toast('error', `Count for ${productName} was not saved: re-enter it`);
       if (saveFailed && reason !== 'blur') return true;
 
       // The keystroke-time onSave must use refs for changing state and the original item ID.

@@ -250,6 +250,19 @@ describe('CycleCounts quantity autosave', () => {
     expect(H.rpc).toHaveBeenCalledTimes(1);
   });
 
+  it('names the product when closing a row whose save failed', async () => {
+    const input = await openCount(10);
+    H.rpc.mockRejectedValueOnce(new Error('Network unavailable'));
+    vi.useFakeTimers();
+    fireEvent.change(input, { target: { value: '0.5' } });
+    await advanceSaveTime(600);
+    expect(input).toHaveAccessibleDescription('Not saved — re-enter');
+
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' })); });
+    expect(H.rpc).toHaveBeenCalledTimes(1);
+    expect(H.toast).toHaveBeenCalledWith('error', 'Count for CHARLIE PRODUCT was not saved: re-enter it');
+  });
+
   it('names the product when closing a row with an invalid draft', async () => {
     const input = await openCount(10);
     fireEvent.change(input, { target: { value: '2,250' } });

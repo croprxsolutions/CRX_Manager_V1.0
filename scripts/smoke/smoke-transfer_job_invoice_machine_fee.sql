@@ -31,6 +31,8 @@ DECLARE
   v_job uuid; v_job2 uuid; v_job3 uuid; v_job4 uuid;
   v_res jsonb; v_inv uuid; v_invR RECORD; v_n int; v_fee RECORD; v_share_sum bigint; v_items_sum bigint; v_a bigint; v_b bigint; v_status text; v_forged uuid := gen_random_uuid();
   v_constraint text;
+  -- 20270224110000 forbids per-acre overrides; older replays (historical provers) still test the split-override refusal.
+  v_no_per_acre boolean := EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'field_billing_defaults_no_per_acre_price');
 BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role='admin' AND is_active=true ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: no admin'; END IF;
@@ -207,6 +209,7 @@ BEGIN
   IF v_a<>81500 OR v_share_sum<>v_a OR v_items_sum<>v_a THEN RAISE EXCEPTION 'SMOKE_FAIL: C headers % shares % items %', v_a, v_share_sum, v_items_sum; END IF;
 
   -- D: a per-acre override is rejected on an existing multi-owner split.
+  IF v_no_per_acre THEN
   BEGIN
     UPDATE public.field_billing_defaults
        SET price_override_cents = 5000
@@ -226,13 +229,22 @@ BEGIN
   INSERT INTO jobs (job_number, customer_id, status, job_date, season, application_service_id, total_price_cents, total_cost_cents, created_by) VALUES ('[SMOKE] JOBD-'||v_sfx, v_cust, 'scheduled', CURRENT_DATE-3, 2026, v_svc, 1, 1000, v_admin) RETURNING id INTO v_job4;
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job4, v_field4, 50, 1);
   INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order) VALUES (v_job4, v_prodA, 1, 'GL', NULL, NULL, 1000, 1, 1);
+  ELSE
+  -- Older schema: a multi-owner price override is unsupported and must leave no persisted invoice.
+  UPDATE public.field_billing_defaults SET price_override_cents = 5000 WHERE field_id = v_field4 AND customer_id = v_cust;
+  IF NOT FOUND THEN RAISE EXCEPTION 'SMOKE_FAIL: D payer row missing for split override check'; END IF;
+  INSERT INTO jobs (job_number, customer_id, status, job_date, season, application_service_id, total_price_cents, total_cost_cents, created_by) VALUES ('[SMOKE] JOBD-'||v_sfx, v_cust, 'scheduled', CURRENT_DATE-3, 2026, v_svc, 0, 0, v_admin) RETURNING id INTO v_job4;
+  INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job4, v_field4, 50, 1);
+  INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order) VALUES (v_job4, v_prodA, 1, 'GL', NULL, NULL, 0, 0, 1);
+  END IF;
   UPDATE jobs SET status='in_progress' WHERE id=v_job4; UPDATE jobs SET status='completed' WHERE id=v_job4;
   BEGIN
     PERFORM transfer_job_to_invoice(v_job4, v_admin, 'SMOKE-feeD-'||v_sfx);
-    RAISE EXCEPTION 'SMOKE_FAIL: D accepted a below-cost job line';
+    RAISE EXCEPTION 'SMOKE_FAIL: D accepted a refused job';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-    IF SQLERRM NOT LIKE 'JOB_LINE_BELOW_COST:%' THEN RAISE EXCEPTION 'SMOKE_FAIL: D expected JOB_LINE_BELOW_COST got %', SQLERRM; END IF;
+    IF v_no_per_acre AND SQLERRM NOT LIKE 'JOB_LINE_BELOW_COST:%' THEN RAISE EXCEPTION 'SMOKE_FAIL: D expected JOB_LINE_BELOW_COST got %', SQLERRM; END IF;
+    IF NOT v_no_per_acre AND SQLERRM NOT LIKE 'SPLIT_OVERRIDE_UNSUPPORTED:%' THEN RAISE EXCEPTION 'SMOKE_FAIL: D expected SPLIT_OVERRIDE_UNSUPPORTED got %', SQLERRM; END IF;
   END;
   SELECT count(*) INTO v_n FROM invoices WHERE job_id=v_job4; IF v_n<>0 THEN RAISE EXCEPTION 'SMOKE_FAIL: D wrote % invoices', v_n; END IF;
   SELECT status INTO v_status FROM jobs WHERE id=v_job4; IF v_status IS DISTINCT FROM 'completed' THEN RAISE EXCEPTION 'SMOKE_FAIL: D job status %', v_status; END IF;

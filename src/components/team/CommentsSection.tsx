@@ -45,6 +45,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   const [editContent, setEditContent] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const fetchProfiles = async () => {
@@ -71,9 +72,11 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
 
     if (error) {
       toast('error', 'Failed to load comments');
+      setLoadFailed(true);
       setLoading(false);
       return;
     }
+    setLoadFailed(false);
 
     const creatorIds = [...new Set(
       ((data || []) as Array<{ created_by?: string | null }>)
@@ -133,17 +136,15 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     setSending(true);
     const mentions = extractMentions(content);
 
-    const commentResult = await supabase.from('team_note_comments').insert({
-      note_id: noteId,
-      parent_id: parentId,
-      created_by: profile.id,
-      content: content.trim(),
-      mentions,
-    }).select();
-
-    if (commentResult.error) {
-      toast('error', 'Failed to post comment');
-    } else {
+    // A failed post keeps the draft so the employee can retry (#2715).
+    try {
+      const commentResult = await supabase.from('team_note_comments').insert({
+        note_id: noteId,
+        parent_id: parentId,
+        created_by: profile.id,
+        content: content.trim(),
+        mentions,
+      }).select();
       checkMutationResult(commentResult, 'Insert team note comment');
       if (parentId) {
         setReplyText('');
@@ -152,8 +153,12 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       }
       setReplyingTo(null);
       fetchComments();
+    } catch (err: unknown) {
+      Sentry.captureException(toSentryError(err), { extra: { context: 'CommentsSection.handleSendComment' } });
+      toast('error', 'Failed to post comment. Your text is still here; try again.');
+    } finally {
+      setSending(false);
     }
-    setSending(false);
   };
 
   const handleEditComment = async (commentId: string) => {
@@ -406,7 +411,12 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
         </div>
       </div>
 
-      {topLevelComments.length === 0 ? (
+      {loadFailed ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span>Comments could not load. This does not mean there are none.</span>
+          <Button size="sm" variant="secondary" onClick={() => { setLoading(true); void fetchComments(); }}>Try again</Button>
+        </div>
+      ) : topLevelComments.length === 0 ? (
         <div className="text-center py-8">
           <MessageCircle className="w-12 h-12 text-gray-300 mx-auto mb-2" />
           <p className="text-sm text-secondary">No comments yet. Start the conversation!</p>

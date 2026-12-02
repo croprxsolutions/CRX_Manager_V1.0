@@ -11,6 +11,7 @@ import Button from '../ui/Button';
 import type { LinkedEntityType, TeamNote, NotePriority } from '../../types';
 import type { BadgeVariant } from '../ui/Badge';
 import { toSentryError } from '../../lib/sentryError';
+import { TEAM_NOTES_CHANGED_EVENT, type TeamNotesChanged } from './saveTeamNote';
 
 interface RelatedNotesProps {
   entityType: LinkedEntityType;
@@ -76,6 +77,15 @@ export default function RelatedNotes({ entityType, entityId, onCreateTask }: Rel
   }, [entityType, entityId, toast]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const onChanged = (event: Event) => {
+      const { detail } = event as CustomEvent<TeamNotesChanged>;
+      if (detail.entityType === entityType && detail.entityId === entityId) void load();
+    };
+    window.addEventListener(TEAM_NOTES_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(TEAM_NOTES_CHANGED_EVENT, onChanged);
+  }, [entityType, entityId, load]);
 
   const isExpanded = expanded ?? false;
 

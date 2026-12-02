@@ -7,6 +7,7 @@ import { useToast } from '../ui/Toast';
 import Card from '../ui/Card';
 import Badge from '../ui/Badge';
 import HelpTip from '../ui/HelpTip';
+import { LoadFailedState } from '../ui/EmptyState';
 import type { TeamBoardDeliveryData, TeamBoardDelivery } from '../../types';
 import { toSentryError } from '../../lib/sentryError';
 
@@ -93,20 +94,23 @@ export default function TodaysDeliveries() {
   const { toast } = useToast();
   const [data, setData] = useState<TeamBoardDeliveryData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [tomorrowOpen, setTomorrowOpen] = useState(false);
 
   const fetchDeliveries = async () => {
     setLoading(true);
+    setFailed(false);
     try {
       const { data: result, error } = await supabase.rpc('get_team_board_deliveries');
       if (error) {
         Sentry.captureException(new Error(`Failed to load deliveries: ${error.message}`));
         toast('error', 'Failed to load deliveries');
-        setLoading(false);
+        setFailed(true);
         return;
       }
       setData(assertRpcResult<TeamBoardDeliveryData>(result, 'get_team_board_deliveries'));
     } catch (err: unknown) {
+      setFailed(true);
       Sentry.captureException(toSentryError(err), { extra: { context: 'TodaysDeliveries.fetchDeliveries' } });
       toast('error', err instanceof Error ? err.message : 'Failed to load deliveries');
     } finally {
@@ -156,6 +160,8 @@ export default function TodaysDeliveries() {
           <SkeletonCard />
         </div>
       )}
+
+      {!loading && failed && <LoadFailedState title="Today's deliveries could not load" onRetry={fetchDeliveries} />}
 
       {/* Empty state */}
       {!loading && data && data.today.length === 0 && (

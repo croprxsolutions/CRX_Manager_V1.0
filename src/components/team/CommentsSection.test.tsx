@@ -8,8 +8,10 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 // ── Chainable supabase query mock ──────────────────────────────────────────
 let commentsData: unknown[] = [];
 let profilesData: unknown[] = [];
+let commentsError: Error | null = null;
+const insertReply = vi.fn();
 
-function makeBuilder(resolveWith: () => { data: unknown[] | null; error: null }) {
+function makeBuilder(resolveWith: () => { data: unknown[] | null; error: Error | null }) {
   const b: Record<string, unknown> = {};
   b.select = vi.fn(() => b);
   b.order = vi.fn(() => b);
@@ -17,7 +19,7 @@ function makeBuilder(resolveWith: () => { data: unknown[] | null; error: null })
   b.eq = vi.fn(() => b);
   b.is = vi.fn(() => b);
   b.in = vi.fn(() => b);
-  b.insert = vi.fn().mockResolvedValue({ error: null });
+  b.insert = vi.fn(() => ({ select: insertReply }));
   b.update = vi.fn(() => b);
   b.then = vi.fn((resolve: (v: unknown) => void) => {
     resolve(resolveWith());
@@ -32,7 +34,7 @@ vi.mock('../../lib/db', () => ({
         return makeBuilder(() => ({ data: profilesData, error: null }));
       }
       // team_note_comments
-      return makeBuilder(() => ({ data: commentsData, error: null }));
+      return makeBuilder(() => ({ data: commentsError ? null : commentsData, error: commentsError }));
     }),
     channel: vi.fn(() => ({
       on: vi.fn().mockReturnThis(),
@@ -64,6 +66,28 @@ describe('CommentsSection', () => {
     vi.clearAllMocks();
     commentsData = [];
     profilesData = [];
+    commentsError = null;
+  });
+
+  it('a failed comment load offers a retry instead of saying there are no comments (#2715)', async () => {
+    commentsError = new Error('Offline');
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    expect(await screen.findByText(/Comments could not load/)).toBeInTheDocument();
+    expect(screen.queryByText(/no comments yet/i)).not.toBeInTheDocument();
+    commentsError = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/no comments yet/i)).toBeInTheDocument();
+  });
+
+  it('a failed post keeps the draft and lets the employee send again (#2715)', async () => {
+    insertReply.mockRejectedValueOnce(new Error('Offline'));
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    const box = await screen.findByPlaceholderText(/write a comment/i);
+    fireEvent.change(box, { target: { value: 'Keep me' } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /send/i })).toBeEnabled());
+    expect(box).toHaveValue('Keep me');
+    expect(insertReply).toHaveBeenCalledOnce();
   });
 
   it('shows empty state when no comments', async () => {

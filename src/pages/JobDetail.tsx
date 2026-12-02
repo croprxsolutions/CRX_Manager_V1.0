@@ -437,6 +437,41 @@ async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
   return { shares, defaultsError };
 }
 
+// Blank, or any exact spelling of zero ('0', '0.0'): a malformed amount such as '0.5' stays for
+// chemRowDefects to refuse.
+const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(raw) && Number(raw) === 0);
+
+// A line that stops being customer supplied (un-ticked, or on a batch job moved off vendor
+// "Customer") bills again. It may have been saved at $0 only because it was customer supplied, so
+// a $0 or blank price is re-priced from the catalog at the customer's tier (a stated $0 included);
+// with no stated price or no known tier it is blanked and chemRowDefects asks for one, instead of
+// billing it at $0. On a batch job a $0 cost is re-costed the way save_job costs it.
+function amountsWhenBillableAgain(
+  row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean,
+): Pick<ChemRow, 'price_per_unit_cents' | 'cost_per_unit_cents'> {
+  const out = { price_per_unit_cents: row.price_per_unit_cents, cost_per_unit_cents: row.cost_per_unit_cents };
+  if (row.product_id && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
+    const tier = pricingTier === 1 || pricingTier === 2 || pricingTier === 3 ? pricingTier : null;
+    const statedCents = p && tier != null ? getStatedTierPriceCents(p, tier) : null;
+    // Priced per the line's own billed unit (its quantity is in it), not the rate's.
+    out.price_per_unit_cents = p ? priceTextInLineUnit(p.unit_size, row.unit, statedCents) : '';
+  }
+  const rawCost = row.cost_per_unit_cents.trim();
+  // shortcut: an estimate from the product's current cost; save_job prefers a same-product saved
+  // line's cost and owns the stored total. Show the server's cost if exact admin cost parity is needed.
+  if (batchJob && p && isBlankOrZeroAmount(rawCost)) {
+    out.cost_per_unit_cents = priceTextInLineUnit(p.unit_size, row.unit, Math.round((p.current_cost || 0) * 100)) || rawCost;
+  }
+  return out;
+}
+
+function customerSuppliedLabel(isCrew: boolean, vendorSourcingOn: boolean): string {
+  if (isCrew) return 'Customer supplied — apply it without deducting from our inventory';
+  return vendorSourcingOn
+    ? 'Customer supplied — set by Sourced from: pick "Customer" when the grower supplied it'
+    : 'Customer supplied — apply it, but don’t deduct our inventory or bill for this product';
+}
+
 function ChemicalLineWarnings({ rowDefect, hazard, isCrew, rateUnit, unit, totalApplied }: {
   rowDefect?: string;
   hazard?: ChemBillingHazard;
@@ -4254,34 +4289,9 @@ export default function JobDetail() {
     // As it bills now: on a batch job the vendor, not the stored tick, decides.
     const wasSupplied = billedChemRows[i]?.customer_supplied ?? row.customer_supplied;
     updated[i] = { ...row, ...patch, customer_supplied: nextSupplied };
-    if (!wasSupplied || nextSupplied) {
-      setChemRows(updated);
-      return;
-    }
-    // Un-ticking (or, on a batch job, moving off vendor "Customer") makes the line billable again.
-    // A customer-supplied line may have been saved at $0 only because its product stated no price then, so a $0 or blank price is re-priced from the
-    // catalog at the customer's tier now (a stated $0 included). With no stated price, or no known
-    // tier, it is blanked and chemRowDefects asks for one, instead of billing it at $0.
-    // Blank, or any exact spelling of zero ('0', '0.0'): a malformed price such as '0.5' stays for
-    // chemRowDefects to refuse.
-    const rawPrice = row.price_per_unit_cents.trim();
-    const blankOrZero = rawPrice === '' || (isExactDecimalText(rawPrice) && Number(rawPrice) === 0);
-    const p = row.product_id ? allProducts.find((ap) => ap.id === row.product_id) : undefined;
-    if (row.product_id && blankOrZero) {
-      const tier = customerPricingTier === 1 || customerPricingTier === 2 || customerPricingTier === 3
-        ? customerPricingTier
-        : null;
-      const statedCents = p && tier != null ? getStatedTierPriceCents(p, tier) : null;
-      // Priced per the line's own billed unit (its quantity is in it), not the rate's.
-      updated[i].price_per_unit_cents = p ? priceTextInLineUnit(p.unit_size, row.unit, statedCents) : '';
-    }
-    // Batch save_job costs a line that leaves "Customer" from the product's current cost (it skips
-    // the $0 saved Customer line), so show that estimate instead of the $0 it was saved at.
-    // shortcut: an estimate; save_job prefers a same-product saved line's cost and owns the stored
-    // total. Show the server's cost if the flag-flip PR needs exact admin cost parity.
-    const rawCost = row.cost_per_unit_cents.trim();
-    if (vendorSourcingOn && p && (rawCost === '' || (isExactDecimalText(rawCost) && Number(rawCost) === 0))) {
-      updated[i].cost_per_unit_cents = priceTextInLineUnit(p.unit_size, row.unit, Math.round((p.current_cost || 0) * 100)) || rawCost;
+    if (wasSupplied && !nextSupplied) {
+      const p = allProducts.find((ap) => ap.id === row.product_id);
+      updated[i] = { ...updated[i], ...amountsWhenBillableAgain(row, p, customerPricingTier, vendorSourcingOn) };
     }
     setChemRows(updated);
   };
@@ -5228,17 +5238,13 @@ export default function JobDetail() {
                       <input
                         type="checkbox"
                         id={`cust-supp-${i}`}
-                        checked={billedChemRows[i]?.customer_supplied ?? c.customer_supplied}
+                        checked={billedChemRows[i].customer_supplied}
                         onChange={() => toggleChemSupplied(i)}
                         disabled={!canEdit || vendorSourcingOn}
                         className="h-4 w-4 rounded border-gray-300 text-crx-green focus:ring-crx-green disabled:opacity-50"
                       />
                       <label htmlFor={`cust-supp-${i}`} className="text-xs font-medium text-secondary select-none">
-                        {isCrew
-                          ? 'Customer supplied — apply it without deducting from our inventory'
-                          : vendorSourcingOn
-                            ? 'Customer supplied — set by Sourced from: pick "Customer" when the grower supplied it'
-                            : 'Customer supplied — apply it, but don’t deduct our inventory or bill for this product'}
+                        {customerSuppliedLabel(isCrew, vendorSourcingOn)}
                       </label>
                     </div>
                     {/* §5 Label-Rate Guardrails: rate-vs-max + PHI-vs-harvest on the job mix

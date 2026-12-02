@@ -4,6 +4,8 @@ export const FIELD_SOURCED_FROM_DB_READY = false;
 const TODO_CONFIRM_JOB_STOCK_PATH_COLUMN = 'stock_path' as const;
 const TODO_CONFIRM_JOB_CHEMICAL_SOURCE_VENDOR_COLUMN = 'source_vendor_id' as const;
 const TODO_CONFIRM_JOB_CHEMICAL_SOURCE_SELECT = 'id, source_vendor_id';
+// vendors.is_customer_source arrives with #2769: named here, like the columns above, until then.
+const TODO_CONFIRM_VENDOR_SOURCE_SELECT = 'id, name, is_customer_source';
 export const TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY = 'field_batch_stock_enabled' as const;
 // The DB-ready round must surface these server error prefixes plainly.
 export const TODO_CONFIRM_BATCH_CHEMICAL_SOURCE_INVALID_PREFIX = 'BATCH_CHEMICAL_SOURCE_INVALID' as const;
@@ -139,7 +141,7 @@ export async function loadActiveJobSourceVendors(): Promise<{ available: boolean
     const { data, error } = await fetchAllRows<{ id: unknown; name: unknown; is_customer_source?: unknown }>((from, to) => pageWithList(
       supabaseUntyped
         .from('vendors')
-        .select('id, name, is_customer_source', { count: 'exact' })
+        .select(TODO_CONFIRM_VENDOR_SOURCE_SELECT, { count: 'exact' })
         .is('deleted_at', null)
         .order('name')
         .order('id')
@@ -161,7 +163,7 @@ export async function loadSavedJobSourceVendors(vendorIds: string[]): Promise<Jo
     const { supabaseUntyped } = await import('./db');
     const { data, error } = await supabaseUntyped
       .from('vendors')
-      .select('id, name, deleted_at, is_customer_source')
+      .select(`${TODO_CONFIRM_VENDOR_SOURCE_SELECT}, deleted_at`)
       .in('id', vendorIds);
     if (error || !Array.isArray(data)) return [];
     return data.flatMap((value) => {

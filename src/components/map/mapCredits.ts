@@ -1,4 +1,3 @@
-import type { Map as MapLibreMap } from 'maplibre-gl';
 import type { MapPicture } from './mapPreferences';
 
 // Same credit set as the step 0 proof: mapbox-gl drew the logo itself, MapLibre does not.
@@ -15,27 +14,6 @@ const MAPBOX_LOGO = `<a class="crx-mapbox-logo" href="https://www.mapbox.com/" t
 /** Mapbox's feedback page reads its position hash as lng/lat/zoom, as mapbox-gl's own credit did. */
 export function feedbackHref(lng: number, lat: number, zoom: number): string {
   return `https://apps.mapbox.com/feedback/#/${lng}/${lat}/${zoom}`;
-}
-
-export function listenForMapFeedback(map: MapLibreMap): () => void {
-  const container = map.getContainer();
-  const selector = 'a.crx-mapbox-feedback';
-  const events = ['pointerdown', 'mousedown', 'click', 'contextmenu', 'focusin', 'keydown'];
-  const update = (link: HTMLAnchorElement | null) => {
-    if (!link) return;
-    const center = map.getCenter();
-    link.href = feedbackHref(center.lng, center.lat, map.getZoom());
-  };
-  const onInput = (event: Event) => update((event.target as Element | null)?.closest?.<HTMLAnchorElement>(selector) ?? null);
-  const onMoveEnd = () => update(container.querySelector(selector));
-  // Native menus may take the address before click/contextmenu. Refresh it on pointerdown or keydown.
-  for (const event of events) container.addEventListener(event, onInput, true);
-  map.on('moveend', onMoveEnd);
-  onMoveEnd();
-  return () => {
-    for (const event of events) container.removeEventListener(event, onInput, true);
-    map.off('moveend', onMoveEnd);
-  };
 }
 
 /** Credit HTML for the picture on screen; Satellite adds the Maxar imagery credit. */

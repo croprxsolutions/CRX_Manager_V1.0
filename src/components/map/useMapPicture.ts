@@ -3,7 +3,7 @@ import type { Map as MapLibreMap, MapSourceDataEvent, StyleSpecification } from 
 import type { MapPicture } from './mapPreferences';
 import { readMapPicturePreference, saveMapPicturePreference } from './mapPreferences';
 import { applyDisplayedPicture, createBlankMapStyle, createPictureTileWatch, GOOGLE_PICTURE_SOURCE_ID, isMapboxTileError, MAPBOX_PICTURE_SOURCE_ID, mapboxTileTemplate, nextMapPicture, pictureProvider, removeGoogleRaster, USDA_PICTURE_LAYER_ID, USDA_PICTURE_SOURCE_ID, type PictureProvider } from './mapPicture';
-import { listenForMapFeedback } from './mapCredits';
+import { feedbackHref } from './mapCredits';
 import { getGoogleTileViewport, getGoogleTileSession, GoogleTileRequestError, type GoogleTileRaster, type GoogleTileSession } from './googleTileSession';
 
 const FALLBACK_WINDOW_MS = 10_000;
@@ -44,6 +44,27 @@ function applyExtraMapboxPictures(map: MapLibreMap, picture: MapPicture | null) 
     const layer = `${pictureSourceId(other)}-layer`;
     if (map.getLayer(layer)) map.setLayoutProperty(layer, 'visibility', picture === other ? 'visible' : 'none');
   }
+}
+
+function listenForMapFeedback(map: MapLibreMap): () => void {
+  const container = map.getContainer();
+  const selector = 'a.crx-mapbox-feedback';
+  const events = ['pointerdown', 'mousedown', 'click', 'contextmenu', 'focusin', 'keydown'];
+  const update = (link: HTMLAnchorElement | null) => {
+    if (!link) return;
+    const center = map.getCenter();
+    link.href = feedbackHref(center.lng, center.lat, map.getZoom());
+  };
+  const onInput = (event: Event) => update((event.target as Element | null)?.closest?.<HTMLAnchorElement>(selector) ?? null);
+  const onMoveEnd = () => update(container.querySelector(selector));
+  // Native menus may take the address before click/contextmenu. Refresh it on pointerdown or keydown.
+  for (const event of events) container.addEventListener(event, onInput, true);
+  map.on('moveend', onMoveEnd);
+  onMoveEnd();
+  return () => {
+    for (const event of events) container.removeEventListener(event, onInput, true);
+    map.off('moveend', onMoveEnd);
+  };
 }
 
 function unavailablePicture(from: PictureProvider, to: MapPicture | null): string {

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Usage: npm run pr-readiness -- <pr-number> [<pr-number> ...]
 // One read-only block per PR for the merge captain: merge state, checks, whether
-// the Codex GitHub App reviewed the exact head, open review threads, and the
-// sol-needed verdict. It never pushes, comments or merges; the merge gates still
+// the Codex GitHub App reviewed the exact head, open review threads, and whether
+// the PR is on the Sol list. It never pushes, comments or merges; the merge gates still
 // decide (`.claude/commands/ship.md` Step 8). There is deliberately no overall
 // READY line: this script does not check everything the gates do (Sol, 2026-11-08).
 // Exit 0 means every PR was read, not that any is ready.
@@ -27,11 +27,15 @@ export function codexReviewedHead(view) {
   return byComment || byReview;
 }
 
+// A cancelled run is not bad when the same check also passed on this head (a re-run or a
+// superseded workflow run); the rollup only lists runs on the PR's current head.
 export function checkCounts(rollup = []) {
   const bad = [];
   let pending = 0;
+  const passed = new Set(rollup.filter((c) => c.status === "COMPLETED" && c.conclusion === "SUCCESS").map((c) => c.name));
   for (const c of rollup) {
     const name = c.name || c.context || "?";
+    if (c.status === "COMPLETED" && c.conclusion === "CANCELLED" && passed.has(c.name)) continue;
     if (c.__typename === "StatusContext") {
       if (c.state === "PENDING" || c.state === "EXPECTED") pending++;
       else if (c.state !== "SUCCESS") bad.push(name);
@@ -72,6 +76,12 @@ export function tahaApprovalLine(n, view) {
     + ` (after any push: gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
+// sol-needed says "SOL NEEDED" for a PR on the Sol list, which reads as "Sol is missing".
+// Here it only means the list: whether a clean Sol proof exists is the merge gate's call.
+export function solListLine(sol) {
+  return String(sol).replace(/^NO SOL NEEDED: /, "SOL LIST: no: ").replace(/^SOL NEEDED: /, "SOL LIST: yes: ");
+}
+
 export function formatBlock(n, view, threadsNode, sol, teammates) {
   const { total, pending, bad } = checkCounts(view.statusCheckRollup);
   const threads = openThreads(threadsNode);
@@ -83,7 +93,7 @@ export function formatBlock(n, view, threadsNode, sol, teammates) {
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`,
     `  codex App on head: ${codexReviewedHead(view) ? "yes" : "NO"}`,
     `  open threads: ${threads.length}${threads.map((t) => `\n    - ${t}`).join("")}`,
-    `  ${sol}`,
+    `  ${solListLine(sol)}`,
   ].join("\n");
 }
 

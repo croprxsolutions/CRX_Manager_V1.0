@@ -45,6 +45,13 @@ assert.equal(lane(withBody("Blend draft: the shared below-cost list misses the g
 assert.equal(lane(entry("**Severity:** MED. **Area:** Field Setup. **Status:** PARTIAL.", "Mason decision")), "SKIP");
 assert.equal(lane(entry("**Severity:** MED. **Area:** Vehicles. **Status:** OPEN.", "Claude, at the rollout handoff from Mason")), "SKIP");
 assert.equal(lane(open, [2900]), "SKIP");
+// Parked items skip with their own reason, not the generic "qualified" one.
+assert.deepEqual(classify(entry("**Severity:** HIGH. **Area:** Maps. **Status:** OPEN, MUST FIX (parked; build starts after 2026-12-15).")),
+  { lane: "SKIP", reason: "parked until 2026-12-15; leave it until it is un-parked" });
+assert.deepEqual(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** PARKED until 2027-01-05.")),
+  { lane: "SKIP", reason: "parked until 2027-01-05; leave it until it is un-parked" });
+assert.deepEqual(classify(entry("**Severity:** LOW. **Area:** Maps. **Status:** OPEN (parked).")),
+  { lane: "SKIP", reason: "parked; leave it until it is un-parked" });
 
 // Mason's own field billing stays workable even though it says "invoice".
 assert.equal(lane(entry("**Severity:** LOW. **Area:** field application job invoices. **Status:** OPEN.", "Mason (field billing work)")), "WORK");

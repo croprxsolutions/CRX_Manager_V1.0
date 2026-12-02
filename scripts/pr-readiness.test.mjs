@@ -2,7 +2,7 @@
 // Self-test for pr-readiness's pure helpers with fixture PR views.
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
-import { checkCounts, codexReviewedHead, formatBlock, openThreads, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { checkCounts, codexReviewedHead, formatBlock, openThreads, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -30,6 +30,17 @@ const counts = checkCounts([
   { __typename: "StatusContext", context: "CodeRabbit", state: "ERROR" },
 ]);
 assert.deepEqual(counts, { total: 6, pending: 2, bad: ["lint", "CodeRabbit"] });
+
+// A cancelled run does not count as bad when the same check passed on the head; alone, it does.
+const run = (name, conclusion) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion });
+assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: [] });
+assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("lint", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
+assert.deepEqual(checkCounts([run("build", "FAILURE"), run("build", "SUCCESS")]), { total: 2, pending: 0, bad: ["build"] });
+
+// The Sol line names the list, never "SOL NEEDED".
+assert.equal(solListLine("SOL NEEDED: PR #7 at abc: touches x"), "SOL LIST: yes: PR #7 at abc: touches x");
+assert.equal(solListLine("NO SOL NEEDED: PR #7 at abc: none"), "SOL LIST: no: PR #7 at abc: none");
+assert.match(formatBlock(7, { title: "t", statusCheckRollup: [] }, { nodes: [] }, "SOL NEEDED: x", null), /\n  SOL LIST: yes: x$/);
 
 const thread = (isResolved, isOutdated, login, path) => ({ isResolved, isOutdated, comments: { nodes: [{ author: { login }, path }] } });
 assert.deepEqual(openThreads({ nodes: [

@@ -70,8 +70,9 @@ describe('JobTagsBulkModal', () => {
     expect(mockToast).toHaveBeenCalledExactlyOnceWith('success', 'Updated tags on 2 job(s)');
   });
 
-  it('skips removing a tag none of the selected jobs has instead of failing on an empty delete', async () => {
-    const deleteAssignments = vi.fn();
+  it('still deletes a tag none of the selected jobs shows, and treats an empty delete as success', async () => {
+    const inJobs = vi.fn().mockReturnValue({ select: vi.fn().mockResolvedValue({ data: [], error: null }) });
+    const deleteAssignments = vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ in: inJobs }) });
     mockFrom.mockReturnValue({ delete: deleteAssignments });
     const onApplied = vi.fn();
     render(
@@ -92,7 +93,7 @@ describe('JobTagsBulkModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Apply (1)' }));
 
     await waitFor(() => expect(onApplied).toHaveBeenCalledOnce());
-    expect(deleteAssignments).not.toHaveBeenCalled();
+    expect(inJobs).toHaveBeenCalledExactlyOnceWith('job_id', ['job-2']);
     expect(mockToast).toHaveBeenCalledExactlyOnceWith('success', 'Updated tags on 1 job(s)');
   });
 });

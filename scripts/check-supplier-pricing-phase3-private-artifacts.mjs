@@ -6,7 +6,11 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync as fstatNumberSync, lstatSync as lstatNumberSync, openSync, readFileSync, readSync, realpathSync, statSync as statNumberSync } from 'node:fs';
+// Exact 64-bit file IDs: Number stats round Windows file IDs above 2^53, so a different file can look identical.
+const lstatSync = file => lstatNumberSync(file, { bigint: true });
+const statSync = file => statNumberSync(file, { bigint: true });
+const fstatSync = fd => fstatNumberSync(fd, { bigint: true });
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
@@ -620,13 +624,13 @@ export function checkCommitMessagePrivateArtifactContainment(file) {
   const resolved = path.resolve(file);
   const entry = lstatSync(resolved);
   if (!entry.isFile() || entry.isSymbolicLink()) throw new Error('private Phase 3C commit-message containment requires a regular non-link file');
-  if (entry.size > MAX_STRUCTURAL_SCAN_BYTES) throw new Error('private Phase 3C commit-message containment failure: commit message exceeds bounded structural scan limit');
+  if (Number(entry.size) > MAX_STRUCTURAL_SCAN_BYTES) throw new Error('private Phase 3C commit-message containment failure: commit message exceeds bounded structural scan limit');
   let fd;
   try {
     fd = openSync(resolved, 'r');
     const before = fstatSync(fd);
     if (!sameWorktreeStatIdentity(entry, before)) throw new Error('private Phase 3C commit message changed during scan');
-    const bytes = Buffer.alloc(before.size);
+    const bytes = Buffer.alloc(Number(before.size));
     let offset = 0;
     while (offset < bytes.length) {
       const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
@@ -647,8 +651,8 @@ function sameFileIdentity(left, right) { return left.dev === right.dev && left.i
 function sameWorktreeStatIdentity(left, right) {
   return sameFileIdentity(left, right)
     && left.size === right.size
-    && left.mtimeMs === right.mtimeMs
-    && left.ctimeMs === right.ctimeMs
+    && left.mtimeNs === right.mtimeNs
+    && left.ctimeNs === right.ctimeNs
     && left.nlink === right.nlink
     && left.mode === right.mode;
 }
@@ -691,7 +695,7 @@ export function readWorktreeCandidate(root, repoPath, { beforeRead, afterRead, m
     beforeRead?.({ file, fd });
     const beforeReadEntry = lstatSync(file); const beforeReadFollowed = statSync(file); const beforeReadDescriptor = fstatSync(fd);
     if (!beforeReadEntry.isFile() || beforeReadEntry.isSymbolicLink() || !sameWorktreeStatIdentity(entry, beforeReadEntry) || !sameWorktreeStatIdentity(entry, beforeReadFollowed) || !sameWorktreeStatIdentity(entry, beforeReadDescriptor) || canonicalWorktreeCandidate(root, repoPath, cache) === null) throw new Error('private Phase 3C worktree candidate changed during scan');
-    const count = Math.min(entry.size, maxBytes);
+    const count = Math.min(Number(entry.size), maxBytes);
     const buffer = Buffer.alloc(count);
     const read = readSync(fd, buffer, 0, count, 0);
     afterRead?.({ file, fd });
@@ -701,7 +705,7 @@ export function readWorktreeCandidate(root, repoPath, { beforeRead, afterRead, m
     const confirmed = readSync(fd, confirmation, 0, count, 0);
     const finalEntry = lstatSync(file); const finalFollowed = statSync(file); const finalDescriptor = fstatSync(fd);
     if (confirmed !== count || !buffer.equals(confirmation) || !sameWorktreeStatIdentity(entry, finalEntry) || !sameWorktreeStatIdentity(entry, finalFollowed) || !sameWorktreeStatIdentity(entry, finalDescriptor) || canonicalWorktreeCandidate(root, repoPath, cache) === null) throw new Error('private Phase 3C worktree candidate changed during scan');
-    return { bytes: buffer.subarray(0, read), size: entry.size, complete: read === entry.size };
+    return { bytes: buffer.subarray(0, read), size: Number(entry.size), complete: read === Number(entry.size) };
   } finally { closeSync(fd); }
 }
 function createOwnerHeaderStreamDetector() {
@@ -1419,7 +1423,8 @@ function scanWorktreeCandidate(root, repoPath, { afterFirstPass, cache = null, b
   if (!entry.isFile()) return null;
   const followed = statSync(file);
   if (!sameWorktreeStatIdentity(entry, followed) || realpathSync(file) !== file) throw new Error('private Phase 3C worktree candidate changed during scan');
-  budget.admit(entry.size, repoPath);
+  const size = Number(entry.size);
+  budget.admit(size, repoPath);
   const fd = openSync(file, 'r');
   try {
     assertStableWorktreeCandidate(root, repoPath, file, entry, fd, cache);
@@ -1427,8 +1432,8 @@ function scanWorktreeCandidate(root, repoPath, { afterFirstPass, cache = null, b
       const chunk = Buffer.alloc(WORKTREE_SCAN_CHUNK_BYTES);
       const digest = createHash('sha256');
       let offset = 0;
-      while (offset < entry.size) {
-        const read = readSync(fd, chunk, 0, Math.min(chunk.length, entry.size - offset), offset);
+      while (offset < size) {
+        const read = readSync(fd, chunk, 0, Math.min(chunk.length, size - offset), offset);
         if (read <= 0) throw new Error('private Phase 3C worktree candidate changed during scan');
         const bytes = chunk.subarray(0, read);
         digest.update(bytes);
@@ -1449,7 +1454,7 @@ function scanWorktreeCandidate(root, repoPath, { afterFirstPass, cache = null, b
     const second = readPass(null);
     assertStableWorktreeCandidate(root, repoPath, file, entry, fd, cache);
     if (first.digest !== second.digest) throw new Error('private Phase 3C worktree candidate changed during scan');
-    return { reason: first.reason, size: entry.size };
+    return { reason: first.reason, size };
   } finally { closeSync(fd); }
 }
 export function ignoredLargeCandidateHasPrivateSignal(root, repoPath, _prefix, { afterFirstPass } = {}) {

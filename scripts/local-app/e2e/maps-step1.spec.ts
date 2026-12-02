@@ -208,6 +208,10 @@ function routeUsdaTileFixture(page: Page) {
 
 async function exerciseKeylessBoundaryAdoption(page: Page) {
   const key = '-89.5_39.5';
+  // A new tab can open the release notes over the map.
+  await page.addLocatorHandler(page.getByRole('dialog', { name: /what's new/i }), async (dialog) => {
+    await dialog.getByRole('button', { name: 'Got it' }).click();
+  });
   await routeUsdaTileFixture(page);
   await page.route('**/csb/manifest.json', (route) => route.fulfill({ json: { tiles: [{ key }] } }));
   await page.route(`**/csb/csb_${key}.json`, (route) => route.fulfill({

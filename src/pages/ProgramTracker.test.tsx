@@ -44,7 +44,7 @@ describe('Program Tracker handoffs', () => {
     openTracker('?season=2026&customer=farm-1&status=completed');
     expect(await screen.findByRole('link', { name: 'Alder Program' })).toHaveAttribute('href', '/quotes/quote-1');
     expect(screen.queryByRole('link', { name: 'Pine Program' })).not.toBeInTheDocument();
-    expect(rpc).toHaveBeenCalledWith('get_program_completion', { p_season: 2026 });
+    expect(rpc).toHaveBeenCalledWith('get_payer_program_completion', { p_season: 2026 });
 
     const details = screen.getByRole('button', { name: 'Details for Alder Program, Alder Farm' });
     expect(details).toHaveAttribute('aria-expanded', 'false');

@@ -206,7 +206,7 @@ BEGIN
     PERFORM public.split_product_stock(v_a, v_b, 16, NULL, '   ', '{"x":1}'::jsonb, v_tag || '-blank-reason');
     RAISE EXCEPTION 'SMOKE_FAIL: blank reason accepted';
   EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'REASON_REQUIRED%' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM public.split_product_stock(v_a, v_b, 16, NULL, 'no key', '{"x":1}'::jsonb, NULL);

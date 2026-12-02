@@ -206,6 +206,46 @@ function routeUsdaTileFixture(page: Page) {
       ? route.fulfill({ status: 200, contentType: 'image/png', body: fixturePng }) : route.abort());
 }
 
+test.describe('Map picture fallback on a phone', () => {
+  test.use({ viewport: phoneViewport, hasTouch: true });
+
+  test('falls back after moving to a view with stalled tiles', async ({ page }) => {
+    test.skip(!fakeToken, 'Requires the walkthrough Mapbox tile fixture.');
+    test.setTimeout(60_000);
+    let stallMapbox = false;
+    await page.route('https://api.mapbox.com/**', async (route) => {
+      // Leave the new view's requests pending until MapLibre abandons them.
+      if (stallMapbox) return;
+      await route.fulfill({ status: 200, contentType: 'image/png', body: fixturePng });
+    });
+    await routeUsdaTileFixture(page);
+    await signIn(page);
+    const isMapboxTile = (url: string) => url.startsWith('https://api.mapbox.com/') && url.includes('/tiles/');
+    const firstTile = page.waitForResponse((response) => isMapboxTile(response.url()) && response.ok());
+    await page.goto('/fields/new');
+    expect(await (await firstTile).finished()).toBeNull();
+    await expect(page.getByText('Loading map...')).toBeHidden();
+    const pictureToggle = page.locator('.crx-map-layer-toggle > button');
+    await expect(pictureToggle).toHaveText('Satellite');
+
+    const longitude = -101;
+    const search = page.getByRole('textbox', { name: 'Search address or coordinates' });
+    await search.fill(`42, ${longitude}`);
+    stallMapbox = true;
+    // Field Setup's coordinate search jumps to zoom 16. Match that longitude's tile column.
+    const tileColumn = Math.floor(((longitude + 180) / 360) * 2 ** 16);
+    const nextTile = page.waitForRequest((request) => {
+      const url = request.url();
+      return isMapboxTile(url) && new URL(url).pathname.includes(`/tiles/512/16/${tileColumn}/`);
+    });
+    await search.press('Enter');
+    await nextTile;
+    const notice = page.getByRole('status').filter({ hasText: 'Mapbox picture unavailable — showing USDA' });
+    await expect(notice).toBeVisible({ timeout: 20_000 });
+    await expect(pictureToggle).toHaveText('USDA aerial');
+  });
+});
+
 async function exerciseKeylessBoundaryAdoption(page: Page) {
   const key = '-89.5_39.5';
   // A new tab can open the release notes over the map.

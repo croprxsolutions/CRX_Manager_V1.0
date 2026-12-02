@@ -153,3 +153,18 @@ describe('RelatedNotes refresh after a linked task saves (#2715)', () => {
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
   });
 });
+
+describe('RelatedNotes keeps the employee expand choice on a save-triggered reload', () => {
+  it('stays collapsed after a linked task saves', async () => {
+    rpc.mockReset();
+    rpc.mockResolvedValue({ data: [{ id: 'n1', title: 'Existing', priority: 'low', is_completed: false, created_at: '2026-12-01T00:00:00Z' }], error: null });
+    renderCard();
+    const toggle = await screen.findByRole('button', { name: /team notes/i });
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'true'));
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    window.dispatchEvent(new CustomEvent(TEAM_NOTES_CHANGED_EVENT, { detail: { entityType: 'job', entityId: 'job-1' } }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: /team notes/i })).toHaveAttribute('aria-expanded', 'false');
+  });
+});

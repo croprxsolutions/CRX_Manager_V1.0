@@ -42,7 +42,10 @@ vi.mock('../../lib/db', () => ({
     })),
     removeChannel: vi.fn(),
   },
-  checkMutationResult: vi.fn(),
+  checkMutationResult: (result: { error: unknown; data: unknown }) => {
+    if (result.error) throw result.error;
+    if (!result.data || (Array.isArray(result.data) && result.data.length === 0)) throw new Error('no rows');
+  },
 }));
 
 vi.mock('../../contexts/AuthContext', () => ({
@@ -96,6 +99,16 @@ describe('CommentsSection', () => {
       .map(([row]) => (row as { id: string }).id);
     expect(inserts).toHaveLength(2);
     expect(inserts[1]).toBe(inserts[0]);
+  });
+
+  it('a refused insert reply (error, no throw) also keeps the draft (#2715)', async () => {
+    insertReply.mockResolvedValueOnce({ data: null, error: { code: '42501', message: 'denied' } });
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    const box = await screen.findByPlaceholderText(/write a comment/i);
+    fireEvent.change(box, { target: { value: 'Keep me too' } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /send/i })).toBeEnabled());
+    expect(box).toHaveValue('Keep me too');
   });
 
   it('a failed post keeps the draft and lets the employee send again (#2715)', async () => {

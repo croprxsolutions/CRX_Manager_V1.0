@@ -47,6 +47,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   const [sending, setSending] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const pendingComment = useRef<{ key: string; id: string } | null>(null);
+  const commentsRequest = useRef(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const fetchProfiles = async () => {
@@ -63,6 +64,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   };
 
   const fetchComments = useCallback(async () => {
+    const request = ++commentsRequest.current;
     // PR-07 follow-up: dropped creator FK embed; resolve via profile_public_view.
     const { data, error } = await supabase
       .from('team_note_comments')
@@ -71,6 +73,8 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       .is('deleted_at', null)
       .order('created_at', { ascending: true });
 
+    // Only the newest read may change the thread: an older failure must not hide newer comments.
+    if (request !== commentsRequest.current) return;
     if (error) {
       toast('error', 'Failed to load comments');
       setLoadFailed(true);
@@ -95,6 +99,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       });
     }
 
+    if (request !== commentsRequest.current) return;
     setComments(
       ((data || []) as Comment[]).map((c) => ({
         ...c,

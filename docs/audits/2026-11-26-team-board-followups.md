@@ -10,7 +10,7 @@ The November 26 brief asked for a faster office board and for work needing a sep
 
 ## Done in December 2026 (#2714, #2715)
 
-- A retried save can no longer create a duplicate task. Team Board and every linked-record Quick Task now pick the new task's id once per opened form, so a retry after a lost reply is refused by the primary key and treated as already saved (`src/components/team/saveTeamNote.ts`). No database change was needed.
+- A retried save can no longer create a duplicate task while the form stays open. Team Board and every linked-record Quick Task now pick the new task's id once per opened form, so a retry after a lost reply is refused by the primary key and treated as already saved (`src/components/team/saveTeamNote.ts`). No database change was needed. Closing the form and starting again makes a new task, as before. Comments use the same idea while the draft text is unchanged.
 - Retry notes shows a pending state while it reloads. Total and Open shortcuts announce their on/off state.
 - Today's Deliveries, Yesterday's Recap and comments show a retry when their read fails instead of looking empty. A failed comment post keeps the draft.
 - A record's Team Notes card reloads as soon as a Quick Task for that record saves.

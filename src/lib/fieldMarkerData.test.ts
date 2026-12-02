@@ -1,6 +1,6 @@
 import { AuthRetryableFetchError } from '@supabase/supabase-js';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { checkPendingMarker, createFieldMarker, deleteFieldMarker, MarkerSignalError, type MarkerPlacement } from './fieldMarkerData';
+import { checkPendingMarker, createFieldMarker, deleteFieldMarker, editFieldMarker, MarkerSignalError, type MarkerPlacement } from './fieldMarkerData';
 
 const { rpc, from, getSession } = vi.hoisted(() => ({
   rpc: vi.fn(), from: vi.fn(),
@@ -41,6 +41,36 @@ it.each([
   rpc.mockReturnValueOnce(receipt('missing')).mockReturnValueOnce(receipt(receiptState));
   from.mockReturnValueOnce(insertReply({ data: null, error: { code: '22023', message: 'FIELD_MARKER_POINT_INVALID' } }));
   await expect(createFieldMarker(marker, 'crew', sendReserved)).resolves.toBe(expected);
+});
+
+it.each(['22P05', '23514', '22001'])('treats a definite database refusal (%s) as rejected so the pending slot is released (#2653)', async (code) => {
+  rpc.mockReturnValueOnce(receipt('missing')).mockReturnValueOnce(receipt('missing'));
+  from.mockReturnValueOnce(insertReply({ data: null, error: { code, message: 'unsupported Unicode escape sequence' } }));
+  await expect(createFieldMarker(marker, 'crew', sendReserved)).resolves.toBe('rejected');
+});
+
+it('keeps a duplicate-ID refusal with no receipt uncertain', async () => {
+  rpc.mockReturnValueOnce(receipt('missing')).mockReturnValueOnce(receipt('missing'));
+  from.mockReturnValueOnce(insertReply({ data: null, error: { code: '23505', message: 'duplicate key' } }));
+  await expect(createFieldMarker(marker, 'crew', sendReserved)).rejects.toMatchObject({ code: '23505' });
+});
+
+it.each(['503', 'PGRST301'])('keeps a server or auth failure (%s) uncertain', async (code) => {
+  rpc.mockReturnValueOnce(receipt('missing'));
+  from.mockReturnValueOnce(insertReply({ data: null, error: { code, message: 'try again' } }));
+  await expect(createFieldMarker(marker, 'crew', sendReserved)).rejects.toMatchObject({ code });
+});
+
+it('returns the saved row after an edit so the moved pin can show at once (#2625)', async () => {
+  const at = '2026-11-25T09:00:00Z';
+  const saved = {
+    ...marker, point_geojson: { type: 'Point' as const, coordinates: [-88, 41] as [number, number] },
+    entrance_number: null, created_by: 'crew', created_at: at, updated_at: '2026-11-25T10:00:00Z',
+  };
+  const chain = { eq: vi.fn().mockReturnThis(), select: () => ({ setHeader: () => ({ abortSignal: async () => ({ data: [saved], error: null }) }) }) };
+  from.mockReturnValueOnce({ update: () => chain });
+  await expect(editFieldMarker({ ...marker, entrance_number: null, created_by: 'crew', created_at: at, updated_at: at }, 'crew',
+    { point_geojson: saved.point_geojson })).resolves.toEqual(saved);
 });
 
 it.each([{ field_id: 'other-field' }, { created_by: 'other-user' }])('rejects a mismatched insert confirmation (%o)', async (wrong) => {

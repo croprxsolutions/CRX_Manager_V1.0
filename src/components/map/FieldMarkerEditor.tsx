@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import type { useFieldMarkerEditor } from '../../hooks/useFieldMarkerEditor';
 import { fieldObstacleName } from '../../lib/fieldObstacles';
 import Button from '../ui/Button';
@@ -21,6 +21,10 @@ export default function FieldMarkerEditor({ editor, fieldName, ready, unavailabl
   unavailable: boolean;
 }) {
   const { draft, placing, saving, target } = editor;
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const discardButton = draft?.submitted && <Button type="button" variant="ghost" disabled={saving} onClick={() => setConfirmDiscard(true)}>
+    Discard pending save
+  </Button>;
   const focusForm = useCallback((form: HTMLFormElement | null) => {
     // On a phone the editor can open above the visible screen; bring it into view before focusing.
     form?.scrollIntoView?.({ block: 'nearest' });
@@ -32,6 +36,7 @@ export default function FieldMarkerEditor({ editor, fieldName, ready, unavailabl
       {draft && unavailable && <Button type="button" variant="ghost" disabled={saving} onClick={editor.cancel}>
         {draft.submitted ? 'Keep for later' : 'Cancel'}
       </Button>}
+      {draft && unavailable && discardButton}
       {draft && !unavailable && (
         <form ref={focusForm} tabIndex={-1} aria-label="Field marker editor"
           className="space-y-3 rounded-lg border border-gray-300 p-3"
@@ -54,6 +59,7 @@ export default function FieldMarkerEditor({ editor, fieldName, ready, unavailabl
             <Button type="button" variant="ghost" disabled={saving} onClick={editor.cancel}>
               {draft.submitted ? 'Keep for later' : 'Cancel'}
             </Button>
+            {discardButton}
           </div>
         </form>
       )}
@@ -61,6 +67,12 @@ export default function FieldMarkerEditor({ editor, fieldName, ready, unavailabl
         title="Delete field marker?"
         message={target ? deleteMessage(target, fieldName) : ''}
         confirmLabel="Delete marker" loading={saving} />
+      <ConfirmModal open={confirmDiscard && !!draft?.submitted} onClose={() => setConfirmDiscard(false)}
+        onConfirm={() => { setConfirmDiscard(false); void editor.discard(); }}
+        title="Discard pending save?"
+        message={'This device will stop trying to save this marker, and no tab can send it again. '
+          + 'If an earlier try reached the server before the connection dropped, the marker will still appear on the map.'}
+        confirmLabel="Discard pending save" loading={saving} />
     </>
   );
 }

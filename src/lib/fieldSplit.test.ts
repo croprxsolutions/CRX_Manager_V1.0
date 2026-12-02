@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  clearSplitSaveKey, evenMicroShares, payerNoteChanges, microToPctText, staleNoteIds, pctTextToMicro, splitProblem, splitSaveErrorMessage, splitSaveKey,
+  clearSplitSaveKey, evenMicroShares, savedStateMoved, payerNoteChanges, microToPctText, staleNoteIds, pctTextToMicro, splitProblem, splitSaveErrorMessage, splitSaveKey,
 } from './fieldSplit';
 
 describe('field split shares (micro-percent)', () => {
@@ -86,5 +86,11 @@ describe('split save retry key (contract rule 3)', () => {
       spy.mockRestore();
       clearSplitSaveKey('user-9', 'field-9');
     }
+  });
+
+  it('knows when the saved split or a note moved since the screen loaded', () => {
+    expect(savedStateMoved('v1', { a: 'x' }, 'v1', { a: 'x' })).toBe(false);
+    expect(savedStateMoved('v1', { a: 'x' }, 'v2', { a: 'x' })).toBe(true);
+    expect(savedStateMoved('v1', { a: 'x' }, 'v1', { a: 'y' })).toBe(true);
   });
 });

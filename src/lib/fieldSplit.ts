@@ -80,6 +80,14 @@ export function staleNoteIds(
     .map((c) => c.customer_id);
 }
 
+/** True when the saved split or any payer note differs from what the screen last loaded. */
+export function savedStateMoved(
+  oldVersionId: string | undefined, oldNotes: Record<string, string>, newVersionId: string | undefined, newNotes: Record<string, string>,
+): boolean {
+  const shape = (n: Record<string, string>) => JSON.stringify(Object.entries(n).sort(([a], [b]) => a.localeCompare(b)));
+  return oldVersionId !== newVersionId || shape(oldNotes) !== shape(newNotes);
+}
+
 const SHARES_MUST_MATCH = 'For now each payer\'s product and application shares must be the same; different shares come with the next billing update.';
 
 const SERVER_MESSAGES: Array<[string, string]> = [

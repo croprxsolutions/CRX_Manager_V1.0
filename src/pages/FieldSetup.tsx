@@ -64,6 +64,7 @@ import {
   pctTextToMicro,
   splitProblem,
   splitSaveErrorMessage,
+  savedStateMoved,
   splitSaveKey,
 } from '../lib/fieldSplit';
 
@@ -730,7 +731,7 @@ function FieldSetupPage() {
       });
       // The saved state moved (maybe our own lost reply): every earlier unconfirmed retry key is for an older state, so a
       // later identical edit (A to B to A to B) must write again, not replay an old reply.
-      if (data.inForce?.id !== inForceSplit?.id || JSON.stringify(Object.entries(data.notes).sort()) !== JSON.stringify(Object.entries(loadedNotesRef.current).sort())) {
+      if (savedStateMoved(inForceSplit?.id, loadedNotesRef.current, data.inForce?.id, data.notes)) {
         clearSplitSaveKey(profile!.id, fieldId);
       }
       loadedSplitsRef.current = rows;

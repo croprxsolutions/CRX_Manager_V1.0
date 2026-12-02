@@ -6,7 +6,13 @@
 // decide (`.claude/commands/ship.md` Step 8). There is deliberately no overall
 // READY line: this script does not check everything the gates do (Sol, 2026-11-08).
 // Exit 0 means every PR was read, not that any is ready.
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
+import { firstAcceptedProof, headContainsBaseOnGitHub, mergeBaseOnGitHub, proofSearchDirs, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
+import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "../.claude/hooks/sol-accept-lib.mjs";
+import { solRiskOnGitHub } from "../.claude/hooks/sol-risk-lib.mjs";
 import { fileURLToPath } from "node:url";
 import { isCodexBotLogin } from "../.claude/hooks/codex-bot-review-lib.mjs";
 import { readTeammateComments } from "../.claude/hooks/teammate-comments-lib.mjs";
@@ -48,6 +54,16 @@ export function checkCounts(rollup = []) {
     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion)) bad.push(name);
   }
   return { total: rollup.length, pending, bad, cancelledPassed };
+}
+
+// GitHub can drop a PR's events (Actions outage, 2026-12-02 #2881): then only Vercel's checks show and
+// "0 bad" reads as green. The main CI suite must have reported on this head.
+export const MAIN_CI_WORKFLOW = "CI -- Lint, Type Check, Test, Build";
+export function mainCiLine(n, rollup = []) {
+  if (rollup.some((c) => c.workflowName === MAIN_CI_WORKFLOW && c.name === "Lint, Type Check, Test, Build")) return "  main CI run on head: yes";
+  return `  main CI run on head: NO - NOT READY: "${MAIN_CI_WORKFLOW}" has not run on this head.`
+    + ` Right after a push it may still be starting; if it is still missing after ~10 min, GitHub dropped the event:`
+    + ` retrigger with gh pr close ${n} && gh pr reopen ${n} (reopen at once; check auto-merge afterwards)`;
 }
 
 // Outdated threads are left out: they never hold a merge (AGENTS.md, review threads).
@@ -97,10 +113,60 @@ export function formatBlock(n, view, threadsNode, sol, teammates) {
     ...[tahaApprovalLine(n, view)].filter(Boolean),
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`
       + (cancelledPassed.length ? `; ${cancelledPassed.length} cancelled, passed later (${cancelledPassed.join("; ")})` : ""),
+    mainCiLine(n, view.statusCheckRollup),
     `  codex App on head: ${codexReviewedHead(view) ? "yes" : "NO"}`,
     `  open threads: ${threads.length}${threads.map((t) => `\n    - ${t}`).join("")}`,
     `  ${solListLine(sol)}`,
   ].join("\n");
+}
+
+// Taha's lane: the staging merge gate's own check (tahaLaneGate), run with no state folder so it issues no
+// override code and posts nothing. Mason's `taha override` is therefore not read here; the gate still decides.
+export function tahaLaneLine(n, { files, tahaApproved }) {
+  let approved = false;
+  const refusal = tahaLaneGate({ prefix: "pr-readiness", pullRequest: Number(n), headSha: "", files, dirs: [], tahaApproved, notice: () => { approved = true; } });
+  if (!refusal) return approved ? "  TAHA LANE: Taha APPROVED this head" : "  TAHA LANE: no";
+  const problem = tahaLaneProblem({ files });
+  // Where the gate ignores his Approve, asking him for one does not help.
+  const unreadable = !Array.isArray(files) || files.some((e) => e && "sql" in e && e.sql === null) || !problem?.files.length;
+  if (unreadable || problem.files.some(isTahaGateWiring)) {
+    return `  TAHA LANE: needs Mason's \`taha override\` code (Taha's Approve is not enough here) - NOT READY: ${problem?.reason || "the merge gate refuses it"}`;
+  }
+  return `  TAHA LANE: needs Taha's GitHub Approve - NOT READY: ${problem.reason} (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
+}
+
+// Sol proof: the merge gate's own search and acceptance rules (pr-merge-guard.mjs, "require the fresh, bound Sol
+// proof"); keep the two in step. Only this computer's worktrees are searched, so a proof made elsewhere is not seen.
+export function findSolProof({ view, dirs, gh, now = Date.now() }) {
+  const headSha = view.headRefOid;
+  const found = [];
+  for (const stateDir of dirs) {
+    let names = [];
+    try { names = readdirSync(stateDir); } catch { continue; }
+    for (const f of names.filter((name) => /^codex-review-[A-Za-z0-9_.-]+\.json$/.test(name))) {
+      try { found.push({ data: JSON.parse(readFileSync(path.join(stateDir, f), "utf8")), stateDir, f }); } catch {}
+    }
+  }
+  const proofs = found.map(({ data }) => data);
+  const rootProofs = proofs.some(usesCarriedSkip) ? found.filter(({ stateDir, f }) => {
+    const tracked = trackedNamesIn(stateDir);
+    return tracked !== null && !tracked.has(f);
+  }).map(({ data }) => data) : [];
+  const orNull = (read) => { try { return read(); } catch { return null; } };
+  const isAncestor = (ancestor, descendant) => orNull(() => headContainsBaseOnGitHub({ baseSha: ancestor, headSha: descendant, repo: REPO, gh }));
+  const mergeBase = (a, b) => orNull(() => mergeBaseOnGitHub({ baseSha: b, headSha: a, repo: REPO, gh }));
+  const prCommits = new Set((view.commits || []).map((c) => String(c?.oid || "").toLowerCase()));
+  return firstAcceptedProof(proofs, headSha, (data, exactHead) =>
+    proofValidForMerge({ data, headSha, nowMs: now, baseSha: String(view.baseRefOid || "").trim(), isAncestor, mergeBase, prCommits, baseRef: String(view.baseRefName || "").trim().toLowerCase() })
+    && ownerAcceptedForPr(data, { number: view.number, url: view.url, exactHead, proofs: rootProofs })
+    && (exactHead || !solRiskOnGitHub({ baseSha: data.head_sha, headSha, repo: REPO, gh }).risky));
+}
+
+// Printed under the SOL LIST line, only for a PR on the list.
+export function solProofLine(sol, proof) {
+  if (!/^SOL NEEDED: /.test(String(sol))) return null;
+  if (proof) return `  Sol proof: found (Sol reviewed ${String(proof.head_sha).slice(0, 12)})`;
+  return "  Sol proof: NONE on this computer - NOT READY: the merge gate needs a clean Sol review (one made on another computer is not seen here)";
 }
 
 function gh(args) {
@@ -119,7 +185,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   for (const n of prs) {
     try {
       const view = JSON.parse(gh(["pr", "view", n, "--repo", REPO, "--json",
-        "title,state,author,headRefOid,mergeStateStatus,isDraft,statusCheckRollup,comments,reviews,labels"]));
+        "title,state,author,headRefOid,mergeStateStatus,isDraft,statusCheckRollup,comments,reviews,labels,number,url,baseRefName,baseRefOid,commits"]));
       const threads = { nodes: [] };
       for (let after = null, page; !page || page.pageInfo.hasNextPage; after = page.pageInfo.endCursor) {
         page = JSON.parse(gh(["api", "graphql", "-F", `n=${n}`, "-f", `query=${THREADS_QUERY}`, ...(after ? ["-f", `after=${after}`] : [])]))
@@ -137,7 +203,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       try {
         teammates = readTeammateComments(gh, { owner: "croprxsolutions", name: "CRX_Manager_V1.0", number: Number(n) });
       } catch {} // stays null: printed as UNREADABLE, never as 0
-      console.log(formatBlock(n, view, threads, sol, teammates) + "\n");
+      const lane = view.baseRefName === "staging" ? tahaLaneLine(n, {
+        files: prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid }),
+        tahaApproved: () => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid }),
+      }) : null;
+      const root = fileURLToPath(new URL("..", import.meta.url));
+      const proof = /^SOL NEEDED: /.test(sol) ? findSolProof({ view, gh,
+        dirs: proofSearchDirs(root, () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" })) }) : null;
+      console.log([formatBlock(n, view, threads, sol, teammates), lane, solProofLine(sol, proof)].filter(Boolean).join("\n") + "\n");
     } catch (error) {
       failed = true;
       console.log(`#${n} UNREADABLE: ${String(error.message).split(/\r?\n/)[0]}\n`);

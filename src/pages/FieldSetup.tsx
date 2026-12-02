@@ -246,6 +246,7 @@ function FieldSetupPage() {
   const [hasSavedBoundary, setHasSavedBoundary] = useState(false);
   const [mapCenter, setMapCenter] = useState<[number, number] | undefined>(undefined);
   const [mapZoom, setMapZoom] = useState<number | undefined>(undefined);
+  const [markerMapReady, setMarkerMapReady] = useState(false);
   const [initialBounds, setInitialBounds] = useState<ReturnType<typeof computeBounds>>(null);
   const [cameraTarget, setCameraTarget] = useState<{ center: [number, number]; zoom: number } | null>(null);
   const [mapSearchFocused, setMapSearchFocused] = useState(false);
@@ -313,6 +314,11 @@ function FieldSetupPage() {
   const visibleMarkers = markerFilter ? read.markers.filter((marker) => marker.kind === markerFilter) : read.markers;
   // Keep the unsaved placement visible even when saved symbols are filtered.
   const obstaclesForMap = markersReady && editor.preview ? [...visibleMarkers, editor.preview] : visibleMarkers;
+
+  useEffect(() => {
+    // Reloading the saved field replaces the map with a loading skeleton.
+    if (loading) setMarkerMapReady(false);
+  }, [loading]);
 
   // Mapbox also emits move-end for zooms whose center did not change. Preserve the existing
   // center tuple for those events so the field-drawing subtree keeps its stable inputs.
@@ -1273,6 +1279,7 @@ function FieldSetupPage() {
                   value={field.customer_id || ''}
                   selectedLabel={ownerName}
                   onSelect={(c) => {
+                    if (c?.id !== field.customer_id) setDuplicateWarning('');
                     update('customer_id', c?.id ?? '');
                     setOwnerName(c?.farm_name ?? '');
                     checkDuplicate(field.field_name || '', c?.id ?? '');
@@ -1684,6 +1691,7 @@ function FieldSetupPage() {
               showFollowMe
               followMePaused={mapSearchFocused || isBoundaryDrawing || measuring || editor.placing || adoptCsbMode}
               showLayerToggle
+              onReadyChange={setMarkerMapReady}
               onMapMoveEnd={handleMapMoveEnd}
               onMapClick={handleMapClick}
               className={`h-[400px] w-full ${isBoundaryDrawing ? 'crx-field-setup-drawing' : ''} ${editor.placing || adoptCsbMode || measuring ? 'cursor-crosshair' : ''}`}
@@ -1737,7 +1745,8 @@ function FieldSetupPage() {
                 )}
               </div>
             )}
-            <FieldMarkerEditor editor={editor} ready={markersReady && markerPlacementAllowed} unavailable={read.status === 'unavailable'} />
+            <FieldMarkerEditor editor={editor} fieldName={markerField?.name}
+              ready={markersReady && markerPlacementAllowed} unavailable={read.status === 'unavailable'} />
             {/* Polygon list panel */}
             {drawnPolygons.length > 1 && (
               <div className="mt-3 space-y-2">
@@ -1769,7 +1778,7 @@ function FieldSetupPage() {
               {markerField ? (
                 <FieldMarkerPanel name="Field markers" read={read} refresh={refreshMarkers}
                   actions={markerPlacementAllowed && markersReady && !editor.draft && !editor.target && !editor.saving ? {
-                    add: () => editor.begin(markerField),
+                    add: markerMapReady ? () => editor.begin(markerField) : undefined,
                     edit: (marker) => editor.begin(markerField, marker),
                     remove: editor.setTarget,
                     canEdit: editor.canEdit,

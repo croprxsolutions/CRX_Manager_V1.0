@@ -107,7 +107,6 @@ import {
   groupFieldViewCards,
   maxLabelReiPhi,
   isTerminalJobStatus,
-  resolveFieldToJob,
   chunkIds,
   cardDetailCacheKey,
   type DispatchedListRow,
@@ -117,6 +116,7 @@ import {
 import type { Field, Profile } from '../types';
 import { saveTodaySnapshot, savedCopyAfterFailure } from '../lib/todaySnapshot';
 import { isNetworkFailure } from '../lib/deliveryEvidence';
+import { withMapReadDeadline } from '../lib/mapReadDeadline';
 import SavedCopyBanner from '../components/route/SavedCopyBanner';
 
 // The Supabase Data API caps a single response at ~1000 rows; page get_dispatched_list
@@ -285,9 +285,9 @@ export default function FieldView() {
     try {
       const all: DispatchedListRow[] = [];
       for (let from = 0; ; from += PAGE) {
-        const { data, error } = await supabase
+        const { data, error } = await withMapReadDeadline(supabase
           .rpc('get_dispatched_list')
-          .range(from, from + PAGE - 1);
+          .range(from, from + PAGE - 1));
         if (error) throw error;
         const page = assertRpcResult<DispatchedListRow[]>(data, 'get_dispatched_list');
         const rows = Array.isArray(page) ? page : [];
@@ -317,10 +317,10 @@ export default function FieldView() {
       // linger for legacy jobs is harmless.
       if (profile?.id) {
         const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-        const legacyRes = await selectLegacyAssignedJobs(office)
+        const legacyRes = await withMapReadDeadline(selectLegacyAssignedJobs(office)
           .eq('applicator_id', profile.id)
           .is('deleted_at', null)
-          .or(`status.in.(scheduled,in_progress),and(status.in.(completed,invoiced),updated_at.gte.${sevenDaysAgoIso})`);
+          .or(`status.in.(scheduled,in_progress),and(status.in.(completed,invoiced),updated_at.gte.${sevenDaysAgoIso})`));
         if (legacyRes.error) throw legacyRes.error;
         const covered = new Set(grouped.map((c) => c.job_id));
         const legacyRows = (legacyRes.data || []) as unknown as Array<{
@@ -427,18 +427,18 @@ export default function FieldView() {
         const myJobFieldIds = cards.flatMap((c) => c.locations.map((l) => l.job_field_id));
         const jfRows: { id: string; job_id: string; field_id: string | null }[] = [];
         for (const chunk of chunkIds(myJobFieldIds)) {
-          const jfRes = await supabase
+          const jfRes = await withMapReadDeadline(supabase
             .from('job_fields')
             .select('id, job_id, field_id')
-            .in('id', chunk);
+            .in('id', chunk));
           if (jfRes.error) throw jfRes.error;
           jfRows.push(...(jfRes.data ?? []));
         }
         // Read by job ID only for whole-job cards. A split job can include fields dispatched to another crew.
         const wholeJobIds = cards.filter((card) => card.locations.length === 0).map((card) => card.job_id);
-        const wholeJobFields = await fetchAllRowsForIds(wholeJobIds, (jobIds, from, to) => pageWithList(supabase
+        const wholeJobFields = await fetchAllRowsForIds(wholeJobIds, (jobIds, from, to) => pageWithList(withMapReadDeadline(supabase
           .from('job_fields').select('id, job_id, field_id', { count: 'exact' })
-          .in('job_id', jobIds).order('id').range(from, to)));
+          .in('job_id', jobIds).order('id').range(from, to))));
         if (wholeJobFields.error) throw wholeJobFields.error;
         for (const row of wholeJobFields.data ?? []) jfRows.push(row);
         const mappedJobs = new Map<string, string[]>();
@@ -453,9 +453,9 @@ export default function FieldView() {
         // Every requested field, page by page (one reply stopped at the server's row cap, Goal 4 N8).
         // A page with neither rows nor an error is a silent denial: reported, not read as "no fields".
         const { data: geoData, error: geoErr } = fieldIds.length === 0 ? { data: [], error: null } : await fetchAllRows(async (from, to) => {
-          const page = await supabase
+          const page = await withMapReadDeadline(supabase
             .rpc('get_fields_geojson_by_ids', { p_field_ids: fieldIds }, { count: 'exact' })
-            .order('field_name').order('id').range(from, to);
+            .order('field_name').order('id').range(from, to));
           if (!page.error && (page.data === null || page.data === undefined)) {
             return { data: null, error: { message: 'get_fields_geojson_by_ids returned no data' }, count: null };
           }
@@ -514,18 +514,22 @@ export default function FieldView() {
     [visibleCards, today]
   );
 
-  const fieldToJob = useMemo(() => {
+  const { fieldToJob, fieldJobCards } = useMemo(() => {
     const visibleFieldJobs = new Map<string, string>();
-    if (mapActorId !== markerUser.actorId) return visibleFieldJobs;
-    const currentJobs = new Map(cards.map((card) => [card.job_id, card.locations]));
+    const fieldJobCards = new Map<string, FieldViewJobCard[]>();
+    if (mapActorId !== markerUser.actorId) return { fieldToJob: visibleFieldJobs, fieldJobCards };
+    const currentJobs = new Map(cards.map((card) => [card.job_id, card]));
     for (const [fieldId, jobIds] of jobsByField) {
-      const jobId = [...jobIds].sort().find((id) => {
-        const locations = currentJobs.get(id);
-        return locations && (locations.length === 0 || locations.some((location) => location.field_id === fieldId));
+      const candidates = [...jobIds].sort().flatMap((id) => {
+        const card = currentJobs.get(id);
+        return card && (card.locations.length === 0 || card.locations.some((location) => location.field_id === fieldId))
+          ? [card] : [];
       });
-      if (jobId) visibleFieldJobs.set(fieldId, jobId);
+      if (candidates.length === 0) continue;
+      visibleFieldJobs.set(fieldId, candidates[0].job_id);
+      fieldJobCards.set(fieldId, candidates);
     }
-    return visibleFieldJobs;
+    return { fieldToJob: visibleFieldJobs, fieldJobCards };
   }, [cards, jobsByField, mapActorId, markerUser.actorId]);
   const visibleMapFields = useMemo(() => distinctFieldNames(
     mapFields.filter((field) => fieldToJob.has(field.id)),
@@ -1094,7 +1098,8 @@ export default function FieldView() {
             <button
               onClick={() => {
                 if (view === 'map') return;
-                if (mapOpenCount > 0 && !mapChecking && isOnline) void fetchCards(true);
+                // Check even on the first open. If the list is still loading, keep its normal failure handling.
+                if (isOnline && (mapOpenCount === 0 || !mapChecking)) void fetchCards(!loading);
                 setMapOpenCount((count) => count + 1);
                 setView('map');
               }}
@@ -1158,14 +1163,14 @@ export default function FieldView() {
               {...markerUser}
               onMapLoad={(map) => { mapRef.current = map; }}
               onFieldClick={(fieldId) => {
-                const jobId = resolveFieldToJob(fieldToJob, fieldId);
-                if (!jobId) return;
-                const card = cards.find((c) => c.job_id === jobId);
-                if (card) {
-                  if (!visibleCards.some((visible) => visible.job_id === jobId)) setSearch('');
-                  setView('list');
-                  setExpandedId(card.job_id);
-                }
+                const candidates = fieldJobCards.get(fieldId);
+                if (!candidates?.length) return;
+                const matches = candidates.filter((card) => visibleCards.includes(card));
+                const choices = matches.length > 0 ? matches : candidates;
+                const card = choices.find((candidate) => !isTerminalJobStatus(candidate.job_status)) ?? choices[0];
+                if (matches.length === 0) setSearch('');
+                setView('list');
+                setExpandedId(card.job_id);
               }}
             />
           </ErrorBoundary>

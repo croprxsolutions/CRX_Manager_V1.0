@@ -24,6 +24,7 @@ import { getJobFieldRouteNumbers } from './jobFieldRouteOrder';
 import { toSentryError } from '../../lib/sentryError';
 import { fieldObstacleToGeoJsonFeature } from '../../lib/fieldObstacles';
 import { isNetworkFailure } from '../../lib/deliveryEvidence';
+import { withMapReadDeadline } from '../../lib/mapReadDeadline';
 import FieldMarkerPanel, { MarkerTypeFilter } from '../map/FieldMarkerPanel';
 
 // Exactly the columns get_job_fields_with_geojson returns.
@@ -151,9 +152,9 @@ export default function JobFieldMap({ jobId, refreshKey }: JobFieldMapProps) {
       try {
         // Server-side scoped: returns ONLY this job's selected fields, gated by job
         // visibility (admin / sales_rep / the assigned applicator). No over-fetch.
-        const { data, error } = await supabase.rpc('get_job_fields_with_geojson', {
+        const { data, error } = await withMapReadDeadline(supabase.rpc('get_job_fields_with_geojson', {
           p_job_id: jobId,
-        });
+        }));
         if (error) throw error;
         const rows = assertRpcResult<JobMapFieldRow[]>(data, 'get_job_fields_with_geojson');
         if (!cancelled) setResult({ scope, attempt, fields: rows.map(toField), failed: false });

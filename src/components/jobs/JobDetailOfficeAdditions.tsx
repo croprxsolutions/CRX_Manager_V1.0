@@ -57,9 +57,6 @@ export function SourcedFromControl({
           ))}
         </select>
       </label>
-      {FIELD_SOURCED_FROM_DB_READY && sourceVendorId && (
-        <p className="mt-1 text-xs text-secondary">Vendor-sourced: no CRX stock, $0</p>
-      )}
       {FIELD_SOURCED_FROM_DB_READY && batchVendorRequired && (
         <p className="mt-1 text-xs text-red-700">Choose a vendor for this customer-supplied line on a batch job.</p>
       )}

@@ -10,8 +10,6 @@ import {
   TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY,
   batchCustomerSuppliedLineNeedsVendor,
   batchCustomerSuppliedLineVendorError,
-  isBatchVendorSourcedLine,
-  isJobChemicalNonBillable,
   jobStockPathFromFieldBatchSetting,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
@@ -73,17 +71,6 @@ describe('job sourced-from readiness', () => {
     expect(jobSupportsVendorSourcing(true, true, { available: false, path: null })).toBe(false);
     expect(jobSupportsVendorSourcing(false, true, { available: true, path: 'batch' })).toBe(false);
     expect(jobSupportsVendorSourcing(true, false, { available: true, path: 'batch' })).toBe(false);
-  });
-
-  it('counts a vendor-sourced chemical as non-billable only on a ready batch job', () => {
-    const batch = { available: true, path: 'batch' } as const;
-    const atCompletion = { available: true, path: 'at_completion' } as const;
-    const unknown = { available: false, path: null } as const;
-    expect(isBatchVendorSourcedLine(true, batch, 'vendor-1')).toBe(true);
-    expect(isBatchVendorSourcedLine(true, atCompletion, 'vendor-1')).toBe(false);
-    expect(isBatchVendorSourcedLine(true, unknown, 'vendor-1')).toBe(false);
-    expect(isBatchVendorSourcedLine(false, batch, 'vendor-1')).toBe(false);
-    expect(isJobChemicalNonBillable(true, atCompletion, true, null)).toBe(true);
   });
 
   it('blocks save when office source data could not be read, but leaves disabled/crew paths alone', () => {

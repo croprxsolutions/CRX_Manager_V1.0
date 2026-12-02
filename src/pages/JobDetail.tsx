@@ -81,8 +81,6 @@ import {
   TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY,
   batchCustomerSuppliedLineNeedsVendor,
   batchCustomerSuppliedLineVendorError,
-  isBatchVendorSourcedLine,
-  isJobChemicalNonBillable,
   jobStockPathFromFieldBatchSetting,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
@@ -1937,12 +1935,11 @@ export default function JobDetail() {
     const acres = sumAcresExact(fieldRows) ?? '0';
     chemRows.forEach((c, i) => {
       if (!c.product_id) return;
-      if (isBatchVendorSourcedLine(FIELD_SOURCED_FROM_DB_READY, jobStockPath, c.source_vendor_id)) return;
       const h = chemLineBillingHazard(c, acres, productFormFor(c.product_id), !isCrew);
       if (h.hazard) byIndex.set(i, h);
     });
     return byIndex;
-  }, [isCrew, chemRows, fieldRows, productFormFor, jobStockPath]);
+  }, [isCrew, chemRows, fieldRows, productFormFor]);
 
   // Rows whose numbers are not fit to save at all, for reasons the billing-hazard guard
   // does not cover. Both fail closed rather than being silently coerced:
@@ -1960,12 +1957,8 @@ export default function JobDetail() {
     const exactAcres = sumAcresExact(fieldRows);
     chemRows.forEach((c, i) => {
       if (!c.product_id) return;
-      const customerSuppliedForBilling = isJobChemicalNonBillable(
-        FIELD_SOURCED_FROM_DB_READY,
-        jobStockPath,
-        c.customer_supplied,
-        c.source_vendor_id,
-      );
+      // Only a customer-supplied line is $0; any other vendor's line bills normally (Mason, 2026-11-30).
+      const customerSuppliedForBilling = c.customer_supplied;
       const vendorError = FIELD_SOURCED_FROM_DB_READY
         ? batchCustomerSuppliedLineVendorError(jobStockPath, c.customer_supplied, c.source_vendor_id)
         : null;
@@ -2771,11 +2764,7 @@ export default function JobDetail() {
   // `safe_cents_qty` whenever the true product lands on a half cent — e.g. 25c x 0.58 is
   // exactly 14.50, which the server rounds to 15c while Math.round(0.58 * 25) gives 14c.
   // centsTimesQuantity reproduces safe_cents_qty exactly (see money.ts).
-  const { totalCostCents, totalPriceCents } = calculateJobChemicalTotals(
-    chemRows,
-    FIELD_SOURCED_FROM_DB_READY,
-    jobStockPath,
-  );
+  const { totalCostCents, totalPriceCents } = calculateJobChemicalTotals(chemRows);
 
   // Loader worksheet (#10) — the spray tank is sized by SPRAY VOLUME, not by the
   // sum of chemical gallons. Spray volume = total acres × the carrier rate (gal/

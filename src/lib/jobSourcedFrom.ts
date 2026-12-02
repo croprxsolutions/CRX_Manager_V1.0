@@ -66,23 +66,6 @@ export function jobSupportsVendorSourcing(
   return featureReady && isOffice && stockPath.available && stockPath.path === 'batch';
 }
 
-export function isBatchVendorSourcedLine(
-  featureReady: boolean,
-  stockPath: JobStockPathRead,
-  sourceVendorId: string | null | undefined,
-): boolean {
-  return jobSupportsVendorSourcing(featureReady, true, stockPath) && Boolean(sourceVendorId);
-}
-
-export function isJobChemicalNonBillable(
-  featureReady: boolean,
-  stockPath: JobStockPathRead,
-  customerSupplied: boolean,
-  sourceVendorId: string | null | undefined,
-): boolean {
-  return customerSupplied || isBatchVendorSourcedLine(featureReady, stockPath, sourceVendorId);
-}
-
 export function sourceReadBlocksJobSave(
   featureReady: boolean,
   isOffice: boolean,

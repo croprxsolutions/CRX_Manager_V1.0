@@ -64,7 +64,8 @@ describe('Job Detail office additions', () => {
         onChange={onChange}
       />,
     );
-    expect(screen.getByText('Vendor-sourced: no CRX stock, $0')).toBeInTheDocument();
+    // Any vendor other than Customer is a normal sale (Mason, 2026-11-30): no "$0 / no stock" hint.
+    expect(screen.queryByText(/no CRX stock/)).not.toBeInTheDocument();
   });
 
   it('hides sourced-from for old-path and unknown-path jobs', () => {

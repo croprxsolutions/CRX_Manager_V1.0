@@ -47,6 +47,8 @@ function fakeMap(token: string) {
 }
 
 describe('useMapPicture', () => {
+  afterEach(() => vi.useRealTimers());
+
   it('falls back on network failures without a status', () => {
     const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
     act(() => { for (let i = 0; i < 3; i++) result.current.onError({ sourceId: 'crx-mapbox-picture', error: {} }); });
@@ -174,6 +176,18 @@ describe('useMapPicture', () => {
     const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
     act(() => result.current.onMapLoad(map as never));
     act(() => deliverUsdaTile());
+    act(() => loadUsdaTile());
+    act(() => deliverUsdaTile());
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('satellite');
+  });
+
+  it('a pan before the first USDA tile still ignores an old-view tile', () => {
+    vi.useFakeTimers();
+    const { map, deliverUsdaTile, loadUsdaTile } = fakeMap('pk.test');
+    Object.assign(map.style.tileManagers, { [USDA_PICTURE_SOURCE_ID]: { getRenderableIds: () => [] } });
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    act(() => result.current.onMapLoad(map as never));
     act(() => loadUsdaTile());
     act(() => deliverUsdaTile());
     act(() => vi.advanceTimersByTime(12_000));

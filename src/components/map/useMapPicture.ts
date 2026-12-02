@@ -223,10 +223,12 @@ function useRasterTileMonitor(displayedPicture: MapPicture | null, context: Tile
       settle();
     };
     const onUsdaTileLoading = (event: MapSourceDataEvent) => {
-      // Panning after a successful USDA load can leave a new view waiting on its first usable tile.
-      if (!isCurrent() || !tileSeen || event.sourceId !== sourceId || !event.tile) return;
-      tileSeen = false;
+      if (!isCurrent() || event.sourceId !== sourceId || !event.tile) return;
+      // From now on only a tile shown in the current view ends the wait, even if the view moves before the first tile.
       panned = true;
+      if (!tileSeen) return;
+      // Panning after a successful USDA load can leave a new view waiting on its first usable tile.
+      tileSeen = false;
       wait();
     };
     const stop = () => {

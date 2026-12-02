@@ -838,6 +838,8 @@ ${error.stack ?? ''}`)}`);
   }
   await panMapAwayFromExistingFields(page);
   await page.getByRole('button', { name: /Draw field boundary|Redraw boundary/ }).click();
+  // Corners tapped before drawing starts are lost; wait for the drawing prompt first.
+  await expect(page.getByText(/Tap each corner of the field/)).toBeVisible();
   const { box: phoneMap } = await mapCanvas(page);
   const phoneCenterX = phoneMap.x + phoneMap.width / 2;
   const phoneCenterY = phoneMap.y + phoneMap.height / 2;

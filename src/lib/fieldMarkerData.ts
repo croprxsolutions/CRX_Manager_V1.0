@@ -93,7 +93,6 @@ export function createFieldMarker(
   placement: MarkerPlacement,
   actorId: string,
   startReservedWrite: <T>(send: (sessionSignal: AbortSignal) => Promise<T>) => Promise<T>,
-  firstSend = false,
 ): Promise<'saved' | 'removed' | 'rejected'> {
   return markerRequest(actorId, async (authorization, signal) => {
     const state = await checkCreateReceipt(placement, authorization, signal);
@@ -113,14 +112,14 @@ export function createFieldMarker(
       }
     });
     if (response.error?.code === '42501') throw new MarkerAccessDenied('Field marker access is unavailable');
-    // Postgres data (22) and integrity (23) errors roll this insert back (#2653). A data error comes from the payload
-    // itself, so an earlier send of the same payload fails too. An integrity error can depend on other rows, so it is
-    // final only on the first send; a retry's earlier send may still commit, and the save stays uncertain.
+    // A Postgres data error (class 22) comes from the frozen payload itself, so every send of it, in any tab, fails
+    // the same way: the save is final and the slot is released (#2653). Integrity errors (class 23) can depend on
+    // other rows or on a send still in flight, so only the receipt can settle them; a missing receipt stays uncertain.
     const code = response.error?.code ?? '';
     if (/^2[23]/.test(code)) {
       const state = await checkCreateReceipt(placement, authorization, signal);
       if (state !== 'missing') return state;
-      if (code.startsWith('22') || (firstSend && code !== '23505')) return 'rejected';
+      if (code.startsWith('22')) return 'rejected';
     }
     checkMutationResult(response, 'Add field marker');
     verifyCreatedMarker(response.data, placement, actorId);

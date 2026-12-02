@@ -56,7 +56,7 @@ it('keeps an unsent draft when another tab reserved a different marker', async (
   await act(async () => result.current.save());
   expect(createFieldMarker).toHaveBeenCalledWith(expect.objectContaining({
     id: draft?.id, label: 'New pin in this tab',
-  }), 'crew', expect.any(Function), true);
+  }), 'crew', expect.any(Function));
 });
 
 it('tells the crew to inspect the field when the local pending marker is damaged', async () => {
@@ -98,7 +98,7 @@ it('counts Unicode characters when enforcing the marker note limit', async () =>
   expect(createFieldMarker).not.toHaveBeenCalled();
   act(() => result.current.patch({ note: markerEmoji.repeat(500) }));
   await act(async () => { await result.current.save(); });
-  expect(createFieldMarker).toHaveBeenCalledWith(expect.objectContaining({ label: markerEmoji.repeat(500) }), 'crew', expect.any(Function), true);
+  expect(createFieldMarker).toHaveBeenCalledWith(expect.objectContaining({ label: markerEmoji.repeat(500) }), 'crew', expect.any(Function));
   expect(result.current.message).toBe('Marker added.');
 });
 
@@ -212,8 +212,8 @@ it('recovers one submitted placement when the field returns after a lost respons
   expect(result.current.draft?.note).toBe('Use the east gate');
   await act(async () => { await result.current.save(); });
   expect(vi.mocked(createFieldMarker).mock.calls).toEqual([
-    [expect.objectContaining({ label: 'Use the east gate' }), 'crew', expect.any(Function), true],
-    [vi.mocked(createFieldMarker).mock.calls[0][0], 'crew', expect.any(Function), false],
+    [expect.objectContaining({ label: 'Use the east gate' }), 'crew', expect.any(Function)],
+    [vi.mocked(createFieldMarker).mock.calls[0][0], 'crew', expect.any(Function)],
   ]);
   expect(result.current.message).toBe('Marker added.');
 });

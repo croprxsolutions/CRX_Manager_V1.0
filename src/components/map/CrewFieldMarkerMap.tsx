@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { MapRef } from 'react-map-gl/maplibre';
 import type { Field, FieldMarkerState } from '../../types';
 import { useFieldMarkerEditor } from '../../hooks/useFieldMarkerEditor';
@@ -34,6 +34,11 @@ export default function CrewFieldMarkerMap({ fields, actorId, jobByField, office
     onDeleted: forgetDeletedMarker,
   });
   const [filter, setFilter] = useState('');
+  const [markerMapReady, setMarkerMapReady] = useState(false);
+  const handleMapLoad = useCallback((map: MapRef) => {
+    setMarkerMapReady(true);
+    onMapLoad(map);
+  }, [onMapLoad]);
   const editingField = fields.find((field) => field.id === editor.draft?.field.id);
   const draftRead = editingField && forField(editingField.id);
   const ready = placementAllowed && draftRead?.status === 'complete';
@@ -46,18 +51,19 @@ export default function CrewFieldMarkerMap({ fields, actorId, jobByField, office
       <MarkerTypeFilter value={filter} onChange={setFilter} />
       {editor.draft && !draftUnavailable && <p role="status" className="text-sm font-semibold">Marker for {editor.draft.field.name}</p>}
       <CRXMap className="h-[min(58vh,480px)] min-h-[360px] rounded-xl border border-gray-200"
-        onMapLoad={onMapLoad} showLayerToggle showLocateMe onMapClick={ready ? editor.place : undefined}>
+        onMapLoad={handleMapLoad} showLayerToggle showLocateMe onMapClick={ready ? editor.place : undefined}>
         <FieldBoundaryLayer fields={fields} showLabels onFieldClick={editor.draft || editor.target || editor.saving ? undefined : onFieldClick} />
         {/* Keep the unsaved placement visible even when saved symbols are filtered. */}
         <FieldObstacleLayer obstacles={ready && editor.preview ? [...visible, editor.preview] : visible} interactive={!editor.placing} />
       </CRXMap>
-      <FieldMarkerEditor editor={editor} ready={ready} unavailable={draftUnavailable} />
+      <FieldMarkerEditor editor={editor} fieldName={fields.find((field) => field.id === editor.target?.field_id)?.field_name}
+        ready={ready} unavailable={draftUnavailable} />
       {fields.map((field) => {
         const read = forField(field.id);
         return (
           <FieldMarkerPanel key={field.id} name={field.field_name} read={read} refresh={refresh}
             actions={placementAllowed && read.status === 'complete' && !editor.draft && !editor.target && !editor.saving ? {
-              add: () => editor.begin({ id: field.id, name: field.field_name }),
+              add: markerMapReady ? () => editor.begin({ id: field.id, name: field.field_name }) : undefined,
               edit: (marker) => editor.begin({ id: field.id, name: field.field_name }, marker),
               remove: editor.setTarget,
               canEdit: editor.canEdit,

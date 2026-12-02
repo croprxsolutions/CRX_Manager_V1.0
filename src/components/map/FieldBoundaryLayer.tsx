@@ -25,6 +25,10 @@ interface FieldBoundaryLayerProps {
 }
 
 
+/** True when nested GeoJSON coordinates hold at least one [lng, lat] position. */
+const hasPosition = (coords: unknown): boolean =>
+  Array.isArray(coords) && (typeof coords[0] === 'number' || coords.some(hasPosition));
+
 function createBoundaryGeojson(
   fields: FieldWithCustomer[],
   labelById?: Map<string, string>,
@@ -39,7 +43,7 @@ function createBoundaryGeojson(
           ? JSON.parse(field.boundary_geojson)
           : field.boundary_geojson;
         // A stored 'null' or a shape with no rings draws nothing and would break label placement.
-        if (!geometry || typeof geometry !== 'object' || !Array.isArray(geometry.coordinates) || geometry.coordinates.length === 0) return null;
+        if (!geometry || typeof geometry !== 'object' || !hasPosition(geometry.coordinates)) return null;
         const acres = field.billable_acres ?? billableAcres(field.override_acres, field.measured_acres, field.total_acres);
         const name = labelById?.get(field.id)
           ? `${labelById.get(field.id)} · ${field.field_name}`

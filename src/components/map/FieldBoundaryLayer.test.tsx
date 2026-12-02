@@ -77,7 +77,11 @@ it('skips missing boundaries and malformed JSON while keeping valid boundaries',
 });
 
 it('skips a Polygon with no rings', () => {
-  render(<FieldBoundaryLayer fields={[field('empty-polygon', '{"type":"Polygon","coordinates":[]}')]} />);
+  render(<FieldBoundaryLayer fields={[
+    field('empty-polygon', '{"type":"Polygon","coordinates":[]}'),
+    field('empty-ring', '{"type":"Polygon","coordinates":[[]]}'),
+    field('empty-multipolygon', '{"type":"MultiPolygon","coordinates":[[[]]]}'),
+  ]} />);
 
   expect(boundaryData().features).toEqual([]);
 });

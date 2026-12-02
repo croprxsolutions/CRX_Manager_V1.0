@@ -421,6 +421,8 @@ test('real Dispatch reassignment moves a mapped field and its washout between cr
         checks[5][2] = `After visibility resume, map elements: ${JSON.stringify(afterResume)}. Assignment read HTTP statuses: ${JSON.stringify(assignmentResponses.slice(readsBeforeResume))}.`;
         await capture(pageA, '06-a-after-visibility-resume');
         expect(afterResume.boundary, 'A’s original map must stop rendering the transferred boundary on resume').toBe(0);
+        // Credit the resume only if it triggered a fresh assignment read (not a stray poll).
+        expect(assignmentResponses.length, 'The visibility resume must trigger a new assignment read').toBeGreaterThan(readsBeforeResume);
         removedAt = 'after a visible-tab visibilitychange event in the original tab';
         if (!allAbsent(afterResume)) {
           removedAt = 'after a full reload and reopening Map';

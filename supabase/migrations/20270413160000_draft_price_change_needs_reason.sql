@@ -26,7 +26,8 @@
 --      is refused INVOICE_SCREEN_OUT_OF_DATE. Dropping an order-linked line stays refused
 --      (GENERATED_INVOICE_LINEAGE_LINE_REQUIRED), so its order line is kept.
 --      Option A (decided by Taha, 2026-12-01; Mason told in the 2 Dec note): on a sale's draft, a line added for a
---      product already on the order is refused PRODUCT_ALREADY_ON_ORDER; its price and quantity change on its order line.
+--      product that has an order line on that draft is refused PRODUCT_ALREADY_ON_ORDER; its price and quantity change on
+--      its order line (desk MED, Taha 2026-12-02: only this draft's order lines count).
 --      Checked on what the save stored, after its own checks. A line added before this file may stay as saved (product,
 --      price and quantity); changing it is refused too. Charge lines are not this rule's. A reason of only spaces is none.
 --   2. _save_invoice_lineage_unaware_impl_20260827 (from 20270408120000): a saved order-linked line written back as
@@ -223,10 +224,10 @@ BEGIN
   END IF;
 
   IF v_invoice_id IS NOT NULL AND v_result IS NOT DISTINCT FROM v_invoice_id THEN
-    -- Option A (Taha, 2026-12-01, after Sol r1-r3 on added lines): on a sale's draft, a product already on the order is
-    -- billed on its order line(s) only; its price and quantity change there, where the reason and the log apply. Checked
-    -- on what the save stored, after the save's own checks: a line with no order line (not a charge) for a product on the
-    -- order is refused unless the draft already had one with the same product, price and quantity (a line added before
+    -- Option A (Taha, 2026-12-01, after Sol r1-r3 on added lines): on a sale's draft, a product with an order line on
+    -- this draft is billed on its order line(s) only; its price and quantity change there, where the reason and the log apply. Checked
+    -- on what the save stored, after the save's own checks: a line with no order line (not a charge) for a product with an
+    -- order line on this draft is refused unless the draft already had one with the same product, price and quantity (a line added before
     -- this file, kept as saved; Sol r4: its quantity is frozen too).
     IF v_order_id IS NOT NULL THEN
       SELECT COALESCE(NULLIF(btrim(p.product_name), ''), 'This product')
@@ -237,7 +238,10 @@ BEGIN
                  AND ii.order_item_id IS NULL
                  AND ii.product_id IS NOT NULL
                  AND ii.charge_type IS NULL
-                 AND EXISTS (SELECT 1 FROM public.order_items oi WHERE oi.order_id = v_order_id AND oi.product_id = ii.product_id)
+                 -- Desk MED (Taha, 2026-12-02): only a product with an order line ON THIS DRAFT, where its price and
+                 -- quantity can change instead (invoices are per delivery and share the order).
+                 AND EXISTS (SELECT 1 FROM public.invoice_items l
+                              WHERE l.invoice_id = v_invoice_id AND l.order_item_id IS NOT NULL AND l.product_id = ii.product_id)
                GROUP BY ii.product_id, ii.unit_price_cents, ii.quantity) a
         LEFT JOIN (SELECT (b.value->>'product_id')::uuid AS product_id, (b.value->>'price')::bigint AS unit_price_cents,
                           (b.value->>'quantity')::numeric AS quantity, count(*) AS n
@@ -1266,7 +1270,7 @@ BEGIN
   END IF;
   FOR v_pin IN
     SELECT * FROM (VALUES
-      ('public.save_invoice(jsonb,jsonb,text)', '7fe39dce133e85b55af9ca6dfc10b79c'),
+      ('public.save_invoice(jsonb,jsonb,text)', '1178aaa56cfc0934d9f5a44b4289dd5e'),
       ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '583101c1540c5f4964c4aa0038595f99'),
       ('public._enforce_below_cost_line()', 'cb40039911f436c50d72e7dd54c5bdd8')
     ) AS t(sig, body_md5)

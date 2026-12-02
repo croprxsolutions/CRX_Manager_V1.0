@@ -17,7 +17,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('crx:public._enforce_below_cost_line'));
   PERFORM pg_advisory_xact_lock(hashtext('crx:public.save_invoice'));
   IF (SELECT count(*) FROM pg_proc p WHERE (p.oid, md5(replace(p.prosrc, chr(13), ''))) IN (
-        ('public.save_invoice(jsonb,jsonb,text)'::regprocedure, '7fe39dce133e85b55af9ca6dfc10b79c'),
+        ('public.save_invoice(jsonb,jsonb,text)'::regprocedure, '1178aaa56cfc0934d9f5a44b4289dd5e'),
         ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)'::regprocedure, '583101c1540c5f4964c4aa0038595f99'),
         ('public._enforce_below_cost_line()'::regprocedure, 'cb40039911f436c50d72e7dd54c5bdd8'))) <> 3 THEN
     RAISE EXCEPTION 'DRAFT_PRICE_REASON_REVERSE_DRIFT: the 20270413160000 bodies are not all installed';

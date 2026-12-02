@@ -99,6 +99,8 @@ export default function JobTagsBulkModal({
 
       // Remove: delete the link rows for the selected jobs.
       for (const tag of removes) {
+        // A tag on none of the selected jobs has nothing to delete; a 0-row delete would read as a permission error.
+        if (!selectedJobIds.some((jobId) => assignmentsByJob.get(jobId)?.has(tag.id))) continue;
         const result = await supabase
           .from('job_tag_assignments')
           .delete()

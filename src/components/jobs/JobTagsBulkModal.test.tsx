@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { JobTag } from '../../types';
 import JobTagsBulkModal from './JobTagsBulkModal';
@@ -20,6 +20,10 @@ const herbicide: JobTag = { ...fungicide, id: 'herbicide', name: 'Herbicide' };
 const scouting: JobTag = { ...fungicide, id: 'scouting', name: 'Scouting' };
 
 describe('JobTagsBulkModal', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
   it('adds only missing links on selected jobs and removes only links for the selected jobs and tag', async () => {
     const upsert = vi.fn().mockReturnValue({
       select: vi.fn().mockResolvedValue({ data: [{ job_id: 'job-2', tag_id: fungicide.id }], error: null }),

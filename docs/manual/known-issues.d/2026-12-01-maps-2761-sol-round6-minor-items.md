@@ -1,6 +1,6 @@
 ## 2026-12-01 — Minor map items left over from #2761 Sol round 6
 
-**Severity:** LOW. **Area:** Maps and Field Setup. **Status:** OPEN.
+**Severity:** LOW. **Area:** Maps and Field Setup. **Status:** ACCEPTED 2026-12-02 (cosmetic or not seen; #2851 fixed the two weak e2e checks). Reopen if a real field label looks wrong or the late-tile case is seen.
 **Owner:** unassigned. **Tracked:** deferred from #2761 Sol round 6 (MED/LOW findings); the hang cases were fixed (map picture fallback edge cases) and the stale acres preview in `2026-11-29-field-setup-part-acres-stale-after-overlap-save.md`.
 
 None of these change saved data or acres.

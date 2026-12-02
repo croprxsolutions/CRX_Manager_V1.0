@@ -42,8 +42,11 @@ export async function logNotificationFailure(
 ): Promise<void> {
   // PostgREST errors are plain objects: keep their code and message, not "[object Object]" (#2812).
   const { message, code } = (typeof error === 'object' && error !== null ? error : {}) as { message?: unknown; code?: unknown };
-  const errorMessage = typeof message !== 'string' ? String(error)
-    : typeof code === 'string' && code ? `${code}: ${message}` : message;
+  let errorMessage = String(error);
+  if (typeof message === 'string') errorMessage = typeof code === 'string' && code ? `${code}: ${message}` : message;
+  else if (typeof error === 'object' && error !== null) {
+    try { errorMessage = JSON.stringify(error) ?? errorMessage; } catch { /* circular: keep String(error); this must not throw */ }
+  }
 
   // Report to Sentry for visibility.
   //

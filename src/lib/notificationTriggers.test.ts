@@ -86,6 +86,8 @@ describe('logNotificationFailure', () => {
     [{ message: 'Bad gateway' }, 'Bad gateway'],
     [new Error('Failed to fetch'), 'Failed to fetch'],
     ['plain text', 'plain text'],
+    [{ code: 'PGRST301' }, '{"code":"PGRST301"}'],
+    [null, 'null'],
   ])('saves the readable reason for %o', async (error, saved) => {
     await logNotificationFailure('job_dispatched', error, 'job', 'job-1');
     expect(mockRpc).toHaveBeenCalledWith('log_failed_notification', expect.objectContaining({ p_error_message: saved }));

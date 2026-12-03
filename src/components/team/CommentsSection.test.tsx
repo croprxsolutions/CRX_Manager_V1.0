@@ -221,4 +221,19 @@ describe('CommentsSection', () => {
       expect(screen.getByText('Comments (1)')).toBeInTheDocument();
     });
   });
+
+  it('keeps a deleted comment as a placeholder while its replies show (#2960)', async () => {
+    const base = { note_id: 'n1', mentions: [], updated_at: '2026-01-01T00:00:00Z', created_by: 'user-2' };
+    commentsData = [
+      { ...base, id: 'q', parent_id: null, content: 'SECRET question', created_at: '2026-01-01T00:00:00Z', deleted_at: '2026-01-02T00:00:00Z' },
+      { ...base, id: 'a', parent_id: 'q', content: 'The answer', created_at: '2026-01-01T01:00:00Z', deleted_at: null },
+      { ...base, id: 'gone', parent_id: null, content: 'Lonely deleted', created_at: '2026-01-01T02:00:00Z', deleted_at: '2026-01-02T00:00:00Z' },
+    ];
+    render(<CommentsSection noteId="n1" noteTitle="T" />);
+    expect(await screen.findByText('The answer')).toBeInTheDocument();
+    expect(screen.getByText('Comment deleted')).toBeInTheDocument();
+    expect(screen.queryByText('SECRET question')).not.toBeInTheDocument();
+    expect(screen.queryByText('Lonely deleted')).not.toBeInTheDocument();
+    expect(screen.getByText('Comments (1)')).toBeInTheDocument();
+  });
 });

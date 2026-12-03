@@ -34,10 +34,10 @@ function mockQueries(rows: ReturnType<typeof task>[], initialError = false) {
   db.from.mockImplementation((table: string) => {
     const chain = {
       select: vi.fn(() => chain), eq: vi.fn(() => chain), is: vi.fn(() => chain), neq: vi.fn(() => chain),
-      order: vi.fn(() => chain), in: vi.fn(() => chain),
+      order: vi.fn(() => chain), in: vi.fn(() => chain), range: vi.fn(() => chain),
       insert, maybeSingle: prior,
       then: (resolve: (reply: unknown) => void) =>
-        (table === 'team_notes' ? readNotes() : Promise.resolve({ data: [], error: null })).then(resolve),
+        (table === 'team_notes' ? readNotes().then((r: { data: unknown[] | null }) => ({ count: r.data?.length, ...r })) : Promise.resolve({ data: [], error: null, count: 0 })).then(resolve),
     };
     return chain;
   });
@@ -266,5 +266,71 @@ describe('Team Board office workflow', () => {
     }
     expect(insert).toHaveBeenCalledTimes(2);
     expect(insert.mock.calls[0][0].id).not.toBe(insert.mock.calls[1][0].id);
+  });
+
+  it('reads every note past the 1,000-row server cap so old open tasks stay on My Tasks (#2959)', async () => {
+    const all = Array.from({ length: 1005 }, (_, n) => task(`T${String(n).padStart(4, '0')}`, { assigned_to: n === 1004 ? 'office' : 'other' }));
+    db.from.mockImplementation((table: string) => {
+      let start = 0;
+      const chain = {
+        select: vi.fn(() => chain), eq: vi.fn(() => chain), is: vi.fn(() => chain), neq: vi.fn(() => chain),
+        order: vi.fn(() => chain), in: vi.fn(() => chain), range: vi.fn(() => chain),
+        range: vi.fn((from: number) => { start = from; return chain; }),
+        then: (resolve: (reply: unknown) => void) => Promise.resolve(
+          table === 'team_notes'
+            ? { data: all.slice(start, start + 1000), error: null, count: all.length }
+            : { data: [], error: null }).then(resolve),
+      };
+      return chain;
+    });
+    mount();
+    await screen.findByRole('textbox', { name: 'Search notes' });
+    fireEvent.click(screen.getAllByRole('button', { name: /^My Tasks/ }).at(-1)!);
+    expect(screen.getAllByRole('heading', { level: 4 }).map(title => title.textContent)).toEqual(['T1004']);
+  });
+
+  describe('editing a task', () => {
+    const opened = task('Fix gate', { updated_at: '2026-10-19T15:00:00.123+00:00', due_date: null, content: null });
+    function mockEdit(updateReply: { data: unknown[]; error: null }) {
+      const eqs: unknown[][] = [];
+      const update = vi.fn();
+      db.from.mockImplementation((table: string) => {
+        const chain = {
+          select: vi.fn(() => chain), is: vi.fn(() => chain), neq: vi.fn(() => chain), order: vi.fn(() => chain),
+          in: vi.fn(() => chain), range: vi.fn(() => chain),
+          eq: vi.fn((...args: unknown[]) => { eqs.push(args); return chain; }),
+          update: vi.fn((fields: unknown) => { update(fields); return chain; }),
+          then: (resolve: (reply: unknown) => void) => Promise.resolve(
+            table === 'team_notes' && update.mock.calls.length ? updateReply
+              : table === 'team_notes' ? { data: [opened], error: null, count: 1 } : { data: [], error: null }).then(resolve),
+        };
+        return chain;
+      });
+      return { eqs, update };
+    }
+    async function editTitle() {
+      mount();
+      await screen.findByRole('textbox', { name: 'Search notes' });
+      fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+      const dialog = within(screen.getByRole('dialog'));
+      fireEvent.change(dialog.getByLabelText('Title'), { target: { value: 'Fix the gate' } });
+      fireEvent.click(dialog.getByRole('button', { name: /save|update/i }));
+    }
+
+    it('sends only the changed field and matches the version the form opened with (#2958)', async () => {
+      const { eqs, update } = mockEdit({ data: [{ id: 'Fix gate' }], error: null });
+      await editTitle();
+      await vi.waitFor(() => expect(update).toHaveBeenCalled());
+      expect(Object.keys(update.mock.calls[0][0]).sort()).toEqual(['title', 'updated_at']);
+      expect(eqs).toContainEqual(['updated_at', '2026-10-19T15:00:00.123+00:00']);
+    });
+
+    it('keeps the form open and saves nothing when the task changed meanwhile (#2958)', async () => {
+      mockEdit({ data: [], error: null });
+      await editTitle();
+      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', expect.stringContaining('Someone else changed this task')));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(within(screen.getByRole('dialog')).getByLabelText('Title')).toHaveValue('Fix the gate');
+    });
   });
 });

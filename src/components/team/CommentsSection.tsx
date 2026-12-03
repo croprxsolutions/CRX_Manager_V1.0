@@ -70,7 +70,6 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       .from('team_note_comments')
       .select('*')
       .eq('note_id', noteId)
-      .is('deleted_at', null)
       .order('created_at', { ascending: true });
 
     // Only the newest read may change the thread: an older failure must not hide newer comments.
@@ -83,8 +82,13 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     }
     setLoadFailed(false);
 
+    // A deleted comment stays only as a placeholder while someone's reply still hangs under it (#2960).
+    const all = (data || []) as Comment[];
+    const parentsWithReplies = new Set(all.filter((c) => !c.deleted_at && c.parent_id).map((c) => c.parent_id));
+    const shown = all.filter((c) => !c.deleted_at || parentsWithReplies.has(c.id));
+
     const creatorIds = [...new Set(
-      ((data || []) as Array<{ created_by?: string | null }>)
+      shown.filter((c) => !c.deleted_at)
         .map((c) => c.created_by)
         .filter(Boolean) as string[]
     )];
@@ -101,7 +105,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
 
     if (request !== commentsRequest.current) return;
     setComments(
-      ((data || []) as Comment[]).map((c) => ({
+      shown.map((c) => ({
         ...c,
         creator: c.created_by ? creatorMap[c.created_by] : undefined,
       })) as Comment[],
@@ -249,12 +253,21 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     return date.toLocaleDateString();
   };
 
+  const liveCount = comments.filter(c => !c.deleted_at).length;
   const topLevelComments = comments.filter(c => !c.parent_id);
   const getReplies = (parentId: string) => comments.filter(c => c.parent_id === parentId);
 
   const renderComment = (comment: Comment, isReply: boolean = false) => {
     const canEdit = profile?.id === comment.created_by;
     const isEditing = editingId === comment.id;
+    if (comment.deleted_at) {
+      return (
+        <div key={comment.id} className={`${isReply ? 'ml-8 mt-3' : 'mt-4'}`}>
+          <p className="text-sm italic text-gray-400">Comment deleted</p>
+          {getReplies(comment.id).map(reply => renderComment(reply, true))}
+        </div>
+      );
+    }
     const replies = getReplies(comment.id);
 
     return (
@@ -388,7 +401,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       <div className="flex items-center gap-2 mb-4">
         <MessageCircle className="w-5 h-5 text-secondary" />
         <h3 className="font-semibold text-nav-dark">
-          Comments {comments.length > 0 && `(${comments.length})`}
+          Comments {liveCount > 0 && `(${liveCount})`}
         </h3>
       </div>
 

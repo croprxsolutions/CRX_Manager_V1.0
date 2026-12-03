@@ -3,7 +3,8 @@ import { expect, test } from '@playwright/test';
 import { localSql } from './local-db';
 
 // Slice 2 office jobs screen on the DB 2.1 schema (20270413210000): the two read RPCs the screen calls answer with the
-// names it expects, and Job Detail still opens, saves and reloads a job whose line is sourced from the "Customer" vendor.
+// names it expects, and Job Detail still opens, saves and reloads a regular (at-completion) job with its chemical line.
+// Source vendors are batch-only (save_job refuses them on at-completion jobs), and the batch switch is off.
 test('office jobs screen works on the DB 2.1 schema', async ({ page }) => {
   const email = process.env.LOCAL_TEST_EMAIL!;
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${email.replaceAll("'", "''")}' AND role = 'admin';`);
@@ -37,8 +38,8 @@ test('office jobs screen works on the DB 2.1 schema', async ({ page }) => {
       INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, total_acres)
         VALUES ('${job}', '${jobNumber}', '${customer}', 'scheduled', current_date, 40);
       INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents,
-                                        cost_per_unit_cents, customer_supplied, source_vendor_id, sort_order)
-        VALUES ('${job}', '${product}', 40, 'gal', 1, 'gal', 0, 0, true, '${customerVendor}', 0);
+                                        cost_per_unit_cents, sort_order)
+        VALUES ('${job}', '${product}', 40, 'gal', 1, 'gal', 2500, 1500, 0);
       COMMIT;`);
 
     await page.addLocatorHandler(page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),
@@ -68,7 +69,8 @@ test('office jobs screen works on the DB 2.1 schema', async ({ page }) => {
     await expect.poll(() => localSql(`SELECT notes FROM public.jobs WHERE id = '${job}';`), { timeout: 20_000 }).toBe(note);
     await page.reload();
     await expect(page.getByPlaceholder('Job notes...')).toHaveValue(note, { timeout: 20_000 });
-    expect(localSql(`SELECT count(*) FROM public.job_chemicals WHERE job_id = '${job}' AND source_vendor_id = '${customerVendor}';`)).toBe('1');
+    expect(localSql(`SELECT count(*) FROM public.job_chemicals WHERE job_id = '${job}' AND source_vendor_id IS NULL AND price_per_unit_cents = 2500;`)).toBe('1');
+    expect(localSql(`SELECT stock_path FROM public.jobs WHERE id = '${job}';`)).toBe('at_completion');
     expect(failures).toEqual([]);
   } finally {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;

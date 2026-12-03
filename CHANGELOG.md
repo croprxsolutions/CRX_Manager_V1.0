@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.3.0 (2026-12-03)
+## v0.2.2 (2026-12-03)
 
 #### ✨ New Features
 * booking confidence switch-on (Firm / Maybe / Just quoting) (#2788)

@@ -6,7 +6,7 @@ export interface ReleaseNotes {
 }
 
 export const releaseNotes: ReleaseNotes = {
-  "version": "0.3.0",
+  "version": "0.2.2",
   "date": "2026-12-03",
   "items": [
     "Month-End shows the month's figures in one card. Below it, the close checklist shows the items to review first, including a new \"Delivered, not billed yet\" list with a \"reviewed\" tick.",

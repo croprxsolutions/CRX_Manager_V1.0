@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -19,7 +19,9 @@ const { mockFrom, mockRpc, mockToast, mockSentryCaptureException } = vi.hoisted(
   mockSentryCaptureException: vi.fn(),
 }));
 
-function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {
+type QueryResult = { data: unknown; error: unknown };
+
+function buildChain(result: QueryResult | Promise<QueryResult>): Record<string, unknown> {
   const chain: Record<string, unknown> = {};
   const method = (..._args: unknown[]) => chain;
   for (const name of ['select', 'eq', 'is', 'in', 'order', 'range', 'limit', 'update', 'maybeSingle']) chain[name] = method;
@@ -71,10 +73,16 @@ const BLANK_UNIT_RECIPE = {
 
 function mockTables(overrides: {
   unitError?: Error; recipes?: unknown[]; recipeItems?: unknown[]; products?: unknown[]; productError?: { message: string };
+  recipeItemReads?: Record<string, Promise<QueryResult>>;
 } = {}) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'blend_recipes') return buildChain({ data: overrides.recipes ?? [], error: null });
-    if (table === 'blend_recipe_items') return buildChain({ data: overrides.recipeItems ?? [], error: null });
+    if (table === 'blend_recipe_items') {
+      const chain = buildChain({ data: overrides.recipeItems ?? [], error: null });
+      const itemReads = overrides.recipeItemReads;
+      if (itemReads) chain.eq = (_column: string, recipeId: string) => buildChain(itemReads[recipeId]);
+      return chain;
+    }
     if (table === 'products') {
       return overrides.productError
         ? buildChain({ data: null, error: overrides.productError })
@@ -358,6 +366,71 @@ describe('BlendRecipes product list (Goal 4 part 3)', () => {
     expect(screen.getByRole('button', { name: /Add Product/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Create Recipe' })).toBeDisabled();
     expect(mockToast).toHaveBeenCalledWith('error', 'Failed to load products: connection reset');
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+});
+
+describe('BlendRecipes editor selection', () => {
+  const RECIPE_A = { ...BLANK_UNIT_RECIPE, name: 'Recipe A' };
+  const RECIPE_B = { ...BLANK_UNIT_RECIPE, id: 'recipe-2', name: 'Recipe B' };
+  const ITEMS_A = [{ id: 'item-a', product_id: LIQUID_PRODUCT.id, unit: 'Gal', quantity: 2 }];
+  const ITEMS_B = [{ id: 'item-b', product_id: DRY_PRODUCT.id, unit: 'Lb', quantity: 3 }];
+
+  function pendingItems() {
+    let resolve!: (result: QueryResult) => void;
+    const promise = new Promise<QueryResult>((done) => { resolve = done; });
+    return { promise, reply: (result: QueryResult) => act(async () => { resolve(result); }) };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each(['A first', 'B first'])('only displays and saves the latest recipe when %s replies', async (order) => {
+    const itemsA = pendingItems();
+    const itemsB = pendingItems();
+    mockTables({
+      recipes: [RECIPE_A, RECIPE_B],
+      recipeItemReads: { [RECIPE_A.id]: itemsA.promise, [RECIPE_B.id]: itemsB.promise },
+    });
+    mockRpc.mockResolvedValue({ data: { recipe_id: RECIPE_B.id, created: false }, error: null });
+
+    render(<BlendRecipes />);
+    fireEvent.click(await screen.findByText(RECIPE_A.name));
+    fireEvent.click(screen.getByText(RECIPE_B.name));
+
+    if (order === 'A first') {
+      await itemsA.reply({ data: ITEMS_A, error: null });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    }
+    await itemsB.reply({ data: ITEMS_B, error: null });
+    if (order === 'B first') await itemsA.reply({ data: ITEMS_A, error: null });
+
+    const editor = within(screen.getByRole('dialog'));
+    expect(editor.getByPlaceholderText('e.g., Corn Pre-Emerge Standard')).toHaveValue(RECIPE_B.name);
+    expect(editor.getByRole('combobox', { name: 'Product 1' })).toHaveValue(DRY_PRODUCT.id);
+    fireEvent.click(editor.getByRole('button', { name: 'Save Changes' }));
+
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+    expect(mockRpc).toHaveBeenCalledWith('save_blend_recipe', expect.objectContaining({
+      p_recipe_id: RECIPE_B.id,
+      p_name: RECIPE_B.name,
+      p_items: [expect.objectContaining({ product_id: DRY_PRODUCT.id, unit: 'Lb', quantity: 3 })],
+    }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('keeps the editor closed after starting and cancelling a new recipe during an existing read', async () => {
+    const itemsA = pendingItems();
+    mockTables({ recipes: [RECIPE_A], recipeItemReads: { [RECIPE_A.id]: itemsA.promise } });
+    render(<BlendRecipes />);
+    fireEvent.click(await screen.findByText(RECIPE_A.name));
+    fireEvent.click(screen.getByRole('button', { name: 'New Recipe' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+
+    await itemsA.reply({ data: ITEMS_A, error: null });
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(mockRpc).not.toHaveBeenCalled();
   });
 });

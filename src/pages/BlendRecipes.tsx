@@ -86,6 +86,7 @@ export default function BlendRecipes() {
 
   // Editor modal
   const [showEditor, setShowEditor] = useState(false);
+  const editorRequestRef = useRef(0);
   const [editId, setEditId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
@@ -194,12 +195,25 @@ export default function BlendRecipes() {
 
   // Open editor for new or existing recipe
   const openEditor = async (recipe?: RecipeRow) => {
+    const requestId = ++editorRequestRef.current;
     // Codex P2 fix (PR #59, 2026-05-16): reset saveRecipeIdem on every editor
     // open. The page-scoped key was shared across all recipes; if save A
     // succeeded but the response was lost, opening the editor for recipe B
     // and submitting would replay A's cached success without mutating B.
     saveRecipeIdem.resetKey();
     if (recipe) {
+      // Keep Save out of reach until the selected recipe and its items are ready together.
+      setShowEditor(false);
+      const { data, error: itemsErr } = await supabase
+        .from('blend_recipe_items')
+        .select('*, product:products(product_name)')
+        .eq('recipe_id', recipe.id)
+        .order('sort_order');
+      if (requestId !== editorRequestRef.current) return;
+      if (itemsErr) {
+        toast('error', 'Failed to load recipe items: ' + itemsErr.message);
+        return;
+      }
       setEditId(recipe.id);
       setForm({
         name: recipe.name,
@@ -208,16 +222,6 @@ export default function BlendRecipes() {
         crop_type: recipe.crop_type || '',
         timing: recipe.timing || '',
       });
-      // Load items
-      const { data, error: itemsErr } = await supabase
-        .from('blend_recipe_items')
-        .select('*, product:products(product_name)')
-        .eq('recipe_id', recipe.id)
-        .order('sort_order');
-      if (itemsErr) {
-        toast('error', 'Failed to load recipe items: ' + itemsErr.message);
-        return;
-      }
       setEditItems(
         ((data || []) as RecipeItemDbRow[]).map((item) => ({
           id: item.id,

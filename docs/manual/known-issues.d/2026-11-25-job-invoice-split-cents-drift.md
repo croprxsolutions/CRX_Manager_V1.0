@@ -1,9 +1,8 @@
 ## 2026-11-25 — Shared-field job invoices can total a cent or two off the job
 
 **Severity:** MED (money). **Area:** Create Invoice on a job whose field has more than one payer
-(`transfer_job_to_invoice`, latest body `20270303100000_job_invoice_kept_epa.sql`). **Status:** OPEN, MUST FIX.
-**Owner:** Mason will fix it (Mason, 2026-11-25: "LOG AS ISSUE THAT HAS TO BE FIXED and i will fix it later"),
-after 2026-12-15 because job invoices are in Taha's lane until then. **Found:** FP-1 follow-up proof (Sol r6).
+(`transfer_job_to_invoice`, latest body `20270303100000_job_invoice_kept_epa.sql`). **Status:** FIXED ON STAGING, not applied live (re-checked 2026-12-02: PR #2686 `682562ad9` is merged to `origin/staging`; migration `20270318110000_job_invoice_split_cents` is not in `main` and not applied live). Close once it is released to main and applied live. Original status: OPEN, MUST FIX.
+**Owner:** Taha lane. The build is merged to staging via #2686; the follow-up is the release to main and the live apply of migration `20270318110000_job_invoice_split_cents`. **Found:** FP-1 follow-up proof (Sol r6).
 
 Create Invoice splits each product line's quantity between the payers by acre share (to 4 decimals, the
 leftover to the largest remainder) and then rounds each payer's dollar amount on its own. The payers' invoices
@@ -21,7 +20,7 @@ difference over 50 cents (Mason, 2026-11-22, "Allow up to 50c").
 **Workaround until fixed:** for a field saved near 100% (for example 50.01 / 50.00), retype the split in Field
 Setup so it totals exactly 100%. Check shared-field job invoices against the job total before sending.
 
-**Fix direction:** give each line's leftover cent to one payer (largest remainder on cents, not only on
+**Fix direction (decided, Mason, 2026-12-01):** give each line's leftover cent to one payer (largest remainder on cents, not only on
 quantity), so the payers' invoices always add up exactly to the job line. Prove it with the real Create Invoice
 on near-100% and exact-thirds splits (`scripts/smoke/prove-field-split-versions-real-schema.mjs` has the
 $100.00 job set-up).

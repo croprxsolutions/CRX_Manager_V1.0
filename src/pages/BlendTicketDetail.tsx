@@ -1086,7 +1086,7 @@ export function BlendTicketDetail() {
       logActivity({ event: 'application_record_created', description: `Application record created from blend ticket ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
       const loadWarning = await batchAppRecordLoadWarning(ticket.job_id);
       // Named, because a late reply can arrive while another ticket is on screen (Luna r11).
-      if (loadWarning) toast('warning', loadWarning);
+      if (loadWarning) toast('warning', `Blend ticket ${ticket.ticket_number}: ${loadWarning}`);
       else toast('success', `Application record created for blend ticket ${ticket.ticket_number}`);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_application_record_from_blend_ticket' } });

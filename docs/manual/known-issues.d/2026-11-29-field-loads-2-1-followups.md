@@ -1,6 +1,6 @@
 ## 2026-11-29 — Field loads and stock (slice 2.1): follow-ups left for later slices
 
-**Severity:** LOW–MED. **Area:** field application loads and stock (`20270410165000_field_loads_and_stock.sql`). **Status:** OPEN.
+**Severity:** LOW–MED. **Area:** field application loads and stock (`20270413210000_field_loads_and_stock.sql`). **Status:** OPEN.
 **Owner:** field application lanes (2.2, 2.5, 2.7, office lane); items marked Taha need him. **Tracked:** the slice 2.1 PR, "Follow-ups" section.
 
 None of these is live: the release switch `field_batch_stock_enabled` stays off in production, and batch jobs cannot be created until it is on.
@@ -82,3 +82,49 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 
 - **Fixed here (HIGH):** a sales rep could file another salesperson's approved batch blend ticket as an application record (which then locks that ticket). The batch path now applies the invoice rule from `20261015130000`: a rep files only their own or an unassigned ticket; admins are unrestricted. Proof case `R7-rep-own-ticket`.
 - **Pre-existing, follow-up:** the deployed `at_completion` path (`_create_app_record_from_bt_replay_impl_20261015`) still admits any admin or sales rep with no own-name test. Not changed here, because it is the deployed body this PR pins.
+
+## Sol round 8 (2026-12-01, head 9ec78332d)
+
+- **Fixed here (HIGH):** the batch filing path now refuses a deleted blend ticket (`BLEND_TICKET_DELETED`), like the base writer. Proof case `R8-deleted-ticket`.
+- **Fixed here (HIGH):** a batch job with sprayed acres recorded can no longer be cancelled or deleted before its load is entered (`JOB_HAS_SPRAYED_ACRES`). Mason chose to block (2026-12-01). Proof case `R8-sprayed-cancel`.
+- **Fixed here (Sol MED, Codex App P2 on 4b405e3d0):** filing now locks the job row before the ticket, the order Undo Filing uses, so the two no longer deadlock. Proof case `CX-file-undo-lock-order`.
+- **Fixed here (LOW):** the migration doc now names the three-argument Undo Filing RPC and its browser caller.
+- Most MED/LOW notes repeat the items above. New ones, all switch-on or later-slice work:
+  - a source-aware batch job save has no rep ownership check (the current screen does not send the batch-save marker), slice 2.3+
+  - an Undo Filing whose reply was lost before deploy cannot replay its old key after deploy (intent mismatch; the record is already removed)
+  - batch filing does not repeat the same-customer stock check when a job's customer changed after the ticket was linked (needs a source-aware job edit)
+  - the mixer picker reports acres left without subtracting Applied Info acres (slice 2.2)
+  - the blend-ticket warning can check a stale job if the ticket is relinked after the screen loads
+  - the stock ledger and load inputs check revision and load IDs separately, not as a pair (no writer sends a mismatched pair today)
+
+## Sol round 9 (2026-12-01, head fce389efc)
+
+- **Fixed here (HIGH):** a batch job with a filed blend ticket could still be cancelled or deleted before its load. Mason (2026-12-01): block cancel/delete once any work is recorded (load, sprayed acres, or filed ticket). Proof case `R9-filed-ticket-cancel`.
+- **Fixed here (LOW):** the migration's caller note now names Undo Filing's browser caller.
+- New MED notes, all switch-on or later-slice work (the rest repeat earlier rounds):
+  - filing now locks the job before the ticket (Codex App P2), so a filing racing a ticket relink can fail one side and need a retry; nothing half-commits
+  - a typo in a late leftover entry on an ended job cannot be corrected through the screens (slice 2.2 correction flow)
+  - a count-stock product (`Ea`) can be entered on a load as a fraction (mixer screen should send whole items; same family as the count-unit note)
+- **Fixed here (Codex App P2 on a7487492e):** a blend ticket on a cancelled or deleted batch job can no longer be filed (`BATCH_JOB_ENDED`), the mirror of the cancel guard. Proof case `CX-ended-job-filing`.
+
+## Sol round 10 (2026-12-01, head 7de9609cb, CLEAN)
+
+- No BLOCKER or HIGH. Most MED/LOW notes repeat earlier rounds. Two new MED notes, both switch-on or later-slice work:
+  - a paper blend ticket that is not linked to its job, filed for work already entered as a load, takes stock again (double count); the filing screen should match it to the job, or the field-review close should flag it
+  - add-to-load looks up a stored recipe-line ID against the live recipe, and an office save that only edits notes can renumber those lines; key load lines to a stable line ID (slice 2.2+)
+
+## Sol round 11 (2026-12-01, head 17736b183, CLEAN)
+
+- No BLOCKER or HIGH. Its 26 MED and 7 LOW notes repeat earlier rounds except these, all switch-on or later-slice work:
+  - **MED:** filing locks the job then the ticket, while the existing invoice RPC locks the ticket then the job, so filing and invoicing the same ticket at the same moment can roll one side back for a retry; nothing half-commits
+  - **MED, slice 2.3+:** the dormant source selector (`src/lib/jobSourcedFrom.ts`) treats every vendor-sourced line as free; under the "Normal CRX sale" rule only Customer-vendor lines are $0, so fix it before the selector is turned on
+  - **MED, mixer screen:** the load converter accepts a rate unit such as `gal/ac` as `gal`; the mixer screen should send total units, and the database should refuse rate units
+  - **LOW:** `.claude/schema-registry.json` names the input conversion constraint `field_load_inputs_check1` and omits the water-versus-finished constraint; it is regenerated from the live schema after the apply
+  - **LOW:** the stock-sign parity test feeds a `field_load` row with no location, which the database refuses, so its parity loop never compares a valid field-load row
+- **Fixed here (LOW):** the migration header and two schema comments now carry the restamped ID `20270413210000`.
+
+## Sol round 12 (2026-12-03, head bd119819d, CLEAN)
+
+- No BLOCKER or HIGH. Its 26 MED and 6 LOW notes repeat earlier rounds except these two, both switch-on, mixer-screen work:
+  - **MED:** a leftover flagged `LEFTOVER_EXCEEDS_TANK` (for example 120 gallons recorded from a 100-gallon tank) is still claimed in full as carry by the next confirmation and used in its mix; the next load should cap or refuse a flagged carry
+  - **MED:** the load converter normalizes `fl. oz` to `fl oz` while the seeded conversion row normalizes to `oz`, so `16 fl. oz` saves with a missing-conversion flag and takes no stock; the mixer screen should send a supported unit, and the converter should treat the spellings alike

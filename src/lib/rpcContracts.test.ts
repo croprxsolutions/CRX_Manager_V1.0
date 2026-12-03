@@ -2934,11 +2934,9 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 // Pending migration-only RPCs keep explicit idempotency coverage until generated
 // client types or the schema overlay carry them.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
-  'create_direct_order_with_credit_notice', // 20270315150000. The later New Order caller adds the generated types.
-  'send_direct_order_credit_notice', // 20270315150000. Prune once generated types cover this RPC.
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
-  // 20270410165000 (field loads candidate): keyed writers are not in generated live types yet.
+  // 20270413210000 (field loads candidate): keyed writers are not in generated live types yet.
   // Prune each entry once the generated types cover its current signature.
   'confirm_field_load',
   'add_to_field_load',
@@ -2989,7 +2987,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private load-add price-snapshot trigger called by load confirmation; API-role EXECUTE is revoked',
   _field_work_capture_prices:
     'private price-snapshot helper called within keyed work mutations; API-role EXECUTE is revoked',
-  // 20270410165000 field-load helpers: private writes run only under keyed public load RPCs;
+  // 20270413210000 field-load helpers: private writes run only under keyed public load RPCs;
   // each helper's API-role EXECUTE is revoked in the candidate migration.
   _field_load_create_revision:
     'private field-load revision writer called only inside keyed load mutation RPCs; every API-role EXECUTE is revoked',

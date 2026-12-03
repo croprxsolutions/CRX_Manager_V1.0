@@ -1,6 +1,6 @@
 # Known Issues — what is open today
 
-**Last verified:** 2026-12-01 for the live ledger only (latest live row `20261128193152`); KI-30 EPA numbers 2026-11-09; other evidence retains its stated dates. Triage 2026-11-22: see changelog.d.
+**Last verified:** 2026-12-03 for the live ledger only (latest live row `20261203142516`); KI-30 EPA numbers 2026-11-09; other evidence retains its stated dates. Triage 2026-11-22: see changelog.d.
 
 **WP-PM-3 local candidate source review: 2026-11-02.** WP-PM-3 (`20261103100000_product_active_guard`) was applied live 2026-11-02; KI-89–KI-91 closed 2026-11-08 and KI-92 closed 2026-11-10 (see the closed list).
 
@@ -38,57 +38,45 @@ archive. Do not re-fix something listed here as ACCEPTED without a new decision 
 
 ## Summary
 
-| Status (re-checked 2026-11-21) | Count |
+| Status (counted 2026-12-02) | Count |
 |---|---|
-| Open, partly open, check-first or waiting on a Mason decision (numbered entries; KI-201, KI-202 and KI-205 added 2026-11-22 from the [2026-11-22 staging rehearsal](../audits/2026-11-22-staging-rehearsal-issues.md)) | 86 |
-| Fixed on staging, waiting for the production release | 8 |
-| Accepted numbered entries in the area sections (the full accepted list is the "Accepted risks" table) | 10 |
-| Backlog or roadmap entries, not defects (KI-204 added 2026-11-22) | 4 |
-| Open items tracked only as GitHub issues or parked fixes (tables at the end of each area) | 59 |
-| Closed as FIXED (closed list below; 40 added 2026-11-21, 1 added 2026-11-22) | 66 |
+| Numbered entries still open, partly open, check-first or waiting on a Mason decision (0 BLOCKER, 9 HIGH, 36 MED, 25 LOW) | 70 |
+| Numbered entries fixed on staging, waiting for the production release (KI-187, KI-189, KI-191) | 3 |
+| Numbered entries released and live, waiting only on a deployed-screen retest (KI-199, KI-200, KI-203) | 3 |
+| Accepted numbered entries in the area sections (KI-02, KI-26, KI-36, KI-50, KI-120, KI-176, KI-177, KI-179, KI-180, KI-181; the full accepted list is the "Accepted risks" table) | 10 |
+| Backlog or roadmap entries, not defects (KI-204) | 1 |
+| Resolved or parked reference entries, not defects (KI-37, KI-40, KI-51) | 3 |
+| Open items tracked only as GitHub issues or parked fixes (tables at the end of each area; 1 HIGH, 8 MED, 13 LOW), plus 1 fixed on staging (#2065) | 22 open, 1 staged |
+| Closed as FIXED (numbered closed list below, items 1 to 105) | 105 |
+
+**2026-12-02 reconciliation:** pass 1 moved 18 numbered entries and 9 table rows to the closed list (items 69 to 94); pass 2 moved 9 more table rows, the release-pass rows (SOL-1 to SOL-20) and the SOL-21 to SOL-24 accepted risks (items 95 to 105). The 90 numbered entries above are counted from their own status lines (70 + 3 + 3 + 10 + 1 + 3).
 
 Fix first: see "Top 5" in [MASTER_FIX_PLAN.md](MASTER_FIX_PLAN.md).
 
 ## BLOCKER and HIGH at a glance (re-checked 2026-11-21; Sol un-park rounds added 2026-11-22; statuses re-checked 2026-11-23)
 
-There are 28 items: 2 BLOCKER and 26 HIGH (statuses re-checked against PRs merged to staging).
+The BLOCKER and HIGH table below is the current list (SOL-1 to SOL-12 rows were closed 2026-12-02, pass 2). Earlier snapshot of the 2026-11-21 totals, for context only:
 - 11 (SOL-1 to SOL-6, SOL-8 to SOL-12) are resolved: Mason chose to remove the staging-only release pass, and PR #2203 merged to staging 2026-11-22.
-- 7 are fixed on staging but not live yet (SOL-7, KI-129 payments part, KI-125, #2196, #2063, KI-199, KI-119).
-- 1 is resolved as disproved (KI-75, 2026-11-23).
-- 9 are open, partly open or check-first.
+- 6 of those 7 (SOL-7, KI-129 payments part, KI-125, #2196, #2063, KI-119) went live with release v0.2.0 (migrations applied 2026-11-28) and moved to the closed list on 2026-12-02; the 7th, KI-199, is released and applied live but waits on one deployed-screen check.
+- 1 is resolved as disproved (KI-75, 2026-11-23; moved to the closed list 2026-12-02).
+- The rest are open, partly open or check-first; the 2026-12-02 pass 2 counts are in the Summary table above.
 
 Each item's full entry is in its area section below. "Severity unsure" marks a rating that needs more checking. "Check first" means a credible report that reading the code could not settle.
 
 | Area | ID | Sev | Status | Impact | Owner |
 |---|---|---|---|---|---|
-| Guards and release | SOL-1 | BLOCKER | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The production merge gate could accept a local copy, instead of the live database record, as proof that a reviewed database change was applied. | None (closed) |
-| Guards and release | SOL-2 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A message that only mentioned a release, or added a condition or a future time, could count as Mason's go-ahead. | None (closed) |
-| Guards and release | SOL-3 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A go-ahead given for one release could cover a different release PR or another repository. | None (closed) |
-| Guards and release | SOL-4 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A new approval reset the 24-hour clock on older approvals. | None (closed) |
-| Guards and release | SOL-5 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A production merge could skip Taha's 4-hour review window. | None (closed) |
-| Guards and release | SOL-6 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A hotfix merged during a release could leave the release half-applied on the live database. | None (closed) |
-| Guards and release | SOL-8 | BLOCKER | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The merge guard runs a helper from the working folder without first confirming it was reviewed, and that helper can reach live database credentials. Fix: the guard only runs reviewed code. | None (closed) |
-| Guards and release | SOL-9 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The merge guard's check of a PR's database changes can miss one on a very large PR, or read the file list and the files from different versions. | None (closed) |
-| Guards and release | SOL-10 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | While a release is open, a hotfix's database change could go live while its app change is refused, leaving the two out of step. | None (closed) |
-| Guards and release | SOL-11 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The merge guard's 4-hour hold for Taha ends early once he comments, and does not keep honouring an explicit "hold". | None (closed) |
-| Guards and release | SOL-12 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A release-pass command naming an invalid PR number counts as approval for the open release. | None (closed) |
 | Guards and release | KI-48 | HIGH (severity unsure) | Open | Some protections around applying live database changes have known gaps; the live migration ledger is the backstop. | Mason decision |
-| Reports | SOL-7 | HIGH | Fixed on staging (#2201, merged 2026-11-22), not live | A broken or absurd order total would distort the commission in profit reports. | Agent (release) |
-| Reports | KI-129 (+#2195) | HIGH | Fixed on staging (count #2149, payments #2242; re-proved 2026-11-26), not live | Month-end close counts deleted payments and misses payments recorded through allocation sets, so a month can show $0 received. Fix: migration `20270224120000` (with the #2175 close re-check). | Lane B agent |
-| Reports | KI-125 | HIGH | Fixed on staging, not live | Profit reports showed a fake large loss because commission was counted on sales billed elsewhere. | Taha (release) |
-| Field applications | #2196 | HIGH | Fixed on staging (#2222, merged 2026-11-22), not live | A sales rep may still be able to delete a completed, billable job outside the screens, so it drops out of Unbilled Jobs. | Mason (field-app billing) |
-| Field applications | KI-185 | HIGH | Open | A job sprayed on 80 acres but planned at 100 bills for 100, and deducts stock for 100. | Mason (field-app billing) |
-| Field applications | KI-198 | HIGH | Open | The same shared-field job can bill different totals depending on which billing screen is used. | Mason (field-app billing) |
-| Field applications | #2061 | HIGH (severity unsure) | Check first | A job could be billed twice. | Mason (field-app billing) |
-| Field applications | #2063 | HIGH (severity unsure) | Fixed on staging (#2260, merged 2026-11-23 UTC), not live | A job could be billed twice: once on a blend invoice, then again on a split field invoice. | Mason (field-app billing) |
-| Field applications | KI-187 | HIGH | Open | One spray recorded through both a blend ticket and its job could deduct stock twice. Production has no blend tickets yet. | Mason (field-app billing) |
-| Orders and deliveries | KI-199 | HIGH | Fixed on staging, not live | Partial deliveries are overstated, and field drafts can go to the wrong grower. | Mason (field-app billing) |
-| Quotes and bookings | KI-190 | HIGH | Open | Two reps drawing from one booking can order at quantities or prices that neither of them saw. | Taha |
+| Field applications | KI-185 | HIGH | Open (re-checked 2026-12-02: still present) | A job sprayed on 80 acres but planned at 100 bills for 100, and deducts stock for 100. | Mason (field-app billing) |
+| Field applications | KI-198 | HIGH | Open (re-checked 2026-12-02: still present) | The same shared-field job can bill different totals depending on which billing screen is used. | Mason (field-app billing) |
+| Field applications | #2061 | HIGH (severity unsure) | Check first (part 1 fixed and live; part 2 not traced, re-checked 2026-12-02) | A job could be billed twice. | Mason (field-app billing) |
+| Field applications | KI-187 | HIGH | Fixed on staging (PR #2679), not released | One spray recorded through both a blend ticket and its job could deduct stock twice. Production has no blend tickets yet. | Mason (field-app billing) |
+| Orders and deliveries | KI-199 | HIGH | Released and live 2026-11-28; deployed-screen retest pending | Partial deliveries are overstated, and field drafts can go to the wrong grower. | Mason (field-app billing) |
+| Quotes and bookings | KI-190 | HIGH | Partly fixed: #2318 and #2645 live; #2764 (migration `20270319120000`) on staging only, not applied live | Two reps drawing from one booking can order at quantities or prices that neither of them saw. | Taha |
 | Orders and deliveries | KI-167 | HIGH (severity unsure) | Open | The office must fix a line's unit by hand before it can be re-delivered. No amounts change. | Taha |
 | Inventory | KI-168 | HIGH (severity unsure) | Open | That purchase cannot be used as an actual-cost basis. Nothing reads it yet because costing is parked. | Agent (unassigned) |
-| Payments | KI-75 | HIGH (severity unsure) | Resolved: disproved 2026-11-23 (two-session test; the key lock serializes it) | Applying a credit memo could clash with another action happening at the same moment. | None (closed) |
 | Permissions | KI-169 | HIGH | Open | Hiding Invoices or Record Payments from a person still lets them reach those actions in the database. | Taha |
-| Permissions | KI-119 | HIGH | Fixed on staging, not live | A person with Reports hidden can still pull report data. | Agent (release) |
+| Permissions | KI-73 | HIGH | Partly fixed | More places where a field-role user can still reach data or actions they should not. | Mason decision |
+| Guards and release | KI-49 | HIGH (per older record), mitigated | Open | Codex review tooling has known gaps; wiring a hook needs Mason's approval. | Mason decision |
 
 
 ---
@@ -96,6 +84,8 @@ Each item's full entry is in its area section below. "Severity unsure" marks a r
 ## Quotes and bookings
 
 ### KI-190 — Partial Order commits a booking's current terms, not the ones the rep reviewed
+
+> **Re-checked 2026-12-02: PARTIAL.** Live: PR #2318 (`20270225100000_partial_order_checks_booking_version`, applied live 2026-11-28, ledger `20261128173920`) makes Partial Order send `p_expected_row_version` to `draw_down_quote`, and PR #2645 (`20270309090000_job_draw_bumps_booking_version`, applied live 2026-11-28) makes job draws move the booking version. PR #2764's migration `20270319120000_order_draw_change_bumps_booking_version` was applied live 2026-12-03 (v0.2.2, ledger `20261203125923`); it covers the remaining order draw and change cases. Close this entry once those cases are proved on live.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · HIGH · Taha (to 2026-12-15) · plan W1-09 · #2181.
 
@@ -113,6 +103,8 @@ previous successful draw still replays under its original key and payload.
 
 ### KI-192 — A booking's "left to draw" dollars are wrong when its lines have different prices
 
+> **Re-checked 2026-12-02: still present.** The newest definition of `get_booking_settlement` is `20260702180000_layer2_rollover_settlement_job_aware.sql`; no later migration redefines it.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-01.
 
 **MED (display only) · OPEN · bookings · found 2026-11-17 (bookings flow audit D2), re-verified 2026-11-21 ([2026-11-21 audit verification](../audits/2026-11-21-quote-to-invoice-audit-verification.md)) · unassigned (Bookings Phase B)**
@@ -123,6 +115,8 @@ $400). Orders use the real line prices, so only the card is wrong. Fix: value th
 quantities and prices, as a Phase B line item.
 
 ### KI-193 — A duplicated or template quote can be emailed without being repriced or checked
+
+> **Re-checked 2026-12-02: still present.** The newest definition of `duplicate_quote` is `20261110160000_bind_money_inventory_replay_receipts_batch4c.sql`; no PR touches the email-readiness check.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-02 · #2182.
 
@@ -187,17 +181,6 @@ stock unit (`QUOTE_STOCK_UNIT_UNKNOWN`), so `save_quote` never reaches its 1-oz 
 dry check (4 live dry products use a liquid `oz` rate; KI-114, rates work), and the quote screen's own 1-oz fallback
 (quote screens are Taha's).
 
-### KI-201 — Quote Compare drops a line when the same product is on two sections
-
-> **Re-checked 2026-11-22 on staging `17a72d0ee`:** Open · MED · Taha (to 2026-12-15) · plan W2-52 · #2206. From the [2026-11-22 staging rehearsal](../audits/2026-11-22-staging-rehearsal-issues.md).
-
-**MED · OPEN (reproduced in two browsers; source-confirmed) · quotes · found 2026-11-22 (rehearsal CRXN-02) · unassigned (Taha's quote area until 2026-12-15) · GitHub #2206**
-Compare matches version lines by `product_id` only (`QuoteBuilder.tsx` ~L5861-5862), so the same product on two
-sections collapses into one row with no section label. Rehearsal: the unchanged $24.00 line vanished while the other
-showed $26.00 to $25.00. Saved versions, PDFs and totals ($50.00 and $49.00) were correct, so this is display only.
-Fix: match on saved line identity and show section names. Proof: change either line; both stay visible and the PDFs
-and totals still reconcile.
-
 ### Also open in this area (tracked as GitHub issues or parked fixes; plain-English detail in [the plan](MASTER_FIX_PLAN.md))
 
 | ID | Sev | Status | What goes wrong | Owner | Plan |
@@ -213,6 +196,8 @@ and totals still reconcile.
 
 ### KI-128 — Voiding or cancelling an order ignores its unposted, overdue and paid invoices
 
+> **Re-checked 2026-12-02: still present.** `_void_order_impl_20260714` is last defined in `20261021030000_void_order_governed_split_draft_claims.sql` (line 456, status IN ('draft','posted')); `_cancel_order_impl_20260714` is last defined in `20260714222000_return_credit_source_of_truth.sql`.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-04.
 
 **MED · OPEN · money/invoicing · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 3 #5) · unassigned**
@@ -222,6 +207,8 @@ orders live. Fix: add `unposted` to void's cancel branch and flag overdue/paid f
 Related: KI-102 (same function, stock side).
 
 ### KI-191 — Orders converted from a booking have no salesperson
+
+> **Re-checked 2026-12-02: fixed on staging (PR #2771), not released.** Migration `20270323130000_order_records_its_rep` is not in main and not live. The rule used is the quote's own rep, not the booking's salesperson. The screens follow on a separate branch.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-05.
 
@@ -235,11 +222,13 @@ guard refuses an order where a rep names a salesperson other than themselves (`2
 `20261027080400` ~L105-119), and a rep may convert another rep's booking. Rule needed: only the conversion functions may assign the salesperson taken from the locked booking; a rep still cannot name another salesperson by hand. Proof: cross-rep whole and partial
 conversion, with commission still following the booking split, and a rep naming another salesperson by hand is still refused.
 
-### KI-199 — Fixed on staging, waiting for the production release
+### KI-199 — Released and live, waiting on a deployed-screen retest
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** On staging, not live · HIGH · Mason (field-app billing) · plan R-08 · #2045, #2142, #2171, #2164.
 
-**HIGH until released · OPEN (fixed on staging, awaiting the production release) · deliveries / field-app billing · recorded 2026-11-21 ([2026-11-21 audit verification](../audits/2026-11-21-quote-to-invoice-audit-verification.md), audits 5 and 6) · release owner: Taha or Mason (release/next)**
+> **Re-checked 2026-12-02:** all three fixes are in `main` (release v0.2.0, 2026-11-28; #2045, #2142, #2171/#2164 ancestors of `origin/main`). Both migrations are applied live 2026-11-28: `20270203120000_inventory_edge_cases_1942` (ledger `20261128162548`) and `20270205100000_field_app_refuses_payer_change` (ledger `20261128163954`). Still open: the deployed-screen check described in the last paragraph (lose the create reply, recover the draft, change its payer); close this entry once someone has run it.
+
+**HIGH · OPEN (released and live 2026-11-28; deployed-screen retest pending) · deliveries / field-app billing · recorded 2026-11-21 ([2026-11-21 audit verification](../audits/2026-11-21-quote-to-invoice-audit-verification.md), audits 5 and 6) · release owner: Taha or Mason (release/next)**
 - **A stale partial-delivery form can overstate what shipped.** On production, a partial delivery missing one line's
   quantity delivers that line in full (`20261215110000` ~L1069-1073, reached through the KI-150 wrapper), which
   drives the stock deduction and the draft invoice. #2045 (`20270203120000_inventory_edge_cases_1942`) refuses it
@@ -284,6 +273,8 @@ and reading needs the file to be the delivery's recorded signature.
 
 ### KI-152 — Completing a delivery re-derives the status of an already-cancelled order
 
+> **Re-checked 2026-12-02: still present.** Staging `20270203120000_inventory_edge_cases_1942.sql:620` sets the order status without checking for a cancelled order.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Agent (unassigned) · plan W3-05.
 
 **LOW · OPEN · deliveries · found 2026-11-11 (PR #1805, live smoke fixes) · unassigned**
@@ -292,6 +283,8 @@ cancelled. The app cannot reach this today, because `cancel_order` cancels open 
 rule stops it. Fix: in a new migration, leave a cancelled order's status alone (or refuse the completion).
 
 ### KI-188 — Cancelling or voiding a follow-up delivery hides the still-owed quantity from Delivery Remainders
+
+> **Re-checked 2026-12-02: still present.** `20270407110000_cancel_remaining_releases_undelivered_only.sql` (staging only) touches remainders only in the close-remaining path (line 433), not cancel or void.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Agent (unassigned) · plan W2-07 · #2179 (open).
 
@@ -339,9 +332,11 @@ reopens it.
 
 ### KI-203 — Quick Delivery shows a dash for the unit of a product stocked in Gal
 
+> **Re-checked 2026-12-02:** PR #2213 (`f8ee14ee8`) is in `main` (release v0.2.0, 2026-11-28); only the deployed browser retest is still owed.
+
 > **Re-checked 2026-11-22:** Merged to staging in PR #2213 · fresh deployed browser check pending · plan W3-56 · GitHub #2208 closed. [Acceptance checks](../audits/2026-11-22-staging-workflows-follow-up.md)
 
-**LOW (clarity) · FIXED ON STAGING BRANCH (browser retest pending) · found 2026-11-22 · GitHub #2208**
+**LOW (clarity) · FIXED IN MAIN, released 2026-11-28 (browser retest pending) · found 2026-11-22 · GitHub #2208**
 The unit column shows the product's optional package size or a dash (`QuickDeliveryModal.tsx` ~L633), not the unit
 the line is sold in. A two-Gal entry priced $10.00 and the saved delivery, order and invoice all used Gal correctly.
 Fix: show the selected or implied sales unit before submit. Proof: a pack size and a converted unit on test records,
@@ -351,9 +346,7 @@ with visible quantity, saved units, stock and invoice reconciled.
 
 | ID | Sev | Status | What goes wrong | Owner | Plan |
 |---|---|---|---|---|---|
-| #2018 | LOW | On staging, not live | Drivers saw an empty Available deliveries card; the card now loads open deliveries through get_available_deliveries_for_driver (#2165, on staging). Issue closed. | Agent (unassigned) | R-16 |
-| #2097 | MED | Check first | Stock held for a grower could release early. The expiry job does skip quotes with quantity_drawn > 0, so the described gap was not reproduced. | Taha (to 2026-12-15) | W2-45 |
-| #2065 | MED | Fix in review | Closing short releases holds and purchasing demand. Mason's rule (2026-11-21): only the booking's rep or an admin closes it short (or as applied). Migration `20270317180000` (not on staging yet) adds that rule, and also refuses closing as applied while a spray job is scheduled or in progress (release #1990 Sol r54 HIGH 2). | Taha (to 2026-12-15) | D-01 |
+| #2065 | MED | Fixed on staging, not released | Closing short releases holds and purchasing demand. Mason's rule (2026-11-21): only the booking's rep or an admin closes it short (or as applied). Migration `20270317180000` (on staging, PR #2647 merged 2026-11-30; not in main and not live) adds that rule, and also refuses closing as applied while a spray job is scheduled or in progress (release #1990 Sol r54 HIGH 2). | Taha (to 2026-12-15) | D-01 |
 | #1960 | LOW | Check first | An old retried save may not get section ids back. | Taha (to 2026-12-15) | W3-50 |
 
 ---
@@ -366,18 +359,6 @@ with visible quantity, saved units, stock and invoice reconciled.
 
 **LOW · product UI · `20261107060000` — APPLIED LIVE 2026-11-04**
 If another admin locks rates while a product page is open, the page still offers rate edits; the save is refused by the database and the page then resets the rate fields to the saved values, so typed rate edits are lost. Other edits on the page save. Source: the WP-PM-11a-1 changelog note.
-
-### KI-103 — Bulk product import: a row with an unknown extra field previews "ready", then the save refuses the file
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Agent (unassigned) · plan W3-08.
-
-> **Fix in review (Lane E, 2026-11-22):** migration `20270224200000` makes the preview refuse the unknown field by name; closes once it is live.
-
-**LOW · OPEN, fix in review · products/import · found 2026-11-05 (Sol LOW on #1486)**
-`preview_product_import` ignores unknown top-level keys on a row, but `apply_product_setup` refuses them, so such a
-file previews "ready" and then the whole save is refused with nothing written. The screen never sends extra keys,
-and keys inside `insert` or `rates` are already refused by the preview. The Check File timeout first filed under
-this number is fixed and live (archive, 2026-11-05).
 
 ### KI-109 — Product Master follow-ups named in the Wave 2 report but never filed
 
@@ -403,6 +384,8 @@ this number is fixed and live (archive, 2026-11-05).
 ### KI-114 — Four kinds of old product rate data are wrong or have no rate basis
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Agent (unassigned) · plan W2-08 · #1958. Mason answered the label question 2026-11-21 (18 grams per acre); the remaining work is the data fix.
+> **Re-checked 2026-12-02:** the Piksi bullet is fixed: `20270303180000_piksi_mg_to_grams` (PR #2267) applied live 2026-11-28 (ledger `20261128192848`), and PR #64fa544b2 stops gram-stocked products offering MG in pickers. The other bullets were not re-checked.
+
 > **2026-11-22 — Piksi grams fix in review:** Mason: Piksi is grams everywhere, price unchanged. Migration `20270303180000_piksi_mg_to_grams` (not live yet) relabels every Piksi MG row to `g` with no number changed ([contract](../plans/2026-11-22-ki114-piksi-grams-CONTRACT.md)). The Piksi bullet below closes when it is live; the seed-treatment, liquid-unit and per-ton bullets stay open.
 
 **MED · OPEN, planned (RT-2/RT-3) · products/rates · found 2026-11-08 ([RT-1 build sheet](../plans/2026-11-08-product-RT1-BUILD-SHEET.md) section 1)**
@@ -455,6 +438,8 @@ margins above are not part of that answer.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Partly open · MED · Agent (unassigned) · plan W2-09.
 
+> **Re-checked 2026-12-02:** the database part `20270209160000_create_cycle_count_one_step` is applied live 2026-11-28 (ledger `20261128164125`, PR #2219), and the screen switch PR #2258 (`70755dfe6`, "start a count with one server step") is in `main`. Not re-verified: whether the direct count inserts were removed, so this stays PARTIAL until someone checks.
+
 **MED (latent) · PARTIAL (migration `20270119130000_one_open_count_per_stock_row` in main via release #1990; count creation still open) · inventory/counts · found 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md) C-6, C-14) · Claude**
 `_complete_cycle_count_impl` adds the stored `variance` to current on-hand, and nothing stops two open counts on one
 inventory row: no unique or partial index on `cycle_counts` or `cycle_count_items` (live-verified). Example: counts A
@@ -484,6 +469,8 @@ Repair step 5 (To-Do 0.17).
 
 ### KI-144 — A purchase order's vendor is free text, not a link to the vendor list
 
+> **Re-checked 2026-12-02: partly fixed.** The database link is live (PR #2248, `20270227120000_po_vendor_link`, ledger `20261128192801`). No purchase order screen or report reads `vendor_id` yet (`PurchaseOrderDetail.tsx`, `PurchaseOrders.tsx`).
+
 > **Fix in review (Lane E, 2026-11-22):** database part `20270227120000_po_vendor_link.sql` (link column for new POs, no
 > backfill (Mason: "drop old-po linking"), bill check by vendor id; Mason: "Keep original name"). Stays open until the screens and reports read the link.
 
@@ -493,37 +480,6 @@ Repair step 5 (To-Do 0.17).
 `purchase_orders.vendor` is text with no foreign key; vendor rename updates only products; Bulk PO Import suggests
 names from products. Live: 3 POs match no vendor (PO-2026-0030, PO-2026-0018, PO-2026-0020). Root of part of KI-143.
 Fix: add `vendor_id` set by `save_purchase_order`, keep the text as a snapshot; backfilling the 3 is To-Do decision 23.
-
-### KI-151 — Changing PO line costs is still checked against the ordered value
-
-> **Fixed on staging (#2266 merged 2026-11-23 UTC; awaiting the production release):** Mason chose "judge against what arrived" (DECISION_LOG 2026-11-22). Migration
-> `20270223100000_po_cost_cut_judged_against_received.sql` uses the KI-143 limit; applies after the KI-197 migration.
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Agent (unassigned) · plan W3-12.
-
-**LOW · OPEN · purchasing/payables · found 2026-11-11 (PR #1769 review) · unassigned**
-Since KI-143, vendor bills are checked against what arrived (capped at the ordered total). `set_purchase_order_item_costs`
-still compares billed amounts with the ordered value. Fix: decide whether it should follow the same rule.
-
-### KI-170 — Two admins changing a product's vendors at the same moment can show the wrong preferred vendor
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** On staging, not live · LOW · Claude · plan R-15 (fixed by #2185, 2026-11-22).
-
-**LOW · FIXED ON STAGING (Product Master Wave 2 piece 6; live with the next release) · products/purchasing · found 2026-11-20 (Sol 6.2 plan review, shared data loading pilot) · Claude**
-After an admin links a vendor, the Vendors section re-reads the product's vendors to learn which one is preferred.
-If that re-read failed, it fell back to "the vendor just made preferred, or the first vendor". If two admins linked the
-first vendor to the same product at the same moment, or one made V2 preferred just before the other made V1 preferred
-(Luna, 2026-11-20), that fallback could name the loser's vendor, and the product page mirrored that name into its form
-until a reload. The database always kept the true preferred vendor. Fix (screen only; Mason, 2026-11-21, after Sol
-found a new race in each of three rounds of patching the name in place): the page no longer copies a vendor name from
-the Vendors section at all. After any vendor link (or one whose answer was lost) it re-reads the whole product, whose
-vendor the database keeps right, and Save, New product and Add a size stay off until that read lands; a failed read
-locks editing until Reload Product succeeds. Vendor changes are off while the product has unsaved edits ("Save or
-discard your Product changes before changing vendors") or is saving or loading, so the re-read never discards typing.
-Proof: `ProductVendorsSection.test.tsx` (every link, and a failed one, asks for the re-read; controls off with the
-reason) and `ProductDetail.pricing-flow.test.tsx` (Save and copies off until the re-read lands, even from a callback
-held since the click; a failed re-read locks until Reload Product; unsaved edits lock vendor changes), plus the
-running local test app.
 
 ### KI-196 — Product search, package labels and the Chemical Summary disagree across screens
 
@@ -541,6 +497,8 @@ running local test app.
   a fallback for lines lacking an id.
 
 ### KI-197 — PO cost corrections can overwrite each other; "Most recent received PO" sorts by PO date
+
+> **Re-checked 2026-12-02: partly fixed.** The database part is live (PR #2244, `20270217120000_po_cost_expected_cost_check`, ledger `20261128165038`). No screen under `src/pages` or `src/components` sends `p_expected_cost` on main or staging, and the "Most recent received PO" label is still at `src/components/products/ProductPriceHistory.tsx:172`.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Agent (unassigned) · plan W3-15.
 
@@ -584,18 +542,15 @@ spelling on receipt.
 
 | ID | Sev | Status | What goes wrong | Owner | Plan |
 |---|---|---|---|---|---|
-| #2190 | MED | Open | Two deliveries completing at the same moment on the same products can make one fail and need a retry; nothing is saved wrongly. | Agent (unassigned) | W2-12 |
-| #2193 | MED | FIXED-ON-STAGING | If applied before the EPA batch, the one-time load commits with some ingredients missing their groups and never fills them later. Fixed: the live-apply tooling refuses the load until at least 90 of its 123 list rows match an active ingredient on live (shows the count). | Agent (Lane D) | W2-13 |
-| #2172 | LOW | Open | A very large batch (about 3,000 approvals) could make Confirm silently send nothing. Not reachable today (hundreds of rates). | Agent (unassigned) | W3-16 |
-| #2135 | LOW | Fixed on staging (#2224 merged 2026-11-22, `20270213100000`); awaiting the production release | Staff see an inflated short-stock count and get two warnings and two notifications; stock math is right. | Agent (unassigned) | W3-17 |
-| #1912 | LOW | On staging, not live | Retry keys with hidden characters are now refused. Issue can be closed once released. | Agent (unassigned) | R-13 |
-| #1829 | LOW | Check first | A confirmed rate approval could be lost if the reply is dropped and the user leaves. | Agent (unassigned) | W3-51 |
+| #2190 | MED | Open | Two deliveries completing at the same moment on the same products can make one fail and need a retry; nothing is saved wrongly. Re-checked 2026-12-02: still present (lock pass in `20270203120000_inventory_edge_cases_1942.sql` and staging `20270315140000_record_delivery_completion_notices.sql`); issue closed by triage 2026-11-24 as rare, no fixing PR. | Agent (unassigned) | W2-12 |
 
 ---
 
 ## Invoices, billing and returns
 
 ### KI-10 — Some live functions replayed a saved result matched on the retry key alone
+
+> **Re-checked 2026-12-02: still present.** `post_invoice_group` still replays on the key alone: staging `20270405130000_m8_office_role.sql:2868` calls `check_idempotency(key, 'post_invoice_group')`.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Partly open · MED · Taha (to 2026-12-15) · plan W2-14.
 
@@ -736,6 +691,8 @@ After 4e, only the accepted exceptions listed for batch 4c remain.
 
 ### KI-157 — Invoice PDFs print the product's current name, not the name it was sold under
 
+> **Re-checked 2026-12-02: still present** at `supabase/functions/_shared/pdf/invoicePdf.ts:99`.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-15 · #2183 (related).
 
 **MED · OPEN · money/documents · found 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md) C-2) · unassigned**
@@ -767,6 +724,8 @@ product line (delivery-first billing, by design). Fix: retire the function or do
 charges only.
 
 ### KI-189 — A return after a repriced invoice line credits the order price
+
+> **Re-checked 2026-12-02: fixed on staging, not released.** PR #2768 (A2, migration `20270409110000_return_credit_invoice_line`), PR #2719 (`20270409100000_return_tax_change_credit`) and PR #2782 (X9, `20270409120000_bill_rest_minus_returns`) are on staging only; none is in main or in the live ledger. They are held to ship together in v0.2.2.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-16 · #2180.
 
@@ -840,9 +799,11 @@ PO-2026-0030 sent and arrived on v21. See `CURRENT_STATE.md`, Recent production 
 
 ### KI-200 — Return approval: the confirmation opens underneath the return details
 
+> **Re-checked 2026-12-02:** PR #2210 (`ac41ebb35`) is in `main` (release v0.2.0, 2026-11-28); only the deployed browser retest is still owed.
+
 > **Re-checked 2026-11-22:** Merged to staging in PR #2210 · fresh deployed browser check pending · plan W2-51 · GitHub #2205 closed. [Acceptance checks](../audits/2026-11-22-staging-workflows-follow-up.md)
 
-**MED · FIXED ON STAGING BRANCH (browser retest pending) · found 2026-11-22 · GitHub #2205**
+**MED · FIXED IN MAIN, released 2026-11-28 (browser retest pending) · found 2026-11-22 · GitHub #2205**
 Opening a requested return and clicking Approve shows the Approve/Reject `ConfirmModal`, but it is rendered before
 the return-details `Modal` (`Returns.tsx` ~L1190 vs ~L1222), so the details window covers it and a normal click
 cannot reach it. Keyboard (Enter) still works and approved exactly once, with the expected single stock and credit
@@ -853,27 +814,17 @@ click, correct focus and Escape, exactly one approval, Approved after reload.
 
 | ID | Sev | Status | What goes wrong | Owner | Plan |
 |---|---|---|---|---|---|
-| #2091 | MED | Open | A race could refund tax the ledger records as zero, misstating month-end revenue. Pattern present; race not reproduced. | Taha (to 2026-12-15) | W2-19 |
 | #2082 | MED | Check first | A restricted-use line could re-save as non-restricted so the RUP sales record is skipped on posting. Setter file located; re-derivation not traced. | Taha (to 2026-12-15) | W2-46 |
 | #2073 | LOW | Check first | Invoice header may show the earlier customer. Live-unchanged per the issue; not traced. | Taha (to 2026-12-15) | W3-52 |
 | #2072 | LOW | Check first | During a staged apply a draft could briefly carry sales tax. Release-time concern, checkable only by a live post-apply query. | Taha (to 2026-12-15) | W3-53 |
 | #2069 | LOW | Partly open | A line could be priced in a different unit than the quote. The grower-share cost read now locks the product row (FOR SHARE); other reads in the save not checked. | Taha (to 2026-12-15) | W3-22 |
-| #2066 | MED | Check first | A return could be refused after the tax box changes. Detail withheld in issue; not traced. | Taha (to 2026-12-15) | W2-47 |
+| #2066 | MED | Check first | A return could be refused after the tax box changes. Detail withheld in issue; not traced. Re-checked 2026-12-02: the return tax-change migration `20270409100000_return_tax_change_credit` (PR #2719, same family as KI-189) is on staging only, not in main and not live; whether it closes this report was not traced. | Taha (to 2026-12-15) | W2-47 |
 | #2105 | MED | Check first | A posting could use a product with no sold unit. The save path already refuses it (FIELD_APP_UNIT_UNCONVERTIBLE); posting itself not checked. | Mason (field-app billing) | W2-48 |
 | #2104 | LOW | Partly open | Mostly done for the grower-share cost read; other product reads in the save not confirmed locked. | Taha (to 2026-12-15) | W3-23 |
 
 ---
 
 ## Payments and receivables
-
-### KI-207 — Payment History's day and month totals leave out checks entered on Prepay Credits
-
-**MED · FIXED ON BRANCH (PR #2438) · money/reporting · found 2026-11-25 (Sol review of PR #2438)**
-Payment History read Record Payments only (`allocation_sets`), so a check entered through Prepay Credits > New
-Check (`prepay_credits`) was missing from its Today / date-range total while Month-End Close counted it. Fixed:
-the totals, count and CSV export now include those checks, grouped one per check the way Month-End Close's
-`_month_payments_received` groups them; a line under the cards says how many (each is in the CSV export).
-Mason asked to fix it rather than log it (2026-11-25).
 
 ### KI-120 — Any rep can change a customer's payment terms and finance-charge settings
 
@@ -918,6 +869,8 @@ have run yet. Fix: label "Annual rate (%)" with helper text, and Mason confirms 
 
 ### KI-132 — Reminders and finance charges ignore money the customer already has on account
 
+> **Re-checked 2026-12-02: still present.** The newest `get_ar_reminder_candidates` definition is `20261204100000_ki18_batch1_chicago_today.sql`; no later migration changes it.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Mason decision · plan W3-24.
 
 **LOW · OPEN · money/AR · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 3 #10) · unassigned**
@@ -927,45 +880,14 @@ the `deleted_at` filter either way.
 
 ### KI-147 — Customer payment terms are free text and anything unrecognized becomes Net 30
 
+> **Re-checked 2026-12-02: still present.** `parse_payment_terms_days` is last defined in `20261120100000_field_invoice_due_date_follows_owner_terms.sql` and still defaults a value that is not "Net N" to 30.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Agent (unassigned) · plan W3-25.
 
 **LOW · OPEN · customers/AR · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 2 #6) · unassigned**
 `parse_payment_terms_days` returns 30 for "COD", "due_on_receipt" and similar; the customer screen's field is free
 text while invoices use presets. Every live value parses correctly today. Fix: the same preset list plus "Custom (N
 days)", and have `save_customer` refuse terms the parser would default.
-
-### KI-75 — Retry-key detail (extends KI-10, KI-11)
-
-> **Closed 2026-11-23 (disproved), Taha:** the credit-memo apply race cannot happen. `check_idempotency` takes
-> `pg_advisory_xact_lock('crx:idempotency:' || key)` before it reads (`20260714230000_gauntlet_core_guards`,
-> `20260716160000_fix_idempotency_committed_replay_guard`), so every call with one key waits for the first to commit.
-> Two-session test on a synthetic local database, session A holding its transaction open 6 s: the same key and same
-> arguments → B waits, then returns A's application id (one application, memo debited once); the same key with
-> another target → B is refused with `IDEMPOTENCY_ARGUMENT_MISMATCH` and the second invoice is untouched. Nothing
-> else in this entry is open.
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** Check first · HIGH · Taha (to 2026-12-15) · plan W1-13. The credit-memo apply race after the lock was not re-proven in this pass.
-
-**HIGH on money paths · OPEN · money**
-`transfer_invoice_to_job` and `update_field_app_invoice_billing` are now bound (batch 4a, `20261102180000`). Still
-open: the after-lock race in `apply_credit_memo_to_invoice`. Screen-side items, closed 2026-11-02 with KI-11 (same
-branch): JobDetail's reset-before-call defects are fixed. DeliveryDetail (edit, reassign, confirm, create invoice)
-and FieldStop (confirm) now keep a key per record or payload. Accepted with no change: the `PrepaymentManagerPanel`
-split-check modal, because batch 1 (`20261016060000`) binds `create_prepay_check_splits` on the server and the
-screen already resets only after a confirmed save. Also accepted: OrderDetail. `update_order_items` keeps one key
-per order, and a payload change is refused with a conflict dialog that reloads the order (by design).
-`price_order` already rotates its key when the payload hash changes. Cancel and split are per-order.
-
-### KI-202 — Payment History: expanding a payment's invoice allocation fails to load
-
-> **Re-checked 2026-11-22 on staging `17a72d0ee`:** Open · MED · Taha (to 2026-12-15) · plan W2-53 · #2207. From the [2026-11-22 staging rehearsal](../audits/2026-11-22-staging-rehearsal-issues.md).
-
-**MED · OPEN (reproduced on staging; source-confirmed) · payments/finance (display) · found 2026-11-22 (rehearsal CRXN-04) · unassigned (Taha's billing area) · GitHub #2207**
-The allocation read embeds `invoices ( invoice_number )` from `invoice_line_allocations` without naming which link to
-use (`PaymentHistory.tsx` ~L134-139). The table has two links to `invoices`, so the request is ambiguous and returns
-HTTP 300; the detail shows nothing. The $300.00 allocation itself was saved correctly. Fix: name the intended
-relationship in the embed. Proof: the exact fixture and one using the other link load, a failed load shows an error,
-and saved amounts and the customer balance are unchanged.
 
 ---
 
@@ -983,21 +905,6 @@ hold sub-cent values, adding the checks is Mason's call (LOW-MED); the old name-
 `trg_guard_recipient_name_reuse` is deliberately kept until all app versions send person IDs, so renaming someone
 can make old splits refuse to save (LOW-MED).
 
-### KI-125 — Bottom Line P&L and Monthly Summary subtract commissions on every booked order but count only CRX-invoiced revenue
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** On staging, not live · HIGH · Taha (to 2026-12-15) · plan R-09 · #2149.
-
-**HIGH · OPEN (fixed on staging, awaiting the production release: #2149 merged to staging 2026-11-22; `20270206110000` not in the live ledger 2026-11-21, re-verified in the [2026-11-21 audit verification](../audits/2026-11-21-quote-to-invoice-audit-verification.md)) · was: FIX IN REVIEW (Claude, `20270206110000_pnl_commission_share_billed.sql`, to staging; [contract](../plans/2026-11-21-pnl-month-end-report-fixes-CONTRACT.md)) · money/reports · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 3 #1)**
-Revenue counts posted/overdue/paid invoices by invoice date; commissions count every non-replaced commission by order
-date, invoiced or not. Most 2026 sales were billed in Chem Man, so net profit shows a six-figure loss that is not real
-(only 1 of 35 commissioned orders has a posted CRX invoice). Where: `_get_bottom_line_pnl_cost_impl_20261019` and
-`get_monthly_summary` (`20261106150000_fix_delivery_one_screen.sql`). Mason decided 2026-11-10 (To-Do decision 15,
-DECISION_LOG): count a commission only when its order has a CRX invoice in the period's revenue set. Refined 2026-11-13 (DECISION_LOG,
-"Split by share billed"): a partly billed order counts only the share of its commission matching the share billed in
-that period, so checking that an invoice exists is not enough. Fix on staging: an order's commission counts in each
-period by the share of its product sales billed on CRX sale invoices (cumulative, capped at 100%); a field application's
-commission counts when its field invoice is billed. A return credit does not take commission back yet (KI-184).
-
 ### KI-184 — Profit reports do not take commission back when product is returned
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-22 · #2149 (follow-up).
@@ -1012,42 +919,9 @@ existed when this was logged. Fix: measure the returned share on the same basis 
 discounted the same way), against what was billed rather than the capped total. It reads credit memos, which are
 invoice records: plan it with Taha (billing until 2026-12-15). Commission rows themselves are KI-13.
 
-### KI-126 — P&L and Monthly Summary would multiply application-fee cost by acres twice
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** On staging, not live · MED · Agent (unassigned) · plan R-11 · #2149.
-
-> **Re-checked 2026-11-26 on staging `e48d4a2d3`:** fixed on staging, not live. On a test database built from the staging migrations, 100 acres of fee at $200 total cost plus $30 of chemical cost show $230 cost of goods on both Month-End and the P&L (the old formula gave $20,030). [2026-11-26 proof](../audits/2026-11-26-report-bugs-ki126-129-130-proof.md).
-
-**MED (latent) · OPEN (fixed on staging with KI-125 (#2149; both reports use the fee-cost case, `20270206110000` get_monthly_summary ~L207 and the P&L cost function ~L249; awaiting the production release) · money/reports · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 1 #2)**
-Fee lines store cost already extended by acres, with quantity = acres; both reports compute `cost_cents x quantity`.
-100 acres at $2/acre cost would show $20,000 COGS instead of $200. Latent: every live application service costs $0
-today. Fix: use the `is_application_fee` case `save_invoice` already uses, plus a prover with a costed fee line.
-
-### KI-129 — Monthly Summary and the month-close summary show $0 payments and undercount invoices
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** Partly open · HIGH · Agent (unassigned) · plan W1-01 · #2149 (count part), #2195 (payments part). Invoice count fixed on staging (#2149). Payments received still totals the old payments table, counts deleted payments and misses allocation-set receipts (#2195, Sol on #2189), so a month paid through allocations can show $0 received.
-
-> **Re-checked 2026-11-26 on staging `e48d4a2d3`:** fixed on staging (count #2149, payments #2242), not live. Test month: payments received $2,090 on Month-End and the close receipt, matching the hand count (old formula $50 / $127 with a deleted payment); 4 invoices counted, including one paid and one overdue (old count 2). [2026-11-26 proof](../audits/2026-11-26-report-bugs-ki126-129-130-proof.md).
-
-> **2026-11-22:** payments part fixed on staging by #2242 (merged 2026-11-23 UTC, `20270224120000_month_close_payments_received_recheck.sql`, with #2175; awaiting the production release): Record Payment checks + prepayment checks (month entered, current amount) + live legacy payments; the close re-checks the reviewed figures.
-
-**MED · FIXED ON STAGING (invoice count #2149, payments received #2242; awaiting the production release) · money/reports · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 3 #6)**
-Both read the legacy `payments` table (0 rows; payments now live in `allocation_sets`), so the one July 2026 customer
-payment shows as $0. The close summary also counts only invoices still `posted`, missing ones since paid or overdue.
-Where: `get_monthly_summary` and `_close_accounting_period_replay_impl_20261015`. Fix: sum active payment
-`allocation_sets` (UNION the legacy table, as the statement does) and use posted/overdue/paid.
-
-### KI-130 — Monthly Summary's "AR balance" is always today's AR
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** On staging, not live · LOW · Agent (unassigned) · plan R-14 · #2149.
-
-> **Re-checked 2026-11-26 on staging `e48d4a2d3`:** fixed on staging by the label (screen says "Current AR (today)"), not live. The figure is still today's open receivables, by design: a true month-end balance cannot be rebuilt for a customer who has paid since (`get_ar_aging` as of a past date leaves those customers out), so reusing it would quietly under-report. AR as of a past date stays on the AR Aging tab. Showing month-end AR here would be a new feature and needs Mason's go-ahead. [2026-11-26 proof](../audits/2026-11-26-report-bugs-ki126-129-130-proof.md).
-
-**LOW · OPEN (fixed on staging with KI-125: #2149, screen label only, "Current AR (today)"; awaiting the production release) · money/reports · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 3 #7)**
-`get_monthly_summary.ar_balance_cents` has no date filter, so a past month shows today's receivables. The AR Aging tab
-has the real as-of figure. Fix: relabel "Current AR (today)" or reuse `get_ar_aging(p_period_end)`.
-
 ### KI-154 — A commission can be paid out before the customer has paid
+
+> **Re-checked 2026-12-02: mitigated, not fixed.** The commission-basis part is in main and live (M4 PR #2525, `20270308140000_commission_settles_on_posting`, ledger `20261128193022`). Commission payouts are also switched off until M16 (PR #2640, `20270309010000_commission_payouts_off_until_m16`, ledger `20261128193024`). The gap stays open until payouts are turned back on.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Mason decision · plan W2-23.
 
@@ -1065,14 +939,14 @@ same share. Fix later: enforce the payable rule, per sale and per paid share, in
 
 | ID | Sev | Status | What goes wrong | Owner | Plan |
 |---|---|---|---|---|---|
-| #2175 | MED | Open | Numbers can change between the admin's review and the click, and the close saves the new ones; the commission "reviewed" box is screen-only. | Agent (unassigned) | W2-24 |
-| SOL-7 | HIGH | Fixed on staging (#2201 merged 2026-11-22); awaiting the production release | A broken or absurd order total would distort the share-billed commission in profit reports. PR #2201 merged to staging 2026-11-22 (Sol round 3 clean; round 2 also required whole cents): New migration 20270208100000 refuses order totals that are not finite or are at or above the report's usable limit (1e15). | Mason decision (un-park) | R-07 |
 
 ---
 
 ## Field applications (jobs, blend tickets, field invoices)
 
 ### KI-111 — Field-acre billing: the real boundary-file import check is still owed
+
+> **Re-checked 2026-12-02:** bullet 4 (no undo of the last point) is fixed on staging by PR #2752, not in main. The other bullets remain.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Check first · MED · Mason decision · plan W2-49.
 
@@ -1086,6 +960,8 @@ same share. Fix later: enforce the payable rule, per sale and per paid share, in
 - The guided map-drawing tool has no "undo last point".
 
 ### KI-117 — A re-saved split-billed field-application invoice takes its product's current EPA number
+
+> **Re-checked 2026-12-02: still present.** The latest `_save_field_app_split_invoice_impl` body, `20270224130000_split_save_refuses_blend_billed_job.sql`, has no `epa_registration`.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Mason (field-app billing) · plan W3-28 · #2183 (related, KI-195).
 
@@ -1115,6 +991,8 @@ Fix it together with KI-157, where every invoice PDF reads the live product name
 
 ### KI-185 — Billing a finished job uses its planned acres, not the acres the applicator recorded
 
+> **Re-checked 2026-12-02: still present.** Main's `20270226150000_job_transfer_below_cost_whole_line.sql:349-354` and `:423` still bill `acres_to_treat`; staging's `20270318110000_job_invoice_split_cents.sql:230-235` and `:304` do the same. No fix on staging or main (GitHub #2176).
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · HIGH · Mason (field-app billing) · plan W1-03 · #2176.
 
 > **MUST DO (Mason, 2026-11-22).** Sol round 9 on #2247 re-found this on the transfer's saved-split path (`job_field_shares` x `acres_to_treat`, `20270226150000` ~L415). Mason skipped it for #2247 on the condition that this known issue (KI-185, GitHub #2176) is fixed next, in its own PR after #2247; it is no longer CAN-WAIT (To-Do 5.7). #2247 itself still bills planned acres.
@@ -1135,6 +1013,8 @@ checking each payer's own acres and per-acre fee, the stock ledger in the invent
 
 ### KI-186 — A job-transfer invoice drops carrier water and prints a whole charge as the unit price
 
+> **Re-checked 2026-12-02: still present.** No transfer, blend or split migration mentions `diluent_rate_gpa` or `carrier_rate_gpa`; no fixing PR found.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Mason (field-app billing) · plan W2-25 · #2177.
 
 **MED · OPEN (source-confirmed; PDF not rendered) · field-app billing/documents · found 2026-11-21 ([2026-11-21 audit verification](../audits/2026-11-21-quote-to-invoice-audit-verification.md), audits 6 and 7) · Mason (field-app billing) · GitHub #2177**
@@ -1154,26 +1034,9 @@ per-line split (`20270129171000` ~L1980-1999); store or print the real per-unit
 price, and tie the confirmation to the server's grouping rule. Proof per included origin: stored rate, rate-times-acres
 total, billed unit and unit price, unchanged charge, both grouping configurations, and the rendered customer PDF.
 
-### KI-195 — The Chemical Application Report prints today's EPA number, not the job's saved one
-
-> **2026-11-23:** Fix in review (PR to staging; migration `20270225193000` not yet applied) · MED · plan W2-26 · #2183. The four printouts read `job_product_epa`; REI/PHI sources are unchanged; see `docs/changelog.d/2026-11-23-ki195-printouts-kept-epa.md`. The description below is the state before this fix.
-
-**MED · OPEN (source-confirmed) · restricted-use/regulatory records · found 2026-11-21 ([2026-11-21 audit verification](../audits/2026-11-21-quote-to-invoice-audit-verification.md), audit 1) · unassigned · GitHub #2183**
-Sprayed jobs keep their EPA number in `job_product_epa` (`20261204120000` ~L143-152), including an explicit unknown,
-but nothing in `src/` reads it: the Chemical Application Report reads `products.epa_registration`
-(`chemicalApplicationReportFetch.ts` ~L125-135) and the WPS notice reads the catalog too (`JobDetail.tsx` ~L951-997).
-The applicator sheet prints no EPA column (`applicatorSheetPdf.ts` ~L239-260). The sent proof fetches the catalog
-EPA (`20260630160000` ~L170-175) but the email drops it (`proofNotification.ts` ~L335-339, ~L430-444). The snapshot stores no product name, so
-the live name on the report (~L179-194) is a separate question. DECISION_LOG (~L1334-1338) promised a printout
-follow-up; it was never tracked. After a catalog correction a regenerated report can disagree with the job record.
-Live (audit aggregate, not re-run): the one eligible snapshot matches the catalog today. Fix: the report, WPS notice and
-sent proof print the saved value, and the applicator sheet gains an EPA column showing it. Proof for each of the four:
-a corrected catalog number keeps the saved one, an explicit unknown prints as unknown, and an older job marked
-"not recorded" by the backfill (`20261204120000` ~L23-38, ~L326-339) prints as not recorded with no catalog fallback.
-The unlocked-job case applies only to outputs reachable before completion (the sent proof needs a completed job): an
-unlocked job (which still uses the catalog, `20261204120000` ~L143-153). With KI-157 and KI-117.
-
 ### KI-198 — Shared-field job billing: Transfer and per-line Split Billing price the same work differently
+
+> **Re-checked 2026-12-02: still present.** No fixing PR found on staging or main.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · HIGH · Mason (field-app billing) · plan W1-04. Rule decided 2026-11-21 (decision 31); build still needed before Transfer or office auto-draft bills shared fields.
 
@@ -1188,6 +1051,8 @@ covers split and blend bills, and the old transfer screens are for testing only 
 shown. Decided 2026-11-21: Transfer and office auto-draft follow the per-grower rule (decision 31); build before field billing goes live.
 
 ### KI-32 — Scale limits: some lists and pickers are still row-capped
+
+> **Re-checked 2026-12-02: Dispatch Board cap still present** at `src/pages/DispatchBoard.tsx:133` and `:165-169` (500 rows).
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Partly open · MED · Mason (field-app billing) · plan W2-27 · #1497. Only the Dispatch Board 500-job cap remains; KI-28 (which it waited on) is fixed.
 
@@ -1208,6 +1073,8 @@ in the local test copy with 1,053 products and 26 customers. The blend-ticket sc
 product 1,001 and beyond (2026-11-08; live only once the function is redeployed, which needs Mason's approval).
 
 ### KI-187 — A blend ticket's app record and its linked job's completion can each take the stock
+
+> **Re-checked 2026-12-02: fixed on staging (PR #2679, merged 2026-12-01), not released.** Migration `20270410150000_job_ticket_stock_count_once` is not in main and not in the live ledger. Keep open until it is released and applied.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · HIGH · Mason (field-app billing) · plan W1-07 · #2178 (open).
 >
@@ -1292,12 +1159,8 @@ single-to-group edit, soft-deleted group members.
 | ID | Sev | Status | What goes wrong | Owner | Plan |
 |---|---|---|---|---|---|
 | #2145 | LOW | Open | Two people editing jobs on the same booking at once can have one save refused (retry works); user deactivation can lag a moment. | Mason (field-app billing) | W3-31 |
-| #2196 | HIGH | Fixed on staging (#2222 merged 2026-11-22, `20270210110000`); awaiting the production release | A sales rep may still be able to delete a completed (billable) job through a direct table path, so it could drop out of Unbilled Jobs. | Mason (field-app billing) | W1-02 |
-| #2188 | LOW | Open | An old link to a deleted job shows it as Scheduled with Cancel/Start buttons (database still refuses changes). | Mason (field-app billing) | W3-32 |
 | #2141 | LOW | Open | A job-made group draft could be cancelled leaving the job pointing at a cancelled invoice. Live has none today. | Mason (field-app billing) | W3-33 |
-| #2064 | MED | On staging, not live | A rep can now save an included grower-share chemical only if the per-acre price covers cost; otherwise an admin is needed. Not on main yet. | Mason (field-app billing) | R-12 |
-| #2063 | HIGH | Fixed on staging (#2260 merged 2026-11-23 UTC, `20270224130000`); awaiting the production release | A job could be billed twice (blend invoice then split field invoice). Live data not checked. | Mason (field-app billing) | W1-06 |
-| #2061 | HIGH | Check first | A job could be billed a second time. Issue says live-unchanged; not traced. | Mason (field-app billing) | W1-05 |
+| #2061 | HIGH | Check first | A job could be billed a second time. Issue says live-unchanged; not traced. Re-checked 2026-12-02: part 1 (a soft-deleted blend ticket with a live invoice) is blocked in main and live (`20270226150000_job_transfer_below_cost_whole_line.sql:340-343`, ledger `20261128191614`; `20270303100000_job_invoice_kept_epa`, ledger `20261128192844`). Part 2 (the snapshot isolation case) was not traced. Staging adds PR #2785 (`20270409190000_invoiced_job_keeps_its_tickets`, not live). | Mason (field-app billing) | W1-05 |
 | #1933 | MED | Check first | Some units cannot convert, so an application line may refuse or misprice. | Mason (field-app billing) | W2-50 |
 | #1926 | LOW | Check first | A very small application could bill as zero. | Mason (field-app billing) | W3-54 |
 
@@ -1394,23 +1257,6 @@ real quantity in the sold unit, so the ordinary check judges it exactly; a unit 
   They need `extensions` for PostGIS. DOCUMENTED 2026-11-05 (Mason): `docs/workflows/RLS_SECURITY_GUIDE.md`
   records the PostGIS exception; live has sixteen (these twelve plus four internal helpers). No function changed — CLOSED.
 
-### KI-119 — Settings → Page Access hides screens but the database does not enforce it
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** On staging, not live · HIGH · Agent (unassigned) · plan R-10.
-
-**HIGH · REPORTS PART FIXED ON STAGING (PR #2051 merged to staging 2026-11-21, `20270201100000_page_access_locks_reports.sql`; awaiting the production release) · security · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 3 #2)**
-Page Access (`denied_pages`) is checked only by the screen router. Mason decided 2026-11-19 (To-Do decision 16) that
-it is a real security control: scope "actions + reports", reports now and money later. The fix makes the database
-refuse Reports Library and Sales Reports data to a person with that page hidden (including the commission rows the
-Reports Library shows, and the one-customer year-end summary when Customers is hidden too: Mason,
-2026-11-21), and limits the four logbook reports to admins and sales reps (Mason, 2026-11-19). Contract:
-[2026-11-19-ki119-page-access-lock-CONTRACT.md](../plans/2026-11-19-ki119-page-access-lock-CONTRACT.md); proof:
-`scripts/smoke/prove-page-access-locks-reports-real-schema.mjs`. The invoice and payment actions are KI-169. Known
-limit (Mason's scope): a person with reports hidden still sees the order and invoice rows on the screens they keep.
-Also accepted (Mason, 2026-11-21, Sol round 5): the Posted Applications and Price List tabs read the same records as
-the Record Book and Products pages, so they are not locked when those pages are hidden too; revisit when those pages
-get their own lock. Exploit-level detail is held privately until the fix is live.
-
 ### KI-169 — Page Access does not yet lock the invoice and payment actions
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · HIGH · Taha (to 2026-12-15) · plan W1-08. Mason 2026-11-19: real lock; reports now (KI-119, on staging), money actions after 2026-12-15.
@@ -1437,23 +1283,14 @@ naming the admin before the password changes (no row, no reset). Redeploy of the
 
 ### KI-149 — Crop Programs and job print defaults let reps edit but only admins can save
 
+> **Re-checked 2026-12-02: PARTIAL.** Both screen halves are fixed in main: PR #2636 gates Crop Programs New, Edit and Duplicate to admins (`src/pages/CropPrograms.tsx` lines 91, 344, 360, 412, 471), and `src/components/jobs/PrintOptionsDialog.tsx:131-136` shows "Save as default" to admins only. What remains is two admins overwriting one settings record.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Mason decision · plan W3-36.
 
 **LOW · OPEN · settings · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 2 #9) · unassigned**
 `CropPrograms.tsx` shows New/Edit/Duplicate to reps but saves to `app_settings`, which only admins may write, so a rep's
 work is lost on Save; `PrintOptionsDialog.tsx` "Save default" has the same mismatch. Two admins editing programs at once
 overwrite each other (one settings record). Fix depends on who owns crop programs (To-Do decision 25).
-
-### KI-182 — The Purchase Orders screen uses guessable retry codes
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Agent (unassigned) · plan W2-31 · #2047.
-> **2026-11-22:** FIXED-ON-STAGING once branch `fix/ki182-po-random-retry-codes` merges: the bulk Cancel on the Purchase Orders list now sends one random code per PO (shared `useIdempotencyKey`), reused only for a retry of that PO's cancel. The PO detail page already used random codes.
-
-**MED · OPEN · purchasing · found 2026-11-21 (Sol round 9, #2047) · unassigned**
-Every app action shares one table of retry codes (idempotency keys). The PO screen builds its cancel code from the user
-and order, so a staff member who knew it could use it first in any other action and block that cancel for 24 hours.
-Mason accepted the #2047 finding (2026-11-21) because every existing action already allows this. Fix: give the PO
-screen random retry codes, as the other screens use.
 
 ### KI-73 — More field-access holes (extends KI-01; To-Do row 11.4, plus row 11.7)
 
@@ -1480,7 +1317,6 @@ Commission amount plus rate can reveal a rep's profit, and Quick Receive reveals
 
 | ID | Sev | Status | What goes wrong | Owner | Plan |
 |---|---|---|---|---|---|
-| #2162 | MED | Open | Drivers can still read full farm records directly, more than Mason wants them to see; planned for after step 1 is live. | Agent (unassigned) | W2-33 |
 
 ---
 
@@ -1581,9 +1417,6 @@ Close each gap after a case proves it or it moves to its own issue. To-Do 16.12.
 
 | ID | Sev | Status | What goes wrong | Owner | Plan |
 |---|---|---|---|---|---|
-| #2197 | MED | FIXED-ON-STAGING | Staff are told to reactivate a customer before new orders, but the screen offers no way, so it must be done outside the app. Fixed: an admin or sales rep now sees a Reactivate button (with a confirm) on an inactive customer's page. | Agent (Lane D) | W2-35 |
-| #2089 | MED | Open | A customer could be deactivated while an invoice posts, leaving a balance on an inactive customer. | Taha (to 2026-12-15) | W2-36 |
-| #2016 | LOW | Open | "1,200" in an unquoted CSV can save as 1 corn acre and 200 soybean acres. | Agent (unassigned) | W3-38 |
 
 ---
 
@@ -1641,6 +1474,8 @@ authenticate proof contents. CodeRabbit's backstop was removed 2026-10-19, which
 
 ### KI-47 — Hook bypasses that remain
 
+> **Re-checked 2026-12-02:** `.claude/hooks/autopilot-lib.mjs` and `.claude/hooks/env-guard.mjs` have no commits since 2026-11-21, so the status stands for the parts that name them. Other hook files named here were not re-verified.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Agent (unassigned) · plan W2-39 · #530 (partial fix).
 
 **MED/LOW · mixed · tooling-guards · unassigned**
@@ -1661,6 +1496,8 @@ authenticate proof contents. CodeRabbit's backstop was removed 2026-10-19, which
   superseded by Mason's "fewer prompts" direction (#956, #974); needs a decision to close or cut down. LOW.
 
 ### KI-48 — Migration-apply protections and checks with known holes
+
+> **Re-checked 2026-12-02: not re-verified.** `migration-apply-lib.mjs` has changed since 2026-11-21, so the line references below (956-975) no longer point at the same code. Status left as written.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · HIGH · Mason decision · plan W1-12 · #364 (closed).
 
@@ -1700,6 +1537,8 @@ protected-file list are separate checks; scripts outside that list do not gain i
 
 ### KI-50 — Cloud (web/mobile) sessions cannot push or back up memory
 
+> **Re-checked 2026-12-02:** `scripts/backup-claude-memory.mjs` has no commits since 2026-11-21; status stands.
+
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Accepted · MED · Mason decision.
 
 **MED · ACCEPTED · tooling-guards · Mason (2026-08-04: leave as is)**
@@ -1707,6 +1546,8 @@ A credential proxy rewrites git addresses and the guards refuse (safe failure); 
 tools. `scripts/backup-claude-memory.mjs:476` refuses the same way.
 
 ### KI-51 — Supplier-pricing Phase 3C containment and time-bombs
+
+> **Re-checked 2026-12-02:** unchanged. `MAX_HISTORY_COMMITS = 4_096` is still at `scripts/check-supplier-pricing-phase3-private-artifacts.mjs:29`; PR #2877 changed the file-ID check, not the cap.
 
 > **Re-checked 2026-11-22 on staging `f8ee14ee8`:** Resolved for new-branch pushes · LOW · plan W2-41.
 
@@ -1750,24 +1591,9 @@ such as `get_quote_versions`), so the typecheck fails, and it adds about 60 live
 moves two `rpcContracts.test.ts` classifications. Records PRs add only the entries their migration changes, compared
 against a live generation.
 
-### KI-84 — The split-billing backfill smoke chain fails on current `main`
-
-> **Re-checked 2026-11-22 on staging `045464a22`:** Resolved · LOW · plan W3-40 · #1110.
-
-**LOW · RESOLVED 2026-11-22 · tooling/smoke**
-`scripts/smoke/smoke-backfill-refuse-split-billing.sql` reaches `SMOKE_PASS_ROLLBACK` on a database built from the
-baseline plus every migration (338 replayed, through `20270213100000`). Earlier repairs (#1523, #1524, #2057) already
-completed the delivery under the `crx.delivery_completion_evidence` marker that 20261022075000 requires, used the
-versioned `post_invoice_group` call and the split claim, and gave test products a form and sold unit, so the chain
-itself needed no further edit. It cannot run on the catalog just before 20261006200000 (it stops on the later
-split-claim rule). With 20261006200000's refusal reverted in a scratch database only (CHECK dropped, wrapper type
-refusal removed) it fails first on `create_split_invoices_from_order created field_application invoices from an
-order`, its CRX-LIFE-001 assertion. `prove-order-invoice-type-gate-real-schema.mjs` runs on that old catalog, so
-#2234 gives it the frozen copy `scripts/smoke/fixtures/backfill-refuse-split-billing-candidate-era.sql` (the chain as of
-`342135561`); `prove-quote-customer-row-version-real-schema.mjs` and four other provers already pull their
-candidate-era form from git.
-
 ### KI-96 — Unused code and copied helpers make every change slower
+
+> **Re-checked 2026-12-02:** `src/lib/offlineSync.ts` has no commits since 2026-11-21; status stands.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Partly open · LOW · Agent (unassigned) · plan W3-41.
 
@@ -1802,21 +1628,9 @@ its own and reads such variables: of 19 real refusals on 2026-11-05, 6 pass and 
 on 2026-11-05 because that narrowing kept leaking the same class of hole; the branch is kept for its pinned test
 cases only. Workaround: run a delete or cleanup as its own command, not in one that `cd`s into a worktree.
 
-### KI-113 — The customer-document byte-boundary prover is out of date
-
-> **Re-checked 2026-11-22 on staging `f8ee14ee8`:** Resolved (after phase) · LOW · plan W3-43 · #1698, #1663, #635.
-
-**LOW · RESOLVED 2026-11-22 · tooling-tests**
-`scripts/smoke/prove-customer-document-bytes-server-only.mjs --phase=after` runs again on today's full migration
-chain and today's unmodified `customer-document-files` function: `node scripts/local-app/doc-bytes.mjs rebuild`
-(a third, separate local stack) then `node scripts/smoke/run-customer-document-bytes-proof.mjs` (30/30 checks;
-`--negative-control` re-adds a browser read policy on the bucket and 4 checks fail, so the boundary is still
-tested). Three assertions follow later decisions: any active rep may work any customer (20261013220000), and an
-admin can still download a removed document (KI-07); a rep is still refused after removal and a driver is refused.
-Still not covered: `--phase=before` (the original hole) needs the chain stopped before 20260914100700 and is kept
-as historical; the function runs under host Deno, not the Edge Runtime container.
-
 ### KI-115 — Many screens send database errors to Sentry as "[object Object]"
+
+> **Re-checked 2026-12-02: still present.** 40 uses of `new Error(String(` remain in 9 non-test screen, hook and component files under `src` (plus the helper `src/lib/sentryError.ts`). `src/pages/OrderDetail.tsx` and `src/pages/QuoteBuilder.tsx` have no `toSentryError` use.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Partly open · LOW · Agent (unassigned) · plan W3-44 · #1748, #1751, #1771, #1730, #1764.
 
@@ -1834,38 +1648,6 @@ event (Mason, 2026-11-10, DECISION_LOG): Sentry gets the error type and title, s
 the user id, breadcrumb categories and path-only urls. The title is the only free text, and tokens are removed whole
 before figures are blanked. Extra, other contexts, request query, headers and cookies, the serialized copy and breadcrumb
 messages and data are never sent, for errors and performance samples alike (checked against a local Sentry stand-in).
-
-### KI-164 — Stock and pricing proofs that cannot run, and a stale cost-review record
-
-> **Re-checked 2026-11-21 on staging `3a9694685`:** Partly open · LOW · Agent (unassigned) · plan W3-45.
-
-**LOW (proof) · FIXED 2026-11-23 · tooling · found 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md), Codex audit) · unassigned**
-**2026-11-16 (repair step 6):**
-- All four proofs below run to PASS again: the undo prover replays the whole chain, the three provers refuse only a
-  later file that redefines what they rely on, and the pricing proof uses the current cost-change form.
-- The 5 `cost-exposure-review` hashes were re-keyed after a live re-read. The only changed function their chains
-  reach is `_enqueue_delivery_receipt`, which reads no cost.
-
-**2026-11-23 (repair step 6 finished):**
-- The KI-159 sweep (`scripts/db-invariant-sweeps/predicates/stock-matches-history.sql`, PR #1897) ran read-only on
-  production: PASS, 0 rows.
-- `src/lib/productMasterRepairGuards.test.ts` pins each fixed step in its newest migration (KI-156, KI-158, KI-160,
-  KI-161, KI-162) and checks that the sweep and the browser check read every history type the same way (KI-159).
-  Each case was shown failing with its fix undone. KI-157 is still open, so it has none.
-- Not part of this item: the same live run flags `cost-exposure-review` (31), `actor-forgery` (5) and
-  `actor-forgery-fin-audit` (1) on functions changed since their review keys were taken.
-
-Several proofs did not complete on 2026-11-13, so those workflows are not certified:
-- The full undo prover stops rebuilding at `20261217100000_job_access_ends_with_the_job.sql` (`JOB_ACCESS_BASELINE_DRIFT`).
-- The cycle-count, tote-fill and PO close-short provers refuse newer dependent migrations before their scenarios.
-- The pricing browser proof fails on an ambiguous Password locator, then on a removed Change Note field.
-
-The live `cost-exposure-review` predicate fails on 5 changed signatures (`complete_delivery`,
-`start_and_complete_delivery`, `create_invoice_from_order`, `create_split_invoices_from_order`,
-`process_offline_action`). A manual check by both reviewers found no cost leak; the review hashes are stale.
-Stock-vs-history is checked only in the browser integrity report and a one-off script, not by the database sweep
-(KI-159). No tests covered KI-156 to KI-162 (2026-11-13). Fix: repair the fixtures alongside each repair step, refresh the review
-hashes, and add each step's regression test. Repair step 6 (To-Do 0.17).
 
 ### KI-78 — Tooling and guard details (extends KI-04, KI-46, KI-47, KI-48, KI-49, KI-50, KI-65, KI-68)
 
@@ -1915,25 +1697,6 @@ hashes, and add each step's regression test. Repair step 6 (To-Do 0.17).
 | #2192 | MED | Open | A hidden "Fixes #n" in a PR description can close an issue nobody meant to close. Taha merges .github changes. | Agent (unassigned) | W2-44 |
 | #2194 | LOW | Open | If the same grants are stored in a different order the migration aborts safely and stops the release apply until re-checked. Severity lowered from MED: fails safe, no data touched. | Agent (unassigned) | W3-46 |
 | #1950 | LOW | Check first | Two agents could land at once if the lock wait times out. | Agent (unassigned) | W3-55 |
-| SOL-8 | BLOCKER | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The merge guard runs a helper from the working folder without first confirming it was reviewed, and that helper can reach live database credentials. Fix: the guard only runs reviewed code. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-01 |
-| SOL-9 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The merge guard's check of a PR's database changes can miss one on a very large PR, or read the file list and the files from different versions. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-02 |
-| SOL-10 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | While a release is open, a hotfix's database change could go live while its app change is refused, leaving the two out of step. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-03 |
-| SOL-11 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The merge guard's 4-hour hold for Taha ends early once he comments, and does not keep honouring an explicit "hold". (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-04 |
-| SOL-12 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A release-pass command naming an invalid PR number counts as approval for the open release. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-05 |
-| SOL-13 | MED | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The guard's SQL comparison treats two slightly different texts (a line-ending edge case) as the same. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-06 |
-| SOL-14 | MED | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A mistaken release command for a hotfix number blocks the later correct hotfix command. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-07 |
-| SOL-15 | MED | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | Checking many database files one by one can use up the guard's time budget and refuse a valid merge. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-08 |
-| SOL-16 | MED | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A command sent with no PR number can attach to a release PR opened just after it was sent. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-09 |
-| SOL-17 | MED | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A pass records only a PR number, not the repository, and the guard accepts both the old and new repository names. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-10 |
-| SOL-18 | LOW | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | An eleventh pass within 24 hours silently drops the oldest one early. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-11 |
-| SOL-19 | LOW | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The lookup for the open release reads only the first 100 open PRs. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-12 |
-| SOL-20 | LOW | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A slow GitHub answer can use up the prompt hook's whole time limit. (Sol round 2 on the local guard branch, 2026-11-22, not pushed; the release pass is on staging only.) | None (closed) | R2-13 |
-| SOL-1 | BLOCKER | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | The production merge gate could accept a local snapshot, not the live database record, as proof a reviewed migration was applied. Partly fixed locally (round 2 found new holes, SOL-8 to SOL-20; Mason chose to remove the pass, which was on staging only: PR #2203): The gate now compares the live ledger SQL with the PR's migration file. | Mason decision (un-park) | R-01 |
-| SOL-2 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A message that only mentioned a release, or set a condition or a future time, could count as Mason's go-ahead. Partly fixed locally (round 2 found new holes, SOL-8 to SOL-20; Mason chose to remove the pass, which was on staging only: PR #2203): Only a message that is the bare command grants a pass. | Mason decision (un-park) | R-02 |
-| SOL-3 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A go-ahead given for one release could cover a different release PR or another repository. Partly fixed locally (round 2 found new holes, SOL-8 to SOL-20; Mason chose to remove the pass, which was on staging only: PR #2203): The pass is pinned to the release PR open at that moment, in this repository only. | Mason decision (un-park) | R-03 |
-| SOL-4 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A new approval refreshed the time limit on older approvals. Partly fixed locally (round 2 found new holes, SOL-8 to SOL-20; Mason chose to remove the pass, which was on staging only: PR #2203): Each grant keeps its own 24 hours. | Mason decision (un-park) | R-04 |
-| SOL-5 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | Taha could lose his review window on a production merge. Partly fixed locally (round 2 found new holes, SOL-8 to SOL-20; Mason chose to remove the pass, which was on staging only: PR #2203): Pass-backed merges into main still wait out the hold. | Mason decision (un-park) | R-05 |
-| SOL-6 | HIGH | Resolved: release pass removed (PR #2203 merged to staging 2026-11-22) | A release could be left half-applied on the live database. Partly fixed locally (round 2 found new holes, SOL-8 to SOL-20; Mason chose to remove the pass, which was on staging only: PR #2203): Pass-backed hotfixes are refused while a release PR is open. | Mason decision (un-park) | R-06 |
 
 ---
 
@@ -1959,10 +1722,6 @@ hashes, and add each step's regression test. Repair step 6 (To-Do 0.17).
 | KI-80 | A job line priced from a product's tier price is not re-checked when that tier price is later removed or the customer's tier changes; it is re-checked (`job_chemicals_price_required`, #1060) only when the line is next edited | Mason declined the re-check (2026-10-23, #1060 follow-up): rare case |
 | KI-104 | Invoice email: the invoice page's Email button does not recognise a send made before 2026-11-05 under the old clock-based retry key, so it can send an unchanged invoice once more. The bulk Email on the Invoices list also checks the email log (a key that starts with the server-written `invoice:invoice:<id>:` prefix, to the same address, since the invoice last changed), so it skips those. A bulk skip does not see a bill-to correction made without changing the invoice; the invoice page's Email sends it. From then on the shared record key (invoice, its last change, the address and bill-to) stops repeats exactly | Mason, option A, 2026-11-05, narrowed by option A2 (To-Do 9.6): the email service change that would catch every old send was not approved |
 | KI-106 | RUP sales register: an active admin can still add a row to `rup_sales_records` directly (the `rup_sales_insert` policy, older than KI-18). Such a row gets only the posted-invoice check; the sale-date, season and license checks run only in `generate_rup_sales_records`, which is the only path the app uses | ACCEPTED (Mason 2026-11-07): the register is low-importance; no extra guard wanted (Sol finding on PR #1579) |
-| SOL-21 | Adding the #2201 order-total check briefly locks the orders table (5-second limit) | Sol round 3 on #2201; apply in the release window |
-| SOL-22 | A legacy quote with an absurd stored total would fail to convert to an order | Sol round 3 on #2201; none exist |
-| SOL-23 | The #2201 pre-check refuses the apply under an unusual session setting | Sol round 3 on #2201; fails safe |
-| SOL-24 | Run outside one transaction, the #2201 pre-check fails with an unclear message | Sol rounds 2 and 3 on #2201; fails safe, changes nothing |
 
 ---
 
@@ -2062,6 +1821,44 @@ Entries 1–6 were closed during the original rewrite; their older proof records
 66. **KI-82 — The open quote screen can show a stale cost for a line it just saved** — closed 2026-11-22 (triage): PR #1209 merged to `main` 2026-10-30 (`QuoteBuilder.tsx` `refreshSavedLineCosts` re-reads the saved cost after an admin save). Original text appended to the archive. Fixed parts also removed in this triage and appended to the archive: KI-16 (Quote Builder line math in exact cents, PRs #1430 and #1892), KI-73 (parts A, B, C), KI-74 (cost paths, `invoice_post_version`), KI-76 (season fallbacks, the whole-order quantity cap and the posted-invoice delivery void: PR #1174, `20261029160000`, live 2026-10-30).
 67. **KI-135 (D12 item 7), "Inventory Value" read like a book value** — closed 2026-11-23 by PR #2259 (labels only, merged to staging 2026-11-23; not live in production until the next release): the Inventory page card reads "Inventory Value (price-list cost)", the Reports total "Inventory value at price-list cost", and profit and margin carry a "saved pricing cost" note. The per-row Inventory Cost table marks rows left out of the total, and its CSV leaves their value blank with an "In Total" column, so the column sums to the total. Label seen on the local test copy 2026-11-23. Original text appended to the archive.
 68. **KI-133, Profitability and Gross Sales called booked orders "revenue"** — closed 2026-11-23 by PR #2259 (labels only, merged to staging 2026-11-23; not live in production until the next release): both reports and their CSVs say "Booked Sales", the "Revenue Summary" tab is "Booked Sales Summary", and one line under them says they are order-based, credits are not subtracted, and Bottom Line P&L uses posted invoices. The draft-filter half needs no change: `orders_status_check` refuses a draft order status, so Gross Sales cannot include one. Note and tab seen on the local test copy 2026-11-23. The one note does not yet say Profitability subtracts standing discounts while Gross Sales does not: tracked in #2299. Original text appended to the archive.
+
+69. **KI-125 — Bottom Line P&L and Monthly Summary subtract commissions on every booked order but count only CRX-invoiced revenue** — closed 2026-12-02: PR #2149 is in `main` (release v0.2.0, merged 2026-11-28); `20270206110000_pnl_commission_share_billed` applied live 2026-11-28 (ledger `20261128164040`). Return-credit commission take-back stays open as KI-184. Full text in the archive.
+70. **KI-126 — P&L and Monthly Summary would multiply application-fee cost by acres twice** — closed 2026-12-02: Same fix as KI-125 (PR #2149, `20270206110000`, applied live 2026-11-28, ledger `20261128164040`); 2026-11-26 staging proof recorded in the entry. Full text in the archive.
+71. **KI-129 — Monthly Summary and the month-close summary show $0 payments and undercount invoices** — closed 2026-12-02: Invoice count PR #2149 and payments-received PR #2242 are in `main` (v0.2.0); `20270206110000` (ledger `20261128164040`) and `20270224120000_month_close_payments_received_recheck` (ledger `20261128170552`) applied live 2026-11-28. Full text in the archive.
+72. **KI-130 — Monthly Summary's "AR balance" is always today's AR** — closed 2026-12-02: Label change "Current AR (today)" shipped in PR #2149 (in `main`, v0.2.0, 2026-11-28; label only, no migration). A true month-end AR figure would be a new feature needing Mason's go-ahead, not part of this entry. Full text in the archive.
+73. **KI-119 — Settings → Page Access hides screens but the database does not enforce it** — closed 2026-12-02: PR #2051 is in `main` (v0.2.0); `20270201100000_page_access_locks_reports` applied live 2026-11-28 (ledger `20261128161303`). The invoice and payment actions remain open as KI-169. Full text in the archive.
+74. **KI-103 — Bulk product import: a row with an unknown extra field previews "ready", then the save refuses the file** — closed 2026-12-02: PR #2232 is in `main` (v0.2.0); `20270224200000_product_import_preview_refuses_unknown_fields` applied live 2026-11-28 (ledger `20261128171436`). Full text in the archive.
+75. **KI-151 — Changing PO line costs is still checked against the ordered value** — closed 2026-12-02: PR #2266 (commit `03081631d`) is in `main` (v0.2.0); `20270223100000_po_cost_cut_judged_against_received` applied live 2026-11-28 (ledger `20261128165055`). A later follow-up (PR #2470, locks a billed PO's lines in Edit PO) is on staging. Full text in the archive.
+76. **KI-170 — Two admins changing a product's vendors at the same moment can show the wrong preferred vendor** — closed 2026-12-02: PR #2185 (commit `17a72d0ee`) is in `main` (v0.2.0); screen-only change, no migration. Full text in the archive.
+77. **KI-182 — The Purchase Orders screen uses guessable retry codes** — closed 2026-12-02: PR #2216 (commit `d069dc004`) is in `main` (v0.2.0); `src/pages/PurchaseOrders.tsx` bulk cancel uses `useIdempotencyKey` and `cancelIdem.getKeyFor(po.id)` (lines 66, 515). Screen-only. Full text in the archive.
+78. **KI-195 — The Chemical Application Report prints today's EPA number, not the job's saved one** — closed 2026-12-02: PRs #2330 and #2410 are in `main` (v0.2.0); `20270225193000_job_proof_kept_epa` applied live 2026-11-28 (ledger `20261128191541`). `src/lib/jobEpa.ts` is read by the Chemical Application Report fetch, Job Detail and the sent-proof email. KI-157 and KI-117 stay open. Full text in the archive.
+79. **KI-201 — Quote Compare drops a line when the same product is on two sections** — closed 2026-12-02: PR #2243 (commit `f9750a8a4`) is in `main` (v0.2.0); screen-only. Closed on the PR title and merge evidence; a deployed-browser check of two sections with one product was not re-run here. Full text in the archive.
+80. **KI-202 — Payment History: expanding a payment's invoice allocation fails to load** — closed 2026-12-02: PR #2241 (commit `9a90303b6`) is in `main` (v0.2.0); `src/pages/PaymentHistory.tsx:270` now names `invoices!invoice_line_allocations_invoice_id_fkey`. Full text in the archive.
+81. **KI-207 — Payment History's day and month totals leave out checks entered on Prepay Credits** — closed 2026-12-02: PR #2438 (commit `40f75a8fe`) is in `main` (v0.2.0); `PaymentHistory.tsx` imports `fetchPrepayChecks` and `prepayChecksShown`. A later staging change (PR #2817) moves Payment History to one database list. Full text in the archive.
+82. **KI-75 — Retry-key detail (extends KI-10, KI-11)** — closed 2026-12-02: Already marked closed (disproved) 2026-11-23 inside the entry, which said nothing else in it is open; moved off the open list. Full text in the archive.
+83. **KI-84 — The split-billing backfill smoke chain fails on current `main`** — closed 2026-12-02: Marked RESOLVED 2026-11-22 in the entry (PRs #2236, #2234); moved off the open list. Full text in the archive.
+84. **KI-113 — The customer-document byte-boundary prover is out of date** — closed 2026-12-02: Marked RESOLVED 2026-11-22 in the entry (PR #2229); moved off the open list. Full text in the archive.
+85. **KI-164 — Stock and pricing proofs that cannot run, and a stale cost-review record** — closed 2026-12-02: Marked FIXED 2026-11-23 in the entry (PR #2311); moved off the open list. Full text in the archive.
+86. **#2196** — closed 2026-12-02: PR #2222 in `main` (v0.2.0); `20270210110000_completed_job_delete_admin_only` applied live 2026-11-28 (ledger `20261128164350`). Full text in the archive.
+87. **#2063** — closed 2026-12-02: PR #2260 in `main` (v0.2.0); `20270224130000_split_save_refuses_blend_billed_job` applied live 2026-11-28 (ledger `20261128171422`). Full text in the archive.
+88. **#2135** — closed 2026-12-02: PR #2224 in `main` (v0.2.0); `20270213100000_single_short_stock_warning` applied live 2026-11-28 (ledger `20261128164958`). Full text in the archive.
+89. **#2064** — closed 2026-12-02: `20270201180000_grower_share_rep_needs_price_to_cover_cost` applied live 2026-11-28 (ledger `20261128162516`). Full text in the archive.
+90. **#2018** — closed 2026-12-02: `20270204120000_driver_available_deliveries` applied live 2026-11-28 (ledger `20261128162605`). Full text in the archive.
+91. **#1912** — closed 2026-12-02: `20270201140000_adjust_inventory_key_printable_only` applied live 2026-11-28 (ledger `20261128162418`). Full text in the archive.
+92. **#2197** — closed 2026-12-02: PR #2197 (commit `ab0f6cdfc`) in `main` (v0.2.0); screen-only Reactivate button. Full text in the archive.
+93. **#2193** — closed 2026-12-02: PR #2193 (commit `a77855293`) in `main` (v0.2.0); live-apply tooling change, no migration. Full text in the archive.
+94. **SOL-7** — closed 2026-12-02: PR #2201 (commit `9c82aa65e`) in `main` (v0.2.0); `20270208100000_orders_total_price_finite` applied live 2026-11-28 (ledger `20261128164110`). Full text in the archive.
+95. **#2091** — closed 2026-12-02: PR #2591 (commit `54d1ceafe`) in `main`; `20270308150000_credit_tax_ledger_timing` applied live 2026-11-28 (ledger `20261128193023`); its header names #2091. Full text in the archive.
+96. **#2097** — closed 2026-12-02: PR #2526 (commit `e702472b9`) in `main`; `20270308130000_booking_expiry_draw_recheck_and_posting_customer_lock` applied live 2026-11-28 (ledger `20261128193021`); its header names #2097. Full text in the archive.
+97. **#2089** — closed 2026-12-02: same PR #2526 and migration `20270308130000_booking_expiry_draw_recheck_and_posting_customer_lock` (posting locks the customer); live (ledger `20261128193021`); its header names #2089. Full text in the archive.
+98. **#2175** — closed 2026-12-02: PR #2242 in `main`; `20270224120000` applied live 2026-11-28 (ledger `20261128170552`). Full text in the archive.
+99. **#2162** — closed 2026-12-02: PR #2217 in `main`; `20270302120000_drivers_read_farms_only_through_lookup` applied live 2026-11-28 (ledger `20261128192840`); the screens (#2165, #2187) are also in `main`. Full text in the archive.
+100. **#2188** — closed 2026-12-02: PR #2358 (commit `a22543a13`) in `main`; `src/pages/JobDetail.tsx` lines 4124-4147 block Start and Complete on a deleted job (screen only; the database-side refusal is tracked as #2335). Full text in the archive.
+101. **#2016** — closed 2026-12-02: PR #2012 (commit `75f909f3c`) in `main`; `src/components/customers/bulkImportCsv.ts:120` now warns "Check acres ... might be one number" (Mason chose to warn rather than refuse). Full text in the archive.
+102. **#1829** — closed 2026-12-02: PR #1867 (commit `d01ee3c80`) in `main`; `src/components/products/RateReviewWorkbookModal.tsx:390` and `:435`. Full text in the archive.
+103. **#2172** — closed 2026-12-02: in `main`, `src/lib/pendingRetry.ts:64-70` catches a storage-quota error and returns false, and `RateReviewWorkbookModal.tsx:538` tells the user nothing was sent. Full text in the archive.
+104. **SOL-1 to SOL-20 (release pass)** — closed 2026-12-02: PR #2203 (commit `7fc75bd3a`, "remove Mason's release pass") is in `main`, and no release-pass hook file exists on `origin/main`. Area rows, at-a-glance rows and the Guards table rows moved to the archive.
+105. **SOL-21 to SOL-24 (accepted risks about the #2201 apply)** — closed 2026-12-02: they concerned applying `20270208100000_orders_total_price_finite`, which is applied live 2026-11-28 (ledger `20261128164110`). Full text in the archive.
 
 Also closed inside the old file's own headings before this rewrite (no new proof needed, see archive): the
 Deliveries list scheduled-delivery gap (PR #964), smoke chains rotted by the PO cost lock, the regular invoice

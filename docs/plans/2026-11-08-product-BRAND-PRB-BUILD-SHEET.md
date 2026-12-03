@@ -1,5 +1,7 @@
 # Product Master Stage 3: brand PR B build sheet (delivered brand, its EPA number, RUP records per brand)
 
+**Status (2026-12-02):** BUILT — `20270104120000_delivery_brands`, `20270106110000_invoice_brands_rup` and `20270109100000_delivery_receipt_brands` are live in the ledger; PRs #1808, #1825, #1840 and #1848 are released. Whether the statement prints the delivered number is not confirmed. The text below is the original plan.
+
 **Status (2026-11-08, reworked 2026-11-09 after an independent review):** this is a plan only. **Question 5 answered (Mason, 2026-11-09: "do not be strict on RUP license don't ever block just warn"): a brand problem never stops a delivery or an invoice; it warns and is listed for the office.** Sections 3, 4, 5, 7, 9 and 10 were rewritten to that rule; the brand-required switch is removed. No code and no migration have been written. It was written on 2026-11-08 against `main` (`4504e3e6a`) and the live database, using read-only SQL only. For building, this sheet replaces "PR B" in `docs/plans/2026-10-22-product-brands-step1-PLAN.md` (sections 4, 5, 7 and 8). Where the two differ, this sheet wins, and section 2 lists each difference. A reference like "step 1 §4" means that plan.
 
 **Re-check 2026-11-10 (night):** the PAR-2 precondition is met on live, and REG-1 step 2 was rebuilt as #1746 with a different design (section 13). Mason answered Questions 8 and 9 the same night. **Section 14 is the current design and wins over sections 3 to 7 wherever they differ**; read section 14 first.

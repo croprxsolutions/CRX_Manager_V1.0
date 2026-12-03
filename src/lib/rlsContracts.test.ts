@@ -313,7 +313,7 @@ const RLS_ACCESS_MATRIX: TableRLSContract[] = [
       sales_rep: { SELECT: 'all', INSERT: 'own', UPDATE: 'none', DELETE: 'none' },
       driver:    { SELECT: 'all', INSERT: 'own', UPDATE: 'none', DELETE: 'none' },
     },
-    notes: 'Activity feed is append-only; everyone can read',
+    notes: 'Activity feed is append-only. Live reads (20270413160000): admin, sales rep and office only, because invoice and payment rows carry dollar amounts; driver SELECT all above is NOT the live behavior: the model cannot express write-only (its invariant forbids INSERT own with SELECT none), and the real-schema prover (prove-activity-feed-office-roles-only-real-schema.mjs) shows drivers read 0 rows.',
   },
   {
     table: 'notifications',

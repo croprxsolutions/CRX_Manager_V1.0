@@ -34,6 +34,9 @@ export { formatCents } from '../../supabase/functions/_shared/pdf/theme.ts';
 /** formatCents with a true minus sign for negatives ("−$20.00"), for on-screen money lines. */
 export const formatCentsMinus = (cents: number): string => formatCents(cents).replace('-', '\u2212');
 
+/** formatExactCents with a true minus sign for negatives ("−$20.00"): on-screen totals added in bigint cents. */
+export const formatExactCentsMinus = (cents: bigint): string => formatExactCents(cents).replace('-', '\u2212');
+
 /** Format exact bigint cents without converting them through floating point. */
 export function formatExactCents(cents: bigint): string {
   const negative = cents < 0n;

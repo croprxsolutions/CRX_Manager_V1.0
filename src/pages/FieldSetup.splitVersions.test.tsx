@@ -16,7 +16,10 @@ vi.mock('../lib/db', () => ({
   rpcAuthErrorMessage: () => null,
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
-vi.mock('../lib/fieldsGeojsonCache', () => ({ getCachedFieldsGeojson: vi.fn().mockResolvedValue([]) }));
+vi.mock('../lib/fieldsGeojsonCache', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/fieldsGeojsonCache')>(),
+  getCachedFieldsGeojson: vi.fn().mockResolvedValue([]),
+}));
 vi.mock('../lib/plssLookup', () => ({ lookupPlss: vi.fn() }));
 vi.mock('../lib/dateUtils', async (orig) => ({ ...(await orig<object>()), localToday: () => '2026-11-24' }));
 let pickId = 'customer-3';
@@ -129,6 +132,12 @@ describe('Field Setup — FP-1 split versions', () => {
     fireEvent.click(evenly);
     expect(screen.getAllByDisplayValue('33.33')).toHaveLength(6);
     expect(screen.getByRole('button', { name: /Default Billing/ })).toHaveAttribute('aria-expanded', 'true'); // still open
+    expect(screen.getByRole('button', { name: /Default Billing/ }).closest('h3')).not.toBeNull(); // button inside heading, not heading inside button
+    expect(screen.getByRole('button', { name: /FSA/ }).closest('h3')).not.toBeNull();
+    const fsa = screen.getByRole('button', { name: /FSA/ });
+    expect(fsa).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(fsa);
+    expect(fsa).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
     await waitFor(() => expect(calls('set_field_billing_split')).toHaveLength(1));
     const sent = calls('set_field_billing_split')[0];
@@ -296,6 +305,30 @@ describe('Field Setup — FP-1 split versions', () => {
     } finally {
       VERSIONS.shift();
     }
+  });
+
+  it('sends what the screen showed, and when the database refuses a stale save it shows the change and saves anyway', async () => {
+    let refuse = true;
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'set_field_billing_split' && refuse) {
+        refuse = false;
+        // Someone saved in the moment between this screen's own check and its save.
+        notes = [{ customer_id: 'customer-2', notes: 'Newer note' }];
+        return Promise.resolve({ data: null, error: { message: 'FIELD_PAYER_NOTE_CHANGED_SINCE_LOADED: someone changed a payer note' } });
+      }
+      return Promise.resolve({ data: name === 'set_field_billing_split' ? { wrote_version: false } : [], error: null });
+    });
+    await open();
+    fireEvent.change(screen.getByLabelText('Notes for Landlord Farm'), { target: { value: 'My note' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    expect(await screen.findByText(/note for Landlord Farm to "Newer note"/)).toBeInTheDocument();
+    expect(calls('set_field_billing_split')[0]).toMatchObject({
+      p_seen: { version_id: 'version-2', notes: [{ customer_id: 'customer-2', notes: 'Landlord, pays nothing' }] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save mine anyway' }));
+    await waitFor(() => expect(calls('set_field_billing_split')).toHaveLength(2));
+    expect(calls('set_field_billing_split')[1]).toMatchObject({ p_seen: { notes: [{ customer_id: 'customer-2', notes: 'Newer note' }] } });
+    expect(calls('set_field_billing_split')[1].p_idempotency_key).not.toBe(calls('set_field_billing_split')[0].p_idempotency_key);
   });
 
   it('Cancel saves nothing and the next save warns again; a cleared note says so', async () => {

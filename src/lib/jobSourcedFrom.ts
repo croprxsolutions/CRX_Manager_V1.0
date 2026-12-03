@@ -4,6 +4,8 @@ export const FIELD_SOURCED_FROM_DB_READY = false;
 const TODO_CONFIRM_JOB_STOCK_PATH_COLUMN = 'stock_path' as const;
 const TODO_CONFIRM_JOB_CHEMICAL_SOURCE_VENDOR_COLUMN = 'source_vendor_id' as const;
 const TODO_CONFIRM_JOB_CHEMICAL_SOURCE_SELECT = 'id, source_vendor_id';
+// vendors.is_customer_source arrives with #2769: named here, like the columns above, until then.
+const TODO_CONFIRM_VENDOR_SOURCE_SELECT = 'id, name, is_customer_source';
 export const TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY = 'field_batch_stock_enabled' as const;
 // The DB-ready round must surface these server error prefixes plainly.
 export const TODO_CONFIRM_BATCH_CHEMICAL_SOURCE_INVALID_PREFIX = 'BATCH_CHEMICAL_SOURCE_INVALID' as const;
@@ -33,6 +35,8 @@ export interface JobSourceVendor {
   id: string;
   name: string;
   inactive?: boolean;
+  /** vendors.is_customer_source: the one protected "Customer" vendor. */
+  isCustomerSource?: boolean;
 }
 
 export interface JobChemicalSourcesRead {
@@ -40,22 +44,19 @@ export interface JobChemicalSourcesRead {
   sourcesByChemicalId: Record<string, string | null>;
 }
 
-export function batchCustomerSuppliedLineNeedsVendor(
-  stockPath: JobStockPathRead,
-  customerSupplied: boolean,
+/**
+ * On a batch job the vendor picked decides who pays (Mason, 2026-12-02): vendor "Customer" is
+ * customer supplied ($0); CRX stock or any other vendor bills. Mirrors batch save_job and the
+ * job_chemicals source trigger (20270413210000), which overwrite the tick the same way.
+ * null = a vendor id not in the list, so the line's own tick stands.
+ */
+export function customerSuppliedFromSourceVendor(
   sourceVendorId: string | null | undefined,
-): boolean {
-  return stockPath.available && stockPath.path === 'batch' && customerSupplied && !sourceVendorId;
-}
-
-export function batchCustomerSuppliedLineVendorError(
-  stockPath: JobStockPathRead,
-  customerSupplied: boolean,
-  sourceVendorId: string | null | undefined,
-): string | null {
-  return batchCustomerSuppliedLineNeedsVendor(stockPath, customerSupplied, sourceVendorId)
-    ? 'choose a vendor for this customer-supplied line on a batch job'
-    : null;
+  vendors: JobSourceVendor[],
+): boolean | null {
+  if (!sourceVendorId) return false;
+  const vendor = vendors.find((v) => v.id === sourceVendorId);
+  return vendor ? vendor.isCustomerSource === true : null;
 }
 
 export function jobSupportsVendorSourcing(
@@ -64,23 +65,6 @@ export function jobSupportsVendorSourcing(
   stockPath: JobStockPathRead,
 ): boolean {
   return featureReady && isOffice && stockPath.available && stockPath.path === 'batch';
-}
-
-export function isBatchVendorSourcedLine(
-  featureReady: boolean,
-  stockPath: JobStockPathRead,
-  sourceVendorId: string | null | undefined,
-): boolean {
-  return jobSupportsVendorSourcing(featureReady, true, stockPath) && Boolean(sourceVendorId);
-}
-
-export function isJobChemicalNonBillable(
-  featureReady: boolean,
-  stockPath: JobStockPathRead,
-  customerSupplied: boolean,
-  sourceVendorId: string | null | undefined,
-): boolean {
-  return customerSupplied || isBatchVendorSourcedLine(featureReady, stockPath, sourceVendorId);
 }
 
 export function sourceReadBlocksJobSave(
@@ -183,17 +167,19 @@ export async function loadJobChemicalSources(jobId: string | null): Promise<JobC
 export async function loadActiveJobSourceVendors(): Promise<{ available: boolean; vendors: JobSourceVendor[] }> {
   try {
     const { supabaseUntyped } = await import('./db');
-    const { data, error } = await fetchAllRows<JobSourceVendor>((from, to) => pageWithList(
+    const { data, error } = await fetchAllRows<{ id: unknown; name: unknown; is_customer_source?: unknown }>((from, to) => pageWithList(
       supabaseUntyped
         .from('vendors')
-        .select('id, name', { count: 'exact' })
+        .select(TODO_CONFIRM_VENDOR_SOURCE_SELECT, { count: 'exact' })
         .is('deleted_at', null)
         .order('name')
         .order('id')
         .range(from, to),
     ));
     if (error || !data) return { available: false, vendors: [] };
-    const vendors = data.filter((vendor) => typeof vendor.id === 'string' && typeof vendor.name === 'string');
+    const vendors = data.flatMap((vendor) => (typeof vendor.id === 'string' && typeof vendor.name === 'string'
+      ? [{ id: vendor.id, name: vendor.name, isCustomerSource: vendor.is_customer_source === true }]
+      : []));
     return { available: true, vendors };
   } catch {
     return { available: false, vendors: [] };
@@ -206,13 +192,13 @@ export async function loadSavedJobSourceVendors(vendorIds: string[]): Promise<Jo
     const { supabaseUntyped } = await import('./db');
     const { data, error } = await supabaseUntyped
       .from('vendors')
-      .select('id, name, deleted_at')
+      .select(`${TODO_CONFIRM_VENDOR_SOURCE_SELECT}, deleted_at`)
       .in('id', vendorIds);
     if (error || !Array.isArray(data)) return [];
     return data.flatMap((value) => {
       const row = record(value);
       if (!row || typeof row.id !== 'string' || typeof row.name !== 'string') return [];
-      return [{ id: row.id, name: row.name, inactive: row.deleted_at != null }];
+      return [{ id: row.id, name: row.name, inactive: row.deleted_at != null, isCustomerSource: row.is_customer_source === true }];
     });
   } catch {
     return [];

@@ -1,0 +1,5 @@
+## 2026-12-02 — On a batch field job, the vendor picked decides who pays, not the "customer supplied" box
+
+**Decision (Mason, 2026-12-02, "yes do all recommendations I approve"):** on a batch-path field job a product line is customer supplied (bills $0, takes no CRX stock) only when its "Sourced from" vendor is the protected "Customer" vendor; CRX stock or any other vendor bills normally. Matches Taha's 2026-11-30 answer and Mason's 2026-11-29 rule (#2738).
+**Why:** PR #2850's deferred Sol MED 1: the office screen's totals and line checks followed the checkbox while the database (PR #2769's batch `save_job` and source trigger) follows the vendor, so the screen could show a different bill from the one saved.
+**What this forbids/implies:** on a batch job the checkbox is read-only and shows the vendor's answer; every screen reader of "customer supplied" (totals, line checks, payload) uses the vendor-derived rows (`withVendorDecidedSupply`). Old-path (`at_completion`) jobs keep the free checkbox. No database change: the rule is enforced in PostgreSQL by #2769.

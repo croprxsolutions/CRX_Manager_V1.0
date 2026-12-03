@@ -143,9 +143,11 @@ test('Orders list: true totals, selection cleared on every read, Select All grey
   // An order removed while page one is on screen does not make Next skip one: page two still starts
   // right after page one's last row (a row count would have moved its first order onto page one).
   // The page label shows before the rows land, so wait for all 50 rows before reading them.
+  // Count and read in one step: the rows can re-render between a separate count and read.
   const orderNumbers = async () => {
-    await expect(page.getByText(/^G4O-\d{5}$/)).toHaveCount(50, { timeout: 15000 });
-    return page.getByText(/^G4O-\d{5}$/).allInnerTexts();
+    let texts: string[] = [];
+    await expect.poll(async () => (texts = await page.getByText(/^G4O-\d{5}$/).allInnerTexts()).length, { timeout: 15000 }).toBe(50);
+    return texts;
   };
   // Only the invented orders, so every row on these pages is one this test may remove.
   await page.goto('/orders');

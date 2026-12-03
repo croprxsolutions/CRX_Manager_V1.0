@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS public.team_note_due_reminders (
   note_id       uuid NOT NULL REFERENCES public.team_notes(id) ON DELETE CASCADE,
   due_date      date NOT NULL,
   reminder_kind text NOT NULL CHECK (reminder_kind IN ('before_3', 'due_day', 'after_2')),
-  recipient_id  uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  recipient_id  uuid REFERENCES public.profiles(id) ON DELETE SET NULL, -- a deleted profile keeps the sent record
   sent_at       timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (note_id, due_date, reminder_kind)
 );

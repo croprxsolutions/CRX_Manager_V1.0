@@ -612,7 +612,12 @@ export default function TeamBoard() {
 
   // Expired announcements leave the board and live in History (Mason, 2026-12-02, #2715).
   // Keyed on the Central date so counts and lists move together when the day turns over.
-  const businessToday = todayInBusinessTz();
+  const [businessToday, setBusinessToday] = useState(() => todayInBusinessTz());
+  useEffect(() => {
+    // Re-check the Central date each minute so an open board drops expired announcements at midnight.
+    const timer = window.setInterval(() => setBusinessToday(todayInBusinessTz()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const boardNotes = useMemo(() => notes.filter(n => !isPastAnnouncement(n, businessToday)), [notes, businessToday]);
 
   // ── Computed stats ──

@@ -27,7 +27,10 @@
 --      pinned) (Sol r3, MED): a draft re-save writes every line again under a new id, and a dash line has no number to
 --      re-read, so its capture would follow a later catalog correction. The first Yes captured for an invoice's dash line
 --      of a product is kept (registration and signal word as captured) and every later capture of that dash line reuses
---      it, as a numbered line keeps its number. Every other capture is unchanged.
+--      it, as a numbered line keeps its number; a Yes kept with no registration takes the product's number once it has
+--      one (Sol r4). Every other capture is unchanged.
+--   6. _keep_dash_line_rup_yes and its trigger on invoice_line_rup_captures (Sol r4): the keep is written whenever a dash
+--      line's capture becomes Yes, at save, at the seed or at posting, so a Yes first captured at posting is kept too.
 --   No existing row changes. A hand-typed number on a line is kept as typed.
 --
 -- NOT CHANGED: the restricted-use record and the capture rule for a dash line with no kept Yes (read as an unknown number:
@@ -37,7 +40,10 @@
 -- ROLLBACK (its own reviewed migration): re-emit the transfer body from 20270318110000 (md5
 --   90141e27397d1766be19d280bb9a046f) and the fill body from 20261207113000 (md5 b874d36678293c157e9d739b6db6c86f),
 --   and the capture body from 20270314180000 (md5 2b2710acf95efd3d2011aad64571a13d), then drop _job_kept_no_epa and
---   invoice_dash_rup_keeps. Lines written meanwhile keep their dash and their captures.
+--   invoice_dash_rup_keeps (with _keep_dash_line_rup_yes and its trigger). Lines written meanwhile keep their dash and their
+--   captures until the next save: after the rollback, a draft re-save re-captures a dash line from the catalog, so a kept Yes
+--   whose registration the catalog no longer carries is dropped and posting can omit its restricted-use record. Post or
+--   void every open draft with a dash line before rolling back.
 --
 -- ORDERING: after 20270318110000 (whose transfer body this pins) and 20270314180000.
 
@@ -75,7 +81,7 @@ BEGIN
   END IF;
   PERFORM set_config('crx.kne_capture_meta', (SELECT concat_ws('|', p.prosecdef, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
                                                 FROM pg_proc p WHERE p.oid = 'public._capture_invoice_line_rup()'::regprocedure), true);
-  IF to_regclass('public.invoice_dash_rup_keeps') IS NOT NULL THEN
+  IF to_regclass('public.invoice_dash_rup_keeps') IS NOT NULL OR to_regprocedure('public._keep_dash_line_rup_yes()') IS NOT NULL THEN
     RAISE EXCEPTION 'JOB_KEPT_NO_EPA_PREFLIGHT: invoice_dash_rup_keeps already exists';
   END IF;
   IF to_regprocedure('public._job_kept_no_epa(uuid,uuid)') IS NOT NULL THEN
@@ -1016,12 +1022,15 @@ BEGIN
   -- #2457 (Sol r3): a dash line (its job kept the product with no number) has no number to re-read, and a draft re-save
   -- writes every line again under a new id. A Yes this invoice once captured for the product's dash line is kept, with
   -- the registration and signal word it named, so a re-save never drops a restricted-use sale (a Yes always wins).
+  -- Sol r4: a Yes kept with no registration takes the product's number (and its signal word) once the product has one.
   IF public._normalize_epa_registration(NEW.epa_registration) = chr(8212) THEN
     SELECT k.epa_registration, k.signal_word INTO v_keep FROM public.invoice_dash_rup_keeps k
      WHERE k.invoice_id = NEW.invoice_id AND k.product_id = NEW.product_id;
     IF FOUND THEN
       INSERT INTO public.invoice_line_rup_captures AS c (invoice_item_id, epa_registration, rup_status, signal_word, source)
-      VALUES (NEW.id, v_keep.epa_registration, 'yes', v_keep.signal_word, 'save')
+      SELECT NEW.id, COALESCE(v_keep.epa_registration, f.epa_registration), 'yes',
+             CASE WHEN v_keep.epa_registration IS NULL THEN f.signal_word ELSE v_keep.signal_word END, 'save'
+        FROM public._invoice_line_rup_facts(NEW.product_id, NEW.epa_registration) f
       ON CONFLICT (invoice_item_id) DO UPDATE
         SET epa_registration = EXCLUDED.epa_registration, rup_status = 'yes',
             signal_word = EXCLUDED.signal_word, source = EXCLUDED.source, captured_at = now();
@@ -1050,16 +1059,31 @@ BEGIN
         -- a Yes always wins (Mason, 2026-11-10): a re-capture on the same product never turns a Yes back
         rup_status = CASE WHEN v_same_product AND c.rup_status = 'yes' THEN 'yes' ELSE EXCLUDED.rup_status END,
         signal_word = EXCLUDED.signal_word, source = EXCLUDED.source, captured_at = now();
-  -- #2457 (Sol r3): remember a dash line's Yes for this invoice and product (the first one stays).
-  IF public._normalize_epa_registration(NEW.epa_registration) = chr(8212) THEN
-    INSERT INTO public.invoice_dash_rup_keeps (invoice_id, product_id, epa_registration, signal_word)
-    SELECT NEW.invoice_id, NEW.product_id, c.epa_registration, c.signal_word
-      FROM public.invoice_line_rup_captures c WHERE c.invoice_item_id = NEW.id AND c.rup_status = 'yes'
-    ON CONFLICT (invoice_id, product_id) DO NOTHING;
-  END IF;
   RETURN NULL;
 END;
 $function$;
+
+-- 6. Remember a dash line's Yes, whoever writes it: a save (the capture above), the seed, or posting (which captures a
+-- line it finds uncaptured and turns a capture Yes when the post is the first Yes, Sol r4). The first registration
+-- kept stays; a Yes kept with no registration takes the first one a later Yes names.
+CREATE FUNCTION public._keep_dash_line_rup_yes() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+BEGIN
+  INSERT INTO public.invoice_dash_rup_keeps AS k (invoice_id, product_id, epa_registration, signal_word)
+  SELECT ii.invoice_id, ii.product_id, NEW.epa_registration, NEW.signal_word
+    FROM public.invoice_items ii
+   WHERE ii.id = NEW.invoice_item_id AND ii.product_id IS NOT NULL
+     AND public._normalize_epa_registration(ii.epa_registration) = chr(8212)
+  ON CONFLICT (invoice_id, product_id) DO UPDATE
+    SET epa_registration = EXCLUDED.epa_registration, signal_word = EXCLUDED.signal_word
+    WHERE k.epa_registration IS NULL AND EXCLUDED.epa_registration IS NOT NULL;
+  RETURN NULL;
+END;
+$function$;
+ALTER FUNCTION public._keep_dash_line_rup_yes() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._keep_dash_line_rup_yes() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER trg_keep_dash_line_rup_yes AFTER INSERT OR UPDATE ON public.invoice_line_rup_captures
+  FOR EACH ROW WHEN (NEW.rup_status = 'yes') EXECUTE FUNCTION public._keep_dash_line_rup_yes();
 
 DO $postflight$
 BEGIN
@@ -1081,7 +1105,7 @@ BEGIN
     RAISE EXCEPTION 'JOB_KEPT_NO_EPA_POSTFLIGHT: an owner, setting or grant changed';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public._capture_invoice_line_rup()'::regprocedure)
-       IS DISTINCT FROM '4eb6ce59af07b638ca087bdbee2e07ee'
+       IS DISTINCT FROM '3d9d86522a6250692e1a4443cd245b53'
      OR (SELECT concat_ws('|', p.prosecdef, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
            FROM pg_proc p WHERE p.oid = 'public._capture_invoice_line_rup()'::regprocedure)
         IS DISTINCT FROM current_setting('crx.kne_capture_meta', true) THEN
@@ -1092,6 +1116,15 @@ BEGIN
      OR has_table_privilege('anon', 'public.invoice_dash_rup_keeps', 'SELECT,INSERT,UPDATE,DELETE')
      OR has_table_privilege('service_role', 'public.invoice_dash_rup_keeps', 'SELECT,INSERT,UPDATE,DELETE') THEN
     RAISE EXCEPTION 'JOB_KEPT_NO_EPA_POSTFLIGHT: invoice_dash_rup_keeps must have row security on and no API grant';
+  END IF;
+  IF NOT COALESCE((SELECT p.prosecdef AND p.proowner = 'postgres'::regrole
+                          AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
+                          AND p.proacl = ARRAY['postgres=X/postgres']::aclitem[]
+                     FROM pg_proc p WHERE p.oid = 'public._keep_dash_line_rup_yes()'::regprocedure), false)
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.invoice_line_rup_captures'::regclass
+                     AND t.tgname = 'trg_keep_dash_line_rup_yes' AND t.tgenabled = 'O'
+                     AND t.tgfoid = 'public._keep_dash_line_rup_yes()'::regprocedure) THEN
+    RAISE EXCEPTION 'JOB_KEPT_NO_EPA_POSTFLIGHT: the dash-line keep trigger is missing or not owner-only';
   END IF;
 END;
 $postflight$;

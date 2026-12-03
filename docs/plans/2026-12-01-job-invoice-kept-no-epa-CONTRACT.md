@@ -49,7 +49,10 @@ Smallest change, one migration `20270413190000_job_invoice_kept_no_epa_prints_da
   "unknown" and posting skipped the restricted-use record. The first Yes captured for an invoice's dash line of a product
   is kept in the private table `invoice_dash_rup_keeps` (registration and signal word as captured; row security on, no
   API grant) and every later capture of that dash line reuses it, as a numbered line keeps its number. It is never
-  cleared while the invoice exists (a Yes always wins, Mason 2026-11-10).
+  cleared while the invoice exists (a Yes always wins, Mason 2026-11-10). Sol r4: the keep is written by its own trigger
+  on the captures (`_keep_dash_line_rup_yes`, owner only), so a Yes first captured at posting (posting captures an
+  uncaptured line and turns a capture Yes) is kept too; a Yes kept with no registration (a restricted-use product with no
+  number) takes the product's number and signal word once the product has one.
 - Deferred (Sol r3, LOW): the Sales to check queue (`get_epa_sales_to_check`) reads a posted dash line's saved "—" as an
   unreviewed registration and can list it as "Restricted use not reviewed: review the label" after the product's real
   registration was reviewed. A posted dash line whose Yes is kept is not listed. Fixing the wording means re-emitting that
@@ -62,7 +65,8 @@ Smallest change, one migration `20270413190000_job_invoice_kept_no_epa_prints_da
 - Timing: the file locks `jobs` IN EXCLUSIVE MODE (as #2341). Residual: a transfer already inside the old body when the
   file runs finishes with the old body; apply outside office hours.
 - Rollback: a reviewed migration re-emitting the three predecessors (md5s in the migration header), then dropping the
-  helper and `invoice_dash_rup_keeps`. Lines written meanwhile keep their dash and their captures.
+  helper, `_keep_dash_line_rup_yes` and its trigger, and `invoice_dash_rup_keeps`. Lines written meanwhile keep their
+  dash and their captures. After the rollback, the next save of a draft re-captures a dash line from the catalog, so a kept Yes whose registration the catalog no longer carries is dropped and posting can omit its restricted-use record: post or void every open draft with a dash line before rolling back.
 - Rollout: database only, no Edge Function deploy; the deployed app sends and reads nothing new. Printouts print the
   line's own number, so the dash prints as a dash.
 - Split Billing: the dash is written by the same transfer for every owner's invoice, so each owner's line gets it.
@@ -78,6 +82,12 @@ Spray recorded while the product has no number, product numbered, then billed as
   registration that is not restricted use, and the draft was re-saved through `save_invoice` and posted through
   `post_invoice`, then the line keeps the dash, its capture keeps the first registration as restricted use, and posting
   writes its restricted-use sales record (control: with the keep removed, no record).
+- When the line's number was first marked restricted use between invoicing and posting (so posting makes the Yes), then
+  the catalog is corrected, the invoice unposted, re-saved and posted again, then the restricted-use record stays
+  (control: with the keep removed after the first post, no record).
+- When a restricted-use product had no number at spray or invoice, then is numbered on Product Details, re-saved and
+  posted, then the record names its new number and signal word.
+- Every catalog change in the proof is the signed-in admin's own `products` UPDATE, as Product Details saves it.
 - When a number is typed by hand, then it stays as typed.
 - When the job also has a product with a kept number, then that line takes the kept number and the other holds the dash.
 - When the job is "Not recorded", or was never sprayed, then the line takes the catalog's number (unchanged).

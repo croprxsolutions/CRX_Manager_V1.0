@@ -315,6 +315,8 @@ export function runLunaReview({
   spawn = spawnSync,
   resolveCodex = codexExecutable,
   notify = (message) => process.stderr.write(`${message}\n`),
+  usage = null,
+  logUsage,
 }) {
   const canary = `CRXDIFF-${Date.now()}-${randomBytes(4).toString("hex")}`;
   const workDir = mkdtempSync(path.join(tmpdir(), "crx-luna-review-"));
@@ -335,6 +337,8 @@ export function runLunaReview({
       },
       spawn,
       notify,
+      usage,
+      ...(logUsage ? { logUsage } : {}),
     });
     const finalText = existsSync(finalPath) ? readFileSync(finalPath, "utf8") : "";
     return { ...classifyLunaRun({ ...result, finalText, canary, model }), stderr: result.stderr ?? "" };
@@ -659,7 +663,13 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     const diffLines = frozen.diff.split("\n").length;
     const files = frozen.diff.match(/^diff --git /gm)?.length ?? 0;
     console.error(`[luna-review] ${model} at ${effort} reviewing ${frozen.label}: ${files} file(s), ${diffLines} diff lines.`);
-    const run = runLunaReview({ diff: frozen.diff, settled, model, effort, ...codexDeps });
+    // A stubbed spawn is a test, not a paid review, so it writes no cost line.
+    const usage = codexDeps.spawn ? null : {
+      role: opts.sol ? "sol-advisory" : opts.terra ? "terra" : "luna",
+      target: frozen.ref ?? frozen.label,
+      rerunReason: opts.sol ? opts.reason : null,
+    };
+    const run = runLunaReview({ diff: frozen.diff, settled, model, effort, usage, ...codexDeps });
     // Only a round that reached a verdict counts; a broken run is retried for free.
     if (run.outcome !== "void") {
       if (guardChange) rounds.recordGuard();

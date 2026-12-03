@@ -69,7 +69,7 @@ describe('fieldsGeojsonCache', () => {
     expect(rpc).toHaveBeenCalledTimes(4);
   });
 
-  it('does not cache a map read that started before invalidation', async () => {
+  it('a map read that started before invalidation neither caches nor returns its stale rows', async () => {
     let finishRead!: (value: { data: FieldsGeojsonRow[]; error: null }) => void;
     reply.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
     const oldRead = getCachedFieldsGeojson(1_000);
@@ -79,7 +79,7 @@ describe('fieldsGeojsonCache', () => {
     await expect(getCachedFieldsGeojson(1_001)).resolves.toEqual(updated);
 
     finishRead({ data: fields, error: null });
-    await expect(oldRead).resolves.toEqual(fields);
+    await expect(oldRead).resolves.toEqual(updated);
     await expect(getCachedFieldsGeojson(1_002)).resolves.toEqual(updated);
   });
 });

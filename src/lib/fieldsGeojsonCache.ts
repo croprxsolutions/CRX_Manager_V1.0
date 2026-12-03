@@ -38,7 +38,9 @@ export async function getCachedFieldsGeojson(now = Date.now()): Promise<FieldsGe
     .range(from, to)));
   if (error) throw error;
   const rows = assertRpcResult<FieldsGeojsonRow[]>(data, 'get_fields_with_geojson');
-  if (generation === cacheGeneration) fieldsGeojsonCache = { data: rows, fetchedAt: now };
+  // A save invalidated the cache mid-read: these rows may miss it, so read again instead of returning them.
+  if (generation !== cacheGeneration) return getCachedFieldsGeojson(now);
+  fieldsGeojsonCache = { data: rows, fetchedAt: now };
   return rows;
 }
 

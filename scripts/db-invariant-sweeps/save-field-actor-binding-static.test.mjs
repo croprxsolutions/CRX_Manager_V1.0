@@ -39,7 +39,7 @@ const wrapperMatch = batch4d.slice(wrapperStart).match(/AS \$function\$([\s\S]*?
 assert.ok(wrapperMatch, 'batch 4d save_field wrapper body is missing');
 
 const fingerprints = predicate.match(/\b[0-9a-f]{64}\b/g) ?? [];
-assert.equal(fingerprints.length, 3, 'predicate must embed the reviewed body, the batch 4d wrapper and the FP-1 impl fingerprints');
+assert.equal(fingerprints.length, 4, 'predicate must embed the reviewed body, the batch 4d wrapper, the FP-1 impl and the FP-1 refusals impl fingerprints');
 
 // Field application FP-1 replaces the impl body behind the same wrapper; the predicate accepts it too.
 // This pin lands before the FP-1 migration, so the body check runs once that migration file exists.
@@ -53,6 +53,14 @@ if (FP1 && existsSync(FP1)) {
   const fp1Match = fp1.slice(fp1Start).match(/AS \$function\$([\s\S]*?)\$function\$;/);
   assert.ok(fp1Match, 'FP-1 save_field impl body is missing');
   assert.equal(sha256(fp1Match[1]), fingerprints[2], 'checked-in FP-1 save_field impl drifted from the standing live-sweep fingerprint');
+}
+// The follow-up that adds two refusals to that impl body.
+const RF_NAME = readdirSync(path.join(ROOT, 'supabase', 'migrations')).find((f) => /^\d{14}_field_split_refuses_zero_share_and_odd_primary\.sql$/.test(f));
+if (RF_NAME) {
+  const rf = readFileSync(path.join(ROOT, 'supabase', 'migrations', RF_NAME), 'utf8').replace(/\r\n/g, '\n');
+  const rfMatch = rf.match(/AS \$function\$([\s\S]*?)\$function\$;/);
+  assert.ok(rfMatch, 'FP-1 refusals save_field impl body is missing');
+  assert.equal(sha256(rfMatch[1]), fingerprints[3], 'checked-in FP-1 refusals save_field impl drifted from the standing live-sweep fingerprint');
 }
 assert.equal(
   sha256(body),

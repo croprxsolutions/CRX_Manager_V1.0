@@ -111,14 +111,15 @@ export function createFieldMarker(
         sessionSignal.removeEventListener('abort', cancel);
       }
     });
-    if (response.error?.code === '23505') {
+    if (response.error?.code === '42501') throw new MarkerAccessDenied('Field marker access is unavailable');
+    // A Postgres data error (class 22) comes from the frozen payload itself, so every send of it, in any tab, fails
+    // the same way: the save is final and the slot is released (#2653). Integrity errors (class 23) can depend on
+    // other rows or on a send still in flight, so only the receipt can settle them; a missing receipt stays uncertain.
+    const code = response.error?.code ?? '';
+    if (/^2[23]/.test(code)) {
       const state = await checkCreateReceipt(placement, authorization, signal);
       if (state !== 'missing') return state;
-    }
-    if (response.error?.code === '42501') throw new MarkerAccessDenied('Field marker access is unavailable');
-    if (response.error?.code === '22023' && ['FIELD_MARKER_POINT_INVALID', 'FIELD_MARKER_NOTE_TOO_LONG'].includes(response.error.message)) {
-      const state = await checkCreateReceipt(placement, authorization, signal);
-      return state === 'missing' ? 'rejected' : state;
+      if (code.startsWith('22')) return 'rejected';
     }
     checkMutationResult(response, 'Add field marker');
     verifyCreatedMarker(response.data, placement, actorId);
@@ -126,12 +127,17 @@ export function createFieldMarker(
   });
 }
 
+/** Returns the saved row, so the map can show the moved pin without another read (#2625). */
 export function editFieldMarker(marker: FieldObstacle, actorId: string, changes: Partial<Pick<MarkerPlacement, 'kind' | 'label' | 'point_geojson'>>) {
-  return markerRequest(actorId, async (authorization, signal) => {
+  return markerRequest(actorId, async (authorization, signal): Promise<FieldObstacle> => {
     const response = await supabase.from('field_obstacles').update(changes)
-      .eq('id', marker.id).eq('field_id', marker.field_id).eq('updated_at', marker.updated_at).select('id')
+      .eq('id', marker.id).eq('field_id', marker.field_id).eq('updated_at', marker.updated_at)
+      .select('id, field_id, kind, label, point_geojson, created_by, created_at, updated_at, entrance_number')
       .setHeader('Authorization', authorization).abortSignal(signal);
     checkMutationResult(response, 'Edit field marker');
+    const saved = (response.data as FieldObstacle[] | null)?.[0];
+    if (saved?.id !== marker.id || saved.field_id !== marker.field_id) throw new Error('Marker confirmation did not match the edited marker.');
+    return saved;
   });
 }
 

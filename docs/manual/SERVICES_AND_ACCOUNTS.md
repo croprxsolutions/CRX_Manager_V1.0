@@ -41,7 +41,7 @@ template is `.env.example`.
   `VITE_MAPBOX_TOKEN`, `VITE_SENTRY_DSN`, `E2E_TEST_EMAIL`, `E2E_TEST_PASSWORD`.
   The CI job "E2E Smoke Tests" also reads `STAGING_SUPABASE_URL` and
   `STAGING_SUPABASE_ANON_KEY`. Those two are **not set**; the job is switched off
-  (`if: false`) until the staging system exists. CI otherwise uses GitHub's built-in token.
+  (`if: false`) until they are set. CI otherwise uses GitHub's built-in token.
 - **Secrets in `CRX_Backups`:** `SUPABASE_DB_URL` (database connection string for the weekly
   encrypted dump), `BACKUP_PASSPHRASE` (encrypts the dump; **losing it makes every backup
   unreadable**), `SUPABASE_S3_ACCESS_KEY_ID` and `SUPABASE_S3_SECRET_ACCESS_KEY` (copy the
@@ -92,7 +92,7 @@ template is `.env.example`.
   `scripts/lib/supabase-credential.mjs` (2026-11-02), so no session sets `SUPABASE_ACCESS_TOKEN`
   or builds a launcher. For the apply script only, a set `SUPABASE_ACCESS_TOKEN` still wins. The developer should get their own
   Supabase login, not this token.
-- **Staging project:** none yet (`.env.staging.example` is a template). Goal 6 builds it.
+- **Staging project:** exists (separate Supabase project for the `staging` branch; migrations apply from `.github/workflows/db-apply.yml`). `.env.staging.example` is the template for local use.
 
 ### 3. Vercel (hosting and deploys)
 
@@ -150,6 +150,12 @@ template is `.env.example`.
   should be a public token restricted to `croprxsolutions.app`. Mason to confirm the URL
   restriction is on.
 - **Owner / plan / cost:** Mason to confirm (Mapbox has a free monthly allowance).
+
+#### Google imagery and Places on staging
+
+- **Owner and project.** Mason Wells manages the `crx-maps-staging` Google Cloud project.
+- **Vercel staging settings.** `CRX_STEP0_GOOGLE_MAP_TILES_KEY` is restricted to Map Tiles API, and `CRX_STEP0_GOOGLE_PLACES_KEY` is restricted to Places API (New). Both keys allow only `https://staging.croprxsolutions.app/*` and are bound only to the custom staging environment.
+- **Build and usage.** Only the staging branch built for staging receives these browser bindings. Use the staging hostname for provider checks. Verify the current API quotas and budget alerts in Google Cloud before exercising live services.
 
 ### 8. Domain names and company email
 

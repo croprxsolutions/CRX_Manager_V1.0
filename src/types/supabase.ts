@@ -485,6 +485,27 @@ export type Database = {
           },
         ]
       }
+      application_record_numbers_retired: {
+        Row: {
+          application_record_id: string
+          record_number: string
+          retired_at: string
+          retired_by: string | null
+        }
+        Insert: {
+          application_record_id: string
+          record_number: string
+          retired_at?: string
+          retired_by?: string | null
+        }
+        Update: {
+          application_record_id?: string
+          record_number?: string
+          retired_at?: string
+          retired_by?: string | null
+        }
+        Relationships: []
+      }
       application_records: {
         Row: {
           application_date: string
@@ -5525,6 +5546,8 @@ export type Database = {
       }
       inventory_transactions: {
         Row: {
+          already_counted: number | null
+          application_record_id: string | null
           created_at: string
           delivery_id: string | null
           from_location: string | null
@@ -5541,6 +5564,8 @@ export type Database = {
           transaction_type: string
         }
         Insert: {
+          already_counted?: number | null
+          application_record_id?: string | null
           created_at?: string
           delivery_id?: string | null
           from_location?: string | null
@@ -5557,6 +5582,8 @@ export type Database = {
           transaction_type: string
         }
         Update: {
+          already_counted?: number | null
+          application_record_id?: string | null
           created_at?: string
           delivery_id?: string | null
           from_location?: string | null
@@ -7056,6 +7083,111 @@ export type Database = {
           recorded_at?: string
         }
         Relationships: []
+      }
+      job_payer_program_link_events: {
+        Row: {
+          created_at: string
+          description: string
+          field_id: string
+          id: string
+          job_id: string
+          payer_id: string
+          performed_by: string
+          previous_section_id: string | null
+          section_id: string | null
+        }
+        Insert: {
+          created_at?: string
+          description: string
+          field_id: string
+          id?: string
+          job_id: string
+          payer_id: string
+          performed_by: string
+          previous_section_id?: string | null
+          section_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          description?: string
+          field_id?: string
+          id?: string
+          job_id?: string
+          payer_id?: string
+          performed_by?: string
+          previous_section_id?: string | null
+          section_id?: string | null
+        }
+        Relationships: []
+      }
+      job_payer_program_links: {
+        Row: {
+          id: string
+          job_id: string
+          field_id: string
+          payer_id: string
+          quote_id: string
+          section_id: string
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          job_id: string
+          field_id: string
+          payer_id: string
+          quote_id: string
+          section_id: string
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          job_id?: string
+          field_id?: string
+          payer_id?: string
+          quote_id?: string
+          section_id?: string
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "job_payer_program_links_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "jobs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_payer_program_links_field_id_fkey"
+            columns: ["field_id"]
+            isOneToOne: false
+            referencedRelation: "fields"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_payer_program_links_payer_id_fkey"
+            columns: ["payer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_payer_program_links_quote_id_fkey"
+            columns: ["quote_id"]
+            isOneToOne: false
+            referencedRelation: "quotes"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_payer_program_links_saved_split_fk"
+            columns: ["job_id", "field_id", "payer_id"]
+            isOneToOne: false
+            referencedRelation: "job_field_shares"
+            referencedColumns: ["job_id", "field_id", "customer_id"]
+          },
+        ]
       }
       job_field_shares: {
         Row: {
@@ -12415,9 +12547,54 @@ export type Database = {
           },
         ]
       }
+      quote_section_confidence_changes: {
+        Row: {
+          changed_at: string
+          changed_by: string | null
+          from_level: string | null
+          id: number
+          quote_id: string
+          section_id: string
+          section_name: string
+          source: string
+          to_level: string | null
+        }
+        Insert: {
+          changed_at?: string
+          changed_by?: string | null
+          from_level?: string | null
+          id?: never
+          quote_id: string
+          section_id: string
+          section_name: string
+          source: string
+          to_level?: string | null
+        }
+        Update: {
+          changed_at?: string
+          changed_by?: string | null
+          from_level?: string | null
+          id?: never
+          quote_id?: string
+          section_id?: string
+          section_name?: string
+          source?: string
+          to_level?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "quote_section_confidence_changes_quote_id_fkey"
+            columns: ["quote_id"]
+            isOneToOne: false
+            referencedRelation: "quotes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       quote_sections: {
         Row: {
           confidence: string | null
+          confidence_set_at_switch_on: boolean
           field_id: string | null
           id: string
           needed_by_date: string | null
@@ -12430,6 +12607,7 @@ export type Database = {
         }
         Insert: {
           confidence?: string | null
+          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null
@@ -12442,6 +12620,7 @@ export type Database = {
         }
         Update: {
           confidence?: string | null
+          confidence_set_at_switch_on?: boolean
           field_id?: string | null
           id?: string
           needed_by_date?: string | null
@@ -13127,6 +13306,45 @@ export type Database = {
           },
         ]
       }
+      return_item_sources: {
+        Row: {
+          created_at: string
+          extended_cents: number
+          quantity: number
+          return_item_id: string
+          source_invoice_item_id: string
+        }
+        Insert: {
+          created_at?: string
+          extended_cents: number
+          quantity: number
+          return_item_id: string
+          source_invoice_item_id: string
+        }
+        Update: {
+          created_at?: string
+          extended_cents?: number
+          quantity?: number
+          return_item_id?: string
+          source_invoice_item_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "return_item_sources_return_item_id_fkey"
+            columns: ["return_item_id"]
+            isOneToOne: false
+            referencedRelation: "return_items"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "return_item_sources_source_invoice_item_id_fkey"
+            columns: ["source_invoice_item_id"]
+            isOneToOne: false
+            referencedRelation: "invoice_items"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       return_items: {
         Row: {
           condition: string
@@ -13135,6 +13353,7 @@ export type Database = {
           id: string
           notes: string | null
           order_item_id: string | null
+          priced_from: string
           product_id: string
           product_name: string
           quantity: number
@@ -13153,6 +13372,7 @@ export type Database = {
           id?: string
           notes?: string | null
           order_item_id?: string | null
+          priced_from?: string
           product_id: string
           product_name?: string
           quantity?: number
@@ -13171,6 +13391,7 @@ export type Database = {
           id?: string
           notes?: string | null
           order_item_id?: string | null
+          priced_from?: string
           product_id?: string
           product_name?: string
           quantity?: number
@@ -18894,6 +19115,7 @@ export type Database = {
           p_allocations?: Json
           p_check_number?: string
           p_customer_id: string
+          p_expected_open_invoices?: Json
           p_idempotency_key?: string
           p_notes?: string
           p_payment_date?: string
@@ -19126,6 +19348,7 @@ export type Database = {
       }
       bulk_import_order: {
         Args: {
+          p_below_cost_reason?: string
           p_customer_id: string
           p_idempotency_key?: string
           p_items: Json
@@ -19162,6 +19385,14 @@ export type Database = {
         Returns: Json
       }
       cancel_order: {
+        Args: {
+          p_idempotency_key?: string
+          p_order_id: string
+          p_performed_by?: string
+        }
+        Returns: Json
+      }
+      cancel_order_with_notice: {
         Args: {
           p_idempotency_key?: string
           p_order_id: string
@@ -19364,6 +19595,7 @@ export type Database = {
           p_lines_seen?: Json
           p_performed_by?: string
           p_quantities?: Json
+          p_record_completion_notice?: boolean
           p_signed_by: string
         }
         Returns: Json
@@ -19616,6 +19848,20 @@ export type Database = {
         Returns: Json
       }
       create_direct_order: {
+        Args: {
+          p_below_cost_reason?: string
+          p_customer_id: string
+          p_customer_po_number?: string
+          p_idempotency_key?: string
+          p_items?: Json
+          p_notes?: string
+          p_order_date: string
+          p_order_name?: string
+          p_performed_by?: string
+        }
+        Returns: Json
+      }
+      create_direct_order_with_credit_notice: {
         Args: {
           p_customer_id: string
           p_customer_po_number?: string
@@ -20208,6 +20454,11 @@ export type Database = {
           source_type: string
         }[]
       }
+      get_customer_ar_aging: {
+        Args: { p_customer_id: string }
+        // Same rows as get_ar_aging, one customer (X8).
+        Returns: Database["public"]["Functions"]["get_ar_aging"]["Returns"]
+      }
       get_customer_balance_listing: {
         Args: { p_as_of_date: string }
         // Manual semantic overlay: KI-95 emits a balance row or a flagged all-NULL row.
@@ -20699,6 +20950,10 @@ export type Database = {
           unit: string
         }[]
       }
+      get_month_end_unbilled: {
+        Args: { p_period_end: string; p_period_start: string }
+        Returns: Json
+      }
       get_monthly_summary: {
         Args: { p_period_end: string; p_period_start: string }
         Returns: Json
@@ -20786,6 +21041,10 @@ export type Database = {
       get_parent_chemistry: { Args: { p_parent_id: string }; Returns: Json }
       get_parent_draft_rates: { Args: { p_parent_id: string }; Returns: Json }
       get_parent_mode_groups: { Args: { p_parent_id: string }; Returns: Json }
+      get_payments_received: {
+        Args: { p_customer_id?: string; p_from?: string; p_to?: string }
+        Returns: Json
+      }
       get_prepay_balance_check: {
         Args: { p_customer_id?: string }
         Returns: Json
@@ -20817,6 +21076,20 @@ export type Database = {
         }[]
       }
       get_program_completion: { Args: { p_season?: number }; Returns: Json }
+      get_job_payer_program_links: { Args: { p_job_id: string }; Returns: Json }
+      get_program_progress_summary: { Args: never; Returns: Json }
+      get_payer_program_completion: { Args: { p_season?: number }; Returns: Json }
+      set_job_payer_program_link: {
+        Args: {
+          p_job_id: string
+          p_field_id: string
+          p_payer_id: string
+          p_section_id: string | null
+          p_expected_section_id: string | null
+          p_idempotency_key: string
+        }
+        Returns: Json
+      }
       get_purchasing_plan: { Args: { p_months_ahead?: number }; Returns: Json }
       get_quote_cost_alerts: {
         Args: { p_quote_id: string }
@@ -20882,6 +21155,23 @@ export type Database = {
           share_left_cents: number
           share_left_qty: number
           share_mode: boolean
+        }[]
+      }
+      get_return_line_sources: {
+        Args: { p_customer_id: string; p_order_id: string }
+        Returns: {
+          invoice_item_id: string
+          invoice_number: string
+          lot_cents: number
+          lot_qty: number
+          on_draft: boolean
+          order_item_id: string
+          posted_at: string | null
+          unbilled_first_qty: number
+          unlinked_cents: number
+          unlinked_qty: number
+          used_cents: number
+          used_qty: number
         }[]
       }
       get_rup_sales_register: {
@@ -21237,6 +21527,14 @@ export type Database = {
           p_po_number: string
         }
         Returns: undefined
+      }
+      notify_saved_delivery_completion: {
+        Args: {
+          p_completion_key: string
+          p_delivery_id: string
+          p_idempotency_key?: string
+        }
+        Returns: Json
       }
       operational_dashboard_summary: { Args: never; Returns: Json }
       parse_payment_terms_days: { Args: { p_terms: string }; Returns: number }
@@ -21979,7 +22277,11 @@ export type Database = {
       }
       retry_failed_notifications: { Args: never; Returns: Json }
       reverse_application_record: {
-        Args: { p_application_record_id: string; p_idempotency_key?: string }
+        Args: {
+          p_application_record_id: string
+          p_expected_source_id?: string
+          p_idempotency_key?: string
+        }
         Returns: Json
       }
       reverse_blend_ticket_approval: {
@@ -22314,6 +22616,10 @@ export type Database = {
         }
         Returns: Json
       }
+      send_direct_order_credit_notice: {
+        Args: { p_idempotency_key?: string }
+        Returns: Json
+      }
       set_active_ingredient_modes: {
         Args: {
           p_expected_modes: Json
@@ -22370,6 +22676,7 @@ export type Database = {
           p_notes?: Json
           p_payers: Json
           p_reason?: string
+          p_seen?: Json
         }
         Returns: Json
       }
@@ -22594,6 +22901,7 @@ export type Database = {
           p_lines_seen?: Json
           p_performed_by?: string
           p_quantities?: Json
+          p_record_completion_notice?: boolean
           p_signed_by: string
         }
         Returns: Json

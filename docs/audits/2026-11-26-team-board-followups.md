@@ -8,6 +8,14 @@ The November 26 brief asked for a faster office board and for work needing a sep
 - Both notification deep-link paths point to Team Board. The board waits for its first load and can fetch a missing note directly. See `NotificationsPanel.tsx`, `src/pages/Notifications.tsx`, and `src/pages/TeamBoard.tsx`.
 - The October delivery priority and recap timestamp work is already in the code and migration history. The audit preserved that behavior.
 
+## Done in December 2026 (#2714, #2715)
+
+- A retried save can no longer create a duplicate task while the form stays open. Team Board and every linked-record Quick Task now pick the new task's id once per opened form, so a retry after a lost reply is refused by the primary key and treated as already saved (`src/components/team/saveTeamNote.ts`). No database change was needed. Closing the form and starting again makes a new task, as before. Comments use the same idea while the draft text is unchanged.
+- Retry notes shows a pending state while it reloads. Total and Open shortcuts announce their on/off state.
+- Today's Deliveries, Yesterday's Recap and comments show a retry when their read fails instead of looking empty. A failed comment post keeps the draft.
+- A record's Team Notes card reloads as soon as a Quick Task for that record saves.
+- Not changed: Workload overlapping loads (its retry button is hidden while a load runs, so two loads cannot overlap in normal use).
+
 ## Quick wins
 
 | Improvement | Why it helps | Size | Risk | Files |

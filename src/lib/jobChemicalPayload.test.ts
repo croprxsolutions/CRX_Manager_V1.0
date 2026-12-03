@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { buildJobChemicalsPayload, type JobChemicalPayloadSource } from './jobChemicalPayload';
+import {
+  buildJobChemicalsPayload, calculateJobChemicalTotals, withVendorDecidedSupply, type JobChemicalPayloadSource,
+} from './jobChemicalPayload';
+import {
+  jobStockPathFromFieldBatchSetting,
+  jobStockPathForSourcing,
+  jobSupportsVendorSourcing,
+} from './jobSourcedFrom';
 
 /**
  * buildJobChemicalsPayload turns free-text form rows into the payload written for
@@ -46,6 +53,28 @@ describe('buildJobChemicalsPayload', () => {
       sort_order: 0,
       driver: null,
     });
+  });
+
+  it('keeps the serialized legacy payload byte-for-byte unchanged while sourcing is not ready', () => {
+    const legacyPayload = [{
+      product_id: 'prod-1',
+      quantity: 10,
+      unit: 'gal',
+      rate_per_acre: 2.5,
+      rate_unit: 'oz/ac',
+      cost_per_unit_cents: 1500,
+      price_per_unit_cents: 2000,
+      diluent_rate: '5',
+      rei_hours: '12',
+      phi_days: '7',
+      warehouse: 'main',
+      vendor: 'acme',
+      customer_supplied: false,
+      sort_order: 0,
+      driver: null,
+    }];
+    const actual = buildJobChemicalsPayload([row({ source_vendor_id: 'vendor-1' })]);
+    expect(JSON.stringify(actual)).toBe(JSON.stringify(legacyPayload));
   });
 
   describe('F06: driver is persisted so a reloaded line knows which field was typed', () => {
@@ -163,5 +192,138 @@ describe('buildJobChemicalsPayload', () => {
   it('customer_supplied defaults to false and preserves true', () => {
     expect(buildJobChemicalsPayload([row({ customer_supplied: true })])[0].customer_supplied).toBe(true);
     expect(buildJobChemicalsPayload([row({ customer_supplied: false })])[0].customer_supplied).toBe(false);
+  });
+
+  describe('job chemical totals', () => {
+    it('bills a line from any vendor other than Customer normally (Mason, 2026-11-30)', () => {
+      const vendorLine = row({
+        quantity: '1',
+        cost_per_unit_cents: '10000',
+        price_per_unit_cents: '7500',
+        source_vendor_id: 'vendor-1',
+      });
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
+        totalCostCents: 10000,
+        totalPriceCents: 7500,
+      });
+    });
+
+    describe('on a batch job the vendor picked decides, not the checkbox (Mason, 2026-12-02)', () => {
+      const vendors = [
+        { id: 'customer', name: 'Customer', isCustomerSource: true },
+        { id: 'partner', name: 'Spray Partner', isCustomerSource: false },
+      ];
+      const line = (overrides: Partial<JobChemicalPayloadSource>) => row({
+        quantity: '2', cost_per_unit_cents: '1500', price_per_unit_cents: '2000', ...overrides,
+      });
+
+      it('vendor Customer with the box unticked bills $0 and is sent as customer supplied at $0', () => {
+        const billed = withVendorDecidedSupply([line({ source_vendor_id: 'customer', customer_supplied: false })], true, vendors);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 0, totalPriceCents: 0 });
+        expect(buildJobChemicalsPayload(billed, true)[0]).toMatchObject({
+          customer_supplied: true, cost_per_unit_cents: 0, price_per_unit_cents: 0, source_vendor_id: 'customer',
+        });
+      });
+
+      it('another vendor with the box ticked bills normally', () => {
+        const billed = withVendorDecidedSupply([line({ source_vendor_id: 'partner', customer_supplied: true })], true, vendors);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 3000, totalPriceCents: 4000 });
+        expect(buildJobChemicalsPayload(billed, true)[0]).toMatchObject({ customer_supplied: false, price_per_unit_cents: 2000 });
+      });
+
+      it('CRX stock (no vendor) bills even with a stale tick; a plain line is unchanged', () => {
+        const stale = line({ source_vendor_id: null, customer_supplied: true });
+        const plain = line({ source_vendor_id: null, customer_supplied: false });
+        const billed = withVendorDecidedSupply([stale, plain], true, vendors);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 6000, totalPriceCents: 8000 });
+        expect(billed[1]).toBe(plain);
+      });
+
+      it('a vendor missing from the list is left exactly as typed (its price is never zeroed)', () => {
+        const saved = line({ source_vendor_id: 'unknown', customer_supplied: true });
+        expect(withVendorDecidedSupply([saved], true, vendors)[0]).toBe(saved);
+      });
+
+      it('old-path job (or sources not read yet): the checkbox still decides, rows untouched', () => {
+        const rows = [line({ source_vendor_id: 'customer', customer_supplied: false }), line({ customer_supplied: true })];
+        const billed = withVendorDecidedSupply(rows, false, vendors);
+        expect(billed).toBe(rows);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 3000, totalPriceCents: 4000 });
+      });
+
+      it('the Customer line keeps its typed price in the editor rows, so switching back restores it', () => {
+        const rows = [line({ source_vendor_id: 'customer' })];
+        withVendorDecidedSupply(rows, true, vendors);
+        expect(rows[0].price_per_unit_cents).toBe('2000');
+      });
+    });
+
+    it('leaves a customer-supplied line out of both price and cost totals', () => {
+      const ownLine = row({
+        quantity: '1',
+        cost_per_unit_cents: '10000',
+        price_per_unit_cents: '7500',
+        customer_supplied: true,
+        source_vendor_id: 'customer-vendor-1',
+      });
+      expect(calculateJobChemicalTotals([ownLine])).toEqual({
+        totalCostCents: 0,
+        totalPriceCents: 0,
+      });
+    });
+
+    it('sends vendor source on a new batch job only when ready, and still bills the line', () => {
+      const unavailable = { available: false, path: null } as const;
+      const newJobPath = jobStockPathForSourcing(null, unavailable, {
+        available: true,
+        path: jobStockPathFromFieldBatchSetting('true'),
+      });
+      const vendorLine = row({
+        quantity: '1',
+        cost_per_unit_cents: '10000',
+        price_per_unit_cents: '7500',
+        source_vendor_id: 'vendor-1',
+      });
+      const ready = jobSupportsVendorSourcing(true, true, newJobPath);
+      const readyPayload = buildJobChemicalsPayload([vendorLine], ready)[0];
+      expect(readyPayload.source_vendor_id).toBe('vendor-1');
+      expect(readyPayload).not.toHaveProperty('stock_path');
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
+        totalCostCents: 10000,
+        totalPriceCents: 7500,
+      });
+
+      const disabled = jobSupportsVendorSourcing(false, true, newJobPath);
+      const disabledPayload = buildJobChemicalsPayload([vendorLine], disabled)[0];
+      expect(disabledPayload).not.toHaveProperty('source_vendor_id');
+      expect(disabledPayload).not.toHaveProperty('stock_path');
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
+        totalCostCents: 10000,
+        totalPriceCents: 7500,
+      });
+    });
+
+    it.each(['false', null])('keeps at-completion payload and totals when the setting is %s', (settingValue) => {
+      const unavailable = { available: false, path: null } as const;
+      const newJobPath = jobStockPathForSourcing(null, unavailable, {
+        available: true,
+        path: jobStockPathFromFieldBatchSetting(settingValue),
+      });
+      const vendorLine = row({
+        quantity: '1',
+        cost_per_unit_cents: '10000',
+        price_per_unit_cents: '7500',
+        source_vendor_id: 'vendor-1',
+      });
+
+      expect(jobSupportsVendorSourcing(true, true, newJobPath)).toBe(false);
+      const payload = buildJobChemicalsPayload([vendorLine], false)[0];
+      expect(payload).not.toHaveProperty('source_vendor_id');
+      expect(payload).not.toHaveProperty('stock_path');
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
+        totalCostCents: 10000,
+        totalPriceCents: 7500,
+      });
+    });
   });
 });

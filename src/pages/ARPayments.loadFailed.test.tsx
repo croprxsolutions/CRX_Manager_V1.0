@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { buildInMemoryQuery, pagedRpcReply } from '../test-utils/inMemoryQuery';
+import { receivedFromSets } from '../test-utils/paymentsReceived';
 
 type Row = Record<string, unknown>;
 
@@ -58,7 +59,7 @@ vi.mock('../lib/db', async () => {
         const mode = H.failing.get(name);
         if (mode) return failingQuery(mode);
         const slow = H.pending.get(name);
-        return pagedRpcReply(slow ?? { data: H.functions[name] ?? [], error: null });
+        return pagedRpcReply(slow ?? { data: H.functions[name] ?? (name === 'get_payments_received' ? receivedFromSets(H.tables.allocation_sets ?? []) : []), error: null });
       },
     },
   };
@@ -124,7 +125,7 @@ describe('AR Aging season comparison', () => {
 });
 
 describe('Payment History', () => {
-  const payment = { id: 'p1', customer_id: 'c1', total_payment_cents: 12345, total_allocated_cents: 12345, payment_method: 'check', check_number: 'CHK-77', reference_number: null, payment_date: '2026-10-01', season: 2027, is_active: true, notes: null, created_at: '2026-10-01T12:00:00Z', customers: { farm_name: 'Big Farm' } };
+  const payment = { id: 'p1', entity_type: 'payment', customer_id: 'c1', total_payment_cents: 12345, total_allocated_cents: 12345, payment_method: 'check', check_number: 'CHK-77', reference_number: null, payment_date: '2026-10-01', season: 2027, is_active: true, notes: null, created_at: '2026-10-01T12:00:00Z', customers: { farm_name: 'Big Farm' } };
 
   it('a failed list read hides the totals and offers Try again instead of "No payments yet"', async () => {
     H.failing.set('allocation_sets', 'error');
@@ -132,14 +133,14 @@ describe('Payment History', () => {
 
     expect(await screen.findByText('This list could not be loaded')).toBeInTheDocument();
     expect(screen.queryByText('No payments yet')).not.toBeInTheDocument();
-    expect(screen.queryByText('Active Payments')).not.toBeInTheDocument();
+    expect(screen.queryByText('Payments Received')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Export CSV/ })).toBeDisabled();
 
     H.failing.delete('allocation_sets');
     H.tables.allocation_sets = [payment];
     fireEvent.click(screen.getByRole('button', { name: /Try again/ }));
     expect(await screen.findByText('CHK-77')).toBeInTheDocument();
-    expect(screen.getByText('Active Payments')).toBeInTheDocument();
+    expect(screen.getByText('Payments Received')).toBeInTheDocument();
   });
 
   it("a failed allocations read never shows the previously opened payment's invoices", async () => {
@@ -277,7 +278,7 @@ describe('Customer Transactions cleared mid-read', () => {
 
 describe('Payment History after a failed refresh', () => {
   it('a direct allocations read that answers with no list shows the failed state', async () => {
-    H.tables.allocation_sets = [{ id: 'p1', customer_id: 'c1', total_payment_cents: 100, total_allocated_cents: 100, payment_method: 'check', check_number: 'CHK-1', reference_number: null, payment_date: '2026-10-01', season: 2027, is_active: true, notes: null, created_at: '2026-10-01T12:00:00Z', customers: { farm_name: 'Big Farm' } }];
+    H.tables.allocation_sets = [{ id: 'p1', entity_type: 'payment', customer_id: 'c1', total_payment_cents: 100, total_allocated_cents: 100, payment_method: 'check', check_number: 'CHK-1', reference_number: null, payment_date: '2026-10-01', season: 2027, is_active: true, notes: null, created_at: '2026-10-01T12:00:00Z', customers: { farm_name: 'Big Farm' } }];
     H.failing.set('invoice_line_allocations', 'nodata');
     at('/payment-history', <PaymentHistory />);
     fireEvent.click(await screen.findByRole('button', { name: /\d+\/\d+\/\d+/ }));
@@ -285,7 +286,7 @@ describe('Payment History after a failed refresh', () => {
   });
 
   it('closes an open void confirmation when the list read fails', async () => {
-    H.tables.allocation_sets = [{ id: 'p1', customer_id: 'c1', total_payment_cents: 100, total_allocated_cents: 100, payment_method: 'check', check_number: 'CHK-1', reference_number: null, payment_date: '2026-10-01', season: 2027, is_active: true, notes: null, created_at: '2026-10-01T12:00:00Z', customers: { farm_name: 'Big Farm' } }];
+    H.tables.allocation_sets = [{ id: 'p1', entity_type: 'payment', customer_id: 'c1', total_payment_cents: 100, total_allocated_cents: 100, payment_method: 'check', check_number: 'CHK-1', reference_number: null, payment_date: '2026-10-01', season: 2027, is_active: true, notes: null, created_at: '2026-10-01T12:00:00Z', customers: { farm_name: 'Big Farm' } }];
     at('/payment-history', <PaymentHistory />);
     // M9: Void lives in the payment's ⋯ menu, as its last item.
     fireEvent.click(await screen.findByRole('button', { name: 'More actions for check CHK-1' }));
@@ -299,7 +300,7 @@ describe('Payment History after a failed refresh', () => {
   });
 
   it("closes the open payment's allocations when the list read fails", async () => {
-    H.tables.allocation_sets = [{ id: 'p1', customer_id: 'c1', total_payment_cents: 100, total_allocated_cents: 100, payment_method: 'check', check_number: 'CHK-1', reference_number: null, payment_date: '2026-10-01', season: 2027, is_active: true, notes: null, created_at: '2026-10-01T12:00:00Z', customers: { farm_name: 'Big Farm' } }];
+    H.tables.allocation_sets = [{ id: 'p1', entity_type: 'payment', customer_id: 'c1', total_payment_cents: 100, total_allocated_cents: 100, payment_method: 'check', check_number: 'CHK-1', reference_number: null, payment_date: '2026-10-01', season: 2027, is_active: true, notes: null, created_at: '2026-10-01T12:00:00Z', customers: { farm_name: 'Big Farm' } }];
     H.tables.invoice_line_allocations = [{ id: 'a1', allocation_set_id: 'p1', invoice_id: 'i1', amount_cents: 100, split_percentage: 100, bill_to_customer_id: 'c1', created_at: '2026-10-01', invoices: { invoice_number: 'INV-OPENED' }, customers: { farm_name: 'Big Farm' } }];
     at('/payment-history', <PaymentHistory />);
     fireEvent.click(await screen.findByRole('button', { name: /\d+\/\d+\/\d+/ }));

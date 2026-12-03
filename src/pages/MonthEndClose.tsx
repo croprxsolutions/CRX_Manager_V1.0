@@ -4,7 +4,7 @@
  *
  * Sprint 10: Month-End Close
  */
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Calendar, CheckCircle, AlertCircle, FileText, Download, Lock, RotateCcw } from 'lucide-react';
 import Card from '../components/ui/Card';
@@ -30,6 +30,7 @@ import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import { getRecognizedInvoiceCustomerIds } from '../lib/recognizedInvoiceCustomers';
 import { toSentryError } from '../lib/sentryError';
 import { fetchPrepayTie, type PrepayTie } from '../lib/m9Reversals';
+import { receivedNote } from '../lib/paymentsReceived';
 
 interface PeriodInfo {
   id?: string;
@@ -56,6 +57,32 @@ interface MonthlySummary {
   review_token?: string;
 }
 
+// M7 gap 21 (20270319130000, Mason 2026-11-28: a warning, not a block): what Month-End lists for review before a close.
+interface UnbilledDelivery {
+  delivery_id: string;
+  delivery_number: string | null;
+  farm_name: string | null;
+  completed_on: string;
+  delivered_qty: number | null;
+  unbilled_qty: number | null;
+  unit: string | null;
+  unbilled_cents: number | null;
+  nothing_billed: boolean;
+}
+interface UnbilledRushOrder {
+  order_id: string;
+  order_number: string | null;
+  farm_name: string | null;
+  order_date: string;
+}
+export interface MonthUnbilled {
+  deliveries: UnbilledDelivery[];
+  rush_orders: UnbilledRushOrder[];
+}
+/** How many of each list the row shows; the rest are one click away on the Unbilled list. */
+const UNBILLED_SHOWN = 5;
+const UNBILLED_LIST_LINK = '/office-cockpit#cockpit-exceptions';
+
 // #2175 (20270224120000): the server's close refusals, each with the operator's answer.
 function closeRefusal(err: unknown): 'changed' | 'review' | 'reload' | 'reopened' | null {
   const message = String((err as { message?: unknown } | null)?.message ?? '');
@@ -70,15 +97,19 @@ function closeRefusal(err: unknown): 'changed' | 'review' | 'reload' | 'reopened
 /** Money moved this month: payments received, returned checks or refunds paid outside CRX (M9, audit X2). */
 const moneyMoved = (m: MonthlySummary) => m.payments.count > 0 || (m.returned_checks?.count ?? 0) > 0 || (m.refunds?.count ?? 0) > 0;
 
+/** Payments Received's note, in Payment History's words (X3/X7): "11 payments, less 3 returned checks ($3,100.00)". */
+const paymentsNote = (m: MonthlySummary) => receivedNote(m.payments.count, m.returned_checks?.count ?? 0, m.returned_checks?.total_cents ?? 0);
+
 function paymentsReviewDetail(m: MonthlySummary): string {
   if (!moneyMoved(m)) return 'No payments this period';
-  const parts = [
-    // The count includes checks entered on Prepay Credits, which Payment History's list does not show.
-    m.payments.count > 0 ? `${m.payments.count} payments totaling ${fmt(m.payments.total_cents)} (includes checks entered on Prepay Credits)` : '',
-    m.returned_checks?.count ? `${m.returned_checks.count} returned check${m.returned_checks.count === 1 ? '' : 's'} (${fmt(m.returned_checks.total_cents)})` : '',
-    m.refunds?.count ? `${m.refunds.count} refund${m.refunds.count === 1 ? '' : 's'} paid outside CRX (${fmt(m.refunds.total_cents)})` : '',
-  ].filter(Boolean);
-  return `${parts.join(' and ')} — verify and check box to confirm`;
+  const received = m.payments.count > 0 || m.returned_checks?.count
+    // The count includes checks entered on Prepay Credits; Payment History lists them in its note and CSV.
+    ? `${paymentsNote(m)}, totaling ${fmt(m.payments.total_cents)}${m.payments.count > 0 ? ' (includes checks entered on Prepay Credits)' : ''}.`
+    : '';
+  const refunds = m.refunds?.count
+    ? `${received ? 'Also ' : ''}${m.refunds.count} refund${m.refunds.count === 1 ? '' : 's'} paid outside CRX (${fmt(m.refunds.total_cents)}).`
+    : '';
+  return `${[received, refunds].filter(Boolean).join(' ')} Verify and check the box to confirm.`;
 }
 
 // A9: period for an arbitrary (year, month) so month-end can view/close ANY month,
@@ -108,7 +139,6 @@ function checklistLinks(period: { start: string; end: string }): Record<string, 
     payments: [{ to: `/payment-history?from=${period.start}&to=${period.end}`, label: 'Open payment history' }],
     deliveries: [{ to: '/deliveries', label: 'Open deliveries' }],
     commissions: [{ to: '/commission-payments', label: 'Open commission payments' }],
-    rushOrders: [{ to: '/orders', label: 'Open orders' }],
     financeCharges: [{ to: '/ar-aging', label: 'Open AR Aging' }],
   };
 }
@@ -139,10 +169,11 @@ export default function MonthEndClose() {
   // M1/M2: explicit review confirmation for payments and commissions
   const [reviewedPayments, setReviewedPayments] = useState(false);
   const [reviewedCommissions, setReviewedCommissions] = useState(false);
-  // Ship-now/price-later (#2 v3): unpriced rush orders are unbilled revenue.
-  const [reviewedNeedsPricing, setReviewedNeedsPricing] = useState(false);
-  const [needsPricingCount, setNeedsPricingCount] = useState(0);
-  const [needsPricingError, setNeedsPricingError] = useState(false);
+  // M7 gap 21: deliveries not fully billed and rush orders waiting for a price (ship-now/price-later, #2 v3).
+  // A warning the admin reviews; a list that could not load is never treated as empty.
+  const [reviewedUnbilled, setReviewedUnbilled] = useState(false);
+  const [unbilled, setUnbilled] = useState<MonthUnbilled | null>(null);
+  const [unbilledFailed, setUnbilledFailed] = useState(false);
   const [yeLoading, setYeLoading] = useState(false);
   // M9: the prepay balance check (today's figures). null while loading; a failed check blocks the close.
   const [prepayTie, setPrepayTie] = useState<PrepayTie[] | null>(null);
@@ -187,7 +218,7 @@ export default function MonthEndClose() {
     setSummary(null);
     setReviewedPayments(false);
     setReviewedCommissions(false);
-    setReviewedNeedsPricing(false);
+    setReviewedUnbilled(false);
   };
 
   const fetchData = useCallback(async () => {
@@ -197,7 +228,7 @@ export default function MonthEndClose() {
     // previously-viewed month never carries into the month being loaded now.
     setReviewedPayments(false);
     setReviewedCommissions(false);
-    setReviewedNeedsPricing(false);
+    setReviewedUnbilled(false);
 
     // Fetch existing periods
     const { data: periodData, error: periodError } = await supabase
@@ -226,28 +257,28 @@ export default function MonthEndClose() {
       if (error) toast('error', 'Could not load the summary for this period — review before closing.');
     }
 
-    // Ship-now/price-later (#2 v3): count unpriced rush orders dated on/before this
-    // period's end — they're unbilled revenue and surface as a pre-close review item.
-    const { count: npCount, error: npError } = await supabase
-      .from('orders')
-      .select('id', { count: 'exact', head: true })
-      .eq('pricing_status', 'needs_pricing')
-      .not('status', 'in', '("cancelled","voided")')  // Codex P2: terminal orders aren't unbilled revenue
-      .is('deleted_at', null)
-      .lte('order_date', current.end);
+    // M7 gap 21: deliveries completed this month that are not fully billed, and rush orders waiting for a price.
+    // FAIL CLOSED (Codex round-4 P1, kept): a list that cannot load never reads as "nothing unbilled"; the row then
+    // stays open until an admin checks by hand and ticks it.
+    const { data: unbilledData, error: unbilledError } = await supabase.rpc('get_month_end_unbilled', {
+      p_period_start: current.start,
+      p_period_end: current.end,
+    });
     if (token !== fetchTokenRef.current) return;  // superseded by a newer period request
-    // Codex round-4 P1: FAIL CLOSED. If this query fails (permissions, connectivity,
-    // migration/deploy mismatch), a `npCount || 0` would mark the checklist "no
-    // unpriced orders" and let the period be closed over unbilled revenue. Surface
-    // the error and flag it so the checklist item can only be satisfied by an
-    // explicit manual review, never silently.
-    if (npError) {
-      setNeedsPricingError(true);
-      toast('error', 'Could not verify unpriced rush orders — review manually before closing.');
-    } else {
-      setNeedsPricingError(false);
+    let lists: MonthUnbilled | null = null;
+    try {
+      if (!unbilledError) lists = assertRpcResult<MonthUnbilled>(unbilledData, 'get_month_end_unbilled');
+    } catch {
+      lists = null;  // no answer (for example a refused read): handled as could-not-load below
     }
-    setNeedsPricingCount(npCount || 0);
+    if (isMonthUnbilled(lists)) {
+      setUnbilled(lists);
+      setUnbilledFailed(false);
+    } else {
+      setUnbilled(null);
+      setUnbilledFailed(true);
+      if (unbilledError) Sentry.captureException(toSentryError(unbilledError), { extra: { context: 'month_end_unbilled' } });
+    }
 
     // M9: every customer's stored prepay against its credits. Fail closed: no answer, no close.
     try {
@@ -288,6 +319,9 @@ export default function MonthEndClose() {
 
   // Checklist items
   const links = checklistLinks(current);
+  const monthName = MONTH_NAMES[selectedMonth];
+  const nextMonthName = MONTH_NAMES[(selectedMonth + 1) % 12];
+  const unbilledCount = unbilled ? unbilled.deliveries.length + unbilled.rush_orders.length : 0;
   const checklist = summary
     ? [
         {
@@ -319,30 +353,30 @@ export default function MonthEndClose() {
           done: summary.commissions.earned_cents === 0 || reviewedCommissions,
           detail: summary.commissions.earned_cents === 0
             ? 'No commissions this period'
-            : `${fmt(summary.commissions.earned_cents)} ${summary.commissions.basis === 'billed_share' ? 'on sales billed this period' : 'earned'}, ${summary.commissions.paid_count} paid — verify and check box to confirm`,
+            : `${fmt(summary.commissions.earned_cents)} ${summary.commissions.basis === 'billed_share' ? 'on sales billed this period' : 'earned'}, ${summary.commissions.paid_count} paid. Verify and check the box to confirm.`,
           reviewKey: summary.commissions.earned_cents !== 0 ? 'commissions' : undefined,
           links: summary.commissions.earned_cents !== 0 ? links.commissions : undefined,
         },
         {
-          label: 'Rush orders priced',
-          // Codex round-4 P1: when the count query failed, the item is NOT done
-          // unless an admin explicitly confirms — never auto-satisfied on a 0 that
-          // really means "couldn't check".
-          done: needsPricingError
-            ? reviewedNeedsPricing
-            : needsPricingCount === 0 || reviewedNeedsPricing,
-          detail: needsPricingError
-            ? 'Could not verify unpriced rush orders (query failed) — review manually and check the box to confirm'
-            : needsPricingCount === 0
-              ? 'No unpriced rush orders'
-              : `${needsPricingCount} order(s) still need pricing (unbilled revenue) — price them or verify and check the box`,
-          reviewKey: needsPricingError || needsPricingCount > 0 ? 'needs_pricing' : undefined,
-          links: needsPricingError || needsPricingCount > 0 ? links.rushOrders : undefined,
+          label: 'Delivered, not billed yet',
+          // M7 gap 21 (Mason, 2026-11-28): listed for review, not a block. Done when nothing is unbilled, or once an
+          // admin ticks the box; a list that could not load is done only by the tick.
+          done: unbilledFailed ? reviewedUnbilled : (unbilledCount === 0 || reviewedUnbilled),
+          detail: unbilledFailed
+            ? 'Could not check for unbilled deliveries. Reload the page, or open the Unbilled list and tick the box once you have checked it.'
+            : unbilledCount === 0
+              ? `Every ${monthName} delivery is billed and no rush order is waiting for a price.`
+              : reviewedUnbilled
+                ? unbilledStaySummary(unbilled!)
+                : `Closing does not bill these. Bill them now, or review them and close. They stay on the Unbilled list for ${nextMonthName}.`,
+          reviewKey: unbilledFailed || unbilledCount > 0 ? 'unbilled' : undefined,
+          links: unbilledFailed ? [{ to: UNBILLED_LIST_LINK, label: 'Open the Unbilled list' }] : undefined,
+          unbilled: true,
         },
         {
           label: 'Finance charges generated (optional)',
           done: true,
-          detail: 'Generate from AR Aging page if needed — this step is optional',
+          detail: 'Generate from AR Aging page if needed. This step is optional.',
           links: links.financeCharges,
         },
         {
@@ -367,6 +401,23 @@ export default function MonthEndClose() {
   // (an empty checklist otherwise makes .every() vacuously true — Codex P1).
   // #2175: the close re-checks the figures against the token this page loaded, so no token = no close.
   const allChecksPassed = summary !== null && !!summary.review_token && checklist.every((c) => c.done);
+  // Each row's section is fixed by what the month needs, not by the tick: a ticked row stays where it is
+  // (it turns green and keeps its box, so it can be unticked).
+  const needsReview = checklist.filter((c) => ('reviewKey' in c && c.reviewKey) || !c.done);
+  const doneRows = checklist.filter((c) => !needsReview.includes(c));
+  const openReviews = needsReview.filter((c) => !c.done).length;
+  const closeHint = isClosed ? null
+    : !periodHasEnded ? `This month has not ended yet. It can be closed on ${closeableOn}.`
+      : !summary ? 'The figures for this month could not load. Reload the page before closing.'
+        : !summary.review_token ? 'Reload this page before closing: it needs the latest update.'
+        : openReviews > 0 ? `${openReviews} checklist item${openReviews === 1 ? '' : 's'} need${openReviews === 1 ? 's' : ''} your review before ${monthName} can close.`
+          : null;
+  const reviewChecked = (key: string) => (key === 'payments' ? reviewedPayments : key === 'commissions' ? reviewedCommissions : reviewedUnbilled);
+  const setReviewChecked = (key: string, value: boolean) => {
+    if (key === 'payments') setReviewedPayments(value);
+    else if (key === 'commissions') setReviewedCommissions(value);
+    else setReviewedUnbilled(value);
+  };
 
   const handleClose = async () => {
     if (!profile) {
@@ -413,14 +464,14 @@ export default function MonthEndClose() {
         // The month stays open; the same key may close it after a fresh review.
         setReviewedPayments(false);
         setReviewedCommissions(false);
-        setReviewedNeedsPricing(false);
+        setReviewedUnbilled(false);
         toast('error', "This month's figures changed since you reviewed them. Review the updated figures, then close again.");
       } else if (refusal === 'reopened') {
         // The key's receipt is for a close made before a reopen: retire it so the next close is a new one.
         closePeriodIdem.resetKey();
         setReviewedPayments(false);
         setReviewedCommissions(false);
-        setReviewedNeedsPricing(false);
+        setReviewedUnbilled(false);
         toast('error', 'This month was reopened since your last close attempt. Check its status above; if it is open, review the figures and close again.');
       } else if (refusal === 'reload') {
         toast('error', 'The app was updated. Reload this page, then review and close the month again.');
@@ -569,7 +620,7 @@ export default function MonthEndClose() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="@container space-y-4">
       <PageHeader
         title="Month-End Close"
         subtitle="Review and close accounting periods"
@@ -624,6 +675,7 @@ export default function MonthEndClose() {
               icon={<Lock className="w-4 h-4" />}
               onClick={() => setShowCloseModal(true)}
               disabled={!allChecksPassed || !periodHasEnded}
+              aria-describedby={closeHint ? 'month-end-close-hint' : undefined}
             >
               Roll the Month
             </Button>
@@ -631,10 +683,13 @@ export default function MonthEndClose() {
           </div>
         )}
       />
+      {closeHint && (
+        <p id="month-end-close-hint" className="-mt-1 text-sm text-amber-800 lg:text-right">{closeHint}</p>
+      )}
 
-      {/* Current Period Status */}
+      {/* Current Period Status, with the month's figures (M7 layout, Taha 2026-11-28: one card, no half-empty column) */}
       <Card>
-        <div className="flex items-center gap-3 mb-4">
+        <div className="flex items-center gap-3">
           <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${isClosed ? 'bg-crx-green-light' : 'bg-amber-50'}`}>
             <Calendar className={`w-5 h-5 ${isClosed ? 'text-crx-green' : 'text-amber-600'}`} />
           </div>
@@ -650,154 +705,136 @@ export default function MonthEndClose() {
         </div>
 
         {isClosed && currentPeriodStatus?.closed_at && (
-          <p className="text-sm text-secondary">
+          <p className="mt-3 text-sm text-secondary">
             Closed on {new Date(currentPeriodStatus.closed_at).toLocaleString()}
           </p>
         )}
+
+        {summary && (
+          <>
+            <h3 className="sr-only">Period Summary</h3>
+            <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-gray-200 pt-4 @min-[44rem]:grid-cols-4">
+              <SummaryFigure label="Recognized Invoices" value={fmt(summary.invoices.total_amount_cents)} note={`${summary.invoices.posted_count} invoice${summary.invoices.posted_count === 1 ? '' : 's'}`} />
+              <SummaryFigure label="Cost of Goods" value={fmt(summary.invoices.total_cost_cents)} />
+              <SummaryFigure label="Gross Margin" value={fmt(summary.invoices.total_amount_cents - summary.invoices.total_cost_cents)} valueClass="text-crx-green" />
+              <SummaryFigure label="Payments Received" value={fmt(summary.payments.total_cents)} note={paymentsNote(summary)} />
+            </dl>
+            <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-dashed border-gray-200 pt-3 @min-[44rem]:grid-cols-3 @min-[64rem]:grid-cols-5">
+              <SummaryDetail label="Orders" value={`${summary.orders.count} · ${fmt(summary.orders.total_cents)}`} />
+              <SummaryDetail label="Deliveries" value={`${summary.deliveries.completed_count}/${summary.deliveries.count} completed`} />
+              <SummaryDetail label="Applications" value={`${summary.applications.count} · ${summary.applications.total_acres?.toLocaleString() || 0} ac`} />
+              <SummaryDetail label={summary.commissions.basis === 'billed_share' ? 'Commissions on Sales Billed' : 'Commissions Earned'} value={fmt(summary.commissions.earned_cents)} />
+              {summary.refunds && <SummaryDetail label="Prepay refunded" value={`${summary.refunds.count} · ${fmt(summary.refunds.total_cents)}`} />}
+              {summary.returned_checks && <SummaryDetail label="Checks returned" value={`${summary.returned_checks.count} · ${fmt(summary.returned_checks.total_cents)}`} />}
+              {/* KI-130: today's receivables, not as of the period end (AR Aging has the as-of figure) */}
+              <SummaryDetail label="Current AR (today)" value={fmt(summary.ar_balance_cents)}
+                valueClass={`font-bold ${summary.ar_balance_cents > 0 ? 'text-red-600' : 'text-crx-green'}`} />
+            </dl>
+          </>
+        )}
       </Card>
 
-      {/* Summary + Checklist */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Period Summary */}
-        {summary && (
-          <Card>
-            <h3 className="text-sm font-semibold text-nav-dark mb-4">Period Summary</h3>
-            <div className="space-y-3">
-              <div className="flex justify-between text-sm">
-                <span className="text-secondary">Recognized Invoices</span>
-                <span className="font-medium">{summary.invoices.posted_count} — {fmt(summary.invoices.total_amount_cents)}</span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-secondary">Cost of Goods</span>
-                <span className="font-medium">{fmt(summary.invoices.total_cost_cents)}</span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-secondary">Gross Margin</span>
-                <span className="font-medium text-crx-green">
-                  {fmt(summary.invoices.total_amount_cents - summary.invoices.total_cost_cents)}
-                </span>
-              </div>
-              <hr className="border-gray-100" />
-              <div className="flex justify-between text-sm">
-                <span className="text-secondary">Payments Received</span>
-                <span className="font-medium">{summary.payments.count} — {fmt(summary.payments.total_cents)}</span>
-              </div>
-              {summary.refunds && (
-                <div className="flex justify-between text-sm">
-                  <span className="text-secondary">Prepay refunded</span>
-                  <span className="font-medium">{summary.refunds.count} · {fmt(summary.refunds.total_cents)}</span>
-                </div>
-              )}
-              {summary.returned_checks && (
-                <div className="flex justify-between text-sm">
-                  <span className="text-secondary">Checks returned</span>
-                  <span className="font-medium">{summary.returned_checks.count} · {fmt(summary.returned_checks.total_cents)}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-sm">
-                <span className="text-secondary">Orders</span>
-                <span className="font-medium">{summary.orders.count} — {fmt(summary.orders.total_cents)}</span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-secondary">Deliveries</span>
-                <span className="font-medium">{summary.deliveries.completed_count}/{summary.deliveries.count} completed</span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-secondary">Applications</span>
-                <span className="font-medium">{summary.applications.count} — {summary.applications.total_acres?.toLocaleString() || 0} acres</span>
-              </div>
-              <hr className="border-gray-100" />
-              <div className="flex justify-between text-sm">
-                <span className="text-secondary">{summary.commissions.basis === 'billed_share' ? 'Commissions on Sales Billed' : 'Commissions Earned'}</span>
-                <span className="font-medium">{fmt(summary.commissions.earned_cents)}</span>
-              </div>
-              <div className="flex justify-between text-sm font-semibold">
-                {/* KI-130: today's receivables, not as of the period end (AR Aging has the as-of figure) */}
-                <span>Current AR (today)</span>
-                <span className={summary.ar_balance_cents > 0 ? 'text-red-600' : 'text-crx-green'}>
-                  {fmt(summary.ar_balance_cents)}
-                </span>
-              </div>
-            </div>
-          </Card>
+      {/* Close Checklist: rows that need a review first, then the rows already done */}
+      <Card>
+        <h3 className="text-sm font-semibold text-nav-dark">Close Checklist</h3>
+        {needsReview.length > 0 && (
+          <>
+            <h4 id="month-end-needs-review" className="mt-4 mb-2 text-xs font-semibold text-secondary">Needs review ({needsReview.length})</h4>
+            <ul className="space-y-2" aria-labelledby="month-end-needs-review">
+              {needsReview.map((item) => 'prepayTie' in item && !item.done && prepayTie && !prepayTieFailed ? (
+                <li key={item.label}><PrepayTieRow rows={prepayTie.filter((r) => !!r && r.ok !== true)} /></li>
+              ) : (
+                <li key={item.label}
+                  className={item.done ? 'flex items-start gap-3 py-2' : 'flex items-start gap-3 rounded-[10px] border border-amber-200 bg-amber-50 p-3'}>
+                  <RowIcon done={item.done} />
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-sm font-medium ${item.done ? 'text-nav-dark' : 'text-amber-700'}`}>{item.label}</p>
+                    <p className={`max-w-[62ch] text-xs ${'unbilled' in item && unbilledFailed ? 'text-red-700' : 'text-secondary'}`}>{item.detail}</p>
+                    {'unbilled' in item && !item.done && unbilled && (
+                      <UnbilledLists lists={unbilled} monthName={monthName} />
+                    )}
+                    <RowLinks links={item.links} />
+                    {'reviewKey' in item && item.reviewKey && (
+                      <label className="mt-2.5 flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-3 py-2">
+                        <input
+                          type="checkbox"
+                          className="h-4.5 w-4.5 shrink-0 accent-crx-green"
+                          checked={reviewChecked(item.reviewKey)}
+                          onChange={(e) => setReviewChecked(item.reviewKey!, e.target.checked)}
+                        />
+                        <span className="text-sm text-nav-dark">
+                          {item.reviewKey === 'unbilled'
+                            ? `I have reviewed these. ${monthName} can close with them unbilled.`
+                            : 'I have reviewed this and confirm it is correct'}
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
 
-        {/* Checklist */}
-        <Card>
-          <h3 className="text-sm font-semibold text-nav-dark mb-4">Close Checklist</h3>
-          <div className="space-y-3">
-            {checklist.map((item, i) => 'prepayTie' in item && !item.done && prepayTie && !prepayTieFailed ? (
-              <PrepayTieRow key={i} rows={prepayTie.filter((r) => !!r && r.ok !== true)} />
-            ) : (
-              <div key={i} className="flex items-start gap-3">
-                {item.done ? (
-                  <CheckCircle className="w-5 h-5 text-crx-green shrink-0 mt-0.5" />
-                ) : (
-                  <AlertCircle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-                )}
-                <div className="flex-1">
-                  <p className={`text-sm font-medium ${item.done ? 'text-nav-dark' : 'text-amber-700'}`}>
-                    {item.label}
-                  </p>
-                  <p className="text-xs text-secondary">{item.detail}</p>
-                  {item.links && (
-                    <div className="flex flex-wrap gap-x-4">
-                      {item.links.map((l) => (
-                        <Link
-                          key={l.to}
-                          to={l.to}
-                          className="inline-flex min-h-[44px] items-center text-xs font-medium text-crx-green hover:underline sm:min-h-0 sm:pt-1"
-                        >
-                          {l.label}
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                  {'reviewKey' in item && item.reviewKey && !item.done && (
-                    <label className="mt-1.5 flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        className="accent-crx-green"
-                        checked={item.reviewKey === 'payments' ? reviewedPayments : item.reviewKey === 'commissions' ? reviewedCommissions : reviewedNeedsPricing}
-                        onChange={(e) => {
-                          if (item.reviewKey === 'payments') setReviewedPayments(e.target.checked);
-                          else if (item.reviewKey === 'commissions') setReviewedCommissions(e.target.checked);
-                          else setReviewedNeedsPricing(e.target.checked);
-                        }}
-                      />
-                      <span className="text-xs text-nav-dark">I have reviewed this and confirm it is correct</span>
-                    </label>
-                  )}
-                </div>
-              </div>
-            ))}
+        {doneRows.length > 0 && (
+          <>
+            <h4 id="month-end-done" className="mt-4 mb-2 text-xs font-semibold text-secondary">Done ({doneRows.length})</h4>
+            <ul className="grid grid-cols-1 gap-x-6 @min-[44rem]:grid-cols-2 @min-[64rem]:grid-cols-4" aria-labelledby="month-end-done">
+              {doneRows.map((item) => (
+                <li key={item.label} className="flex items-start gap-3 py-2">
+                  <RowIcon done />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-nav-dark">{item.label}</p>
+                    <p className="text-xs text-secondary">{item.detail}</p>
+                    <RowLinks links={item.links} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
 
-            {!allChecksPassed && (
-              <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
-                <p className="text-sm text-amber-800">
-                  Resolve all checklist items before closing the period.
-                </p>
-              </div>
-            )}
+        <div className="space-y-3">
+          {!allChecksPassed && (
+            <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+              <p className="text-sm text-amber-800">
+                Resolve all checklist items before closing the period.
+              </p>
+            </div>
+          )}
 
-            {!periodHasEnded && (
-              <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
-                <p className="text-sm text-amber-800">
-                  This month has not ended yet. It can be closed on {closeableOn}.
-                </p>
-              </div>
-            )}
+          {!periodHasEnded && (
+            <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+              <p className="text-sm text-amber-800">
+                This month has not ended yet. It can be closed on {closeableOn}.
+              </p>
+            </div>
+          )}
 
-            {isClosed && (
-              <div className="mt-4 p-3 bg-crx-green-light border border-crx-green/20 rounded-lg">
-                <p className="text-sm text-crx-green font-medium">
-                  This period has been closed. No new postings can be made to dates within this period.
-                </p>
-              </div>
-            )}
+          {isClosed && (
+            <div className="mt-4 p-3 bg-crx-green-light border border-crx-green/20 rounded-lg">
+              <p className="text-sm text-crx-green font-medium">
+                This period has been closed. No new postings can be made to dates within this period.
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* The close again at the foot of the checklist, so a phone or keyboard user who just ticked need not go back up. */}
+        {!isClosed && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-gray-200 pt-3">
+            <p className="text-sm text-amber-800">{closeHint ?? `${monthName} is ready to close.`}</p>
+            <Button
+              icon={<Lock className="w-4 h-4" />}
+              onClick={() => setShowCloseModal(true)}
+              disabled={!allChecksPassed || !periodHasEnded}
+              aria-label={`Roll the Month: close ${current.label}`}
+            >
+              Roll the Month
+            </Button>
           </div>
-        </Card>
-      </div>
+        )}
+      </Card>
 
       {/* Recent Period History */}
       {periods.length > 0 && (
@@ -973,5 +1010,163 @@ function PrepayTieRow({ rows }: { rows: PrepayTie[] }) {
         </table>
       </div>
     </div>
+  );
+}
+
+function RowIcon({ done }: { done: boolean }) {
+  return done
+    ? <CheckCircle className="w-5 h-5 text-crx-green shrink-0 mt-0.5" role="img" aria-label="Done" />
+    : <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" role="img" aria-label="Needs review" />;
+}
+
+function RowLinks({ links }: { links?: ChecklistLink[] }) {
+  if (!links) return null;
+  return (
+    <div className="flex flex-wrap gap-x-4">
+      {links.map((l) => (
+        <Link key={l.to} to={l.to} className="inline-flex min-h-11 items-center text-xs font-medium text-crx-green hover:underline">
+          {l.label}
+        </Link>
+      ))}
+    </div>
+  );
+}
+
+function SummaryFigure({ label, value, note, valueClass = '' }: { label: string; value: string; note?: string; valueClass?: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-secondary">{label}</dt>
+      <dd className={`mt-0.5 text-base font-semibold tabular-nums ${valueClass}`}>
+        {value}
+        {note && <span className="block text-xs font-normal text-secondary">{note}</span>}
+      </dd>
+    </div>
+  );
+}
+
+function SummaryDetail({ label, value, valueClass = 'font-medium' }: { label: string; value: string; valueClass?: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-secondary">{label}</dt>
+      <dd className={`text-sm tabular-nums ${valueClass}`}>{value}</dd>
+    </div>
+  );
+}
+
+const shortDay = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const qty = (n: number | null) => Number(n ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 });
+/** The deliveries' unbilled amount; a delivery with no known amount is named, never counted as $0. */
+function unbilledAmount(rows: UnbilledDelivery[]): string {
+  const known = rows.filter((r) => r.unbilled_cents != null);
+  if (known.length === 0) return 'amount not known';
+  const total = fmt(known.reduce((sum, r) => sum + (r.unbilled_cents as number), 0));
+  return known.length < rows.length ? `${total} + amount not known` : total;
+}
+/** A list from get_month_end_unbilled with every row usable; anything else is handled as could-not-load. */
+// get_month_end_unbilled returns every key (jsonb_build_object), so a missing key is malformed too.
+const textOrNull = (x: unknown) => x === null || typeof x === 'string';
+const numberOrNull = (x: unknown) => x === null || (typeof x === 'number' && Number.isFinite(x));
+const centsOrNull = (x: unknown) => x === null || Number.isSafeInteger(x);
+function isMonthUnbilled(v: MonthUnbilled | null): v is MonthUnbilled {
+  return !!v && Array.isArray(v.deliveries) && Array.isArray(v.rush_orders)
+    && v.deliveries.every((d) => !!d && typeof d.delivery_id === 'string' && typeof d.completed_on === 'string' && typeof d.nothing_billed === 'boolean'
+      && textOrNull(d.delivery_number) && textOrNull(d.farm_name) && textOrNull(d.unit)
+      && numberOrNull(d.delivered_qty) && numberOrNull(d.unbilled_qty) && centsOrNull(d.unbilled_cents))
+    && v.rush_orders.every((o) => !!o && typeof o.order_id === 'string' && typeof o.order_date === 'string'
+      && textOrNull(o.order_number) && textOrNull(o.farm_name));
+}
+
+/** The reviewed row's one-line summary: what stays unbilled when the month closes. */
+function unbilledStaySummary(lists: MonthUnbilled): string {
+  const parts = [
+    lists.deliveries.length ? `${plural(lists.deliveries.length, 'delivery', 'deliveries')} (${unbilledAmount(lists.deliveries)})` : '',
+    lists.rush_orders.length ? plural(lists.rush_orders.length, 'rush order', 'rush orders') : '',
+  ].filter(Boolean);
+  return `${parts.join(' and ')} stay${parts.length === 1 && (lists.deliveries.length + lists.rush_orders.length) === 1 ? 's' : ''} unbilled.`;
+}
+
+/** M7 gap 21: the month's deliveries not fully billed and rush orders waiting for a price, each opening its record. */
+function UnbilledLists({ lists, monthName }: { lists: MonthUnbilled; monthName: string }) {
+  const deliveries = lists.deliveries.slice(0, UNBILLED_SHOWN);
+  const rush = lists.rush_orders.slice(0, UNBILLED_SHOWN);
+  const both = lists.deliveries.length > 0 && lists.rush_orders.length > 0;
+  const moreDeliveries = lists.deliveries.length > UNBILLED_SHOWN;
+  const moreRush = lists.rush_orders.length > UNBILLED_SHOWN;
+  return (
+    <>
+      <div className={`mt-2.5 grid grid-cols-1 gap-2.5 ${both ? '@min-[52rem]:grid-cols-[3fr_2fr] @min-[52rem]:items-start' : ''}`}>
+        {lists.deliveries.length > 0 && (
+          <UnbilledGroup
+            title={`${plural(lists.deliveries.length, `${monthName} delivery`, `${monthName} deliveries`)} not fully billed`}
+            total={unbilledAmount(lists.deliveries)}>
+            {deliveries.map((d) => {
+              const amount = d.unbilled_cents == null ? 'amount not known' : fmt(d.unbilled_cents);
+              // Quantities only in one known unit: adding gallons to pounds means nothing.
+              const state = d.nothing_billed
+                ? 'nothing billed'
+                : d.unit ? `${qty(d.unbilled_qty)} of ${qty(d.delivered_qty)} ${d.unit.toLowerCase()} not billed` : 'partly billed';
+              return (
+                <UnbilledRecord key={d.delivery_id} to={`/deliveries/${d.delivery_id}`}
+                  label={`Delivery ${d.delivery_number ?? ''}, ${d.farm_name ?? ''}, ${shortDay(d.completed_on)}, ${state}, ${amount}`}
+                  id={d.delivery_number ?? 'Delivery'} farm={d.farm_name} day={shortDay(d.completed_on)} amount={amount} note={state} />
+              );
+            })}
+          </UnbilledGroup>
+        )}
+        {lists.rush_orders.length > 0 && (
+          <UnbilledGroup title={`${plural(lists.rush_orders.length, 'rush order', 'rush orders')} waiting for a price`}>
+            {rush.map((o) => (
+              <UnbilledRecord key={o.order_id} to={`/orders/${o.order_id}`}
+                label={`Order ${o.order_number ?? ''}, ${o.farm_name ?? ''}, ${shortDay(o.order_date)}, waiting for a price`}
+                id={o.order_number ?? 'Order'} farm={o.farm_name} day={shortDay(o.order_date)} amount="no price yet" />
+            ))}
+          </UnbilledGroup>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-x-4">
+        <Link to={UNBILLED_LIST_LINK} className="inline-flex min-h-11 items-center text-xs font-medium text-crx-green hover:underline">
+          {moreDeliveries ? `Show all ${plural(lists.deliveries.length, 'delivery', 'deliveries')} in the Unbilled list` : 'Open the Unbilled list'}
+        </Link>
+        {moreRush && (
+          <Link to="/orders" className="inline-flex min-h-11 items-center text-xs font-medium text-crx-green hover:underline">
+            {`Show all ${plural(lists.rush_orders.length, 'rush order', 'rush orders')}`}
+          </Link>
+        )}
+      </div>
+    </>
+  );
+}
+
+function UnbilledGroup({ title, total, children }: { title: string; total?: string; children: ReactNode }) {
+  return (
+    <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
+      <h5 className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 border-b border-amber-200 bg-amber-100/60 px-3 py-2 text-xs font-semibold text-amber-800">
+        <span>{title}</span>
+        {total && <span className="whitespace-nowrap tabular-nums">{total}</span>}
+      </h5>
+      <ul>{children}</ul>
+    </div>
+  );
+}
+
+function UnbilledRecord({ to, label, id, farm, day, amount, note }: {
+  to: string; label: string; id: string; farm: string | null; day: string; amount: string; note?: string;
+}) {
+  return (
+    <li className="border-t border-gray-100 first:border-t-0">
+      <Link to={to} aria-label={label}
+        className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-1.5 text-nav-dark hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-crx-green">
+        <span className="text-[13px] font-semibold text-crx-green">{id}</span>
+        <span className="row-span-2 text-right text-[13px] tabular-nums whitespace-nowrap">
+          {amount}
+          {note && <span className="block text-xs text-secondary">{note}</span>}
+        </span>
+        <span className="flex min-w-0 flex-wrap gap-x-1.5 text-xs text-secondary">
+          <span className="[overflow-wrap:anywhere]">{farm}</span>
+          <span className="whitespace-nowrap">· {day}</span>
+        </span>
+      </Link>
+    </li>
   );
 }

@@ -18,7 +18,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { supabase, assertRpcResult } from '../lib/db';
-import { createBelowCostReasonMemo, withBelowCostReason } from '../lib/belowCostApproval';
+import { createBelowCostReasonMemo, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
@@ -28,7 +28,7 @@ import { useCreditLimitCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import OrderCreateBar from '../components/orders/OrderCreateBar';
 import { useIsPhone } from '../hooks/useIsPhone';
-import { notifyCreditLimitExceeded } from '../lib/notificationTriggers';
+import { warnIfSavedDirectOrderOverCreditLimit } from '../lib/creditLimit';
 import { sendOrderConfirmedEmail } from '../lib/orderConfirmedEmail';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { logActivity } from '../lib/activityLogger';
@@ -133,9 +133,15 @@ export default function NewOrder() {
   const isPhone = useIsPhone();
   // Cost is admin-only (Mason, 2026-10-15).
   const isAdmin = profile?.role === 'admin';
+  // Office (M8) enters priced orders only; a rush order is priced later by an admin or rep.
+  const canPriceLater = profile?.role !== 'office';
   useEffect(() => {
     if (isFieldStaff) setPriceLater(true);
   }, [isFieldStaff]);
+  // A restored draft or a role change never leaves Office in rush mode with the toggle hidden.
+  useEffect(() => {
+    if (!canPriceLater && priceLater) setPriceLater(false);
+  }, [canPriceLater, priceLater]);
   // B1 (deep-dive H1): RUP point-of-sale warning — same pattern as QuoteBuilder
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
 
@@ -621,7 +627,11 @@ export default function NewOrder() {
             ...rushOrderArgs,
             p_performed_by: profile.id,
             p_idempotency_key: rushKey,
-          }, belowCostReasonFor(rushKey, reason))));
+          }, belowCostReasonFor(rushKey, reason)))).catch((err: unknown) => {
+            // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
+            if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(rushKey);
+            throw err;
+          });
           if (error) {
             // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
             // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
@@ -661,11 +671,15 @@ export default function NewOrder() {
         }
         const idemKey = createOrderIdem.getKeyFor(directOrderScope);
 
-        const { data, error } = await runWithBelowCostApproval((reason) => supabase.rpc('create_direct_order', withBelowCostReason('create_direct_order', {
+        const { data, error } = await runWithBelowCostApproval((reason) => supabase.rpc('create_direct_order_with_credit_notice', withBelowCostReason('create_direct_order', {
           ...directOrderArgs,
           p_performed_by: profile.id,
           p_idempotency_key: idemKey,
-        }, belowCostReasonFor(idemKey, reason))));
+        }, belowCostReasonFor(idemKey, reason)))).catch((err: unknown) => {
+          // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
+          if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(idemKey);
+          throw err;
+        });
 
         if (error) {
           // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
@@ -688,7 +702,7 @@ export default function NewOrder() {
           throw error;
         }
 
-        const result = assertRpcResult<{ order_id: string; warnings?: string[] }>(data, 'create_direct_order');
+        const result = assertRpcResult<{ order_id: string; warnings?: string[]; notice_marker_failed?: boolean }>(data, 'create_direct_order_with_credit_notice');
         createOrderIdem.resetKeyFor(directOrderScope);
         const orderId = result.order_id;
 
@@ -706,22 +720,7 @@ export default function NewOrder() {
           data: { orderId, orderName: orderName || null, itemCount: items.filter((i) => i.product_id).length },
         });
 
-        // Phase 3.3: Credit limit check — warn (not block) if exceeded
-        if (customerId) {
-          try {
-            const { data: creditCheck } = await supabase.rpc('check_customer_credit_limit', {
-              p_customer_id: customerId,
-            });
-            const cl = assertRpcResult<{ exceeded?: boolean; farm_name?: string; outstanding_ar?: number; credit_limit?: number } | null>(creditCheck, 'check_customer_credit_limit');
-            if (cl && cl.exceeded) {
-              const fmtUsd = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
-              toast('warning', `Credit limit warning: ${cl.farm_name} outstanding AR ${fmtUsd(cl.outstanding_ar ?? 0)} exceeds limit ${fmtUsd(cl.credit_limit ?? 0)}`);
-              notifyCreditLimitExceeded(cl.farm_name ?? 'Unknown', cl.outstanding_ar ?? 0, cl.credit_limit ?? 0, customerId);
-            }
-          } catch {
-            // Non-blocking — credit limit check failure should not prevent navigation
-          }
-        }
+        await warnIfSavedDirectOrderOverCreditLimit(customerId, idemKey, result.notice_marker_failed, toast);
 
         // Wave A.2 / P1-7: send the customer "Order Confirmed" email at the
         // creation site (orders are born at status='confirmed' — there is no
@@ -852,7 +851,7 @@ export default function NewOrder() {
               </button>
             </div>
           )}
-          <label className="flex items-center gap-2 text-sm">
+          {canPriceLater && <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
               checked={priceLater}
@@ -862,7 +861,7 @@ export default function NewOrder() {
             />
             <span className="font-medium">Ship now, price later (rush order)</span>
             {isFieldStaff && <span className="text-xs text-secondary">(required for your role — pricing is set by an admin later)</span>}
-          </label>
+          </label>}
           {priceLater && (
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-800 text-sm">
               Price-later mode: the order is created <strong>unpriced</strong> (marked “needs pricing”) and inventory is reserved. The price/cost fields below are ignored — finalize prices later on the order's <strong>Set Pricing</strong> panel. The invoice can't be posted until then.

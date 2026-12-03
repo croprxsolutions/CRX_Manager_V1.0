@@ -1,0 +1,3 @@
+## 2026-11-30 — Record Payment checks who is calling before it replays a saved payment
+
+`supabase/migrations/20270408100000_allocate_payment_auth_before_replay.sql` moves `allocate_payment`'s active admin / sales rep check ahead of its idempotency replay, replays only saved results that recorded their request and caller, and lets a sales rep allocate only to invoices they can see (the Record Payments screen already lists only those). Same-user retries behave as before. Record: `docs/reference/migrations.d/20270408100000_allocate_payment_auth_before_replay.md`. Proof: the real-schema prover on a local migrated database. Not applied to staging or live by this change.

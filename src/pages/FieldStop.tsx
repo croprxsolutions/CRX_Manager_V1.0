@@ -35,7 +35,7 @@ import type { DeliveryCompletionEvidence, DeliveryIssueType, ReceiptRecipient } 
 import { compressImage } from '../lib/imageCompression';
 import { todayInBusinessTz } from '../lib/dateUtils';
 import { logActivity } from '../lib/activityLogger';
-import { notifyDeliveryCompleted, notifyDeliveryRemainder } from '../lib/notificationTriggers';
+import { notifySavedDeliveryCompletion } from '../lib/notificationTriggers';
 import { RECEIPT_COMPLETED_BY_EARLIER_ATTEMPT_MESSAGE, RECEIPT_NO_EMAIL_ON_FILE_MESSAGE } from '../lib/deliveryCompletionEmail';
 import { Sentry } from '../lib/sentry';
 import { fetchDriverFarms } from '../lib/driverFarms';
@@ -157,6 +157,7 @@ export default function FieldStop() {
   const isOnline = useOnlineStatus();
   const confirmIdem = useIdempotencyKey('confirm_delivery', profile?.id || '');
   const completeIdem = useIdempotencyKey('complete_delivery', profile?.id || '');
+  const completionNoticeIdem = useIdempotencyKey('notify_saved_delivery_completion', profile?.id || '');
   // Retry key -> the p_completed_at its first send carried (see completedAtForKey).
   const sentCompletedAt = useRef(new Map<string, string | undefined>());
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -665,6 +666,7 @@ export default function FieldStop() {
       // passed during them, a ticket dated "today" is now a past date and must carry its own timestamp.
       const { data, error: rpcError } = await supabase.rpc('complete_delivery', {
         ...rpcParams,
+        p_record_completion_notice: true,
         p_brand_base_seq: brandBaseSeq,
         // A retry of this key resends the first send's value (completedAtForKey).
         p_completed_at: completedAtForKey(sentCompletedAt.current, rpcParams.p_idempotency_key, () => (
@@ -713,16 +715,10 @@ export default function FieldStop() {
         customerId: delivery.customer_id,
       });
 
-      if (isPartial) {
-        const remainderItems = items
-          .map((it) => ({ product: it.product?.product_name || 'Unknown', ordered: it.quantity, delivered: deliveryQtys[it.id] ?? it.quantity }))
-          .filter((r) => r.delivered < r.ordered);
-        if (remainderItems.length > 0) {
-          await notifyDeliveryRemainder(delivery.id, delivery.delivery_number || '', delivery.order_id || '', remainderItems, delivery.created_by || '');
-        }
-      }
-
-      await notifyDeliveryCompleted(delivery.id, delivery.delivery_number || '', delivery.customer?.farm_name || receiptRecipient?.farmName || 'Unknown', delivery.assigned_driver, delivery.order_id, isPartial);
+      // From a driver the server sends no admin or commission alerts (notif_insert, 20260707010000,
+      // always refused those browser writes); a remainder reaches the delivery's creator only when that
+      // creator is this driver (20270315140000), so a sales rep who created it gets nothing.
+      await notifySavedDeliveryCompletion(delivery.id, idemKey, completionNoticeIdem.getKeyFor(idemKey));
 
       // KI-25: the receipt was recorded with the completion; the server emails it (or lists it for the office).
       if (emailOnComplete && !receiptEmail) toast('warning', RECEIPT_NO_EMAIL_ON_FILE_MESSAGE);

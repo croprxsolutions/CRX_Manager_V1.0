@@ -21,6 +21,8 @@ for (const name of [
   "src/pages/Jobs.tsx", "src/pages/Fields.tsx",
   // Tests and specs with a money word in their name (Mason 2026-11-07).
   "src/__tests__/return-credit-remediation-guards.test.ts", "src/lib/invoiceMath.test.ts", "src/lib/priceRules.spec.tsx", "src/lib/__tests__/creditLimit.ts",
+  // In map files "credit" is the map's copyright line, not money (Mason 2026-11-29, after #2703).
+  "src/components/map/mapCredits.ts", "SRC\\Components\\Map\\MapCredits.tsx",
 ]) {
   check(`${name} does not need Sol`, () => assert.equal(solRiskPathProblem(name), null));
 }
@@ -32,6 +34,10 @@ for (const name of [
   "src/components/auth/LoginPage.test.tsx", "src/components/receiving/__tests__/ReceiveForm.test.tsx", "src/lib/invoiceTestHelpers.ts", "src/lib/testInvoice.ts",
   // The locked agent-safety lines and their check (Mason, 2026-11-25); AGENTS.md itself stays off the list.
   "scripts/agent-guidance-locks.json", "scripts/check-agent-guidance.mjs",
+  // Outside src/components/map/ a money word still counts (Mason 2026-11-29).
+  "src/components/statements/StatementPrintDialog.tsx", "src/components/statements/creditX.ts", "src/lib/mapCredits.ts", "src/components/mapping/creditMap.ts",
+  // Every other money word still counts inside the map folder.
+  "src/components/map/fieldCostLayer.ts", "src/components/map/invoiceStops.tsx", "src/components/map/creditPriceOverlay.ts",
 ]) {
   check(`${name} needs Sol`, () => assert.ok(solRiskPathProblem(name)));
 }
@@ -137,15 +143,24 @@ check("staging is frozen for agents while a release PR is open (#1838 MED 2, wid
   const gh = (answers) => (args) => { const a = answers.find(([re]) => re.test(args.join(" "))); if (!a) throw new Error(`unexpected ${args.join(" ")}`); if (a[1] instanceof Error) throw a[1]; return a[1]; };
   const list = /pulls\?base=main&state=open/;
   const run = (answers) => releaseFreezeProblem({ repo: "o/r", gh: gh(answers) });
+  const row = (n, d) => JSON.stringify({ n, d });
   assert.equal(run([[list, ""]]), null, "no release PR open");
-  assert.match(run([[list, "77\n"]]), /release PR #77 .*is open.*frozen for agents/, "an open release PR freezes staging from the moment it opens, no comment needed");
-  assert.match(run([[list, "77\n78"]]), /#77, #78/, "every open release PR is named");
+  assert.match(run([[list, row(77, false) + "\n"]]), /release PR #77 .*is open.*frozen for agents/, "an open release PR freezes staging from the moment it opens, no comment needed");
+  assert.match(run([[list, [row(77, false), row(78, false)].join("\n")]]), /#77, #78/, "every open release PR is named");
+  assert.equal(run([[list, row(77, true)]]), null, "a draft release PR is not open for the freeze (Mason, 2026-11-24)");
+  assert.match(run([[list, [row(77, true), row(78, false)].join("\n")]]), /release PR #78 .*is open/, "a ready release PR still freezes next to a draft");
+  assert.doesNotMatch(run([[list, [row(77, true), row(78, false)].join("\n")]]), /#77/, "the draft is not named");
   assert.match(run([[list, new Error("HTTP 502")]]), /fail closed/);
   assert.match(run([[list, "77 abc"]]), /fail closed/, "an unreadable answer refuses");
-  assert.match(run([[list, "0"]]), /fail closed/, "#0 is not a PR number");
+  assert.match(run([[list, JSON.stringify({ n: 77 })]]), /fail closed/, "a missing draft flag refuses");
+  assert.match(run([[list, row(77, null)]]), /fail closed/, "a null draft flag refuses");
+  assert.match(run([[list, row(77, "true")]]), /fail closed/, "a string draft flag refuses (Sol r1 MED 3)");
+  assert.match(run([[list, '{"n":1e400,"d":false}']]), /fail closed/, "an oversized PR number refuses (Sol r1 LOW 4)");
+  assert.match(run([[list, row(0, false)]]), /fail closed/, "#0 is not a PR number");
   let query = "";
   releaseFreezeProblem({ repo: "o/r", gh: (args) => { query = args.join(" "); return ""; } });
   assert.match(query, /\.head\.repo\.full_name == \.base\.repo\.full_name/, "a fork's release/next branch freezes nothing");
+  assert.match(query, /\{n: \.number, d: \.draft\} \| tojson/, "the query returns each release PR's draft flag as JSON");
 });
 
 check("a destructive migration no longer stops a staging merge (Mason, 2026-11-20; live still needs his yes)", () => {

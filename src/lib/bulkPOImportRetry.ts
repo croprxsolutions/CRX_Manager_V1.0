@@ -1,3 +1,5 @@
+import { sanitizeError } from './errorSanitizer';
+
 export interface PendingBulkPOIntent {
   idempotencyKey: string;
   poNumber?: string;
@@ -150,6 +152,8 @@ export function bulkPOImportFailureGuidance(error: unknown): string | null {
   if (message.includes('BULK_PO_DOCUMENT_CONTENT_CONFLICT')) {
     return 'This vendor invoice was already imported with different reviewed details. In Supplier POs, search this vendor and invoice number, then edit it instead.';
   }
+  // A fraction on an Ea/Unit line fails the same way on every retry, so name the product and figure.
+  if (message.includes('WHOLE_ITEMS_ONLY')) return sanitizeError(error);
   return null;
 }
 

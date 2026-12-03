@@ -78,6 +78,8 @@ import { SkeletonCard } from '../components/ui/Skeleton';
 import type { WatchdogFlag } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import FinanceSnapshotCard from '../components/dashboard/FinanceSnapshotCard';
+import SalesFollowUps from '../components/dashboard/SalesFollowUps';
+import { hasPageAccess } from '../lib/pagePermissions';
 import { activeInvoiceCoversDelivery, fetchActiveInvoiceCoveragePages, fetchDeliveryBillingRemainders, unbilledRemainderLabel, type DeliveryInvoiceCoverage } from '../lib/deliveryInvoiceCoverage';
 import { requirePostVersion } from '../lib/invoicePostVersion';
 
@@ -536,8 +538,12 @@ function LinkedCard({ to, children }: { to: string; children: React.ReactNode })
 export default function OfficeCockpit() {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { profile } = useAuth();
+  const { profile, deniedPages } = useAuth();
   const isAdmin = profile?.role === 'admin';
+  const showSalesFollowUps = !!profile?.id && (
+    hasPageAccess(profile.role, deniedPages ?? [], 'customers')
+    || hasPageAccess(profile.role, deniedPages ?? [], 'quotes')
+  );
 
   const [loading, setLoading] = useState(true);
   const [morningSummary, setMorningSummary] = useState<MorningSummaryData>(emptyMorningSummary);
@@ -732,7 +738,7 @@ export default function OfficeCockpit() {
     // Kept OUT of Promise.all: the assertRpcResult coverage checker only
     // counts `= await supabase.rpc(...)` captures (see assertRpcCoverage.test.ts).
     const morningSummaryRes = await supabase.rpc('operational_dashboard_summary');
-    const programCompletionRes = await supabase.rpc('get_program_completion');
+    const programCompletionRes = await supabase.rpc('get_program_progress_summary');
 
     const rawLapsedPlannedHolds = (lapsedPlannedHoldsRes.data || []) as RawLapsedPlannedHold[];
     const lapsedSourceIds = [...new Set(
@@ -783,20 +789,18 @@ export default function OfficeCockpit() {
     let programCompletionPct: number | null = null;
     if (!programCompletionRes.error) {
       try {
-        const programs = assertRpcResult<Array<{ completion_pct: number | string }>>(
+        const summary = assertRpcResult<{ completion_pct: number }>(
           programCompletionRes.data,
-          'get_program_completion'
+          'get_program_progress_summary'
         );
-        if (programs.length > 0) {
-          const totalPct = programs.reduce((sum, program) => sum + (Number(program.completion_pct) || 0), 0);
-          programCompletionPct = Math.round(totalPct / programs.length);
-        } else {
-          programCompletionPct = 0;
+        if (!Number.isInteger(summary.completion_pct) || summary.completion_pct < 0 || summary.completion_pct > 100) {
+          throw new Error('Invalid program completion percentage');
         }
+        programCompletionPct = summary.completion_pct;
       } catch (error) {
         programCompletionValidationError = error instanceof Error
           ? error
-          : new Error('Invalid get_program_completion response');
+          : new Error('Invalid get_program_progress_summary response');
       }
     }
     let nextMorningSummary = emptyMorningSummary;
@@ -1265,12 +1269,15 @@ export default function OfficeCockpit() {
 
       <SectionJumpBar
         sections={[
+          ...(showSalesFollowUps ? [{ id: 'cockpit-sales-followups', label: 'Sales follow-ups' }] : []),
           { id: 'cockpit-exceptions', label: 'Needs attention' },
           { id: 'cockpit-snapshot', label: 'Morning snapshot' },
           { id: 'cockpit-inventory', label: 'Inventory' },
           ...(isAdmin || profile?.role === 'sales_rep' ? [{ id: 'cockpit-actions', label: 'Quick actions' }] : []),
         ]}
       />
+
+      {showSalesFollowUps && <SalesFollowUps key={profile.id} profile={profile} deniedPages={deniedPages ?? []} />}
 
       {/* All-clear banner when nothing is wrong */}
       {/* Only after every check loaded: a failed query, or a capped delivery scan that found
@@ -1282,7 +1289,7 @@ export default function OfficeCockpit() {
           <CheckCircle className="w-6 h-6 text-crx-green shrink-0" />
           <div>
             <p className="font-semibold text-emerald-800">All clear!</p>
-            <p className="text-sm text-emerald-600">No exceptions found across any category.</p>
+            <p className="text-sm text-emerald-600">No operational exceptions found.</p>
           </div>
         </div>
       )}

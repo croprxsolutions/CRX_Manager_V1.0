@@ -1,3 +1,6 @@
+import { customerSuppliedFromSourceVendor, FIELD_SOURCED_FROM_DB_READY, type JobSourceVendor } from './jobSourcedFrom';
+import { centsTimesQuantity } from './money';
+
 export interface JobChemicalPayloadSource {
   product_id: string;
   quantity: string;
@@ -12,11 +15,56 @@ export interface JobChemicalPayloadSource {
   warehouse: string;
   vendor: string;
   customer_supplied: boolean;
+  source_vendor_id?: string | null;
   /** F06: which field the operator typed ('rate' | 'qty'); undefined = unknown. */
   driver?: 'rate' | 'qty';
 }
 
-export function buildJobChemicalsPayload(rows: JobChemicalPayloadSource[]) {
+/**
+ * On a batch job (vendor sourcing on) "customer supplied" is not the checkbox: it is whether the
+ * line's vendor is "Customer" (Mason, 2026-12-02). Every reader of customer_supplied (totals,
+ * line checks, payload, the shown tick) uses these rows, so the screen bills what save_job will.
+ * Like batch save_job, a Customer line carries $0 cost and price; the typed amounts stay in the
+ * editor's own rows, so switching back before Save restores them. Pass vendorSourcingOn = false
+ * until the line sources are read: the saved tick (set from the vendor by the database) stands.
+ */
+export function withVendorDecidedSupply<T extends JobChemicalPayloadSource>(
+  rows: T[],
+  vendorSourcingOn: boolean,
+  vendors: JobSourceVendor[],
+): T[] {
+  if (!vendorSourcingOn) return rows;
+  return rows.map((row) => {
+    const supplied = customerSuppliedFromSourceVendor(row.source_vendor_id, vendors);
+    // A vendor the screen cannot classify: send the row as typed; save_job decides and never underbills it.
+    if (supplied === null) return row;
+    if (supplied) return { ...row, customer_supplied: true, cost_per_unit_cents: '0', price_per_unit_cents: '0' };
+    return row.customer_supplied ? { ...row, customer_supplied: false } : row;
+  });
+}
+
+// Only a customer-supplied line is $0. A line from any other vendor bills normally (Mason, 2026-11-30).
+// On a batch job pass the rows through withVendorDecidedSupply first.
+export function calculateJobChemicalTotals(
+  rows: JobChemicalPayloadSource[],
+): { totalCostCents: number; totalPriceCents: number } {
+  return rows.reduce((totals, row) => {
+    const isNonBillable = row.customer_supplied;
+    return {
+      totalCostCents: totals.totalCostCents + (isNonBillable
+        ? 0
+        : centsTimesQuantity(parseInt(row.cost_per_unit_cents) || 0, row.quantity)),
+      totalPriceCents: totals.totalPriceCents + (isNonBillable
+        ? 0
+        : centsTimesQuantity(parseInt(row.price_per_unit_cents) || 0, row.quantity)),
+    };
+  }, { totalCostCents: 0, totalPriceCents: 0 });
+}
+
+export function buildJobChemicalsPayload(
+  rows: JobChemicalPayloadSource[],
+  includeSourceVendor = FIELD_SOURCED_FROM_DB_READY,
+) {
   return rows.map((row, index) => {
     const parsedRatePerAcre = Number.parseFloat(row.rate_per_acre);
     return {
@@ -40,6 +88,7 @@ export function buildJobChemicalsPayload(rows: JobChemicalPayloadSource[]) {
     // client leaves exactly as saved. save_job refuses any other string
     // (CHEM_DRIVER_INVALID), so this narrowing is what keeps a stale tab from being refused.
     driver: row.driver === 'rate' || row.driver === 'qty' ? row.driver : null,
+    ...(includeSourceVendor ? { source_vendor_id: row.source_vendor_id || null } : {}),
     };
   });
 }

@@ -159,13 +159,15 @@ eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "gh pr create 
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "gh pr ready 12" } }, "codex"), ["./taha-ready-after-sol.mjs"], "marking a PR ready routes the Taha label check");
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "git status" } }, "codex"), [], "a non-push command does not");
 {
-  // Warning only: DIRTY warns, UNKNOWN is retried once, anything else (or a gh failure) is silent.
+  // Warning only: a closed/merged PR warns, DIRTY warns, UNKNOWN is retried once, anything else (or a gh failure) is silent.
   const views = (...answers) => async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a; };
   const warn = (...answers) => dirtyWarning("x", { view: views(...answers), delayMs: 0 });
   eq(await warn({ number: 7, state: "OPEN", mergeStateStatus: "DIRTY" }), "⚠️ PR #7 conflicts with its base; GitHub runs no full CI until you merge the base in.", "DIRTY PR warns");
   eq(await warn({ state: "OPEN", mergeStateStatus: "UNKNOWN" }, { number: 8, state: "OPEN", mergeStateStatus: "DIRTY" }), "⚠️ PR #8 conflicts with its base; GitHub runs no full CI until you merge the base in.", "UNKNOWN is retried once");
   eq(await warn({ number: 9, state: "OPEN", mergeStateStatus: "CLEAN" }), "", "clean PR is silent");
-  eq(await warn({ number: 9, state: "MERGED", mergeStateStatus: "DIRTY" }), "", "closed PR is silent");
+  eq(await warn({ number: 9, state: "MERGED", mergeStateStatus: "DIRTY" }), "⚠️ PR #9 is merged; this push reaches no open PR. Open a new PR for these commits.", "merged PR's branch warns");
+  eq(await warn({ number: 2853, state: "CLOSED", mergeStateStatus: "UNKNOWN" }), "⚠️ PR #2853 is closed; this push reaches no open PR. Open a new PR for these commits.", "closed PR's branch warns without a retry");
+  eq(await warn({ state: "OPEN", mergeStateStatus: "UNKNOWN" }, { number: 10, state: "CLOSED", mergeStateStatus: "UNKNOWN" }), "⚠️ PR #10 is closed; this push reaches no open PR. Open a new PR for these commits.", "a PR closed between the first look and the retry still warns (Terra MED)");
   eq(await warn(new Error("ETIMEDOUT")), "", "gh error or timeout is silent");
   // Expected values go through path.resolve: CI runs on Linux, where "C:/a b" is a relative path.
   eq(pushDir('git -C "C:/a b" push', "C:/cwd"), path.resolve("C:/cwd", "C:/a b"), "git -C folder wins");
@@ -227,6 +229,7 @@ for (const toolName of ["Write", "Edit", "apply_patch"]) {
     headRefOid: HEAD, baseRefName: "staging", baseRefOid: BASE, commits: [{ oid: HEAD }], reviews: [] };
   const laneFiles = ["modified", "src/pages/Quotes.tsx", "", HEAD].join("\t") + "\n";
   const otherFiles = ["modified", "src/pages/Fields.tsx", "", HEAD].join("\t") + "\n";
+  const wiringFiles = [".claude/settings.json", ".claude/hooks/prompt-router.mjs"].map((f) => ["modified", f, "", HEAD].join("\t") + "\n").join("");
   const TAHA_ID = "50602678";
   const attempt = ({ pr = {}, files = laneFiles, proofs = { [HEAD]: proof(HEAD) }, headSha = HEAD, fail = null, views = null, approvedHead = null, compare = () => "0", budgetMs = 20_000, delayOn = null, delayMs = 0 } = {}) => {
     const calls = [];
@@ -251,6 +254,7 @@ for (const toolName of ["Write", "Edit", "apply_patch"]) {
   for (const [why, args] of [
     ["no clean Sol proof", { proofs: {} }],
     ["not in Taha's lane", { files: otherFiles }],
+    ["only the lane block's own wiring (Taha on #2639)", { files: wiringFiles }],
     ["draft", { pr: { isDraft: true } }],
     ["Taha's own PR (author)", { pr: { author: { login: "TahaKhanAbdalli" } } }],
     ["Taha's own PR (branch)", { pr: { headRefName: "taha/billing" } }],
@@ -261,6 +265,7 @@ for (const toolName of ["Write", "Edit", "apply_patch"]) {
     const r = attempt(args);
     ok(r.note === "" && r.wrote.length === 0, `no label when: ${why}`);
   }
+  ok(attempt({ files: laneFiles + wiringFiles }).wrote.length === 2, "wiring plus a lane file: still labelled for Taha");
   const failed = attempt({ fail: "requested_reviewers" });
   ok(failed.note.includes("could not ask Taha") && failed.note.includes("gh pr edit 7 --add-label ready-for-taha --add-reviewer TahaKhanAbdalli") && failed.wrote.length === 1, "a failed review request prints the manual command and adds no label on its own");
   const labelFailed = attempt({ fail: "/labels" });
@@ -300,7 +305,9 @@ for (const toolName of ["Write", "Edit", "apply_patch"]) {
   const notCarried = attempt({ ...signedOff, approvedHead: null });
   ok(notCarried.wrote.length === 2, "his earlier sign-off does not carry over: label and re-ask him");
   const carryTimedOut = attempt({ ...signedOff, approvedHead: HEAD, budgetMs: 200, delayOn: "/timeline", delayMs: 300 });
-  ok(carryTimedOut.wrote.length === 0 && carryTimedOut.note.includes("no time to check whether it carries over") && carryTimedOut.note.includes("Only if this push changed code"), "carry check out of time: no plain re-ask, a conditional line (Taha MED 1, delta)");
+  ok(carryTimedOut.wrote.length === 0 && carryTimedOut.note.includes("could not finish checking whether it carries over") && carryTimedOut.note.includes("Only if this push changed code"), "carry check out of time: no plain re-ask, a conditional line (Taha MED 1, delta)");
+  const carryFailed = attempt({ ...signedOff, approvedHead: HEAD, fail: "/timeline" });
+  ok(carryFailed.wrote.length === 0 && carryFailed.note.includes("could not finish checking") && carryFailed.note.includes("Only if this push changed code"), "carry check hits a GitHub error: no re-ask, a conditional line (Codex bot)");
   ok(!done.calls.some((c) => c.includes("/timeline")), "no sign-off of his on the PR: the carry-over check costs no calls");
 
   // Taha LOW 2: GitHub behind the push is asked once more, and never silently dropped when a clean Sol is on disk.
@@ -308,15 +315,23 @@ for (const toolName of ["Write", "Edit", "apply_patch"]) {
   ok(caughtUp.wrote.length === 2 && caughtUp.calls.filter((c) => c.startsWith("pr view")).length === 2, "GitHub catches up on the second look: labelled");
   const behind = attempt({ views: [{ headRefOid: OTHER, commits: [{ oid: OTHER }] }] });
   ok(behind.wrote.length === 0 && behind.note.includes("not labelled for Taha yet") && behind.note.includes("gh pr edit 7"), "GitHub still behind the push: one line with the manual command");
+  // Taha LOW 7: before the lane is read the line is conditional, plus the code-change condition once he signed off.
+  ok(behind.note.includes("Only if it does, run: gh pr edit 7") && !behind.note.includes("changed code"), "GitHub behind: conditional line, lane unknown");
+  const behindSigned = attempt({ ...signedOff, views: [{ ...signedOff.pr, headRefOid: OTHER, commits: [{ oid: OTHER }] }] });
+  ok(behindSigned.wrote.length === 0 && behindSigned.note.includes("Only if it does and this push changed code"), "GitHub behind on a PR he signed off: both conditions");
+  const filesFailSigned = attempt({ ...signedOff, fail: "/files" });
+  ok(filesFailSigned.wrote.length === 0 && filesFailSigned.note.includes("Only if it does and this push changed code"), "file list unreadable on a PR he signed off: both conditions");
   ok(attempt({ views: [{ headRefOid: OTHER, commits: [{ oid: OTHER }] }], proofs: {} }).note === "", "GitHub behind but no clean Sol on disk: silent");
   const slow = askTahaAfterSol({ cwd: ".", headSha: HEAD, gh: () => { throw new Error("ETIMEDOUT"); }, readProof: () => proof(HEAD), now });
   ok(slow.includes("not labelled for Taha yet") && slow.includes("ETIMEDOUT"), "GitHub does not answer while a clean Sol is on disk: says so");
+  ok(slow.includes("if Taha signed off an earlier commit, only if this push changed code"), "PR unreadable: the line stays conditional on a code change (Taha LOW 10)");
   // Staging moved since Sol: GitHub's compare answers the ancestry (no local fetch needed); if it cannot, say so.
   const moved = { pr: { baseRefOid: NEW_BASE } };
   const movedOk = attempt({ ...moved, compare: (args) => (args.includes(".merge_base_commit.sha") ? BASE : "0") });
   ok(movedOk.wrote.length === 2, "staging moved since Sol: GitHub's merge-base confirms coverage, labelled");
   const movedUnknown = attempt({ ...moved, compare: (args) => { if (args.includes(".merge_base_commit.sha")) throw new Error("HTTP 502"); return "0"; } });
   ok(movedUnknown.wrote.length === 0 && movedUnknown.note.includes("could not confirm"), "GitHub cannot say whether Sol covers the head: one line, no label");
+  ok(movedUnknown.note.includes("Only if a clean Sol covers this head"), "Sol coverage unknown: the run line is conditional (Taha LOW 10)");
 
   // Taha LOW 3: one deadline for the whole hook; each call gets only what is left.
   const timeouts = [];

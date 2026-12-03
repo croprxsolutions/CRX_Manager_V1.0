@@ -1,7 +1,7 @@
 import { toSentryError } from '../lib/sentryError';
-import { useState, useEffect, useRef , useCallback, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef , useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Save, Check, X, Plus, Trash2, Image as ImageIcon, AlertCircle, ClipboardCheck, RefreshCw, MapPin, FileText } from 'lucide-react';
+import { Save, Check, X, Plus, Trash2, Image as ImageIcon, AlertCircle, ClipboardCheck, RefreshCw, MapPin, FileText, Undo2 } from 'lucide-react';
 import { sanitizeError, supabase, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
 import { blendQuotePriceSaveErrorMessage, blendTicketInvoiceRefusalMessage, blendTicketMissingPriceMessage, getBlendQuotePriceChoices, type BlendQuotePriceChoice } from '../lib/blendTicketPricing';
@@ -46,6 +46,32 @@ type PickerProduct = Product & ProductOptionPresentationModel;
 // Thrown inside loadTicketData when a newer load has started; it is not an error.
 const STALE_TICKET_LOAD = Symbol('stale blend ticket load');
 
+type UndoFilingResult = {
+  status?: string; inventory_transactions_reversed?: number; kept_on_job_lines?: number; over_taken_lines?: number;
+} | null;
+
+/** The toast after Undo Filing (reverse_application_record's result). */
+function undoFilingMessage(result: UndoFilingResult): ['info' | 'success', string] {
+  // not_found / already_reversed: this call changed no stock; the page reloads to show the current state.
+  if (result?.status !== 'reversed') return ['info', 'This filing was already undone or removed; no stock changed. Refreshing the page.'];
+  const notes = [
+    (result.kept_on_job_lines ?? 0) > 0 && 'Some stock stays with the linked job.',
+    (result.over_taken_lines ?? 0) > 0 && 'Extra stock other tickets for the job had taken is back in Main Warehouse.',
+  ].filter(Boolean);
+  if (notes.length > 0) return ['success', `Filing undone. ${notes.join(' ')} The lines are flagged for review in inventory.`];
+  // A ticket that took nothing (its job had counted it, or no line matched a product) moves nothing back (Sol r6, r9).
+  if (result.inventory_transactions_reversed === 0) return ['success', 'Filing undone. No stock changed: this ticket had not taken any stock.'];
+  return ['success', 'Filing undone. The ticket’s stock is back in Main Warehouse.'];
+}
+
+/** The toast when Undo Filing is refused: an invoiced ticket or job is corrected through billing (Mason, 2026-11-29). */
+function undoFilingErrorMessage(err: unknown): string {
+  const message = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : '';
+  const invoiced = /^APPLICATION_RECORD_(JOB|TICKET)_INVOICED:/.exec(message)?.[1];
+  if (!invoiced) return sanitizeError(err);
+  return `Nothing was undone. ${invoiced === 'JOB' ? 'This ticket’s job is already invoiced' : 'This ticket has an active invoice'}, so it must be corrected through billing: void the invoice first, then undo the filing.`;
+}
+
 export function BlendTicketDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -55,6 +81,10 @@ export function BlendTicketDetail() {
   const ocrThresholds = useOCRThresholds();
   const saveIdem = useIdempotencyKey('save_blend_ticket', profile?.id || '');
   const appRecordIdem = useIdempotencyKey('create_application_record_from_blend_ticket', profile?.id || '');
+  const undoFilingIdem = useIdempotencyKey('reverse_application_record', profile?.id || '');
+  const resetFilingKey = appRecordIdem.resetKey;
+  // True while Create App Record is waiting on the server, so a load can't drop the key it is using.
+  const filingInFlightRef = useRef(false);
   const fieldsIdem = useIdempotencyKey('save_blend_ticket_fields', profile?.id || '');
   const approveIdem = useIdempotencyKey('batch_approve_blend_tickets', profile?.id || '');
   const rejectIdem = useIdempotencyKey('batch_reject_blend_tickets', profile?.id || '');
@@ -83,9 +113,16 @@ export function BlendTicketDetail() {
   const [fieldsDirty, setFieldsDirty] = useState(false);
   const [saveHydrationRequired, setSaveHydrationRequired] = useState(false);
   const [hasApplicationRecord, setHasApplicationRecord] = useState(false);
+  const [applicationRecordId, setApplicationRecordId] = useState<string | null>(null);
+  // The ticket that record was loaded or filed for: the header can switch tickets before the record does (Sol r8).
+  const [applicationRecordTicketId, setApplicationRecordTicketId] = useState<string | null>(null);
   const [hasActiveInvoice, setHasActiveInvoice] = useState(false);
   const initialLoadDone = useRef(false);
   const loadSeqRef = useRef(0);
+  // The ticket the route shows now, for actions that finish after the admin may have moved to another ticket.
+  const routeIdRef = useRef(id);
+  // Layout effect: updated in the same commit as the new route, before any late reply can run (Luna r8).
+  useLayoutEffect(() => { routeIdRef.current = id; }, [id]);
   const hasUnsavedChanges = isDirty || fieldsDirty || saveHydrationRequired;
   const blocker = useUnsavedChanges(hasUnsavedChanges);
 
@@ -344,6 +381,11 @@ export function BlendTicketDetail() {
       // A linked job the reader cannot see keeps its link; only the label says so.
       setJobLabel(linkedJob ? jobSearchLabel(linkedJob) : ticketResult.data.job_id ? 'Linked job (not visible)' : '');
       setHasApplicationRecord((applicationRecordResult.data || []).length > 0);
+      setApplicationRecordId(applicationRecordResult.data?.[0]?.id ?? null);
+      // No filing on the server and none in flight: a kept filing key can only replay a record that was undone
+      // (both replies lost), so drop it. A second real filing is refused by the database (Luna r12 pre-Sol).
+      if ((applicationRecordResult.data || []).length === 0 && !filingInFlightRef.current) resetFilingKey();
+      setApplicationRecordTicketId(id ?? null);
       setHasActiveInvoice((activeInvoiceResult.data || []).length > 0);
       setSelectedJobId(ticketResult.data.job_id || '');
       // Fetch application services for dropdown
@@ -419,7 +461,7 @@ export function BlendTicketDetail() {
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [id, toast]);
+  }, [id, toast, resetFilingKey]);
 
   useEffect(() => {
     if (id) {
@@ -877,17 +919,22 @@ export function BlendTicketDetail() {
         // (line, product, why it is $0, its cost, and the rate/acres/per-acre-price basis); if any
         // changed meanwhile the database refuses
         // (BELOW_COST_APPROVAL_STALE) instead of billing lines the admin never saw.
-        const { data, error } = await runWithBelowCostApproval((reason, detail) =>
-          supabase.rpc('create_invoice_from_blend_ticket', withBelowCostReason('create_invoice_from_blend_ticket', {
-            p_blend_ticket_id: ticket.id,
-            p_created_by: profile.id,
-            p_idempotency_key: key,
-            ...(reason ? {
-              p_approved_zero_lines: (detail?.zero_lines ?? []).map(({ line_id, product_id, kind, cost_cents, basis }) => ({
-                line_id, product_id, kind, cost_cents, basis,
-              })),
-            } : {}),
-          }, reason)));
+        // #2743: a ticket with $0 lines and other below-cost lines asks again with a list of every line, which
+        // carries no $0 list, so later retries in this click keep sending the $0 lines the first window approved.
+        type ApprovalDetail = Parameters<Parameters<typeof runWithBelowCostApproval>[0]>[1];
+        let approvedZeroLines: NonNullable<ApprovalDetail>['zero_lines'] = [];
+        const zeroLinesToSend = (detail: ApprovalDetail) => {
+          if (detail?.zero_lines?.length) approvedZeroLines = detail.zero_lines;
+          return approvedZeroLines.map(({ line_id, product_id, kind, cost_cents, basis }) => ({
+            line_id, product_id, kind, cost_cents, basis,
+          }));
+        };
+        const { data, error } = await runWithBelowCostApproval((reason, detail) => supabase.rpc('create_invoice_from_blend_ticket', withBelowCostReason('create_invoice_from_blend_ticket', {
+          p_blend_ticket_id: ticket.id,
+          p_created_by: profile.id,
+          p_idempotency_key: key,
+          ...(reason ? { p_approved_zero_lines: zeroLinesToSend(detail) } : {}),
+        }, reason)));
         if (error) {
           // U6 #91a: the ticket's job already has a live invoice — billing the ticket
           // too would double-charge. Give a plain-English reason instead of the raw token.
@@ -1000,7 +1047,14 @@ export function BlendTicketDetail() {
       toast('error', 'Save your ticket changes before creating an application record.');
       return;
     }
+    // File only the ticket on screen, and only once the screen has caught up with the route (Sol r9).
+    const filedTicketId = ticket.id;
+    if (filedTicketId !== routeIdRef.current) {
+      toast('info', 'The ticket on screen is still changing, so nothing was filed. Try again once it has loaded.');
+      return;
+    }
     setCreatingAppRecord(true);
+    filingInFlightRef.current = true;
     try {
       const appRecKey = appRecordIdem.getKey();
       const { data: appRecData, error } = await supabase.rpc('create_application_record_from_blend_ticket', {
@@ -1019,15 +1073,81 @@ export function BlendTicketDetail() {
       appRecordIdem.resetKey();
       // The record exists before this page is refreshed, so arm the same
       // downstream lock immediately and do not allow a newly dirty field draft
-      // that the database trigger would reject.
-      setHasApplicationRecord(true);
+      // that the database trigger would reject. Only if this ticket is still on screen:
+      // another ticket opened meanwhile must not take this one's record id (Sol r6).
+      if (routeIdRef.current === filedTicketId) {
+        setHasApplicationRecord(true);
+        // The RPC returns the new record ids (uuid[]); a ticket files one record.
+        const createdRecordId = Array.isArray(appRecData) ? appRecData[0] : null;
+        setApplicationRecordId(typeof createdRecordId === 'string' ? createdRecordId : null);
+        setApplicationRecordTicketId(filedTicketId);
+      }
       logActivity({ event: 'application_record_created', description: `Application record created from blend ticket ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
-      toast('success', 'Application record created successfully');
+      // Named, because a late reply can arrive while another ticket is on screen (Luna r11).
+      toast('success', `Application record created for blend ticket ${ticket.ticket_number}`);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_application_record_from_blend_ticket' } });
       toast('error', sanitizeError(err));
     } finally {
+      filingInFlightRef.current = false;
       setCreatingAppRecord(false);
+    }
+  }
+
+  // Undo filing (admin): reverse_application_record puts the ticket's stock back; if the ticket was counted with its
+  // completed job, the job keeps what it still needs. This is the correction for a ticket filed against the wrong job;
+  // a hand stock adjustment alone leaves the ticket counted with that job.
+  const [undoingFiling, setUndoingFiling] = useState(false);
+  // The record the open confirmation is for, captured when it opens: the route can switch tickets meanwhile.
+  const [undoFilingRecordId, setUndoFilingRecordId] = useState<string | null>(null);
+  // A confirmation belongs to the ticket it was opened on: switching tickets closes it for good (Luna r10, r11).
+  useEffect(() => { setUndoFilingRecordId(null); setAppRecordConfirmOpen(false); }, [id]);
+  // Only the record of the ticket on screen can be undone.
+  const shownRecordId = ticket && ticket.id === id && applicationRecordTicketId === ticket.id ? applicationRecordId : null;
+  // Same test as reverse_application_record's refusal (Mason 2026-11-26): void the invoice first.
+  const undoFilingBlockReason = ticket && (ticket.payment_status === 'billed' || hasActiveInvoice)
+    ? 'This ticket has an active invoice, so its filing cannot be undone. Void the invoice first, then undo the filing.'
+    : null;
+
+  async function executeUndoFiling() {
+    const recordId = undoFilingRecordId;
+    const undoRouteId = id;
+    setUndoFilingRecordId(null);
+    if (!ticket || !profile || !recordId) return;
+    if (recordId !== shownRecordId || routeIdRef.current !== ticket.id) {
+      toast('info', 'The ticket on screen changed, so nothing was undone. Check the ticket and try again.');
+      return;
+    }
+    setUndoingFiling(true);
+    try {
+      const { data, error } = await supabase.rpc('reverse_application_record', {
+        p_application_record_id: recordId,
+        p_idempotency_key: undoFilingIdem.getKeyFor(recordId),
+        // The database refuses a record that is not this ticket's filing (Sol r9).
+        p_expected_source_id: ticket.id,
+      });
+      if (error) {
+        const bindingRejection = getIdempotencyBindingRejection(error);
+        if (bindingRejection === 'intent' || bindingRejection === 'actor') undoFilingIdem.resetKeyFor(recordId);
+        throw error;
+      }
+      assertRpcResult(data, 'reverse_application_record');
+      undoFilingIdem.resetKeyFor(recordId);
+      // The record is gone (reversed, or already gone): a filing key kept from a lost reply would replay the
+      // deleted record on the next Create App Record instead of filing again (Codex P2 on #2679).
+      // Only while this ticket is on screen: the key is screen-wide, and another ticket's pending filing may own it (Luna r8).
+      if (routeIdRef.current === undoRouteId) appRecordIdem.resetKey();
+      const result = data as UndoFilingResult;
+      // reverse_application_record writes its own application_record_reversed activity entry.
+      const [level, message] = undoFilingMessage(result);
+      toast(level, `Blend ticket ${ticket.ticket_number}: ${message}`);
+      // Moved to another ticket meanwhile: reloading would put this ticket's data on that ticket's screen.
+      if (routeIdRef.current === undoRouteId) await loadTicketData();
+    } catch (err: unknown) {
+      Sentry.captureException(toSentryError(err), { extra: { context: 'reverse_application_record' } });
+      toast('error', `Blend ticket ${ticket.ticket_number}: ${undoFilingErrorMessage(err)}`);
+    } finally {
+      setUndoingFiling(false);
     }
   }
 
@@ -1857,6 +1977,15 @@ export function BlendTicketDetail() {
             <HelpTip text="Create Application Record files the legal as-applied record (product, field, date, rate) for compliance. It does NOT bill anyone — it's the regulatory paperwork, separate from Create Invoice (billing) and from linking to a job." />
           </span>
         )}
+        {profile?.role === 'admin' && hasApplicationRecord && shownRecordId && (
+          <span className="inline-flex items-center gap-1">
+            <Button variant="secondary" onClick={() => setUndoFilingRecordId(shownRecordId)} loading={undoingFiling} disabled={hasUnsavedChanges || Boolean(undoFilingBlockReason)}>
+              <Undo2 className="h-4 w-4" />
+              Undo Filing
+            </Button>
+            <HelpTip text={undoFilingBlockReason ?? "Undo Filing deletes this ticket's application record and puts its stock back. If the ticket was counted with its completed job, the job keeps the stock it still needs. Use it to fix a ticket filed against the wrong job, then relink and file again. Do not fix that with a stock adjustment."} />
+          </span>
+        )}
         <Button
           onClick={handleSave}
           disabled={saveHydrationRequired || saving || fieldsDirty || reprocessing || ticket.status === 'processing' || contentLocked || catalogLoadFailed || customerRowMissing}
@@ -1877,11 +2006,23 @@ export function BlendTicketDetail() {
         onClose={() => setAppRecordConfirmOpen(false)}
         onConfirm={executeCreateApplicationRecord}
         title="Create Application Record"
-        message="Create an application record from this approved blend ticket? This action cannot be undone."
+        message="Create an application record from this approved blend ticket?"
         confirmLabel="Create Record"
         variant="info"
         icon={ClipboardCheck}
         loading={creatingAppRecord}
+      />
+
+      <ConfirmModal
+        open={undoFilingRecordId !== null && undoFilingRecordId === shownRecordId}
+        onClose={() => setUndoFilingRecordId(null)}
+        onConfirm={executeUndoFiling}
+        title="Undo Filing"
+        message="Delete this ticket's application record and put its stock back? If it was counted with its completed job, the job keeps the stock it still needs. Any lot numbers, quantities or receiving links corrected in Application Records will be lost: re-enter them after you relink the ticket and file it again."
+        confirmLabel="Undo Filing"
+        variant="danger"
+        icon={Undo2}
+        loading={undoingFiling}
       />
 
       <ConfirmModal

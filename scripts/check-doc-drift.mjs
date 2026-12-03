@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   chicagoCalendarStamp,
+  freshnessChangedFiles,
   freshnessEnforcedFor,
   frozenHistoryProblems,
   manualFreshnessBoundary,
@@ -197,8 +198,7 @@ const freshnessBase = process.env.DOCS_FRESHNESS_BASE || "origin/main";
 let staleStatus = "FAIL";
 try {
   const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim();
-  const changed = git("diff", "--name-only", "--no-renames", git("merge-base", freshnessBase, "HEAD"), "HEAD").split(/\r?\n/).filter(Boolean);
-  if (!freshnessEnforcedFor(changed)) staleStatus = "WARN";
+  if (!freshnessEnforcedFor(freshnessChangedFiles(git, freshnessBase, process.env.GITHUB_EVENT_NAME))) staleStatus = "WARN";
 } catch { /* keep FAIL */ }
 liveStateFreshness(["CURRENT_STATE.md", "KNOWN_ISSUES.md"], staleStatus);
 function liveStateFreshness(docs, staleStatus) {
@@ -216,7 +216,7 @@ function liveStateFreshness(docs, staleStatus) {
     const fresh = !freshnessDate || stampDate >= freshnessDate;
     row(`manual freshness ${doc}`, `stamp >= freshness boundary (${freshnessDate ?? "none"})`, `stamp ${stampDate}`,
       fresh ? "PASS" : staleStatus,
-      fresh ? "" : `migration ${freshnessDate} (newest one due by America/Chicago today ${todayChicago}) requires freshness through ${freshnessDate} but this doc is older — re-verify it against live state (list_migrations / the live schema), correct anything stale, THEN bump the stamp. Do not bump the date without re-reading.${staleStatus === "WARN" ? " (warning only: this change adds no migration and leaves both docs alone)" : ""}`);
+      fresh ? "" : `migration ${freshnessDate} (newest one due by America/Chicago today ${todayChicago}) requires freshness through ${freshnessDate} but this doc is older — re-verify it against live state (list_migrations / the live schema), correct anything stale, THEN bump the stamp. Do not bump the date without re-reading.${staleStatus === "WARN" ? " (warning only: this change adds or edits no migration)" : ""}`);
 }
 
 }

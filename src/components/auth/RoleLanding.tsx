@@ -4,7 +4,7 @@ import { hasPageAccess } from '../../lib/pagePermissions';
 
 /**
  * Role-based landing for "/". The root route is deliberately redirect-only:
- * office users begin on Today, while phone roles begin on their daily screen.
+ * admins and reps begin on Today, billing staff on Chemical Invoices, while phone roles begin on their daily screen.
  * Check the deny-list here: ProtectedRoute redirects denied pages back to "/"
  * (Codex U12 P2), so an unchecked landing target would create a redirect loop.
  */
@@ -20,6 +20,11 @@ export default function RoleLanding() {
   }
   if ((role === 'admin' || role === 'sales_rep') && hasPageAccess(role, deniedPages, 'office-cockpit')) {
     return <Navigate to="/office-cockpit" replace />;
+  }
+
+  // Office (billing staff, M8) begins on Chemical Invoices: Today's cards are sales and field work.
+  if (role === 'office' && hasPageAccess(role, deniedPages, 'invoices')) {
+    return <Navigate to="/invoices" replace />;
   }
 
   // Team Board is all-role and exempt from the deny-list, so this fallback cannot loop.

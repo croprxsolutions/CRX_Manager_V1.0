@@ -1,9 +1,8 @@
 ## 2026-11-25 — Shared-field job invoices can total a cent or two off the job
 
 **Severity:** MED (money). **Area:** Create Invoice on a job whose field has more than one payer
-(`transfer_job_to_invoice`, latest body `20270303100000_job_invoice_kept_epa.sql`). **Status:** OPEN, MUST FIX (parked; build starts after 2026-12-15).
-**Owner:** parked until 2026-12-15, then an agent builds it (Mason, 2026-12-01, "yes to all"; earlier he planned to
-do it by hand, 2026-11-25). Job invoices are in Taha's lane until then, so the queue skips it. **Found:** FP-1 follow-up proof (Sol r6).
+(`transfer_job_to_invoice`, latest body `20270303100000_job_invoice_kept_epa.sql`). **Status:** FIXED ON STAGING, not applied live (re-checked 2026-12-02: PR #2686 `682562ad9` is merged to `origin/staging`; migration `20270318110000_job_invoice_split_cents` is not in `main` and not applied live). Close once it is released to main and applied live. Original status: OPEN, MUST FIX.
+**Owner:** Taha lane. The build is merged to staging via #2686; the follow-up is the release to main and the live apply of migration `20270318110000_job_invoice_split_cents`. **Found:** FP-1 follow-up proof (Sol r6).
 
 Create Invoice splits each product line's quantity between the payers by acre share (to 4 decimals, the
 leftover to the largest remainder) and then rounds each payer's dollar amount on its own. The payers' invoices

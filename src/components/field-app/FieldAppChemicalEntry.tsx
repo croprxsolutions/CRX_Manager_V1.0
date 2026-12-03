@@ -32,6 +32,8 @@ export interface ChemicalLine {
   rate_per_acre: number | null;
   rate_unit: string;
   quantity: number;
+  /** Unit of the saved applied quantity. Recalculated quantities use rate_unit. */
+  applied_unit?: string;
   unit: string;
   unit_price_cents: number;
   price_unit: string;
@@ -88,6 +90,8 @@ interface FieldAppChemicalEntryProps {
   chemicals: ChemicalLine[];
   onChemicalsChange: (chemicals: ChemicalLine[]) => void;
   totalAppliedAcres: number;
+  /** Show the field-wide applied amount when the saved line covers one owner. */
+  showGroupAppliedAmount?: boolean;
   /**
    * Phase 1: tier of the primary customer derived from billing splits.
    * Used as the *display* price when a product is selected (so the user
@@ -139,10 +143,21 @@ function tierPrice(product: Product, tier: number): number {
   return product.tier1_price ?? 0;
 }
 
+function appliedQuantityFromRate(rate: number | null, acres: number): number | undefined {
+  return rate && acres > 0 ? Number((rate * acres).toFixed(2)) : undefined;
+}
+
+function appliedDisplay(line: ChemicalLine, acres: number, showGroupAppliedAmount: boolean) {
+  const groupQuantity = showGroupAppliedAmount ? appliedQuantityFromRate(line.rate_per_acre, acres) : undefined;
+  if (groupQuantity !== undefined) return { quantity: groupQuantity, unit: line.rate_unit };
+  return { quantity: line.quantity, unit: line.applied_unit ?? line.rate_unit };
+}
+
 export default function FieldAppChemicalEntry({
   chemicals,
   onChemicalsChange,
   totalAppliedAcres,
+  showGroupAppliedAmount = false,
   primaryCustomerTier = 1,
   readOnly = false,
   guardrailMode = 'warn',
@@ -305,8 +320,10 @@ export default function FieldAppChemicalEntry({
           updated.price_unit = updates.rate_unit;
         }
         // Recalc quantity and total
-        if (updated.rate_per_acre && totalAppliedAcres > 0) {
-          updated.quantity = Number((updated.rate_per_acre * totalAppliedAcres).toFixed(2));
+        const appliedQuantity = appliedQuantityFromRate(updated.rate_per_acre, totalAppliedAcres);
+        if (appliedQuantity !== undefined) {
+          updated.quantity = appliedQuantity;
+          updated.applied_unit = undefined;
         }
         // codex-driven hunt (PARKED-010): bill the applied amount in the product's SOLD unit.
         // quantity is in the RATE unit (e.g. oz) but unit_price_cents is per the inventory unit
@@ -321,7 +338,7 @@ export default function FieldAppChemicalEntry({
         // product line → 0 (server blocks the save with FIELD_APP_UNIT_UNCONVERTIBLE).
         const pricingUnit = updated.product_id ? (updated.unit || updated.rate_unit) : updated.rate_unit;
         const pricedQty = fieldAppPricedQuantity(
-          updated.quantity, updated.rate_unit, pricingUnit, updated.product_form,
+          updated.quantity, updated.applied_unit ?? updated.rate_unit, pricingUnit, updated.product_form,
         );
         updated.extended_cents = pricedQty == null ? 0 : Math.round(pricedQty * (updated.unit_price_cents || 0));
         return updated;
@@ -445,6 +462,8 @@ export default function FieldAppChemicalEntry({
             const hasGuardrailInfo =
               line.product_id != null &&
               (rateCmp.status !== 'no_rate' || (line.rei_hours ?? null) != null || (line.phi_days ?? null) != null);
+            const applied = appliedDisplay(line, totalAppliedAcres, showGroupAppliedAmount);
+            const appliedEquivalent = toGallonOrLbEquivalent(applied.quantity, applied.unit, line.product_form);
             return (
             <Fragment key={line.id}>
               <tr className="hover:bg-gray-50">
@@ -587,13 +606,12 @@ export default function FieldAppChemicalEntry({
                 {/* #25: Total Applied + its gallon/lb equivalent (loader planning). The
                     server is authoritative via convert_to_gl_lb; this is the live preview. */}
                 <td className="px-3 py-2 text-right tabular-nums">
-                  <div>{line.quantity.toFixed(2)} <span className="text-gray-400">{line.rate_unit}</span></div>
-                  {(() => {
-                    const conv = toGallonOrLbEquivalent(line.quantity, line.rate_unit, line.product_form);
-                    return conv ? (
-                      <div className="text-[11px] text-gray-400">= {conv.value.toLocaleString(undefined, { maximumFractionDigits: 4 })} {conv.unit}</div>
-                    ) : null;
-                  })()}
+                  <div>{applied.quantity.toFixed(2)} <span className="text-gray-400">{applied.unit}</span></div>
+                  {appliedEquivalent && (
+                    <div className="text-[11px] text-gray-400">
+                      = {appliedEquivalent.value.toLocaleString(undefined, { maximumFractionDigits: 4 })} {appliedEquivalent.unit}
+                    </div>
+                  )}
                 </td>
                 <td className="px-3 py-2">
                   <div className="flex items-center gap-1">

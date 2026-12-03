@@ -406,6 +406,7 @@ export default function FieldApplicationInvoice() {
   const [locations, setLocations] = useState<FieldLocation[]>([]);
   const [chemicals, setChemicals] = useState<ChemicalLine[]>([]);
   const [shares, setShares] = useState<CustomerShareResult[]>([]);
+  const shareLookupRef = useRef(0);
 
   // §5 (Label-Rate Guardrails): the configurable policy (warn vs block). WARN is the
   // shipped/empty default and NEVER blocks the save. Loaded from app_settings once.
@@ -1072,6 +1073,7 @@ export default function FieldApplicationInvoice() {
   // turns that into the failed state.
   const loadInvoice = useCallback(async () => {
     if (!id || invoiceLoadRef.current.id !== id) return;
+    shareLookupRef.current += 1;
     const request = ++invoiceLoadRef.current.request;
     const isCurrentLoad = () => invoiceLoadRef.current.id === id
       && invoiceLoadRef.current.request === request;
@@ -1425,17 +1427,22 @@ export default function FieldApplicationInvoice() {
         // quantity and price are in), not 'oz'. The server prices product lines in that unit and ignores
         // the one sent. The rate unit keeps its 'oz' fallback: reading a saved rate in any other unit
         // would rebill the line on save and change the label check (Sol, two rounds).
-        const soldUnit = label ? (label.inventory_unit || '') : 'oz';
+        const soldUnit = (it.unit_size as string) || (label ? label.inventory_unit || '' : 'oz');
+        const rateUnit = (it.rate_unit as string) || 'oz';
+        const appliedQuantity = it.total_applied as number | null;
         return {
           id: (it.id as string) || `chem_${idx}`,
           product_id: it.product_id as string | null,
           product_name: (it.description as string) || '',
           rate_per_acre: it.rate_per_acre as number | null,
-          rate_unit: (it.rate_unit as string) || 'oz',
-          quantity: (it.quantity as number) || 0,
-          unit: (it.unit_size as string) || soldUnit,
+          rate_unit: rateUnit,
+          quantity: appliedQuantity ?? ((it.quantity as number) || 0),
+          // Legacy writers stored the applied amount in quantity and the sold
+          // unit separately. Only use the stored applied unit with its amount.
+          applied_unit: appliedQuantity == null ? rateUnit : (it.total_applied_unit as string) || rateUnit,
+          unit: soldUnit,
           unit_price_cents: (it.unit_price_cents as number) || 0,
-          price_unit: (it.unit_size as string) || soldUnit,
+          price_unit: soldUnit,
           extended_cents: (it.extended_cents as number) || 0,
           // Absent for non-admins; the server works out their cost on save.
           unit_cost_cents: (it.cost_cents as number) || 0,
@@ -1560,7 +1567,10 @@ export default function FieldApplicationInvoice() {
     }
     setFiledSeason(null);
     setFiledDate(null);
-    return () => { invoiceLoadRef.current.request += 1; };
+    return () => {
+      invoiceLoadRef.current.request += 1;
+      shareLookupRef.current += 1;
+    };
   }, [id]);
 
   useEffect(() => {
@@ -1619,6 +1629,7 @@ export default function FieldApplicationInvoice() {
   }, [loadJobNotifications]);
 
   const deriveShares = useCallback(async (fieldIds: string[], appliedAcresMap: Record<string, number>) => {
+    const request = ++shareLookupRef.current;
     // Invalidate FIRST, not on the success path. Both callers are user edits to a pricing input
     // (locations picked, applied acres changed), so by the time we are here the on-screen preview
     // is already stale — and the two non-success exits below would otherwise keep it: clearing
@@ -1626,16 +1637,13 @@ export default function FieldApplicationInvoice() {
     // screen would keep showing prices for locations or acres no longer in the form
     // (CodeRabbit review of head 9e8dee739, 2026-09-04).
     invalidatePreview();
-    if (fieldIds.length === 0) {
-      setShares([]);
-      setPrimaryCustomerTier(1);
-      return;
-    }
+    if (fieldIds.length === 0) return;
     try {
       const { data, error } = await supabase.rpc('derive_customer_shares_from_fields', {
         p_field_ids: fieldIds,
         p_applied_acres_map: appliedAcresMap,
       });
+      if (request !== shareLookupRef.current) return;
       if (error) throw error;
       // Phase 1: new shape returns { rows, customers, ... }. Map customers to legacy
       // CustomerShareResult for the table; use primary's tier for chemical preview.
@@ -1651,6 +1659,7 @@ export default function FieldApplicationInvoice() {
       const primary = (result.customers || []).find((c) => c.is_primary) || result.customers?.[0];
       setPrimaryCustomerTier(primary?.tier ?? 1);
     } catch (err) {
+      if (request !== shareLookupRef.current) return;
       Sentry.captureException(err, { tags: { rpc: 'derive_customer_shares_from_fields' } });
       toast('error', 'Failed to derive customer shares');
     }
@@ -1676,6 +1685,8 @@ export default function FieldApplicationInvoice() {
       };
     });
     setLocations(newLocations);
+    setShares([]);
+    setPrimaryCustomerTier(1);
     setDirty(true);
 
     const fieldIds = newLocations.map((l) => l.field_id);
@@ -1874,6 +1885,19 @@ export default function FieldApplicationInvoice() {
     }
   };
 
+  const showCreatedInvoiceNumber = async () => {
+    const createdId = createdInvoiceIdRef.current;
+    if (!isNew || !createdId || invoiceNumber || !pageActiveRef.current) return;
+    try {
+      const { data, error } = await supabase.from('invoices')
+        .select('invoice_number').eq('id', createdId).maybeSingle();
+      if (error) throw error;
+      if (pageActiveRef.current && data?.invoice_number) setInvoiceNumber(data.invoice_number);
+    } catch (error) {
+      Sentry.captureException(error, { tags: { context: 'field_app_created_invoice_number' } });
+    }
+  };
+
   const performSave = async (overrideReasonForAudit?: string) => {
     if (!profile) return;
     // performSave is also reached from the admin label-rate override modal, so repeat
@@ -1942,7 +1966,6 @@ export default function FieldApplicationInvoice() {
     try {
       const saveArgs = {
         p_invoice: {
-          invoice_number: invoiceNumber || null,
           invoice_date: transactionDate,
           // #24: persist the chosen Consultant. Only an ADMIN may attribute the
           // invoice to another user — the save RPC rejects a non-admin who sends a
@@ -2254,39 +2277,35 @@ export default function FieldApplicationInvoice() {
         }
       }
 
-      // Only consider the form clean when ALL writes succeeded. If any failed,
-      // leave dirty=true so the leave-page warning still fires and the user can
-      // retry without re-entering the rest of the form.
-      if (appliedInfoOk && billingOk) {
-        setDirty(false);
-      }
+      const fullySaved = appliedInfoOk && billingOk;
+      setDirty(!fullySaved);
 
-      if (appliedInfoOk && billingOk) {
+      if (fullySaved) {
         toast('success', creating ? `Invoice created${groupNote}` : `Invoice saved${groupNote}`);
       } else if (!appliedInfoOk) {
         toast('error',
           (creating ? 'Invoice created' : 'Invoice saved') + groupNote +
-          ', but Applied Info (wind/temp/applicator) did NOT persist. Re-enter and save again.'
+          ', but Applied Info (wind/temp/applicator) did NOT persist. Save again to retry.'
         );
       } else {
         toast('error',
           (creating ? 'Invoice created' : 'Invoice saved') + groupNote +
-          ', but the billing details (PO / terms / due date / notes / discount) did NOT persist. Re-enter and save again.'
+          ', but the billing details (PO / terms / due date / notes / discount) did NOT persist. Save again to retry.'
         );
       }
 
       // The page was left while this Save ran (e.g. New was pressed): the writes are done,
       // and the user is already elsewhere, so do not move them back to this invoice.
       if (!pageActiveRef.current) return;
+      if (!fullySaved) {
+        void showCreatedInvoiceNumber();
+        return;
+      }
 
-      // Still on /invoices/field-app/new: move to the saved invoice's own page.
+      // Keep the live form on /new until the details are saved too.
       const savedInvoiceId = ids[0] ?? createdInvoiceIdRef.current;
       if (isNew && savedInvoiceId) {
-        // Everything saved, so nothing is unsaved: let this navigation past the
-        // leave-page guard. After a PARTIAL failure the form stays dirty and the guard
-        // still asks; "Stay" keeps the typed values, and Save again updates the same
-        // invoice (createdInvoiceIdRef), never a new one.
-        if (appliedInfoOk && billingOk) skipUnsavedPromptRef.current = true;
+        skipUnsavedPromptRef.current = true;
         navigate(`/invoices/field-app/${savedInvoiceId}`, { replace: true });
       } else {
         // Keep the form frozen until the server copy has finished hydrating.
@@ -2295,6 +2314,7 @@ export default function FieldApplicationInvoice() {
         await fetchInvoice();
       }
     } catch (err) {
+      void showCreatedInvoiceNumber();
       const payerChange = rpcCodeDetail(err, RpcErrorCodes.FIELD_APP_PAYER_CHANGED);
       if (payerChange) {
         // The user already left this invoice: no late note or toast about it (#2164).
@@ -3265,14 +3285,14 @@ export default function FieldApplicationInvoice() {
       <Card>
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 p-4">
           <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">Invoice #</label>
+            <label htmlFor="field-invoice-number" className="block text-xs font-medium text-gray-500 mb-1">Invoice #</label>
             <input
+              id="field-invoice-number"
               type="text"
               value={invoiceNumber}
-              onChange={(e) => { setInvoiceNumber(e.target.value); setDirty(true); }}
               placeholder="Auto-generated"
-              disabled={!canEdit}
-              className="w-full px-3 py-2 border rounded-lg text-sm disabled:bg-gray-50"
+              readOnly
+              className="w-full px-3 py-2 border rounded-lg text-sm bg-gray-50"
             />
           </div>
           <div>
@@ -3588,6 +3608,7 @@ export default function FieldApplicationInvoice() {
               chemicals={chemicals}
               onChemicalsChange={handleChemicalsChange}
               totalAppliedAcres={totalAppliedAcres}
+              showGroupAppliedAmount={Boolean(invoiceGroupId)}
               primaryCustomerTier={primaryCustomerTier}
               readOnly={!canEdit}
               guardrailMode={guardrailMode}

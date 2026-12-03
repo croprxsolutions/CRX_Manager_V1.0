@@ -11,6 +11,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, supabaseUntyped, assertRpcResult, sanitizeError, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { checkSplitGroupBeforePost } from '../lib/splitGroupPostChecks';
 import { Sentry } from '../lib/sentry';
 import { INVOICES_POSTABLE } from '../lib/costFields';
@@ -240,6 +241,11 @@ export default function FieldAppSplitInvoiceEditor() {
   // Save / post state + results
   const [billingSetId, setBillingSetId] = useState<string | null>(null);
   const [invoiceGroupId, setInvoiceGroupId] = useState<string | null>(null);
+  const saveInFlightRef = useRef(false);
+  const pendingSavesRef = useRef(new Map<string, {
+    startedAt: number;
+    candidates: Map<string, ReturnType<typeof buildSavePayload>>;
+  }>());
   // Fable-adversarial HIGH: "latest load wins". loadResults awaits several queries; without this a
   // slow load for set A could resolve AFTER a newer load for set B and overwrite B's result card with
   // A's amounts while the URL/billingSetId are B's — the operator would then review A but Post B. Each
@@ -605,6 +611,72 @@ export default function FieldAppSplitInvoiceEditor() {
     });
   }
 
+  function buildSavePayload(actorId: string) {
+    return {
+      p_billing_set_id: billingSetId,
+      p_source_job_id: sourceJobId || null,
+      p_invoice: {
+        invoice_date: invoiceDate,
+        ...(headerNotes.trim() ? { header_notes: headerNotes.trim() } : {}),
+        salesman_id: actorId,
+      },
+      p_fields: fields.map((f) => ({ field_id: f.field_id, applied_acres: parseFloat(f.applied_acres) })),
+      p_lines: buildLinesPayload(),
+      p_performed_by: actorId,
+      p_application_service_id: null,
+    };
+  }
+
+  const writeDraft = async (payload: ReturnType<typeof buildSavePayload>) => {
+    const key = saveIdem.getKey();
+    const pending = pendingSavesRef.current.get(key) ?? { startedAt: Date.now(), candidates: new Map() };
+    pendingSavesRef.current.set(key, pending);
+    const fingerprint = JSON.stringify(payload);
+    const retryingSamePayload = pending.candidates.has(fingerprint);
+    pending.candidates.set(fingerprint, payload);
+
+    const send = (args: typeof payload) => {
+      // The server expires receipts after 24 hours. A create with an expired key
+      // can create a second draft, so stop and have the user check saved drafts.
+      if (!args.p_billing_set_id && Date.now() - pending.startedAt >= 24 * 60 * 60 * 1000) {
+        throw new Error('The earlier save could not be confirmed. Check the saved split drafts before starting another.');
+      }
+      return supabaseUntyped.rpc('save_field_app_split_invoice', { ...args, p_idempotency_key: key });
+    };
+
+    let reply = await send(payload);
+    const conflict = (error: unknown) => hasRpcCode(error, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT);
+    const replayed = conflict(reply.error);
+    if (replayed) {
+      // The server confirmed this payload did not match the committed receipt.
+      // Only its original payload can redeem that receipt under this key.
+      pending.candidates.delete(fingerprint);
+      for (const [earlierFingerprint, earlierPayload] of pending.candidates) {
+        reply = await send(earlierPayload);
+        if (!conflict(reply.error)) break;
+        pending.candidates.delete(earlierFingerprint);
+      }
+      if (conflict(reply.error)) {
+        throw new Error('The earlier save could not be confirmed. Check the saved split drafts before starting another.');
+      }
+    }
+    if (reply.error) {
+      if (!replayed && !retryingSamePayload && isDefinitiveRpcRejection(reply.error)) {
+        pending.candidates.delete(fingerprint);
+      }
+      throw reply.error;
+    }
+    const result = assertRpcResult<{ billing_set_id: string; invoice_group_id: string }>(
+      reply.data, 'save_field_app_split_invoice',
+    );
+    if (!result.billing_set_id || !result.invoice_group_id) {
+      throw new Error('The split save returned an incomplete receipt. Try Save again.');
+    }
+    saveIdem.resetKey();
+    pendingSavesRef.current.delete(key);
+    return { result, replayed };
+  };
+
   // Returns true ONLY when the full readback completed for the requested set; false when the load
   // was abandoned as stale. Callers that enable Post must require `true` — a stale bail must never
   // look like a verified readback (Codex r5 P1 contract).
@@ -704,9 +776,11 @@ export default function FieldAppSplitInvoiceEditor() {
   }, [customerNames]);
 
   const handleSave = async () => {
+    if (saveInFlightRef.current) return;
     const problem = validateForSave();
     if (problem) { toast('error', problem); return; }
     if (!profile?.id) return;
+    saveInFlightRef.current = true;
     setSaving(true);
     // Codex round-8 P1: a re-save may RE-PRICE (server-resolved quote/tier/service prices can move).
     // Revoke any prior posting authorization NOW so Post is disabled during the RPC + readback and
@@ -714,33 +788,14 @@ export default function FieldAppSplitInvoiceEditor() {
     setInvoiceGroupId(null);
     setSavedSig(null);
     try {
-      const validFields = fields.filter((f) => (parseFloat(f.applied_acres) || 0) > 0);
-      const { data, error } = await supabaseUntyped.rpc('save_field_app_split_invoice', {
-        p_billing_set_id: billingSetId,
-        p_source_job_id: sourceJobId || null,
-        p_invoice: {
-          invoice_date: invoiceDate,
-          ...(headerNotes.trim() ? { header_notes: headerNotes.trim() } : {}),
-          ...(profile.id ? { salesman_id: profile.id } : {}),
-        },
-        p_fields: validFields.map((f) => ({ field_id: f.field_id, applied_acres: parseFloat(f.applied_acres) })),
-        p_lines: buildLinesPayload(),
-        p_performed_by: profile.id,
-        p_application_service_id: null,
-        p_idempotency_key: saveIdem.getKey(),
-      });
-      if (error) throw error;
-      const res = assertRpcResult<{ billing_set_id: string; invoice_group_id: string; invoice_ids: string[]; line_vector_hashes: string[] }>(
-        data, 'save_field_app_split_invoice',
-      );
-      // billingSetId is safe to set now (enables re-save / retry). But do NOT enable Post yet —
-      // Codex r5 P1: if the authoritative readback fails, invoiceGroupId/savedSig must stay unset so
-      // Post can't act on stale/unseen amounts. loadResults throws on any read error (surfaced below).
-      setBillingSetId(res.billing_set_id);
-      // Codex round-6 P2: the mutation COMMITTED — rotate the idempotency key NOW, before the
-      // readback. A readback failure must not strand the committed key (a Save retry would then resend
-      // it with a new payload hash → IDEMPOTENCY_PAYLOAD_CONFLICT, unrecoverable without a reload).
-      saveIdem.resetKey();
+      const payload = buildSavePayload(profile.id);
+      const first = await writeDraft(payload);
+      // Adopt the committed set before trying the correction. If that write
+      // fails too, the next Save still targets the same draft.
+      setBillingSetId(first.result.billing_set_id);
+      const { result: res } = first.replayed
+        ? await writeDraft({ ...payload, p_billing_set_id: first.result.billing_set_id })
+        : first;
       let readbackComplete = false;
       try {
         readbackComplete = await loadResults(res.billing_set_id);
@@ -757,6 +812,7 @@ export default function FieldAppSplitInvoiceEditor() {
     } catch (err) {
       toast('error', splitBackendError(err));
     } finally {
+      saveInFlightRef.current = false;
       setSaving(false);
     }
   };

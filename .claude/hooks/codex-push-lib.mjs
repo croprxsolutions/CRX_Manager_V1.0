@@ -2513,11 +2513,15 @@ export function splitCommandSegments(command) {
   // it, which is exactly PowerShell's argv. It is an EXTRA reading: callers deny
   // when any reading is refused.
   const powershellText = text.replace(/\\/g, "\\\\");
+  // Shells pair quotes differently once a `'`, `^` or backtick sits outside the plain
+  // "…" pairs, so there the old reading that splits even inside quotes comes back (Codex App P1, #3017).
+  // A `#` comment, a heredoc or a line break inside "…" also changes how bash pairs them.
+  const ambiguousQuoting = /['^`#]|<</.test(text.replace(/"[^"]*"/g, "")) || /"[^"]*[\r\n][^"]*"/.test(text);
   const seen = new Set();
   const union = [];
   for (const segment of [
     ...segmentOneReading(text, { honorQuotes: true, honorEscapes: true }),
-    ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false, plainDoubleQuotes: true }),
+    ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false, plainDoubleQuotes: !ambiguousQuoting }),
     // `--body "$(gh pr merge 9 --admin)"` runs the merge with no separator before it.
     ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false, plainDoubleQuotes: true, splitSubshells: true }),
     ...(powershellText === text ? [] : segmentOneReading(powershellText, { honorQuotes: true, honorEscapes: true })),

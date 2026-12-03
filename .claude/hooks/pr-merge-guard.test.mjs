@@ -317,6 +317,7 @@ for (const command of [
   `gh pr comment 2724 --body "Answered: ran gh pr view #2724\\, asked after the merge; will gh pr merge later"`,
   `gh pr comment 1 --body "next: gh pr merge 1 --admin | never"; echo done`,
   `grep -n "x; gh pr merge 5" notes.txt`,
+  `gh pr comment 1 --body "we don't; gh pr merge later"`,
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   ok(r.status === 0 && r.decision === null, `merge text inside a plain double-quoted string passes: ${command}`);
@@ -336,6 +337,13 @@ for (const command of [
   `echo x >(gh pr merge 999999 --admin)`,
   `case x in x) gh pr merge 999999 --admin;; esac`,
   `( gh pr merge 999999 --admin )`,
+  // Mixed carets and quotes pair differently per shell: the strict reading stays (Codex App P1, #3017).
+  `echo ^'a"' ; gh pr merge 999999 --admin ; echo '"b'`,
+  `echo ^"a" ^" ; gh pr merge 999999 --admin ; echo "`,
+  `echo 'a"' ; gh pr merge 999999 --admin ; echo '"b'`,
+  // A comment or a heredoc hides one quote from bash, so the "pair" spans a real command.
+  `echo x # "\ngh pr merge 999999 --admin\n# "`,
+  `cat <<'E'\n"\nE\ngh pr merge 999999 --admin\necho "`,
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   ok(r.decision?.permissionDecision === "deny", `a real merge next to quoted text still refuses: ${command}`);

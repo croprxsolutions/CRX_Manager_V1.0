@@ -5,7 +5,6 @@
 // It never blocks: every outcome, a crash included, exits 0. Pre-push and CI stay the enforcing checks.
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,7 +34,8 @@ try {
     const parse = (filePath) =>
       tseslint.parser.parseForESLint(sources.get(filePath), { jsx: /\.[jt]sx$/.test(filePath), loc: true, range: true }).ast;
     const size = summarizeSizeResults(ROOT, results, parse);
-    const baseline = JSON.parse(readFileSync(path.join(ROOT, 'scripts', 'code-health-baseline.json'), 'utf8'));
+    // The staged baseline, so code and baseline come from the same version of the commit.
+    const baseline = JSON.parse(git('show', ':scripts/code-health-baseline.json'));
     for (const line of findRegressions(baseline, { size, unused: {} })) {
       console.log(`⚠️  code-health: ${line} — pre-push will block this; split the function now`);
     }

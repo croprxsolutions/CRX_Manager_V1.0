@@ -1,4 +1,4 @@
--- Behavior rollback for 20270416000000_field_work_entries.sql.
+-- Behavior rollback for 20270416030000_field_work_entries.sql.
 -- This only stops creation of new batch-path jobs. It retains the work-entry schema,
 -- RPCs, status guards, and close path so already-created batch jobs can finish safely.
 -- Do not drop these objects after any batch job exists; finish and close those jobs first.

@@ -551,8 +551,11 @@ export function assertSkipShown(mark, p) {
 // `ownDirs`: this conversation's own folders. Since 2026-11-23 `dirs` also holds every other
 // checkout; an unreadable entry there is skipped, so one bad file in a sibling worktree never
 // makes every "yes" in every chat loud (security review, MED). Default: every dir is own (strict).
+// `onlyIfShown`: treat this conversation's own waiting requests like another's, so the reply is
+// ordinary chat unless the last message showed or cited one (a "yes" to an unrelated question, 2026-12-01).
 export function resolvePlainReply({
   dirs, ownDirs = dirs, sessionId, readShown, now = Date.now(), purposes = [OWNER_APPROVAL_PURPOSE, OWNER_SELFTEST_PURPOSE],
+  onlyIfShown = false,
 }) {
   if (!usableSessionId(sessionId)) return { silent: true };
   const own = new Set(ownDirs || []);
@@ -591,7 +594,7 @@ export function resolvePlainReply({
   }
   if (!live.size) return { silent: true };
   // Nothing waiting that this conversation built: unless it showed him one, his words are ordinary chat.
-  const ownWaiting = [...live.values()].some((p) => p?.sessionId === sessionId);
+  const ownWaiting = !onlyIfShown && [...live.values()].some((p) => p?.sessionId === sessionId);
   let shownText;
   try { shownText = String(readShown() ?? ""); }
   catch (e) {

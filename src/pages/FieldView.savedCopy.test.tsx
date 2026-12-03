@@ -18,7 +18,7 @@ const dispatchedRow = {
 
 function chain(result: () => { data: unknown; error: unknown }): Record<string, unknown> {
   const self: Record<string, unknown> = {};
-  for (const m of ['select', 'eq', 'is', 'or', 'in', 'order', 'range']) self[m] = () => self;
+  for (const m of ['select', 'eq', 'is', 'or', 'in', 'order', 'range', 'abortSignal']) self[m] = () => self;
   self.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(result()).then(ok, bad);
   return self;
 }

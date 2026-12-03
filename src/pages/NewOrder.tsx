@@ -28,7 +28,7 @@ import { useCreditLimitCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import OrderCreateBar from '../components/orders/OrderCreateBar';
 import { useIsPhone } from '../hooks/useIsPhone';
-import { notifyCreditLimitExceeded } from '../lib/notificationTriggers';
+import { warnIfSavedDirectOrderOverCreditLimit } from '../lib/creditLimit';
 import { sendOrderConfirmedEmail } from '../lib/orderConfirmedEmail';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { logActivity } from '../lib/activityLogger';
@@ -671,7 +671,7 @@ export default function NewOrder() {
         }
         const idemKey = createOrderIdem.getKeyFor(directOrderScope);
 
-        const { data, error } = await runWithBelowCostApproval((reason) => supabase.rpc('create_direct_order', withBelowCostReason('create_direct_order', {
+        const { data, error } = await runWithBelowCostApproval((reason) => supabase.rpc('create_direct_order_with_credit_notice', withBelowCostReason('create_direct_order', {
           ...directOrderArgs,
           p_performed_by: profile.id,
           p_idempotency_key: idemKey,
@@ -702,7 +702,7 @@ export default function NewOrder() {
           throw error;
         }
 
-        const result = assertRpcResult<{ order_id: string; warnings?: string[] }>(data, 'create_direct_order');
+        const result = assertRpcResult<{ order_id: string; warnings?: string[]; notice_marker_failed?: boolean }>(data, 'create_direct_order_with_credit_notice');
         createOrderIdem.resetKeyFor(directOrderScope);
         const orderId = result.order_id;
 
@@ -720,22 +720,7 @@ export default function NewOrder() {
           data: { orderId, orderName: orderName || null, itemCount: items.filter((i) => i.product_id).length },
         });
 
-        // Phase 3.3: Credit limit check — warn (not block) if exceeded
-        if (customerId) {
-          try {
-            const { data: creditCheck } = await supabase.rpc('check_customer_credit_limit', {
-              p_customer_id: customerId,
-            });
-            const cl = assertRpcResult<{ exceeded?: boolean; farm_name?: string; outstanding_ar?: number; credit_limit?: number } | null>(creditCheck, 'check_customer_credit_limit');
-            if (cl && cl.exceeded) {
-              const fmtUsd = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
-              toast('warning', `Credit limit warning: ${cl.farm_name} outstanding AR ${fmtUsd(cl.outstanding_ar ?? 0)} exceeds limit ${fmtUsd(cl.credit_limit ?? 0)}`);
-              notifyCreditLimitExceeded(cl.farm_name ?? 'Unknown', cl.outstanding_ar ?? 0, cl.credit_limit ?? 0, customerId);
-            }
-          } catch {
-            // Non-blocking — credit limit check failure should not prevent navigation
-          }
-        }
+        await warnIfSavedDirectOrderOverCreditLimit(customerId, idemKey, result.notice_marker_failed, toast);
 
         // Wave A.2 / P1-7: send the customer "Order Confirmed" email at the
         // creation site (orders are born at status='confirmed' — there is no

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { Feature, Polygon } from 'geojson';
 import {
   buildBoundaryGeometry,
+  boundaryRpcGeometry,
   billableAcres,
   acreDivergencePct,
   isAcreDivergent,
@@ -53,6 +54,24 @@ describe('buildBoundaryGeometry', () => {
   it('never emits a Feature or FeatureCollection (RPC input contract)', () => {
     const g = buildBoundaryGeometry([A, B], null);
     expect(['Polygon', 'MultiPolygon']).toContain(g!.type);
+  });
+});
+
+describe('boundaryRpcGeometry (what set_field_boundary measures)', () => {
+  // A USDA field adopted inside a drawn section. As a MultiPolygon this is "nested shells";
+  // PostGIS ST_MakeValid turns the inner part into a HOLE, so the field bills fewer acres.
+  const inner = poly([[-99.998, 40.002], [-99.996, 40.002], [-99.996, 40.004], [-99.998, 40.004], [-99.998, 40.002]]);
+
+  it('sends overlapping parts as separate polygons, never as one MultiPolygon', () => {
+    const g = boundaryRpcGeometry(buildBoundaryGeometry([A, inner], null)!);
+    expect(g).toEqual({
+      type: 'GeometryCollection',
+      geometries: [A.geometry, inner.geometry],
+    });
+  });
+
+  it('passes a single Polygon through unchanged', () => {
+    expect(boundaryRpcGeometry(A.geometry)).toBe(A.geometry);
   });
 });
 

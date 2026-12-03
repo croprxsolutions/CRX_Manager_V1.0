@@ -37,7 +37,7 @@ hooks themselves. If this page and those disagree, they win; please fix this pag
 | Luna | `gpt-6-luna`, the Codex model used for repeated review rounds while the change is being fixed. |
 | Sol | `gpt-6.2-sol` at high effort, the single final review that must run last, on the exact commit that will merge. |
 | CodeRabbit | A GitHub review bot. Advisory since 2026-10-19 and silent unless asked since 2026-10-21; required (as a clean review) only on PRs that touch money, invoices, payments, inventory or costs, or that Mason names. |
-| Codex GitHub App | A second GitHub review bot (`chatgpt-codex-connector`). It reviews when a draft PR is marked ready. |
+| Codex GitHub App | A second GitHub review bot (`chatgpt-codex-connector`). It reviews when a PR opens ready (or a draft is marked ready). |
 | Sol list | The files that need a Sol review: money, inventory, database and logins. A PR off the list merges on green checks. Defined in `docs/reference/sol-required-paths.md` and `.claude/hooks/sol-risk-lib.mjs`. |
 
 ## What runs where

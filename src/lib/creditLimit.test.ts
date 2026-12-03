@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockCaptureException, mockNotifyCreditLimitExceeded, mockRpc } = vi.hoisted(() => ({
+const { mockCaptureException, mockLogNotificationFailure, mockNotifyCreditLimitExceeded, mockRpc } = vi.hoisted(() => ({
   mockCaptureException: vi.fn(),
+  mockLogNotificationFailure: vi.fn(),
   mockNotifyCreditLimitExceeded: vi.fn(),
   mockRpc: vi.fn(),
 }));
@@ -22,9 +23,10 @@ vi.mock('./db', () => ({
 
 vi.mock('./notificationTriggers', () => ({
   notifyCreditLimitExceeded: mockNotifyCreditLimitExceeded,
+  logNotificationFailure: mockLogNotificationFailure,
 }));
 
-import { warnIfOverCreditLimit } from './creditLimit';
+import { warnIfOverCreditLimit, warnIfSavedDirectOrderOverCreditLimit } from './creditLimit';
 
 describe('warnIfOverCreditLimit', () => {
   beforeEach(() => {
@@ -111,5 +113,51 @@ describe('warnIfOverCreditLimit', () => {
 
     expect(mockRpc).not.toHaveBeenCalled();
     expect(mockNotifyCreditLimitExceeded).not.toHaveBeenCalled();
+  });
+});
+
+describe('warnIfSavedDirectOrderOverCreditLimit', () => {
+  const roleRefusal = { message: 'Admin or Sales Rep role required', code: '42501' };
+  const balance = (exceeded: boolean) => ({
+    data: { exceeded, farm_name: 'Sample Farm', outstanding_ar: 125000, credit_limit: 100000 },
+    error: null,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockLogNotificationFailure.mockResolvedValue(undefined);
+  });
+
+  it('logs nothing when the sender refuses an Office user and the customer is under the limit', async () => {
+    mockRpc.mockResolvedValueOnce({ data: null, error: roleRefusal }).mockResolvedValueOnce(balance(false));
+    const toast = vi.fn();
+
+    await warnIfSavedDirectOrderOverCreditLimit('customer-1', 'key-1', false, toast);
+
+    expect(mockRpc).toHaveBeenNthCalledWith(2, 'check_customer_credit_limit', { p_customer_id: 'customer-1' });
+    expect(mockLogNotificationFailure).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('logs the refused send and warns when the customer is over the limit', async () => {
+    mockRpc.mockResolvedValueOnce({ data: null, error: roleRefusal }).mockResolvedValueOnce(balance(true));
+    const toast = vi.fn();
+
+    await warnIfSavedDirectOrderOverCreditLimit('customer-1', 'key-1', false, toast);
+
+    expect(mockLogNotificationFailure).toHaveBeenCalledWith('credit_limit_exceeded', roleRefusal, 'customer', 'customer-1');
+    expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining('Credit limit warning: Sample Farm'));
+  });
+
+  it('logs the failed send when the balance check also fails', async () => {
+    mockRpc
+      .mockResolvedValueOnce({ data: null, error: roleRefusal })
+      .mockResolvedValueOnce({ data: null, error: { message: 'down', code: '500' } });
+    const toast = vi.fn();
+
+    await warnIfSavedDirectOrderOverCreditLimit('customer-1', 'key-1', false, toast);
+
+    expect(mockLogNotificationFailure).toHaveBeenCalledWith('credit_limit_exceeded', roleRefusal, 'customer', 'customer-1');
+    expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining("Couldn't check"));
   });
 });

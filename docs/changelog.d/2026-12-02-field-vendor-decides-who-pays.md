@@ -1,0 +1,5 @@
+## 2026-12-02 - field jobs: on a batch job the vendor picked decides who pays, not the "customer supplied" box
+
+- Office job screen (`JobDetail.tsx`, `src/lib/jobChemicalPayload.ts` `withVendorDecidedSupply`, `src/lib/jobSourcedFrom.ts` `customerSuppliedFromSourceVendor`): on a batch-path job, a line is customer supplied ($0 cost and price) only when its "Sourced from" vendor is the protected "Customer" vendor; CRX stock or any other vendor bills. The totals, line checks, save payload and the shown tick all use that rule; the box is read-only there. Moving a line off "Customer" re-prices it from the catalog and re-costs it from the product. Old-path jobs keep the free checkbox. The old "choose a vendor for this customer-supplied line" rule is gone.
+- Inert until field 2.1 (#2769) lands and `FIELD_SOURCED_FROM_DB_READY` turns on; the database already enforces the same rule there. Settles PR #2850's deferred Sol MED 1 (Mason, 2026-12-02).
+- Proof: unit tests, plus the screen helpers' payload saved through #2769's batch `save_job` on a local Docker database (stored rows and job totals equal the screen's).

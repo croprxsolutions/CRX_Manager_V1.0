@@ -6,6 +6,11 @@ import { localSql } from './local-db';
 // the browser receives carries a job price, cost, memo, commission split, chemical price or billing split.
 const PROTECTED = ['total_price_cents', 'total_cost_cents', 'internal_memo', 'commission_split', 'price_per_unit_cents',
   'cost_per_unit_cents', 'split_pct', 'price_override_cents', 'pricing_note', 'PR3 SECRET MEMO'];
+// The seeded money values are unusual on purpose: a function that returned one under a different field name (say
+// `rate`) is still caught, because crew replies are also scanned for the numbers themselves, in cents and in dollars.
+const [TOTAL_PRICE, TOTAL_COST, CHEM_PRICE, CHEM_COST] = [1234567, 567891, 2503, 1507];
+const PROTECTED_VALUES = [TOTAL_PRICE, TOTAL_COST, CHEM_PRICE, CHEM_COST].flatMap(cents => [String(cents), (cents / 100).toFixed(2)]);
+const hasNumber = (text: string, value: string) => new RegExp(`(?<![0-9A-Za-z.])${value.replace('.', '\\.')}${value.includes('.') ? '0*' : ''}(?![0-9A-Za-z])`).test(text.replace(/(?<=\d),(?=\d{3})/g, "")); // "1,234.56" counts as 1234.56
 
 async function signIn(page: Page) {
   await page.addLocatorHandler(page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),
@@ -77,6 +82,9 @@ test('applicator screens read no prices; admin still does', async ({ page }) => 
       || new RegExp(`(^|[,(:])\\s*(${BASE})(!\\w+)?\\s*\\(`).test(b.select)).map(b => `${b.path}?select=${b.select}`)).toEqual([]);
     expect(crew.filter(b => b.status >= 400).map(b => `${b.status} ${b.path} ${b.text.slice(0, 120)}`)).toEqual([]);
     expect(unreadable).toEqual([]);
+    for (const value of PROTECTED_VALUES) {
+      expect(crew.filter(b => hasNumber(b.text, value)).map(b => `${b.path}: value ${value}`)).toEqual([]);
+    }
     // shortcut: customers.default_commission_split is the later step-2 lockdown, not this PR; only that one key is
     // allowed on /customers, and every other protected key and the invented memo are still checked there.
     for (const key of PROTECTED) {
@@ -95,11 +103,11 @@ test('applicator screens read no prices; admin still does', async ({ page }) => 
         VALUES ('${field}', '${customer}', 60, true), ('${field}', '${payer}', 40, false);
       INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, applicator_id, total_acres, total_price_cents,
                                total_cost_cents, internal_memo, commission_split)
-        VALUES ('${job}', '${jobNumber}', '${customer}', 'scheduled', current_date, '${actor}', 40, 123400, 56700,
+        VALUES ('${job}', '${jobNumber}', '${customer}', 'scheduled', current_date, '${actor}', 40, ${TOTAL_PRICE}, ${TOTAL_COST},
                 'PR3 SECRET MEMO', '{"splits":[]}'::jsonb);
       INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${field}', 40, 0);
       INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, cost_per_unit_cents, sort_order)
-        VALUES ('${job}', '${product}', 40, 'gal', 1, 'gal', 2500, 1500, 0);
+        VALUES ('${job}', '${product}', 40, 'gal', 1, 'gal', ${CHEM_PRICE}, ${CHEM_COST}, 0);
       INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary)
         VALUES ('${job}', '${field}', '${customer}', 60, true), ('${job}', '${field}', '${payer}', 40, false);
       UPDATE public.profiles SET role = 'applicator' WHERE id = '${actor}';
@@ -133,13 +141,13 @@ test('applicator screens read no prices; admin still does', async ({ page }) => 
     await settle();
     crewScan(); // again, now that any late applicator reply has landed
     const adminJob = bodies.find(b => b.phase === 'admin' && b.path.endsWith('/rest/v1/jobs') && b.text.includes(jobNumber));
-    expect(adminJob?.text).toContain('"total_price_cents":123400');
+    expect(adminJob?.text).toContain(`"total_price_cents":${TOTAL_PRICE}`);
     expect(adminJob?.text).toContain('PR3 SECRET MEMO');
-    expect(adminJob?.text).toMatch(/"price_per_unit_cents": ?2500/);
+    expect(adminJob?.text).toMatch(new RegExp(`"price_per_unit_cents": ?${CHEM_PRICE}`));
     // And the admin screen shows them: the memo, the chemical's price and cost (in cents) and the 60/40 split fill their fields.
     const shownValues = () => page.evaluate(() => [...document.querySelectorAll('input, textarea')].map(e => (e as HTMLInputElement).value));
     await expect.poll(shownValues).toContain('PR3 SECRET MEMO');
-    await expect.poll(shownValues).toEqual(expect.arrayContaining(['2500', '1500', '60', '40'])); // cents price and cost, billing split
+    await expect.poll(shownValues).toEqual(expect.arrayContaining([String(CHEM_PRICE), String(CHEM_COST), '60', '40'])); // cents price and cost, billing split
   } finally {
     // A failed cleanup is logged here (never hiding an earlier failure) and fails an otherwise passing run below.
     try { localSql(`BEGIN; SET LOCAL session_replication_role = replica;

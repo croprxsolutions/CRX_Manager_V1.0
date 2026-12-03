@@ -4,7 +4,7 @@ import {
   createBlankMapStyle,
   createPictureTileWatch,
   GOOGLE_PICTURE_SOURCE_ID,
-  isMapboxHttpTileError,
+  isMapboxTileError,
   MAPBOX_PICTURE_LAYER_ID,
   MAPBOX_PICTURE_SOURCE_ID,
   mapboxTileTemplate,
@@ -144,10 +144,12 @@ describe('local map picture style', () => {
 });
 
 describe('Mapbox picture error classification', () => {
-  it('counts HTTP errors only for the Mapbox picture source', () => {
-    expect(isMapboxHttpTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: { status: 401 } })).toBe(true);
-    expect(isMapboxHttpTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: { status: 503 } })).toBe(true);
-    expect(isMapboxHttpTileError({ sourceId: USDA_PICTURE_SOURCE_ID, error: { status: 401 } })).toBe(false);
-    expect(isMapboxHttpTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: new Error('network') })).toBe(false);
+  it('counts HTTP and network errors only for the Mapbox picture source', () => {
+    expect(isMapboxTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: { status: 401 } })).toBe(true);
+    expect(isMapboxTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: { status: 503 } })).toBe(true);
+    expect(isMapboxTileError({ sourceId: USDA_PICTURE_SOURCE_ID, error: { status: 401 } })).toBe(false);
+    expect(isMapboxTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: new Error('network') })).toBe(true);
+    expect(isMapboxTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: { status: 0 } })).toBe(true);
+    expect(isMapboxTileError({ sourceId: MAPBOX_PICTURE_SOURCE_ID, error: { status: 304 } })).toBe(false);
   });
 });

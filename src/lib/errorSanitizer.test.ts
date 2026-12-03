@@ -675,6 +675,13 @@ describe('sanitizeError', () => {
     )).toBe('Another active product already has this name');
   });
 
+  it('explains why a linked paying farm cannot be removed from a job split', () => {
+    expect(sanitizeError({
+      code: '23503',
+      message: 'update or delete on table "job_field_shares" violates foreign key constraint "job_payer_program_links_saved_split_fk" on table "job_payer_program_links"',
+    })).toContain('Ask the rep responsible for this job or an admin to remove the paying farm’s plan link');
+  });
+
   it('sanitizes foreign key constraint violations', () => {
     expect(sanitizeError(
       'insert or update on table "invoices" violates foreign key constraint "invoices_customer_id_fkey"'

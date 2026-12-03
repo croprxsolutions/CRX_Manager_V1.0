@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MARKER_REQUEST_TIMEOUT_MS, MarkerSignalError, readFieldMarkers, readMarkerAuthors } from '../lib/fieldMarkerData';
 import { Sentry } from '../lib/sentry';
-import type { FieldMarkerState } from '../types';
+import type { FieldMarkerState, FieldObstacle } from '../types';
 
 const loading: FieldMarkerState = { status: 'loading', markers: [], authors: new Map() };
 const unavailable: FieldMarkerState = { ...loading, status: 'unavailable' };
@@ -60,6 +60,12 @@ export function useFieldMarkers(actorId: string | undefined, fieldIds: string[],
   }, [replaceFieldState, refresh]);
   const forgetDeletedMarker = useCallback((fieldId: string, markerId: string) => {
     replaceFieldState(fieldId, (state) => ({ ...state, markers: state.markers.filter((marker) => marker.id !== markerId) }));
+  }, [replaceFieldState]);
+  // Show a confirmed edit at once, even if the follow-up read loses signal (#2625).
+  const applyEditedMarker = useCallback((edited: FieldObstacle) => {
+    replaceFieldState(edited.field_id, (state) => ({
+      ...state, markers: state.markers.map((marker) => marker.id === edited.id ? edited : marker),
+    }));
   }, [replaceFieldState]);
 
   useLayoutEffect(() => {
@@ -128,5 +134,5 @@ export function useFieldMarkers(actorId: string | undefined, fieldIds: string[],
     return { ...entry.state, status: 'loading', checking: true };
   }, [actorId, fieldKey, stored, attempt, refreshKey]);
 
-  return { forField, refresh, revokeField, forgetDeletedMarker };
+  return { forField, refresh, revokeField, forgetDeletedMarker, applyEditedMarker };
 }

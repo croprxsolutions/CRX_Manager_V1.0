@@ -1,4 +1,4 @@
-# Pages & Routes Reference (83 pages, 98 routes)
+# Pages & Routes Reference (84 pages, 99 routes)
 
 > Rebuilt 2026-09-26 from the router. Since 2026-10-22 every signed-in page and route lives in the shared page list `src/appPages.tsx`, which `src/App.tsx` builds its routes from; `src/App.tsx` itself keeps only the sign-in pages, the `/` landing redirect, the dev-only `DesignPreview`, the `*` catch-all, and the two `invoices/field-app/*` routes (a test pins their text there). The page count is the number of `lazy(` imports in those two files (it includes the `JobDetailRoute` wrapper and `DesignPreview`). The route count is the number of rows in this table, which lists every router path except `login`, `forgot-password`, `reset-password`, and the `*` catch-all. `npm run check:docs` (`scripts/check-doc-drift.mjs`) compares the page count with those files, but compares the route count only with this table's own rows: nothing checks that each row matches a real route, so rebuild the table from `src/appPages.tsx` whenever routes change. Redirect rows are routes kept for old bookmarks and render no page of their own. Role gates come from each page's `roles` in `src/appPages.tsx` (a route may narrow them); the router's `ProtectedRoute` and the page registry `PAGE_PERMISSIONS` in `src/lib/pagePermissions.ts` both read them.
 
@@ -34,7 +34,7 @@
 | `/receiving` | Receiving | Admin/sales. One inbound-inventory page with three tabs (`?tab=hub`, `quick`, `log`): **Hub** (`ReceivingHubPanel`: open PO lines grouped by product across vendors, a commitment snapshot from `get_inventory_position`, inline full-receipt Receive via `receive_po_items`), **Quick Receive** (`QuickReceivePanel`: 3-step wizard, vendor+products -> auto-match to oldest open POs -> confirm), **Log** (`ReceivingLogPanel`: summary cards, filters, searchable receiving log) |
 | `/receiving/quick` | Redirect -> `/receiving?tab=quick` | Admin/sales. Old bookmark; the Quick Receive wizard is now a tab of `/receiving` |
 | `/jobs` | Jobs | Job list with date/status/customer filters |
-| `/jobs/:id` | JobDetailRoute -> JobDetail | Roles: admin/sales_rep/applicator. The `JobDetailRoute` wrapper keys `JobDetail` by job id so switching jobs remounts the page. Full job editor: fields on map, chemicals, vehicle/applicator, complete, transfer to invoice |
+| `/jobs/:id` | JobDetailRoute -> JobDetail | Roles: admin/sales_rep/applicator. The `JobDetailRoute` wrapper keys `JobDetail` by job id so switching jobs remounts the page. Full job editor: fields on map, chemicals, vehicle/applicator, complete, transfer to invoice. In Applied Info, admins and sales reps with Jobs and Program Tracker access can see saved paying-farm plan links. An admin or the rep responsible for the job can edit them. |
 | `/vehicles` | Vehicles | Admin-only. Vehicle CRUD (ground/air), capacity, registration |
 | `/vehicles/:id` | VehicleDetail | Admin-only. Single vehicle edit form |
 | `/application-records` | ApplicationRecords | Read-only list of all chemical applications (from jobs + blend tickets). Roles: admin/sales_rep/applicator |
@@ -101,4 +101,5 @@
 | `/epa-lookups` | EpaLookups | Admin-only. DM-4: EPA chemistry proposals waiting for a decision and failed EPA lookups by number, with links to each product. Lookups are run and reviewed on the product page's Chemistry card. Added 2026-11-12 |
 | `/offline-work-review` | OfflineWorkReview | Admin/sales audited queue for resolving permanent offline delivery/job receipts without rerunning or deleting business work. |
 | `/field` | FieldView | Admin/sales/applicator. Field-app parity #38 — phone/mobile applicator field view (read-only "my jobs" cards). |
+| `/applicator-phone` | ApplicatorPhone | Admin/applicator. Slice 2 work-entry lists and forms. |
 | `/design-preview` | DesignPreview | **Dev/preview only** (hostname-gated, never on croprxsolutions.app): shared-component visual gallery for the design system. |

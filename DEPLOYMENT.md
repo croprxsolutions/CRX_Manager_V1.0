@@ -7,9 +7,9 @@ page summarises it and does not replace it.
 ## How a change reaches production
 
 - **Production** is the Vercel deployment at [croprxsolutions.app](https://croprxsolutions.app),
-  backed by the one live Supabase project (`rhyzpcqhnizqbxphqdkr`). There is **no staging
-  environment** — no staging Supabase project and no staging branch (creating one is an open owner
-  action in `TODO.md`).
+  backed by the live Supabase project (`rhyzpcqhnizqbxphqdkr`). A separate **`staging`
+  branch** has its own site and its own Supabase project (test data only): feature pull requests
+  merge into `staging` first, and only `release/next` and `hotfix/<name>` go into `main`.
 - **`main` is protected.** Nobody pushes to it directly; GitHub refuses the push.
 - **Landing = branch → pull request → required CI checks → review → merge.** Agents follow
   `.claude/commands/ship.md` for the exact order, the review gates, and the merge command.
@@ -48,7 +48,7 @@ containment, `npm run typecheck`, and `npm run build`. Neither hook runs lint or
 CI does, whenever its `ci-scope` job routes the pull request to full CI (a docs-only change skips them).
 
 There is no browser (E2E) test gate today: the Playwright suite only runs against a staging project,
-which does not exist yet. See [TESTING.md](./TESTING.md#running-e2e-tests).
+and the CI job is still switched off (the staging secrets and test account for it are not set up). See [TESTING.md](./TESTING.md#running-e2e-tests).
 
 ---
 
@@ -180,14 +180,16 @@ request, and merge once CI passes. Never push the revert straight to `main`.
 
 ## Continuous Integration (CI)
 
-GitHub Actions runs four workflows from `.github/workflows/`:
+GitHub Actions runs these workflows from `.github/workflows/` (the files are the source of truth; the four main ones are listed first, the rest in the table after):
 
 | Workflow | When it runs | What it does |
 |---|---|---|
-| `ci.yml` | Every pull request into `main` and every push to `main` | The main gate: lint, type check, unit tests with coverage, the production build, SQL migration validation, the documentation check, guard-hook regression tests, and the Phase 3C private-artifact containment check (plus two Windows jobs that re-run the containment and guard-hook tests). **No browser test runs** — see the note below. |
-| `phase3-private-artifact-containment.yml` | Pull requests into `main` | Standalone containment check for private supplier-pricing artifacts, run from the trusted base branch. |
+| `ci.yml` | Every pull request into `main` or `staging` and every push to either | The main gate: lint, type check, unit tests with coverage, the production build, SQL migration validation, the documentation check, guard-hook regression tests, and the Phase 3C private-artifact containment check (plus two Windows jobs that re-run the containment and guard-hook tests). **No browser test runs** — see the note below. |
+| `phase3-private-artifact-containment.yml` | Pull requests into `main` or `staging` | Standalone containment check for private supplier-pricing artifacts, run from the trusted base branch. |
 | `coderabbit-final-review.yml` | Pull-request events (labels, new commits, and so on) | The CodeRabbit final-review gate: when a frozen candidate is labelled `ready-for-coderabbit`, it rechecks the head and required checks and then asks CodeRabbit for one formal review. See `docs/reference/coderabbit-native-review.md`. |
 | `daily-landing-summary.yml` | Daily on a schedule (and on manual dispatch) | Posts Mason's plain-English daily summary of what merged, what was applied, and what waits on him to one GitHub issue, so GitHub emails it. |
+
+Other workflows (all in `.github/workflows/`): `db-apply.yml` (database checks on migration pull requests and the nightly staging schema check), `release-flow.yml`, `release-pr.yml`, `release-labels.yml` and `release-tag.yml` (the staging-to-`main` release flow), `close-issues-on-staging-merge.yml`, `taha-ready.yml`, `slack-alerts.yml` and `sentry-slack-alerts.yml`.
 
 Two older workflows, `production-migration.yml` and `production-approval-canary.yml`, were
 **removed** on 2026-08-31 when the production migration approval gate was retired — see
@@ -223,7 +225,7 @@ documentation-only route), and it alone publishes the full-CI proof.
 > provides no browser coverage** — do not read a green CI as evidence that a UI
 > flow was exercised. The job's own comment carries the checklist for re-enabling
 > it, ending in "change `if: false` back to `if: github.event_name == 'push'`";
-> the blockers are that no staging project exists yet and the E2E suite still
+> the blockers are that the staging E2E secrets and test account are not set up and the E2E suite still
 > contains production endpoints, which the safety guard in
 > `tests/e2e/utils/safety-guards.ts` refuses to run against.
 

@@ -6,7 +6,8 @@ const categories = ['Adjuvant', 'Biological', 'Foliar Fertilizer', 'Herbicide', 
 const vendors = Array.from({ length: 8 }, (_, i) => `Vendor ${i + 1} ${run}`);
 const makers = Array.from({ length: 8 }, (_, i) => `Maker ${i + 1} ${run}`);
 let batch = 0;
-const timings = ['Post-Emergence', 'Post-Emerge Corn', 'Post-Emerge Soybeans', 'Pre-Emerge', 'Pre-Emerge Corn', 'Pre-Emerge Soybean', 'Volunteer Corn', 'Range/Pasture/Turf'];
+// Burndown (preplant) arrived with 20261229120000_product_crop_use_pairs.sql.
+const timings = ['Burndown (preplant)', 'Post-Emergence', 'Post-Emerge Corn', 'Post-Emerge Soybeans', 'Pre-Emerge', 'Pre-Emerge Corn', 'Pre-Emerge Soybean', 'Volunteer Corn', 'Range/Pasture/Turf'];
 
 async function signIn(page: Page) {
   await page.goto('/login');

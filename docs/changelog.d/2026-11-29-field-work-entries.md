@@ -9,3 +9,5 @@ Luna round 1 fixes (2026-11-30) keep the final stamp and correct the candidate a
 Luna round 2 fixes (2026-11-30): pass weather numbers use the same finite-number check as acres; a gauge result without a leftover disposition is refused; editing a pass without sending its load segments is refused instead of dropping the load link; an office link on a split field naming no job payer stores that split payer instead of nothing.
 
 Luna round 10 fix (2026-12-03): `get_field_job_work` now returns each pass's start and end weather, tach readings and crew member ids in the shape `save_field_work_pass` takes, so an edit can send them back instead of erasing them (the save replaces all of them). Proof case 9.
+
+Codex GitHub App fixes (2026-12-03): the closed-job legal record prints each product's actual rate in the recipe's rate unit (or per acre of the load unit when the units cannot convert), and its weather keeps the flat keys the existing logbook export and field dashboard read, beside the start and end readings.

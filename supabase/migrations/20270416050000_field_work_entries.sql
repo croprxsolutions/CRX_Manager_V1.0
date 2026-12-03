@@ -1317,30 +1317,37 @@ AS $function$
   ), per_input AS (
     SELECT s.record_field_id,i.product_id,i.product_name,i.input_unit,i.rate_unit,
            i.source_vendor_id,i.source_vendor_name,i.source_customer_supplied,p.is_rup,
-           p.epa_registration,l.id AS load_id,s.applied_acres,
+           p.epa_registration,p.product_form::text AS product_form,l.id AS load_id,s.applied_acres,
+           -- Actual rate in input_unit per acre; the recipe fallback is in rate_unit, so convert it first.
            COALESCE(i.input_amount /
                   NULLIF((l.finished_gallons+l.carried_in_gallons)/NULLIF(pa.carrier_rate_gpa,0),0),
-             i.rate_per_acre) AS rate_per_acre
+             COALESCE(public._field_load_convert_to_stock(i.rate_per_acre,i.rate_unit,i.input_unit,p.product_form::text),
+               i.rate_per_acre)) AS input_rate
       FROM pass pa JOIN public.job_applied_record_fields f ON f.application_record_id=pa.id
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
       JOIN public.field_loads l ON l.id=s.load_id
       JOIN public.field_load_inputs i ON i.revision_id=public._field_work_effective_revision(s.sprayed_revision_id)
       JOIN public.products p ON p.id=i.product_id
   ), amounts AS (
-    SELECT *,rate_per_acre*applied_acres AS quantity FROM per_input
+    SELECT *,input_rate*applied_acres AS quantity FROM per_input
   ), grouped AS (
     SELECT product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
-           is_rup,epa_registration,sum(quantity) AS quantity,
-           sum(quantity)/NULLIF((SELECT applied_acres FROM pass),0) AS rate_per_acre
+           is_rup,epa_registration,product_form,sum(quantity) AS quantity,
+           sum(quantity)/NULLIF((SELECT applied_acres FROM pass),0) AS input_rate
       FROM amounts GROUP BY product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,
-        source_customer_supplied,is_rup,epa_registration
+        source_customer_supplied,is_rup,epa_registration,product_form
+  ), labeled AS (
+    -- Print the rate in the recorded rate unit; if it cannot convert, label it per acre of the input unit instead.
+    SELECT g.*,public._field_load_convert_to_stock(g.input_rate,g.input_unit,g.rate_unit,g.product_form) AS converted_rate
+      FROM grouped g
   )
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
     'product_id',product_id,'product_name',product_name,'quantity',quantity,'unit',input_unit,
-    'rate_per_acre',rate_per_acre,'rate_unit',rate_unit,'source_vendor_id',source_vendor_id,
+    'rate_per_acre',COALESCE(converted_rate,input_rate),
+    'rate_unit',CASE WHEN converted_rate IS NULL THEN input_unit||'/ac' ELSE rate_unit END,'source_vendor_id',source_vendor_id,
     'source_vendor_name',source_vendor_name,'customer_supplied',source_customer_supplied,
     'epa_registration',public._epa_norm(epa_registration),'is_rup',is_rup)
-    ORDER BY product_name,product_id,source_vendor_id NULLS FIRST), '[]'::jsonb) FROM grouped
+    ORDER BY product_name,product_id,source_vendor_id NULLS FIRST), '[]'::jsonb) FROM labeled
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_pass_products(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -1429,6 +1436,11 @@ BEGIN
     VALUES(v_record_number,'job',p_job_id,v_job.customer_id,v_record.applicator_id,v_record.field_id,
       COALESCE(v_record.spray_date,v_record.application_date),(v_record.start_at AT TIME ZONE 'America/Chicago')::time,
       public._field_work_pass_products(v_record.id),v_record.field_acres,NULL,NULL,v_record.vehicle_id,
+      -- Flat keys keep existing logbook and dashboard weather readers working; start/end hold both readings.
+      jsonb_strip_nulls(jsonb_build_object('temperature',COALESCE(v_record.start_temp_f,v_record.end_temp_f),
+        'wind_speed',COALESCE(v_record.start_wind_mph,v_record.end_wind_mph),
+        'wind_direction',COALESCE(v_record.start_wind_direction,v_record.end_wind_direction),
+        'humidity',COALESCE(v_record.start_humidity_pct,v_record.end_humidity_pct)))||
       jsonb_build_object('start',jsonb_build_object('time',v_record.start_weather_time,'temperature_f',v_record.start_temp_f,
         'wind_direction',v_record.start_wind_direction,'wind_mph',v_record.start_wind_mph,'humidity_pct',v_record.start_humidity_pct),
         'end',jsonb_build_object('time',v_record.end_weather_time,'temperature_f',v_record.end_temp_f,

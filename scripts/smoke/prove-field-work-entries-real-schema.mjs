@@ -731,16 +731,27 @@ async function prove() {
   const closedSprayReader = ok(rpc(USERS.admin,
     `public.get_field_spray_record('${X.clean}'::uuid,'${X.fieldClean}'::uuid)`), 'closed spray record');
   const closedSpray = closedSprayReader[0];
+  // Codex App P2: a 1 gal load over 10 acres against a qt/ac recipe prints 0.4 qt/ac; an unconvertible unit says gal/ac (rolled back).
+  const unitProbe = (rateUnit) => attempt(USERS.admin, `UPDATE public.field_load_inputs SET rate_unit=${q(rateUnit)} WHERE load_id='${X.loadClean}';
+    v:=(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)->0)::text;`);
+  const unitRow = (raw) => (raw.startsWith('ok|') ? JSON.parse(raw.slice(3)) : raw);
+  const qtRate = unitRow(unitProbe('qt/ac'));
+  const lbRate = unitRow(unitProbe('lb/ac'));
+  const near = (a, b) => typeof a === 'number' && Math.abs(a - b) < 1e-9;
+  // Codex App P2: the existing logbook and dashboard readers use the flat weather keys.
   const storedLegalSnapshots = scalar(`SELECT (crew_members->0->>'member_name')||':'||(weather_conditions->'start'->>'temperature_f')
+    ||':'||(weather_conditions->>'temperature')||':'||(weather_conditions->>'wind_speed')||':'||(weather_conditions->>'humidity')
     FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const proofAtClose = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.clean}'::uuid,'${X.customer}'::uuid)`), 'customer batch proof');
   caseResult(9, 'close blockers and clean legal close',
-    'missing field and positive acres without segments block; the open work reader returns the pass weather and crew; clean close stores crew and weather on its legal row and the closed spray reader returns both; proof records 10 acres',
-    `work_reader_weather=${JSON.stringify(cleanWorkPass?.start_weather)}; work_reader_crew=${JSON.stringify(cleanWorkPass?.crew_member_ids)}; missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
+    'missing field and positive acres without segments block; the open work reader returns the pass weather and crew; clean close stores crew and weather (start/end plus the flat keys the logbook reads) on its legal row and the closed spray reader returns both; a 1 gal load over 10 acres prints 0.4 qt/ac against a qt/ac recipe and 0.1 gal/ac when the recipe unit cannot convert; proof records 10 acres',
+    `work_reader_weather=${JSON.stringify(cleanWorkPass?.start_weather)}; work_reader_crew=${JSON.stringify(cleanWorkPass?.crew_member_ids)}; missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; qt_rate=${JSON.stringify(qtRate)}; lb_rate=${JSON.stringify(lbRate)}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
     noPass.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && segmentBlock.includes('FIELD_JOB_CLOSE_SEGMENTS_REQUIRED')
       && missingPassField.includes('FIELD_PASS_FIELD_REQUIRED') && leftoverBlock.includes('FIELD_JOB_CLOSE_LEFTOVER_REQUIRED')
       && noSegmentPass.raw.startsWith('ok|') && cleanClose.startsWith('ok|') && cleanRecordData.startsWith(`1:EPA-X:${cleanPass.result.record_id}`)
-      && legalRup.includes('wind') && storedLegalSnapshots === '[UNDO] Work Crew Member:68'
+      && legalRup.includes('wind') && storedLegalSnapshots === '[UNDO] Work Crew Member:68:68:5:50'
+      && near(qtRate?.rate_per_acre, 0.4) && qtRate?.rate_unit === 'qt/ac' && near(qtRate?.quantity, 1) && qtRate?.unit === 'gal'
+      && near(lbRate?.rate_per_acre, 0.1) && lbRate?.rate_unit === 'gal/ac' && near(lbRate?.quantity, 1)
       && closedSpray?.crew_members?.some((crew) => crew.member_name === '[UNDO] Work Crew Member')
       && closedSpray?.weather_conditions?.start?.temperature_f === 68
       && proofAtClose.fields.some((f) => f.field_id === X.fieldClean && f.acres === 10)

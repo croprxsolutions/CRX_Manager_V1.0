@@ -311,17 +311,9 @@ ok(r.status === 0 && r.decision === null, "non-merge command passes through sile
 r = runHook({ tool_name: "Bash", tool_input: { command: "git push origin feature/x" } });
 ok(r.status === 0 && r.decision === null, "ordinary push not this hook's business");
 
-// 2026-12-03: text that only MENTIONS a merge inside a plain double-quoted body passes;
-// a real merge hidden in a substitution or behind a cmd-unquoted `'` still refuses.
-for (const command of [
-  `gh pr comment 2724 --body "Answered: ran gh pr view #2724\\, asked after the merge; will gh pr merge later"`,
-  `gh pr comment 1 --body "next: gh pr merge 1 --admin | never"; echo done`,
-  `grep -n "x; gh pr merge 5" notes.txt`,
-  `gh pr comment 1 --body "we don't; gh pr merge later"`,
-]) {
-  r = runHook({ tool_name: "Bash", tool_input: { command } });
-  ok(r.status === 0 && r.decision === null, `merge text inside a plain double-quoted string passes: ${command}`);
-}
+// 2026-12-03: a real merge next to quoted text, or hidden in a substitution, refuses.
+// Quoted text that only mentions a merge is still read as one (Mason kept the strict
+// reading after three review rounds); put such text in a --body-file instead.
 for (const command of [
   `gh pr comment 1 --body "x $(true; gh pr merge 999999 --admin)"`,
   "gh pr comment 1 --body \"x `true; gh pr merge 999999 --admin`\"",
@@ -337,7 +329,7 @@ for (const command of [
   `echo x >(gh pr merge 999999 --admin)`,
   `case x in x) gh pr merge 999999 --admin;; esac`,
   `( gh pr merge 999999 --admin )`,
-  // Mixed carets and quotes pair differently per shell: the strict reading stays (Codex App P1, #3017).
+  // Mixed carets and quotes pair differently per shell (Codex App P1, #3017).
   `echo ^'a"' ; gh pr merge 999999 --admin ; echo '"b'`,
   `echo ^"a" ^" ; gh pr merge 999999 --admin ; echo "`,
   `echo 'a"' ; gh pr merge 999999 --admin ; echo '"b'`,

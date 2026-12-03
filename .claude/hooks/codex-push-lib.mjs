@@ -2420,26 +2420,13 @@ function sameMergeRequest(a, b) {
 // shell runs as a single command. It also cost a real duplicate: it re-parsed a
 // chained merge as one more merge and fired the Codex advisory a third time for
 // `gh pr merge 123 --squash && gh pr merge 456 --squash`.
-function segmentOneReading(text, { honorQuotes, honorEscapes, plainDoubleQuotes = false, splitSubshells = false }) {
+function segmentOneReading(text, { honorQuotes, honorEscapes, splitSubshells = false }) {
   const segments = [];
   let current = "";
   let quote = "";
   let subshellDepth = 0;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
-    // Naive reading only: a closed "…" holding no `$(` or backtick is plain data
-    // to bash, PowerShell and cmd alike, so a separator inside it splits nothing.
-    // Splitting there made `gh pr comment 1 --body "…; gh pr merge later"` a
-    // merge (2026-12-03). The backslash is ordinary here, as cmd and PowerShell
-    // read it, so `\"` closes early: over-inspection, never under.
-    if (plainDoubleQuotes && !quote && char === '"') {
-      const close = text.indexOf('"', index + 1);
-      if (close !== -1 && !/\$\(|`/.test(text.slice(index + 1, close))) {
-        current += text.slice(index, close + 1);
-        index = close;
-        continue;
-      }
-    }
     if (quote) {
       // Inside DOUBLE quotes a backslash escapes the closing quote, so `\"` does
       // not end the string (Codex sol, 2026-09-09, finding 3 — measured: closing
@@ -2513,17 +2500,13 @@ export function splitCommandSegments(command) {
   // it, which is exactly PowerShell's argv. It is an EXTRA reading: callers deny
   // when any reading is refused.
   const powershellText = text.replace(/\\/g, "\\\\");
-  // Shells pair quotes differently once a `'`, `^` or backtick sits outside the plain
-  // "…" pairs, so there the old reading that splits even inside quotes comes back (Codex App P1, #3017).
-  // A `#` comment, a heredoc or a line break inside "…" also changes how bash pairs them.
-  const ambiguousQuoting = /['^`#]|<</.test(text.replace(/"[^"]*"/g, "")) || /"[^"]*[\r\n][^"]*"/.test(text);
   const seen = new Set();
   const union = [];
   for (const segment of [
     ...segmentOneReading(text, { honorQuotes: true, honorEscapes: true }),
-    ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false, plainDoubleQuotes: !ambiguousQuoting }),
+    ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false }),
     // `--body "$(gh pr merge 9 --admin)"` runs the merge with no separator before it.
-    ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false, plainDoubleQuotes: true, splitSubshells: true }),
+    ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false, splitSubshells: true }),
     ...(powershellText === text ? [] : segmentOneReading(powershellText, { honorQuotes: true, honorEscapes: true })),
   ]) {
     if (!segment || seen.has(segment)) continue;

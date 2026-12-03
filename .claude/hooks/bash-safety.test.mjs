@@ -115,6 +115,8 @@ eq(checkCommandDeep('codex exec "review" > out.txt 2>&1 &'), null, "a background
 ok(checkCommandDeep('codex exec "review" && echo done'), "&& is not a background launch");
 eq(checkCommandDeep("codex exec - <<'EOF'\nReview this command:\ncodex exec \"example\"\nEOF"), null, "a codex exec line inside a heredoc body is prompt text");
 ok(checkCommandDeep("cat <<EOF > p.md\nx\nEOF\ncodex exec \"review\""), "a launch after a heredoc ends is still checked");
+eq(checkCommandDeep("printf prompt |\n codex exec -"), null, "a pipe continued on the next line feeds codex");
+ok(checkCommandDeep("false ||\n codex exec \"review\""), "|| continued on the next line is not a pipe");
 ok(checkDangerousCommand("git clean -fd"), "git clean -f blocked");
 ok(checkDangerousCommand("npm test -- --no-verify"), "--no-verify blocked");
 // The flag is blocked anywhere and in any spelling the shell turns back into it;

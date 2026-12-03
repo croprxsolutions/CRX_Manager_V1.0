@@ -486,7 +486,10 @@ export function checkCodexExecStdin(cmd) {
     if (!/(?:^|[\\/])codex(?:\.exe|\.cmd)?$/i.test((words[k] || "").replace(/["']/g, ""))) continue;
     if (!words.slice(k + 1).includes("exec")) continue;
     // `a | codex exec` is fed; `a || codex exec` is not (the empty segment between the bars).
-    const piped = i > 0 && segments.separators[i - 1] === "|" && segments[i - 1].trim() !== "";
+    // A pipe may end the previous line (`a |\n codex exec -`): skip blank line-break segments.
+    let j = i - 1;
+    while (j >= 0 && segments[j].trim() === "" && /[\r\n]/.test(segments.separators[j])) j -= 1;
+    const piped = j >= 0 && segments.separators[j] === "|" && segments[j].trim() !== "";
     // A redirect may be glued to a word (`-<prompt.md`, `"x"</dev/null`); `2<`, `<(` and `<&` do not feed stdin.
     const fed = words.some((w) => /(?:^|[^1-9<])<(?![(&])/.test(w.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, "")));
     // A background job (`... &`, not `&&`) in the non-interactive tool shell gets /dev/null as stdin.

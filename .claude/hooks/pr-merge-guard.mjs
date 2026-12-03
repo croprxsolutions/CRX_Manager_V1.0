@@ -43,6 +43,7 @@ import {
   mcpMergeRequest,
   mergeRequestKey,
   firstAcceptedProof,
+  solProofMissReason,
   proofSearchDirs,
   proofValidForMerge,
   pullRequestChecksGreen,
@@ -745,7 +746,8 @@ function gateRequest(request) {
 
   deny(
     `PR MERGE GATE: this merge into ${base} needs a clean gpt-6.2-sol/high Codex proof because ${risk.reason} ` +
-    `(docs/reference/sol-required-paths.md; Mason, 2026-10-30). None was found.\n\n` +
+    `(docs/reference/sol-required-paths.md; Mason, 2026-10-30).\n` +
+    `Why none counts: ${solProofMissReason(proofs, { headSha, prCommits })}\n\n` +
     `"Review is queued/scheduled" is NOT reviewed. Before merging:\n` +
     `  1. Check out the PR branch (\`gh pr checkout ${request.selector || "<number>"}\`) if it isn't the current branch.\n` +
     `  2. \`git fetch origin\` and merge the PR's base into the branch if the head does not contain it (origin/staging for a PR into staging, never main; GitHub's base is ${baseSha.slice(0, 12)}...) — a feature branch is reviewed against origin/staging, a hotfix/ or release/ branch against origin/main.\n` +

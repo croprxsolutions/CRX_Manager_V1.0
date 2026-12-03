@@ -1875,6 +1875,42 @@ export function firstAcceptedProof(proofs, headSha, accept) {
   return [...proofs.filter(exact), ...proofs.filter((d) => !exact(d))].find((d) => accept(d, exact(d))) ?? null;
 }
 
+// Why no Sol proof counted, in plain words, so nobody has to open proof files
+// (which the review-proof guard refuses) to find out (2026-12-03). Reads only
+// the proofs already loaded; it never accepts anything — the merge gate does.
+// Only proofs of this PR's head or own commits are described: other PRs' proofs
+// say nothing about this one.
+export function solProofMissReason(proofs, { headSha, prCommits = new Set(), nowMs = Date.now() }) {
+  const head = String(headSha || "").toLowerCase();
+  const short = (sha) => String(sha).slice(0, 12);
+  const mine = (Array.isArray(proofs) ? proofs : []).filter((d) => {
+    const sha = String(d?.head_sha || "").toLowerCase();
+    return d && (d.model === "gpt-6.2-sol" || carriedSolProof(d)) && (sha === head || prCommits.has(sha));
+  });
+  if (!mine.length) {
+    return "MISSING: no Sol review was found for this head or any earlier commit of this pull request " +
+      "(a review of a commit that is no longer on the branch, for example after a force-push, does not count).";
+  }
+  const atHead = mine.filter((d) => String(d.head_sha).toLowerCase() === head);
+  const pool = atHead.length ? atHead : mine;
+  const where = atHead.length ? `this head ${short(head)}` : `earlier commit ${short(pool[0].head_sha)}`;
+  const clean = pool.filter((d) => String(d.verdict || "") === "clean");
+  if (!clean.length) {
+    return `REVIEW FAILED: Sol's review of ${where} came back "${String(pool[0].verdict || "no verdict")}", not clean. ` +
+      "Fix its findings, push, and run the review again.";
+  }
+  if (!clean.some((d) => proofAgeOk(d.timestamp, nowMs, SOL_PROOF_MAX_AGE_MS))) {
+    return `EXPIRED: Sol's clean review of ${where} is more than 24 hours old. Run the review again on the current head.`;
+  }
+  if (!atHead.length) {
+    return `WRONG COMMIT: Sol's clean review covers ${where}, but it does not carry to head ${short(head)} ` +
+      "(a later commit touches a Sol-listed file, or the base it was reviewed against no longer matches). " +
+      "Run the review on the current head, or --carry-forward if the head only merged a newer base.";
+  }
+  return `WRONG BASE: Sol's clean review of ${where} was made against a base that is not this pull request's ` +
+    "merge base now (or for a different target branch). Merge the PR's base into the branch and run the review again.";
+}
+
 // The full review at the root of a carry chain must name a real head and base,
 // come no later than the carry itself, and be inside the 24 hours.
 function carryRootReviewOk(data, nowMs) {
@@ -2380,12 +2416,25 @@ function sameMergeRequest(a, b) {
 // shell runs as a single command. It also cost a real duplicate: it re-parsed a
 // chained merge as one more merge and fired the Codex advisory a third time for
 // `gh pr merge 123 --squash && gh pr merge 456 --squash`.
-function segmentOneReading(text, { honorQuotes, honorEscapes }) {
+function segmentOneReading(text, { honorQuotes, honorEscapes, plainDoubleQuotes = false }) {
   const segments = [];
   let current = "";
   let quote = "";
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
+    // Naive reading only: a closed "…" holding no `$(` or backtick is plain data
+    // to bash, PowerShell and cmd alike, so a separator inside it splits nothing.
+    // Splitting there made `gh pr comment 1 --body "…; gh pr merge later"` a
+    // merge (2026-12-03). The backslash is ordinary here, as cmd and PowerShell
+    // read it, so `\"` closes early: over-inspection, never under.
+    if (plainDoubleQuotes && !quote && char === '"') {
+      const close = text.indexOf('"', index + 1);
+      if (close !== -1 && !/\$\(|`/.test(text.slice(index + 1, close))) {
+        current += text.slice(index, close + 1);
+        index = close;
+        continue;
+      }
+    }
     if (quote) {
       // Inside DOUBLE quotes a backslash escapes the closing quote, so `\"` does
       // not end the string (Codex sol, 2026-09-09, finding 3 — measured: closing
@@ -2450,7 +2499,7 @@ export function splitCommandSegments(command) {
   const union = [];
   for (const segment of [
     ...segmentOneReading(text, { honorQuotes: true, honorEscapes: true }),
-    ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false }),
+    ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false, plainDoubleQuotes: true }),
     ...(powershellText === text ? [] : segmentOneReading(powershellText, { honorQuotes: true, honorEscapes: true })),
   ]) {
     if (!segment || seen.has(segment)) continue;

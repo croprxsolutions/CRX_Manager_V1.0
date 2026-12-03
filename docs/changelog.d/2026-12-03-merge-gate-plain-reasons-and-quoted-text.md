@@ -1,0 +1,6 @@
+## 2026-12-03 - merge gate: plain Sol-proof reasons, quoted merge text, worktree location
+
+- `pr-merge-guard.mjs`: when no Sol proof counts, the refusal now says which of MISSING, REVIEW FAILED, EXPIRED, WRONG COMMIT or WRONG BASE applies, with the next step (`solProofMissReason` in `codex-push-lib.mjs`). Proof files stay closed to shell reads; the gate reads them itself. What counts as a valid proof is unchanged.
+- `splitCommandSegments` (shared by the merge, push and Codex production guards): the naive second reading now treats a closed `"…"` holding no `$(` or backtick as data, because bash, PowerShell and cmd all do. `gh pr comment 1 --body "…; gh pr merge later"` no longer reads as a merge. Real merges in a `$(…)` or backtick inside double quotes, behind a single quote (which cmd does not honour), after `\"`, or in an unterminated quote still refuse; pinned in `pr-merge-guard.test.mjs`.
+- AGENTS.md › Start and Route and `gotchas.md`: new hand-made worktrees go in `C:\CRX_wt\<name>`, outside `.claude`, so the review-proof guard's protected-folder rule no longer fires on routine commands there. No guard was loosened.
+- Known gap, not changed here: a merge inside `"$(gh pr merge N)"` with no separator before it was already allowed before this change; logged as a follow-up.

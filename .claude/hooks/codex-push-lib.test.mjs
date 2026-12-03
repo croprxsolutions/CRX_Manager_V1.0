@@ -2681,4 +2681,22 @@ assert.equal(pushDestinationToken("git push"), null);
 }
 
 
+// 2026-12-03: the merge gate names WHY no Sol proof counted.
+{
+  const { solProofMissReason } = await import("./codex-push-lib.mjs");
+  const head = "1".repeat(40);
+  const earlier = "2".repeat(40);
+  const other = "3".repeat(40);
+  const at = (h, extra = {}) => ({ model: "gpt-6.2-sol", reasoning_effort: "high", codex_ran: true, verdict: "clean", head_sha: h, base_sha: "b".repeat(40), timestamp: new Date(now - 60_000).toISOString(), ...extra });
+  const why = (proofs) => solProofMissReason(proofs, { headSha: head, prCommits: new Set([head, earlier]), nowMs: now });
+  assert.match(why([]), /^MISSING/, "no proof at all");
+  assert.match(why([at(other)]), /^MISSING/, "another PR's proof is not described as this PR's");
+  assert.match(why([at(head, { model: "gpt-6-luna" })]), /^MISSING/, "a Luna proof is not a Sol proof");
+  assert.match(why([at(head, { verdict: "blockers" })]), /^REVIEW FAILED.*"blockers"/, "failed review at the head");
+  assert.match(why([at(head, { timestamp: new Date(now - SOL_PROOF_MAX_AGE_MS - 1000).toISOString() })]), /^EXPIRED/, "stale clean proof");
+  assert.match(why([at(earlier)]), /^WRONG COMMIT.*222222222222/, "clean proof of an earlier commit that did not carry");
+  assert.match(why([at(head)]), /^WRONG BASE/, "clean, fresh exact-head proof that still did not count");
+  assert.match(why([at(earlier), at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "the exact head's own proof is described first");
+}
+
 console.log("OK - codex push shared library checks passed.");

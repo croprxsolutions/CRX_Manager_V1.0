@@ -311,6 +311,28 @@ ok(r.status === 0 && r.decision === null, "non-merge command passes through sile
 r = runHook({ tool_name: "Bash", tool_input: { command: "git push origin feature/x" } });
 ok(r.status === 0 && r.decision === null, "ordinary push not this hook's business");
 
+// 2026-12-03: text that only MENTIONS a merge inside a plain double-quoted body passes;
+// a real merge hidden in a substitution or behind a cmd-unquoted `'` still refuses.
+for (const command of [
+  `gh pr comment 2724 --body "Answered: ran gh pr view #2724\\, asked after the merge; will gh pr merge later"`,
+  `gh pr comment 1 --body "next: gh pr merge 1 --admin | never"; echo done`,
+  `grep -n "x; gh pr merge 5" notes.txt`,
+]) {
+  r = runHook({ tool_name: "Bash", tool_input: { command } });
+  ok(r.status === 0 && r.decision === null, `merge text inside a plain double-quoted string passes: ${command}`);
+}
+for (const command of [
+  `gh pr comment 1 --body "x $(true; gh pr merge 999999 --admin)"`,
+  "gh pr comment 1 --body \"x `true; gh pr merge 999999 --admin`\"",
+  `gh pr comment 1 --body 'x & gh pr merge 999999 --admin'`,
+  `gh pr comment 1 --body "a\\" & gh pr merge 999999 --admin & echo \\""`,
+  `gh pr comment 1 --body "x; gh pr merge 999999 --admin`,
+  `echo "note; harmless" ; gh pr merge 999999 --admin`,
+]) {
+  r = runHook({ tool_name: "Bash", tool_input: { command } });
+  ok(r.decision?.permissionDecision === "deny", `a real merge next to quoted text still refuses: ${command}`);
+}
+
 // Guard cleanup part 2 (PR #882): read-only shapes the substitution reader used to
 // refuse pass through the real hook, not just expandNestedCommands().
 for (const command of [

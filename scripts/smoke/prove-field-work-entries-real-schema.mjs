@@ -16,7 +16,7 @@ import {
 } from './undo-paths/harness.mjs';
 
 const BASE = '20270413210000_field_loads_and_stock.sql';
-const CANDIDATE = '20270416030000_field_work_entries.sql';
+const CANDIDATE = '20270416050000_field_work_entries.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';
 const LOG_PATH = path.join(PROOF_DIR, 'full.log');

@@ -328,20 +328,18 @@ export default function Reports() {
     groupBy: 'customer' | 'product' | 'month',
   ): Promise<ProfitabilityReportRow[] | null> => {
     // pageWithList: a page answered with no list is a failure, not an empty report.
-    const { data, error } = await fetchAllRows<ProfitabilityReportRow>((from, to) => {
-      let query = supabase.rpc('get_profitability_report', {
+    const { data, error } = await fetchAllRows<ProfitabilityReportRow>((from, to) => pageWithList(supabase
+      .rpc('get_profitability_report', {
         p_group_by: groupBy,
         p_start_date: startDate || undefined,
         p_end_date: endDate || undefined,
       }, { count: 'exact' })
-        .order('group_key');
-      // A literal farm name can match another row's disambiguated label.
-      if (groupBy === 'customer') {
-        query = query.order('total_revenue').order('total_cost').order('total_profit')
-          .order('margin_pct').order('order_count').order('units_sold');
-      }
-      return pageWithList(query.range(from, to));
-    });
+      // The group key is unique for product and month. A literal farm name can match another
+      // row's disambiguated label, so the other columns fix one page order for customers too.
+      .order('group_key')
+      .order('total_revenue').order('total_cost').order('total_profit')
+      .order('margin_pct').order('order_count').order('units_sold')
+      .range(from, to)));
     if (error) {
       Sentry.captureException(new Error(error.message), { extra: { context: `profitability_report_${groupBy}` } });
       return null;

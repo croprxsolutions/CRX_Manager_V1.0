@@ -312,7 +312,7 @@ export default function SalesReports() {
           by_product: 'product', by_customer: 'customer',
           by_month: 'month', by_sales_rep: 'sales_rep', detail: 'product',
         };
-        const groups = fetchAllRows<SalesSummaryRow>((from, to) => supabase
+        const { data, error } = await fetchAllRows<SalesSummaryRow>((from, to) => supabase
           .rpc('get_sales_summary_report', {
             ...params, p_group_by: groupByMap[tab],
           }, { count: 'exact' })
@@ -327,9 +327,10 @@ export default function SalesReports() {
           .order('order_count')
           .order('line_count')
           .range(from, to));
-        const [{ data, error }, totalResult] = await Promise.all([groups, fetchSummaryTotal(params)]);
         if (requestId !== reportRequestId.current) return;
         if (error) throw new Error(error.message);
+        const totalResult = await fetchSummaryTotal(params);
+        if (requestId !== reportRequestId.current) return;
         const rows = assertRpcResult<SalesSummaryRow[]>(data, 'get_sales_summary_report');
         setSummaryData(rows);
         // The total query groups its input, so a successful empty filter has no total row.

@@ -246,6 +246,9 @@ const TABS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
 // non-technical staff (the page surfaces raw codes like ZERO_APPLIED_ACRES otherwise).
 // Falls back to sanitizeError for anything unrecognized.
 function fieldAppError(err: unknown): string {
+  if (hasRpcCode(err, RpcErrorCodes.FIELD_APP_DRAFT_CHANGED)) return FIELD_APP_DRAFT_CHANGED_MESSAGE;
+  const rateError = rpcCodeDetail(err, RpcErrorCodes.FIELD_APP_CHEMICAL_RATE_REQUIRED);
+  if (rateError) return rateError;
   if (hasRpcCode(err, RpcErrorCodes.ZERO_APPLIED_ACRES)) return 'A location has 0 or blank applied acres. Open the Locations tab and enter the acres sprayed for each field.';
   if (hasRpcCode(err, RpcErrorCodes.ACTOR_MISMATCH)) return 'Your sign-in could not be verified. Refresh the page and try again.';
   if (hasRpcCode(err, RpcErrorCodes.INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED)) return 'This date conflicts with the filed season of this invoice or another invoice in its split group. Keep the original transaction date; every group member must keep its filed season.';
@@ -256,6 +259,19 @@ function fieldAppError(err: unknown): string {
   // check_period_open() raises a plain-English sentence ("Date X falls in closed
   // accounting period (...)"), which sanitizeError passes through readably — no token to match.
   return sanitizeError(err);
+}
+
+const FIELD_APP_DRAFT_CHANGED_MESSAGE = 'This draft changed. Reload the invoice before saving again.';
+type DraftSaveReceipt = FieldAppInvoiceResult & { saved_location_ids?: string[]; draft_superseded?: boolean };
+
+async function readLegacyDraftLocationIds(receipt: DraftSaveReceipt): Promise<string[] | null> {
+  const ownerId = receipt.invoice_group_id ?? receipt.invoice_ids?.[0];
+  if (!ownerId) return null;
+  const { data, error } = await supabase.from('field_app_locations').select('id')
+    .eq(receipt.invoice_group_id ? 'invoice_group_id' : 'invoice_id', ownerId);
+  if (error) throw error;
+  if (!Array.isArray(data)) throw new Error('The field location read returned no list');
+  return data.map(({ id }) => id).sort();
 }
 
 export default function FieldApplicationInvoice() {
@@ -281,6 +297,7 @@ export default function FieldApplicationInvoice() {
   const postIdem = useIdempotencyKey('post_invoice_group', profile?.id || '');
   // invoice_post_version of this invoice and each split sibling, as the last load read them.
   const postVersionsRef = useRef<Record<string, string | null>>({});
+  const draftLocationIdsRef = useRef<string[] | null>(null);
   // Keep receipt ownership scoped by invoice id even though the route wrapper now
   // remounts per record. Reset only after assertRpcResult confirms success.
   const deleteIdem = useIdempotencyKey('delete_invoices', profile?.id || '', id ?? '');
@@ -1067,7 +1084,7 @@ export default function FieldApplicationInvoice() {
     // ENGINE-built field invoice (NEITHER set) belongs here. (Codex r13)
     const { data: chk, error: chkErr } = await supabase
       .from('invoices')
-      .select('invoice_type, job_id, blend_ticket_id')
+      .select('invoice_type, job_id, blend_ticket_id, invoice_group_id')
       .eq('id', id)
       .maybeSingle();
     if (!isCurrentLoad()) return;
@@ -1108,9 +1125,23 @@ export default function FieldApplicationInvoice() {
       }
     }
 
+    postVersionsRef.current = {};
+    // Capture the location ids before loading the form. A rebuild after this read
+    // replaces those ids, so a later save with this version will be refused.
+    const groupId = chk.invoice_group_id ?? null;
+    const locQuery = supabase
+      .from('field_app_locations')
+      .select('*, field:fields!field_app_locations_field_id_fkey(field_name, crop_type, total_acres, measured_acres, override_acres, customer:customers!fields_customer_id_fkey(farm_name))')
+      .order('sort_order');
+    const { data: locs, error: locsError } = groupId
+      ? await locQuery.eq('invoice_group_id', groupId)
+      : await locQuery.eq('invoice_id', id);
+    if (!isCurrentLoad()) return;
+    if (locsError) throw locsError;
+    if (!Array.isArray(locs)) throw new Error('The field location read returned no list');
+
     // invoice_post_version comes in the same read as the row, before the lines and siblings, so
     // Post binds what this load showed (a save landing mid-load makes the post refuse).
-    postVersionsRef.current = {};
     const { data: rawInv, error } = await supabase
       .from(INVOICES_POSTABLE)
       .select(`${INVOICE_COLUMNS}, ${INVOICE_POST_VERSION_COLUMNS}`)
@@ -1125,6 +1156,9 @@ export default function FieldApplicationInvoice() {
       toast('error', 'Failed to load invoice');
       navigate('/field-invoices');
       return;
+    }
+    if ((rawInv.invoice_group_id ?? null) !== groupId) {
+      throw new Error(FIELD_APP_DRAFT_CHANGED_MESSAGE);
     }
 
     // Cost is admin-only (Mason, 2026-10-15). An admin whose cost read fails must not reach
@@ -1254,7 +1288,6 @@ export default function FieldApplicationInvoice() {
     const diluentRaw = invoice.diluent_rate_gpa as number | null | undefined;
     setDiluentRate(diluentRaw != null ? String(diluentRaw) : '');
 
-    const groupId = (invoice.invoice_group_id as string | null) || null;
     setInvoiceGroupId(groupId);
     const loadedVersions: Record<string, string | null> = { [id]: (rawInv as { invoice_post_version?: string | null }).invoice_post_version ?? null };
 
@@ -1318,20 +1351,6 @@ export default function FieldApplicationInvoice() {
     }
     // Post is authorized only once every read the version covers (locations, lines, shares) has
     // succeeded below; until then the versions stay empty and Post asks for a reload.
-
-    // Locations: when grouped, locations are keyed by invoice_group_id;
-    // otherwise by invoice_id.
-    const locQuery = supabase
-      .from('field_app_locations')
-      .select('*, field:fields!field_app_locations_field_id_fkey(field_name, crop_type, total_acres, measured_acres, override_acres, customer:customers!fields_customer_id_fkey(farm_name))')
-      .order('sort_order');
-    const { data: locs, error: locsError } = groupId
-      ? await locQuery.eq('invoice_group_id', groupId)
-      : await locQuery.eq('invoice_id', id);
-
-    if (!isCurrentLoad()) return;
-    if (locsError) throw locsError;
-    if (!Array.isArray(locs)) throw new Error('The field location read returned no list');
 
     setLocations(
       (locs as Array<Record<string, unknown>>).map((l) => {
@@ -1499,6 +1518,7 @@ export default function FieldApplicationInvoice() {
       setNotifications((notifs as NotificationRow[]) ?? []);
     }
     postVersionsRef.current = loadedVersions;
+    draftLocationIdsRef.current = locs.map((location) => location.id).sort();
     setLoadedInvoice({ id, route: invoiceLoadRef.current.route });
   }, [id, toast, navigate, isAdmin]);
 
@@ -1516,6 +1536,7 @@ export default function FieldApplicationInvoice() {
       if (!id || current.id !== started.id || current.route !== started.route || current.request !== started.request) return;
       Sentry.captureException(err instanceof Error ? err : new Error(sanitizeError(err)), { tags: { context: 'field_app_invoice_load' } });
       postVersionsRef.current = {};
+      draftLocationIdsRef.current = null;
       setLoadedInvoice(null);
       setLoadFailed({ id, route: started.route });
     }
@@ -1887,6 +1908,17 @@ export default function FieldApplicationInvoice() {
       toast('error', `Enter applied acres for "${missingAcres.field_name}" (greater than 0), or remove the field.`);
       return;
     }
+    const chemicalsToSave = chemicals.filter((chemical) =>
+      chemical.product_id || chemical.product_name.trim() || chemical.rate_per_acre != null,
+    );
+    const missingRate = chemicalsToSave.find((chemical) =>
+      chemical.rate_per_acre === null || !Number.isFinite(chemical.rate_per_acre) || chemical.rate_per_acre <= 0,
+    );
+    if (missingRate) {
+      const name = missingRate.product_name.trim() || 'the unnamed chemical';
+      toast('error', `Enter a rate greater than 0 for "${name}", or remove it.`);
+      return;
+    }
     // #2: reject an invalid diluent rate before the round-trip (the RPC also guards
     // negatives). Blank/empty is fine (optional field, clears the rate); a non-empty
     // value that is non-numeric or negative is rejected here so a typo can't slip
@@ -1900,6 +1932,10 @@ export default function FieldApplicationInvoice() {
     // still-/new page already created. Only when neither exists does the save CREATE.
     const targetInvoiceId = id || createdInvoiceIdRef.current;
     const creating = !targetInvoiceId;
+    if (!creating && draftLocationIdsRef.current === null) {
+      toast('error', FIELD_APP_DRAFT_CHANGED_MESSAGE);
+      return;
+    }
     if (saveInFlightRef.current) return;
     saveInFlightRef.current = true;
     setSaving(true);
@@ -1916,6 +1952,7 @@ export default function FieldApplicationInvoice() {
           // invoice never fails. Admins send the picked consultant (or themselves).
           salesman_id: isAdmin ? (consultantId || profile.id) : profile.id,
           header_notes: notes || null,
+          ...(creating ? {} : { expected_location_ids: draftLocationIdsRef.current }),
         },
         p_locations: locations.map((l, idx) => ({
           field_id: l.field_id,
@@ -1931,7 +1968,7 @@ export default function FieldApplicationInvoice() {
         // Pass manual_override flag so server records price_source correctly.
         // #25: warehouse / vendor / epa_registration ride along so the server persists
         // them on invoice_items (informational ChemMan per-line fields; never priced).
-        p_chemicals: chemicals.map((c, idx) => ({
+        p_chemicals: chemicalsToSave.map((c, idx) => ({
           product_id: c.product_id,
           description: c.product_name,
           quantity: c.quantity,
@@ -1974,7 +2011,7 @@ export default function FieldApplicationInvoice() {
       // refuses and reports it, so take its invoice ids as the earlier save and write the current
       // values over it below, under a new key, exactly as a replay of old values was handled.
       const mismatch = error ? getIdempotencyMismatchResult(error, 'save_field_app_invoice') : null;
-      const earlierSave = Array.isArray(mismatch?.invoice_ids) ? (mismatch as unknown as FieldAppInvoiceResult) : null;
+      const earlierSave = Array.isArray(mismatch?.invoice_ids) ? (mismatch as unknown as DraftSaveReceipt) : null;
       if (error && !earlierSave) {
         // The server refused it (rolled back, no receipt): a retry under this key is a fresh
         // save, not a replay, so it needs no follow-up write (Codex review, PR #893).
@@ -1988,7 +2025,7 @@ export default function FieldApplicationInvoice() {
         throw error;
       }
       const retryMayReplayOldValues = send.mayReplayOtherValues || earlierSave !== null;
-      let result = earlierSave ?? assertRpcResult<FieldAppInvoiceResult>(data, 'save_field_app_invoice');
+      let result = earlierSave ?? assertRpcResult<DraftSaveReceipt>(data, 'save_field_app_invoice');
       saveIdem.resetKey();
       unansweredSaveRef.current = null;
       let ids = result.invoice_ids || [];
@@ -2004,23 +2041,32 @@ export default function FieldApplicationInvoice() {
           navigate({ search: createdInvoiceAddressSearch(ids[0]) }, { replace: true });
         }
       }
+      if (result.draft_superseded) throw new Error(FIELD_APP_DRAFT_CHANGED_MESSAGE);
+      draftLocationIdsRef.current = result.saved_location_ids ?? await readLegacyDraftLocationIds(result);
       const replayedInvoiceId = targetInvoiceId || ids[0];
       if (retryMayReplayOldValues && replayedInvoiceId) {
         if (creating) earlierSaveCreatedRef.current = true;
+        if (!draftLocationIdsRef.current) throw new Error(FIELD_APP_DRAFT_CHANGED_MESSAGE);
         const followUpKey = saveIdem.getKey();
-        unansweredSaveRef.current = { key: followUpKey, fingerprints: [fingerprint] };
+        const followUpArgs = {
+          ...saveArgs,
+          p_invoice: { ...saveArgs.p_invoice, expected_location_ids: draftLocationIdsRef.current },
+        };
+        const followUpFingerprint = JSON.stringify(followUpArgs);
+        unansweredSaveRef.current = { key: followUpKey, fingerprints: [followUpFingerprint] };
         const followUp = await supabase.rpc('save_field_app_invoice', {
           p_invoice_id: replayedInvoiceId,
-          ...saveArgs,
+          ...followUpArgs,
           p_idempotency_key: followUpKey,
         });
         if (followUp.error) {
-          if (isDefinitiveRpcError(followUp.error)) unansweredSaveRef.current = forgetRefusedSend(unansweredSaveRef.current, fingerprint);
+          if (isDefinitiveRpcError(followUp.error)) unansweredSaveRef.current = forgetRefusedSend(unansweredSaveRef.current, followUpFingerprint);
           throw followUp.error;
         }
-        result = assertRpcResult<FieldAppInvoiceResult>(followUp.data, 'save_field_app_invoice');
+        result = assertRpcResult<DraftSaveReceipt>(followUp.data, 'save_field_app_invoice');
         saveIdem.resetKey();
         unansweredSaveRef.current = null;
+        draftLocationIdsRef.current = result.saved_location_ids ?? await readLegacyDraftLocationIds(result);
         ids = result.invoice_ids || [];
       }
       // The draft now holds this page's values, so a later refusal needs no note about it.

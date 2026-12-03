@@ -65,13 +65,15 @@ vi.mock('../lib/db', () => ({
     INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED: 'INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED',
     INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED: 'INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED',
     FIELD_APP_PAYER_CHANGED: 'FIELD_APP_PAYER_CHANGED',
+    FIELD_APP_DRAFT_CHANGED: 'FIELD_APP_DRAFT_CHANGED',
+    FIELD_APP_CHEMICAL_RATE_REQUIRED: 'FIELD_APP_CHEMICAL_RATE_REQUIRED',
   },
   rpcCodeDetail: (err: unknown, code: string) => {
     const m = err instanceof Error ? err.message : String((err as { message?: string } | null)?.message ?? err ?? '');
     return m === code ? '' : m.startsWith(`${code}:`) ? m.slice(code.length + 1).trim() : null;
   },
   hasRpcCode: (err: unknown, code: string) => {
-    const m = err instanceof Error ? err.message : String(err ?? '');
+    const m = err instanceof Error ? err.message : String((err as { message?: string } | null)?.message ?? err ?? '');
     return m === code || m.startsWith(`${code}:`) || m.startsWith(`${code} `);
   },
 }));
@@ -857,6 +859,70 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     );
   });
 
+  it('sends the loaded draft version and tells staff to reload after a stale save', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const locationsFrom = makeFromMock({
+      field_app_locations: { data: [{ id: 'location-1', field_id: 'field-1', applied_acres: 20 }] },
+    });
+    mockFrom.mockImplementation((table: string) => table === 'field_app_locations' ? locationsFrom(table) : existingFrom(table));
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: { message: 'FIELD_APP_DRAFT_CHANGED: This draft changed. Reload the invoice before saving again.' },
+    });
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    const notes = screen.getByPlaceholderText('Printed at top of invoice');
+    fireEvent.change(notes, { target: { value: 'My unsaved changes' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({
+      p_invoice: expect.objectContaining({ expected_location_ids: ['location-1'] }),
+    }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Save failed: This draft changed. Reload the invoice before saving again.');
+    expect(notes).toHaveValue('My unsaved changes');
+    expect(mockRpc.mock.calls.some(([name]) => name === 'update_field_app_invoice_billing')).toBe(false);
+  });
+
+  it('omits an untouched chemical row when saving', async () => {
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'save_field_app_invoice'
+        ? { invoice_ids: ['inv-solo'], invoice_group_id: null, saved_location_ids: [] }
+        : { success: true },
+      error: null,
+    }));
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    fireEvent.click(screen.getByRole('button', { name: /^Chemicals/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Chemical' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({ p_chemicals: [] }));
+  });
+
+  it.each([
+    { rate: null, productId: null, description: 'Example chemical', expectedName: 'Example chemical' },
+    { rate: 0, productId: null, description: 'Example chemical', expectedName: 'Example chemical' },
+    { rate: null, productId: 'product-1', description: '', expectedName: 'the unnamed chemical' },
+  ])('names $expectedName with a missing or zero rate ($rate) and skips the save RPC', async ({ rate, productId, description, expectedName }) => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [{
+        id: 'chem-without-rate', product_id: productId, description, rate_per_acre: rate, rate_unit: 'oz',
+        quantity: 0, unit_size: 'oz', unit_price_cents: 100, extended_cents: 0, cost_cents: 0, sort_order: 0,
+      }] },
+      products: { data: [{ id: 'product-1', inventory_unit: 'oz' }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'invoice_items' || table === 'products' ? linesFrom(table) : existingFrom(table),
+    );
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockToast).toHaveBeenCalledWith('error', `Enter a rate greater than 0 for "${expectedName}", or remove it.`);
+    expect(mockRpc.mock.calls.some(([name]) => name === 'save_field_app_invoice')).toBe(false);
+  });
+
   it('discards loaded invoice fields and its confirmation when the production route opens a new invoice', async () => {
     const page = render(<FieldApplicationInvoiceRoute />);
     await screen.findByText(/Field Application INV-1001/);
@@ -1168,6 +1234,23 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
 });
 
 describe('FieldApplicationInvoice — invoice load ownership', () => {
+  it('refuses to open an editor if split group membership changes while its locations load', async () => {
+    const fallback = makeFromMock({});
+    mockFrom.mockImplementation((table: string) => {
+      const chain = fallback(table) as Record<string, unknown>;
+      if (table === 'invoices') {
+        const row = { invoice_type: 'field_application', job_id: null, blend_ticket_id: null, invoice_group_id: null };
+        chain.maybeSingle = vi.fn().mockResolvedValue({ data: row, error: null });
+        chain.single = vi.fn().mockResolvedValue({ data: { ...row, invoice_group_id: 'group-1' }, error: null });
+      }
+      return chain;
+    });
+    mockUseParams.mockReturnValue({ id: 'inv-a' });
+    await renderPage();
+    expect(await screen.findByText('This invoice could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Save$/i })).not.toBeInTheDocument();
+  });
+
   it('reports an unexpected current header rejection as could not be loaded, without installing controls', async () => {
     const fallback = makeFromMock({});
     mockFrom.mockImplementation((table: string) => {

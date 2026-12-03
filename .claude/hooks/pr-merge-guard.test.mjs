@@ -355,6 +355,7 @@ for (const command of [
   `echo $(gh pr mer\\ge 999999 --admin)`,
   `echo $(gh pr mer\\\nge 999999)`,
   `echo $(gh pr "merge" 999999)`,
+  "echo x`gh pr merge 999999 --admin`",
   `echo $(curl -X PUT https://api.github.com/repos/o/r/pulls/9/merge)`,
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
@@ -367,6 +368,8 @@ ok(!mergeNearNestedCommand(`gh api graphql -f query='mutation{resolveReviewThrea
 ok(!mergeNearNestedCommand(`gh pr merge 5 --squash --match-head-commit abc`), "a plain merge has no nested command");
 ok(!mergeNearNestedCommand(`gh pr view 5 --json mergeable,mergeStateStatus --jq '(.mergeable)'`), "mergeable is not a merge");
 ok(!mergeNearNestedCommand(`gh pr list --search "label:merge-queue" --json number --jq 'map(.number)'`), "a merge-queue label is not a merge");
+ok(!mergeNearNestedCommand(`gh pr view 5 --json title --jq '(.title)' > merge.json`), "a merge.json file name is not a merge");
+ok(mergeNearNestedCommand("gh pr me`rge 5 --admin"), "PowerShell's backtick escape inside the word still reads as merge");
 
 // Guard cleanup part 2 (PR #882): read-only shapes the substitution reader used to
 // refuse pass through the real hook, not just expandNestedCommands().

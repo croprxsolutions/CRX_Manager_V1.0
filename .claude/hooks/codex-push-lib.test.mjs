@@ -2701,6 +2701,8 @@ assert.equal(pushDestinationToken("git push"), null);
   assert.match(why([at(head, { timestamp: "not a date" }), at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "a dated review's findings are not hidden behind an undated record");
   assert.match(why([at(head, { timestamp: "1970-01-01T00:00:00.000Z" })]), /^EXPIRED/, "the epoch is a readable (old) time");
   assert.match(why([at(head, { verdict: " " })]), /^REVIEW INCOMPLETE/, "a blank verdict is not findings");
+  assert.match(why([at(head, { verdict: "???" })]), /^REVIEW INCOMPLETE/, "an unknown verdict is not findings");
+  assert.match(why([at(earlier, { verdict: "blockers" })]), /^REVIEW FAILED.*has no review yet/, "an earlier failure points at reviewing the current head");
   assert.match(why([at(head, { codex_ran: false })]), /^REVIEW INCOMPLETE/, "a review that did not run is not called clean");
   assert.match(why([{ ...at(head), head_sha: { toString: null } }, at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "a malformed proof's head cannot throw");
   assert.doesNotMatch(why([at(earlier)]), /Sol-listed file, or the base/, "WRONG COMMIT names no unchecked cause");

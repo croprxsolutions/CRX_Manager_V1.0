@@ -428,8 +428,9 @@ wired for both agents, but only a Claude worktree path trips it this way.
 
 **Avoid it (2026-12-03):** create hand-made worktrees at `C:\CRX_wt\<name>` (AGENTS.md › Start and
 Route). The desktop app's own session worktrees follow Mason's "worktree location" setting
-(Settings → Claude Code); pointing it outside the repo removes this whole class of false refusal
-without loosening the guard. Existing worktrees stay where they are.
+(Settings → Claude Code); pointing it at a folder whose path has no `.claude` part (not
+`C:\Users\<you>\.claude\worktrees`) removes this whole class of false refusal without loosening
+the guard. Existing worktrees stay where they are.
 
 Every file inside a Claude worktree carries a `.claude` path component, and `review-proof-guard.mjs`
 protects any `.claude` component — that is how it stops an agent deleting or forging the

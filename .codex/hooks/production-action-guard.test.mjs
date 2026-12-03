@@ -2941,6 +2941,7 @@ try {
   });
   // Block on sight (Mason, 2026-12-03): any backtick beside a merge refuses the whole
   // command, even PowerShell's harmless escape; run the merge as its own command.
+  assert.equal(unrelatedBacktickVerdict.blocked, true, "a backtick beside a merge is blocked");
   assert.match(
     String(unrelatedBacktickVerdict.reason ?? ""),
     /mentions a merge and also holds a parenthesis or backtick/,

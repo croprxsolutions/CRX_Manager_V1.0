@@ -1911,12 +1911,15 @@ export function solProofMissReason(proofs, { headSha, prCommits = new Set(), now
     return `UNREADABLE: Sol's latest review of ${where} has no readable time, so its age cannot be checked. Run the review again.`;
   }
   // Fixed wording only: the proof's own verdict text never reaches the message.
-  if (typeof newest.verdict !== "string" || !newest.verdict.trim() || (!carriedSolProof(newest) && newest.codex_ran !== true)) {
+  const failed = ["blockers", "has-blockers", "needs-work", "findings"].includes(newest.verdict);
+  if ((newest.verdict !== "clean" && !failed) || (!carriedSolProof(newest) && newest.codex_ran !== true)) {
     return `REVIEW INCOMPLETE: Sol's latest review of ${where} has no usable verdict or did not run. Run the review again.`;
   }
-  if (newest.verdict !== "clean") {
-    return `REVIEW FAILED: Sol's latest review of ${where} did not come back clean. ` +
-      "Fix its findings, push, and run the review again.";
+  if (failed) {
+    return atHead.length
+      ? `REVIEW FAILED: Sol's latest review of ${where} did not come back clean. Fix its findings, push, and run the review again.`
+      : `REVIEW FAILED: Sol's latest review was of ${where} and did not come back clean; head ${short(head)} has no ` +
+        "review yet. Run the review on the current head.";
   }
   if (!proofAgeOk(newest.timestamp, nowMs, SOL_PROOF_MAX_AGE_MS)) {
     return `EXPIRED: Sol's clean review of ${where} is more than 24 hours old. Run the review again on the current head.`;
@@ -2500,10 +2503,14 @@ export function mergeNearNestedCommand(command) {
   const text = String(command || "");
   if (!/[()`]/.test(text)) return false;
   // Line continuations (`\`, `^` or a backtick before a line break) join words, so they go first.
-  const plain = text.replace(/[\\^`]\r?\n/g, "").replace(/[\\^`"']/g, "");
+  const joined = text.replace(/[\\^`]\r?\n/g, "").replace(/[\\^"']/g, "");
+  // A backtick is read both ways: PowerShell's escape joins words (`me`rge`), while bash's
+  // substitution starts a new command (`x`gh pr merge``), so it is dropped AND made a space.
+  const readings = [joined.replace(/`/g, ""), joined.replace(/`/g, " ")];
   // mergePullRequest is not listed: the guards already refuse that name in any command.
-  // `merge` must stand alone: `label:merge-queue` or `mergeable` is not a merge.
-  return /\bgh\b[\s\S]*?\bpr\b[\s\S]*?(?<![\w:.-])merge(?![\w:-])/i.test(plain) || /\/pulls\/[^/\s]+\/merge\b/i.test(plain);
+  // `merge` must stand alone: `label:merge-queue`, `merge.json` or `mergeable` is not a merge.
+  return readings.some((plain) => /\bgh\b[\s\S]*?\bpr\b[\s\S]*?(?<![\w:.-])merge(?![\w:.-])/i.test(plain)
+    || /\/pulls\/[^/\s]+\/merge\b/i.test(plain));
 }
 
 export const MERGE_NEAR_NESTED_REASON =

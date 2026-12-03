@@ -112,3 +112,13 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 - No BLOCKER or HIGH. Most MED/LOW notes repeat earlier rounds. Two new MED notes, both switch-on or later-slice work:
   - a paper blend ticket that is not linked to its job, filed for work already entered as a load, takes stock again (double count); the filing screen should match it to the job, or the field-review close should flag it
   - add-to-load looks up a stored recipe-line ID against the live recipe, and an office save that only edits notes can renumber those lines; key load lines to a stable line ID (slice 2.2+)
+
+## Sol round 11 (2026-12-01, head 17736b183, CLEAN)
+
+- No BLOCKER or HIGH. Its 26 MED and 7 LOW notes repeat earlier rounds except these, all switch-on or later-slice work:
+  - **MED:** filing locks the job then the ticket, while the existing invoice RPC locks the ticket then the job, so filing and invoicing the same ticket at the same moment can roll one side back for a retry; nothing half-commits
+  - **MED, slice 2.3+:** the dormant source selector (`src/lib/jobSourcedFrom.ts`) treats every vendor-sourced line as free; under the "Normal CRX sale" rule only Customer-vendor lines are $0, so fix it before the selector is turned on
+  - **MED, mixer screen:** the load converter accepts a rate unit such as `gal/ac` as `gal`; the mixer screen should send total units, and the database should refuse rate units
+  - **LOW:** `.claude/schema-registry.json` names the input conversion constraint `field_load_inputs_check1` and omits the water-versus-finished constraint; it is regenerated from the live schema after the apply
+  - **LOW:** the stock-sign parity test feeds a `field_load` row with no location, which the database refuses, so its parity loop never compares a valid field-load row
+- **Fixed here (LOW):** the migration header and two schema comments now carry the restamped ID `20270413210000`.

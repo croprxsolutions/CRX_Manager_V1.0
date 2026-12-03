@@ -13,7 +13,7 @@ test('office jobs screen works on the DB 2.1 schema', async ({ page }) => {
   expect(customerVendor).toMatch(/^[0-9a-f-]{36}$/i);
   const product = localSql('SELECT id FROM public.products ORDER BY created_at LIMIT 1;');
   expect(product).toMatch(/^[0-9a-f-]{36}$/i);
-  const [customer, job] = [randomUUID(), randomUUID()];
+  const [customer, field, job] = [randomUUID(), randomUUID(), randomUUID()];
   const jobNumber = `OJ-${job.slice(0, 6)}`;
   const note = `Invented office jobs note ${job.slice(0, 8)}`;
 
@@ -37,6 +37,8 @@ test('office jobs screen works on the DB 2.1 schema', async ({ page }) => {
       INSERT INTO public.customers (id, farm_name) VALUES ('${customer}', 'Invented Office Jobs Farm');
       INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, total_acres)
         VALUES ('${job}', '${jobNumber}', '${customer}', 'scheduled', current_date, 40);
+      INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES ('${field}', '${customer}', 'Invented Office Jobs Field', 40);
+      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${field}', 40, 0);
       INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents,
                                         cost_per_unit_cents, sort_order)
         VALUES ('${job}', '${product}', 40, 'gal', 1, 'gal', 2500, 1500, 0);
@@ -78,7 +80,9 @@ test('office jobs screen works on the DB 2.1 schema', async ({ page }) => {
   } finally {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       DELETE FROM public.job_chemicals WHERE job_id = '${job}';
+      DELETE FROM public.job_fields WHERE job_id = '${job}';
       DELETE FROM public.jobs WHERE id = '${job}';
+      DELETE FROM public.fields WHERE id = '${field}';
       DELETE FROM public.customers WHERE id = '${customer}';
       COMMIT;`);
   }

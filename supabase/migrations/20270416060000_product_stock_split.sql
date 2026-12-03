@@ -159,6 +159,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $funct
                          '386a1ce0-1cf7-422e-86f9-55cd105cc93f') THEN 0
            WHEN t.transaction_type IN ('received', 'cancelled_delivery_reversal', 'void_delivery_reversal') THEN abs(t.quantity)
            WHEN t.transaction_type IN ('delivered', 'job_applied') THEN -abs(t.quantity)
+           WHEN t.transaction_type = 'field_load' AND t.from_location IS NOT NULL THEN -abs(t.quantity)
+           WHEN t.transaction_type = 'field_load' AND t.to_location IS NOT NULL THEN abs(t.quantity)
            WHEN t.transaction_type IN ('adjusted', 'transferred', 'returned', 'tote_fill_out', 'tote_fill_in') THEN t.quantity
            ELSE 0 END), 0),
          count(*)

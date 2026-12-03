@@ -65,7 +65,10 @@ test('office jobs screen works on the DB 2.1 schema', async ({ page }) => {
 
     // Save and reload through the screen.
     await page.getByPlaceholder('Job notes...').fill(note);
+    const saved = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/rpc/save_job'));
     await page.getByRole('button', { name: 'Save Changes' }).click();
+    const saveResponse = await saved;
+    expect(`${saveResponse.status()} ${saveResponse.ok() ? '' : await saveResponse.text()}`).toBe('200 ');
     await expect.poll(() => localSql(`SELECT notes FROM public.jobs WHERE id = '${job}';`), { timeout: 20_000 }).toBe(note);
     await page.reload();
     await expect(page.getByPlaceholder('Job notes...')).toHaveValue(note, { timeout: 20_000 });

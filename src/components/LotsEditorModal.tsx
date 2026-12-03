@@ -6,7 +6,7 @@ import { useToast } from './ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
-import { fetchRecordLots, fetchRecentLots, saveRecordLots } from '../lib/lotRpc';
+import { fetchRecordLots, fetchRecentLots, saveRecordLots, type LotListVersion } from '../lib/lotRpc';
 import { Sentry } from '../lib/sentry';
 import type { ApplicationProduct, ApplicationRecordLotInput, RecentLotForProduct } from '../types';
 
@@ -49,8 +49,7 @@ function uniqueProducts(productData: ApplicationProduct[]): ApplicationProduct[]
  * Multiple lots per product; a suggestion dropdown (received lots) with free-type
  * override. Saves the whole set in one replace-all call to set_application_record_lots
  * (the SECURITY DEFINER RPC is the only validated write path — direct table writes are
- * RLS-denied). The migration that creates the table + RPCs is parked pending go-live,
- * so this editor is exercised by a mocked-RPC component test until then.
+ * RLS-denied). The save also checks the version loaded by this editor.
  */
 export default function LotsEditorModal({ open, onClose, record, onSaved }: LotsEditorModalProps) {
   const { toast } = useToast();
@@ -58,6 +57,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   const { getKey, resetKey } = useIdempotencyKey('set_application_record_lots', profile?.id || '');
   const [lotsByProduct, setLotsByProduct] = useState<Record<string, EditableLot[]>>({});
   const [suggestionsByProduct, setSuggestionsByProduct] = useState<Record<string, RecentLotForProduct[]>>({});
+  const [snapshot, setSnapshot] = useState<{ recordId: string; version: LotListVersion } | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -77,14 +77,15 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
     const recId = record.id;
     setLoading(true);
     setLoadError(false);
-    resetKey(); // each modal open is a fresh save intent
+    setSnapshot(null);
+    resetKey();
     const prods = uniqueProducts(record.product_data || []);
     try {
-      const existing = await fetchRecordLots(recId);
+      const { rows, version } = await fetchRecordLots(recId);
       if (loadIdRef.current !== myLoadId) return; // record switched/closed — drop stale result
 
       const grouped: Record<string, EditableLot[]> = {};
-      existing.forEach((l) => {
+      rows.forEach((l) => {
         (grouped[l.product_id] ||= []).push({
           lot_number: l.lot_number,
           source_receiving_record_id: l.source_receiving_record_id,
@@ -93,6 +94,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
         });
       });
       setLotsByProduct(grouped);
+      setSnapshot({ recordId: recId, version });
 
       // Suggestions are best-effort: a failure (e.g. RLS denial) must not block editing.
       const sugg: Record<string, RecentLotForProduct[]> = {};
@@ -119,13 +121,15 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   }, [record, toast, resetKey]);
 
   useEffect(() => {
-    if (open && record) load();
-    if (!open) {
-      loadIdRef.current++; // invalidate any in-flight load for the closing record
-      setLotsByProduct({});
-      setSuggestionsByProduct({});
-      setLoadError(false);
+    if (open && record) {
+      void load();
+      return;
     }
+    loadIdRef.current++;
+    setLotsByProduct({});
+    setSuggestionsByProduct({});
+    setSnapshot(null);
+    setLoadError(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, record?.id]);
 
@@ -154,9 +158,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   };
 
   const handleSave = async () => {
-    if (!record || !profile) return;
-    // Never replace-all from an unloaded state — that would delete existing lots.
-    if (loadError) return;
+    if (!record || !profile || loading || saving || snapshot?.recordId !== record.id) return;
 
     const p_lots: ApplicationRecordLotInput[] = [];
     const seen = new Set<string>();
@@ -186,20 +188,33 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
       }
     }
 
+    const saveLoadId = loadIdRef.current;
     setSaving(true);
     try {
       const result = await saveRecordLots({
         p_application_record_id: record.id,
+        p_expected_lots_version: snapshot.version,
         p_lots,
         p_performed_by: profile.id,
         p_idempotency_key: getKey(),
       });
+      onSaved?.();
+      if (loadIdRef.current !== saveLoadId) return;
       resetKey(); // success — next save is a new intent
       toast('success', `Saved ${result.count} lot${result.count !== 1 ? 's' : ''}`);
-      onSaved?.();
       onClose();
     } catch (err) {
-      // Keep the idempotency key (no resetKey) so a retry deduplicates on the server.
+      if (loadIdRef.current !== saveLoadId) return;
+      if (hasRpcCode(err, RpcErrorCodes.LOTS_CHANGED)) {
+        toast('error', 'Someone changed the lots since you opened this record. Review the latest lots before saving.');
+        await load();
+        return;
+      }
+      if (hasRpcCode(err, RpcErrorCodes.LOTS_VERSION_REQUIRED)) {
+        toast('error', 'This screen is out of date — reload the page');
+        return;
+      }
+      // Keep the idempotency key so an exact retry reuses its receipt.
       let msg: string;
       if (hasRpcCode(err, RpcErrorCodes.DUPLICATE_LOT)) msg = 'The same lot is listed more than once for a product.';
       else if (hasRpcCode(err, RpcErrorCodes.PRODUCT_NOT_ON_RECORD)) msg = 'A lot references a product that is not on this record.';
@@ -331,7 +346,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
           <Button
             showChevron={false}
             onClick={handleSave}
-            disabled={saving || loading || loadError || products.length === 0}
+            disabled={saving || loading || snapshot?.recordId !== record.id || products.length === 0}
           >
             {saving ? 'Saving…' : 'Save lots'}
           </Button>

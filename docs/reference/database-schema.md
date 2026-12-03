@@ -124,7 +124,7 @@
 ## Warehouses & Cycle Counts
 - `warehouses` - Storage locations (name, code, address, city, state, is_active, is_default)
 - `cycle_counts` - Count sessions (count_number, warehouse [text], status: in_progress/completed/cancelled, initiated_by, completed_by, started_at, completed_at, item_revision)
-- `cycle_count_items` - Individual count lines (cycle_count_id, product_id, inventory_id, expected_qty, counted_qty, variance, variance_pct, is_counted, counted_by, counted_at)
+- `cycle_count_items` - Individual count lines (cycle_count_id, product_id, inventory_id, expected_qty, counted_qty, variance, variance_pct, is_counted, counted_by, counted_at). Migration `20270415120100` lets a closed count keep its figures when the stock row is retired. It clears `inventory_id` and keeps the former ID in `retired_inventory_id`.
 
 ## Returns
 - `returns` - Return/RMA headers (return_number, order_id, customer_id, status: requested/approved/received/credited/rejected/cancelled, reason, reason_notes, total_credit_cents, credit_invoice_id, cancelled_at, cancelled_by, cancellation_reason, credited_by)

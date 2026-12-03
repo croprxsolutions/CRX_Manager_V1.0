@@ -1,24 +1,15 @@
 /**
- * lotRpc.test.ts — B1 Lot Capture & Trace typed-shim contract (2026-06-23, Phase 5)
- *
- * src/lib/lotRpc.ts bridges the PARKED migration 20260622170000 (table
- * application_record_lots + the 3 RPCs) into the typed client using `as never`
- * casts on the RPC name/args and an `as unknown as` cast on the table read. Those
- * casts SUPPRESS type-checking of the RPC name string and the table name — so a
- * typo there compiles clean and only fails at runtime against prod. This suite is
- * the regression guard: it pins the EXACT rpc name + argument shape each shim
- * function sends, the table/select/eq the read builds, error propagation, the
- * assertRpcResult "no data" guard, and the null -> [] read default. (The DB
- * behaviour of the RPCs themselves is proven by the rolled-back migration smoke;
- * this is the frontend-contract half.)
+ * Lot Capture & Trace data-access tests. They cover the read that pairs the
+ * displayed rows with their version, the RPC arguments, and error propagation.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { mockRpc, mockEq, mockSelect, mockFrom } = vi.hoisted(() => {
-  const eq = vi.fn();
+const { mockRpc, mockEq, mockOrder, mockSelect, mockFrom } = vi.hoisted(() => {
+  const order = vi.fn();
+  const eq = vi.fn(() => ({ order }));
   const select = vi.fn(() => ({ eq }));
   const from = vi.fn(() => ({ select }));
-  return { mockRpc: vi.fn(), mockEq: eq, mockSelect: select, mockFrom: from };
+  return { mockRpc: vi.fn(), mockEq: eq, mockOrder: order, mockSelect: select, mockFrom: from };
 });
 
 // Mock ./db's supabase only; replicate the real (trivial) assertRpcResult so the
@@ -43,30 +34,37 @@ import {
 
 beforeEach(() => vi.clearAllMocks());
 
-describe('lotRpc shim — fetchRecordLots (parked-table read)', () => {
-  it('builds the exact from/select/eq chain and returns the rows', async () => {
+describe('lotRpc shim — fetchRecordLots', () => {
+  it('reads the lot IDs and receipt links with the displayed rows', async () => {
     const rows = [
-      { product_id: 'p1', lot_number: 'L1', source_receiving_record_id: null, quantity_from_lot: null, unit: null },
+      { id: 'lot-1', product_id: 'p1', lot_number: 'L1', source_receiving_record_id: 'receipt-1', quantity_from_lot: null, unit: null },
     ];
-    mockEq.mockResolvedValue({ data: rows, error: null });
+    mockOrder.mockResolvedValue({ data: rows, count: 1, error: null });
 
     const result = await fetchRecordLots('rec-1');
 
     expect(mockFrom).toHaveBeenCalledWith('application_record_lots');
     expect(mockSelect).toHaveBeenCalledWith(
-      'product_id, lot_number, source_receiving_record_id, quantity_from_lot, unit'
+      'id, product_id, lot_number, source_receiving_record_id, quantity_from_lot, unit',
+      { count: 'exact' },
     );
     expect(mockEq).toHaveBeenCalledWith('application_record_id', 'rec-1');
-    expect(result).toEqual(rows);
+    expect(mockOrder).toHaveBeenCalledWith('id');
+    expect(result).toEqual({ rows, version: [['lot-1', 'receipt-1']] });
   });
 
-  it('returns [] when the read yields null data', async () => {
-    mockEq.mockResolvedValue({ data: null, error: null });
-    expect(await fetchRecordLots('rec-1')).toEqual([]);
+  it('returns a valid empty version for a record with no lots', async () => {
+    mockOrder.mockResolvedValue({ data: [], count: 0, error: null });
+    expect(await fetchRecordLots('rec-1')).toEqual({ rows: [], version: [] });
+  });
+
+  it('refuses a partial read before the editor can submit it', async () => {
+    mockOrder.mockResolvedValue({ data: [], count: 1, error: null });
+    await expect(fetchRecordLots('rec-1')).rejects.toThrow('Could not load all lots');
   });
 
   it('throws when the read returns an error', async () => {
-    mockEq.mockResolvedValue({ data: null, error: new Error('rls denied') });
+    mockOrder.mockResolvedValue({ data: null, error: new Error('rls denied') });
     await expect(fetchRecordLots('rec-1')).rejects.toThrow('rls denied');
   });
 });
@@ -100,6 +98,7 @@ describe('lotRpc shim — fetchRecentLots', () => {
 describe('lotRpc shim — saveRecordLots', () => {
   const args: SaveRecordLotsArgs = {
     p_application_record_id: 'rec-1',
+    p_expected_lots_version: [['lot-1', null]],
     p_lots: [{ product_id: 'p1', lot_number: 'L1' }],
     p_performed_by: 'user-1',
     p_idempotency_key: 'idem-1',

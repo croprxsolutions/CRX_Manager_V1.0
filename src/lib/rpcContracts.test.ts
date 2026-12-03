@@ -2961,6 +2961,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  bump_cycle_count_item_revision: 'trigger function, EXECUTE revoked from API roles, only runs as the cycle_count_items BEFORE trigger',
   _return_store_lot_allocation_20270315:
     'private helper (20270409110000, A2): API-role EXECUTE is revoked; writes a return line\'s invoice-line parts only inside the keyed create_return, receive_return and issue_return_credit',
   _return_price_from_invoice_lines_20270315:

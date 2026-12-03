@@ -1,7 +1,7 @@
 import { toSentryError } from '../../lib/sentryError';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { ShieldAlert, RefreshCw, AlertTriangle, FileText, Wrench, PackageCheck, Activity } from 'lucide-react';
-import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, sanitizeError } from '../../lib/db';
+import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, sanitizeError } from '../../lib/db';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../ui/Toast';
 import Button from '../ui/Button';
@@ -13,13 +13,17 @@ import { useUnresolvedIntent, UNRESOLVED_INTENT_MESSAGE } from '../../hooks/useU
 import { fetchSplitBillingOrderIds, SPLIT_BILLING_BLOCK_REASON } from '../../lib/deliverySplitBilling';
 import { fetchBilledOutsideCrxDeliveryIds } from '../../lib/deliveryExternalBilling';
 import { fetchAllRows } from '../../lib/pagedRead';
+import { isWholeItemUnit, wholeItemMessage } from '../../lib/units';
+
+type StockProduct = { product_name: string; inventory_unit: string | null; unit_size: string | null };
 
 interface NegativeInvRow {
   id: string;
   product_id: string;
   product_name: string;
+  stock_unit: string;
   location: string | null;
-  quantity_available: number;
+  quantity_available: string;
   quantity_prebooked: number;
   quantity_on_order: number;
 }
@@ -161,7 +165,7 @@ export default function IntegrityCleanupPanel() {
   const [resolveBusy, setResolveBusy] = useState<Record<string, boolean>>({});
 
   // Per-row reconcile inputs
-  const [reconcileInputs, setReconcileInputs] = useState<Record<string, { qty: string; reason: string; busy: boolean }>>({});
+  const [reconcileInputs, setReconcileInputs] = useState<Record<string, { qty: string; reason: string; busy: boolean; expectedQuantity: string }>>({});
   const [backfillBusy, setBackfillBusy] = useState<Record<string, boolean>>({});
   const [verifyBusy, setVerifyBusy] = useState<Record<string, boolean>>({});
   const [verifyConfirmId, setVerifyConfirmId] = useState<string | null>(null);
@@ -185,7 +189,7 @@ export default function IntegrityCleanupPanel() {
       const [negSettled, overSettled, unbilledSettled, manufacturedSettled, alertsSettled] = await Promise.allSettled([
         fetchAllRows((from, to) => supabase
           .from('inventory')
-          .select('id, product_id, location, quantity_available, quantity_prebooked, quantity_on_order, product:products(product_name)', { count: 'exact' })
+          .select('id, product_id, location, quantity_available::text, quantity_prebooked, quantity_on_order, product:products(product_name, inventory_unit, unit_size)', { count: 'exact' })
           .or('quantity_available.lt.0,quantity_prebooked.lt.0,quantity_on_order.lt.0')
           .order('id')
           .range(from, to)),
@@ -263,10 +267,10 @@ export default function IntegrityCleanupPanel() {
           id: string;
           product_id: string;
           location: string | null;
-          quantity_available: number;
+          quantity_available: string;
           quantity_prebooked: number;
           quantity_on_order: number;
-          product?: { product_name: string } | { product_name: string }[] | null;
+          product?: StockProduct | StockProduct[] | null;
         }>;
         setNegatives(
           rows.map((r) => {
@@ -279,6 +283,7 @@ export default function IntegrityCleanupPanel() {
               quantity_prebooked: r.quantity_prebooked,
               quantity_on_order: r.quantity_on_order,
               product_name: p?.product_name || 'Unknown',
+              stock_unit: p?.inventory_unit?.trim() || p?.unit_size?.trim() || '',
             };
           }),
         );
@@ -486,11 +491,16 @@ export default function IntegrityCleanupPanel() {
       toast('error', 'Enter a non-negative quantity');
       return;
     }
-    if (!input?.reason?.trim()) {
+    const wholeItemError = wholeItemMessage(row.product_name, row.stock_unit, newQuantity);
+    if (wholeItemError) {
+      toast('error', wholeItemError);
+      return;
+    }
+    if (!input.reason.trim()) {
       toast('error', 'Reason is required');
       return;
     }
-    // Bind retries to this row and its exact operator-entered correction. A
+    // Bind retries to the balance the draft started from and the exact correction. A
     // changed quantity or reason is new intent; a lost response is the same
     // intent and must replay safely.
     //
@@ -499,7 +509,7 @@ export default function IntegrityCleanupPanel() {
     // p_new_quantity. Keying on the typed string would mint a fresh key for a
     // reformatted retry, bypass the saved receipt, and re-run the correction —
     // overwriting any legitimate stock movement that happened in between.
-    const scope = `reconcile:${row.id}:${newQuantity}:${input.reason.trim()}`;
+    const scope = `reconcile:${row.id}:${input.expectedQuantity}:${newQuantity}:${input.reason.trim()}`;
     // An edited correction while the previous one is unresolved is refused once per
     // distinct edit: it may already have been applied, and this RPC SETS the level
     // rather than adjusting it. A faithful retry of the same numbers is never
@@ -514,6 +524,7 @@ export default function IntegrityCleanupPanel() {
     try {
       const { data, error } = await supabase.rpc('reconcile_negative_inventory', {
         p_inventory_id: row.id,
+        p_expected_current_quantity: input.expectedQuantity,
         p_new_quantity: newQuantity,
         p_reason: input.reason.trim(),
         p_performed_by: profile.id,
@@ -549,6 +560,22 @@ export default function IntegrityCleanupPanel() {
         toast('error', 'Reconciled, but the list could not be refreshed. Reload to see current values.');
       }
     } catch (err) {
+      if (hasRpcCode(err, RpcErrorCodes.STOCK_CHANGED)) {
+        reconcileUnresolved.clear(scope);
+        reconcileIdem.resetKeyFor(scope);
+        toast('error', 'Stock changed since you opened this; review the new balance');
+        await fetchAll();
+        setReconcileInputs((prev) => {
+          const next = { ...prev };
+          delete next[row.id];
+          return next;
+        });
+        return;
+      }
+      if (hasRpcCode(err, RpcErrorCodes.STOCK_VERSION_REQUIRED)) {
+        toast('error', 'This screen is out of date — reload the page');
+        return;
+      }
       Sentry.captureException(toSentryError(err));
       // Freeze this correction unless the server positively refused it. Anything
       // ambiguous means the absolute write may have landed, and editing the quantity
@@ -558,7 +585,7 @@ export default function IntegrityCleanupPanel() {
       toast('error', sanitizeError(err));
     } finally {
       reconcileInFlightRef.current.delete(scope);
-      setReconcileInputs((prev) => ({ ...prev, [row.id]: { ...prev[row.id], busy: false } }));
+      setReconcileInputs((prev) => prev[row.id] ? { ...prev, [row.id]: { ...prev[row.id], busy: false } } : prev);
     }
   };
 
@@ -778,7 +805,9 @@ export default function IntegrityCleanupPanel() {
               </thead>
               <tbody>
                 {negatives.map((row) => {
-                  const input = reconcileInputs[row.id] || { qty: '0', reason: '', busy: false };
+                  const input = reconcileInputs[row.id] || {
+                    qty: '0', reason: '', busy: false, expectedQuantity: row.quantity_available,
+                  };
                   return (
                     <tr key={row.id} className="border-t border-red-200">
                       <td className="px-3 py-2">{row.product_name}</td>
@@ -788,8 +817,10 @@ export default function IntegrityCleanupPanel() {
                       <td className="px-3 py-2">
                         <input
                           type="number"
-                          step="any"
+                          step={isWholeItemUnit(row.stock_unit) ? 1 : 'any'}
                           min="0"
+                          aria-label={`New on-hand quantity for ${row.product_name}`}
+                          disabled={input.busy}
                           value={input.qty}
                           onChange={(e) =>
                             setReconcileInputs((prev) => ({
@@ -804,6 +835,8 @@ export default function IntegrityCleanupPanel() {
                         <input
                           type="text"
                           placeholder="e.g. counted on 2026-05-01, set to 0"
+                          aria-label={`Reconciliation reason for ${row.product_name}`}
+                          disabled={input.busy}
                           value={input.reason}
                           onChange={(e) =>
                             setReconcileInputs((prev) => ({

@@ -2875,6 +2875,7 @@ export type Database = {
           is_counted: boolean
           notes: string | null
           product_id: string
+          retired_inventory_id: string | null
           variance: number | null
           variance_pct: number | null
         }
@@ -2890,6 +2891,7 @@ export type Database = {
           is_counted?: boolean
           notes?: string | null
           product_id: string
+          retired_inventory_id?: string | null
           variance?: number | null
           variance_pct?: number | null
         }
@@ -2905,6 +2907,7 @@ export type Database = {
           is_counted?: boolean
           notes?: string | null
           product_id?: string
+          retired_inventory_id?: string | null
           variance?: number | null
           variance_pct?: number | null
         }
@@ -22034,6 +22037,7 @@ export type Database = {
       }
       reconcile_negative_inventory: {
         Args: {
+          p_expected_current_quantity?: string
           p_idempotency_key?: string
           p_inventory_id: string
           p_new_quantity: number
@@ -22633,6 +22637,7 @@ export type Database = {
       set_application_record_lots: {
         Args: {
           p_application_record_id: string
+          p_expected_lots_version?: Json
           p_idempotency_key?: string
           p_lots: Json
           p_performed_by: string

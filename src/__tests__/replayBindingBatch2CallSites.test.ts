@@ -7,7 +7,7 @@
  * stock action. Same rule and form as batch 1 (replayBindingBatch1CallSites.test.ts).
  *
  * reconcile_negative_inventory (IntegrityCleanupPanel) is deliberately left without the reset: its
- * key is already scoped to the exact row, quantity and reason, so a binding refusal is unreachable
+ * key is already scoped to the exact row, expected balance, quantity and reason, so a binding refusal is unreachable
  * there, and its unresolved-intent guard must keep a refused scope frozen rather than mint a fresh
  * key for an absolute stock write.
  */
@@ -126,9 +126,9 @@ describe('replay-binding batch 2 call sites keep the key on a receipt refusal', 
     });
   }
 
-  it('the reconcile screen keeps its exact-intent key on any refusal', () => {
+  it('the reconcile screen keeps its exact-intent key on a binding refusal', () => {
     const source = read('src/components/integrity/IntegrityCleanupPanel.tsx');
-    expect(source).toContain('const scope = `reconcile:${row.id}:${newQuantity}:${input.reason.trim()}`;');
+    expect(source).toContain('const scope = `reconcile:${row.id}:${input.expectedQuantity}:${newQuantity}:${input.reason.trim()}`;');
     expect(source).not.toMatch(/getIdempotencyBindingRejection\([^)]*\)[\s\S]{0,120}reconcileIdem\.reset/);
   });
 

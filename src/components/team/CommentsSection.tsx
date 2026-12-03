@@ -90,11 +90,18 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     const missingParents = [...new Set(live.map((c) => c.parent_id).filter((id): id is string => !!id && !liveIds.has(id)))];
     let placeholders: Comment[] = [];
     if (missingParents.length > 0) {
-      const { data: parents } = await supabase
+      const { data: parents, error: parentsError } = await supabase
         .from('team_note_comments')
         .select('id, note_id, parent_id, created_by, created_at, updated_at, deleted_at')
         .in('id', missingParents)
         .not('deleted_at', 'is', null);
+      if (request !== commentsRequest.current) return;
+      if (parentsError) {
+        toast('error', 'Failed to load comments');
+        setLoadFailed(true);
+        setLoading(false);
+        return;
+      }
       placeholders = ((parents || []) as Omit<Comment, 'content' | 'mentions'>[]).map((c) => ({ ...c, content: '', mentions: [] }));
     }
     if (request !== commentsRequest.current) return;

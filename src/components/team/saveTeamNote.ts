@@ -39,8 +39,8 @@ export async function createTeamNote(id: string, fields: NewTeamNote) {
 /**
  * Save an edit (#2958): send only the fields the form changed, and only if nobody saved the
  * task since the form opened (matched on updated_at). Returns false when someone did, with
- * nothing written. shortcut: the version is a millisecond timestamp, so two saves in the same
- * millisecond could slip past; a version column would close that if it ever shows up.
+ * nothing written. The new version is always later than the one opened, so a save can never
+ * leave the version unchanged.
  */
 export async function updateTeamNote(opened: TeamNote, fields: Omit<NewTeamNote, 'created_by'>) {
   const was: Record<string, unknown> = {
@@ -50,7 +50,7 @@ export async function updateTeamNote(opened: TeamNote, fields: Omit<NewTeamNote,
   };
   const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== was[key]));
   if (Object.keys(changed).length === 0) return true;
-  const result = await supabase.from('team_notes').update({ ...changed, updated_at: new Date().toISOString() })
+  const result = await supabase.from('team_notes').update({ ...changed, updated_at: new Date(Math.max(Date.now(), Date.parse(opened.updated_at) + 1)).toISOString() })
     .eq('id', opened.id).eq('updated_at', opened.updated_at).select();
   if (!result.error && Array.isArray(result.data) && result.data.length === 0) return false;
   checkMutationResult(result, 'Update note');

@@ -9,3 +9,5 @@ ledger and `send_team_note_due_reminders()` hourly cron (every hour at :15) that
 days before, on and 2 days after the due date to the active assignee, else the active creator, once each;
 `get_team_workload` and the dashboard's team action items leave out expired announcements, and Workload
 overdue leaves out announcements.
+
+Stamp re-check (2026-12-02, America/Chicago): read-only `list_migrations` on the live project shows 1348 rows, newest `20261128193152`, unchanged since the 2026-12-01 stamp; `CURRENT_STATE.md` and `KNOWN_ISSUES.md` ledger stamps moved to 2026-12-02 with nothing else stale.

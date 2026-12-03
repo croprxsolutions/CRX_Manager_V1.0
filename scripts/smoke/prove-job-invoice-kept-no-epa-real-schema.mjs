@@ -9,11 +9,15 @@
  *   AFTER:    the line stores a dash (U+2014, Mason option B) for a product kept with no number (single owner, two owners, a blend ticket's
  *             job, an edit of the draft line, a line added later; a later restricted-use number is still recorded); a hand-typed number is kept; "Not recorded" and
  *             products with no kept row still take the catalog's number; an invoice not made from a job is unchanged.
+ *   Sol r3: the draft is re-saved through the real save_invoice (which writes every line again under a new id) and
+ *             posted through the real post_invoice; a dash line's restricted-use Yes survives the re-save after a catalog
+ *             correction, and posting writes its restricted-use sales record (without the keep: no record).
  *
  * Run: node scripts/smoke/prove-job-invoice-kept-no-epa-real-schema.mjs   (needs Docker)
  * Prints JOB_KEPT_NO_EPA_PROOF_PASS on success. CRX_PROVER_KEEP_CONTAINER=1 keeps the container.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -58,7 +62,8 @@ const OLD_IMPL = '90141e27397d1766be19d280bb9a046f';
 const FILL = 'public._fill_invoice_line_epa()';
 const OLD_FILL = 'b874d36678293c157e9d739b6db6c86f';
 const KEPT_NO = 'public._job_kept_no_epa(uuid,uuid)';
-const OLD_CAPTURE = '2b2710acf95efd3d2011aad64571a13d';  // 20270314180000 body, unchanged by the candidate
+const OLD_CAPTURE = '2b2710acf95efd3d2011aad64571a13d';  // 20270314180000 body, re-emitted by the candidate
+const NEW_CAPTURE = '4eb6ce59af07b638ca087bdbee2e07ee';
 const md5Of = (sig) => scalar(`SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = '${sig}'::regprocedure;`);
 const meta = (sig) => scalar(`SELECT concat_ws('|', prosecdef, proowner::regrole, proconfig::text, coalesce(proacl::text, '-')) FROM pg_proc WHERE oid = '${sig}'::regprocedure;`);
 const DASH = '—';
@@ -164,11 +169,21 @@ function seed() {
         FROM invoices i JOIN invoice_items x ON x.invoice_id = i.id JOIN products p ON p.id = x.product_id
         LEFT JOIN invoice_line_rup_captures cap ON cap.invoice_item_id = x.id
        WHERE i.blend_ticket_id = p_ticket AND i.deleted_at IS NULL AND NOT x.is_application_fee $f$;
-    -- The office edits a draft line of the job's invoice (any update), or types a number on it.
-    CREATE FUNCTION kx.edit_lines(p_job uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-      UPDATE invoice_items SET description = description || ' (edited)' WHERE invoice_id IN (SELECT id FROM invoices WHERE job_id = p_job) $f$;
+    -- The office types a number on the job's draft lines.
     CREATE FUNCTION kx.type_epa(p_job uuid, p_epa text) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
       UPDATE invoice_items SET epa_registration = p_epa WHERE invoice_id IN (SELECT id FROM invoices WHERE job_id = p_job) $f$;
+    -- Test-only: forget the dash-line keeps (the control that shows the re-save would drop the Yes without them).
+    CREATE FUNCTION kx.forget_keeps() RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN
+      DELETE FROM invoice_dash_rup_keeps; END $f$;
+    -- The draft as the screen holds it (header and every line), read for the signed-in admin's save_invoice call.
+    CREATE FUNCTION kx.header(p_job uuid) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+      SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type, 'status', i.status,
+               'invoice_date', i.invoice_date, 'header_notes', 'note edited') FROM invoices i WHERE i.job_id = p_job AND i.deleted_at IS NULL $f$;
+    CREATE FUNCTION kx.items(p_job uuid) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+      SELECT jsonb_agg(to_jsonb(x) ORDER BY x.sort_order) FROM invoice_items x JOIN invoices i ON i.id = x.invoice_id
+       WHERE i.job_id = p_job AND i.deleted_at IS NULL $f$;
+    CREATE FUNCTION kx.invoice(p_job uuid) RETURNS uuid LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+      SELECT i.id FROM invoices i WHERE i.job_id = p_job AND i.deleted_at IS NULL $f$;
     GRANT USAGE ON SCHEMA kx TO authenticated;
     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA kx TO authenticated;`, { user: 'supabase_admin' });
   console.log(`[prover] test rows: an admin; farms A and B; field A (A 100%), field A+B (A 60%, B 40%); a chemical (EPA ${OLD_NUM}), a chemical whose kept registration ${R_OLD} is restricted use (Danger) and whose corrected ${R_NEW} is not (Caution) and a chemical with no EPA number`);
@@ -179,13 +194,13 @@ const key = () => `'kne-' || gen_random_uuid()`;
 const list = (xs) => xs.map((x) => `'${x}'`).join(',');
 // One rolled-back case as the signed-in admin: make the job, record the spray (or not), number the products, then
 // Create Invoice through the app's own transfer_job_to_invoice; `extra` runs on the draft before the lines are read.
-const invoiceCase = ({ field = G, products = [P], before = 'spray', extra = '' }) => `${asAdmin}
+const invoiceCase = ({ field = G, products = [P], before = 'spray', extra = '', read = 'SELECT kx.epas((SELECT id FROM j));' }) => `${asAdmin}
 CREATE TEMP TABLE j AS SELECT kx.job('${field}', ARRAY[${list(products)}]::uuid[], false) AS id;
 ${before === 'spray' ? 'SELECT kx.spray((SELECT id FROM j));' : before === 'none' ? '' : 'SELECT kx.not_recorded((SELECT id FROM j));'}
 SELECT kx.set_epa('${P}', '${NEW_NUM}'), kx.set_epa('${NONE}', '${NONE_NEW}'), kx.set_epa('${Q}', '${R_OLD}');
 SELECT public.transfer_job_to_invoice((SELECT id FROM j), '${ADMIN}', ${key()});
 ${extra}
-SELECT kx.epas((SELECT id FROM j));`;
+${read}`;
 const ticketCase = ({ products }) => `${asAdmin}
 CREATE TEMP TABLE j AS SELECT kx.job('${G}', ARRAY[${list(products)}]::uuid[], false) AS id;
 CREATE TEMP TABLE t AS SELECT kx.ticket((SELECT id FROM j), '${G}', ARRAY[${list(products)}]::uuid[]) AS id;
@@ -193,7 +208,15 @@ SELECT kx.spray((SELECT id FROM j));
 SELECT kx.set_epa('${P}', '${NEW_NUM}'), kx.set_epa('${NONE}', '${NONE_NEW}'), kx.set_epa('${Q}', '${R_OLD}');
 SELECT public.create_invoice_from_blend_ticket((SELECT id FROM t), '${ADMIN}', ${key()}, NULL, NULL);
 SELECT kx.ticket_epas((SELECT id FROM t));`;
-const editDraft = 'SELECT kx.edit_lines((SELECT id FROM j));';
+// Sol r3: the screen's note edit re-saves the draft through save_invoice, which deletes and re-inserts every line.
+const resave = `SELECT public.save_invoice(kx.header((SELECT id FROM j)), kx.items((SELECT id FROM j)), ${key()});`;
+const postIt = `SELECT public.post_invoice(kx.invoice((SELECT id FROM j)),
+  (SELECT public.invoice_postable_version(v) FROM invoices_postable v WHERE v.id = kx.invoice((SELECT id FROM j))), ${key()});`;
+const editDraft = resave;
+const correctedResavedPosted = `SELECT kx.set_epa('${Q}', '${R_NEW}');
+${resave}
+${postIt}`;
+const epasAndRecords = "SELECT kx.epas((SELECT id FROM j)) || ' | ' || kx.records((SELECT id FROM j));";
 const typeNumber = "SELECT kx.type_epa((SELECT id FROM j), '100-5555');";
 const addLine = `SELECT kx.add_line((SELECT id FROM j), '${NONE}');`;
 
@@ -202,6 +225,9 @@ const CASES = {
   keptNoNumber: [invoiceCase({ products: [NONE] }), [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:${DASH}/${NONE_NEW}(unknown,-)`]],
   // Option B and the restricted-use record: the line prints a dash, yet the product's later restricted-use number is still captured.
   laterRestricted: [invoiceCase({ products: [Q] }), [`A:4:${R_OLD}/${R_OLD}(yes,Danger)`, `A:4:${DASH}/${R_OLD}(yes,Danger)`]],
+  // Sol r3 (MED): numbered restricted use after the spray, invoiced, then corrected to a registration that is not; a note
+  // edit re-saves the draft through save_invoice and it is posted. The restricted-use sale is still recorded.
+  laterRestrictedResavedPosted: [invoiceCase({ products: [Q], extra: correctedResavedPosted, read: epasAndRecords }), [`A:4:${R_OLD}/${R_NEW}(yes,Caution) | ${R_NEW}(Caution)`, `A:4:${DASH}/${R_OLD}(yes,Danger) | ${R_OLD}(Danger)`]],
   twoOwnersNone: [invoiceCase({ field: F, products: [NONE] }),
     [`A:3:${NONE_NEW}/${NONE_NEW}(unknown,-) B:3:${NONE_NEW}/${NONE_NEW}(unknown,-)`, `A:3:${DASH}/${NONE_NEW}(unknown,-) B:3:${DASH}/${NONE_NEW}(unknown,-)`]],
   mixed: [invoiceCase({ products: [P, NONE] }),
@@ -244,7 +270,9 @@ async function main() {
   assert.equal(meta(IMPL), implMeta, 'transfer owner, SECURITY DEFINER, search_path and grants unchanged');
   assert.equal(meta(FILL), fillMeta, 'line fill owner, SECURITY DEFINER, search_path and grants unchanged');
   assert.equal(meta(CAPTURE), captureMeta, 'capture owner, settings and grants unchanged');
-  assert.equal(md5Of(CAPTURE), captureMd5, 'the restricted-use capture body is untouched');
+  assert.equal(captureMd5, OLD_CAPTURE, 'the replayed capture body is the one the candidate pins');
+  assert.equal(md5Of(CAPTURE), NEW_CAPTURE, 'the restricted-use capture body is the candidate body');
+  assert.equal(scalar("SELECT relrowsecurity AND NOT has_table_privilege('authenticated', oid, 'SELECT,INSERT,UPDATE,DELETE') FROM pg_class WHERE oid = 'public.invoice_dash_rup_keeps'::regclass;"), 't', 'keeps: row security on, no API grant');
   assert.equal(meta(KEPT_NO), 'f|postgres|{"search_path=public, pg_temp"}|{postgres=X/postgres}', '_job_kept_no_epa: owner only');
   const second = apply('candidate.sql');
   assert.notEqual(second.status, 0);
@@ -256,6 +284,11 @@ async function main() {
     console.log(`[after] ${k}: ${got}`);
     assert.equal(got, want, `after: ${k}`);
   }
+  // Control: the same re-save with the keep forgotten loses the Yes and posts no record, as Sol r3 found.
+  const control = okProbe(invoiceCase({ products: [Q], extra: `SELECT kx.forget_keeps();
+${correctedResavedPosted}`, read: epasAndRecords }));
+  console.log(`[after] control, keep forgotten: ${control}`);
+  assert.equal(control, `A:4:${DASH}/${R_NEW}(unknown,Caution) | none`, 'without the keep the re-save drops the restricted-use Yes');
   const plainAfter = okProbe(plainLine);
   console.log(`[after] an invoice not made from a job: ${plainAfter}`);
   assert.equal(plainAfter, plainBefore, 'an invoice not made from a job fills as before');
@@ -287,7 +320,16 @@ async function main() {
     + "    NEW.epa_registration := '\u2014';\n    RETURN NEW;\n  END IF;\n";
   assert.equal(scalar(`SELECT md5(replace(${src}, ${q(block)}, '')) FROM pg_proc WHERE oid = '${FILL}'::regprocedure;`), OLD_FILL,
     'apart from the new early return, the line fill is byte-for-byte the pinned one');
-  console.log('[after] transfer body = pinned body with only the two EPA reads changed; line fill = pinned body plus one early return');
+  // The capture body in the file is the pinned one plus only the dash-line keep (its read, its write and one variable).
+  const capFn = (t) => { const a = t.indexOf("CREATE OR REPLACE FUNCTION public._capture_invoice_line_rup()"); const b = t.indexOf("AS $function$", a) + 13; return t.slice(b, t.indexOf("$function$", b)); };
+  const md5 = (t) => createHash("md5").update(t).digest("hex");
+  const newCap = capFn(lf(CANDIDATE));
+  assert.equal(md5(newCap), NEW_CAPTURE, "the capture body in the file is the one the postflight pins");
+  const keepRead = newCap.slice(newCap.indexOf("  -- #2457 (Sol r3): a dash line"), newCap.indexOf("  INSERT INTO public.invoice_line_rup_captures AS c (invoice_item_id, epa_registration, rup_status, signal_word, source)\n  -- #2341"));
+  const keepWrite = newCap.slice(newCap.indexOf("  -- #2457 (Sol r3): remember"), newCap.lastIndexOf("  RETURN NULL;"));
+  assert.equal(md5(newCap.replace("  v_keep record;\n", "").replace(keepRead, "").replace(keepWrite, "")), OLD_CAPTURE,
+    "apart from the dash-line keep, the capture is byte-for-byte the pinned one");
+  console.log('[after] transfer body = pinned body with only the two EPA reads changed; line fill = pinned body plus one early return; capture = pinned body plus the dash-line keep');
   console.log('JOB_KEPT_NO_EPA_PROOF_PASS');
 }
 

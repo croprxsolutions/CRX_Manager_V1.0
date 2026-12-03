@@ -42,9 +42,18 @@ Smallest change, one migration `20270413190000_job_invoice_kept_no_epa_prints_da
 - Existing rows: none change. Lines already written under the catalog's number keep it (live had no kept rows when
   #2341 was written; any open draft is untouched, and a re-save sends the line's own number back).
 - A blank line on a posted invoice: unchanged (the trigger already left posted blank lines alone).
-- Restricted-use capture and records: the capture code is unchanged. It reads the line's number as an unknown number
-  (no registration), so a product now restricted use is still recorded as restricted use and any other is "unknown",
-  never "no" (cautious). The stored dash also keeps the capture from being refilled from the catalog on a re-save.
+- Restricted-use capture and records: a dash line reads as an unknown number (no registration), so a product now
+  restricted use is still recorded as restricted use and any other is "unknown", never "no" (cautious).
+- A dash line's Yes is kept (Sol r3, MED; captain 2026-12-03): a draft re-save writes every line again under a new id,
+  and a dash has no number to re-read, so a catalog correction between invoicing and the re-save used to turn a Yes into
+  "unknown" and posting skipped the restricted-use record. The first Yes captured for an invoice's dash line of a product
+  is kept in the private table `invoice_dash_rup_keeps` (registration and signal word as captured; row security on, no
+  API grant) and every later capture of that dash line reuses it, as a numbered line keeps its number. It is never
+  cleared while the invoice exists (a Yes always wins, Mason 2026-11-10).
+- Deferred (Sol r3, LOW): the Sales to check queue (`get_epa_sales_to_check`) reads a posted dash line's saved "—" as an
+  unreviewed registration and can list it as "Restricted use not reviewed: review the label" after the product's real
+  registration was reviewed. A posted dash line whose Yes is kept is not listed. Fixing the wording means re-emitting that
+  ~200-line queue function; parked as a follow-up.
 - Readers of the line's number treat the dash as a number, not a blank: the invoice PDF and email print it (no refill
   from the catalog, so no Edge Function change), the year-end summary groups it as its own "—" row instead of under
   the later number, and the parent EPA correction guard (blank lines only) no longer sees it as a blank line, so a
@@ -52,8 +61,8 @@ Smallest change, one migration `20270413190000_job_invoice_kept_no_epa_prints_da
 - Who may bill, prices, costs, quantities, approvals, idempotency and the actor check: unchanged.
 - Timing: the file locks `jobs` IN EXCLUSIVE MODE (as #2341). Residual: a transfer already inside the old body when the
   file runs finishes with the old body; apply outside office hours.
-- Rollback: a reviewed migration re-emitting the two predecessors (md5s in the migration header), then dropping the
-  helper. Lines written meanwhile keep their dash.
+- Rollback: a reviewed migration re-emitting the three predecessors (md5s in the migration header), then dropping the
+  helper and `invoice_dash_rup_keeps`. Lines written meanwhile keep their dash and their captures.
 - Rollout: database only, no Edge Function deploy; the deployed app sends and reads nothing new. Printouts print the
   line's own number, so the dash prints as a dash.
 - Split Billing: the dash is written by the same transfer for every owner's invoice, so each owner's line gets it.
@@ -63,7 +72,12 @@ Smallest change, one migration `20270413190000_job_invoice_kept_no_epa_prints_da
 Spray recorded while the product has no number, product numbered, then billed as the signed-in admin:
 
 - When billed for one owner or two, then the line holds the dash (before: the new number).
-- When the draft line is edited, or a line for the same product is added, then it keeps the dash.
+- When the draft is re-saved through `save_invoice` (every line written again), or a line for the same product is added,
+  then it keeps the dash.
+- When the product got a restricted-use number after the spray, the invoice was made, the catalog was corrected to a
+  registration that is not restricted use, and the draft was re-saved through `save_invoice` and posted through
+  `post_invoice`, then the line keeps the dash, its capture keeps the first registration as restricted use, and posting
+  writes its restricted-use sales record (control: with the keep removed, no record).
 - When a number is typed by hand, then it stays as typed.
 - When the job also has a product with a kept number, then that line takes the kept number and the other holds the dash.
 - When the job is "Not recorded", or was never sprayed, then the line takes the catalog's number (unchanged).

@@ -23,15 +23,21 @@
 --      job (or from a blend ticket's job) for a product that job kept with no number gets the dash, instead of taking the
 --      catalog's number. Every other line fills as before. This also gives blend-ticket invoices the same rule with no
 --      change to create_invoice_from_blend_ticket (its lines are written blank and reach this trigger).
---   No row changes. A hand-typed number on a line is kept as typed.
+--   4. New private table invoice_dash_rup_keeps and 5. _capture_invoice_line_rup (re-emitted from 20270314180000, md5
+--      pinned) (Sol r3, MED): a draft re-save writes every line again under a new id, and a dash line has no number to
+--      re-read, so its capture would follow a later catalog correction. The first Yes captured for an invoice's dash line
+--      of a product is kept (registration and signal word as captured) and every later capture of that dash line reuses
+--      it, as a numbered line keeps its number. Every other capture is unchanged.
+--   No existing row changes. A hand-typed number on a line is kept as typed.
 --
--- NOT CHANGED: _capture_invoice_line_rup and the restricted-use record (a dash line is read as an unknown number: restricted use if
---   the product is now restricted, else "unknown", never "no"); "Not recorded" jobs and products with no kept row (still the
+-- NOT CHANGED: the restricted-use record and the capture rule for a dash line with no kept Yes (read as an unknown number:
+--   restricted use if the product is now restricted, else "unknown", never "no"); "Not recorded" jobs and products with no kept row (still the
 --   catalog's number); invoices not made from a job; existing rows; printouts (they print the line's own number).
 --
 -- ROLLBACK (its own reviewed migration): re-emit the transfer body from 20270318110000 (md5
 --   90141e27397d1766be19d280bb9a046f) and the fill body from 20261207113000 (md5 b874d36678293c157e9d739b6db6c86f),
---   then drop _job_kept_no_epa. Lines written meanwhile keep their dash.
+--   and the capture body from 20270314180000 (md5 2b2710acf95efd3d2011aad64571a13d), then drop _job_kept_no_epa and
+--   invoice_dash_rup_keeps. Lines written meanwhile keep their dash and their captures.
 --
 -- ORDERING: after 20270318110000 (whose transfer body this pins) and 20270314180000.
 
@@ -62,6 +68,15 @@ BEGIN
   IF to_regclass('public.job_product_epa') IS NULL OR to_regprocedure('public._epa_norm(text)') IS NULL
      OR to_regprocedure('public._job_kept_epa(uuid,uuid)') IS NULL THEN
     RAISE EXCEPTION 'JOB_KEPT_NO_EPA_PREFLIGHT: job_product_epa, _epa_norm or _job_kept_epa is missing';
+  END IF;
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public._capture_invoice_line_rup()'))
+       IS DISTINCT FROM '2b2710acf95efd3d2011aad64571a13d' THEN
+    RAISE EXCEPTION 'JOB_KEPT_NO_EPA_PREFLIGHT: the restricted-use capture body is not the reviewed one (20270314180000)';
+  END IF;
+  PERFORM set_config('crx.kne_capture_meta', (SELECT concat_ws('|', p.prosecdef, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
+                                                FROM pg_proc p WHERE p.oid = 'public._capture_invoice_line_rup()'::regprocedure), true);
+  IF to_regclass('public.invoice_dash_rup_keeps') IS NOT NULL THEN
+    RAISE EXCEPTION 'JOB_KEPT_NO_EPA_PREFLIGHT: invoice_dash_rup_keeps already exists';
   END IF;
   IF to_regprocedure('public._job_kept_no_epa(uuid,uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'JOB_KEPT_NO_EPA_PREFLIGHT: already applied';
@@ -946,6 +961,106 @@ BEGIN
 END;
 $function$;
 
+-- 4. A dash line's restricted-use Yes survives a draft re-save (Sol r3). Private: written and read only by the capture
+-- trigger (SECURITY DEFINER, owner postgres); no app role holds a grant, so the policy only states the intent.
+CREATE TABLE public.invoice_dash_rup_keeps (
+  invoice_id uuid NOT NULL REFERENCES public.invoices(id) ON DELETE CASCADE,
+  product_id uuid NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  epa_registration text,
+  signal_word text,
+  kept_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (invoice_id, product_id)
+);
+ALTER TABLE public.invoice_dash_rup_keeps OWNER TO postgres;
+ALTER TABLE public.invoice_dash_rup_keeps ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.invoice_dash_rup_keeps FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+CREATE POLICY invoice_dash_rup_keeps_admin_read ON public.invoice_dash_rup_keeps FOR SELECT TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'admin' AND pr.is_active));
+
+-- 5. Restricted-use capture (re-emitted from 20270314180000, md5 pinned; only the dash-line keep is new).
+CREATE OR REPLACE FUNCTION public._capture_invoice_line_rup() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+DECLARE
+  v_same_product boolean;
+  v_keep record;
+BEGIN
+  IF NOT public._epa_registrations_seeded() THEN
+    RETURN NULL;  -- before the seed nothing is captured; the seed captures every line that exists
+  END IF;
+  -- B-1b: the per-brand captures, before the per-line early return below. The registration lock first, so no
+  -- registration edit runs between reading the facts and writing them.
+  -- Only while the invoice is open, the same freeze as the brand snapshot: a posted line's captures stay as posted.
+  IF NOT EXISTS (SELECT 1 FROM public.invoices i WHERE i.id = NEW.invoice_id AND i.status NOT IN ('draft', 'unposted')) THEN
+    IF NEW.product_id IS NOT NULL AND jsonb_typeof(NEW.brand_lines) = 'array' AND jsonb_array_length(NEW.brand_lines) > 0 THEN
+      PERFORM public._epa_registration_lock(false);
+      PERFORM public._sync_invoice_line_brand_captures(NEW.id, NEW.product_id, NEW.brand_lines, 'save');
+    ELSE
+      DELETE FROM public.invoice_line_brand_rup_captures WHERE invoice_item_id = NEW.id;
+    END IF;
+  END IF;
+  IF NEW.product_id IS NULL THEN
+    DELETE FROM public.invoice_line_rup_captures WHERE invoice_item_id = NEW.id;
+    RETURN NULL;
+  END IF;
+  -- Kept unless the product changed or the saved number changed. Any change re-captures, a blank number filled in
+  -- included, whether the writer or _fill_invoice_line_epa filled it (Sol r9: the fill can ride a price edit, so the
+  -- trigger fires on every update and compares here). A price, quantity or unit edit keeps the capture.
+  IF TG_OP = 'UPDATE' AND NEW.product_id IS NOT DISTINCT FROM OLD.product_id
+     AND public._normalize_epa_registration(NEW.epa_registration)
+         IS NOT DISTINCT FROM public._normalize_epa_registration(OLD.epa_registration)
+     AND EXISTS (SELECT 1 FROM public.invoice_line_rup_captures c WHERE c.invoice_item_id = NEW.id) THEN
+    RETURN NULL;
+  END IF;
+  v_same_product := TG_OP = 'UPDATE' AND NEW.product_id IS NOT DISTINCT FROM OLD.product_id;
+  PERFORM public._epa_registration_lock(false);
+  -- #2457 (Sol r3): a dash line (its job kept the product with no number) has no number to re-read, and a draft re-save
+  -- writes every line again under a new id. A Yes this invoice once captured for the product's dash line is kept, with
+  -- the registration and signal word it named, so a re-save never drops a restricted-use sale (a Yes always wins).
+  IF public._normalize_epa_registration(NEW.epa_registration) = chr(8212) THEN
+    SELECT k.epa_registration, k.signal_word INTO v_keep FROM public.invoice_dash_rup_keeps k
+     WHERE k.invoice_id = NEW.invoice_id AND k.product_id = NEW.product_id;
+    IF FOUND THEN
+      INSERT INTO public.invoice_line_rup_captures AS c (invoice_item_id, epa_registration, rup_status, signal_word, source)
+      VALUES (NEW.id, v_keep.epa_registration, 'yes', v_keep.signal_word, 'save')
+      ON CONFLICT (invoice_item_id) DO UPDATE
+        SET epa_registration = EXCLUDED.epa_registration, rup_status = 'yes',
+            signal_word = EXCLUDED.signal_word, source = EXCLUDED.source, captured_at = now();
+      RETURN NULL;
+    END IF;
+  END IF;
+  INSERT INTO public.invoice_line_rup_captures AS c (invoice_item_id, epa_registration, rup_status, signal_word, source)
+  -- #2341: a line of an invoice made from a job that carries the number the job kept for its product (as Create
+  -- Invoice writes it) records that number (k.n), with that registration's signal word, and Yes when that
+  -- registration says Yes. Any other line (an added line under the current number, say) is captured exactly as before.
+  -- Q1 (Mason, 2026-11-26): an invoice made from a blend ticket finds its job through the ticket.
+  SELECT NEW.id, COALESCE(k.n, f.epa_registration),
+         CASE WHEN EXISTS (SELECT 1 FROM public.epa_registrations r WHERE r.epa_registration = k.n AND r.rup_status = 'yes')
+              THEN 'yes' ELSE f.rup_status END,
+         CASE WHEN k.n IS NULL THEN f.signal_word
+              ELSE COALESCE((SELECT r.signal_word FROM public.epa_registrations r WHERE r.epa_registration = k.n),
+                            (SELECT p.signal_word FROM public.products p WHERE p.id = NEW.product_id)) END,
+         'save'
+    FROM public._invoice_line_rup_facts(NEW.product_id, NEW.epa_registration) f
+   CROSS JOIN LATERAL (SELECT public._normalize_epa_registration(public._job_kept_epa(
+           (SELECT COALESCE(i.job_id, bt.job_id) FROM public.invoices i LEFT JOIN public.blend_tickets bt ON bt.id = i.blend_ticket_id
+             WHERE i.id = NEW.invoice_id), NEW.product_id)) AS kn) kk
+   CROSS JOIN LATERAL (SELECT CASE WHEN kk.kn = public._normalize_epa_registration(NEW.epa_registration) THEN kk.kn END AS n) k
+  ON CONFLICT (invoice_item_id) DO UPDATE
+    SET epa_registration = EXCLUDED.epa_registration,
+        -- a Yes always wins (Mason, 2026-11-10): a re-capture on the same product never turns a Yes back
+        rup_status = CASE WHEN v_same_product AND c.rup_status = 'yes' THEN 'yes' ELSE EXCLUDED.rup_status END,
+        signal_word = EXCLUDED.signal_word, source = EXCLUDED.source, captured_at = now();
+  -- #2457 (Sol r3): remember a dash line's Yes for this invoice and product (the first one stays).
+  IF public._normalize_epa_registration(NEW.epa_registration) = chr(8212) THEN
+    INSERT INTO public.invoice_dash_rup_keeps (invoice_id, product_id, epa_registration, signal_word)
+    SELECT NEW.invoice_id, NEW.product_id, c.epa_registration, c.signal_word
+      FROM public.invoice_line_rup_captures c WHERE c.invoice_item_id = NEW.id AND c.rup_status = 'yes'
+    ON CONFLICT (invoice_id, product_id) DO NOTHING;
+  END IF;
+  RETURN NULL;
+END;
+$function$;
+
 DO $postflight$
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
@@ -964,6 +1079,19 @@ BEGIN
                              AND p.proacl = ARRAY['postgres=X/postgres']::aclitem[]
                         FROM pg_proc p WHERE p.oid = 'public._job_kept_no_epa(uuid,uuid)'::regprocedure), false) THEN
     RAISE EXCEPTION 'JOB_KEPT_NO_EPA_POSTFLIGHT: an owner, setting or grant changed';
+  END IF;
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public._capture_invoice_line_rup()'::regprocedure)
+       IS DISTINCT FROM '4eb6ce59af07b638ca087bdbee2e07ee'
+     OR (SELECT concat_ws('|', p.prosecdef, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
+           FROM pg_proc p WHERE p.oid = 'public._capture_invoice_line_rup()'::regprocedure)
+        IS DISTINCT FROM current_setting('crx.kne_capture_meta', true) THEN
+    RAISE EXCEPTION 'JOB_KEPT_NO_EPA_POSTFLIGHT: the restricted-use capture is not this file''s body, or its owner, settings or grants changed';
+  END IF;
+  IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.invoice_dash_rup_keeps'::regclass)
+     OR has_table_privilege('authenticated', 'public.invoice_dash_rup_keeps', 'SELECT,INSERT,UPDATE,DELETE')
+     OR has_table_privilege('anon', 'public.invoice_dash_rup_keeps', 'SELECT,INSERT,UPDATE,DELETE')
+     OR has_table_privilege('service_role', 'public.invoice_dash_rup_keeps', 'SELECT,INSERT,UPDATE,DELETE') THEN
+    RAISE EXCEPTION 'JOB_KEPT_NO_EPA_POSTFLIGHT: invoice_dash_rup_keeps must have row security on and no API grant';
   END IF;
 END;
 $postflight$;

@@ -4,4 +4,4 @@
 **Why:** Sales reps can cover each other's work and enter claims for admin review.
 **What this implies:** Keep the salesperson's page access subject to the existing individual page deny list. The database creates pending claims and keeps claim transitions with admins.
 
-The database restriction and guide update are in #2632. Apply them in the target environment before opening the sales-rep page there.
+Before opening the sales-rep page in any environment, verify both database changes have been applied. #2632 requires the checked functions for creating claims and changing their status. #2706 (`20270416010000_validate_rebate_claim_links.sql`) enforces billed-customer eligibility and the individual Rebates page restriction in the database.

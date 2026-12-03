@@ -328,6 +328,14 @@ for (const command of [
   `gh pr comment 1 --body "a\\" & gh pr merge 999999 --admin & echo \\""`,
   `gh pr comment 1 --body "x; gh pr merge 999999 --admin`,
   `echo "note; harmless" ; gh pr merge 999999 --admin`,
+  // No separator before the merge: the substitution itself runs it (Luna, 2026-12-03).
+  `gh pr comment 1 --body "$(gh pr merge 999999 --admin)"`,
+  "gh pr comment 1 --body \"`gh pr merge 999999 --admin`\"",
+  `echo (gh pr merge 999999 --admin)`,
+  `cat <(gh pr merge 999999 --admin)`,
+  `echo x >(gh pr merge 999999 --admin)`,
+  `case x in x) gh pr merge 999999 --admin;; esac`,
+  `( gh pr merge 999999 --admin )`,
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   ok(r.decision?.permissionDecision === "deny", `a real merge next to quoted text still refuses: ${command}`);

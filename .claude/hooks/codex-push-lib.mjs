@@ -1892,14 +1892,16 @@ export function solProofMissReason(proofs, { headSha, prCommits = new Set(), now
       "(a review of a commit that is no longer on the branch, for example after a force-push, does not count).";
   }
   const atHead = mine.filter((d) => String(d.head_sha).toLowerCase() === head);
-  const pool = atHead.length ? atHead : mine;
+  // The newest review speaks for the head: a fresh failed review outranks an older clean one.
+  const time = (d) => Date.parse(d.timestamp || "") || 0;
+  const pool = (atHead.length ? atHead : mine).slice().sort((a, b) => time(b) - time(a));
   const where = atHead.length ? `this head ${short(head)}` : `earlier commit ${short(pool[0].head_sha)}`;
-  const clean = pool.filter((d) => String(d.verdict || "") === "clean");
-  if (!clean.length) {
-    return `REVIEW FAILED: Sol's review of ${where} came back "${String(pool[0].verdict || "no verdict")}", not clean. ` +
+  const newest = pool[0];
+  if (String(newest.verdict || "") !== "clean") {
+    return `REVIEW FAILED: Sol's latest review of ${where} came back "${String(newest.verdict || "no verdict")}", not clean. ` +
       "Fix its findings, push, and run the review again.";
   }
-  if (!clean.some((d) => proofAgeOk(d.timestamp, nowMs, SOL_PROOF_MAX_AGE_MS))) {
+  if (!proofAgeOk(newest.timestamp, nowMs, SOL_PROOF_MAX_AGE_MS)) {
     return `EXPIRED: Sol's clean review of ${where} is more than 24 hours old. Run the review again on the current head.`;
   }
   if (!atHead.length) {
@@ -1907,8 +1909,10 @@ export function solProofMissReason(proofs, { headSha, prCommits = new Set(), now
       "(a later commit touches a Sol-listed file, or the base it was reviewed against no longer matches). " +
       "Run the review on the current head, or --carry-forward if the head only merged a newer base.";
   }
-  return `WRONG BASE: Sol's clean review of ${where} was made against a base that is not this pull request's ` +
-    "merge base now (or for a different target branch). Merge the PR's base into the branch and run the review again.";
+  // The gate's other checks (base, effort, carry record, owner acceptance) are not re-derived here.
+  return `NOT ACCEPTED: Sol's clean, fresh review of ${where} failed the merge gate's other checks: most often its base ` +
+    "is no longer this pull request's base, or it ran at the wrong model or effort, or its carry or owner-acceptance " +
+    "record does not match. Run the review again on the current head with the pinned script.";
 }
 
 // The full review at the root of a carry chain must name a real head and base,
@@ -2416,10 +2420,11 @@ function sameMergeRequest(a, b) {
 // shell runs as a single command. It also cost a real duplicate: it re-parsed a
 // chained merge as one more merge and fired the Codex advisory a third time for
 // `gh pr merge 123 --squash && gh pr merge 456 --squash`.
-function segmentOneReading(text, { honorQuotes, honorEscapes, plainDoubleQuotes = false }) {
+function segmentOneReading(text, { honorQuotes, honorEscapes, plainDoubleQuotes = false, splitSubshells = false }) {
   const segments = [];
   let current = "";
   let quote = "";
+  let subshellDepth = 0;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
     // Naive reading only: a closed "…" holding no `$(` or backtick is plain data
@@ -2474,6 +2479,19 @@ function segmentOneReading(text, { honorQuotes, honorEscapes, plainDoubleQuotes 
         continue;
       }
     }
+    // Subshell reading only: `$(…)`, a backtick or a bare `(…)` runs its contents as
+    // a command, even inside double quotes, so its start and end are separators too.
+    // A `(` glued to a word (`resolveReviewThread(`) is data, and `)` only closes one we opened.
+    if (splitSubshells) {
+      const opens = char === "(" && (current.endsWith("$") || /(^|[\s;&|(<>])$/.test(current));
+      if (opens || char === "`" || (char === ")" && subshellDepth > 0)) {
+        if (opens) { subshellDepth += 1; if (current.endsWith("$")) current = current.slice(0, -1); }
+        if (char === ")") subshellDepth -= 1;
+        segments.push(current);
+        current = "";
+        continue;
+      }
+    }
     if (char === ";" || char === "\n") { segments.push(current); current = ""; continue; }
     if (char === "\r" && text[index + 1] === "\n") { segments.push(current); current = ""; index += 1; continue; }
     current += char;
@@ -2500,6 +2518,8 @@ export function splitCommandSegments(command) {
   for (const segment of [
     ...segmentOneReading(text, { honorQuotes: true, honorEscapes: true }),
     ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false, plainDoubleQuotes: true }),
+    // `--body "$(gh pr merge 9 --admin)"` runs the merge with no separator before it.
+    ...segmentOneReading(text, { honorQuotes: false, honorEscapes: false, plainDoubleQuotes: true, splitSubshells: true }),
     ...(powershellText === text ? [] : segmentOneReading(powershellText, { honorQuotes: true, honorEscapes: true })),
   ]) {
     if (!segment || seen.has(segment)) continue;

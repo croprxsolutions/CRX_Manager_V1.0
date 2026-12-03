@@ -2695,8 +2695,12 @@ assert.equal(pushDestinationToken("git push"), null);
   assert.match(why([at(head, { verdict: "blockers" })]), /^REVIEW FAILED.*"blockers"/, "failed review at the head");
   assert.match(why([at(head, { timestamp: new Date(now - SOL_PROOF_MAX_AGE_MS - 1000).toISOString() })]), /^EXPIRED/, "stale clean proof");
   assert.match(why([at(earlier)]), /^WRONG COMMIT.*222222222222/, "clean proof of an earlier commit that did not carry");
-  assert.match(why([at(head)]), /^WRONG BASE/, "clean, fresh exact-head proof that still did not count");
+  assert.match(why([at(head)]), /^NOT ACCEPTED/, "clean, fresh exact-head proof refused by another check is not blamed on one cause");
+  assert.match(why([at(head, { reasoning_effort: "low" })]), /^NOT ACCEPTED/, "wrong effort is not called a wrong base");
   assert.match(why([at(earlier), at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "the exact head's own proof is described first");
+  const old = new Date(now - SOL_PROOF_MAX_AGE_MS - 1000).toISOString();
+  assert.match(why([at(head, { timestamp: old }), at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "a fresh failed review outranks an expired clean one");
+  assert.match(why([at(head, { verdict: "blockers", timestamp: old }), at(head)]), /^NOT ACCEPTED/, "a newer clean review outranks an older failed one");
 }
 
 console.log("OK - codex push shared library checks passed.");

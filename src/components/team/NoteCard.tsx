@@ -70,7 +70,8 @@ export default function NoteCard({
   onClick,
 }: NoteCardProps) {
   const daysOverdue = note.due_date ? daysSinceBusinessDate(note.due_date) : 0;
-  const overdue = !note.is_completed && daysOverdue > 0;
+  // Announcements expire after their date instead of going overdue (Mason, 2026-12-02, #2715).
+  const overdue = note.note_type !== 'announcement' && !note.is_completed && daysOverdue > 0;
 
   return (
     <div
@@ -111,7 +112,7 @@ export default function NoteCard({
                 Overdue {daysOverdue}d
               </Badge>
             )}
-            {!note.is_completed && note.due_date && !overdue && daysOverdue >= -2 && (
+            {!note.is_completed && note.due_date && !overdue && daysOverdue >= -2 && daysOverdue <= 0 && (
               <Badge variant="warning">{daysOverdue === 0 ? 'Due today' : 'Due soon'}</Badge>
             )}
           </div>

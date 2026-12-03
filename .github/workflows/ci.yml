@@ -340,8 +340,8 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      - name: CodeRabbit final-review gate regression tests
-        run: node .github/scripts/coderabbit-final-review.test.cjs
+      - name: CodeRabbit settings pin (no automatic reviews)
+        run: node .github/scripts/coderabbit-config.test.cjs
 
       - name: Cache node_modules
         if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}

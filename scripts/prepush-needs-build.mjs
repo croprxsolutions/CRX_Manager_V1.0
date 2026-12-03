@@ -3,7 +3,7 @@
 // Reads git's pre-push ref lines on stdin and prints "build" or "skip". Any doubt
 // prints "build", so a broken diff never skips the check. With --map it asks the same
 // about the workflow map generator's inputs and prints "check" or "skip"; --pins asks it about migration
-// SQL and records; --freshness asks it about migration SQL alone; --registry asks it about the schema registry and migration records. With --edge-tests it lists the vitest
+// SQL and records; --freshness asks it about migration SQL alone (--freshness-files lists those files); --registry asks it about the schema registry and migration records. With --edge-tests it lists the vitest
 // files that read a changed Edge Function folder's source. With --all-deletes it prints "deletes" when every
 // pushed ref is a branch or tag delete (no commits leave the machine), else "push". CI builds every PR either way
 // (2026-11-03 retro: three scripts/docs pushes spent ~13 minutes rebuilding the app).
@@ -122,6 +122,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && pro
       console.log(edgeSourceTests(paths, vitestFiles()).join('\n'));
     }
   } catch { /* nothing to run */ }
+} else if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv.includes('--freshness-files')) {
+  // The pushed migration files, one per line, for check-doc-drift --freshness-only. Prints nothing
+  // when unknown, which that check treats as "enforce" (fail closed).
+  try { console.log(changedPaths(readFileSync(0, 'utf8')).filter((f) => needsFreshnessCheck([f])).join('\n')); } catch { /* unknown */ }
 } else if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const mode = ['--map', '--pins', '--freshness', '--registry'].find((flag) => process.argv.includes(flag));
   const check = Boolean(mode);

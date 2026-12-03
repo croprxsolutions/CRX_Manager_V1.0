@@ -1,0 +1,5 @@
+## 2026-11-30 — Batch blend-ticket application record with no load: warn, don't block (#2769)
+
+**Decision (Mason, 2026-11-30, orchestrator chat, relayed to the #2769 session):** "B, warn now" for Sol round 4's HIGH on #2769. On a batch-path job, filing an application record from a blend ticket still saves and still takes no stock (contract S19), but when no field load has been confirmed for that job yet, the Blend Ticket screen shows a warning that no stock has come out, and the record's activity entry says so. Mason approved up to 8 Sol rounds per session tonight (relayed by the merge captain), which covers Sol round 5 and later for #2769.
+**Why:** a paper ticket can arrive before the mixer enters the load. Blocking it would stop a legal record, while saying nothing could leave inventory too high. A warning matches the field-workflow rule (flags and notes, not blocks).
+**What this forbids/implies:** never refuse the record for a missing load. The 2.5/2.7 field-review close should also flag a batch job with an application record but no load.

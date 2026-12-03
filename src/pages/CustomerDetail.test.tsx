@@ -1359,12 +1359,8 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Log Call' }));
   }
 
-  /**
-   * The modal toasts, then calls `onLogged`, then closes — all synchronously. Once
-   * the toast has landed the stale refresh has already been fired.
-   */
-  async function waitForTheRefreshToFire() {
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Interaction logged'));
+  async function waitForPreviousCustomerSave() {
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Interaction logged for Original Farm'));
   }
 
   beforeEach(() => {
@@ -1380,11 +1376,9 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     vi.unstubAllGlobals();
   });
 
-  it('refuses a timeline refresh fired for the customer the operator has already left', async () => {
-    // `onLogged` was captured while customer 1 was open and runs only after the
-    // save RPC answers. Firing it mints the newest sequence while still naming
-    // customer 1, so a sequence-only guard reports "current" and installs customer
-    // 1's timeline under customer 2's name.
+  it('keeps the current timeline when a save for the previous customer completes', async () => {
+    // A detached save can confirm the original call. Its old timeline must
+    // never be installed under the customer the rep opened afterward.
     const savedInteraction = openGate();
     installTables(async (customerId) => ({
       data: timelineRow(customerId === 'customer-1' ? 'Original Farm timeline entry' : 'Second Farm timeline entry'),
@@ -1407,7 +1401,7 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     expect(await screen.findByText('Second Farm timeline entry')).toBeInTheDocument();
 
     savedInteraction.open();
-    await waitForTheRefreshToFire();
+    await waitForPreviousCustomerSave();
     await waitFor(() => expect(screen.getByText('Second Farm timeline entry')).toBeInTheDocument());
     expect(screen.queryByText('Original Farm timeline entry')).not.toBeInTheDocument();
   });
@@ -1458,12 +1452,9 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     expect(screen.queryByText('Loading timeline...')).not.toBeInTheDocument();
   });
 
-  it('does not let the refused refresh strand the open customer behind a spinner', async () => {
-    // Why the refusal happens BEFORE the call takes a sequence number. Refusing it
-    // afterwards still burns a sequence, which invalidates the load that
-    // legitimately belongs to the customer now on screen; that load then returns
-    // having installed no rows AND without clearing tabLoading, so the tab spins
-    // for good.
+  it('keeps the open customer timeline loading when the previous customer save finishes first', async () => {
+    // Completing the old save must not invalidate the already-started read
+    // for the customer now on screen.
     const savedInteraction = openGate();
     const secondCustomerTimeline = openGate();
     installTables(async (customerId) => {
@@ -1485,9 +1476,9 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     fireEvent.click(screen.getByRole('button', { name: 'Jump to customer 2' }));
     await screen.findByText('Loading timeline...');
 
-    // The stale refresh for customer 1 fires while customer 2's own load is open.
+    // The save for customer 1 returns while customer 2's read is still pending.
     savedInteraction.open();
-    await waitForTheRefreshToFire();
+    await waitForPreviousCustomerSave();
     secondCustomerTimeline.open();
 
     expect(await screen.findByText('Second Farm timeline entry')).toBeInTheDocument();

@@ -41,6 +41,8 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       children,
       className = '',
       disabled,
+      // A plain button by default: inside a form (or a dialog rendered in one) it must not submit unless asked to.
+      type = 'button',
       ...props
     },
     ref
@@ -48,6 +50,7 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     return (
       <button
         ref={ref}
+        type={type}
         disabled={disabled || loading}
         className={`
           inline-flex items-center justify-center font-medium rounded-lg

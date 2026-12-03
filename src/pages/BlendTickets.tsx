@@ -37,6 +37,8 @@ import type { BlendTicket, Customer } from '../types';
 
 type QuickFilter = 'needsReview' | 'lowConfidence' | 'duplicates';
 
+const getTicketId = (ticket: BlendTicket) => ticket.id;
+
 function matchesSearch(ticket: BlendTicket, query: string) {
   return !query || [
     ticket.ticket_number,
@@ -56,9 +58,11 @@ export function BlendTickets() {
   const [tickets, setTickets] = useState<BlendTicket[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [uploaderLookupFailed, setUploaderLookupFailed] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
   const [showManualCreate, setShowManualCreate] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [resultAnnouncement, setResultAnnouncement] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [reviewFilter, setReviewFilter] = useState<string>('all');
@@ -132,16 +136,23 @@ export function BlendTickets() {
         ...ticketRows.map((t) => t.salesman_id),
       ].filter(Boolean) as string[])];
       const profMap: Record<string, { id: string; full_name: string }> = {};
+      let profileLookupFailed = false;
       if (profIds.length > 0) {
-        const { data: profRows } = await fetchAllRowsForIds(profIds, (idChunk, from, to) => supabase
-          .from('profile_public_view')
-          .select('id, full_name', { count: 'exact' })
-          .in('id', idChunk)
-          .order('id')
-          .range(from, to));
-        ((profRows || []) as { id: string; full_name: string }[]).forEach((p) => {
-          profMap[p.id] = p;
-        });
+        try {
+          const { data: profRows, error } = await fetchAllRowsForIds(profIds, (idChunk, from, to) => supabase
+            .from('profile_public_view')
+            .select('id, full_name', { count: 'exact' })
+            .in('id', idChunk)
+            .order('id')
+            .range(from, to));
+          if (error) throw error;
+          ((profRows || []) as { id: string; full_name: string }[]).forEach((p) => {
+            profMap[p.id] = p;
+          });
+        } catch (error) {
+          profileLookupFailed = true;
+          Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_blend_ticket_profiles' } });
+        }
       }
       const enriched: BlendTicket[] = ticketRows.map((t) => ({
         ...t,
@@ -153,6 +164,7 @@ export function BlendTickets() {
       if (seq !== fetchSeq.current) return;
       setTickets(enriched);
       setCustomers((customersResult.data || []) as Customer[]);
+      setUploaderLookupFailed(profileLookupFailed);
       setLoadState('ready');
     } catch (error) {
       if (seq !== fetchSeq.current) return;
@@ -190,6 +202,13 @@ export function BlendTickets() {
     (paymentFilter === 'all' || ticket.payment_status === paymentFilter)
   ), [quickFilter, queues, tickets, query, statusFilter, reviewFilter, paymentFilter]);
 
+  const resultCountText = `Showing ${filteredTickets.length} of ${tickets.length} tickets`;
+  useEffect(() => {
+    if (loadState !== 'ready' || showUpload || showManualCreate) return;
+    const timeout = window.setTimeout(() => setResultAnnouncement(resultCountText), 300);
+    return () => window.clearTimeout(timeout);
+  }, [searchTerm, resultCountText, loadState, showUpload, showManualCreate]);
+
   function resetFilters(next: QuickFilter | null = null) {
     setSearchTerm('');
     setStatusFilter('all');
@@ -204,11 +223,12 @@ export function BlendTickets() {
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
     useRowSelection({
       data: filteredTickets,
-      getId: (t) => t.id,
+      getId: getTicketId,
+      pruneTo: tickets,
     });
 
   const checkboxCol = useMemo(
-    () => createCheckboxColumn<BlendTicket>(selected, toggleSelect, (t) => t.id, undefined, {
+    () => createCheckboxColumn<BlendTicket>(selected, toggleSelect, getTicketId, undefined, {
       getLabel: (t) => `Select ticket ${t.ticket_number}`,
     }),
     [selected, toggleSelect]
@@ -292,12 +312,29 @@ export function BlendTickets() {
 
       const result = await supabase
         .from('blend_tickets')
-        .update({ deleted_at: new Date().toISOString() })
+        .update({ deleted_at: new Date().toISOString() }, { count: 'exact' })
         .in('id', ids)
         .select();
-      checkMutationResult(result, 'Delete blend tickets');
-      toast('success', `Deleted ${ids.length} ticket(s)`);
-      clearSelection();
+      const deleted = result.count ?? result.data?.length;
+      const partialMessage = deleted === undefined ? null :
+        `Deleted ${deleted} of ${ids.length}; ${ids.length - deleted} could not be deleted`;
+      try {
+        checkMutationResult(result, 'Delete blend tickets');
+      } catch (error) {
+        if (result.error || deleted !== 0 || !partialMessage) throw error;
+        toast('error', partialMessage);
+        return;
+      }
+      if (deleted !== ids.length && partialMessage) {
+        toast('warning', partialMessage);
+        // Remove confirmed rows now. The refreshed list also prunes selection if
+        // the server capped the number of IDs returned by the update.
+        const deletedIds = new Set(result.data?.map(ticket => ticket.id));
+        setTickets(current => current.filter(ticket => !deletedIds.has(ticket.id)));
+      } else {
+        toast('success', `Deleted ${deleted} ticket(s)`);
+        clearSelection();
+      }
       loadData();
     } catch (err) {
       toast('error', sanitizeError(err));
@@ -556,7 +593,9 @@ export function BlendTickets() {
       key: 'uploaded_by',
       header: 'Uploaded By',
       render: (ticket: BlendTicket) => (
-        <span className="text-sm">{ticket.uploader?.full_name || '-'}</span>
+        <span className="text-sm">
+          {ticket.uploaded_by && uploaderLookupFailed ? 'Uploader name could not be loaded' : ticket.uploader?.full_name || '-'}
+        </span>
       ),
     },
   ];
@@ -761,9 +800,8 @@ export function BlendTickets() {
               </button>
             )}
           </div>
-          <p className="text-sm text-secondary" role="status">
-            Showing {filteredTickets.length} of {tickets.length} tickets
-          </p>
+          <p className="text-sm text-secondary" aria-hidden="true">{resultCountText}</p>
+          <p className="sr-only" role="status">{resultAnnouncement}</p>
         </div>
 
         {filteredTickets.length === 0 ? (

@@ -1,5 +1,7 @@
 # Better Product Labels — Specimen Labels, SDS Links & Accurate Weights (PLAN)
 
+**Status (2026-12-02):** BUILT in part — per-brand manufacturer document links `20270306170000_brand_document_links` (#2507) and the Product Detail labels and SDS (#2564) are live/released; the liquid weight review `20270312233100_enable_liquid_density_review` is live. Later weight rechecks (#2689) are released too. The text below is the original plan.
+
 Status: approved direction, not built. Owner sign-off on the lean scope: Mason, 2026-11-24.
 Live doc: https://claude.ai/artifact/F1GUASLMivxwAEzN9bdsLB (rev 36). This file is the build copy.
 

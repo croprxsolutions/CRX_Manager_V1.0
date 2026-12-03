@@ -17,18 +17,18 @@
 // the exact same shell commands and used to skip every one of these checks).
 
 import { readFileSync } from "node:fs";
-import { checkCommandDeep, checkMigrationModify, checkAskDeep } from "./bash-safety-lib.mjs";
+import { checkCommandDeep, checkMigrationModify, checkAskDeep, codexExecStdinWarning } from "./bash-safety-lib.mjs";
 import { literalReadOnlySearch } from "./read-only-search-lib.mjs";
 import { commandWithoutTextHeredocs } from "./codex-push-lib.mjs";
 
-function out(decision, reason) {
+function out(decision, reason, systemMessage) {
   const payload = decision === "block"
     ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }
     : decision === "ask"
       ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } }
       // No objection prints nothing ("allow" would pre-approve the call and skip the
-      // normal permission prompt).
-      : null;
+      // normal permission prompt); an advisory rides along as a systemMessage only.
+      : systemMessage ? { systemMessage } : null;
   if (payload) process.stdout.write(JSON.stringify(payload));
   process.exit(0);
 }
@@ -60,6 +60,8 @@ try {
 
   const askReason = checkAskDeep(cmd, cwd);
   if (askReason) out("ask", askReason);
+
+  out("allow", null, codexExecStdinWarning(cmd));
 } catch (err) {
   // FAIL-OPEN, but loud: a broken hook must never brick the session.
   process.stderr.write(`bash-safety.mjs internal error (allowing): ${err && err.message ? err.message : err}\n`);

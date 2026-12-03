@@ -39,6 +39,7 @@ import {
   fieldDirectionsUrl,
   fmtNum,
 } from './applicatorSheetData';
+import { formatRatePerAcre } from './chemicalApplicationReportData';
 
 /** Format a YYYY-MM-DD as a local date string (no timezone shift). */
 function fmtDate(d: string): string {
@@ -260,7 +261,7 @@ function drawSheet(
     margin: { left: margin, right: margin },
     head: [chemHead],
     body: data.products.map((p) => {
-      const rate = p.rate_per_acre != null ? `${fmtNum(p.rate_per_acre)} ${p.rate_unit || ''}/ac`.trim() : '—';
+      const rate = p.rate_per_acre != null ? formatRatePerAcre(p.rate_per_acre, p.rate_unit) : '—';
       const row: string[] = [p.product_name, p.epa_registration?.trim() || '—', rate];
       if (theme.enhanced && theme.columns.total_applied) {
         // Label the Total Applied magnitude with its OWN measure unit (total_unit),

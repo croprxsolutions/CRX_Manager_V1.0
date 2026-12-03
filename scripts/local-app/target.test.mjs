@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -808,11 +809,62 @@ it('manual reservation clears with a notice only after the stack is observed sto
   assert.match(notice.mock.calls[0].arguments[0], /Cleared a stale manual walkthrough reservation/);
 });
 
+it('a watcher that lost track rechecks the checkout instead of refusing outright', async (t) => {
+  const loseTrack = [(listener) => listener('rename', null), (_, emitter) => emitter.emit('error', new Error('overflow'))];
+  for (const [index, lose] of loseTrack.entries()) {
+    const root = scratch(t);
+    const git = (args) => execFileSync('git', args, { cwd: root });
+    const write = (file, value) => writeFileSync(path.join(root, file), value);
+    git(['init', '--quiet']);
+    git(['config', 'core.autocrlf', 'false']);
+    write('.gitignore', 'out/\n');
+    write('tracked', 'original\n');
+    write('gone', 'deleted before the test\n');
+    mkdirSync(path.join(root, 'src'));
+    write('src/kept', 'kept\n');
+    git(['add', '.']);
+    git(['-c', 'user.name=CRX', '-c', 'user.email=crx@example.invalid', 'commit', '--quiet', '-m', 'fixture']);
+    write('untracked', 'draft\n');
+    rmSync(path.join(root, 'gone'));
+    mkdirSync(path.join(root, 'out'));
+    await wait(20); // fixture writes land in an earlier timestamp tick than the watch
+    const start = () => {
+      let listener;
+      const emitter = Object.assign(new EventEmitter(), { close() {} });
+      const monitor = watchCheckout(root, () => new Set(), git, (_, __, onChange) => { listener = onChange; return emitter; });
+      lose(listener, emitter);
+      return monitor;
+    };
+    const before = checkoutRevision(root, git);
+    write('out/generated', 'ignored output\n');
+    start().assertUnchanged(before);
+    const changed = /checkout changed during the browser test/;
+    if (index === 0) {
+      let monitor = start();
+      write('tracked', 'edited\n');
+      assert.throws(() => monitor.assertUnchanged(before), changed);
+      write('tracked', 'original\n');
+      assert.throws(() => monitor.assertUnchanged(before), changed, 'an edit restored to the same bytes');
+      monitor = start();
+      write('src/transient', 'added then removed\n');
+      rmSync(path.join(root, 'src/transient'));
+      assert.throws(() => monitor.assertUnchanged(before), changed, 'a file added then removed');
+      monitor = start();
+      rmSync(path.join(root, 'untracked'));
+      assert.throws(() => monitor.assertUnchanged(before), changed);
+    } else {
+      const monitor = start();
+      write('tracked', 'edited\n');
+      assert.throws(() => monitor.assertUnchanged(before), changed);
+    }
+  }
+});
+
 it('watcher rejects a file edit that is restored before the final snapshot', async (t) => {
   const root = scratch(t);
   const source = path.join(root, 'source');
   writeFileSync(source, 'before');
-  const monitor = watchCheckout(root, (paths) => new Set(paths.filter((file) => file === 'ignored')));
+  const monitor = watchCheckout(root, (paths) => new Set(paths.filter((file) => file === 'ignored')), () => Buffer.alloc(0));
   t.after(() => monitor.close());
   writeFileSync(path.join(root, 'ignored'), 'generated output');
   writeFileSync(source, 'changed');

@@ -9,6 +9,7 @@ import Input from '../ui/Input';
 import Button from '../ui/Button';
 import type { LinkedEntityType, NoteType, NotePriority, Profile } from '../../types';
 import { toSentryError } from '../../lib/sentryError';
+import { createTeamNote, TEAM_NOTES_CHANGED_EVENT, type TeamNotesChanged } from './saveTeamNote';
 
 interface QuickTaskModalProps {
   open: boolean;
@@ -32,34 +33,6 @@ const entityDisplayNames: Record<LinkedEntityType, string> = {
   invoice: 'Invoice',
   product: 'Product',
 };
-
-type TaskFields = {
-  title: string;
-  content: string | null;
-  note_type: NoteType;
-  priority: NotePriority;
-  assigned_to: string | null;
-  due_date: string | null;
-  created_by: string;
-  linked_entity_type: LinkedEntityType;
-  linked_entity_id: string;
-};
-
-async function saveQuickTask(fields: TaskFields, callbackId: string | null) {
-  const input: TaskFields & { id?: string } = callbackId ? { id: callbackId, ...fields } : fields;
-  const { error } = await supabase.from('team_notes').insert(input);
-  if (!error) return true;
-  if (!callbackId || error.code !== '23505') throw error;
-
-  // A lost save response can leave this same callback in Team Board already.
-  const prior = await supabase.from('team_notes')
-    .select('title, content, note_type, priority, assigned_to, due_date, created_by, linked_entity_type, linked_entity_id, deleted_at')
-    .eq('id', callbackId).eq('created_by', fields.created_by).maybeSingle();
-  if (prior.error || !prior.data) throw prior.error ?? error;
-  if (prior.data.deleted_at) throw new Error('This callback was saved and then deleted on Team Board. Close this form to schedule a new one.');
-  const saved = prior.data;
-  return Object.keys(fields).every((key) => saved[key as keyof TaskFields] === fields[key as keyof TaskFields]);
-}
 
 export default function QuickTaskModal({
   open,
@@ -86,11 +59,11 @@ export default function QuickTaskModal({
   const [assigneeStatus, setAssigneeStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [assigneeRetry, setAssigneeRetry] = useState(0);
   const [saving, setSaving] = useState(false);
-  const callbackIdRef = useRef<string | null>(null);
+  const noteIdRef = useRef<string | null>(null);
   const waitingForAssignee = callbackOnly && !!assignedTo && assigneeStatus !== 'ready';
   const callbackAssigneeUnavailable = callbackOnly && !!assignedTo && !profiles.some((person) => person.id === assignedTo);
 
-  useEffect(() => { callbackIdRef.current = null; }, [open, entityId]);
+  useEffect(() => { noteIdRef.current = null; }, [open, entityId]);
 
   // Reset form when modal opens with new prefill values
   useEffect(() => {
@@ -142,8 +115,9 @@ export default function QuickTaskModal({
 
     setSaving(true);
     try {
-      if (callbackOnly && !callbackIdRef.current) callbackIdRef.current = crypto.randomUUID();
-      const matches = await saveQuickTask({
+      // One id per opened form: a retried save cannot create a second task (#2714).
+      noteIdRef.current ??= crypto.randomUUID();
+      const matches = await createTeamNote(noteIdRef.current, {
         title: title.trim(),
         content: content.trim() || null,
         note_type: callbackOnly ? 'todo' : noteType,
@@ -153,11 +127,12 @@ export default function QuickTaskModal({
         created_by: profile.id,
         linked_entity_type: entityType,
         linked_entity_id: entityId,
-      }, callbackOnly ? callbackIdRef.current : null);
+      });
 
       onCreated?.();
+      window.dispatchEvent(new CustomEvent<TeamNotesChanged>(TEAM_NOTES_CHANGED_EVENT, { detail: { entityType, entityId } }));
       if (matches) toast('success', callbackOnly ? 'Callback saved' : 'Task created successfully');
-      else toast('error', 'The earlier callback was already saved. Open it on Team Board to make changes.');
+      else toast('error', `The earlier ${callbackOnly ? 'callback' : 'task'} was already saved. Open it on Team Board to make changes.`);
       onClose(true);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'QuickTaskModal.handleSave' } });

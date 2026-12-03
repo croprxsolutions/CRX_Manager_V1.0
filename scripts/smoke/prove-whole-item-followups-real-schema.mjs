@@ -498,10 +498,14 @@ function rollbackCases(pins) {
   for (const [name, val] of Object.entries(pins.after)) assert.ok(rev.includes(`'${val}'`), `the reverse script pins the new ${name} body`);
   for (const [name, val] of Object.entries(pins.before)) assert.ok(rev.includes(`'${val}'`), `the reverse script restores the ${name} body`);
   stageText('reverse.sql', rev);
-  const loose = docker([...psqlArgs(), '-f', '/tmp/reverse.sql'], { allowFailure: true });
+  const triggers = "SELECT count(*) FROM pg_trigger WHERE tgname = 'a3_whole_item_quantity';";
+  const triggersBefore = scalar(triggers);
+  // Plain psql -f in autocommit, without -v ON_ERROR_STOP: the script must stop on its own (#2864).
+  const loose = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', DB, '-X', '-q', '-f', '/tmp/reverse.sql'], { allowFailure: true });
   assert.notEqual(loose.status, 0, 'the reverse refuses outside one transaction');
   assert.match(`${loose.stdout}\n${loose.stderr}`, /run as one transaction/);
   assert.deepEqual(pinnedBodies(), pins.after, 'a refused loose reverse changes nothing');
+  assert.equal(scalar(triggers), triggersBefore, 'a refused loose reverse drops no trigger');
   const r = apply('reverse.sql');
   assert.equal(r.status, 0, r.output);
   assert.deepEqual(pinnedBodies(), pins.before, 'the three earlier bodies are back');

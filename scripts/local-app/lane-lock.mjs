@@ -43,12 +43,40 @@ export function acquireLaneLock(lockPath, pid = process.pid) {
 }
 
 /** Called under the command lock. A manual browser session outlives its start process. */
-export async function runWalkthroughCommand(marker, name, command) {
-  const manual = existsSync(marker);
-  if (manual && ['seed', 'test', 'rebuild'].includes(name)) {
-    throw new Refused('A manual walkthrough has this lane reserved. If you started it, run walkthrough.mjs stop and retry. Otherwise, ask its owner to stop it.');
+export async function runWalkthroughCommand(marker, name, command, stackIsRunning) {
+  if (name === 'stop') {
+    try {
+      await command();
+    } catch (error) {
+      if (existsSync(marker)) {
+        // If the probe fails too, keep the reservation and report the original shutdown error.
+        let stopped = false;
+        try { stopped = (await stackIsRunning()) === false; } catch { /* The stack state is unknown. */ }
+        if (stopped) rmSync(marker, { force: true });
+      }
+      throw error;
+    }
+    rmSync(marker, { force: true });
+    return;
   }
+
+  let manual = existsSync(marker);
+  if (manual && (await stackIsRunning()) === false) {
+    rmSync(marker, { force: true });
+    console.log('Cleared a stale manual walkthrough reservation because its stack is stopped.');
+    manual = false;
+  }
+  if (manual && ['seed', 'test', 'rebuild'].includes(name)) {
+    let reservation;
+    try {
+      reservation = readFileSync(marker, 'utf8').trim().replace(/, PID (\d+)$/, ', start command PID $1');
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      manual = false;
+    }
+    if (manual) throw new Refused(`A manual walkthrough has this lane reserved (${reservation}). When the walkthrough is finished, run node scripts/local-app/walkthrough.mjs stop and retry.`);
+  }
+  const startedAt = name === 'start' ? new Date().toISOString() : null;
   await command();
-  if (name === 'start' && !manual) writeFileSync(marker, 'manual walkthrough\n', { flag: 'wx', mode: 0o600 });
-  if (name === 'stop') rmSync(marker, { force: true });
+  if (startedAt && !manual) writeFileSync(marker, `started ${startedAt}, PID ${process.pid}\n`, { flag: 'wx', mode: 0o600 });
 }

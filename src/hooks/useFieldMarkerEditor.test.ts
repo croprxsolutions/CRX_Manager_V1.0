@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { checkPendingMarker, createFieldMarker, deleteFieldMarker, MarkerAccessDenied, type MarkerPlacement } from '../lib/fieldMarkerData';
+import { checkPendingMarker, createFieldMarker, deleteFieldMarker, editFieldMarker, MarkerAccessDenied, MarkerSignalError, type MarkerPlacement } from '../lib/fieldMarkerData';
 import { clearPendingMarker, PendingMarkerStorageError, readPendingMarker } from '../lib/fieldMarkerPending';
 import type { FieldMarkerState, FieldObstacle } from '../types';
 import { useFieldMarkerEditor } from './useFieldMarkerEditor';
@@ -10,13 +10,14 @@ vi.mock('../lib/fieldMarkerData', async (importOriginal) => ({
   checkPendingMarker: vi.fn(),
   createFieldMarker: vi.fn(),
   deleteFieldMarker: vi.fn(),
+  editFieldMarker: vi.fn(),
 }));
 
 let pending: MarkerPlacement | null;
 vi.mock('../lib/fieldMarkerPending', async (importOriginal) => ({
   ...await importOriginal<typeof import('../lib/fieldMarkerPending')>(),
   readPendingMarker: vi.fn(async () => pending),
-  reservePendingMarker: async (_actor: string, placement: MarkerPlacement) => pending ??= placement,
+  reservePendingMarker: async (_actor: string, placement: MarkerPlacement, resume?: boolean) => resume ? pending : pending ??= placement,
   clearPendingMarker: vi.fn(async () => { pending = null; }),
   startReservedMarkerWrite: async <T>(_actor: string, pin: MarkerPlacement, current: () => boolean, send: (sessionSignal: AbortSignal) => Promise<T>) => {
     if (pending?.id !== pin.id || !current()) throw new Error('The pending marker is no longer active.');
@@ -269,4 +270,57 @@ it('does not open a marker draft if drawing starts while checking device storage
   await act(async () => { finish(); });
   expect(result.current.draft).toBeNull();
   expect(result.current.saving).toBe(false);
+});
+
+const stored: MarkerPlacement = {
+  id: 'stored-pin', field_id: field.id, kind: 'gate', label: 'Old gate',
+  point_geojson: { type: 'Point', coordinates: [-88, 41] },
+};
+
+it('opens a pending save whose receipt cannot be checked, and discards it safely (#2623)', async () => {
+  pending = stored;
+  vi.mocked(checkPendingMarker).mockRejectedValueOnce(new MarkerSignalError('offline'));
+  const refresh = vi.fn();
+  const { result } = renderHook(() => useFieldMarkerEditor('crew', false, () => complete, refresh));
+  await act(async () => result.current.begin(field));
+  expect(result.current.draft).toMatchObject({ id: stored.id, submitted: true });
+  expect(result.current.message).toMatch(/could not be checked.*discard it/);
+
+  await act(async () => result.current.discard());
+  expect(clearPendingMarker).toHaveBeenCalledWith('crew', { id: stored.id, field_id: field.id });
+  expect(pending).toBeNull();
+  expect(result.current.draft).toBeNull();
+  expect(result.current.message).toMatch(/^Pending save discarded/);
+  expect(createFieldMarker).not.toHaveBeenCalled();
+  expect(refresh).toHaveBeenCalled();
+});
+
+it('does not resend a pending save that another tab discarded (#2623)', async () => {
+  pending = stored;
+  vi.mocked(checkPendingMarker).mockRejectedValueOnce(new MarkerSignalError('offline'));
+  const { result } = renderHook(() => useFieldMarkerEditor('crew', false, () => complete, vi.fn()));
+  await act(async () => result.current.begin(field));
+  pending = null;
+  await act(async () => result.current.save());
+  expect(createFieldMarker).not.toHaveBeenCalled();
+  expect(pending).toBeNull();
+  expect(result.current.draft).toBeNull();
+  expect(result.current.message).toMatch(/already finished or discarded/);
+});
+
+it('hands the confirmed edited row to the map (#2625)', async () => {
+  const marker: FieldObstacle = {
+    ...stored, id: 'pin', entrance_number: null, created_by: 'crew',
+    created_at: '2026-11-25T12:00:00Z', updated_at: '2026-11-25T12:00:00Z',
+  };
+  const saved: FieldObstacle = { ...marker, point_geojson: { type: 'Point', coordinates: [-87, 42] }, updated_at: '2026-11-25T13:00:00Z' };
+  vi.mocked(editFieldMarker).mockResolvedValueOnce(saved);
+  const onEdited = vi.fn();
+  const { result } = renderHook(() => useFieldMarkerEditor('crew', false, () => complete, vi.fn(), { onEdited }));
+  act(() => result.current.begin(field, marker));
+  act(() => result.current.setPlacing(true));
+  act(() => result.current.place(-87, 42));
+  await act(async () => result.current.save());
+  expect(onEdited).toHaveBeenCalledWith(saved);
+  expect(result.current.message).toBe('Marker updated.');
 });

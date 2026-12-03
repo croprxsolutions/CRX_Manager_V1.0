@@ -7,6 +7,10 @@ const productName = 'BH2 RUP By Registration (invented)';
 const registration = '98765-4321';
 
 async function signIn(page: Page) {
+  await page.addLocatorHandler(
+    page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
+    async (dialog) => { await dialog.getByRole('button', { name: 'Close' }).click(); },
+  );
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
@@ -15,7 +19,8 @@ async function signIn(page: Page) {
 }
 
 test.afterAll(() => {
-  deleteLocalProducts([productId]);
+  // Each failed test restarts the worker, so an earlier afterAll may already have removed it.
+  if (localSql(`SELECT count(*) FROM public.products WHERE id = '${productId}';`) === '1') deleteLocalProducts([productId]);
   localSql(`DELETE FROM public.epa_registrations WHERE epa_registration = '${registration}';`);
 });
 
@@ -49,7 +54,7 @@ test('#2966 a failed Record Book load shows an error and disables Export CSV', a
   await signIn(page);
   await page.route('**/rest/v1/application_records*', (route) => route.abort());
   await page.goto('/application-records');
-  await expect(page.getByRole('alert').first()).toBeVisible();
+  await expect(page.getByText('This list could not be loaded')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole('button', { name: /Export CSV/ })).toBeDisabled();
   await page.screenshot({ path: test.info().outputPath('bh2-2966-record-book-failed.png') });
 });

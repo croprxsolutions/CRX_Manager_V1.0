@@ -90,6 +90,13 @@ ok(checkDangerousCommand("git push --force origin main"), "force push blocked");
 ok(checkDangerousCommand("git push -f origin main"), "force push -f blocked");
 ok(checkDangerousCommand("git reset --hard HEAD~1"), "hard reset blocked");
 ok(checkDangerousCommand("git checkout ."), "discard-all checkout blocked");
+// codex exec with stdin left open hangs forever (2026-12-02 retro).
+ok(checkDangerousCommand('codex exec -m gpt-6-luna "$(cat prompt.md)" > out.txt 2>&1'), "codex exec with open stdin blocked");
+ok(checkDangerousCommand('CODEX_HOME=/tmp /c/npm/codex.exe exec "x"'), "codex exec via path with env prefix blocked");
+eq(checkDangerousCommand("codex exec -m gpt-6-luna - < prompt.md > out.txt 2>&1"), null, "codex exec fed from a file allowed");
+eq(checkDangerousCommand("cat prompt.md | codex exec -"), null, "codex exec fed from a pipe allowed");
+eq(checkDangerousCommand('codex exec "x" < /dev/null'), null, "codex exec with closed stdin allowed");
+eq(checkDangerousCommand('grep -rn "codex exec" .claude'), null, "a search mentioning codex exec allowed");
 ok(checkDangerousCommand("git clean -fd"), "git clean -f blocked");
 ok(checkDangerousCommand("npm test -- --no-verify"), "--no-verify blocked");
 // The flag is blocked anywhere and in any spelling the shell turns back into it;

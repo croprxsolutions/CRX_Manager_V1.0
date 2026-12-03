@@ -436,7 +436,25 @@ export function checkDangerousCommand(cmd) {
   for (const [re, reason] of DANGEROUS_CMD_CHECKS) {
     if (re.test(text)) return reason;
   }
-  return checkDestructiveSql(text);
+  return checkDestructiveSql(text) || checkCodexExecStdin(text);
+}
+
+// `codex exec` with an open stdin waits forever on "Reading additional input from stdin..."
+// (lost ~2h on 2026-12-02 after a memory note already warned). Require stdin to be fed:
+// a `<` redirect (file, heredoc or /dev/null) after `exec`, or a pipe into codex.
+const CODEX_EXEC_RE = /\bcodex(?:\.exe|\.cmd)?["']?\s+(?:[^\r\n;&|<>]*\s)?exec\b/;
+export function checkCodexExecStdin(cmd) {
+  for (const line of String(cmd || "").split(/\r?\n/)) {
+    const m = CODEX_EXEC_RE.exec(line);
+    if (!m) continue;
+    const before = line.slice(0, m.index).replace(/["']?[^\s|;&(]*$/, "");
+    // Only a codex run in command position counts; `grep "codex exec"` or an echo does not.
+    if (!/(?:^|[;&|(]|\b(?:then|do|nohup|time)|\btimeout\s+\S+)(?:\s*\w+=\S*)*\s*$/.test(before)) continue;
+    const after = line.slice(m.index).split(/[;&]|\|\|/)[0];
+    if (/\|\s*$/.test(before) || /(?:^|[^<0-9])<(?!\()/.test(after)) continue;
+    return "Blocked `codex exec` with stdin left open: it hangs on \"Reading additional input from stdin...\". Pass the prompt as `codex exec ... - < prompt.md`, or add `< /dev/null`.";
+  }
+  return null;
 }
 
 // Bash-based modification of an EXISTING file under supabase/migrations/ (via

@@ -63,12 +63,6 @@
     },
     {
       "predicate": "anon-exec-secdef",
-      "violation_key": "admin_update_profile(target_user_id uuid, new_role text, new_full_name text, new_phone text, new_is_active boolean, new_denied_pages text[], p_idempotency_key text)",
-      "justification": "Self-gates: anon call returns 'requires admin role' (runtime-proven 2026-06-08). Accepted inert grant-debt.",
-      "dated": "2026-06-10"
-    },
-    {
-      "predicate": "anon-exec-secdef",
       "violation_key": "allocate_payment(p_customer_id uuid, p_total_cents bigint, p_payment_method text, p_reference_number text, p_check_number text, p_payment_date date, p_notes text, p_allocations jsonb, p_performed_by uuid, p_idempotency_key text)",
       "justification": "Self-gates on auth.uid() (derives actor from auth.uid(), rejects forged p_performed_by). Codex-verified 2026-05-31 NOT vulnerable. Accepted inert grant-debt.",
       "dated": "2026-06-10"

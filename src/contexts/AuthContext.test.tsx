@@ -695,6 +695,40 @@ describe('AuthContext', () => {
   // ── fetchProfile retry logic ─────────────────────────────────────────
 
   describe('fetchProfile retry logic', () => {
+    it('retries an unavailable account and restores its active profile', async () => {
+      mockGetSession.mockResolvedValue({ data: { session: makeSession() }, error: null });
+      const query = mockProfileQuery({ data: null, error: null });
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.session?.user.id).toBe('user-123');
+      expect(result.current.profile).toBeNull();
+
+      query.mockMaybeSingle.mockResolvedValue({ data: makeProfile(), error: null });
+      await act(async () => { await result.current.retryProfile(); });
+
+      expect(result.current.loading).toBe(false);
+      expect(result.current.profile?.is_active).toBe(true);
+    });
+
+    it('ignores the earlier profile response after the session switches accounts', async () => {
+      mockGetSession.mockResolvedValue({ data: { session: makeSession() }, error: null });
+      const query = mockProfileQuery({ data: null, error: null });
+      const earlier = Promise.withResolvers<{ data: unknown; error: null }>();
+      const later = Promise.withResolvers<{ data: unknown; error: null }>();
+      query.mockMaybeSingle.mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise);
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(query.mockMaybeSingle).toHaveBeenCalledTimes(1));
+
+      act(() => triggerAuthChange('SIGNED_IN', makeSession({ user: { id: 'second-user' } })));
+      await act(async () => { earlier.resolve({ data: makeProfile(), error: null }); });
+      expect(result.current.loading).toBe(true);
+      expect(result.current.profile).toBeNull();
+
+      await act(async () => { later.resolve({ data: makeProfile({ id: 'second-user' }), error: null }); });
+      expect(result.current.loading).toBe(false);
+      expect(result.current.profile?.id).toBe('second-user');
+    });
+
     it('retries on profile fetch failure', async () => {
       const session = makeSession();
       mockGetSession.mockResolvedValue({ data: { session }, error: null });

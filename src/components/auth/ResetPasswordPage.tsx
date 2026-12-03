@@ -1,7 +1,7 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useSyncExternalStore, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, CheckCircle, Loader2 } from 'lucide-react';
-import { supabase } from '../../lib/db';
+import { passwordRecovery, updateRecoveryPassword } from '../../lib/db';
 import logoWhite from '../../assets/logo_3-01_(3).png';
 import logoDark from '../../assets/logo_3-02_(2).png';
 
@@ -12,17 +12,17 @@ export default function ResetPasswordPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
-  const [hasSession, setHasSession] = useState<boolean | null>(null);
+  const recovery = useSyncExternalStore(passwordRecovery.subscribe, passwordRecovery.getSnapshot);
 
-  // Check if the user arrived here via a valid reset link (Supabase sets the session automatically)
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setHasSession(!!session);
-    });
-  }, []);
+    if (!success || !recovery) return;
+    const timeout = setTimeout(() => navigate('/', { replace: true }), 2000);
+    return () => clearTimeout(timeout);
+  }, [navigate, recovery, success]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!recovery || loading) return;
     setError('');
 
     if (password.length < 8) {
@@ -37,32 +37,25 @@ export default function ResetPasswordPage() {
 
     setLoading(true);
 
-    const { error: err } = await supabase.auth.updateUser({ password });
-
-    setLoading(false);
-
-    if (err) {
-      setError(err.message);
-      return;
+    try {
+      if (await updateRecoveryPassword(password)) setSuccess(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update the password. Please try again.');
+    } finally {
+      setLoading(false);
     }
-
-    setSuccess(true);
-
-    // Redirect to the app after a short delay
-    setTimeout(() => navigate('/', { replace: true }), 2000);
   };
 
-  // Still checking session
-  if (hasSession === null) {
+  if (recovery === undefined) {
     return (
-      <div className="min-h-screen bg-cream flex items-center justify-center">
-        <Loader2 className="w-8 h-8 text-crx-green animate-spin" />
+      <div role="status" className="min-h-screen bg-cream flex items-center justify-center">
+        <Loader2 className="w-8 h-8 text-crx-green animate-spin" aria-hidden="true" />
+        <span className="sr-only">Checking your reset link…</span>
       </div>
     );
   }
 
-  // No session = invalid or expired link
-  if (!hasSession) {
+  if (!recovery) {
     return (
       <div className="min-h-screen bg-cream flex items-center justify-center px-6">
         <div className="w-full max-w-sm text-center">
@@ -71,7 +64,7 @@ export default function ResetPasswordPage() {
             Link Expired
           </h2>
           <p className="text-secondary text-sm mb-6">
-            This password reset link is invalid or has expired. Please request a new one.
+            This reset link is invalid or expired. Please request a new one.
           </p>
           <Link
             to="/forgot-password"
@@ -143,7 +136,7 @@ export default function ResetPasswordPage() {
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 {error && (
-                  <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
+                  <div role="alert" className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
                     {error}
                   </div>
                 )}
@@ -155,6 +148,7 @@ export default function ResetPasswordPage() {
                   <input
                     id="new-password"
                     type="password"
+                    autoComplete="new-password"
                     required
                     minLength={8}
                     value={password}
@@ -173,6 +167,7 @@ export default function ResetPasswordPage() {
                   <input
                     id="confirm-password"
                     type="password"
+                    autoComplete="new-password"
                     required
                     minLength={8}
                     value={confirmPassword}

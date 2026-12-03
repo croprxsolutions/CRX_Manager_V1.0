@@ -1,31 +1,31 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import LoginPage from './LoginPage';
 
 const mockSignIn = vi.fn();
-const mockNavigate = vi.fn();
+const mockRetry = vi.fn();
+const mockSignOut = vi.fn();
+let mockProfile: { id: string; is_active: boolean } | null = null;
 let mockSession: { user: { id: string } } | null = null;
 
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({
     signIn: mockSignIn,
     session: mockSession,
+    profile: mockProfile,
+    retryProfile: mockRetry,
+    signOut: mockSignOut,
   }),
 }));
-
-vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
-  return {
-    ...actual,
-    useNavigate: () => mockNavigate,
-  };
-});
 
 function renderLogin() {
   return render(
     <MemoryRouter initialEntries={['/login']}>
-      <LoginPage />
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/" element={<p>Home route</p>} />
+      </Routes>
     </MemoryRouter>
   );
 }
@@ -34,6 +34,7 @@ describe('LoginPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSession = null;
+    mockProfile = null;
   });
 
   it('renders the login form', () => {
@@ -76,7 +77,7 @@ describe('LoginPage', () => {
     expect(password).toHaveAttribute('type', 'password');
   });
 
-  it('submits form and navigates on successful login', async () => {
+  it('submits credentials and waits for auth state before redirecting', async () => {
     mockSignIn.mockResolvedValue({ error: null });
     renderLogin();
 
@@ -92,9 +93,7 @@ describe('LoginPage', () => {
       expect(mockSignIn).toHaveBeenCalledWith('test@test.com', 'password123');
     });
 
-    await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/', { replace: true });
-    });
+    expect(screen.queryByText('Home route')).not.toBeInTheDocument();
   });
 
   it('shows error message on failed login', async () => {
@@ -133,10 +132,29 @@ describe('LoginPage', () => {
     });
   });
 
-  it('redirects to / if already has session', () => {
+  it('redirects to Home when the current account has an active profile', () => {
+    mockSession = { user: { id: '123' } };
+    mockProfile = { id: '123', is_active: true };
+    renderLogin();
+    expect(screen.getByText('Home route')).toBeInTheDocument();
+  });
+
+  it('keeps Login stable for an unavailable profile and offers Retry and Sign Out', () => {
     mockSession = { user: { id: '123' } };
     renderLogin();
-    // LoginPage returns <Navigate to="/" /> so the form shouldn't render
-    expect(screen.queryByLabelText('Email Address')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /load your account/i })).toBeInTheDocument();
+    expect(screen.queryByText('Home route')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }));
+    expect(mockRetry).toHaveBeenCalledOnce();
+    expect(mockSignOut).toHaveBeenCalledOnce();
+  });
+
+  it('shows the inactive account message without redirecting', () => {
+    mockSession = { user: { id: '123' } };
+    mockProfile = { id: '123', is_active: false };
+    renderLogin();
+    expect(screen.getByRole('heading', { name: 'Your account is inactive' })).toBeInTheDocument();
+    expect(screen.queryByText('Home route')).not.toBeInTheDocument();
   });
 });

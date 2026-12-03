@@ -32,9 +32,6 @@ vi.mock('../lib/db', () => ({
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
-vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'key', resetKey: vi.fn(), getKeyFor: () => 'key', resetKeyFor: vi.fn() }),
-}));
 
 // Live hides the sales tax and standing discount controls until commission ships (billingM4Enabled).
 const billingM4 = vi.hoisted(() => ({ on: true }));
@@ -42,7 +39,8 @@ vi.mock('../lib/billingFeatures', () => ({ billingM4Enabled: () => billingM4.on 
 import SettingsPage from './SettingsPage';
 
 const USERS = [
-  { id: 'rep-1', full_name: 'Sam Rep', email: 'sam@example.test', role: 'sales_rep', phone: null, is_active: true, denied_pages: [] },
+  { id: 'rep-1', full_name: 'Sam Rep', email: 'sam@example.test', role: 'sales_rep', phone: '555-0100', is_active: true, denied_pages: [], updated_at: '2026-12-02T10:00:00Z' },
+  { id: 'rep-2', full_name: 'Jo Rep', email: 'jo@example.test', role: 'sales_rep', phone: '555-0101', is_active: true, denied_pages: [], updated_at: '2026-12-02T10:00:00Z' },
 ];
 
 function chain(data: unknown) {
@@ -254,3 +252,170 @@ describe('SettingsPage — sales tax rate (billing plan M4a)', () => {
     expect(mockUpsert).not.toHaveBeenCalled();
   });
 });
+
+function openUser(name: string) {
+  fireEvent.click(screen.getAllByRole('button', { name: `Edit ${name}` })[0]);
+  return within(screen.getByRole('dialog', { name: /Edit\s*User/ }));
+}
+
+function changePhone(dialog: ReturnType<typeof within>, value: string) {
+  fireEvent.change(dialog.getByLabelText('Phone'), { target: { value } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+}
+
+describe('SettingsPage — concurrent edits and retries', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCheck.mockReset();
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : []));
+    mockRpc.mockResolvedValue({ data: { success: true }, error: null });
+  });
+
+  it('keeps the stale user draft, reloads the list, and uses the new version after reopening', async () => {
+    const latest = { ...USERS[0], is_active: false, updated_at: '2026-12-02T11:00:00Z' };
+    const profiles = vi.fn().mockReturnValueOnce(USERS).mockReturnValue([latest, USERS[1]]);
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? profiles() : []));
+    mockRpc.mockResolvedValueOnce({
+      data: { code: 'PROFILE_CHANGED_SINCE_LOADED', error: 'Another admin changed this user.' }, error: null,
+    });
+
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    changePhone(dialog, '555-0200');
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Another admin changed this user.');
+    expect(dialog.getByLabelText('Phone')).toHaveValue('555-0200');
+    expect(dialog.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    expect(profiles).toHaveBeenCalledTimes(2);
+    expect(mockRpc).toHaveBeenNthCalledWith(1, 'admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_phone: '555-0200', p_idempotency_key: expect.any(String),
+    });
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    const reopened = openUser('Sam Rep');
+    expect(reopened.getByLabelText('Active (can sign in)')).not.toBeChecked();
+    changePhone(reopened, '555-0200');
+    await waitFor(() => expect(mockRpc).toHaveBeenNthCalledWith(2, 'admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: latest.updated_at,
+      new_phone: '555-0200', p_idempotency_key: expect.any(String),
+    }));
+  });
+
+  it('sends a blank phone and preserves the original key across changed payloads and users', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Lost reply'))
+      .mockRejectedValueOnce(new Error('Lost second reply'))
+      .mockRejectedValueOnce(new Error('Lost other reply'));
+    await renderPage();
+    const sam = openUser('Sam Rep');
+    changePhone(sam, '');
+    await waitFor(() => expect(sam.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    expect(mockRpc.mock.calls[0][1]).toMatchObject({ target_user_id: 'rep-1', new_phone: '' });
+    changePhone(sam, '555-0200');
+    await waitFor(() => expect(sam.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    fireEvent.click(sam.getByRole('button', { name: 'Cancel' }));
+
+    const jo = openUser('Jo Rep');
+    changePhone(jo, '');
+    await waitFor(() => expect(jo.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    fireEvent.click(jo.getByRole('button', { name: 'Cancel' }));
+
+    changePhone(openUser('Sam Rep'), '');
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'User updated successfully'));
+    const keys = mockRpc.mock.calls.map(([, args]) => args.p_idempotency_key);
+    expect(new Set(keys.slice(0, 3)).size).toBe(3);
+    expect(keys[3]).toBe(keys[0]);
+  });
+
+  it('writes only the changed company key and compares the loaded value', async () => {
+    const company = mockCompany({ company_phone: '555-0100', company_email: 'old@example.test' });
+    await renderPage();
+    company.set('company_email', 'new@example.test');
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0101' } });
+    fireEvent.click(saveButton('Save company details'));
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+    expect(company.update).toHaveBeenCalledExactlyOnceWith('company_phone', '555-0100', '555-0101');
+    expect(company.get('company_email')).toBe('new@example.test');
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite a company setting another admin created after load', async () => {
+    const company = mockCompany({});
+    await renderPage();
+    company.set('company_phone', '555-0100');
+
+    const phone = screen.getByLabelText('Company phone');
+    fireEvent.change(phone, { target: { value: '555-0101' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('555-0100');
+    expect(phone).toHaveValue('555-0101');
+    expect(company.get('company_phone')).toBe('555-0100');
+    expect(mockUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({ setting_key: 'company_phone', setting_value: '555-0101' }),
+      { onConflict: 'setting_key', ignoreDuplicates: true },
+    );
+  });
+
+  it('reloads a conflicting value, keeps the draft, and retries only the field that did not save', async () => {
+    const company = mockCompany({ company_phone: '555-0100', company_email: 'old@example.test' });
+    await renderPage();
+    company.set('company_email', 'new@example.test');
+
+    const email = screen.getByLabelText('Company email');
+    fireEvent.change(email, { target: { value: 'draft@example.test' } });
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0101' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('new@example.test');
+    expect(email).toHaveValue('draft@example.test');
+    expect(company.get('company_phone')).toBe('555-0101');
+    expect(company.get('company_email')).toBe('new@example.test');
+    expect(company.reload).toHaveBeenCalledExactlyOnceWith(['company_email']);
+
+    fireEvent.click(saveButton('Save company details'));
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+    expect(company.update).toHaveBeenCalledTimes(3);
+    expect(company.update).toHaveBeenLastCalledWith('company_email', 'new@example.test', 'draft@example.test');
+  });
+});
+
+function mockCompany(initial: Record<string, string>) {
+  const rows = new Map(Object.entries(initial));
+  const update = vi.fn((key: string, expected: string, value: string) => {
+    if (rows.get(key) !== expected) return { data: [], error: null };
+    rows.set(key, value);
+    return { data: [{ setting_key: key }], error: null };
+  });
+  const list = (keys: string[]) => keys.flatMap((key) =>
+    rows.has(key) ? [{ setting_key: key, setting_value: rows.get(key) }] : []);
+  const reload = vi.fn((keys: string[]) => ({ data: list(keys), error: null }));
+  mockFrom.mockImplementation((table: string) => {
+    if (table === 'profiles') return chain(USERS);
+    return {
+      select: (columns: string) => columns === '*' ? Promise.resolve({ data: list([...rows.keys()]), error: null }) : {
+        in: (_column: string, keys: string[]) => Promise.resolve(reload(keys)),
+      },
+      upsert: (row: { setting_key: string; setting_value: string }, options: { ignoreDuplicates?: boolean }) => ({
+        select: () => {
+          mockUpsert(row, options);
+          if (options.ignoreDuplicates && rows.has(row.setting_key)) return Promise.resolve({ data: [], error: null });
+          rows.set(row.setting_key, row.setting_value);
+          return Promise.resolve({ data: [row], error: null });
+        },
+      }),
+      update: ({ setting_value }: { setting_value: string }) => ({
+        eq: (keyColumn: string, key: string) => ({
+          eq: (valueColumn: string, expected: string) => ({
+            select: () => {
+              expect(keyColumn).toBe('setting_key');
+              expect(valueColumn).toBe('setting_value');
+              return Promise.resolve(update(key, expected, setting_value));
+            },
+          }),
+        }),
+      }),
+    };
+  });
+  return { update, reload, get: rows.get.bind(rows), set: rows.set.bind(rows) };
+}

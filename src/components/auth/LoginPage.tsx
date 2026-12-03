@@ -1,21 +1,23 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate, Navigate, Link } from 'react-router-dom';
+import { Navigate, Link } from 'react-router-dom';
 import { ChevronRight, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import AccountStatus from './AccountStatus';
 import logoWhite from '../../assets/logo_3-01_(3).png';
 import logoDark from '../../assets/logo_3-02_(2).png';
 
 export default function LoginPage() {
-  const { signIn, session } = useAuth();
-  const navigate = useNavigate();
+  const { signIn, session, profile, loading: authLoading } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  if (authLoading) return <AccountStatus loading />;
   if (session) {
-    return <Navigate to="/" replace />;
+    if (profile?.id === session.user.id && profile.is_active) return <Navigate to="/" replace />;
+    return <AccountStatus inactive={profile?.id === session.user.id && !profile.is_active} />;
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -24,12 +26,8 @@ export default function LoginPage() {
     setShowPassword(false);
     setLoading(true);
     const { error: err } = await signIn(email, password);
-    if (err) {
-      setError(err);
-      setLoading(false);
-      return;
-    }
-    navigate('/', { replace: true });
+    if (err) setError(err);
+    setLoading(false);
   };
 
   return (

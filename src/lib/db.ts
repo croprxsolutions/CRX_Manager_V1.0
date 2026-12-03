@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../types/supabase';
 import { Sentry } from './sentry';
+import { capturePasswordRecovery } from './passwordRecovery';
 export { sanitizeError } from './errorSanitizer';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
@@ -10,6 +11,24 @@ if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error(
     'Missing required environment variables: VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY must be set'
   );
+}
+
+// Capture the implicit recovery redirect before the SDK clears the URL fragment.
+const resetFragment = new URLSearchParams(window.location.hash.slice(1));
+const recoveryLinkToken = window.location.pathname === '/reset-password'
+  && resetFragment.get('type') === 'recovery' ? resetFragment.get('access_token') : null;
+
+function supabaseFetch(url: string | URL | Request, options: RequestInit = {}) {
+  const requestId = crypto.randomUUID();
+  const headers = new Headers(options.headers);
+  headers.set('X-Request-ID', requestId);
+  Sentry.addBreadcrumb({
+    category: 'supabase',
+    message: `${options.method || 'GET'} ${typeof url === 'string' ? url.replace(supabaseUrl, '') : url}`,
+    data: { requestId },
+    level: 'info',
+  });
+  return fetch(url, { ...options, headers });
 }
 
 export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
@@ -25,21 +44,39 @@ export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
     // browser restarts (default, but explicit for clarity)
     storage: window.localStorage,
   },
-  global: {
-    fetch: (url, options = {}) => {
-      const requestId = crypto.randomUUID();
-      const headers = new Headers(options.headers);
-      headers.set('X-Request-ID', requestId);
-      Sentry.addBreadcrumb({
-        category: 'supabase',
-        message: `${options.method || 'GET'} ${typeof url === 'string' ? url.replace(supabaseUrl, '') : url}`,
-        data: { requestId },
-        level: 'info',
-      });
-      return fetch(url, { ...options, headers });
-    },
-  },
+  global: { fetch: supabaseFetch },
 });
+
+export const passwordRecovery = capturePasswordRecovery(supabase.auth, recoveryLinkToken);
+if (recoveryLinkToken) window.addEventListener('pagehide', passwordRecovery.clear, { once: true });
+
+export async function updateRecoveryPassword(password: string) {
+  const recovery = passwordRecovery.getSnapshot();
+  if (!recovery) return false;
+
+  const { data, error } = await supabase.auth.getSession();
+  if (error || data.session?.user.id !== recovery.user.id || passwordRecovery.getSnapshot() !== recovery) {
+    passwordRecovery.clear();
+    return false;
+  }
+
+  // Bind the request to the checked session. auth.updateUser looks up the session
+  // internally, which can change between the check above and the request.
+  const response = await supabaseFetch(`${supabaseUrl.replace(/\/+$/, '')}/auth/v1/user`, {
+    method: 'PUT',
+    headers: {
+      apikey: supabaseAnonKey,
+      Authorization: `Bearer ${data.session.access_token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ password }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.msg ?? body?.message ?? 'Could not update the password. Please try again.');
+  }
+  return true;
+}
 
 /**
  * Check a Supabase mutation result for silent RLS failures.

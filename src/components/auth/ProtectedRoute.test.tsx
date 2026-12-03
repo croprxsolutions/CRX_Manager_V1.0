@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ProtectedRoute from './ProtectedRoute';
 
@@ -11,6 +11,7 @@ const mockAuth = {
   loading: false,
   signIn: vi.fn(),
   signOut: vi.fn(),
+  retryProfile: vi.fn(),
 };
 
 vi.mock('../../contexts/AuthContext', () => ({
@@ -95,7 +96,7 @@ describe('ProtectedRoute', () => {
     expect(screen.queryByText('Admin Only')).not.toBeInTheDocument();
   });
 
-  it('redirects deactivated users to /login (T1-004)', () => {
+  it('blocks deactivated users and shows an inactive account message (T1-004)', () => {
     mockAuth.loading = false;
     mockAuth.session = { user: { id: '123' } };
     mockAuth.profile = { id: '123', role: 'admin', is_active: false };
@@ -104,6 +105,21 @@ describe('ProtectedRoute', () => {
       <ProtectedRoute><div>Content</div></ProtectedRoute>
     );
 
+    expect(screen.queryByText('Content')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Your account is inactive' })).toBeInTheDocument();
+  });
+
+  it('offers recovery when the signed-in profile is unavailable', () => {
+    mockAuth.loading = false;
+    mockAuth.session = { user: { id: '123' } };
+    mockAuth.profile = null;
+
+    renderWithRouter(<ProtectedRoute><div>Content</div></ProtectedRoute>);
+    expect(screen.getByRole('heading', { name: /load your account/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }));
+    expect(mockAuth.retryProfile).toHaveBeenCalledOnce();
+    expect(mockAuth.signOut).toHaveBeenCalledOnce();
     expect(screen.queryByText('Content')).not.toBeInTheDocument();
   });
 });

@@ -19105,6 +19105,7 @@ export type Database = {
           new_is_active?: boolean
           new_phone?: string
           new_role?: string
+          p_expected_updated_at?: string
           p_idempotency_key?: string
           target_user_id: string
         }

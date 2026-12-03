@@ -248,6 +248,13 @@ const GROUP_KEYS = {
 } as const;
 type SettingsGroup = keyof typeof GROUP_KEYS;
 
+const COMPANY_SETTING_LABELS: Record<string, string> = {
+  company_name: 'Company name',
+  company_phone: 'Phone',
+  company_email: 'Email',
+  company_address: 'Address',
+};
+
 // --- Permissions Panel ---
 
 function UserPermissionsPanel({
@@ -355,6 +362,8 @@ export default function SettingsPage() {
   const [companyPhone, setCompanyPhone] = useState('');
   const [companyEmail, setCompanyEmail] = useState('');
   const [companyAddress, setCompanyAddress] = useState('');
+  const [companyRows, setCompanyRows] = useState<Partial<Record<string, string>>>({});
+  const [companyConflicts, setCompanyConflicts] = useState<{ key: string; value: string | null }[]>([]);
   const [defaultValidDays, setDefaultValidDays] = useState('30');
   const [arReminderDays, setArReminderDays] = useState('30');
   const [defaultTier, setDefaultTier] = useState('1');
@@ -398,6 +407,7 @@ export default function SettingsPage() {
   const [editDeniedPages, setEditDeniedPages] = useState<string[]>([]);
   const [savingUser, setSavingUser] = useState(false);
   const [editConfirmOpen, setEditConfirmOpen] = useState(false);
+  const [editConflict, setEditConflict] = useState('');
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [passwordTarget, setPasswordTarget] = useState<Profile | null>(null);
   const [adminSetPassword, setAdminSetPassword] = useState('');
@@ -466,6 +476,8 @@ export default function SettingsPage() {
     setCompanyPhone(loaded.companyPhone);
     setCompanyEmail(loaded.companyEmail);
     setCompanyAddress(loaded.companyAddress);
+    setCompanyRows(map);
+    setCompanyConflicts([]);
     setDefaultValidDays(loaded.defaultValidDays);
     setArReminderDays(loaded.arReminderDays);
     setDefaultTier(loaded.defaultTier);
@@ -525,21 +537,56 @@ export default function SettingsPage() {
   };
 
   const saveCompanyInfo = async () => {
+    if (savingCompany || !savedValues || settingsLoadError || !settingsLoaded) return;
+    const keys = changedKeys('company');
+    if (keys.length === 0) return;
     setSavingCompany(true);
+    setCompanyConflicts([]);
+
     try {
-      await Promise.all([
-        saveSetting('company_name', companyName),
-        saveSetting('company_phone', companyPhone),
-        saveSetting('company_email', companyEmail),
-        saveSetting('company_address', companyAddress),
-      ]);
-      markSaved(GROUP_KEYS.company);
-      toast('success', 'Company info saved');
-      if (profile) logActivity({ event: 'settings_updated', description: 'Company info updated', performedBy: profile.id });
+      const updatedAt = new Date().toISOString();
+      const results = await Promise.allSettled(keys.map(async (key) => {
+        const row = { setting_key: key, setting_value: values[key], updated_at: updatedAt };
+        const previousValue = companyRows[key];
+        const result = previousValue === undefined
+          ? await supabase.from('app_settings')
+            .upsert(row, { onConflict: 'setting_key', ignoreDuplicates: true }).select('setting_key')
+          : await supabase.from('app_settings')
+            .update({ setting_value: row.setting_value, updated_at: updatedAt })
+            .eq('setting_key', key).eq('setting_value', previousValue).select('setting_key');
+        if (!result.error && result.data?.length === 0) return false;
+        checkMutationResult(result, `Save setting: ${key}`);
+        return true;
+      }));
+
+      const saved = keys.filter((_, index) => results[index].status === 'fulfilled' && results[index].value);
+      const conflicts = keys.filter((_, index) => results[index].status === 'fulfilled' && !results[index].value);
+      const failed = results.find((result) => result.status === 'rejected');
+
+      if (saved.length > 0) {
+        markSaved(saved);
+        setCompanyRows((current) => ({ ...current, ...Object.fromEntries(saved.map((key) => [key, values[key]])) }));
+        if (profile) logActivity({ event: 'settings_updated', description: 'Company info updated', performedBy: profile.id });
+      }
+      if (conflicts.length > 0) {
+        toast('error', 'Another admin changed company details. Your draft is still here.');
+        const { data, error } = await supabase.from('app_settings')
+          .select('setting_key, setting_value').in('setting_key', conflicts);
+        if (error || !data) throw error ?? new Error('Could not reload the saved company details.');
+        const latest = Object.fromEntries(data.map((row) => [row.setting_key, row.setting_value]));
+        setCompanyConflicts(conflicts.map((key) => ({ key, value: latest[key] ?? null })));
+        setCompanyRows((current) => ({
+          ...current, ...Object.fromEntries(conflicts.map((key) => [key, latest[key]])),
+        }));
+        markSaved(conflicts, Object.fromEntries(conflicts.map((key) => [key, latest[key] ?? ''])));
+      }
+      if (failed) throw failed.reason;
+      if (conflicts.length === 0) toast('success', 'Company info saved');
     } catch (err: unknown) {
       toast('error', sanitizeError(err));
+    } finally {
+      setSavingCompany(false);
     }
-    setSavingCompany(false);
   };
 
   const saveDefaults = async () => {
@@ -821,6 +868,7 @@ export default function SettingsPage() {
   };
 
   const openEditModal = (user: Profile) => {
+    setEditConflict('');
     setEditingUser(user);
     setEditName(user.full_name);
     setEditRole(user.role);
@@ -841,13 +889,17 @@ export default function SettingsPage() {
     }
   }, []);
 
-  const editChanged = editingUser !== null && (
-    editName !== editingUser.full_name
-    || editRole !== editingUser.role
-    || editPhone !== (editingUser.phone || '')
-    || editIsActive !== editingUser.is_active
-    || [...editDeniedPages].sort().join('|') !== [...(editingUser.denied_pages || [])].sort().join('|')
-  );
+  const originalDeniedPages = [...(editingUser?.denied_pages || [])].sort();
+  const changedDeniedPages = [...editDeniedPages].sort();
+  const editChanges = editingUser ? {
+    ...(editRole !== editingUser.role && { new_role: editRole }),
+    ...(editName !== editingUser.full_name && { new_full_name: editName }),
+    ...(editPhone !== (editingUser.phone || '') && { new_phone: editPhone }),
+    ...(editIsActive !== editingUser.is_active && { new_is_active: editIsActive }),
+    ...(JSON.stringify(changedDeniedPages) !== JSON.stringify(originalDeniedPages)
+      && { new_denied_pages: changedDeniedPages }),
+  } : {};
+  const editChanged = Object.keys(editChanges).length > 0;
 
   // Changes that take access away or hand it out are confirmed before they are saved.
   const pagesGranted = editingUser && editRole !== 'admin'
@@ -881,19 +933,19 @@ export default function SettingsPage() {
   };
 
   const executeEditUser = async () => {
-    if (!editingUser) return;
+    if (!editingUser || !editChanged || editConflict || savingUser) return;
     setEditConfirmOpen(false);
     setSavingUser(true);
     try {
-      const idemKey = adminUpdateIdem.getKey();
-      const { data, error } = await supabase.rpc('admin_update_profile', {
+      const request = {
         target_user_id: editingUser.id,
-        new_role: editRole,
-        new_full_name: editName,
-        new_phone: editPhone || undefined,
-        new_is_active: editIsActive,
-        new_denied_pages: editRole === 'admin' ? [] : editDeniedPages,
-        p_idempotency_key: idemKey,
+        p_expected_updated_at: editingUser.updated_at,
+        ...editChanges,
+      };
+      const intent = JSON.stringify(request);
+      const { data, error } = await supabase.rpc('admin_update_profile', {
+        ...request,
+        p_idempotency_key: adminUpdateIdem.getKeyFor(intent),
       });
       if (error) {
         // trg_guard_last_active_admin refuses to deactivate the last active admin,
@@ -902,11 +954,14 @@ export default function SettingsPage() {
           ? 'You cannot remove or deactivate the only active admin. Make someone else an active admin first.'
           : sanitizeError(error));
       } else {
-        const updateResult = assertRpcResult<{ error?: string }>(data, 'admin_update_profile');
-        if (updateResult?.error) {
+        const updateResult = assertRpcResult<{ code?: string; error?: string }>(data, 'admin_update_profile');
+        if (updateResult.code === 'PROFILE_CHANGED_SINCE_LOADED' && updateResult.error) {
+          setEditConflict(updateResult.error);
+          void fetchUsers();
+        } else if (updateResult.error) {
           toast('error', updateResult.error);
         } else {
-          adminUpdateIdem.resetKey();
+          adminUpdateIdem.resetKeyFor(intent);
           toast('success', 'User updated successfully');
           if (profile) logActivity({ event: 'user_updated', description: `User ${editName} updated (role: ${editRole}, active: ${editIsActive})`, performedBy: profile.id });
           setEditModalOpen(false);
@@ -1478,6 +1533,16 @@ export default function SettingsPage() {
             Printed on quote and invoice PDFs, including emailed invoices. A blank field prints the standard detail.
             <UnsavedChip show={isDirty('company')} />
           </p>
+          {companyConflicts.length > 0 && (
+            <div role="alert" className="mt-2 text-sm text-red-700">
+              <p>Another admin changed these details. Review the saved values before saving your draft again.</p>
+              <ul className="list-disc pl-5">
+                {companyConflicts.map(({ key, value }) => (
+                  <li key={key}>{COMPANY_SETTING_LABELS[key]} — {value || 'Blank'}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
         <Row label="Company name" htmlFor="company-name">
           <input
@@ -1559,14 +1624,15 @@ export default function SettingsPage() {
         </div>
       </Modal>
 
-      <Modal open={editModalOpen} onClose={() => setEditModalOpen(false)} title="Edit" accent="User" size="large">
-        <div className="space-y-4">
+      <Modal open={editModalOpen} onClose={() => { if (!savingUser) setEditModalOpen(false); }} title="Edit" accent="User" size="large">
+        <fieldset disabled={savingUser} className="space-y-4">
           {editingUser && (
             <p className="text-sm text-secondary">
               {editingUser.email}
               {editingUser.id === profile?.id && <span className="font-semibold text-nav-dark"> (you)</span>}
             </p>
           )}
+          {editConflict && <p role="alert" className="text-sm text-red-700">{editConflict}</p>}
           <Input label="Full Name" value={editName} onChange={(e) => setEditName(e.target.value)} autoComplete="off" />
           <div>
             <label htmlFor="edit-user-role" className="block text-sm font-medium text-secondary mb-1">Role</label>
@@ -1617,10 +1683,10 @@ export default function SettingsPage() {
             </div>
             <div className="flex gap-2">
               <Button variant="secondary" onClick={() => setEditModalOpen(false)}>Cancel</Button>
-              <Button onClick={handleEditUser} loading={savingUser} disabled={!editChanged}>Save Changes</Button>
+              <Button onClick={handleEditUser} loading={savingUser} disabled={!editChanged || !!editConflict}>Save Changes</Button>
             </div>
           </div>
-        </div>
+        </fieldset>
       </Modal>
 
       <ConfirmModal

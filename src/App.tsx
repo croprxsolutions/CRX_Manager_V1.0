@@ -13,6 +13,7 @@ import AppLayout from './components/layout/AppLayout';
 import EnvBanner from './components/ui/EnvBanner';
 import { checkEnvVars, EnvErrorScreen } from './components/EnvCheck';
 import { trackNavigation } from './lib/metrics';
+import { passwordRecovery } from './lib/db';
 import UpdatePrompt from './components/UpdatePrompt';
 import { APP_PAGES, type AppPage } from './appPages';
 
@@ -40,6 +41,10 @@ function PageLoader() {
 function NavigationTracker() {
   const location = useLocation();
   const isFirstRender = useRef(true);
+
+  useEffect(() => {
+    if (location.pathname !== '/reset-password') passwordRecovery.clear();
+  }, [location.pathname]);
 
   useEffect(() => {
     // Skip the initial mount — the page-load is already captured by Sentry

@@ -337,15 +337,6 @@ for (const command of [
   // A comment or a heredoc hides one quote from bash, so the "pair" spans a real command.
   `echo x # "\ngh pr merge 999999 --admin\n# "`,
   `cat <<'E'\n"\nE\ngh pr merge 999999 --admin\necho "`,
-  // Block on sight (Mason, 2026-12-03): every shape Sol found that a parser missed.
-  `Write-Output @(gh pr merge 999999 --admin)`,
-  `echo $(gh pr merge 999999 --body 'a)b' --admin)`,
-  `Write-Output(gh pr merge 999999 --admin)`,
-  `echo "$(gh pr merge 999999 --body 'left;right' --admin)"`,
-  `echo $(gh pr merge 999999 --body "$(date)" --admin)`,
-  `echo $(gh pr mer\\ge 999999 --admin)`,
-  `echo $(gh pr "merge" 999999)`,
-  `echo $(curl -X PUT https://api.github.com/repos/o/r/pulls/9/merge)`,
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   // Refused by a merge rule (the admin flag or the nested-command rule), not merely some other refusal.
@@ -353,11 +344,29 @@ for (const command of [
     && /--admin|mentions a merge|command substitution|raw GitHub REST/.test(r.decision.permissionDecisionReason),
     `a real merge next to quoted text refuses as a merge: ${command} -> ${r.decision?.permissionDecisionReason}`);
 }
+// Block on sight (Mason, 2026-12-03): every shape Sol found that a parser missed is
+// refused by the nested-command rule itself, not by some older rule.
+for (const command of [
+  `Write-Output @(gh pr merge 999999 --admin)`,
+  `echo $(gh pr merge 999999 --body 'a)b' --admin)`,
+  `Write-Output(gh pr merge 999999 --admin)`,
+  `echo "$(gh pr merge 999999 --body 'left;right' --admin)"`,
+  `echo $(gh pr merge 999999 --body "$(date)" --admin)`,
+  `echo $(gh pr mer\\ge 999999 --admin)`,
+  `echo $(gh pr mer\\\nge 999999)`,
+  `echo $(gh pr "merge" 999999)`,
+  `echo $(curl -X PUT https://api.github.com/repos/o/r/pulls/9/merge)`,
+]) {
+  r = runHook({ tool_name: "Bash", tool_input: { command } });
+  ok(r.decision?.permissionDecision === "deny" && /mentions a merge and also holds a parenthesis/.test(r.decision.permissionDecisionReason),
+    `a merge beside a nested command is refused on sight: ${command} -> ${r.decision?.permissionDecisionReason}`);
+}
 // The blunt rule reads the whole command, so even a literal mention beside a parenthesis refuses.
 ok(mergeNearNestedCommand(`gh pr comment 1 --body '$(gh pr merge 9 --admin)'`), "a single-quoted mention beside $( is refused too");
 ok(!mergeNearNestedCommand(`gh api graphql -f query='mutation{resolveReviewThread(input:{threadId:"X"}){thread{isResolved}}}'`), "no merge mention: parentheses alone pass");
 ok(!mergeNearNestedCommand(`gh pr merge 5 --squash --match-head-commit abc`), "a plain merge has no nested command");
-ok(!mergeNearNestedCommand(`gh pr view 5 --json mergeable,mergeStateStatus`), "mergeable is not a merge");
+ok(!mergeNearNestedCommand(`gh pr view 5 --json mergeable,mergeStateStatus --jq '(.mergeable)'`), "mergeable is not a merge");
+ok(!mergeNearNestedCommand(`gh pr list --search "label:merge-queue" --json number --jq 'map(.number)'`), "a merge-queue label is not a merge");
 
 // Guard cleanup part 2 (PR #882): read-only shapes the substitution reader used to
 // refuse pass through the real hook, not just expandNestedCommands().

@@ -1900,18 +1900,19 @@ export function solProofMissReason(proofs, { headSha, prCommits = new Set(), now
       "Run the review again on the current head with the pinned script.";
   }
   const atHead = eligible.filter((d) => shaOf(d) === head);
-  // The newest review speaks for the head: a fresh failed review outranks an older clean one.
-  // An unreadable time sorts as newest, so it is named rather than hidden behind an older review.
-  const time = (d) => Date.parse(typeof d.timestamp === "string" ? d.timestamp : "") || Infinity;
-  const pool = (atHead.length ? atHead : eligible).slice().sort((a, b) => (time(b) > time(a) ? 1 : time(b) < time(a) ? -1 : 0));
-  const where = atHead.length ? `this head ${short(head)}` : `earlier commit ${short(shaOf(pool[0]))}`;
-  const newest = pool[0];
-  if (time(newest) === Infinity) {
+  // The newest dated review speaks for the head: a fresh failed review outranks an older clean one.
+  // An undated review is described only when no dated one exists.
+  const time = (d) => Date.parse(typeof d.timestamp === "string" ? d.timestamp : "");
+  const candidates = atHead.length ? atHead : eligible;
+  const dated = candidates.filter((d) => Number.isFinite(time(d))).sort((a, b) => time(b) - time(a));
+  const newest = dated[0] ?? candidates[0];
+  const where = atHead.length ? `this head ${short(head)}` : `earlier commit ${short(shaOf(newest))}`;
+  if (!dated.length) {
     return `UNREADABLE: Sol's latest review of ${where} has no readable time, so its age cannot be checked. Run the review again.`;
   }
   // Fixed wording only: the proof's own verdict text never reaches the message.
-  if (typeof newest.verdict !== "string" || newest.verdict === "") {
-    return `REVIEW INCOMPLETE: Sol's latest review of ${where} has no usable verdict. Run the review again.`;
+  if (typeof newest.verdict !== "string" || !newest.verdict.trim() || (!carriedSolProof(newest) && newest.codex_ran !== true)) {
+    return `REVIEW INCOMPLETE: Sol's latest review of ${where} has no usable verdict or did not run. Run the review again.`;
   }
   if (newest.verdict !== "clean") {
     return `REVIEW FAILED: Sol's latest review of ${where} did not come back clean. ` +
@@ -2498,9 +2499,11 @@ function segmentOneReading(text, { honorQuotes, honorEscapes }) {
 export function mergeNearNestedCommand(command) {
   const text = String(command || "");
   if (!/[()`]/.test(text)) return false;
-  const plain = text.replace(/[\\^`"']/g, "");
+  // Line continuations (`\`, `^` or a backtick before a line break) join words, so they go first.
+  const plain = text.replace(/[\\^`]\r?\n/g, "").replace(/[\\^`"']/g, "");
   // mergePullRequest is not listed: the guards already refuse that name in any command.
-  return /\bgh\b[\s\S]*?\bpr\b[\s\S]*?\bmerge\b/i.test(plain) || /\/pulls\/[^/\s]+\/merge\b/i.test(plain);
+  // `merge` must stand alone: `label:merge-queue` or `mergeable` is not a merge.
+  return /\bgh\b[\s\S]*?\bpr\b[\s\S]*?(?<![\w:.-])merge(?![\w:-])/i.test(plain) || /\/pulls\/[^/\s]+\/merge\b/i.test(plain);
 }
 
 export const MERGE_NEAR_NESTED_REASON =

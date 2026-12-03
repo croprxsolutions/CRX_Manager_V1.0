@@ -14,20 +14,20 @@ function deleteMessage(target: NonNullable<MarkerEditor['target']>, fieldName: s
     + 'The pin will be removed from this field’s maps and future printouts.';
 }
 
-/** Drops a pending save that cannot be confirmed (#2623). */
-function DiscardPendingSave({ editor }: { editor: MarkerEditor }) {
-  const [confirming, setConfirming] = useState(false);
+/** Drops a pending save that cannot be confirmed (#2623). The dialog renders outside the editor's form, so its buttons never submit it. */
+function DiscardPendingSave({ editor, onAsk }: { editor: MarkerEditor; onAsk: () => void }) {
   if (!editor.draft?.submitted) return null;
+  return <Button type="button" variant="ghost" disabled={editor.saving} onClick={onAsk}>Discard pending save</Button>;
+}
+
+function DiscardPendingConfirm({ editor, open, onClose }: { editor: MarkerEditor; open: boolean; onClose: () => void }) {
   return (
-    <>
-      <Button type="button" variant="ghost" disabled={editor.saving} onClick={() => setConfirming(true)}>Discard pending save</Button>
-      <ConfirmModal open={confirming} onClose={() => setConfirming(false)}
-        onConfirm={() => { setConfirming(false); void editor.discard(); }}
-        title="Discard pending save?"
-        message={'This device will stop trying to save this marker, and no tab can send it again. '
-          + 'If an earlier try reached the server before the connection dropped, the marker will still appear on the map.'}
-        confirmLabel="Discard pending save" loading={editor.saving} />
-    </>
+    <ConfirmModal open={open && !!editor.draft?.submitted} onClose={onClose}
+      onConfirm={() => { onClose(); void editor.discard(); }}
+      title="Discard pending save?"
+      message={'This device will stop trying to save this marker, and no tab can send it again. '
+        + 'If an earlier try reached the server before the connection dropped, the marker will still appear on the map.'}
+      confirmLabel="Discard pending save" loading={editor.saving} />
   );
 }
 
@@ -38,6 +38,8 @@ export default function FieldMarkerEditor({ editor, fieldName, ready, unavailabl
   unavailable: boolean;
 }) {
   const { draft, placing, saving, target } = editor;
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const askDiscard = useCallback(() => setConfirmingDiscard(true), []);
   const focusForm = useCallback((form: HTMLFormElement | null) => {
     // On a phone the editor can open above the visible screen; bring it into view before focusing.
     form?.scrollIntoView?.({ block: 'nearest' });
@@ -50,7 +52,7 @@ export default function FieldMarkerEditor({ editor, fieldName, ready, unavailabl
         <Button type="button" variant="ghost" disabled={saving} onClick={editor.cancel}>
           {draft.submitted ? 'Keep for later' : 'Cancel'}
         </Button>
-        <DiscardPendingSave editor={editor} />
+        <DiscardPendingSave editor={editor} onAsk={askDiscard} />
       </>}
       {draft && !unavailable && (
         <form ref={focusForm} tabIndex={-1} aria-label="Field marker editor"
@@ -74,10 +76,11 @@ export default function FieldMarkerEditor({ editor, fieldName, ready, unavailabl
             <Button type="button" variant="ghost" disabled={saving} onClick={editor.cancel}>
               {draft.submitted ? 'Keep for later' : 'Cancel'}
             </Button>
-            <DiscardPendingSave editor={editor} />
+            <DiscardPendingSave editor={editor} onAsk={askDiscard} />
           </div>
         </form>
       )}
+      <DiscardPendingConfirm editor={editor} open={confirmingDiscard} onClose={() => setConfirmingDiscard(false)} />
       <ConfirmModal open={target !== null} onClose={editor.cancel} onConfirm={() => void editor.remove()}
         title="Delete field marker?"
         message={target ? deleteMessage(target, fieldName) : ''}

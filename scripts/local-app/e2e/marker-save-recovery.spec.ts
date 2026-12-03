@@ -83,8 +83,14 @@ test('Field marker saves recover from refusals, lost receipts and dropped reads'
       await page.route('**/rest/v1/rpc/get_field_marker_create_result**', offline);
       await addMarker.click();
       await expect(page.getByText(/A previous marker save could not be checked/)).toBeVisible();
-      await editor.getByRole('button', { name: 'Discard pending save' }).click();
       const dialog = page.getByRole('alertdialog', { name: 'Discard pending save?' });
+      // Cancel only closes the dialog; it must not submit the editor (which would retry the save).
+      await editor.getByRole('button', { name: 'Discard pending save' }).click();
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.getByText(/A previous marker save could not be checked/)).toBeVisible();
+      await expect(editor.getByRole('button', { name: 'Retry save' })).toBeEnabled();
+      await editor.getByRole('button', { name: 'Discard pending save' }).click();
       await expect(dialog).toContainText('no tab can send it again');
       await dialog.getByRole('button', { name: 'Discard pending save' }).click();
       await expect(page.getByText(/^Pending save discarded/)).toBeVisible();

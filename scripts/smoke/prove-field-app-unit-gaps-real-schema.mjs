@@ -36,8 +36,10 @@ function seed(field, override = 'NULL') {
       VALUES ('${field}', '${FARM}', 'Proof field', 100, true);
     INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents) VALUES
       ('${field}', '${FARM}', 100, true, ${override});
+    ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
     INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit,
-      container_unit, current_cost, tier1_price, tier1_margin, is_active) VALUES ${rows.join(',\n')};`);
+      container_unit, current_cost, tier1_price, tier1_margin, is_active) VALUES ${rows.join(',\n')};
+    ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing;`);
 }
 
 function json(value) {

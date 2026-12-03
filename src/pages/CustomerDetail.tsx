@@ -644,10 +644,10 @@ export default function CustomerDetail() {
     // sequence number. The sequence orders calls started by the route/tab effect,
     // and the route-change effect bumps it, so a load already in flight for the
     // previous customer stops installing. What it cannot order is a call started
-    // AFTER the route moved from a closure that outlived it (a backstop: the
-    // interaction modal now remounts per customer and drops a late save's
-    // `onLogged`), which would still name the PREVIOUS customer while minting
-    // the NEWEST sequence. A sequence check does
+    // AFTER the route moved from a closure that outlived it: LogInteractionModal
+    // captures `onLogged` on an earlier render and invokes it only once its save
+    // RPC and activity-log write resolve, so that callback still names the
+    // PREVIOUS customer while minting the NEWEST sequence. A sequence check does
     // not merely miss that write, it certifies it as current.
     //
     // Refusing at the door rather than after the first await matters twice over.

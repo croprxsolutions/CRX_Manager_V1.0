@@ -60,6 +60,13 @@ const REBATE_TYPE_LABELS: Record<string, string> = {
   flat: 'Flat',
 };
 
+const NO_CLAIMS = { emptyTitle: 'No rebate claims', emptyDescription: 'Create a claim to submit for manufacturer rebate.' };
+const CLAIM_EMPTY_STATES = {
+  loading: NO_CLAIMS,
+  ready: NO_CLAIMS,
+  unavailable: { emptyTitle: 'Could not load rebate claims', emptyDescription: 'Refresh the page to try again.' },
+};
+
 export default function RebatesAccess() {
   const { profile, role } = useAuth();
   return role === 'sales_rep' ? <SalesRepRebates key={profile?.id} /> : <Rebates />;
@@ -70,7 +77,7 @@ function SalesRepRebates() {
 
   useEffect(() => {
     let current = true;
-    // This read-only helper arrived with #2706. Wait for that database protection before mounting the screen.
+    // This read-only helper arrived with #2706, which requires #2632. Wait for the database protections before mounting.
     const checkAccess = async () => {
       try {
         const { data, error } = await supabase.rpc('_activity_row_hidden_from_caller', {
@@ -97,7 +104,7 @@ function ClaimTotals({ claims, state }: { claims: ClaimRow[]; state: ClaimLoadSt
   const totalPending = pending.reduce((total, claim) => total + claim.claim_amount_cents, 0);
   const totalPaid = claims
     .filter((claim) => claim.status === 'paid')
-    .reduce((total, claim) => total + (claim.paid_amount_cents || claim.claim_amount_cents), 0);
+    .reduce((total, claim) => total + (claim.paid_amount_cents ?? claim.claim_amount_cents), 0);
   const status = { loading: 'Loading…', ready: null, unavailable: 'Unavailable' }[state];
 
   return (
@@ -395,8 +402,8 @@ function Rebates() {
     }
     const claimDollars = String(cForm.claim_amount_cents);
     const claimAmountCents = parseDollarsToCents(claimDollars);
-    if (!isWholeCentDollarInput(claimDollars) || claimAmountCents === null) {
-      toast('error', `Claim amount must be zero or more. ${MONEY_PRECISION_MESSAGE}`);
+    if (!isWholeCentDollarInput(claimDollars) || claimAmountCents === null || claimAmountCents <= 0) {
+      toast('error', `Claim amount must be more than $0.00. ${MONEY_PRECISION_MESSAGE}`);
       return;
     }
 
@@ -792,8 +799,7 @@ function Rebates() {
               searchable
               searchPlaceholder="Search claims..."
               searchKeys={['claim_number', 'program_name', 'manufacturer', 'farm_name']}
-              emptyTitle="No rebate claims"
-              emptyDescription="Create a claim to submit for manufacturer rebate."
+              {...CLAIM_EMPTY_STATES[claimLoadState]}
             />
           )}
         </div>

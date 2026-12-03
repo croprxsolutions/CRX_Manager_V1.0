@@ -117,7 +117,10 @@ describe('Rebates Product identity writers', () => {
       if (table === 'customers') return query([]);
       if (table === 'orders') return query([]);
       if (table === 'rebate_claims' && mocks.role === 'sales_rep') {
-        return query([{ id: 'fixture-claim', claim_number: 'RC-ROLE', quantity: 1, status: 'pending', claim_amount_cents: 7200 }]);
+        return query([
+          { id: 'fixture-claim', claim_number: 'RC-ROLE', quantity: 1, status: 'pending', claim_amount_cents: 7200 },
+          { id: 'fixture-paid', claim_number: 'RC-PAID', quantity: 1, status: 'paid', claim_amount_cents: 1234, paid_amount_cents: 0 },
+        ]);
       }
       if (table === 'rebate_programs') {
         return query([{
@@ -141,6 +144,7 @@ describe('Rebates Product identity writers', () => {
     render(<Rebates />);
     expect(await screen.findByText('Program One', { exact: true })).toBeInTheDocument();
     expect(await screen.findByText('$72.00', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('$0.00', { exact: true })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /add program|program one|edit|delete/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /^claims$/i }));
@@ -151,9 +155,12 @@ describe('Rebates Product identity writers', () => {
     expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull();
   });
 
-  it('withholds the sales-rep screen when the database protection is unavailable', async () => {
+  it.each([
+    { data: null, error: { code: 'PGRST202' } },
+    { data: true, error: null },
+  ])('withholds the sales-rep screen unless the database confirms access (%j)', async (response) => {
     mocks.role = 'sales_rep';
-    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: 'PGRST202' } });
+    mocks.rpc.mockResolvedValueOnce(response);
     render(<Rebates />);
 
     expect(await screen.findByText(/Rebates is unavailable/)).toBeInTheDocument();
@@ -169,6 +176,9 @@ describe('Rebates Product identity writers', () => {
 
     expect(await screen.findAllByText('Unavailable', { exact: true })).toHaveLength(2);
     expect(screen.queryByText('$0.00', { exact: true })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^claims$/i }));
+    expect(await screen.findByText('Could not load rebate claims')).toBeInTheDocument();
+    expect(screen.queryByText('No rebate claims', { exact: true })).toBeNull();
   });
 
   it('distinguishes same-name siblings and inserts exact Product UUID B for a program', async () => {
@@ -209,10 +219,12 @@ describe('Rebates Product identity writers', () => {
     fireEvent.change(within(dialog).getByLabelText(/quantity/i), { target: { value: '2' } });
     const amount = within(dialog).getByLabelText(/claim amount/i);
     const submit = within(dialog).getByRole('button', { name: /create claim/i });
-    fireEvent.change(amount, { target: { value: '-25' } });
-    fireEvent.click(submit);
-    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Claim amount must be zero or more'));
-    expect(mocks.rpc).not.toHaveBeenCalledWith('create_rebate_claim', expect.anything());
+    for (const value of ['-25', '0']) {
+      fireEvent.change(amount, { target: { value } });
+      fireEvent.click(submit);
+      expect(mocks.toast).toHaveBeenLastCalledWith('error', expect.stringContaining('Claim amount must be more than $0.00'));
+      expect(mocks.rpc).not.toHaveBeenCalledWith('create_rebate_claim', expect.anything());
+    }
 
     fireEvent.change(amount, { target: { value: '25' } });
     fireEvent.click(submit);

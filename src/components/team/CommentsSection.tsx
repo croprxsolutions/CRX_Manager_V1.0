@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { MessageCircle, Send, Reply, Edit2, Trash2, X } from 'lucide-react';
 import { sanitizeError, supabase, checkMutationResult } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
@@ -45,6 +45,9 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   const [editContent, setEditContent] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const pendingComment = useRef<{ key: string; id: string } | null>(null);
+  const commentsRequest = useRef(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const fetchProfiles = async () => {
@@ -61,6 +64,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   };
 
   const fetchComments = useCallback(async () => {
+    const request = ++commentsRequest.current;
     // PR-07 follow-up: dropped creator FK embed; resolve via profile_public_view.
     const { data, error } = await supabase
       .from('team_note_comments')
@@ -69,11 +73,15 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       .is('deleted_at', null)
       .order('created_at', { ascending: true });
 
+    // Only the newest read may change the thread: an older failure must not hide newer comments.
+    if (request !== commentsRequest.current) return;
     if (error) {
       toast('error', 'Failed to load comments');
+      setLoadFailed(true);
       setLoading(false);
       return;
     }
+    setLoadFailed(false);
 
     const creatorIds = [...new Set(
       ((data || []) as Array<{ created_by?: string | null }>)
@@ -91,6 +99,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       });
     }
 
+    if (request !== commentsRequest.current) return;
     setComments(
       ((data || []) as Comment[]).map((c) => ({
         ...c,
@@ -133,18 +142,22 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     setSending(true);
     const mentions = extractMentions(content);
 
-    const commentResult = await supabase.from('team_note_comments').insert({
-      note_id: noteId,
-      parent_id: parentId,
-      created_by: profile.id,
-      content: content.trim(),
-      mentions,
-    }).select();
-
-    if (commentResult.error) {
-      toast('error', 'Failed to post comment');
-    } else {
-      checkMutationResult(commentResult, 'Insert team note comment');
+    // A failed post keeps the draft so the employee can retry (#2715). Retrying the same
+    // text reuses its id, so a lost reply cannot post the comment twice.
+    const draftKey = `${parentId ?? ''}\n${content.trim()}`;
+    if (pendingComment.current?.key !== draftKey) pendingComment.current = { key: draftKey, id: crypto.randomUUID() };
+    try {
+      const commentResult = await supabase.from('team_note_comments').insert({
+        id: pendingComment.current.id,
+        note_id: noteId,
+        parent_id: parentId,
+        created_by: profile.id,
+        content: content.trim(),
+        mentions,
+      }).select();
+      // 23505 on our own fresh id means the earlier attempt already saved this exact text.
+      if (commentResult.error?.code !== '23505') checkMutationResult(commentResult, 'Insert team note comment');
+      pendingComment.current = null;
       if (parentId) {
         setReplyText('');
       } else {
@@ -152,8 +165,12 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       }
       setReplyingTo(null);
       fetchComments();
+    } catch (err: unknown) {
+      Sentry.captureException(toSentryError(err), { extra: { context: 'CommentsSection.handleSendComment' } });
+      toast('error', 'Failed to post comment. Your text is still here; try again.');
+    } finally {
+      setSending(false);
     }
-    setSending(false);
   };
 
   const handleEditComment = async (commentId: string) => {
@@ -406,7 +423,12 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
         </div>
       </div>
 
-      {topLevelComments.length === 0 ? (
+      {loadFailed ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span>Comments could not load. This does not mean there are none.</span>
+          <Button size="sm" variant="secondary" onClick={() => { setLoading(true); void fetchComments(); }}>Try again</Button>
+        </div>
+      ) : topLevelComments.length === 0 ? (
         <div className="text-center py-8">
           <MessageCircle className="w-12 h-12 text-gray-300 mx-auto mb-2" />
           <p className="text-sm text-secondary">No comments yet. Start the conversation!</p>

@@ -42,7 +42,8 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
   const [open, setOpen] = useState(false);
   const [contactToDeactivate, setContactToDeactivate] = useState<CustomerContact | null>(null);
   const [deactivating, setDeactivating] = useState(false);
-  const [editing, setEditing] = useState<CustomerContact | null>(null);
+  const [editing, setEditing] = useState<Pick<CustomerContact, 'id' | 'is_primary'> | null>(null);
+  const [savedNewContactDraft, setSavedNewContactDraft] = useState<ContactDraft | null>(null);
   const [draft, setDraft] = useState<ContactDraft>(emptyDraft);
   const [saving, setSaving] = useState(false);
 
@@ -69,6 +70,7 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
 
   const begin = (contact?: CustomerContact) => {
     setEditing(contact || null);
+    setSavedNewContactDraft(null);
     setDraft(contact ? {
       name: contact.name || '', role: contact.role || '', phone_display: contact.phone_display || '', email: contact.email || '',
       preferred_contact_method: contact.preferred_contact_method, is_primary: contact.is_primary, can_place_orders: contact.can_place_orders,
@@ -83,13 +85,15 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
     // promoting someone else (the atomic RPC handles the transfer).
     if (editing?.is_primary && !draft.is_primary) { toast('error', 'To change the primary contact, promote another contact instead — every customer keeps one primary.'); return; }
     setSaving(true);
+    let contactId = editing?.id;
+    const adding = !editing || savedNewContactDraft !== null;
     try {
       // Promotion (making a not-already-primary contact primary) must go through
       // the atomic RPC so the (customer_id) WHERE is_primary unique index never
       // sees two primaries. Plain field edits keep the direct .update()/.insert().
       const wasPrimary = editing?.is_primary ?? false;
       const needsPromotion = draft.is_primary && !wasPrimary;
-      const payload = {
+      const details = {
         name: draft.name.trim() || null,
         role: draft.role.trim() || null,
         phone_display: draft.phone_display.trim() || null,
@@ -99,11 +103,18 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         can_place_orders: draft.can_place_orders,
         is_decision_maker: draft.is_decision_maker,
         is_billing_contact: draft.is_billing_contact,
-        // When promoting, write the row non-primary first and let the RPC flip it.
-        is_primary: needsPromotion ? false : draft.is_primary,
       };
-      let contactId = editing?.id;
-      if (editing) {
+      const isPrimary = !needsPromotion && draft.is_primary;
+      if (!editing) {
+        const result = await contactsTable().insert({ ...details, is_primary: isPrimary, customer_id: customerId }).select();
+        checkMutationResult(result, 'add contact');
+        const addedContact = result.data?.[0];
+        contactId = addedContact?.id;
+        if (addedContact && needsPromotion) {
+          setEditing({ id: addedContact.id, is_primary: addedContact.is_primary });
+          setSavedNewContactDraft(draft);
+        }
+      } else if (draft !== savedNewContactDraft) {
         // customer_id in the predicate: an edit can never touch a row outside
         // this customer, even with a stale editing reference (Sol final gauntlet).
         // When the write would set is_primary=false, also require the row to
@@ -111,22 +122,23 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         // have promoted this contact), and the DB only enforces "at most one
         // primary", not "at least one" — a matched-0-rows loud failure beats
         // silently leaving the customer with no primary.
+        // The first promotion may have succeeded despite a lost response.
+        // For a retry that still requests promotion, only the RPC writes the flag.
+        const writePrimaryFlag = !savedNewContactDraft || !needsPromotion;
+        const payload = writePrimaryFlag ? { ...details, is_primary: isPrimary } : details;
         let update = contactsTable().update(payload).eq('id', editing.id).eq('customer_id', customerId);
-        if (payload.is_primary === false) update = update.eq('is_primary', false);
+        if (writePrimaryFlag && !isPrimary) update = update.eq('is_primary', false);
         const result = await update.select();
         checkMutationResult(result, 'update contact');
-      } else {
-        const result = await contactsTable().insert({ ...payload, customer_id: customerId }).select();
-        checkMutationResult(result, 'add contact');
-        contactId = result.data?.[0]?.id;
+        if (savedNewContactDraft) setSavedNewContactDraft(draft);
       }
       if (needsPromotion && contactId) {
         const { data, error } = await supabase.rpc('set_primary_customer_contact', { p_customer_id: customerId, p_contact_id: contactId });
         if (error) throw error;
         assertRpcResult<{ success: boolean; contact_id: string }>(data, 'set_primary_customer_contact');
       }
-      await logActivity({ event: editing ? 'contact_updated' : 'contact_added', description: `${editing ? 'Updated' : 'Added'} contact ${draft.name.trim() || draft.phone_display.trim() || draft.email.trim()}`, performedBy, entityType: 'customer_contact', entityId: editing?.id, customerId });
-      toast('success', editing ? 'Contact updated' : 'Contact added');
+      await logActivity({ event: adding ? 'contact_added' : 'contact_updated', description: `${adding ? 'Added' : 'Updated'} contact ${draft.name.trim() || draft.phone_display.trim() || draft.email.trim()}`, performedBy, entityType: 'customer_contact', entityId: adding ? undefined : contactId, customerId });
+      toast('success', adding ? 'Contact added' : 'Contact updated');
       setOpen(false);
       await loadContacts();
     } catch (error: unknown) {
@@ -137,7 +149,13 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       const isPrimaryConflict =
         (!!error && typeof error === 'object' && 'code' in error && (error as { code?: string }).code === '23505' && message.includes('customer_contacts'))
         || message.includes('customer_contacts_customer_id_is_primary');
-      toast('error', isPrimaryConflict ? 'Only one active primary contact is allowed.' : message);
+      const reason = isPrimaryConflict ? 'Only one active primary contact is allowed.' : sanitizeError(error);
+      // The contact row exists but is not primary yet: say so, or a Cancel looks like nothing was saved.
+      const savedNotPrimary = (!editing && !!contactId) || savedNewContactDraft !== null;
+      toast('error', savedNotPrimary
+        ? `Contact saved, but making them primary failed: ${reason} Press Save to try again, or Cancel to keep them as a regular contact.`
+        : reason);
+      if (contactId && (!editing || savedNewContactDraft)) void loadContacts();
     } finally { setSaving(false); }
   };
 
@@ -179,7 +197,7 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       />
       {loading ? <div className="px-4 pb-4 space-y-2">{[1, 2].map((item) => <div key={item} className="h-20 rounded-lg bg-gray-100 animate-pulse" />)}</div> : contacts.length === 0 ? <p className="px-4 pb-5 text-sm text-secondary">No contacts yet.</p> : <div className="divide-y divide-gray-100">{contacts.map((contact) => <div key={contact.id} className={`p-4 ${contact.is_active ? '' : 'opacity-60'}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-medium text-nav-dark">{contact.name || 'Unnamed contact'}</p>{contact.is_primary && <Badge variant="success"><Star className="w-3 h-3 mr-1" />Primary</Badge>}{!contact.is_active && <Badge variant="default">Inactive</Badge>}</div><p className="text-sm text-secondary">{contact.role || 'No role listed'}</p>{contact.phone_display && <a className="mt-1 inline-flex min-h-11 items-center text-sm text-crx-green hover:underline" href={`tel:${contact.phone_e164 || contact.phone_display}`}><Phone className="mr-1 w-3.5 h-3.5" />{contact.phone_display}</a>}{contact.email && <a className="block text-sm text-crx-green hover:underline break-all" href={`mailto:${contact.email}`}>{contact.email}</a>}<div className="mt-2 flex flex-wrap gap-1">{contact.can_place_orders && <Badge variant="info">Orders</Badge>}{contact.is_decision_maker && <Badge variant="warning">Decision maker</Badge>}{contact.is_billing_contact && <Badge variant="default">Billing</Badge>}</div></div><div className="flex shrink-0 gap-1"><Button variant="ghost" size="sm" icon={<Edit3 className="w-4 h-4" />} showChevron={false} onClick={() => begin(contact)}>Edit</Button>{contact.is_active && <button type="button" className="min-h-11 px-2 text-gray-400 hover:text-red-600" aria-label={`Deactivate ${contact.name || 'contact'}`} onClick={() => requestDeactivate(contact)}><UserX className="w-4 h-4" /></button>}</div></div></div>)}</div>}
     </Card>
-    <Modal open={open} onClose={() => setOpen(false)} title={editing ? 'Edit' : 'Add'} accent="Contact" size="large" footer={<div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button loading={saving} onClick={() => void save()}>Save Contact</Button></div>}><div className="space-y-4"><div className="grid grid-cols-1 sm:grid-cols-2 gap-4"><Input label="Name" value={draft.name || ''} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /><Input label="Role" value={draft.role || ''} onChange={(e) => setDraft({ ...draft, role: e.target.value })} /><Input label="Phone" value={draft.phone_display || ''} onChange={(e) => setDraft({ ...draft, phone_display: e.target.value })} /><Input label="Email" type="email" value={draft.email || ''} onChange={(e) => setDraft({ ...draft, email: e.target.value })} /></div><div><p className="mb-2 text-sm font-medium text-secondary">Preferred contact method</p><div className="flex flex-wrap gap-2">{methods.map((method) => <button type="button" key={method} onClick={() => setDraft({ ...draft, preferred_contact_method: draft.preferred_contact_method === method ? null : method })} className={`min-h-11 rounded-lg px-3 text-sm capitalize ${draft.preferred_contact_method === method ? 'bg-crx-green text-white' : 'border border-gray-200 text-secondary'}`}>{method}</button>)}</div></div><div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{([{ key: 'is_primary', label: 'Primary contact' }, { key: 'can_place_orders', label: 'Can place orders' }, { key: 'is_decision_maker', label: 'Decision maker' }, { key: 'is_billing_contact', label: 'Billing contact' }] as const).map(({ key, label }) => <label key={key} className="flex min-h-11 items-center gap-2 rounded-lg border border-gray-200 px-3 text-sm text-nav-dark"><input type="checkbox" checked={draft[key]} onChange={() => toggle(key)} className="h-4 w-4 accent-crx-green" />{label}</label>)}</div></div></Modal>
+    <Modal open={open} onClose={() => setOpen(false)} closeDisabled={saving} title={editing ? 'Edit' : 'Add'} accent="Contact" size="large" footer={<div className="flex justify-end gap-2"><Button variant="secondary" disabled={saving} onClick={() => setOpen(false)}>Cancel</Button><Button loading={saving} onClick={() => void save()}>Save Contact</Button></div>}><div className="space-y-4"><div className="grid grid-cols-1 sm:grid-cols-2 gap-4"><Input label="Name" value={draft.name || ''} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /><Input label="Role" value={draft.role || ''} onChange={(e) => setDraft({ ...draft, role: e.target.value })} /><Input label="Phone" value={draft.phone_display || ''} onChange={(e) => setDraft({ ...draft, phone_display: e.target.value })} /><Input label="Email" type="email" value={draft.email || ''} onChange={(e) => setDraft({ ...draft, email: e.target.value })} /></div><div><p className="mb-2 text-sm font-medium text-secondary">Preferred contact method</p><div className="flex flex-wrap gap-2">{methods.map((method) => <button type="button" key={method} onClick={() => setDraft({ ...draft, preferred_contact_method: draft.preferred_contact_method === method ? null : method })} className={`min-h-11 rounded-lg px-3 text-sm capitalize ${draft.preferred_contact_method === method ? 'bg-crx-green text-white' : 'border border-gray-200 text-secondary'}`}>{method}</button>)}</div></div><div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{([{ key: 'is_primary', label: 'Primary contact' }, { key: 'can_place_orders', label: 'Can place orders' }, { key: 'is_decision_maker', label: 'Decision maker' }, { key: 'is_billing_contact', label: 'Billing contact' }] as const).map(({ key, label }) => <label key={key} className="flex min-h-11 items-center gap-2 rounded-lg border border-gray-200 px-3 text-sm text-nav-dark"><input type="checkbox" checked={draft[key]} onChange={() => toggle(key)} className="h-4 w-4 accent-crx-green" />{label}</label>)}</div></div></Modal>
   </>;
 }
 

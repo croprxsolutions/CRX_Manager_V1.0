@@ -20,7 +20,10 @@ DECLARE
   other_note uuid := gen_random_uuid();
   field_ref uuid := gen_random_uuid();
   program uuid := gen_random_uuid();
+  office_plain uuid := gen_random_uuid();
+  office_keyed uuid := gen_random_uuid();
   actor uuid;
+  reader_text text;
   allowed record;
   refused record;
   receipt jsonb;
@@ -192,6 +195,54 @@ BEGIN
     IF SQLERRM <> 'PAGE_ACCESS_DENIED' THEN RAISE; END IF;
   END;
   RESET ROLE;
+  -- Mason, 2026-12-03 ("Yes to both"): Office staff cannot open Rebates, so no feed reader shows them rebate rows,
+  -- whether or not the key is also set on their profile. Their other feed rows stay.
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO auth.users (id,email) VALUES
+    (office_plain,office_plain || '@fixture.example.test'), (office_keyed,office_keyed || '@fixture.example.test');
+  INSERT INTO public.profiles (id,email,full_name,role,is_active,denied_pages) VALUES
+    (office_plain,office_plain || '@fixture.example.test','Invented Office Staff','office',true,ARRAY[]::text[]),
+    (office_keyed,office_keyed || '@fixture.example.test','Invented Office Staff Keyed','office',true,ARRAY['rebates']);
+  SET LOCAL session_replication_role = origin;
+  FOREACH actor IN ARRAY ARRAY[office_plain,office_keyed] LOOP
+    PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',actor,'role','authenticated')::text,true);
+    PERFORM set_config('request.jwt.claim.sub',actor::text,true);
+    SET LOCAL ROLE authenticated;
+    IF EXISTS (SELECT FROM public.activity_feed WHERE id=rebate_note)
+      OR EXISTS (SELECT FROM public.activity_feed WHERE description LIKE '%INVENTED-RC-FIELD%')
+      OR NOT EXISTS (SELECT FROM public.activity_feed WHERE id=other_note)
+      OR NOT EXISTS (SELECT FROM public.activity_feed WHERE description='Invented field note') THEN
+      RAISE EXCEPTION 'Office staff saw a rebate feed row or lost another feed row';
+    END IF;
+    IF (public.get_customer_summary(primary_farm)->>'last_activity')::timestamptz <> now() THEN
+      RAISE EXCEPTION 'Customer summary dated Office staff''s last activity from a rebate row';
+    END IF;
+    -- KPI Overview and the field dashboard refuse Office today; if either ever lets Office in, it must still hide the rows.
+    BEGIN
+      reader_text := public.operational_dashboard_summary()::text;
+      IF reader_text LIKE '%Invented Rebates Program%' THEN
+        RAISE EXCEPTION 'KPI Overview showed Office staff a rebate row';
+      END IF;
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'Not authorized' THEN RAISE; END IF;
+    END;
+    BEGIN
+      reader_text := public.get_field_dashboard(field_ref,NULL)::text;
+      IF reader_text LIKE '%INVENTED-RC-FIELD%' THEN
+        RAISE EXCEPTION 'Field dashboard showed Office staff a rebate row';
+      END IF;
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'Permission denied: requires admin or sales_rep role' THEN RAISE; END IF;
+    END;
+    RESET ROLE;
+    -- The admin dashboard body, and the shared filter every reader uses, with Office staff as the caller.
+    IF public._dashboard_summary_cost_impl_20261019()::text LIKE '%Invented Rebates Program%'
+      OR EXISTS (SELECT FROM public.activity_feed
+                  WHERE NOT public._activity_row_hidden_from_caller(event_type, related_entity_type)
+                    AND id=rebate_note) THEN
+      RAISE EXCEPTION 'A definer reader showed Office staff a rebate row';
+    END IF;
+  END LOOP;
   -- Admins keep the feed and rebate rows even with the key set.
   PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',admin_id,'role','authenticated')::text,true);
   PERFORM set_config('request.jwt.claim.sub',admin_id::text,true);

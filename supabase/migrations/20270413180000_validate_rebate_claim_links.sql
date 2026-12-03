@@ -1,6 +1,6 @@
 -- Local candidate. Validates linked payers and products for both office roles.
--- It also hides rebate activity-feed rows, in the table and in every definer reader, from a non-admin whose
--- Rebates page is hidden (Mason, 2026-12-03).
+-- It also hides rebate activity-feed rows, in the table and in every definer reader, from Office staff and from a
+-- sales rep whose Rebates page is hidden (Mason, 2026-12-03).
 -- Existing claim history, optional links, program eligibility and status transitions stay under the existing rules.
 -- Restore the pinned wrapper in a reviewed forward migration if rollback is needed.
 SET LOCAL lock_timeout = '5s';
@@ -70,8 +70,10 @@ ALTER POLICY rebate_programs_select ON public.rebate_programs TO authenticated
   USING (is_admin() OR (is_sales_rep() AND NOT EXISTS (
     SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND 'rebates' = ANY(p.denied_pages))));
 
--- One rule for every activity-feed reader (Mason, 2026-12-03, "Yes, hide them"): a non-admin with the Rebates
--- page hidden gets no row whose event or related entity type starts with 'rebate_' (program names, claim numbers).
+-- One rule for every activity-feed reader (Mason, 2026-12-03, "Yes, hide them" and "Yes to both"): a caller who
+-- cannot open Rebates gets no row whose event or related entity type starts with 'rebate_' (program names, claim
+-- numbers). Only admins and sales reps without the hidden key can open it, as in the two read policies above, so
+-- Office staff never see these rows.
 -- SECURITY INVOKER and plain SQL so the read policy can inline it; inside the definer readers it runs as their owner.
 CREATE FUNCTION public._activity_row_hidden_from_caller(p_event_type text, p_related_entity_type text)
 RETURNS boolean
@@ -82,12 +84,13 @@ AS $hidden$
   SELECT (COALESCE(p_event_type, '') LIKE 'rebate\_%' OR COALESCE(p_related_entity_type, '') LIKE 'rebate\_%')
     AND EXISTS (
       SELECT 1 FROM public.profiles p
-       WHERE p.id = (SELECT auth.uid()) AND p.role <> 'admin' AND 'rebates' = ANY(p.denied_pages));
+       WHERE p.id = (SELECT auth.uid()) AND p.role <> 'admin'
+         AND (p.role <> 'sales_rep' OR 'rebates' = ANY(p.denied_pages)));
 $hidden$;
 REVOKE ALL ON FUNCTION public._activity_row_hidden_from_caller(text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public._activity_row_hidden_from_caller(text, text) TO authenticated, service_role;
 
--- Office roles keep today's feed; the rule above removes only rebate rows for a hidden non-admin.
+-- Office roles keep today's feed; the rule above removes only rebate rows for a caller who cannot open Rebates.
 ALTER POLICY activity_select ON public.activity_feed
   USING (
     EXISTS (

@@ -1317,7 +1317,9 @@ AS $function$
   ), per_input AS (
     SELECT s.record_field_id,i.product_id,i.product_name,i.input_unit,i.rate_unit,
            i.source_vendor_id,i.source_vendor_name,i.source_customer_supplied,p.is_rup,
-           p.epa_registration,p.product_form::text AS product_form,l.id AS load_id,s.applied_acres,
+           -- The job's kept EPA number (job_product_epa, a kept NULL too) wins; catalog only for products without one.
+           CASE WHEN k.job_id IS NULL THEN public._epa_norm(p.epa_registration) ELSE k.epa_registration END AS epa_registration,
+           p.product_form::text AS product_form,l.id AS load_id,s.applied_acres,
            -- Actual rate in input_unit per acre; the recipe fallback is in rate_unit, so convert it first.
            COALESCE(i.input_amount /
                   NULLIF((l.finished_gallons+l.carried_in_gallons)/NULLIF(pa.carrier_rate_gpa,0),0),
@@ -1328,6 +1330,7 @@ AS $function$
       JOIN public.field_loads l ON l.id=s.load_id
       JOIN public.field_load_inputs i ON i.revision_id=public._field_work_effective_revision(s.sprayed_revision_id)
       JOIN public.products p ON p.id=i.product_id
+      LEFT JOIN public.job_product_epa k ON k.job_id=pa.job_id AND k.product_id=i.product_id
   ), amounts AS (
     SELECT *,input_rate*applied_acres AS quantity FROM per_input
   ), grouped AS (
@@ -1346,7 +1349,7 @@ AS $function$
     'rate_per_acre',COALESCE(converted_rate,input_rate),
     'rate_unit',CASE WHEN converted_rate IS NULL THEN input_unit||'/ac' ELSE rate_unit END,'source_vendor_id',source_vendor_id,
     'source_vendor_name',source_vendor_name,'customer_supplied',source_customer_supplied,
-    'epa_registration',public._epa_norm(epa_registration),'is_rup',is_rup)
+    'epa_registration',epa_registration,'is_rup',is_rup)
     ORDER BY product_name,product_id,source_vendor_id NULLS FIRST), '[]'::jsonb) FROM labeled
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_pass_products(uuid) FROM PUBLIC, anon, authenticated, service_role;

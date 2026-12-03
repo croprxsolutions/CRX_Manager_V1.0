@@ -131,7 +131,7 @@ Re-check: `C:\CRX_wt\field-db-proof\2.2\astra-recheck.md` (25 findings). No furt
 21. **Concurrent same key:** replay is checked again after the job lock, before version and state checks; proof races two identical requests.
 22. **Lock set:** lock every affected job (the pass's job and all jobs on every referenced load, gauge load included; the gauge load must be linked to this job) in id order, then loads in id order.
 23. **Booking balance (proof 17):** record actual hold, draw and sibling numbers for an unsprayed and a sprayed close; send them to Taha for expected values (his code; no patch here). Release dependency, not a 2.2 build blocker.
-24. **EPA:** the legal record snapshots each product's catalog EPA at close; preview and stored match at close; a later catalog change does not alter the stored row.
+24. **EPA:** the legal record uses the job's kept EPA number (`job_product_epa`, frozen when the job starts; a kept blank too) and the catalog EPA only for a product the job kept none for (a substitute); preview and stored match at close; a later catalog change does not alter the stored row (Codex GitHub App, #3027, 2026-12-03).
 25. **PROGRESS.md:** this PR adds the release-dependency line (switch stays off in production until 2.5, the slice 3 engine and corrections are live).
 
 ## Settled for Luna

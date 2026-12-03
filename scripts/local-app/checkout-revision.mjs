@@ -33,10 +33,11 @@ export function checkoutRevision(root, git) {
 }
 
 /** Keep the native watcher running while the browser child runs asynchronously. */
-export function watchCheckout(root, ignoredPaths) {
+export function watchCheckout(root, ignoredPaths, git, startWatch = watch) {
+  const startedMs = Date.now();
   const changed = new Set();
   let uncertain = false;
-  const watcher = watch(root, { recursive: true }, (_, filename) => {
+  const watcher = startWatch(root, { recursive: true }, (_, filename) => {
     if (filename === null) {
       uncertain = true;
       return;
@@ -45,13 +46,34 @@ export function watchCheckout(root, ignoredPaths) {
     if (name !== '.git' && !name.startsWith('.git/')) changed.add(name);
   });
   watcher.on('error', () => { uncertain = true; });
+  const refuseChanged = () => {
+    throw new Refused('This checkout changed during the browser test. Run it again to record proof for this version.');
+  };
   return {
-    assertUnchanged() {
-      if (uncertain) throw new Refused('The checkout watcher lost track of changes. Run the browser test again.');
+    assertUnchanged(before) {
+      if (uncertain) {
+        // Windows drops watcher events when its change buffer overflows (rebuilds, other sessions' git writes),
+        // so re-read the checkout instead: same bytes, and no file or folder modified since the watch began
+        // (an edit restored to the same bytes, or a file added then removed, still leaves a newer modified time).
+        // shortcut: a tool that also restores modified times is not caught; this guards against accidents, not tampering.
+        const now = checkoutRevision(root, git);
+        if (now.commit !== before.commit || now.workingTreeFingerprint !== before.workingTreeFingerprint) refuseChanged();
+        const files = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).toString().split('\0').filter(Boolean);
+        const entries = new Set(['.']);
+        for (const file of files) {
+          for (let entry = file; entry !== '.'; entry = path.posix.dirname(entry)) entries.add(entry);
+        }
+        for (const entry of entries) {
+          let modifiedMs;
+          // A missing path matches the start too, or the fingerprint above would differ.
+          try { modifiedMs = lstatSync(path.join(root, entry)).mtimeMs; } catch { continue; }
+          if (modifiedMs >= startedMs) refuseChanged();
+        }
+      }
       if (!changed.size) return;
       const ignored = ignoredPaths([...changed]);
       for (const name of changed) {
-        if (!ignored.has(name)) throw new Refused('This checkout changed during the browser test. Run it again to record proof for this version.');
+        if (!ignored.has(name)) refuseChanged();
       }
     },
     close() { watcher.close(); },

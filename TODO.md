@@ -18,4 +18,4 @@ Older docs still say "see `TODO.md` §N". Use this map:
 | §5 Carried over by the 2026-09-26 docs cleanup | Rows 0.12–0.16, 1.6–1.12, 2.7, 3.9–3.10, 4.6, 6.7–6.9, 8.4, 9.6–9.9, 10.5, 11.7–11.8, 15.4–15.5 and 16.10, plus section 17 |
 | "Not building" | Section 17, "Not doing" |
 
-Don't add new items here. Add them to `docs/manual/TO_DO_LIST.md`; the detail of a known bug goes in `docs/manual/KNOWN_ISSUES.md`.
+Some rows named above were finished and removed later; their original wording is in the dated completion records in `docs/audits/` (2026-10-28 and 2026-11-22). Don't add new items here. Add them to `docs/manual/TO_DO_LIST.md`; the detail of a known bug goes in `docs/manual/KNOWN_ISSUES.md`.

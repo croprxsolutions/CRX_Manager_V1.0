@@ -461,11 +461,22 @@ for (const sql of [
 ]) ok(!classifySql(sql).block, `every VALUES row marked: allowed (${sql.slice(0, 60)})`);
 eq(classifySql("update customers ".repeat(20000)).kind, "unclassifiable-writes", "a flood of unterminated writes is refused, not timed out");
 {
-  // Linear, not quadratic: a literal packed with write keywords took 4 s before the dynamic-write rule.
+  // Linear, not quadratic: a literal packed with write keywords took 4 s before the
+  // dynamic-write rule, and takes well under 100 ms now.
   const t0 = Date.now();
   classifySql("SELECT '" + "update customers ".repeat(20000) + "'");
-  classifySql("delete from customers ".repeat(80000));
-  ok(Date.now() - t0 < 3000, `write-keyword floods classify quickly (${Date.now() - t0} ms)`);
+  const literalMs = Date.now() - t0;
+  ok(literalMs < 1500, `a write-keyword literal classifies quickly (${literalMs} ms)`);
+  // A 1.7 MB flood of unterminated deletes is cut off by the extent budget. It
+  // takes 3 to 5 s of string work on a busy 4-core machine, so the old single 3 s
+  // bound for both floods sat on the edge of normal run time and could fail at
+  // random. Without the budget it never finishes, so a loose bound still catches
+  // that regression.
+  const t1 = Date.now();
+  eq(classifySql("delete from customers ".repeat(80000)).kind, "unclassifiable-writes",
+    "a delete flood is refused by the extent budget");
+  const floodMs = Date.now() - t1;
+  ok(floodMs < 20000, `a delete flood is refused without hanging (${floodMs} ms)`);
 }
 
 // ── dollar-quoted machine content (2026-07-11) ───────────────────────────

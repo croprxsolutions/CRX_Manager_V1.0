@@ -10,7 +10,7 @@
  * at 1,000 like the real one, so each test fails against the old screen.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { buildInMemoryQuery, pagedRpcReply, SERVER_ROW_CAP } from '../test-utils/inMemoryQuery';
 
@@ -24,13 +24,55 @@ const H = vi.hoisted(() => ({
   profile: { id: 'user-1', role: 'admin', full_name: 'Admin', is_active: true },
   // While set, table reads wait for it, like a slow network.
   hold: null as Promise<void> | null,
+  // Delay sender lookup after the notification rows have been read.
+  nameRows: vi.fn(async (rows: Row[]) => rows),
+  failNextNotificationRead: false,
+  notificationRequests: 0,
+  notificationRanges: vi.fn(),
+  listeners: new Map<string, { filter?: string; event: string; receive: (payload: Row) => void }[]>(),
 }));
 
+function emitNotificationChange(eventType: 'INSERT' | 'UPDATE', row: Row) {
+  for (const { filter, event, receive } of [...H.listeners.values()].flat()) {
+    if (event !== '*' && event !== eventType) continue;
+    if (!filter || filter === `user_id=eq.${row.user_id}`) {
+      receive({ eventType, new: { ...row } });
+    }
+  }
+}
+
+const emitNotificationUpdate = (row: Row) => emitNotificationChange('UPDATE', row);
+
+function updateNotifications(values: Row) {
+  const filters = new Map<string, unknown>();
+  const query = {
+    eq(column: string, value: unknown) {
+      filters.set(column, value);
+      return query;
+    },
+    async select() {
+      const rows = H.tables.notifications.filter((row) => [...filters].every(([key, value]) => row[key] === value));
+      for (const row of rows) {
+        Object.assign(row, values);
+        emitNotificationUpdate(row);
+      }
+      return { data: rows.slice(0, SERVER_ROW_CAP), error: null };
+    },
+  };
+  return query;
+}
+
 // Delay a query's answer until H.hold (if set when the read is awaited) settles.
-function heldQuery(query: Record<string, unknown>): Record<string, unknown> {
+function heldQuery(query: Record<string, unknown>, table: string): Record<string, unknown> {
   const answer = query.then as (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => unknown;
   query.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
-    (H.hold ?? Promise.resolve()).then(() => answer(resolve, reject));
+    (H.hold ?? Promise.resolve()).then(() => {
+      if (table === 'notifications' && H.failNextNotificationRead) {
+        H.failNextNotificationRead = false;
+        return resolve({ data: null, error: { message: 'Notification read failed' } });
+      }
+      return answer(resolve, reject);
+    });
   return query;
 }
 
@@ -49,18 +91,45 @@ function emptyQuery(): Record<string, unknown> {
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const client = {
-    from: (table: string) => (table in H.tables ? heldQuery(buildInMemoryQuery(H.tables[table])) : emptyQuery()),
+    from: (table: string) => {
+      const rows = H.tables[table];
+      const query = rows ? heldQuery(buildInMemoryQuery(rows.map((row) => ({ ...row }))), table) : emptyQuery();
+      if (table === 'notifications') {
+        H.notificationRequests += 1;
+        query.update = updateNotifications;
+        const range = query.range as (from: number, to: number) => typeof query;
+        query.range = (from: number, to: number) => {
+          H.notificationRanges(from, to);
+          return range(from, to);
+        };
+      }
+      return query;
+    },
     rpc: (name: string) => pagedRpcReply({ data: H.functions[name] ?? [], error: null }),
+    channel(name: string) {
+      const bindings: NonNullable<ReturnType<typeof H.listeners.get>> = [];
+      const channel = {
+        name,
+        on(_type: string, { filter, event }: { filter?: string; event: string }, receive: (payload: Row) => void) {
+          bindings.push({ filter, event, receive });
+          return channel;
+        },
+        subscribe() {
+          H.listeners.set(name, bindings);
+        },
+      };
+      return channel;
+    },
+    removeChannel: ({ name }: { name: string }) => H.listeners.delete(name),
   };
   return { ...actual, supabase: client, supabaseUntyped: client };
 });
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
-vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn(), withSenderNames: async <T,>(rows: T) => rows }));
+vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn(), withSenderNames: H.nameRows }));
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ profile: H.profile, role: 'admin', deniedPages: [] }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
-vi.mock('../hooks/useRealtimeSubscription', () => ({ useRealtimeNotifications: () => undefined }));
 // Drawing 1,010 real table rows is slow; the table only reports the rows it was given.
 vi.mock('../components/ui/DataTable', () => ({
   default: ({ data }: { data: unknown[] }) => <p data-testid="table-rows">{data.length}</p>,
@@ -98,9 +167,15 @@ beforeEach(() => {
   H.tables = {};
   H.functions = {};
   H.hold = null;
+  H.nameRows.mockReset().mockImplementation(async (rows) => rows);
+  H.failNextNotificationRead = false;
+  H.notificationRequests = 0;
   H.profile = { id: 'user-1', role: 'admin', full_name: 'Admin', is_active: true };
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const renderAt = (ui: React.ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>);
 
@@ -209,6 +284,222 @@ describe('notifications past the 1,000-row server cap (L9, L10-1)', () => {
     // The oldest one, past both the old 200 limit and the server cap, is listed.
     expect(await screen.findByText(`Note ${pad(TOTAL - 1)}`)).toBeInTheDocument();
     expect(screen.getAllByText(/^Note \d{4}$/)).toHaveLength(TOTAL);
+  });
+
+  it('updates the same-tab inbox count and filter after reading from the bell', async () => {
+    H.tables.notifications = [notification(0), notification(1)];
+    renderAt(<><section aria-label="Header bell"><NotificationsPanel /></section><Notifications /></>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Unread only' }));
+    const bell = within(screen.getByRole('region', { name: 'Header bell' }));
+    fireEvent.click(bell.getByTitle('Notifications'));
+    fireEvent.click((await bell.findAllByTitle('Mark as read'))[0]);
+
+    expect(await screen.findByText('1 unread · 2 total')).toBeInTheDocument();
+    expect(screen.getAllByText('Note 0000')).toHaveLength(1); // Bell only.
+    expect(screen.getAllByText('Note 0001')).toHaveLength(2);
+    fireEvent.click(bell.getByTitle('Mark all as read'));
+    expect(await screen.findByText('0 unread · 2 total')).toBeInTheDocument();
+    expect(screen.getByText('No matching notifications')).toBeInTheDocument();
+  });
+
+  it('debounces remote reads and preserves older pages without another inbox request', async () => {
+    H.tables.notifications = many(notification);
+    renderAt(<Notifications />);
+    const oldest = `Note ${pad(TOTAL - 1)}`;
+    await screen.findByText(oldest);
+    const requests = H.notificationRequests;
+    const total = TOTAL.toLocaleString();
+    fireEvent.click(screen.getByRole('button', { name: 'Unread only' }));
+    vi.useFakeTimers();
+
+    // These changes arrive through the server feed without any action in this tab.
+    emitNotificationUpdate({ ...notification(0), is_read: true });
+    act(() => vi.advanceTimersByTime(100));
+    emitNotificationUpdate({ ...notification(TOTAL - 1), is_read: true });
+    act(() => vi.advanceTimersByTime(149));
+    expect(screen.getByText(`${total} unread · ${total} total`)).toBeInTheDocument();
+    expect(screen.getByText(oldest)).toBeInTheDocument();
+
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByText(`${(TOTAL - 2).toLocaleString()} unread · ${total} total`)).toBeInTheDocument();
+    expect(screen.queryByText('Note 0000')).not.toBeInTheDocument();
+    expect(screen.queryByText(oldest)).not.toBeInTheDocument();
+    expect(screen.getByText(`Note ${pad(TOTAL - 2)}`)).toBeInTheDocument();
+    expect(H.notificationRequests).toBe(requests);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unread only' }));
+    expect(screen.getByText(oldest)).toBeInTheDocument();
+    expect(screen.getAllByText(/^Note \d{4}$/)).toHaveLength(TOTAL);
+  });
+
+  it('keeps a read update that arrives while an older inbox snapshot is still loading', async () => {
+    H.tables.notifications = [notification(0)];
+    let release = () => {};
+    const holdNames = new Promise<void>((resolve) => { release = resolve; });
+    H.nameRows.mockImplementationOnce(async (rows) => {
+      await holdNames;
+      return rows;
+    });
+    renderAt(<Notifications />);
+    await waitFor(() => expect(H.nameRows).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    emitNotificationUpdate({ ...notification(0), is_read: true });
+    act(() => vi.advanceTimersByTime(150));
+    await act(async () => release());
+
+    expect(screen.getByText('0 unread · 1 total')).toBeInTheDocument();
+    expect(screen.getByText('Note 0000')).toBeInTheDocument();
+  });
+
+  it('uses the last read state per notice both during a stale load and after it', async () => {
+    H.tables.notifications = [{ ...notification(0), is_read: true }];
+    let release = () => {};
+    const holdNames = new Promise<void>((resolve) => { release = resolve; });
+    H.nameRows.mockImplementationOnce(async (rows) => {
+      await holdNames;
+      return rows;
+    });
+    renderAt(<Notifications />);
+    await waitFor(() => expect(H.nameRows).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    emitNotificationUpdate({ ...notification(0), is_read: false });
+    emitNotificationUpdate({ ...notification(0), is_read: true });
+    emitNotificationUpdate({ ...notification(0), is_read: false });
+    act(() => vi.advanceTimersByTime(150));
+    await act(async () => release());
+
+    expect(screen.getByText('1 unread · 1 total')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Unread only' }));
+    expect(screen.getByText('Note 0000')).toBeInTheDocument();
+    emitNotificationUpdate({ ...notification(0), is_read: false });
+    emitNotificationUpdate({ ...notification(0), is_read: true });
+    act(() => vi.advanceTimersByTime(150));
+    expect(screen.queryByText('Note 0000')).not.toBeInTheDocument();
+    emitNotificationUpdate({ ...notification(0), is_read: false });
+    act(() => vi.advanceTimersByTime(150));
+    expect(screen.getByText('Note 0000')).toBeInTheDocument();
+  });
+
+  it('subscribes to only the signed-in user’s inserts and updates on one inbox channel', async () => {
+    H.tables.notifications = [notification(0)];
+    renderAt(<Notifications />);
+    await screen.findByText('1 unread · 1 total');
+
+    expect([...H.listeners.values()]).toEqual([[
+      expect.objectContaining({ event: 'INSERT', filter: 'user_id=eq.user-1' }),
+      expect.objectContaining({ event: 'UPDATE', filter: 'user_id=eq.user-1' }),
+    ]]);
+  });
+
+  it('coalesces inserts into one first-page read and keeps older rows, including displaced ones', async () => {
+    H.tables.notifications = many(notification);
+    renderAt(<Notifications />);
+    const oldest = `Note ${pad(TOTAL - 1)}`;
+    await screen.findByText(oldest);
+    const requests = H.notificationRequests;
+    H.notificationRanges.mockClear();
+    vi.useFakeTimers();
+
+    const first = { ...notification(0), id: 'new-1', title: 'New notice 1', created_at: '2026-11-01T00:00:00Z' };
+    const second = { ...first, id: 'new-2', title: 'New notice 2', created_at: '2026-11-02T00:00:00Z' };
+    // The in-memory query expects its fixtures in database order.
+    H.tables.notifications.unshift(second, first);
+    emitNotificationChange('INSERT', first);
+    act(() => vi.advanceTimersByTime(100));
+    emitNotificationChange('INSERT', second);
+    act(() => vi.advanceTimersByTime(149));
+    expect(H.notificationRequests).toBe(requests);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+
+    expect(H.notificationRequests).toBe(requests + 1);
+    expect(H.notificationRanges.mock.calls).toEqual([[0, SERVER_ROW_CAP - 1]]);
+    expect(screen.getByText('New notice 1')).toBeInTheDocument();
+    expect(screen.getByText('New notice 2')).toBeInTheDocument();
+    expect(screen.getByText(`Note ${pad(SERVER_ROW_CAP - 2)}`)).toBeInTheDocument();
+    expect(screen.getByText(oldest)).toBeInTheDocument();
+    expect(screen.getAllByText(/^Note \d{4}$/)).toHaveLength(TOTAL);
+    expect(screen.getByText('1,012 unread · 1,012 total')).toBeInTheDocument();
+  });
+
+  it('retries a failed first-page refresh on the next event and keeps the existing inbox in the meantime', async () => {
+    H.tables.notifications = [notification(0)];
+    renderAt(<Notifications />);
+    await screen.findByText('1 unread · 1 total');
+    const requests = H.notificationRequests;
+    vi.useFakeTimers();
+
+    H.failNextNotificationRead = true;
+    H.tables.notifications.push(notification(1));
+    emitNotificationChange('INSERT', notification(1));
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+    expect(H.notificationRequests).toBe(requests + 1);
+    expect(screen.getByText('1 unread · 1 total')).toBeInTheDocument();
+    expect(screen.queryByText('Note 0001')).not.toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(H.notificationRequests).toBe(requests + 1);
+
+    H.tables.notifications[0].is_read = true;
+    emitNotificationUpdate(H.tables.notifications[0]);
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+    expect(H.notificationRequests).toBe(requests + 2);
+    expect(screen.getByText('Note 0001')).toBeInTheDocument();
+    expect(screen.getByText('1 unread · 2 total')).toBeInTheDocument();
+  });
+
+  it('recovers from an initial load failure when a notice arrives', async () => {
+    H.tables.notifications = [notification(0)];
+    H.failNextNotificationRead = true;
+    renderAt(<Notifications />);
+    await screen.findByText('Notifications could not be loaded');
+    vi.useFakeTimers();
+
+    H.tables.notifications.push(notification(1));
+    emitNotificationChange('INSERT', notification(1));
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+
+    expect(screen.queryByText('Notifications could not be loaded')).not.toBeInTheDocument();
+    expect(screen.getByText('2 unread · 2 total')).toBeInTheDocument();
+  });
+
+  it('reconciles a notice deleted elsewhere on the next insert refresh', async () => {
+    H.tables.notifications = [notification(0)];
+    renderAt(<Notifications />);
+    await screen.findByText('1 unread · 1 total');
+    vi.useFakeTimers();
+
+    H.tables.notifications = [notification(1)];
+    emitNotificationChange('INSERT', notification(1));
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+
+    expect(screen.queryByText('Note 0000')).not.toBeInTheDocument();
+    expect(screen.getByText('Note 0001')).toBeInTheDocument();
+    expect(screen.getByText('1 unread · 1 total')).toBeInTheDocument();
+  });
+
+  it('updates the count within one second while 1,000 read events are still arriving', async () => {
+    H.tables.notifications = many(notification);
+    renderAt(<Notifications />);
+    const total = TOTAL.toLocaleString();
+    await screen.findByText(`${total} unread · ${total} total`);
+    const requests = H.notificationRequests;
+    vi.useFakeTimers();
+
+    function streamGroups(from: number, to: number) {
+      act(() => {
+        for (let start = from; start < to; start += 50) {
+          for (let i = start; i < start + 50; i++) {
+            emitNotificationUpdate({ ...notification(i), is_read: true });
+          }
+          vi.advanceTimersByTime(100);
+        }
+      });
+    }
+
+    streamGroups(0, 500);
+    expect(screen.getByText(`510 unread · ${total} total`)).toBeInTheDocument();
+    streamGroups(500, 1000);
+    expect(screen.getByText(`10 unread · ${total} total`)).toBeInTheDocument();
+    expect(H.notificationRequests).toBe(requests);
   });
 
   it('searches old notifications and distinguishes filtered results from an empty inbox', async () => {

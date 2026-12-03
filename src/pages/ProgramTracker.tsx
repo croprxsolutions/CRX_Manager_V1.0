@@ -52,9 +52,9 @@ export default function ProgramTracker() {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const { data, error } = await supabase.rpc('get_program_completion', { p_season: season });
+      const { data, error } = await supabase.rpc('get_payer_program_completion', { p_season: season });
       if (error) throw error;
-      const result = assertRpcResult<ProgramRow[]>(data, 'get_program_completion');
+      const result = assertRpcResult<ProgramRow[]>(data, 'get_payer_program_completion');
       if (seq !== loadSeqRef.current) return;
       setPrograms(result);
       setLoadError(false);

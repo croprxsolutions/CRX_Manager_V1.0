@@ -1,5 +1,7 @@
 # Build sheet: sales reports show each payer's share of a split sale
 
+**Status (2026-12-02):** BUILT — `20261229150000_sales_reports_per_payer` is live in the ledger; PR #1713 is released. The text below is the original plan.
+
 Mason, 2026-11-06 (top priority; replaces "sales reports stay under the main customer until M15" in
 `20261215110000_chem_sale_bill_split_invoices.sql`). One PR, database only.
 

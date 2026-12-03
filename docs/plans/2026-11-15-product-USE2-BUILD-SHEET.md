@@ -1,5 +1,7 @@
 # Product Master USE-2 build sheet: label adjuvants and the "View label" link
 
+**Status (2026-12-02):** BUILT — `20270119160000_registration_adjuvants` is live in the ledger; PRs #1916 (database), #1917 (product page) and #1918 (quote lines) are released. The text below is the original plan.
+
 **Status (2026-11-15):** a plan only. No code and no migration have been written. Written against `staging` (`8b8962d95`) and the live database, read-only SQL only (counts, no names). For building, this sheet replaces the USE-2 outline in `docs/plans/2026-10-29-product-GRAND-PLAN.md` (Stage 6, "USE-2 ·", and overlaps 8 and 15). Where they differ, this sheet wins on *how* (section 2); the grand plan wins on order and on Mason's settled decisions. **Nothing here authorizes building. Mason reviews this sheet first** (Mason, 2026-11-15: "do not overbuild USE-2").
 
 **Update (2026-11-15, after Mason's first read):** Mason answered question 2 (yes: product page first, quote warning after Taha) and question 3 (**admins or sales reps** fill the adjuvants). He also asked how the plan handles high-surfactant oils (HSOC, HS-MSO), labels that list several adjuvants with a preferred one depending on the weed and the tank mix, and listing what is in each adjuvant product. Section 3.0 answers these. Two changes follow: the label entry gets a slightly richer shape, and sales reps need their own narrow save. Both need **one small database PR**, so the plan is now one database PR, one product-page PR, and the later quote PR.

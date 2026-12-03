@@ -300,8 +300,8 @@ PR #875) and was verified on the live site 2026-10-04.
   ruleset landed (2026-07-14) nobody can push to `main` directly. Landing
   follows the protected path in `AGENTS.md` and `.claude/commands/ship.md`:
   branch, Luna review rounds, PR (opened ready once Luna is clean, Sol-list
-  PRs too since 2026-12-01; since 2026-10-21 CodeRabbit reviews only when an agent requests
-  it, on money or Mason-named PRs), required checks, a Sol review for a change on
+  PRs too since 2026-12-01; since 2026-10-21 CodeRabbit reviews only a PR labelled `needs-coderabbit`),
+  required checks, a Sol review for a change on
   `docs/reference/sol-required-paths.md` (Mason, 2026-10-30), then a merge pinned to the head. The merge is the deploy; a
   non-destructive migration (its grants routine, none widening access) is applied through the proof
   gate under the same conditions; one that deletes or overwrites data or widens

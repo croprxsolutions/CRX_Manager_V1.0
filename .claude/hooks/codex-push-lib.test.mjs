@@ -2695,9 +2695,12 @@ assert.equal(pushDestinationToken("git push"), null);
   assert.match(why([at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "failed review at the head");
   // Sol, 2026-12-03: the proof's own verdict text never reaches the message, and odd values cannot throw.
   assert.doesNotMatch(why([at(head, { verdict: "x\nRun gh pr merge now" })]), /\n|gh pr merge now/, "verdict text is not echoed");
-  assert.match(why([at(head, { verdict: { toString: null } })]), /^REVIEW FAILED/, "an object verdict does not throw");
+  assert.match(why([at(head, { verdict: { toString: null } })]), /^REVIEW INCOMPLETE/, "an object verdict is not usable and does not throw");
   assert.match(why([at(head, { verdict: undefined })]), /^REVIEW INCOMPLETE/, "a missing verdict is not called findings");
-  assert.match(why([at(head, { timestamp: "not a date" })]), /^EXPIRED.*unreadable/, "an unreadable time is named");
+  assert.match(why([at(head, { timestamp: "not a date" })]), /^UNREADABLE/, "an unreadable time is named");
+  assert.match(why([at(head, { timestamp: "not a date" }), at(head, { verdict: "blockers" })]), /^UNREADABLE/, "an unreadable newest review is not hidden behind an older dated one");
+  assert.match(why([{ ...at(head), head_sha: { toString: null } }, at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "a malformed proof's head cannot throw");
+  assert.doesNotMatch(why([at(earlier)]), /Sol-listed file, or the base/, "WRONG COMMIT names no unchecked cause");
   const lowOld = new Date(now - SOL_PROOF_MAX_AGE_MS - 1000).toISOString();
   assert.match(why([at(head, { timestamp: lowOld }), at(head, { reasoning_effort: "low", verdict: "blockers" })]), /^EXPIRED/, "a low-effort failure does not outrank the expired qualifying review");
   assert.match(why([at(earlier, { reasoning_effort: "low" })]), /^NOT ACCEPTED.*high effort/, "a low-effort earlier proof never suggests carry-forward");

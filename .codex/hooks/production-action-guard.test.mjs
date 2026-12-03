@@ -2939,10 +2939,12 @@ try {
     nowMs: now,
     runGh: greenGh,
   });
-  assert.doesNotMatch(
+  // Block on sight (Mason, 2026-12-03): any backtick beside a merge refuses the whole
+  // command, even PowerShell's harmless escape; run the merge as its own command.
+  assert.match(
     String(unrelatedBacktickVerdict.reason ?? ""),
-    /backtick/,
-    "CONTROL: a backtick that changes no gh operation is not refused as composition",
+    /mentions a merge and also holds a parenthesis or backtick/,
+    "a backtick beside a merge is refused whole, even when it changes no gh operation",
   );
 
   // ── round 9: the GitHub-connector merge tool must get the advisory too ─────

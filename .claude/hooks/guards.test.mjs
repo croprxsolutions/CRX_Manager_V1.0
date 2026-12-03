@@ -986,7 +986,8 @@ for (const command of [
   const res = runHook("pr-merge-guard.mjs", { tool_name: "Bash", tool_input: { command: bypass } });
   const parsed = res.stdout.trim() ? JSON.parse(res.stdout)?.hookSpecificOutput ?? {} : {};
   eq(parsed.permissionDecision, "deny", "a quoted cancellation does not hide a nested admin merge");
-  ok(/command substitution/.test(parsed.permissionDecisionReason ?? ""), "refused as a composed command");
+  // Since 2026-12-03 the block-on-sight rule refuses it first, by the same reasoning.
+  ok(/command substitution|mentions a merge and also holds a parenthesis/.test(parsed.permissionDecisionReason ?? ""), "refused as a composed command");
 
   // `--disable-auto` no longer stands the gate down (Mason, 2026-09-21): every
   // spelling of that shortcut became a bypass. A plain one now reaches the gate,

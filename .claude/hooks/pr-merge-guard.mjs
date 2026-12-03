@@ -39,6 +39,8 @@ import {
   hardGateBudgetDenial,
   hookDeadlineMs,
   splitCommandSegments,
+  mergeNearNestedCommand,
+  MERGE_NEAR_NESTED_REASON,
   ghMergeRequest,
   mcpMergeRequest,
   mergeRequestKey,
@@ -180,6 +182,7 @@ if (requests.length === 0) passthrough();
 // Collects every merge request one command's text carries, denying on any
 // unresolvable form. Called for the command itself and for each nested command.
 function collectMergeRequests(scanned) {
+  if (mergeNearNestedCommand(scanned)) deny(`PR MERGE GATE: ${MERGE_NEAR_NESTED_REASON}`);
   // A single `&` separates commands too — POSIX backgrounds the left side, cmd
   // runs it first, and either way BOTH run. Without it `gh pr merge 1 & gh pr
   // merge 2` was one segment and only the first merge was resolved

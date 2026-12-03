@@ -98,7 +98,8 @@ export function tahaApprovalLine(n, view) {
     + ` (after any push: gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
-// [HOLD FOR MASON] in the title (the merge gate's rule): not ready until Mason's yes covers the current head.
+// [HOLD FOR MASON] in the title (the merge gate's rule): not ready while the marker stays in the title.
+// The lander removes it only after Mason's recorded yes covers the current head (ship.md Step 8).
 export function ownerHoldLine(view) {
   const problem = ownerHoldProblem(view);
   return problem ? `  owner hold: NOT READY - ${problem}` : null;

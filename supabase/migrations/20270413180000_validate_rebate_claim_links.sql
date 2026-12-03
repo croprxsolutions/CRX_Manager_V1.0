@@ -20,6 +20,9 @@ BEGIN
       AND prosecdef AND proowner = 'postgres'::regrole
       AND proconfig = ARRAY['search_path=public, pg_temp']
   ) THEN RAISE EXCEPTION 'REBATE_CLAIM_LINKS_WRAPPER_CHANGED'; END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_class
+      WHERE oid IN ('public.rebate_claims'::regclass, 'public.rebate_programs'::regclass) AND relrowsecurity) <> 2
+  THEN RAISE EXCEPTION 'REBATE_CLAIM_ROW_SECURITY_DISABLED'; END IF;
   IF (SELECT count(*) FROM pg_policy
       WHERE polrelid IN ('public.rebate_claims'::regclass, 'public.rebate_programs'::regclass)
         AND polcmd IN ('r', '*')) <> 2 OR (
@@ -84,12 +87,17 @@ BEGIN
     RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
   END IF;
   -- Both roles use the same link rules. Bound retries keep their saved receipt.
-  IF v_replay IS NULL THEN
+  -- Any missing reference skips both checks so its foreign-key error is reported first.
+  IF v_replay IS NULL
+    AND EXISTS (SELECT 1 FROM public.rebate_programs WHERE id = p_program_id)
+    AND (p_order_id IS NULL OR EXISTS (SELECT 1 FROM public.orders WHERE id = p_order_id))
+    AND (p_customer_id IS NULL OR EXISTS (SELECT 1 FROM public.customers WHERE id = p_customer_id))
+    AND (p_product_id IS NULL OR EXISTS (SELECT 1 FROM public.products WHERE id = p_product_id))
+  THEN
     IF p_product_id IS NOT NULL THEN
       SELECT product_id INTO v_program_product FROM public.rebate_programs
       WHERE id = p_program_id FOR SHARE;
-      IF v_program_product IS NOT NULL AND v_program_product IS DISTINCT FROM p_product_id
-        AND EXISTS (SELECT 1 FROM public.products WHERE id = p_product_id) THEN
+      IF v_program_product IS NOT NULL AND v_program_product IS DISTINCT FROM p_product_id THEN
         RAISE EXCEPTION 'REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH' USING ERRCODE = '22023';
       END IF;
     END IF;
@@ -97,7 +105,7 @@ BEGIN
     IF p_order_id IS NOT NULL AND p_customer_id IS NOT NULL THEN
       SELECT customer_id INTO v_order_customer FROM public.orders
       WHERE id = p_order_id FOR SHARE;
-      IF FOUND AND EXISTS (SELECT 1 FROM public.customers WHERE id = p_customer_id) THEN
+      IF FOUND THEN
         v_is_payer := v_order_customer = p_customer_id;
         IF public._order_has_bill_split(p_order_id) THEN
           IF EXISTS (SELECT 1 FROM public.order_items oi WHERE oi.order_id = p_order_id) THEN
@@ -134,7 +142,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc
     WHERE oid = 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)'::regprocedure
-      AND md5(replace(prosrc, chr(13), '')) = 'e4625cf9b4d0fbc525962d2664511b20'
+      AND md5(replace(prosrc, chr(13), '')) = '743ef30a8a034bc383e5e21d28edaacc'
       AND prosecdef AND proowner = 'postgres'::regrole
       AND proconfig = ARRAY['search_path=public, pg_temp']
   ) OR has_function_privilege('anon', 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)', 'EXECUTE')

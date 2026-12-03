@@ -83,7 +83,9 @@ BEGIN
     END LOOP;
     PERFORM public.create_rebate_claim(program,1,1847,NULL,NULL,NULL,NULL,gen_random_uuid()::text);
     FOR refused IN SELECT * FROM (VALUES
-      (ordinary_order,missing_id,product), (missing_id,primary_farm,product), (ordinary_order,primary_farm,missing_id)
+      (ordinary_order,missing_id,product), (missing_id,primary_farm,product), (ordinary_order,primary_farm,missing_id),
+      -- A link mismatch must not hide a missing reference.
+      (missing_id,primary_farm,other_product), (ordinary_order,missing_id,other_product), (split_order,unrelated,missing_id)
     ) AS cases(order_id,customer_id,product_id) LOOP
       rejected_key := gen_random_uuid()::text;
       rejected_keys := array_append(rejected_keys,rejected_key);
@@ -122,6 +124,14 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     IF SQLERRM <> 'PAGE_ACCESS_DENIED' THEN RAISE; END IF;
   END;
+  rejected_key := gen_random_uuid()::text;
+  rejected_keys := array_append(rejected_keys,rejected_key);
+  BEGIN
+    PERFORM public.create_rebate_claim(program,2,1847,ordinary_order,primary_farm,product,NULL,rejected_key);
+    RAISE EXCEPTION 'Hidden Rebates rep created a claim with a fresh key';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM <> 'PAGE_ACCESS_DENIED' THEN RAISE; END IF;
+  END;
   RESET ROLE;
   IF (SELECT count(*) FROM public.rebate_claims WHERE program_id=program) <> 11
     OR EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key=ANY(rejected_keys)) THEN
@@ -130,4 +140,81 @@ BEGIN
 END;
 $proof$;
 ROLLBACK;
+
+-- A committed receipt replays after eligibility changes; the invented rows are removed afterwards.
+BEGIN;
+DO $commit$
+DECLARE
+  rep uuid := gen_random_uuid();
+  farm uuid := gen_random_uuid();
+  other_farm uuid := gen_random_uuid();
+  ord uuid := gen_random_uuid();
+  program uuid := gen_random_uuid();
+  replay_key text := gen_random_uuid()::text;
+  receipt jsonb;
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO auth.users (id,email) VALUES (rep,rep || '@fixture.example.test');
+  INSERT INTO public.profiles (id,email,full_name,role,is_active)
+    VALUES (rep,rep || '@fixture.example.test','Invented Committed Rep','sales_rep',true);
+  INSERT INTO public.customers (id,farm_name) VALUES (farm,'Invented Committed Farm'), (other_farm,'Invented Other Farm');
+  INSERT INTO public.orders (id,order_number,customer_id,status) VALUES (ord,'INVENTED-REBATE-COMMIT-' || ord,farm,'confirmed');
+  INSERT INTO public.rebate_programs (id,program_name,manufacturer,season,start_date,end_date,rebate_amount)
+    VALUES (program,'Invented Committed Program','Invented Maker',public.current_season(),CURRENT_DATE,CURRENT_DATE+1,7);
+  SET LOCAL session_replication_role = origin;
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',rep,'role','authenticated')::text,true);
+  PERFORM set_config('request.jwt.claim.sub',rep::text,true);
+  SET LOCAL ROLE authenticated;
+  receipt := public.create_rebate_claim(program,2,1847,ord,farm,NULL,NULL,replay_key);
+  RESET ROLE;
+  PERFORM set_config('crx_rebate_proof.ids',jsonb_build_object('rep',rep,'farm',farm,'other_farm',other_farm,
+    'ord',ord,'program',program,'replay_key',replay_key,'receipt',receipt)::text,false);
+END;
+$commit$;
+COMMIT;
+
+BEGIN;
+DO $replay$
+DECLARE
+  ids jsonb := current_setting('crx_rebate_proof.ids')::jsonb;
+  rep uuid := (ids->>'rep')::uuid;
+  farm uuid := (ids->>'farm')::uuid;
+  ord uuid := (ids->>'ord')::uuid;
+  program uuid := (ids->>'program')::uuid;
+  fresh_key text := gen_random_uuid()::text;
+  replay jsonb;
+BEGIN
+  IF NOT EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key=ids->>'replay_key') THEN
+    RAISE EXCEPTION 'Committed claim saved no receipt';
+  END IF;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.orders SET customer_id=(ids->>'other_farm')::uuid WHERE id=ord;
+  SET LOCAL session_replication_role = origin;
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',rep,'role','authenticated')::text,true);
+  PERFORM set_config('request.jwt.claim.sub',rep::text,true);
+  SET LOCAL ROLE authenticated;
+  replay := public.create_rebate_claim(program,2,1847,ord,farm,NULL,NULL,ids->>'replay_key');
+  IF replay IS DISTINCT FROM ids->'receipt' THEN RAISE EXCEPTION 'Eligibility change altered a committed retry'; END IF;
+  BEGIN
+    PERFORM public.create_rebate_claim(program,2,1847,ord,farm,NULL,NULL,fresh_key);
+    RAISE EXCEPTION 'Former payer created a fresh claim';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    IF SQLERRM <> 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  IF (SELECT count(*) FROM public.rebate_claims WHERE program_id=program) <> 1
+    OR EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key=fresh_key) THEN
+    RAISE EXCEPTION 'Committed replay changed rows or receipts';
+  END IF;
+  SET LOCAL session_replication_role = replica;
+  DELETE FROM public.idempotency_keys WHERE idempotency_key=ids->>'replay_key';
+  DELETE FROM public.rebate_claims WHERE program_id=program;
+  DELETE FROM public.rebate_programs WHERE id=program;
+  DELETE FROM public.orders WHERE id=ord;
+  DELETE FROM public.customers WHERE id IN (farm,(ids->>'other_farm')::uuid);
+  DELETE FROM public.profiles WHERE id=rep;
+  DELETE FROM auth.users WHERE id=rep;
+END;
+$replay$;
+COMMIT;
 SELECT 'LOCAL_REBATE_BILLED_CUSTOMERS_PASS';

@@ -121,6 +121,26 @@ describe('BulkCustomerImport', () => {
     }
   });
 
+  it('imports Office rows through save_customer with the default tier and shows a Page Access refusal', async () => {
+    authValue.profile = { id: 'office-1', role: 'office' };
+    rpc.mockResolvedValueOnce({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: customers' } });
+    try {
+      await importFile('farm_name,tier\nDenied Farm,3\nOffice Farm,3\n');
+      expect(payloads()).toEqual([expect.objectContaining({
+        p_customer_id: null,
+        p_performed_by: 'office-1',
+        p_idempotency_key: expect.any(String),
+        p_customer_payload: expect.objectContaining({ farm_name: 'Denied Farm', assigned_sales_rep: 'office-1', assigned_tier: 1 }),
+      }), expect.objectContaining({
+        p_customer_payload: expect.objectContaining({ farm_name: 'Office Farm', assigned_sales_rep: 'office-1', assigned_tier: 1 }),
+      })]);
+      expect(screen.getByText(/Successfully imported 1 customer/)).toBeInTheDocument();
+      expect(screen.getByText(/Row 2 \(Denied Farm\): PAGE_ACCESS_DENIED: customers/)).toBeInTheDocument();
+    } finally {
+      authValue.profile = { id: 'admin-1', role: 'admin' };
+    }
+  });
+
   it('reads "1,200" acres as 1200', async () => {
     await importFile('farm_name,total_acres\nBig Farm,"1,200"\n');
     expect(payloads()[0].p_customer_payload).toMatchObject({ total_acres: 1200 });

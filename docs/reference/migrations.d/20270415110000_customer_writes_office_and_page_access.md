@@ -1,0 +1,3 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270415110000_customer_writes_office_and_page_access.sql` (SQL sha256: `40a268873f63d4f4819f10a6c1cefd3c652aa28349fe468cfc067efed9b67de3`). Active Office staff can create and edit customers with Customers Page Access. Office staff may change payment terms and finance charge settings, like admins and sales reps (Mason 2026-12-02). Hiding Customers blocks the covered customer writes for sales reps and Office. Active admins retain access.
+
+The migration checks the replaced function bodies, trigger and write policies before making changes. Rollback uses a forward migration to restore the preceding definitions. The disposable real-schema proof is `node scripts/smoke/prove-customer-writes-real-schema.mjs`.

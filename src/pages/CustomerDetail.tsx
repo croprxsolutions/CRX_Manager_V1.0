@@ -277,6 +277,9 @@ export default function CustomerDetail() {
   // of the form.
   const [crops, setCrops] = useState<CropValue[]>([]);
   const [cropSaving, setCropSaving] = useState<CropValue | null>(null);
+  // A crop-only reload may be newer than the unsaved form surrounding it.
+  const cropRowVersionRef = useRef<number | null>(null);
+  const lastCropConflictRef = useRef<CropValue | null>(null);
   // The standing discount (billing plan M4b) saves on its own, as crops do: save_customer doesn't carry it.
   // null = not being edited (the field shows the saved rate).
   const [discountDraft, setDiscountDraft] = useState<string | null>(null);
@@ -419,6 +422,8 @@ export default function CustomerDetail() {
     loadedCustomerRef.current = loadedCustomer;
     setCustomer(loadedCustomer);
     customerRowVersionRef.current = finalRowVersion;
+    cropRowVersionRef.current = null;
+    lastCropConflictRef.current = null;
     loadedDefaultSplitRef.current = loadedCustomer.default_commission_split ?? null;
     defaultSplitTouchedRef.current = false;
     setCrops((loadedCustomer.crops ?? []) as CropValue[]);
@@ -625,9 +630,12 @@ export default function CustomerDetail() {
     setCustomer(blank);
     setAddresses(noAddresses);
     setCrops([]);
+    setCropSaving(null);
     setParentName('');
     setDuplicateMatches([]);
     customerRowVersionRef.current = null;
+    cropRowVersionRef.current = null;
+    lastCropConflictRef.current = null;
     loadedDefaultSplitRef.current = null;
     defaultSplitTouchedRef.current = false;
     initialLoadDone.current = false;
@@ -1148,6 +1156,9 @@ export default function CustomerDetail() {
         soybean_acres: customer.soybean_acres,
         other_acres: customer.other_acres,
         payment_terms: customer.payment_terms,
+        finance_charge_rate: customer.finance_charge_rate || 0,
+        finance_charge_enabled: customer.finance_charge_enabled ?? true,
+        finance_charge_grace_days: customer.finance_charge_grace_days ?? 0,
         ...(canEditDefaultSplit ? buildCommissionSplitPatch({
           isUpdate: !isNew,
           touched: defaultSplitTouchedRef.current,
@@ -1157,9 +1168,6 @@ export default function CustomerDetail() {
         }) : {}),
         ...buildRowVersionPatch(!isNew, rowVersionAtClick),
         credit_limit_cents: customer.credit_limit_cents || 0,
-        finance_charge_rate: customer.finance_charge_rate || 0,
-        finance_charge_enabled: customer.finance_charge_enabled ?? true,
-        finance_charge_grace_days: customer.finance_charge_grace_days ?? 0,
         notes: customer.notes,
         is_active: customer.is_active,
         default_application_service_id: customer.default_application_service_id || null,
@@ -1249,6 +1257,8 @@ export default function CustomerDetail() {
           result.row_version,
         );
         customerRowVersionRef.current = rowVersionResult.rowVersion;
+        cropRowVersionRef.current = null;
+        lastCropConflictRef.current = null;
         if (rowVersionResult.kind === 'recovery') {
           // The save succeeded and its key was retired on the line above, so there is
           // no rejected key here to retire a second time — which is precisely what
@@ -1288,40 +1298,78 @@ export default function CustomerDetail() {
 
   const update = (field: string, value: unknown) => setCustomer((c) => ({ ...c, [field]: value }));
 
-  // Crops save immediately via a direct table update (RLS governs authorization) —
-  // deliberately bypassing save_customer, which a parallel session is modifying.
+  const reloadCropsAfterConflict = async (
+    customerId: string, visit: number, previousRowVersion: number | null, repeatedConflict = false,
+  ) => {
+    const { data, error } = await supabase.from('customers')
+      .select('crops, row_version')
+      .eq('id', customerId)
+      .maybeSingle();
+    if (currentIdRef.current !== customerId || visitRef.current !== visit) return;
+    if (error) throw error;
+    const rowVersion = readRowVersion(data?.row_version);
+    if (!data || rowVersion === null) throw new Error('Could not refresh the saved crops. Reload the customer and try again.');
+    setCrops((data.crops ?? []) as CropValue[]);
+    cropRowVersionRef.current = rowVersion;
+    if (repeatedConflict || rowVersion === previousRowVersion) {
+      toast('error', 'Crops could not be saved. You may no longer have access to edit this customer.');
+    } else {
+      toast('warning', 'Crops were refreshed. Toggle the crop again to save your change.');
+    }
+  };
+
+  const acceptCropWriteVersion = (previousRowVersion: number, returnedRowVersion: unknown) => {
+    const result = resolveDirectMutationRowVersion(previousRowVersion, returnedRowVersion);
+    // A crop-only refresh cannot advance a form built from an older record.
+    if (customerRowVersionRef.current === previousRowVersion) {
+      customerRowVersionRef.current = result.rowVersion;
+      cropRowVersionRef.current = null;
+    } else {
+      cropRowVersionRef.current = result.rowVersion;
+    }
+    if (result.kind === 'recovery') {
+      // The crop write committed, but its reply did not confirm the next version.
+      // Only a whole-record save conflict can release a save_customer receipt.
+      staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
+      setStaleSaveOpen(true);
+      toast('warning', 'Crops were updated, but another customer edit may have completed at the same time. Your current edits were kept; reload before saving other customer changes.');
+    }
+  };
+
+  // Crops save immediately, using the version that supplied the visible crop list.
   const toggleCrop = async (crop: CropValue) => {
     if (!id || isNew || cropSaving) return;
+    const visit = visitRef.current;
+    const isCurrentVisit = () => currentIdRef.current === id && visitRef.current === visit;
     const previousCrops = crops;
     const nextCrops = previousCrops.includes(crop)
       ? previousCrops.filter((c) => c !== crop)
       : [...previousCrops, crop];
-    setCrops(nextCrops);
+    const previousRowVersion = cropRowVersionRef.current ?? customerRowVersionRef.current;
+    const repeatedConflict = lastCropConflictRef.current === crop;
+    lastCropConflictRef.current = null;
     setCropSaving(crop);
     try {
-      const previousRowVersion = customerRowVersionRef.current;
+      if (previousRowVersion === null) {
+        await reloadCropsAfterConflict(id, visit, previousRowVersion);
+        return;
+      }
+      setCrops(nextCrops);
       const result = await supabase
         .from('customers')
         .update({ crops: nextCrops })
         .eq('id', id)
+        .eq('row_version', previousRowVersion)
         .select('*');
-      checkMutationResult(result, 'update customer crops');
-      const nextRowVersion = (result.data as Array<{ row_version?: unknown }>)[0]?.row_version;
-      const rowVersionResult = resolveDirectMutationRowVersion(previousRowVersion, nextRowVersion);
-      customerRowVersionRef.current = rowVersionResult.rowVersion;
-      if (rowVersionResult.kind === 'recovery') {
-        // The crop change committed, but this tab cannot prove the returned token
-        // belongs to this write. Keep the visible crop state and any form edits;
-        // a later whole-record save must reload instead of overwriting unseen work.
-        // A direct crop mutation, not a save_customer call — no idempotency key of
-        // that operation is outstanding, so there is nothing to retire on recovery.
-        // Recording the save scope here said the opposite: crop buttons stay enabled
-        // while a save_customer is in flight, so a crop-originated reload could
-        // release that save's receipt before its own reply was ever validated.
-        staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
-        setStaleSaveOpen(true);
-        toast('warning', 'Crops were updated, but another customer edit may have completed at the same time. Your current edits were kept; reload before saving other customer changes.');
+      if (!result.error && result.data?.length === 0) {
+        if (!isCurrentVisit()) return;
+        lastCropConflictRef.current = crop;
+        setCrops(previousCrops);
+        await reloadCropsAfterConflict(id, visit, previousRowVersion, repeatedConflict);
+        return;
       }
+      checkMutationResult(result, 'update customer crops');
+      if (isCurrentVisit()) acceptCropWriteVersion(previousRowVersion, result.data?.[0]?.row_version);
       if (profile?.id) {
         await logActivity({
           event: 'crops_updated',
@@ -1332,11 +1380,12 @@ export default function CustomerDetail() {
         });
       }
     } catch (error: unknown) {
+      if (!isCurrentVisit()) return;
       setCrops(previousCrops);
       Sentry.captureException(toSentryError(error), { extra: { context: 'CustomerDetail.toggleCrop' } });
       toast('error', sanitizeError(error));
     } finally {
-      setCropSaving(null);
+      if (isCurrentVisit()) setCropSaving(null);
     }
   };
 

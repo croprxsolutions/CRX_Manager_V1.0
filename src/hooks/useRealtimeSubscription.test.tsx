@@ -2,7 +2,7 @@
  * useRealtimeSubscription.test.tsx — Tests for Supabase realtime subscription hook
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 
 // ── Mock Supabase (vi.hoisted to avoid hoisting issues) ──────────────────
@@ -50,6 +50,7 @@ describe('useRealtimeSubscription', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+  afterEach(() => vi.useRealTimers());
 
   it('creates a channel on mount', () => {
     renderHook(() => useRealtimeSubscription({ table: 'orders' }));
@@ -59,6 +60,17 @@ describe('useRealtimeSubscription', () => {
   it('subscribes to the channel', () => {
     renderHook(() => useRealtimeSubscription({ table: 'orders' }));
     expect(mockSubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives simultaneous subscriptions to the same table distinct channels', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-02T12:00:00Z'));
+    renderHook(() => {
+      useRealtimeSubscription({ table: 'notifications' });
+      useRealtimeSubscription({ table: 'notifications', event: 'UPDATE' });
+    });
+    const [bell, inbox] = vi.mocked(supabase.channel).mock.calls;
+    expect(bell[0]).not.toBe(inbox[0]);
   });
 
   it('listens on the specified table', () => {
@@ -86,6 +98,22 @@ describe('useRealtimeSubscription', () => {
       expect.objectContaining({ event: 'INSERT' }),
       expect.any(Function),
     );
+  });
+
+  it('binds multiple filtered events before subscribing to one channel', () => {
+    renderHook(() => useRealtimeSubscription({
+      table: 'notifications',
+      event: ['INSERT', 'UPDATE'],
+      filter: 'user_id=eq.abc',
+    }));
+
+    expect(supabase.channel).toHaveBeenCalledTimes(1);
+    expect(mockChannel.on.mock.calls.map(([, binding]) => binding)).toEqual([
+      { event: 'INSERT', schema: 'public', table: 'notifications', filter: 'user_id=eq.abc' },
+      { event: 'UPDATE', schema: 'public', table: 'notifications', filter: 'user_id=eq.abc' },
+    ]);
+    expect(mockSubscribe).toHaveBeenCalledTimes(1);
+    expect(mockSubscribe.mock.invocationCallOrder[0]).toBeGreaterThan(mockChannel.on.mock.invocationCallOrder[1]);
   });
 
   it('passes filter to subscription config', () => {

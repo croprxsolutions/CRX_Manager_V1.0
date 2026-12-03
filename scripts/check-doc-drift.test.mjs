@@ -82,8 +82,8 @@ assert.equal(enforced(['supabase/migrations/20261203000000_x.sql']), true,
   '(b) a migration dated today that the change adds sets the bar, so it fails');
 assert.equal(enforced(['supabase/migrations/20270109100000_x.sql']), false,
   '(a) a future-dated migration is not due, so a bar the base set only warns (Mason, 2026-12-03)');
-assert.equal(enforced(['supabase/migrations/20261001000000_x.sql']), false,
-  'a migration older than the stamp cannot have made it stale');
+assert.equal(enforced(['supabase/migrations/20261001000000_x.sql']), true,
+  'an old-dated migration the change edits still counts as newer than the stamp, so a stale stamp fails (Terra MED, 2026-12-03)');
 assert.equal(enforced(['docs/manual/KNOWN_ISSUES.md']), false,
   'a docs-only change (a known-issue note, a re-stamp) is not held to the stamp (Mason, 2026-11-29)');
 assert.equal(enforced([]), false, 'an empty diff only warns');

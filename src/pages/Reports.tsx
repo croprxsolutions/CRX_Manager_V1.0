@@ -328,15 +328,20 @@ export default function Reports() {
     groupBy: 'customer' | 'product' | 'month',
   ): Promise<ProfitabilityReportRow[] | null> => {
     // pageWithList: a page answered with no list is a failure, not an empty report.
-    const { data, error } = await fetchAllRows<ProfitabilityReportRow>((from, to) => pageWithList(supabase
-      .rpc('get_profitability_report', {
+    const { data, error } = await fetchAllRows<ProfitabilityReportRow>((from, to) => {
+      let query = supabase.rpc('get_profitability_report', {
         p_group_by: groupBy,
         p_start_date: startDate || undefined,
         p_end_date: endDate || undefined,
       }, { count: 'exact' })
-      // One row per group: the group key is unique, so the pages neither skip nor repeat a row.
-      .order('group_key')
-      .range(from, to)));
+        .order('group_key');
+      // A literal farm name can match another row's disambiguated label.
+      if (groupBy === 'customer') {
+        query = query.order('total_revenue').order('total_cost').order('total_profit')
+          .order('margin_pct').order('order_count').order('units_sold');
+      }
+      return pageWithList(query.range(from, to));
+    });
     if (error) {
       Sentry.captureException(new Error(error.message), { extra: { context: `profitability_report_${groupBy}` } });
       return null;

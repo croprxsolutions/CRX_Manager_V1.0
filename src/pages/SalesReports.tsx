@@ -9,7 +9,9 @@ import ProductSearchPicker from '../components/products/ProductSearchPicker';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
+import { exactDecimalSum } from '../lib/chemCalculator';
 import { fetchAllRows } from '../lib/pagedRead';
+import { parseDollarsToCentsSigned } from '../lib/parseCents';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, fmtCurrency } from '../lib/reportPdf';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -49,16 +51,68 @@ function getPresetDates(preset: string): { start: string; end: string } {
 
 // ─── Formatters ──────────────────────────────────────────────
 const fmt = (n: number) =>
-  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
+  Number.isFinite(n) ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n) : '—';
 const fmtDec = (n: number) =>
   new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format(n);
 const fmtQty = (n: number) =>
-  new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(n);
+  Number.isFinite(n) ? new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(n) : '—';
 // Cost, profit and margin arrive NULL for non-admins; never show a missing value as $0.
 const fmtOpt = (n: number | null) => (n == null ? '—' : fmt(n));
 const marginCell = (n: number | null) => (n == null
   ? <span className="text-secondary">—</span>
   : <span className={n < 10 ? 'text-red-600' : 'text-crx-green'}>{fmtDec(n)}%</span>);
+
+type SummaryTotal = Pick<SalesSummaryRow, 'order_count' | 'total_revenue'> & { total_quantity: number | null };
+
+function sumReportDollars<T>(rows: T[], amount: (row: T) => number | null): number {
+  let cents = 0;
+  for (const row of rows) {
+    const dollars = amount(row) ?? 0;
+    if (!Number.isFinite(dollars)) return NaN;
+    const rowCents = parseDollarsToCentsSigned(String(dollars));
+    if (rowCents === null || !Number.isSafeInteger(rowCents)) return NaN;
+    cents += rowCents;
+    if (!Number.isSafeInteger(cents)) return NaN;
+  }
+  return cents / 100;
+}
+
+function sumGroupedQuantities(rows: SalesSummaryRow[]): number {
+  let coefficient = 0n;
+  let scale = 0;
+  // Bound the input to exactDecimalSum, which spreads its values into Math.max.
+  const batchSize = 1000;
+  for (let start = 0; start < rows.length; start += batchSize) {
+    const batch = exactDecimalSum(rows.slice(start, start + batchSize).map((row) => row.total_quantity ?? 0));
+    if (batch === null) return NaN;
+    const nextScale = Math.max(scale, batch.scale);
+    coefficient = coefficient * (10n ** BigInt(nextScale - scale))
+      + batch.coefficient * (10n ** BigInt(nextScale - batch.scale));
+    scale = nextScale;
+  }
+  return Number(`${coefficient}e-${scale}`);
+}
+
+async function fetchSummaryTotal(params: Record<string, unknown>): Promise<SummaryTotal | 'empty' | null> {
+  try {
+    const { data, error } = await supabase.rpc('get_sales_summary_report', { ...params, p_group_by: 'total' })
+      .select('group_key, order_count, total_revenue, total_quantity')
+      .limit(2);
+    if (error) return null;
+    // Before the migration, this grouping can return product rows.
+    const rows = assertRpcResult<typeof data>(data, 'get_sales_summary_report');
+    if (!Array.isArray(rows)) return null;
+    if (rows.length === 0) return 'empty';
+    if (rows.length !== 1) return null;
+    const [total] = rows;
+    if (total?.group_key !== 'All orders' || !Number.isSafeInteger(total.order_count) || total.order_count < 0) return null;
+    if (!Number.isFinite(total.total_revenue)
+      || (total.total_quantity !== null && !Number.isFinite(total.total_quantity))) return null;
+    return total;
+  } catch {
+    return null;
+  }
+}
 
 // ─── Component ───────────────────────────────────────────────
 export default function SalesReports() {
@@ -111,7 +165,8 @@ export default function SalesReports() {
   // ── Data state ──
   const [detailData, setDetailData] = useState<SalesDetailRow[]>([]);
   const [summaryData, setSummaryData] = useState<SalesSummaryRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [summaryTotal, setSummaryTotal] = useState<SummaryTotal | null>(null);
+  const [loading, setLoading] = useState(true);
   // The last report load failed: no totals, table or export until a load succeeds.
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -222,74 +277,77 @@ export default function SalesReports() {
     // The report functions return one row per line or group, and the server cuts a function's
     // rows off at its row cap too, so both are read page by page. A failed read clears the
     // report and shows an error: totals over a partial or stale report would look complete.
-    if (tab === 'detail') {
-      const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => supabase
-        .rpc('get_sales_detail_report', params, { count: 'exact' })
-        // Pages are separate calls: the report's own order (newest date, farm, product), then
-        // every other column, so the rows come back in one fixed sequence and none repeats or
-        // goes missing at a page seam (rows equal in every column are interchangeable).
-        .order('order_date', { ascending: false })
-        .order('customer_name')
-        .order('product_name')
-        .order('order_number')
-        .order('customer_id')
-        .order('product_id')
-        .order('sku')
-        .order('category')
-        .order('quantity')
-        .order('unit')
-        .order('unit_price')
-        .order('total_price')
-        .order('cost')
-        .order('profit')
-        .order('margin_pct')
-        .order('sales_rep_name')
-        .order('invoice_number')
-        .order('season')
-        .range(from, to));
-      if (requestId !== reportRequestId.current) return;
-      if (error) {
-        setDetailData([]);
-        setLoadFailed(true);
-        toast('error', `Failed to load: ${error.message}`);
-        setLoading(false);
-        return;
+    try {
+      if (tab === 'detail') {
+        const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => supabase
+          .rpc('get_sales_detail_report', params, { count: 'exact' })
+          // Pages are separate calls: the report's own order (newest date, farm, product), then
+          // every other column, so the rows come back in one fixed sequence and none repeats or
+          // goes missing at a page seam (rows equal in every column are interchangeable).
+          .order('order_date', { ascending: false })
+          .order('customer_name')
+          .order('product_name')
+          .order('order_number')
+          .order('customer_id')
+          .order('product_id')
+          .order('sku')
+          .order('category')
+          .order('quantity')
+          .order('unit')
+          .order('unit_price')
+          .order('total_price')
+          .order('cost')
+          .order('profit')
+          .order('margin_pct')
+          .order('sales_rep_name')
+          .order('invoice_number')
+          .order('season')
+          .range(from, to));
+        if (requestId !== reportRequestId.current) return;
+        if (error) throw new Error(error.message);
+        setDetailData(assertRpcResult<SalesDetailRow[]>(data, 'get_sales_detail_report'));
+        setDetailForAdmin(forAdmin);
+      } else {
+        const groupByMap: Record<Tab, string> = {
+          by_product: 'product', by_customer: 'customer',
+          by_month: 'month', by_sales_rep: 'sales_rep', detail: 'product',
+        };
+        const groups = fetchAllRows<SalesSummaryRow>((from, to) => supabase
+          .rpc('get_sales_summary_report', {
+            ...params, p_group_by: groupByMap[tab],
+          }, { count: 'exact' })
+          // The report's own order (largest revenue first), then every other column (see above).
+          .order('total_revenue', { ascending: false })
+          .order('group_key')
+          .order('group_id')
+          .order('total_quantity')
+          .order('total_cost')
+          .order('total_profit')
+          .order('margin_pct')
+          .order('order_count')
+          .order('line_count')
+          .range(from, to));
+        const [{ data, error }, totalResult] = await Promise.all([groups, fetchSummaryTotal(params)]);
+        if (requestId !== reportRequestId.current) return;
+        if (error) throw new Error(error.message);
+        const rows = assertRpcResult<SalesSummaryRow[]>(data, 'get_sales_summary_report');
+        setSummaryData(rows);
+        // The total query groups its input, so a successful empty filter has no total row.
+        setSummaryTotal(totalResult === 'empty'
+          ? (rows.length === 0 ? { order_count: 0, total_revenue: 0, total_quantity: 0 } : null)
+          : totalResult);
+        setSummaryForAdmin(forAdmin);
       }
-      setDetailData(assertRpcResult<SalesDetailRow[]>(data, 'get_sales_detail_report'));
-      setDetailForAdmin(forAdmin);
-    } else {
-      const groupByMap: Record<Tab, string> = {
-        by_product: 'product', by_customer: 'customer',
-        by_month: 'month', by_sales_rep: 'sales_rep', detail: 'product',
-      };
-      const { data, error } = await fetchAllRows<SalesSummaryRow>((from, to) => supabase
-        .rpc('get_sales_summary_report', {
-          ...params, p_group_by: groupByMap[tab],
-        }, { count: 'exact' })
-        // The report's own order (largest revenue first), then every other column (see above).
-        .order('total_revenue', { ascending: false })
-        .order('group_key')
-        .order('group_id')
-        .order('total_quantity')
-        .order('total_cost')
-        .order('total_profit')
-        .order('margin_pct')
-        .order('order_count')
-        .order('line_count')
-        .range(from, to));
+      setLoadFailed(false);
+    } catch (error) {
       if (requestId !== reportRequestId.current) return;
-      if (error) {
-        setSummaryData([]);
-        setLoadFailed(true);
-        toast('error', `Failed to load: ${error.message}`);
-        setLoading(false);
-        return;
-      }
-      setSummaryData(assertRpcResult<SalesSummaryRow[]>(data, 'get_sales_summary_report'));
-      setSummaryForAdmin(forAdmin);
+      if (tab === 'detail') setDetailData([]);
+      else setSummaryData([]);
+      setLoadFailed(true);
+      toast('error', `Failed to load: ${error instanceof Error ? error.message : 'Report unavailable'}`);
+    } finally {
+      if (requestId === reportRequestId.current) setLoading(false);
     }
-    setLoadFailed(false);
-    setLoading(false);
   }, [isAdmin, tab, startDate, endDate, productId, effectiveCustomerIds, salesRepId, category, season, toast]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
@@ -298,19 +356,21 @@ export default function SalesReports() {
   const totals = useMemo(() => {
     if (tab === 'detail') {
       return {
-        revenue: detailData.reduce((s, r) => s + (r.total_price || 0), 0),
-        profit: detailData.reduce((s, r) => s + (r.profit || 0), 0),
+        revenue: sumReportDollars(detailData, (row) => row.total_price),
+        profit: sumReportDollars(detailData, (row) => row.profit),
         quantity: detailData.reduce((s, r) => s + (r.quantity || 0), 0),
         orders: new Set(detailData.map(r => r.order_number)).size,
       };
     }
     return {
-      revenue: summaryData.reduce((s, r) => s + (r.total_revenue || 0), 0),
-      profit: summaryData.reduce((s, r) => s + (r.total_profit || 0), 0),
-      quantity: summaryData.reduce((s, r) => s + (r.total_quantity || 0), 0),
-      orders: summaryData.reduce((s, r) => s + (r.order_count || 0), 0),
+      revenue: summaryTotal?.total_revenue ?? sumReportDollars(summaryData, (row) => row.total_revenue),
+      profit: sumReportDollars(summaryData, (row) => row.total_profit),
+      quantity: summaryTotal === null ? sumGroupedQuantities(summaryData) : summaryTotal.total_quantity ?? NaN,
+      orders: summaryTotal?.order_count ?? null,
     };
-  }, [tab, detailData, summaryData]);
+  }, [tab, detailData, summaryData, summaryTotal]);
+
+  const orderCountLabel = loading ? 'Loading…' : totals.orders?.toLocaleString() ?? 'Unavailable';
 
   const marginPct = totals.revenue > 0 ? (totals.profit / totals.revenue) * 100 : 0;
 
@@ -684,7 +744,9 @@ export default function SalesReports() {
           <Card>
             <p className="text-xs font-medium text-secondary mb-1">Total Profit</p>
             <p className="text-2xl font-bold text-nav-dark">{fmt(totals.profit)}</p>
-            <p className="text-xs text-secondary mt-0.5">{fmtDec(marginPct)}% margin</p>
+            <p className="text-xs text-secondary mt-0.5">
+              {Number.isFinite(totals.revenue) && Number.isFinite(marginPct) ? `${fmtDec(marginPct)}% margin` : '—'}
+            </p>
           </Card>
         )}
         <Card>
@@ -693,7 +755,7 @@ export default function SalesReports() {
         </Card>
         <Card>
           <p className="text-xs font-medium text-secondary mb-1">Orders</p>
-          <p className="text-2xl font-bold text-nav-dark">{totals.orders.toLocaleString()}</p>
+          <p className="text-2xl font-bold text-nav-dark" aria-live="polite">{orderCountLabel}</p>
         </Card>
       </div>}
 

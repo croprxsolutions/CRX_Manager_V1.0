@@ -44,11 +44,12 @@ vi.mock('../lib/db', () => ({
       return builder;
     },
     // Paged like the server: `.range()` returns that slice with the exact count of all rows.
-    rpc: (name: string) => {
+    rpc: (name: string, args: { p_group_by?: string }) => {
       // Snapshot the rows at call time, so a held (slow) request returns what was current then.
       const result: RpcResult = {
         data: name === 'get_sales_detail_report' ? [H.detailRow]
-          : name === 'get_sales_summary_report' ? [H.summaryRow]
+          : args.p_group_by === 'total' ? [{ group_key: 'All orders', order_count: 1, total_revenue: 20, total_quantity: 2 }]
+            : name === 'get_sales_summary_report' ? [H.summaryRow]
             : [],
         error: null,
       };
@@ -63,6 +64,8 @@ vi.mock('../lib/db', () => ({
       }
       const paged = {
         order: () => paged,
+        select: () => paged,
+        limit: () => pending,
         range: (from: number, to: number) => pending.then((r) => (r.data
           ? { data: r.data.slice(from, to + 1), error: null, count: r.data.length }
           : r)),

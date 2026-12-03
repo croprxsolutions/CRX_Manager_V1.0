@@ -23,6 +23,7 @@ const H = vi.hoisted(() => ({
   functions: {} as Record<string, Row[]>,
   // get_admin_cost_fields' reply: cost fields keyed by row id.
   costFields: {} as Record<string, Row>,
+  profitabilityAccounts: [] as { id: string; farm: string; revenue: number; profit: number; orders: number }[],
   // A table or function whose pages from this offset on fail, like a dropped connection.
   failPage: null as { source: string; from: number } | null,
   reads: [] as string[],
@@ -75,7 +76,15 @@ vi.mock('../lib/db', () => ({
       H.rpcCalls.push({ name, args });
       // The profitability report answers per grouping: H.functions['get_profitability_report:customer'].
       const source = name === 'get_profitability_report' ? `${name}:${String(args?.p_group_by)}` : name;
-      const read = serverRead(source, () => (source in H.functions ? H.functions[source] : []));
+      const read = serverRead(source, () => {
+        if (source === 'get_profitability_report:customer' && H.profitabilityAccounts.length) {
+          return H.profitabilityAccounts.map(({ id, farm, revenue, profit, orders }) => ({
+            group_key: `${farm} (${id.slice(0, 8)})`, total_revenue: revenue, total_profit: profit,
+            margin_pct: profit / revenue * 100, order_count: orders,
+          }));
+        }
+        return source in H.functions ? H.functions[source] : [];
+      });
       return (read.select as (c: string, o?: { count?: string }) => unknown)('*', options);
     },
   },
@@ -98,11 +107,16 @@ vi.mock('../lib/yearEndSummaryPdf', () => ({ downloadYearEndSummaryPdf: vi.fn(),
 vi.mock('../components/reports/LogbookReport', () => ({ default: () => <div>Logbook</div> }));
 vi.mock('../components/reports/YearEndSummaryDialog', () => ({ default: () => null }));
 // Drawing thousands of real table rows is slow; each table only reports the rows it was given.
-vi.mock('../components/ui/DataTable', () => ({
-  default: ({ data, emptyTitle }: { data: unknown[]; emptyTitle?: string }) => (
-    <p data-testid={`rows:${emptyTitle}`} data-last={JSON.stringify(data[data.length - 1] ?? null)}>{data.length}</p>
-  ),
-}));
+vi.mock('../components/ui/DataTable', async (importOriginal) => {
+  const { default: RealDataTable } = await importOriginal<typeof import('../components/ui/DataTable')>();
+  return {
+    default: (props: Parameters<typeof RealDataTable>[0]) => {
+      if (H.profitabilityAccounts.length) return <RealDataTable {...props} />;
+      const { data, emptyTitle } = props;
+      return <p data-testid={`rows:${emptyTitle}`} data-last={JSON.stringify(data[data.length - 1] ?? null)}>{data.length}</p>;
+    },
+  };
+});
 
 import Reports from './Reports';
 
@@ -126,6 +140,7 @@ beforeEach(() => {
   H.tables = {};
   H.functions = {};
   H.costFields = {};
+  H.profitabilityAccounts = [];
   H.rpcCalls = [];
 });
 afterEach(() => { cleanup(); });
@@ -250,7 +265,9 @@ describe('Reports past the 1,000-row server cap', () => {
     const customers = await screen.findByTestId('rows:No customer data');
     await waitFor(() => expect(customers).toHaveTextContent(String(TOTAL)));
     expect(JSON.parse(customers.getAttribute('data-last') ?? 'null')).toMatchObject({ farm_name: 'Farm 0000', total_revenue: 1, total_profit: 0.5, margin_pct: 50, order_count: 2 });
-    expect(H.orders['get_profitability_report:customer']).toEqual(['group_key']);
+    expect(H.orders['get_profitability_report:customer']).toEqual([
+      'group_key', 'total_revenue', 'total_cost', 'total_profit', 'margin_pct', 'order_count', 'units_sold',
+    ]);
     expect(H.rpcCalls.filter((c) => c.name === 'get_profitability_report').map((c) => c.args)).toContainEqual(
       { p_group_by: 'customer', p_start_date: undefined, p_end_date: undefined });
     // No order or order-line table is added up in the browser any more.
@@ -272,6 +289,23 @@ describe('Reports past the 1,000-row server cap', () => {
     // Newest month first: the last row is August.
     expect(JSON.parse(months.getAttribute('data-last') ?? 'null')).toEqual({ month: '2026-08', revenue: 2100, profit: 1050, orders: 2 });
     expect(H.rpcCalls.map((c) => c.args?.p_group_by)).toEqual(expect.arrayContaining(['customer', 'product', 'month']));
+  });
+
+  it('shows the RPC labels and amounts for two same-name accounts with different IDs', async () => {
+    H.profitabilityAccounts = [
+      { id: '11111111-a', farm: 'Smith Farms', revenue: 120, profit: 30, orders: 1 },
+      { id: '22222222-b', farm: 'Smith Farms', revenue: 250, profit: 70, orders: 2 },
+    ];
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+
+    expect(await screen.findAllByRole('row', { name: /Smith Farms/ })).toHaveLength(2);
+    expect(screen.getByRole('row', { name: /Smith Farms \(11111111\)/ })).toHaveTextContent('$120');
+    expect(screen.getByRole('row', { name: /Smith Farms \(22222222\)/ })).toHaveTextContent('$250');
+    fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }));
+    expect(H.exportToCSV.mock.calls[0]?.[0]).toEqual([
+      expect.objectContaining({ farm_name: 'Smith Farms (22222222)', total_revenue: 250, total_profit: 70, order_count: 2 }),
+      expect.objectContaining({ farm_name: 'Smith Farms (11111111)', total_revenue: 120, total_profit: 30, order_count: 1 }),
+    ]);
   });
 
   it('shows an error, not part of the profit report, when a later page of it fails', async () => {

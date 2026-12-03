@@ -1,0 +1,9 @@
+# Report numbers behavior contract
+
+Verified against staging `18a36da6b`. These changes read existing records and keep the current access checks and financial formulas.
+
+- Sales Reports passes the same date, product, customer, rep, category and season filters to the grouped report and its all-orders count. The existing summary RPC can return the distinct count in a single row. The detail tab still counts its distinct order numbers. Per-group counts stay in the table. The existing Sales Reports page-access check and admin-only cost masking protect both grouped reads. A failed count never becomes a zero or the sum of the groups. A late response cannot overwrite a newer report.
+- Profitability groups customer rows by the order's customer ID. The existing admin-only RPC returns the farm name for display and appends an account ID fragment when multiple rows share a name. Product and month keep their grouping. The existing handling of missing names, filters, standing discounts and line rounding still applies.
+- Rebates starts loading the complete claims list when the page opens. Pending Claims and Rebates Received show Loading… until that read resolves and Unavailable on failure. A successful empty result shows $0. Tab loads cannot cancel an in-flight read for the other tab. Claim changes refresh the same list and totals.
+
+Proof cases include one sale across multiple product groups, identical filters sent to both reads, denied sales access and withheld cost for a sales rep, two same-name customer accounts with separate dollar amounts, and rebate totals before opening Claims, including loading, failure and retry. Verify the screens with focused Vitest tests and validate the SQL locally. The database changes work with the staging app and must be delivered before the Sales Reports screen starts requesting the all-orders mode. This task leaves both parts uncommitted and unapplied.

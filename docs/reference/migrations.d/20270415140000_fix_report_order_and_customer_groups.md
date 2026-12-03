@@ -1,0 +1,3 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270415140000_fix_report_order_and_customer_groups.sql` (LF-normalized SQL SHA-256 `ce1a8f1193358a8473f6dd3e9bbe970664c5067f8d3e8d8dabfdd078ef93865f`). Adds the filtered distinct order count used by Sales Reports and separates profitability by customer account (#2969, #2970).
+
+For profitability, the same repository-based calculations reproduced both prior candidate values before substituting the revised private function body. The actor-forgery digest uses the reconstructed function definition and grant metadata. The cost-exposure-review key uses the repository-derived chain with the revised body. Verify both reports’ candidate values with the sweep’s own expressions on a Docker replay or after apply.

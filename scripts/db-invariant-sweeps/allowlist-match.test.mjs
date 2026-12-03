@@ -45,7 +45,22 @@ try {
   //    (its impl body is replaced; prune the live one after the apply).
   // 51 after 2026-12-02 (v0.2.2 re-keys): complete_delivery and start_and_complete_delivery's four entries move to the
   //    v0.2.2 signatures (p_record_completion_notice, 20270315140000) and create_direct_order_with_credit_notice gains one.
-  equal(actorEntries.length, 51, '51 reviewed actor contract sets (save_field has a live, an FP-1 and an FP-1 refusals candidate entry)');
+  // 53 after 2026-12-02 (20270415140000): the two report delegates gain candidate fingerprints.
+  equal(actorEntries.length, 53, '53 reviewed actor contract sets');
+  for (const [name, variants] of [['get_sales_summary_report', 3], ['get_profitability_report', 2]]) {
+    const reportEntries = actorEntries.filter((entry) => entry.violation_key.startsWith(`${name}(`));
+    equal(reportEntries.length, variants, `${name} keeps its prior and candidate fingerprints`);
+    const candidate = reportEntries.find((entry) => entry.justification.startsWith('Candidate 20270415140000'));
+    check(candidate, `${name} has a candidate fingerprint`);
+    const row = { violation_key: candidate.violation_key, suspect_param: 'p_group_by' };
+    const catalog = Object.entries(candidate.reviewed_contracts)
+      .map(([function_key, contract_md5]) => ({ function_key, contract_md5 }));
+    const delegate = catalog.find((item) => item.function_key.startsWith(`public._${name}_`));
+    check(delegate, `${name} pins the report delegate`);
+    equal(subtractAllowlist('actor-forgery', [row], reportEntries, catalog), [], 'the candidate report fingerprint matches');
+    const unknownBody = catalog.map((item) => item === delegate ? { ...item, contract_md5: '0'.repeat(32) } : item);
+    equal(subtractAllowlist('actor-forgery', [row], reportEntries, unknownBody), [row], 'an unreviewed report body stays visible');
+  }
   for (const name of ['complete_delivery', 'start_and_complete_delivery']) {
     const migrated = actorEntries.filter((entry) => entry.violation_key.startsWith(`${name}(`));
     equal(migrated.map((entry) => entry.suspect_param).sort(), ['p_performed_by', 'p_signed_by'], `${name} keeps one entry per flagged parameter`);

@@ -29,6 +29,8 @@ vi.mock('../lib/db', () => ({
       }
       const paged = {
         order: () => paged,
+        select: () => paged,
+        limit: () => Promise.resolve({ data: [], error: null }),
         range: () => Promise.resolve({ data: [], error: null, count: 0 }),
       };
       return paged;

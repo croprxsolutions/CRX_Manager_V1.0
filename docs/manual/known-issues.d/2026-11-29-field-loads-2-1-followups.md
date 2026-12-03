@@ -122,3 +122,9 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
   - **LOW:** `.claude/schema-registry.json` names the input conversion constraint `field_load_inputs_check1` and omits the water-versus-finished constraint; it is regenerated from the live schema after the apply
   - **LOW:** the stock-sign parity test feeds a `field_load` row with no location, which the database refuses, so its parity loop never compares a valid field-load row
 - **Fixed here (LOW):** the migration header and two schema comments now carry the restamped ID `20270413210000`.
+
+## Sol round 12 (2026-12-03, head bd119819d, CLEAN)
+
+- No BLOCKER or HIGH. Its 26 MED and 6 LOW notes repeat earlier rounds except these two, both switch-on, mixer-screen work:
+  - **MED:** a leftover flagged `LEFTOVER_EXCEEDS_TANK` (for example 120 gallons recorded from a 100-gallon tank) is still claimed in full as carry by the next confirmation and used in its mix; the next load should cap or refuse a flagged carry
+  - **MED:** the load converter normalizes `fl. oz` to `fl oz` while the seeded conversion row normalizes to `oz`, so `16 fl. oz` saves with a missing-conversion flag and takes no stock; the mixer screen should send a supported unit, and the converter should treat the spellings alike

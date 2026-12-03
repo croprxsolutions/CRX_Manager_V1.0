@@ -10,8 +10,8 @@ import {
 } from './undo-paths/harness.mjs';
 
 const FIRST_CANDIDATE = '20270415120000_manual_inventory_add_admin_only.sql';
-const [manualProduct, retiredProduct, liveProduct, bulkProduct, wholeProduct, legacyProduct] =
-  ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map(id);
+const [manualProduct, retiredProduct, liveProduct, bulkProduct, wholeProduct, legacyProduct, freshProduct] =
+  ['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7'].map(id);
 const [retiredStock, liveStock, bulkStock, wholeStock, legacyStock] = ['d1', 'd2', 'd3', 'd4', 'd5'].map(id);
 const [countId, retiredLine, liveLine, customerId, recordId, jobId] = ['e1', 'e2', 'e3', 'e4', 'e5', 'e6'].map(id);
 const exact = '-0.66666666666666666667';
@@ -19,8 +19,8 @@ const oldAdminKey = 'stock-lots-proof-old-admin-add';
 const oldReconcileKey = 'stock-lots-proof-old-reconcile';
 const oldLotsKey = 'stock-lots-proof-old-lots';
 
-const add = (key, actor = USERS.admin) => `public.manual_inventory_add(
-  p_product_id => '${manualProduct}', p_location => 'Main Warehouse', p_quantity => 2,
+const add = (key, actor = USERS.admin, product = manualProduct) => `public.manual_inventory_add(
+  p_product_id => '${product}', p_location => 'Main Warehouse', p_quantity => 2,
   p_performed_by => '${actor}', p_idempotency_key => '${key}')`;
 const retire = (key) => `public.retire_inventory_item('${retiredStock}', '${USERS.admin}', '${key}')`;
 const reconcile = (stockId, quantity, key, expected) => `public.reconcile_negative_inventory(
@@ -57,7 +57,11 @@ try {
       ('${liveProduct}', '[PROOF] Surviving stock', true, 'liquid', 'Gal'),
       ('${bulkProduct}', '[PROOF] Bulk stock', true, 'liquid', 'Gal'),
       ('${wholeProduct}', '[PROOF] Whole stock', true, 'dry', 'Ea'),
-      ('${legacyProduct}', '[PROOF] Legacy stock', true, 'liquid', 'Gal');
+      ('${legacyProduct}', '[PROOF] Legacy stock', true, 'liquid', 'Gal'),
+      ('${freshProduct}', '[PROOF] Fresh stock', true, 'liquid', 'Gal');
+    -- A product insert can create its own stock row; start from only the rows below.
+    DELETE FROM public.inventory WHERE product_id IN ('${manualProduct}', '${retiredProduct}', '${liveProduct}',
+      '${bulkProduct}', '${wholeProduct}', '${legacyProduct}', '${freshProduct}');
     INSERT INTO public.inventory (id, product_id, location, quantity_available) VALUES
       ('${retiredStock}', '${retiredProduct}', 'Main Warehouse', 10),
       ('${liveStock}', '${liveProduct}', 'Main Warehouse', 20),
@@ -92,10 +96,12 @@ try {
     ${verify(`${receipt('stock-lots-proof-rep')} IS NULL`, 'refused rep saved a receipt')}
   `);
   prove('active admin can add stock and replay a pre-change receipt', USERS.admin, `
-    ${asUser(`r := ${add(oldAdminKey)}; r2 := ${add('stock-lots-proof-new-admin-add')};`)}
+    ${asUser(`r := ${add(oldAdminKey)}; r2 := ${add('stock-lots-proof-new-admin-add', USERS.admin, freshProduct)};`)}
     ${verify(`r = ${receipt(oldAdminKey)} AND r2->>'success' = 'true'`, 'admin add or replay failed')}
     ${verify(`(SELECT quantity_available FROM public.inventory
-      WHERE product_id = '${manualProduct}' AND location = 'Main Warehouse') = 4`, 'admin replay double-added or fresh add failed')}
+      WHERE product_id = '${manualProduct}' AND location = 'Main Warehouse') = 2`, 'admin replay double-added')}
+    ${verify(`(SELECT quantity_available FROM public.inventory
+      WHERE product_id = '${freshProduct}' AND location = 'Main Warehouse') = 2`, 'admin fresh add failed')}
   `);
 
   prove('open count blocks retirement, closed count keeps the line, reversal leaves all stock alone', USERS.admin, `

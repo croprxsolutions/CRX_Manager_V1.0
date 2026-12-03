@@ -228,6 +228,30 @@ describe('generateApplicatorSheetPdf EPA column (KI-195)', () => {
   });
 });
 
+describe('generateApplicatorSheetPdf rate column (#2920)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    pageCount = 1;
+    mockDoc.lastAutoTable = { finalY: 300 };
+  });
+
+  it('adds "/ac" only when the rate unit does not already carry it', async () => {
+    const product = (name: string, unit: string | null) => ({
+      product_name: name, rate_per_acre: 2, rate_unit: unit, total_applied: 40, total_unit: 'pt', total_gl_lb: '5 gal',
+      product_form: null, rei_hours: 12, phi_days: 30, epa_registration: null,
+    });
+    const autoTable = (await import('jspdf-autotable')).default as unknown as ReturnType<typeof vi.fn>;
+    autoTable.mockClear();
+    await generateApplicatorSheetPdf(makeSheetData({ products: [
+      product('Bare', 'pt'), product('Suffixed', 'pt/ac'), product('NoUnit', null),
+    ] }), 'original', null);
+    const chem = autoTable.mock.calls
+      .map((c) => c[1] as { head: string[][]; body: string[][] })
+      .find((o) => o.head?.[0]?.includes('Rate / Acre'));
+    expect(chem!.body.map((r) => r[2])).toEqual(['2 pt/ac', '2 pt/ac', '2/ac']);
+  });
+});
+
 describe('generateApplicatorSheetPdf safety sheet (Mason, 2026-11-24)', () => {
   beforeEach(() => {
     vi.clearAllMocks();

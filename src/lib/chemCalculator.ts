@@ -517,6 +517,28 @@ export function fieldAppPricedQuantity(
   return (appliedQty * sr) / si;
 }
 
+/** Convert rate × acres and round to the four decimal places stored by field-app Save. */
+export function fieldAppRoundedPricedQuantity(
+  rate: number,
+  acres: ExactDecimal,
+  rateFactor: number,
+  soldFactor: number,
+): string | null {
+  const exactRate = exactDecimal(rate);
+  const source = exactDecimal(rateFactor);
+  const target = exactDecimal(soldFactor);
+  if (!exactRate || !source || !target || target.coefficient <= 0n) return null;
+
+  const applied = multiplyExactDecimal(multiplyExactDecimal(exactRate, acres), source);
+  const scale = 4;
+  const numerator = applied.coefficient * 10n ** BigInt(target.scale + scale);
+  const denominator = target.coefficient * 10n ** BigInt(applied.scale);
+  const magnitude = numerator < 0n ? -numerator : numerator;
+  // PostgreSQL round(numeric, 4) rounds ties away from zero.
+  const rounded = magnitude / denominator + (2n * (magnitude % denominator) >= denominator ? 1n : 0n);
+  return exactDecimalText({ coefficient: numerator < 0n ? -rounded : rounded, scale });
+}
+
 // ── Product-autofill unit reconciliation (P1 MONEY fix) ──────────────────────
 //
 // THE BUG this fixes. The job chem grid carries TWO units:

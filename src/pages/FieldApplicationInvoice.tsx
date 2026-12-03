@@ -12,7 +12,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, sanitizeError, assertRpcResult, hasRpcCode, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
 import { asProductForm } from '../lib/units';
-import { fieldAppPricedQuantity } from '../lib/chemCalculator';
+import { exactDecimalSum, fieldAppPricedQuantity, fieldAppRoundedPricedQuantity, type ExactDecimal } from '../lib/chemCalculator';
 import { assertInvoiceLifecycleSendable, assertInvoiceSendable } from '../lib/invoiceSendDisposition';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
@@ -249,9 +249,9 @@ const METRIC_DRY_OZ = new Map([
   ['mg', 0.00003527396], ['milligram', 0.00003527396], ['milligrams', 0.00003527396],
 ]);
 
-function estimateMetricLine(line: ChemicalLine, appliedAcres: number): number | null {
+function estimateMetricLine(line: ChemicalLine, appliedAcres: ExactDecimal | null): number | null {
   const rate = line.rate_per_acre ?? 0;
-  if (line.product_form !== 'dry' || !line.product_id || rate <= 0 || appliedAcres <= 0) return null;
+  if (line.product_form !== 'dry' || !line.product_id || rate <= 0 || !appliedAcres || appliedAcres.coefficient <= 0n) return null;
   const rateUnit = line.rate_unit.replace(/^ +| +$/g, '').toLowerCase();
   const soldUnit = (line.unit || line.rate_unit).replace(/^ +| +$/g, '').toLowerCase();
   if (rateUnit === soldUnit || (!METRIC_DRY_OZ.has(rateUnit) && !METRIC_DRY_OZ.has(soldUnit))) return null;
@@ -261,11 +261,15 @@ function estimateMetricLine(line: ChemicalLine, appliedAcres: number): number | 
   if (rateFactor == null || soldFactor == null) return null;
 
   // A loaded line's quantity can already be in the sold unit. Save starts from rate × acres.
-  const pricedQty = rate * appliedAcres * rateFactor / soldFactor;
-  if (!Number.isFinite(pricedQty)) return null;
-  const roundedQty = Math.round(pricedQty * 10_000) / 10_000;
+  const roundedQty = fieldAppRoundedPricedQuantity(rate, appliedAcres, rateFactor, soldFactor);
+  if (roundedQty == null) return null;
   const cents = centsTimesQuantity(line.unit_price_cents, roundedQty);
   return Number.isFinite(cents) ? cents : null;
+}
+
+function withMetricLineEstimate(line: ChemicalLine, appliedAcres: ExactDecimal | null): ChemicalLine {
+  const estimate = estimateMetricLine(line, appliedAcres);
+  return estimate == null || estimate === line.extended_cents ? line : { ...line, extended_cents: estimate };
 }
 
 function countPreviewMetricOmissions(chemicals: ChemicalLine[], appliedAcres: number): number {
@@ -1686,6 +1690,20 @@ export default function FieldApplicationInvoice() {
     }
   }, [toast, invalidatePreview]);
 
+  const applyLocationChanges = useCallback((newLocations: FieldLocation[]) => {
+    // Save gets each location's decimal acreage separately, so sum those values exactly.
+    const appliedAcres = exactDecimalSum(newLocations.map((l) => l.applied_acres ?? 0));
+    setLocations(newLocations);
+    setChemicals((previous) => previous.map((line) => withMetricLineEstimate(line, appliedAcres)));
+    setDirty(true);
+
+    const acresMap: Record<string, number> = {};
+    newLocations.forEach((l) => {
+      acresMap[l.field_id] = l.applied_acres || 0;
+    });
+    deriveShares(newLocations.map((l) => l.field_id), acresMap);
+  }, [deriveShares]);
+
   const handleLocationsSelected = useCallback((selectedFields: (Field & { customer_name?: string })[]) => {
     const newLocations: FieldLocation[] = selectedFields.map((f, idx) => {
       // Default applied acres to the field's BILLABLE acreage (override ?? measured ?? legacy
@@ -1705,38 +1723,20 @@ export default function FieldApplicationInvoice() {
         customer_name: f.customer_name,
       };
     });
-    setLocations(newLocations);
-    setDirty(true);
-
-    const fieldIds = newLocations.map((l) => l.field_id);
-    const acresMap: Record<string, number> = {};
-    newLocations.forEach((l) => {
-      acresMap[l.field_id] = l.applied_acres || 0;
-    });
-    deriveShares(fieldIds, acresMap);
-  }, [deriveShares]);
+    applyLocationChanges(newLocations);
+  }, [applyLocationChanges]);
 
   const updateLocationAcres = (fieldId: string, acres: number) => {
-    setLocations((prev) =>
-      prev.map((l) => (l.field_id === fieldId ? { ...l, applied_acres: acres } : l))
+    applyLocationChanges(
+      locations.map((l) => (l.field_id === fieldId ? { ...l, applied_acres: acres } : l))
     );
-    setDirty(true);
-
-    const acresMap: Record<string, number> = {};
-    locations.forEach((l) => {
-      acresMap[l.field_id] = l.field_id === fieldId ? acres : (l.applied_acres || 0);
-    });
-    deriveShares(locations.map((l) => l.field_id), acresMap);
   };
 
   const handleChemicalsChange = (updated: ChemicalLine[]) => {
+    const appliedAcres = exactDecimalSum(locations.map((l) => l.applied_acres ?? 0));
     setChemicals((previous) => {
       const existing = new Set(previous);
-      return updated.map((line) => {
-        if (existing.has(line)) return line;
-        const estimate = estimateMetricLine(line, totalAppliedAcres);
-        return estimate == null ? line : { ...line, extended_cents: estimate };
-      });
+      return updated.map((line) => existing.has(line) ? line : withMetricLineEstimate(line, appliedAcres));
     });
     setDirty(true);
     invalidatePreview();

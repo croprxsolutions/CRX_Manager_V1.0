@@ -115,28 +115,34 @@ vi.mock('react-router-dom', () => ({
 // test does, so the mock exposes a button that fires onSelect with a single field
 // (a real Field shape) when the modal is open. Backward compatible — tests that
 // never open the modal never see the button.
-vi.mock('../components/field-app/SelectLocationsModal', () => ({
-  default: ({ isOpen, onSelect }: { isOpen: boolean; onSelect: (fields: unknown[]) => void }) =>
-    isOpen ? (
+vi.mock('../components/field-app/SelectLocationsModal', () => {
+  const field = {
+    id: 'field-1',
+    field_name: 'North 80',
+    crop_type: 'corn',
+    total_acres: 40,
+    measured_acres: 40,
+    override_acres: null,
+    customer_name: 'Farm A',
+  };
+  function MockSelectLocations({ isOpen, onSelect }: { isOpen: boolean; onSelect: (fields: unknown[]) => void }) {
+    return isOpen ? (
       <>
         <button
           type="button"
           data-testid="mock-select-one-field"
-          onClick={() =>
-            onSelect([
-              {
-                id: 'field-1',
-                field_name: 'North 80',
-                crop_type: 'corn',
-                total_acres: 40,
-                measured_acres: 40,
-                override_acres: null,
-                customer_name: 'Farm A',
-              },
-            ])
-          }
+          onClick={() => onSelect([field])}
         >
           pick field
+        </button>
+        <button
+          type="button"
+          data-testid="mock-select-two-fields"
+          onClick={() => onSelect([field, {
+            ...field, id: 'field-2', field_name: 'South 20', total_acres: 20, measured_acres: 20,
+          }])}
+        >
+          pick both fields
         </button>
         {/* Clearing every location is a real operator action and its own code path:
             deriveShares returns early on an empty list, so it is the case where a
@@ -149,8 +155,10 @@ vi.mock('../components/field-app/SelectLocationsModal', () => ({
           clear fields
         </button>
       </>
-    ) : null,
-}));
+    ) : null;
+  }
+  return { default: MockSelectLocations };
+});
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -1135,10 +1143,7 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(byName('Hand-typed line')).toMatchObject({ rate_unit: 'oz', unit_size: 'oz' });
   });
 
-  it.each([
-    ['g', 402, '$113.96'],
-    ['MG', 3, '$850.49'],
-  ])('estimates an edited dry-ounce rate for a product sold in %s', async (unit, unitPrice, expected) => {
+  async function openMetricChemical(unit: string, unitPrice: number) {
     const existingFrom = mockFrom.getMockImplementation()!;
     const linesFrom = makeFromMock({
       products: { data: [{ id: 'metric-product', inventory_unit: unit }] },
@@ -1156,12 +1161,54 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
     fireEvent.click(await screen.findByTestId('mock-select-one-field'));
     fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
-    const row = (await screen.findByRole('button', { name: 'Dry metric chemical' })).closest('tr')!;
+    return (await screen.findByRole('button', { name: 'Dry metric chemical' })).closest('tr')!;
+  }
+
+  it.each([
+    ['g', 402, '$113.96'],
+    ['MG', 3, '$850.49'],
+  ])('estimates an edited dry-ounce rate for a product sold in %s', async (unit, unitPrice, expected) => {
+    const row = await openMetricChemical(unit, unitPrice);
     const [rate] = within(row).getAllByRole('spinbutton');
     fireEvent.change(rate, { target: { value: '0.025' } }); // 40 acres at 0.025 dry oz/acre
     expect(within(row).getByText(expected)).toBeInTheDocument();
     fireEvent.change(rate, { target: { value: '0' } });
     expect(within(row).getByText('$0.00')).toBeInTheDocument();
+  });
+
+  it('re-estimates a metric line when applied acres or selected locations change', async () => {
+    const row = await openMetricChemical('g', 402);
+    fireEvent.change(within(row).getAllByRole('spinbutton')[0], { target: { value: '0.025' } });
+    expect(within(row).getByText('$113.96')).toBeInTheDocument();
+
+    const openLocations = () => fireEvent.click(screen.getByRole('button', { name: /^Locations/i }));
+    const expectEstimate = (expected: string) => {
+      fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+      const currentRow = screen.getByRole('button', { name: 'Dry metric chemical' }).closest('tr')!;
+      expect(within(currentRow).getByText(expected)).toBeInTheDocument();
+    };
+
+    openLocations();
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '80' } });
+    expectEstimate('$227.93');
+
+    openLocations();
+    fireEvent.click(screen.getByRole('button', { name: /Change Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-two-fields'));
+    expectEstimate('$170.95'); // Selecting the fields sets their default acreages to 40 + 20.
+
+    openLocations();
+    fireEvent.click(screen.getByRole('button', { name: /Change Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    expectEstimate('$113.96');
+  });
+
+  it('rounds a metric quantity halfway between four-place decimals before rounding cents', async () => {
+    const row = await openMetricChemical('g', 402);
+    // 0.00011080432685 × 40 / 0.03527396 is exactly 0.12565 grams.
+    // Save rounds to 0.1257 g (51¢). Binary float rounds down to 0.1256 g (50¢).
+    fireEvent.change(within(row).getAllByRole('spinbutton')[0], { target: { value: '0.00011080432685' } });
+    expect(within(row).getByText('$0.51')).toBeInTheDocument();
   });
 
   it('counts unpriced metric lines beside the Preview totals', async () => {

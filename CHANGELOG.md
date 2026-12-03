@@ -86,6 +86,7 @@ Releases of CRX Manager, newest first.
 * fewer false Taha tags (year-end summary, unit fixes, label-only edits); bot skips back-merges and wiring (#2639)
 
 #### 🧹 Refactors & Chore
+* re-verify CURRENT_STATE and KNOWN_ISSUES against live after the v0.2.2 apply (#3014)
 * Create Manual moves keyboard focus into the form (#2563 item 2) (#2937)
 * remove the unused resolveFieldToJob helper (#2896) (#2938)
 * post/unpost retry keys, exact totals, mixed batches, paid unpost, single email send (#2943)

@@ -109,6 +109,10 @@ eq(checkCommandDeep('codex exec "review"</dev/null'), null, "a redirect glued to
 ok(checkCommandDeep('codex exec "a < b"'), "a < inside quotes does not count as a redirect");
 ok(checkCommandDeep('timeout -s TERM 120s codex exec "review"'), "timeout option values are skipped before codex");
 ok(checkCommandDeep('timeout --kill-after 5 60 codex exec "review"'), "timeout long option value skipped");
+ok(checkCommandDeep("codex exec $(cat <prompt.md)"), "a redirect inside a command substitution does not feed codex");
+ok(checkCommandDeep("codex exec `cat <prompt.md`"), "a redirect inside backticks does not feed codex");
+eq(checkCommandDeep('codex exec "review" > out.txt 2>&1 &'), null, "a background launch gets /dev/null stdin");
+ok(checkCommandDeep('codex exec "review" && echo done'), "&& is not a background launch");
 ok(checkDangerousCommand("git clean -fd"), "git clean -f blocked");
 ok(checkDangerousCommand("npm test -- --no-verify"), "--no-verify blocked");
 // The flag is blocked anywhere and in any spelling the shell turns back into it;

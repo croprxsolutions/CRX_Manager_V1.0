@@ -452,7 +452,9 @@ const CODEX_PREFIX_WORDS = new Set(["then", "do", "else", "nohup", "time", "exec
 export function checkCodexExecStdin(cmd) {
   const segments = splitShellSegments(String(cmd || ""));
   for (let i = 0; i < segments.length; i += 1) {
-    const words = splitShellWords(segments[i]).map((w) => w.replace(/^[({]+/, "")).filter(Boolean);
+    // A redirect inside `$(...)` or backticks belongs to that inner command, not codex.
+    const own = segments[i].replace(/\$\([^()]*\)|`[^`]*`/g, "SUBST");
+    const words = splitShellWords(own).map((w) => w.replace(/^[({]+/, "")).filter(Boolean);
     let k = 0;
     while (k < words.length) {
       if (/^\w+=/.test(words[k]) || CODEX_PREFIX_WORDS.has(words[k])) k += 1;
@@ -471,7 +473,10 @@ export function checkCodexExecStdin(cmd) {
     const piped = i > 0 && segments.separators[i - 1] === "|" && segments[i - 1].trim() !== "";
     // A redirect may be glued to a word (`-<prompt.md`, `"x"</dev/null`); `2<`, `<(` and `<&` do not feed stdin.
     const fed = words.some((w) => /(?:^|[^1-9<])<(?![(&])/.test(w.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, "")));
-    if (piped || fed) continue;
+    // A background job (`... &`, not `&&`) in the non-interactive tool shell gets /dev/null as stdin.
+    const background = segments.separators[i] === "&"
+      && !(segments[i + 1]?.trim() === "" && segments.separators[i + 1] === "&");
+    if (piped || fed || background) continue;
     return "Blocked `codex exec` with stdin left open: it hangs on \"Reading additional input from stdin...\". Pass the prompt as `codex exec ... - < prompt.md`, or add `< /dev/null`.";
   }
   return null;

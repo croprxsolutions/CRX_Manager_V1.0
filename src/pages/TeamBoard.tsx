@@ -37,6 +37,7 @@ import WorkloadView from '../components/team/WorkloadView';
 import type { TeamNote, Profile, NoteType, NotePriority, ExtendedTeamNote, LinkedEntityType } from '../types';
 import { useSearchParams } from 'react-router-dom';
 import { toSentryError } from '../lib/sentryError';
+import { createTeamNote } from '../components/team/saveTeamNote';
 
 const priorityVariant: Record<NotePriority, 'default' | 'info' | 'warning' | 'error'> = {
   low: 'default',
@@ -98,6 +99,8 @@ export default function TeamBoard() {
   const [viewTab, setViewTab] = useState<ViewTab>('board');
   const [isNoteDirty, setIsNoteDirty] = useState(false);
   const modalInitialized = useRef(false);
+  const newNoteIdRef = useRef<string | null>(null);
+  const [retryingNotes, setRetryingNotes] = useState(false);
   const blocker = useUnsavedChanges(modalOpen && isNoteDirty);
 
   // Global activity state
@@ -218,6 +221,11 @@ export default function TeamBoard() {
     setNotesLoadFailed(false);
     setLoading(false);
   }, []);
+
+  const retryNotes = async () => {
+    setRetryingNotes(true);
+    try { await fetchNotes(); } finally { setRetryingNotes(false); }
+  };
 
   useRealtimeNotes(() => {
     fetchNotes();
@@ -399,6 +407,7 @@ export default function TeamBoard() {
     setLinkedEntityId('');
     setEditingNote(null);
     setIsNoteDirty(false);
+    newNoteIdRef.current = null;
     modalInitialized.current = false;
   };
 
@@ -443,14 +452,20 @@ export default function TeamBoard() {
         priority,
         assigned_to: assignedTo || null,
         due_date: dueDate || null,
-        linked_entity_type: linkedEntityType || null,
+        linked_entity_type: (linkedEntityType || null) as LinkedEntityType | null,
         linked_entity_id: linkedEntityId || null,
       };
-      const result = editingNote
-        ? await supabase.from('team_notes').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', editingNote.id).select()
-        : await supabase.from('team_notes').insert({ ...fields, created_by: profile.id }).select();
-      checkMutationResult(result, editingNote ? 'Update note' : 'Insert team note');
-      toast('success', editingNote ? 'Note updated' : noteType === 'todo' ? 'Task added' : 'Note added');
+      if (editingNote) {
+        const result = await supabase.from('team_notes').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', editingNote.id).select();
+        checkMutationResult(result, 'Update note');
+        toast('success', 'Note updated');
+      } else {
+        // One id per opened form: a retried save cannot create a second note (#2714).
+        newNoteIdRef.current ??= crypto.randomUUID();
+        const matches = await createTeamNote(newNoteIdRef.current, { ...fields, created_by: profile.id });
+        if (matches) toast('success', noteType === 'todo' ? 'Task added' : 'Note added');
+        else toast('error', 'The earlier save already reached Team Board. Open it there to make changes.');
+      }
       setModalOpen(false);
       resetForm();
       fetchNotes();
@@ -727,7 +742,7 @@ export default function TeamBoard() {
       {notesLoadFailed && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
           <span>Could not refresh notes. The board may be out of date.</span>
-          <Button onClick={fetchNotes} variant="secondary">Retry notes</Button>
+          <Button onClick={retryNotes} loading={retryingNotes} variant="secondary">Retry notes</Button>
         </div>
       )}
       {/* ── Stats Bar ── */}
@@ -735,6 +750,7 @@ export default function TeamBoard() {
         <div
           role="button"
           tabIndex={0}
+          aria-pressed={viewTab === 'board' && filters.showCompleted && !filters.overdueOnly}
           className={`bg-white rounded-xl border p-3 cursor-pointer transition-all ${viewTab === 'board' && filters.showCompleted && !filters.overdueOnly ? 'border-crx-green ring-1 ring-crx-green/20' : 'border-gray-100 hover:border-gray-200'}`}
           onClick={() => { setViewTab('board'); setFilters({ ...emptyBoardFilters, showCompleted: true }); }}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setViewTab('board'); setFilters({ ...emptyBoardFilters, showCompleted: true }); } }}
@@ -748,6 +764,7 @@ export default function TeamBoard() {
         <div
           role="button"
           tabIndex={0}
+          aria-pressed={viewTab === 'board' && !filters.showCompleted && !filters.overdueOnly}
           className={`bg-white rounded-xl border p-3 cursor-pointer transition-all ${viewTab === 'board' && !filters.showCompleted && !filters.overdueOnly ? 'border-crx-green ring-1 ring-crx-green/20' : 'border-gray-100 hover:border-gray-200'}`}
           onClick={() => { setViewTab('board'); setFilters(emptyBoardFilters); }}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setViewTab('board'); setFilters(emptyBoardFilters); } }}

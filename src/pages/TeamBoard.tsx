@@ -39,7 +39,7 @@ import { isExpiredAnnouncement, isOverdueNote, isPastAnnouncement, isTrackedWork
 import type { TeamNote, Profile, NoteType, NotePriority, ExtendedTeamNote, LinkedEntityType } from '../types';
 import { useSearchParams } from 'react-router-dom';
 import { toSentryError } from '../lib/sentryError';
-import { createTeamNote } from '../components/team/saveTeamNote';
+import { createTeamNote, updateTeamNote } from '../components/team/saveTeamNote';
 
 const priorityVariant: Record<NotePriority, 'default' | 'info' | 'warning' | 'error'> = {
   low: 'default',
@@ -466,26 +466,12 @@ export default function TeamBoard() {
         linked_entity_id: linkedEntityId || null,
       };
       if (editingNote) {
-        // Send only what this form changed, and only if nobody saved the task since it opened (#2958).
-        const opened = {
-          title: editingNote.title, content: editingNote.content || null, note_type: editingNote.note_type,
-          priority: editingNote.priority, assigned_to: editingNote.assigned_to || null, due_date: editingNote.due_date || null,
-          linked_entity_type: editingNote.linked_entity_type || null, linked_entity_id: editingNote.linked_entity_id || null,
-        };
-        const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== opened[key as keyof typeof opened]));
-        if (Object.keys(changed).length === 0) {
-          toast('success', 'Note updated');
-        } else {
-          const result = await supabase.from('team_notes').update({ ...changed, updated_at: new Date().toISOString() })
-            .eq('id', editingNote.id).eq('updated_at', editingNote.updated_at).select();
-          if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
-            toast('error', 'Someone else changed this task while you were editing. Your edits are still in this form and were not saved. Copy them, close the form, and reopen the task to see the latest.');
-            fetchNotes();
-            return;
-          }
-          checkMutationResult(result, 'Update note');
-          toast('success', 'Note updated');
+        if (!await updateTeamNote(editingNote, fields)) {
+          toast('error', 'Someone else changed this task while you were editing. Your edits are still in this form and were not saved. Copy them, close the form, and reopen the task to see the latest.');
+          fetchNotes();
+          return;
         }
+        toast('success', 'Note updated');
       } else {
         // One id per opened form: a retried save cannot create a second note (#2714).
         newNoteIdRef.current ??= crypto.randomUUID();

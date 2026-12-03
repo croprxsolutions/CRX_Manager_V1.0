@@ -18,6 +18,7 @@ function makeBuilder(resolveWith: () => { data: unknown[] | null; error: Error |
   b.limit = vi.fn(() => b);
   b.eq = vi.fn(() => b);
   b.is = vi.fn(() => b);
+  b.not = vi.fn(() => b);
   b.in = vi.fn(() => b);
   b.insert = vi.fn(() => ({ select: insertReply }));
   b.update = vi.fn(() => b);
@@ -34,7 +35,14 @@ vi.mock('../../lib/db', () => ({
         return makeBuilder(() => ({ data: profilesData, error: null }));
       }
       // team_note_comments
-      return makeBuilder(() => ({ data: commentsError ? null : commentsData, error: commentsError }));
+      const builder = makeBuilder(() => {
+        // The thread read filters on deleted_at = null; the placeholder read asks for deleted rows by id.
+        const wantsLive = (builder.is as ReturnType<typeof vi.fn>).mock.calls.length > 0;
+        const ids = (builder.in as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as string[] | undefined;
+        const rows = (commentsData as Array<{ id: string; deleted_at: string | null }>).filter((c) => wantsLive === !c.deleted_at && (wantsLive || ids?.includes(c.id)));
+        return { data: commentsError ? null : rows, error: commentsError };
+      });
+      return builder;
     }),
     channel: vi.fn(() => ({
       on: vi.fn().mockReturnThis(),

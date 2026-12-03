@@ -70,6 +70,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       .from('team_note_comments')
       .select('*')
       .eq('note_id', noteId)
+      .is('deleted_at', null)
       .order('created_at', { ascending: true });
 
     // Only the newest read may change the thread: an older failure must not hide newer comments.
@@ -83,9 +84,21 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     setLoadFailed(false);
 
     // A deleted comment stays only as a placeholder while someone's reply still hangs under it (#2960).
-    const all = (data || []) as Comment[];
-    const parentsWithReplies = new Set(all.filter((c) => !c.deleted_at && c.parent_id).map((c) => c.parent_id));
-    const shown = all.filter((c) => !c.deleted_at || parentsWithReplies.has(c.id));
+    // Only its position is read, never its text.
+    const live = (data || []) as Comment[];
+    const liveIds = new Set(live.map((c) => c.id));
+    const missingParents = [...new Set(live.map((c) => c.parent_id).filter((id): id is string => !!id && !liveIds.has(id)))];
+    let placeholders: Comment[] = [];
+    if (missingParents.length > 0) {
+      const { data: parents } = await supabase
+        .from('team_note_comments')
+        .select('id, note_id, parent_id, created_by, created_at, updated_at, deleted_at')
+        .in('id', missingParents)
+        .not('deleted_at', 'is', null);
+      placeholders = ((parents || []) as Omit<Comment, 'content' | 'mentions'>[]).map((c) => ({ ...c, content: '', mentions: [] }));
+    }
+    if (request !== commentsRequest.current) return;
+    const shown = [...placeholders, ...live].sort((a, b) => a.created_at.localeCompare(b.created_at));
 
     const creatorIds = [...new Set(
       shown.filter((c) => !c.deleted_at)

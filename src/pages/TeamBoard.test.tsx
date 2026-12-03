@@ -274,7 +274,7 @@ describe('Team Board office workflow', () => {
       let start = 0;
       const chain = {
         select: vi.fn(() => chain), eq: vi.fn(() => chain), is: vi.fn(() => chain), neq: vi.fn(() => chain),
-        order: vi.fn(() => chain), in: vi.fn(() => chain), range: vi.fn(() => chain),
+        order: vi.fn(() => chain), in: vi.fn(() => chain),
         range: vi.fn((from: number) => { start = from; return chain; }),
         then: (resolve: (reply: unknown) => void) => Promise.resolve(
           table === 'team_notes'

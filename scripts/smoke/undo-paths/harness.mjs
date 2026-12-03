@@ -131,8 +131,9 @@ function migrations() {
 // Set only once `docker run` succeeds, so a failed start never removes someone else's same-named container.
 let created = false;
 /** `stopBefore`: a migration file name; it and every later file are left for the caller to apply. */
-export function buildContainer({ stopBefore } = {}) {
-  docker(['run', '-d', '--name', NAME, '--network', 'none', '--tmpfs', '/var/lib/postgresql/data:rw,noexec,nosuid,size=1024m', '-e', 'POSTGRES_PASSWORD=postgres', IMAGE]);
+export function buildContainer({ stopBefore, cpuLimit } = {}) {
+  docker(['run', '-d', '--name', NAME, '--network', 'none', ...(cpuLimit ? ['--cpus', String(cpuLimit)] : []),
+    '--tmpfs', '/var/lib/postgresql/data:rw,noexec,nosuid,size=1024m', '-e', 'POSTGRES_PASSWORD=postgres', IMAGE]);
   created = true;
   ready();
   wait(1500);

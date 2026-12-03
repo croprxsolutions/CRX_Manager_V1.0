@@ -7,19 +7,20 @@
 --   * get_team_workload: open work leaves out announcements past their last day; overdue leaves out
 --     announcements (they expire instead).
 --   * operational_dashboard_summary: team_action_items leaves out announcements past their last day.
---   Both re-emitted from their newest bodies (20261204110000) with only those predicates added; signatures,
+--   Re-emitted from their newest bodies (get_team_workload: 20261204110000; operational_dashboard_summary:
+--   20270416010000, keeping its rebate-hide activity filter) with only those predicates added; signatures,
 --   SECURITY DEFINER, search_path, owner and grants unchanged. The preflight pins the pre-image md5s.
 -- No existing row is written. Re-runnable: preflight accepts the pre-image or this file's body; the table,
 -- index and policy are created only if missing; the cron job is re-pointed by name.
 -- Rollback (stop sends first): SELECT cron.unschedule('team-note-due-reminders'); then a forward migration
--- re-emitting the two pre-images from 20261204110000. Keep the ledger so a later re-enable sends nothing twice.
+-- re-emitting the two pre-images (20261204110000 and 20270416010000). Keep the ledger so a later re-enable sends nothing twice.
 DO $preflight$
 DECLARE
   v_row record;
   v_fn pg_proc;
 BEGIN
   FOR v_row IN SELECT * FROM (VALUES
-    ('operational_dashboard_summary()', '5eb8dec7f9f3b630fa9b81f7d83e0f26', 'c267dfa72513e9077d96538a3aadd30c'),
+    ('operational_dashboard_summary()', '691280bf76ba27004f6e239ca895a262', '799ad260aed43d8b9a4a12905d57fd66'),
     ('get_team_workload()', '2915daf61d2444f8a2d065590ac20fdb', '41cef289d7d81bb1bc3f2074792ec7cf')
   ) AS t(sig, pre_md5, post_md5)
   LOOP
@@ -459,6 +460,7 @@ BEGIN
     FROM (
       SELECT id, event_type, description, created_at
       FROM activity_feed
+      WHERE NOT public._activity_row_hidden_from_caller(event_type, related_entity_type)
       ORDER BY created_at DESC
       LIMIT 15
     ) af
@@ -581,7 +583,7 @@ DECLARE
   v_fn pg_proc;
 BEGIN
   FOR v_row IN SELECT * FROM (VALUES
-    ('operational_dashboard_summary()', 'c267dfa72513e9077d96538a3aadd30c'),
+    ('operational_dashboard_summary()', '799ad260aed43d8b9a4a12905d57fd66'),
     ('get_team_workload()', '41cef289d7d81bb1bc3f2074792ec7cf')
   ) AS t(sig, post_md5)
   LOOP

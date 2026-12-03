@@ -17,6 +17,7 @@ import { Sentry } from '../lib/sentry';
 import { exportToCSV } from '../lib/csvExport';
 import { downloadReportPdf } from '../lib/reportPdf';
 import { billableAcres } from '../lib/fieldGeometry';
+import { invalidateFieldsGeojsonCache } from '../lib/fieldsGeojsonCache';
 import type { Field } from '../types';
 import CRXMap from '../components/map/CRXMap';
 import FieldBoundaryLayer from '../components/map/FieldBoundaryLayer';
@@ -35,7 +36,7 @@ const FIELD_SEARCH_KEYS = ['field_name', 'customer_name', 'county', 'legal_descr
 export default function Fields() {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { role } = useAuth();
+  const { profile, role } = useAuth();
   const [fields, setFields] = useState<FieldWithCustomer[]>([]);
   const [loading, setLoading] = useState(true);
   const [cropFilter, setCropFilter] = useState('');
@@ -58,7 +59,7 @@ export default function Fields() {
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
 
   const canBulkAction = role === 'admin' || role === 'sales_rep';
-  const { profile } = useAuth();
+  const canDeleteFields = role === 'admin' && profile?.is_active === true;
   const groupIdem = useIdempotencyKey('link_fields', profile?.id || '');
 
   // Collect unique values for filter dropdowns
@@ -278,6 +279,8 @@ export default function Fields() {
       } else {
         toast('error', sanitizeError(err));
       }
+    } finally {
+      invalidateFieldsGeojsonCache();
     }
     setDeleting(false);
     setDeleteModalOpen(false);
@@ -311,7 +314,7 @@ export default function Fields() {
     { key: 'csv', label: 'Export CSV', icon: <Download className="w-4 h-4" />, onClick: handleExportCSV },
     { key: 'pdf', label: 'Download PDF', icon: <FileText className="w-4 h-4" />, onClick: handleExportPDF, loading: exporting },
     ...(selectedCount >= 2 ? [{ key: 'group', label: 'Group Fields', icon: <Link className="w-4 h-4" />, onClick: () => { setGroupParentId(selectedRows[0]?.id || ''); setGroupModalOpen(true); } }] : []),
-    { key: 'delete', label: 'Delete', icon: <Trash2 className="w-4 h-4" />, onClick: () => setDeleteModalOpen(true), variant: 'danger' as const },
+    ...(canDeleteFields ? [{ key: 'delete', label: 'Delete', icon: <Trash2 className="w-4 h-4" />, onClick: () => setDeleteModalOpen(true), variant: 'danger' as const }] : []),
   ];
 
   const dataColumns: Column<FieldWithCustomer>[] = [
@@ -579,7 +582,7 @@ export default function Fields() {
       />
 
       <BulkDeleteConfirmModal
-        open={deleteModalOpen}
+        open={canDeleteFields && deleteModalOpen}
         onClose={() => setDeleteModalOpen(false)}
         count={selectedCount}
         entityName="field"

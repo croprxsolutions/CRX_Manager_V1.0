@@ -103,6 +103,16 @@ describe('Modal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('wraps Tab from the last visible control even with a hidden input that has a tabindex', () => {
+    render(<Modal open onClose={() => {}} title="Test">
+      <button type="button">Last visible action</button>
+      <input type="hidden" tabIndex={0} />
+    </Modal>);
+    screen.getByRole('button', { name: 'Last visible action' }).focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+  });
+
   it('has role="dialog" and aria-modal="true"', () => {
     render(
       <Modal open={true} onClose={() => {}} title="Accessible">

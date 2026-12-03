@@ -2936,6 +2936,14 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
+  // 20270413210000 (field loads candidate): keyed writers are not in generated live types yet.
+  // Prune each entry once the generated types cover its current signature.
+  'confirm_field_load',
+  'add_to_field_load',
+  'correct_field_load',
+  'record_field_load_leftover',
+  // Private batch save implementation shares save_job's keyed receipt across stock paths.
+  '_save_job_cost_step2_batch_impl',
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.
   // 20270119160000 (USE-2, local candidate): admin and sales-rep adjuvant list writer; replays through
   // _product_parent_replay and saves its receipt. Prune once the generated types carry it.
@@ -2961,6 +2969,16 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  // 20270413210000 field-load helpers: private writes run only under keyed public load RPCs;
+  // each helper's API-role EXECUTE is revoked in the candidate migration.
+  _field_load_create_revision:
+    'private field-load revision writer called only inside keyed load mutation RPCs; every API-role EXECUTE is revoked',
+  _field_load_store_inputs:
+    'private field-load input snapshot writer called only inside keyed load mutation RPCs; every API-role EXECUTE is revoked',
+  _field_load_write_stock_delta:
+    'private field-load inventory and ledger writer called only inside keyed load mutations; every API-role EXECUTE is revoked',
+  _lock_inventory_stock_keys:
+    'private stock-key lock helper called only by protected mutation paths and triggers; every API-role EXECUTE is revoked',
   _return_store_lot_allocation_20270315:
     'private helper (20270409110000, A2): API-role EXECUTE is revoked; writes a return line\'s invoice-line parts only inside the keyed create_return, receive_return and issue_return_credit',
   _return_price_from_invoice_lines_20270315:

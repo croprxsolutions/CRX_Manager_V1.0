@@ -128,6 +128,7 @@ vi.mock('../../lib/fieldImportParser', () => ({
 }));
 
 import BulkFieldImport from './BulkFieldImport';
+import { getCachedFieldsGeojson, invalidateFieldsGeojsonCache } from '../../lib/fieldsGeojsonCache';
 
 async function click(name: RegExp) {
   const el = await screen.findByRole('button', { name });
@@ -171,6 +172,27 @@ describe('BulkFieldImport — a fresh idempotency key per RPC call', () => {
     rowCount = 1;
     distinctBoundariesWithSameMetadata = false;
     multiPartRow = null;
+  });
+
+  it('makes an imported field available to the map picker before the cached list expires', async () => {
+    invalidateFieldsGeojsonCache();
+    let mapRows: { id: string }[] = [];
+    rpc.mockImplementation((name: string) => {
+      if (name === 'get_fields_with_geojson') {
+        const query = { order: () => query, range: () => Promise.resolve({ data: mapRows, count: mapRows.length, error: null }) };
+        return query;
+      }
+      if (name === 'save_field') {
+        mapRows = [{ id: 'field-1' }];
+        return Promise.resolve({ data: 'field-1', error: null });
+      }
+      return Promise.resolve({ data: { field_id: 'field-1' }, error: null });
+    });
+    await expect(getCachedFieldsGeojson()).resolves.toEqual([]);
+    render(<BulkFieldImport open onClose={vi.fn()} onSuccess={vi.fn()} />);
+    await runImport();
+
+    await expect(getCachedFieldsGeojson()).resolves.toEqual([{ id: 'field-1' }]);
   });
 
   it.each([false, true])(

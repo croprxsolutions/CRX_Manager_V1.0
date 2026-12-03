@@ -4,9 +4,10 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 const run = Date.now();
 const categories = ['Adjuvant', 'Biological', 'Foliar Fertilizer', 'Herbicide', 'Insecticide', 'Liquid Fertilizer', 'Seed', 'Seed Treatment'];
 const vendors = Array.from({ length: 8 }, (_, i) => `Vendor ${i + 1} ${run}`);
-const makers = [`Maker A ${run}`, `Maker B ${run}`];
+const makers = Array.from({ length: 8 }, (_, i) => `Maker ${i + 1} ${run}`);
 let batch = 0;
-const timings = ['Post-Emergence', 'Post-Emerge Corn', 'Post-Emerge Soybeans', 'Pre-Emerge', 'Pre-Emerge Corn', 'Pre-Emerge Soybean', 'Volunteer Corn', 'Range/Pasture/Turf'];
+// Burndown (preplant) arrived with 20261229120000_product_crop_use_pairs.sql.
+const timings = ['Burndown (preplant)', 'Post-Emergence', 'Post-Emerge Corn', 'Post-Emerge Soybeans', 'Pre-Emerge', 'Pre-Emerge Corn', 'Pre-Emerge Soybean', 'Volunteer Corn', 'Range/Pasture/Turf'];
 
 async function signIn(page: Page) {
   await page.goto('/login');
@@ -24,7 +25,7 @@ async function addProducts(page: Page) {
     product_form: 'liquid', inventory_unit: 'Gal',
     category,
     vendor: vendors[i],
-    manufacturer: makers[i % 2],
+    manufacturer: makers[i],
     use_timing: category === 'Herbicide' ? 'Pre-Emerge Corn' : null,
   }));
   const id: string = await page.evaluate(async (products) => {
@@ -58,9 +59,10 @@ test('product page dropdowns show the full list, mark the saved choice, and save
   await expect.poll(() => category.locator('option').allTextContents())
     .toEqual(expect.arrayContaining(categories));
 
-  await expectFullList(page, box(page, 'Vendor'), vendors[3], vendors);
-  await page.keyboard.press('Tab');
-  await expectFullList(page, box(page, 'Manufacturer'), makers[1], makers);
+  // A saved product's vendor is locked (WP-PM-15b): the long list is proved on Manufacturer instead.
+  await expect(box(page, 'Vendor')).toBeDisabled();
+  await expect(box(page, 'Vendor')).toHaveValue(vendors[3]);
+  await expectFullList(page, box(page, 'Manufacturer'), makers[3], makers);
   await page.keyboard.press('Tab');
 
   // Every Herbicide timing is selectable without losing the other selected timings.
@@ -79,23 +81,22 @@ test('product page dropdowns show the full list, mark the saved choice, and save
   await maker.fill(makers[0]);
   await expect(page.getByRole('listbox').getByRole('option')).toHaveCount(1);
   await page.keyboard.press('Escape');
-  await expect(maker).toHaveValue(makers[1]);
+  await expect(maker).toHaveValue(makers[3]);
   await maker.fill(`Typed Maker ${run}`);
   await page.keyboard.press('Tab');
   await expect(maker).toHaveValue(`Typed Maker ${run}`);
 
   // Keyboard: down to the last option, then Enter.
-  const vendor = box(page, 'Vendor');
-  await vendor.click();
+  await maker.click();
   await page.keyboard.press('ArrowUp');
   const last = await page.getByRole('listbox').getByRole('option').last().innerText();
   const optionCount = await page.getByRole('listbox').getByRole('option').count();
-  for (let i = 0; i < optionCount && (await vendor.getAttribute('aria-activedescendant')) !== await page.getByRole('listbox').getByRole('option').last().getAttribute('id'); i += 1) {
+  for (let i = 0; i < optionCount && (await maker.getAttribute('aria-activedescendant')) !== await page.getByRole('listbox').getByRole('option').last().getAttribute('id'); i += 1) {
     await page.keyboard.press('ArrowDown');
   }
   await expect(page.getByRole('listbox').getByRole('option').last()).toBeInViewport();
   await page.keyboard.press('Enter');
-  await expect(vendor).toHaveValue(last.trim());
+  await expect(maker).toHaveValue(last.trim());
   await expect(page.getByRole('listbox')).toHaveCount(0);
 
   await page.screenshot({ path: test.info().outputPath('pm1-product-page.png') });
@@ -105,8 +106,8 @@ test('the list scrolls by wheel and hovering does not move it', async ({ page })
   await signIn(page);
   const id = await addProducts(page);
   await page.goto(`/products/${id}`);
-  const vendor = box(page, 'Vendor');
-  await vendor.click();
+  const maker = box(page, 'Manufacturer');
+  await maker.click();
   const list = page.getByRole('listbox');
   const scrollTop = () => list.evaluate((el) => el.scrollTop);
   await list.evaluate((el) => { el.scrollTop = 0; });
@@ -132,7 +133,7 @@ test('the list scrolls by wheel and hovering does not move it', async ({ page })
   await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
   const last = (await page.getByRole('listbox').getByRole('option').last().innerText()).trim();
   await page.getByRole('listbox').getByRole('option').last().click();
-  await expect(vendor).toHaveValue(last);
+  await expect(maker).toHaveValue(last);
   await expect(page.getByRole('listbox')).toHaveCount(0);
 });
 
@@ -148,17 +149,6 @@ test('a save after a pick survives a reload', async ({ page }) => {
   await expect(page.getByRole('group', { name: 'Use Timing' }).getByRole('checkbox', { name: 'Volunteer Corn' })).toBeChecked();
 });
 
-test('Escape in a dropdown inside a pop-up closes only the list', async ({ page }) => {
-  await signIn(page);
-  await addProducts(page);
-  await page.goto('/brand-vs-generic');
-  await page.getByRole('button', { name: /^Add/ }).first().click();
-  const branded = page.getByLabel(/branded product/i);
-  await branded.click();
-  await expect(page.getByRole('listbox')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listbox')).toHaveCount(0);
-  await expect(branded).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(branded).toHaveCount(0);
-});
+// No pop-up hosts this dropdown since Brand vs Generic became read-only (#1622); Escape staying inside
+// the list is covered by 'stops Escape from reaching the document only while the list is open' in
+// src/components/ui/Combobox.test.tsx.

@@ -28,6 +28,7 @@ const cropProgram = {
   crop_type: 'Corn',
   season: '2026',
   is_active: true,
+  updated_at: '2026-01-01T00:00:00Z',
   items: [{ product_id: 'fixture-product', product_name: 'Invented Product', rate: 1, rate_unit: 'gal', section_name: 'Pre-Emerge', notes: '' }],
 };
 
@@ -100,8 +101,8 @@ describe('role audit controls', () => {
   it('keeps the crop editor busy until its audit write finishes', async () => {
     let finishAudit = () => {};
     mocks.logActivity.mockReturnValue(new Promise<void>((resolve) => { finishAudit = resolve; }));
-    const update = vi.fn(() => ({ eq: () => ({ select: async () => ({ data: [{ id: 'setting' }], error: null }) }) }));
-    const result = { data: { id: 'setting', setting_value: JSON.stringify([cropProgram]) }, error: null };
+    const update = vi.fn(() => ({ eq: () => ({ eq: () => ({ select: async () => ({ data: [{ id: 'setting' }], error: null }) }) }) }));
+    const result = { data: { id: 'setting', updated_at: 'stamp-1', setting_value: JSON.stringify([cropProgram]) }, error: null };
     mocks.from.mockReturnValue({
       update,
       select: () => ({ eq: () => ({ maybeSingle: async () => result }), order: async () => ({ data: [], error: null }) }),
@@ -118,5 +119,41 @@ describe('role audit controls', () => {
     expect(update).toHaveBeenCalledTimes(1);
     finishAudit();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('refuses to save over a list another admin changed, and keeps the editor open', async () => {
+    const update = vi.fn(() => ({ eq: () => ({ eq: () => ({ select: async () => ({ data: [], error: null }) }) }) }));
+    const result = { data: { id: 'setting', updated_at: 'stamp-1', setting_value: JSON.stringify([cropProgram]) }, error: null };
+    mocks.from.mockReturnValue({
+      update,
+      select: () => ({ eq: () => ({ maybeSingle: async () => result }), order: async () => ({ data: [], error: null }) }),
+    });
+    render(<CropPrograms />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('changed by someone else')));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(mocks.logActivity).not.toHaveBeenCalled();
+  });
+
+  it('does not save a cancelled rate edit with a later duplicate', async () => {
+    let saved = '';
+    const update = vi.fn((row: { setting_value: string }) => {
+      saved = row.setting_value;
+      return { eq: () => ({ eq: () => ({ select: async () => ({ data: [{ id: 'setting', updated_at: 'stamp-2' }], error: null }) }) }) };
+    });
+    const result = { data: { id: 'setting', updated_at: 'stamp-1', setting_value: JSON.stringify([cropProgram]) }, error: null };
+    mocks.from.mockReturnValue({
+      update,
+      select: () => ({ eq: () => ({ maybeSingle: async () => result }), order: async () => ({ data: [], error: null }) }),
+    });
+    render(<CropPrograms />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getAllByRole('spinbutton')[0], { target: { value: '9' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand program' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(saved).map((p: { items: { rate: number }[] }) => p.items[0].rate)).toEqual([1, 1]);
   });
 });

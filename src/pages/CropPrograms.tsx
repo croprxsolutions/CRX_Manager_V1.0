@@ -98,6 +98,8 @@ export default function CropPrograms() {
   // Only the newest read may change the list or its error state: saving rewrites the whole
   // list, so a slow older read must never replace a newer one.
   const loadSeqRef = useRef(0);
+  // The setting's updated_at as last loaded or saved by this tab; a save only wins if it still matches.
+  const loadedStampRef = useRef<string | null>(null);
   const fetchPrograms = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     const { data, error } = await supabase
@@ -106,6 +108,7 @@ export default function CropPrograms() {
       .eq('setting_key', 'crop_programs')
       .maybeSingle();
     if (seq !== loadSeqRef.current) return;
+    if (!error) loadedStampRef.current = data?.updated_at ?? null;
 
     if (error) {
       Sentry.captureException(error);
@@ -151,22 +154,22 @@ export default function CropPrograms() {
     savingRef.current = true;
     setSaving(true);
     try {
-      const { data: existing, error } = await supabase
-        .from('app_settings')
-        .select('id')
-        .eq('setting_key', 'crop_programs')
-        .maybeSingle();
-      if (error) throw error;
-
       const value = JSON.stringify(updated);
+      const stamp = loadedStampRef.current;
 
-      if (existing) {
+      if (stamp) {
+        // Only replace the list this tab loaded; 0 rows means another admin saved since.
         const updateResult = await supabase
           .from('app_settings')
           .update({ setting_value: value, updated_by: profile?.id, updated_at: new Date().toISOString() })
-          .eq('id', existing.id)
+          .eq('setting_key', 'crop_programs')
+          .eq('updated_at', stamp)
           .select();
+        if (!updateResult.error && updateResult.data?.length === 0) {
+          throw new Error('Crop programs were changed by someone else. Reload the page, then redo your change.');
+        }
         checkMutationResult(updateResult, 'Update crop programs setting');
+        loadedStampRef.current = updateResult.data?.[0]?.updated_at ?? null;
       } else {
         const insertResult = await supabase.from('app_settings').insert({
           setting_key: 'crop_programs',
@@ -174,6 +177,7 @@ export default function CropPrograms() {
           updated_by: profile?.id,
         }).select();
         checkMutationResult(insertResult, 'Create crop programs setting');
+        loadedStampRef.current = insertResult.data?.[0]?.updated_at ?? null;
       }
       setPrograms(updated);
     } finally {
@@ -198,7 +202,7 @@ export default function CropPrograms() {
     setFormDesc(prog.description);
     setFormCrop(prog.crop_type);
     setFormSeason(prog.season);
-    setFormItems([...prog.items]);
+    setFormItems(prog.items.map((item) => ({ ...item })));
     setModalOpen(true);
   };
 
@@ -240,9 +244,7 @@ export default function CropPrograms() {
   };
 
   const updateItem = (idx: number, field: keyof ProgramItem, value: string | number) => {
-    const updated = [...formItems];
-    (updated[idx] as unknown as Record<string, string | number>)[field] = value;
-    setFormItems(updated);
+    setFormItems(formItems.map((item, i) => (i === idx ? { ...item, [field]: value } : item)));
   };
 
   const selectItemProduct = (idx: number, prod: ProductSearchResult | null) => {

@@ -40,16 +40,16 @@ archive. Do not re-fix something listed here as ACCEPTED without a new decision 
 
 | Status (counted 2026-12-02) | Count |
 |---|---|
-| Numbered entries still open, partly open, check-first or waiting on a Mason decision (0 BLOCKER, 9 HIGH, 36 MED, 23 LOW) | 68 |
-| Numbered entries fixed on staging, waiting for the production release (KI-153, KI-187, KI-189, KI-191) | 4 |
+| Numbered entries still open, partly open, check-first or waiting on a Mason decision (0 BLOCKER, 9 HIGH, 36 MED, 25 LOW) | 70 |
+| Numbered entries fixed on staging, waiting for the production release (KI-187, KI-189, KI-191) | 3 |
 | Numbered entries released and live, waiting only on a deployed-screen retest (KI-199, KI-200, KI-203) | 3 |
-| Accepted numbered entries in the area sections (KI-02, KI-26, KI-36, KI-50, KI-120, KI-176, KI-177, KI-178, KI-179, KI-180, KI-181; the full accepted list is the "Accepted risks" table) | 11 |
+| Accepted numbered entries in the area sections (KI-02, KI-26, KI-36, KI-50, KI-120, KI-176, KI-177, KI-179, KI-180, KI-181; the full accepted list is the "Accepted risks" table) | 10 |
 | Backlog or roadmap entries, not defects (KI-204) | 1 |
 | Resolved or parked reference entries, not defects (KI-37, KI-40, KI-51) | 3 |
 | Open items tracked only as GitHub issues or parked fixes (tables at the end of each area; 1 HIGH, 8 MED, 13 LOW), plus 1 fixed on staging (#2065) | 22 open, 1 staged |
 | Closed as FIXED (numbered closed list below, items 1 to 105) | 105 |
 
-**2026-12-02 reconciliation:** pass 1 moved 18 numbered entries and 9 table rows to the closed list (items 69 to 94); pass 2 moved 9 more table rows, the release-pass rows (SOL-1 to SOL-20) and the SOL-21 to SOL-24 accepted risks (items 95 to 105). The 90 numbered entries above are counted from their own status lines (68 + 4 + 3 + 11 + 1 + 3).
+**2026-12-02 reconciliation:** pass 1 moved 18 numbered entries and 9 table rows to the closed list (items 69 to 94); pass 2 moved 9 more table rows, the release-pass rows (SOL-1 to SOL-20) and the SOL-21 to SOL-24 accepted risks (items 95 to 105). The 90 numbered entries above are counted from their own status lines (70 + 3 + 3 + 10 + 1 + 3).
 
 Fix first: see "Top 5" in [MASTER_FIX_PLAN.md](MASTER_FIX_PLAN.md).
 
@@ -70,7 +70,7 @@ Each item's full entry is in its area section below. "Severity unsure" marks a r
 | Field applications | KI-198 | HIGH | Open (re-checked 2026-12-02: still present) | The same shared-field job can bill different totals depending on which billing screen is used. | Mason (field-app billing) |
 | Field applications | #2061 | HIGH (severity unsure) | Check first (part 1 fixed and live; part 2 not traced, re-checked 2026-12-02) | A job could be billed twice. | Mason (field-app billing) |
 | Field applications | KI-187 | HIGH | Fixed on staging (PR #2679), not released | One spray recorded through both a blend ticket and its job could deduct stock twice. Production has no blend tickets yet. | Mason (field-app billing) |
-| Orders and deliveries | KI-199 | HIGH | Fixed on staging, not live | Partial deliveries are overstated, and field drafts can go to the wrong grower. | Mason (field-app billing) |
+| Orders and deliveries | KI-199 | HIGH | Released and live 2026-11-28; deployed-screen retest pending | Partial deliveries are overstated, and field drafts can go to the wrong grower. | Mason (field-app billing) |
 | Quotes and bookings | KI-190 | HIGH | Partly fixed: #2318 and #2645 live; #2764 (migration `20270319120000`) on staging only, not applied live | Two reps drawing from one booking can order at quantities or prices that neither of them saw. | Taha |
 | Orders and deliveries | KI-167 | HIGH (severity unsure) | Open | The office must fix a line's unit by hand before it can be re-delivered. No amounts change. | Taha |
 | Inventory | KI-168 | HIGH (severity unsure) | Open | That purchase cannot be used as an actual-cost basis. Nothing reads it yet because costing is parked. | Agent (unassigned) |
@@ -222,13 +222,13 @@ guard refuses an order where a rep names a salesperson other than themselves (`2
 `20261027080400` ~L105-119), and a rep may convert another rep's booking. Rule needed: only the conversion functions may assign the salesperson taken from the locked booking; a rep still cannot name another salesperson by hand. Proof: cross-rep whole and partial
 conversion, with commission still following the booking split, and a rep naming another salesperson by hand is still refused.
 
-### KI-199 — Fixed on staging, waiting for the production release
+### KI-199 — Released and live, waiting on a deployed-screen retest
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** On staging, not live · HIGH · Mason (field-app billing) · plan R-08 · #2045, #2142, #2171, #2164.
 
 > **Re-checked 2026-12-02:** all three fixes are in `main` (release v0.2.0, 2026-11-28; #2045, #2142, #2171/#2164 ancestors of `origin/main`). Both migrations are applied live 2026-11-28: `20270203120000_inventory_edge_cases_1942` (ledger `20261128162548`) and `20270205100000_field_app_refuses_payer_change` (ledger `20261128163954`). Still open: the deployed-screen check described in the last paragraph (lose the create reply, recover the draft, change its payer); close this entry once someone has run it.
 
-**HIGH until released · OPEN (fixed on staging, awaiting the production release) · deliveries / field-app billing · recorded 2026-11-21 ([2026-11-21 audit verification](../audits/2026-11-21-quote-to-invoice-audit-verification.md), audits 5 and 6) · release owner: Taha or Mason (release/next)**
+**HIGH · OPEN (released and live 2026-11-28; deployed-screen retest pending) · deliveries / field-app billing · recorded 2026-11-21 ([2026-11-21 audit verification](../audits/2026-11-21-quote-to-invoice-audit-verification.md), audits 5 and 6) · release owner: Taha or Mason (release/next)**
 - **A stale partial-delivery form can overstate what shipped.** On production, a partial delivery missing one line's
   quantity delivers that line in full (`20261215110000` ~L1069-1073, reached through the KI-150 wrapper), which
   drives the stock deduction and the draft invoice. #2045 (`20270203120000_inventory_edge_cases_1942`) refuses it
@@ -336,7 +336,7 @@ reopens it.
 
 > **Re-checked 2026-11-22:** Merged to staging in PR #2213 · fresh deployed browser check pending · plan W3-56 · GitHub #2208 closed. [Acceptance checks](../audits/2026-11-22-staging-workflows-follow-up.md)
 
-**LOW (clarity) · FIXED ON STAGING BRANCH (browser retest pending) · found 2026-11-22 · GitHub #2208**
+**LOW (clarity) · FIXED IN MAIN, released 2026-11-28 (browser retest pending) · found 2026-11-22 · GitHub #2208**
 The unit column shows the product's optional package size or a dash (`QuickDeliveryModal.tsx` ~L633), not the unit
 the line is sold in. A two-Gal entry priced $10.00 and the saved delivery, order and invoice all used Gal correctly.
 Fix: show the selected or implied sales unit before submit. Proof: a pack size and a converted unit on test records,
@@ -803,7 +803,7 @@ PO-2026-0030 sent and arrived on v21. See `CURRENT_STATE.md`, Recent production 
 
 > **Re-checked 2026-11-22:** Merged to staging in PR #2210 · fresh deployed browser check pending · plan W2-51 · GitHub #2205 closed. [Acceptance checks](../audits/2026-11-22-staging-workflows-follow-up.md)
 
-**MED · FIXED ON STAGING BRANCH (browser retest pending) · found 2026-11-22 · GitHub #2205**
+**MED · FIXED IN MAIN, released 2026-11-28 (browser retest pending) · found 2026-11-22 · GitHub #2205**
 Opening a requested return and clicking Approve shows the Approve/Reject `ConfirmModal`, but it is rendered before
 the return-details `Modal` (`Returns.tsx` ~L1190 vs ~L1222), so the details window covers it and a normal click
 cannot reach it. Keyboard (Enter) still works and approved exactly once, with the expected single stock and credit

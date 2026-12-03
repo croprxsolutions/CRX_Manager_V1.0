@@ -5,17 +5,20 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getQueuedJobCompletionIds } from '../lib/offlineQueue';
+import { useLatestRef } from './useLatestRef';
 
 const QUEUE_CHECK_MS = 5000;
+const EMPTY_JOB_IDS: ReadonlySet<string> = new Set();
 
-function sameIds(a: Set<string>, b: Set<string>): boolean {
+function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return a.size === b.size && [...a].every((id) => b.has(id));
 }
 
 /** `user` is the signed-in person; only their own saved completions count. */
 export function useQueuedJobCompletions(user: { id: string } | null | undefined) {
   const currentUserId = user?.id ?? null;
-  const [queuedJobIds, setQueuedJobIds] = useState<Set<string>>(() => new Set());
+  const latestUserId = useLatestRef(currentUserId);
+  const [queue, setQueue] = useState<{ userId: string | null; ids: ReadonlySet<string> }>({ userId: null, ids: EMPTY_JOB_IDS });
   // Only the newest read may set state: a read that started before a completion was
   // saved must not take its job back off the list.
   const readSeq = useRef(0);
@@ -25,11 +28,13 @@ export function useQueuedJobCompletions(user: { id: string } | null | undefined)
     try {
       const ids = await getQueuedJobCompletionIds(currentUserId);
       // Same jobs as shown: keep the same set, so the screen does not redraw every check.
-      if (seq === readSeq.current) setQueuedJobIds((prev) => (sameIds(prev, ids) ? prev : ids));
+      if (seq === readSeq.current && currentUserId === latestUserId.current) {
+        setQueue((prev) => (prev.userId === currentUserId && sameIds(prev.ids, ids) ? prev : { userId: currentUserId, ids }));
+      }
     } catch {
       // Offline storage unavailable: keep what is shown; the offline banner reports storage errors.
     }
-  }, [currentUserId]);
+  }, [currentUserId, latestUserId]);
 
   useEffect(() => {
     void refresh();
@@ -42,10 +47,15 @@ export function useQueuedJobCompletions(user: { id: string } | null | undefined)
 
   /** Show a just-saved completion at once, before the next queue read confirms it. */
   const markQueued = useCallback((jobId: string) => {
+    if (!currentUserId || currentUserId !== latestUserId.current) return;
     readSeq.current += 1;
-    setQueuedJobIds((prev) => new Set(prev).add(jobId));
+    setQueue((prev) => ({
+      userId: currentUserId,
+      ids: new Set(prev.userId === currentUserId ? prev.ids : EMPTY_JOB_IDS).add(jobId),
+    }));
     void refresh();
-  }, [refresh]);
+  }, [currentUserId, latestUserId, refresh]);
 
+  const queuedJobIds = queue.userId === currentUserId ? queue.ids : EMPTY_JOB_IDS;
   return { queuedJobIds, markQueued };
 }

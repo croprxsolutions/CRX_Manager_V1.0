@@ -443,7 +443,6 @@ function FlagRow({ flag, profileId, dismissIdem, beginDismissal }: FlagRowProps)
       entityType:  'watchdog_flag',
       entityId:    flag.id,
     });
-    dismissIdem.resetKeyFor(flag.id);
     setPending(false);
   };
 
@@ -468,6 +467,7 @@ function FlagRow({ flag, profileId, dismissIdem, beginDismissal }: FlagRowProps)
       assertRpcResult<DismissWatchdogFlagResult>(data, 'dismiss_watchdog_flag');
 
       await recordDismissal(resolution, profileId);
+      dismissIdem.resetKeyFor(flag.id);
       reload = 'saved';
     } catch (err) {
       Sentry.captureException(err, {
@@ -498,6 +498,7 @@ function FlagRow({ flag, profileId, dismissIdem, beginDismissal }: FlagRowProps)
           setDismissError('Could not confirm the dismissal. Try again.');
         } else if (updated.dismissed_by === profileId && updated.resolution === resolution) {
           await recordDismissal(resolution, profileId);
+          dismissIdem.resetKeyFor(flag.id);
         } else {
           dismissIdem.resetKeyFor(flag.id); // someone else already settled this flag
         }

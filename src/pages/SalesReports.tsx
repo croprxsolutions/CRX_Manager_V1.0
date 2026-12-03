@@ -114,6 +114,12 @@ async function fetchSummaryTotal(params: Record<string, unknown>): Promise<Summa
   }
 }
 
+function resolveSummaryTotal(totalResult: SummaryTotal | 'empty' | null, rows: SalesSummaryRow[]): SummaryTotal | null {
+  // The total query groups its input, so a successful empty filter has no total row.
+  if (totalResult !== 'empty') return totalResult;
+  return rows.length === 0 ? { order_count: 0, total_revenue: 0, total_quantity: 0 } : null;
+}
+
 // ─── Component ───────────────────────────────────────────────
 export default function SalesReports() {
   const { role } = useAuth();
@@ -333,10 +339,7 @@ export default function SalesReports() {
         if (requestId !== reportRequestId.current) return;
         const rows = assertRpcResult<SalesSummaryRow[]>(data, 'get_sales_summary_report');
         setSummaryData(rows);
-        // The total query groups its input, so a successful empty filter has no total row.
-        setSummaryTotal(totalResult === 'empty'
-          ? (rows.length === 0 ? { order_count: 0, total_revenue: 0, total_quantity: 0 } : null)
-          : totalResult);
+        setSummaryTotal(resolveSummaryTotal(totalResult, rows));
         setSummaryForAdmin(forAdmin);
       }
       setLoadFailed(false);

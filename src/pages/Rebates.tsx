@@ -74,6 +74,23 @@ function claimCardValues(claims: ClaimRow[], loadState: ClaimsLoadState) {
   return { pending: fmtCents(pendingCents), received: fmtCents(receivedCents), pendingCount: `${pending.length} claims` };
 }
 
+function renderRebatePageActions(tab: TabKey, isAdmin: boolean, openAddProgram: () => void, openAddClaim: () => void) {
+  return (
+    <div className="flex gap-2">
+      {tab === 'programs' && isAdmin && (
+        <Button icon={<Plus className="w-4 h-4" />} onClick={openAddProgram}>
+          Add Program
+        </Button>
+      )}
+      {tab === 'claims' && (
+        <Button icon={<Plus className="w-4 h-4" />} onClick={openAddClaim}>
+          New Claim
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export default function Rebates() {
   const { profile, role } = useAuth();
   const { toast } = useToast();
@@ -620,20 +637,7 @@ export default function Rebates() {
       <PageHeader
         title="Manufacturer"
         accent="Rebates"
-        actions={(
-          <div className="flex gap-2">
-          {tab === 'programs' && isAdmin && (
-            <Button icon={<Plus className="w-4 h-4" />} onClick={openAddProgram}>
-              Add Program
-            </Button>
-          )}
-          {tab === 'claims' && (
-            <Button icon={<Plus className="w-4 h-4" />} onClick={openAddClaim}>
-              New Claim
-            </Button>
-          )}
-          </div>
-        )}
+        actions={renderRebatePageActions(tab, isAdmin, openAddProgram, openAddClaim)}
       />
 
       {/* Summary */}

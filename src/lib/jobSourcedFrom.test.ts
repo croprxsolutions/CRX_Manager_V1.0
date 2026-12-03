@@ -104,6 +104,16 @@ describe('job sourced-from readiness', () => {
     expect(jobSupportsVendorSourcing(true, false, { available: true, path: 'batch' })).toBe(false);
   });
 
+  it('blocks an existing job with vendor lines when its stock path could not be read', () => {
+    expect(sourceReadBlocksJobSave(true, true, {
+      isNew: false,
+      chemicalSourcesAvailable: true,
+      stockPath: { available: false, path: null },
+      vendorListAvailable: true,
+      hasSourceVendorLine: true,
+    })).toBe(true);
+  });
+
   it('lets a batch job without vendor lines save when only the vendor list failed', () => {
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: false,
@@ -156,7 +166,7 @@ describe('job sourced-from readiness', () => {
       chemicalSourcesAvailable: true,
       stockPath: { available: false, path: null },
       vendorListAvailable: false,
-      hasSourceVendorLine: true,
+      hasSourceVendorLine: false,
     })).toBe(false);
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: true,

@@ -108,8 +108,9 @@ export function sourceReadBlocksJobSave(
   // Only a job known to be at_completion never carries vendor sources.
   if (reads.stockPath.available && reads.stockPath.path !== 'batch') return false;
   // A new job needs its path; any other job must not save without its saved sources,
-  // because the payload would send source_vendor_id: null and wipe them.
-  if (!reads.stockPath.available && reads.isNew) return true;
+  // because the payload would send source_vendor_id: null and wipe them. An unknown path also
+  // leaves vendor lines out of the payload (batch save_job then refuses), so say so here first.
+  if (!reads.stockPath.available && (reads.isNew || reads.hasSourceVendorLine)) return true;
   return !reads.chemicalSourcesAvailable
     || (reads.stockPath.available && !reads.vendorListAvailable && reads.hasSourceVendorLine);
 }

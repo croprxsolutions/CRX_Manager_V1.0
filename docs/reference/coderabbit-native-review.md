@@ -201,8 +201,10 @@
 > required one approving review of the latest push, the merge gates required CodeRabbit `APPROVED`
 > on the exact head, and agents posted `@coderabbitai review` once for a skipped or rate-limited
 > head. Before 2026-09-26 the ready-label workflow below dispatched each review. The provider label
-> **no longer triggers a review**. The workflow stays installed; everything below describes how it
-> worked while automatic reviews were disabled.
+> **no longer triggers a review**. The workflow and its script were removed on 2026-12-03: it had
+> not started since GitHub began blocking `pull_request_target` on public repositories on 2026-12-02,
+> and no required check used it. `.github/scripts/coderabbit-config.test.cjs` still pins automatic
+> reviews off. Everything below is history: how it worked while automatic reviews were disabled.
 
 The operator applied `ready-for-coderabbit` once the candidate was frozen,
 current, green and independently reviewed. The privileged `pull_request_target`

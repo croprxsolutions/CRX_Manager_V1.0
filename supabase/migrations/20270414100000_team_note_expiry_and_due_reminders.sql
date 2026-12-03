@@ -156,14 +156,14 @@ COMMENT ON FUNCTION public.send_team_note_due_reminders(text) IS
 
 -- caller-analysis: send_team_note_due_reminders :: new cron fn; no UI caller; EXECUTE revoked from PUBLIC/anon/authenticated, and the body refuses any JWT caller; pg_cron runs as the owner.
 
--- Hourly at :15 from 05:15 to 17:15 CST (06:15 to 18:15 CDT): an item dated or reopened during the day still gets
+-- Every hour at :15, all day: an item dated, assigned or reopened any time that Central day still gets
 -- that day's reminder, and a failed run is retried an hour later. The ledger stops repeats.
 DO $cron$
 BEGIN
   IF EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'team-note-due-reminders') THEN
     PERFORM cron.unschedule('team-note-due-reminders');
   END IF;
-  PERFORM cron.schedule('team-note-due-reminders', '15 11-23 * * *', 'SELECT public.send_team_note_due_reminders()');
+  PERFORM cron.schedule('team-note-due-reminders', '15 * * * *', 'SELECT public.send_team_note_due_reminders()');
 END;
 $cron$;
 

@@ -29,7 +29,7 @@ Issue #2715. Read at `origin/staging` 18a36da6b. Related open PR #2888 edits the
   - Today = Central date at run time. A note gets reminder kind `before_3` when `due_date - 3 = today`, `due_day` when `due_date = today`, `after_2` when `due_date + 2 = today` (not for announcements).
   - Only open (`is_completed = false`), non-deleted notes. Recipient = the assignee if active, else the creator if active, else nobody. Dated unassigned items are treated like unassigned To-Dos today: on the board and in overdue counts, not in anyone's My Tasks or Workload; the creator gets their reminders.
   - Candidate rows are read `FOR UPDATE OF team_notes SKIP LOCKED` (a note being edited mid-sweep waits for the next run). Each reminder claims its ledger row (`ON CONFLICT DO NOTHING`); only a claimed row inserts the notification, in one subtransaction, so a failing row is logged and skipped without stopping the others. Notifications are system notices (`created_by` NULL via `notifications_stamp_sender`).
-  - Schedule: hourly `15 11-23 * * *` UTC (5:15 AM–5:15 PM CST, 6:15 AM–6:15 PM CDT), so an item dated, assigned or reopened during the day still gets that day's reminder, and a failed run is retried. The ledger stops repeats.
+  - Schedule: every hour at :15 (`15 * * * *`), all day (Luna r1: a daytime-only window missed items dated for today after the last run; reminders are in-app, so a night-time notice is harmless), so an item dated, assigned or reopened that day still gets that day's reminder, and a failed run is retried. The ledger stops repeats.
 
 ## State and failure
 

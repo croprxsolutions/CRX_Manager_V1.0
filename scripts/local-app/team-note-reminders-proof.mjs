@@ -56,6 +56,8 @@ const out = psql(`
 \\set QUIET on
 SET client_min_messages = notice;
 BEGIN;
+-- Drain reminders already due for rows outside this proof, so the counts below see only the fixtures (rolled back).
+SELECT public.send_team_note_due_reminders();
 ${user(U.admin, 'Invented Proof Admin', 'admin', true)}
 ${user(U.alice, 'Invented Alice', 'sales_rep', true)}
 ${user(U.bob, 'Invented Bob', 'sales_rep', true)}

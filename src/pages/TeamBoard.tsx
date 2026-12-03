@@ -641,7 +641,7 @@ export default function TeamBoard() {
   }, [boardNotes, businessToday, profile?.id]);
 
   // ── Helpers ──
-  const isOverdue = (note: TeamNote) => isOverdueNote(note);
+  const isOverdue = (note: TeamNote) => isOverdueNote(note, businessToday);
 
   const getTimeToComplete = (created: string, completed: string) => {
     const diffMs = new Date(completed).getTime() - new Date(created).getTime();
@@ -732,7 +732,7 @@ export default function TeamBoard() {
     .filter(n => !n.is_completed && (n.is_pinned || n.note_type === 'announcement'));
 
   const expiredAnnouncements = notes
-    .filter(n => isExpiredAnnouncement(n))
+    .filter(n => isExpiredAnnouncement(n, businessToday))
     .sort((a, b) => (b.due_date || '').localeCompare(a.due_date || ''));
 
   const completedNotes = notes

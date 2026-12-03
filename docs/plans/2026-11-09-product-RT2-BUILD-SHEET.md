@@ -1,5 +1,7 @@
 # Product Master Stage 4: RT-2 build sheet (unit spellings)
 
+**Status (2026-12-02):** BUILT — RT-2a `20270101010000_unit_spellings_remap` is live in the ledger; PR #1706 is released. The text below is the original plan.
+
 **Status (2026-11-09):** this is a plan only. No code and no migration have been written. It was written against `main` (`44ff56ec0`) and the live database, using read-only SQL only (latest live migration `20261222100000_document_restore_and_photo_uploader`, applied live on 2026-11-09 per `supabase_migrations.schema_migrations`; this repo's migration stamps run ahead of the calendar by convention, so a stamp orders files and is not an apply date). For building, this sheet replaces the RT-2 outline in `docs/plans/2026-10-29-product-GRAND-PLAN.md` Stage 4. Where the two differ, this sheet wins, and section 2 lists each difference. A reference like "overlap 3" points to the grand plan's section 4.
 
 **What RT-2 is.** The same unit is spelled two ways in `unit_conversions` (`oz`/`Oz`, `qt`/`Qt`, `Lb`/`LB`). RT-2 picks one spelling for each, moves every product to it, and then deletes the other row. It is August To-Do items 2.7, 2.7a, 2.7b and 2.8 (PRD `2026-08-18-product-data-model-PRD.md` lines 354-357; master record A-4, B-12, C-26, T-13).

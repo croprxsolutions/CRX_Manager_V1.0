@@ -1,6 +1,6 @@
 # CRX Manager — Current State
 
-**Last verified:** 2026-12-01 (America/Chicago), for the live ledger (latest live row `20261128193152`); Edge Function versions 2026-11-14; quote cost-visibility rules 2026-10-30; ledger 2026-10-29.
+**Last verified:** 2026-12-03 (America/Chicago), for the live ledger (latest live row `20261203142516`); Edge Function versions 2026-11-14; quote cost-visibility rules 2026-10-30; ledger 2026-10-29.
 Evidence for each re-check is in the changelog note (`docs/changelog.d/`) of the PR that set the date; live ledger reads are the timestamped captures in `docs/reference/migration-history.md`; the notes kept here until 2026-10-29 are in [`archive/verification-notes-2026-10.md`](archive/verification-notes-2026-10.md).
 Every other section keeps its own date; nothing below was re-certified by that read.
 **Update triggers:** re-read the ledger after any live apply; refresh the rest when a major feature
@@ -300,8 +300,8 @@ PR #875) and was verified on the live site 2026-10-04.
   ruleset landed (2026-07-14) nobody can push to `main` directly. Landing
   follows the protected path in `AGENTS.md` and `.claude/commands/ship.md`:
   branch, Luna review rounds, PR (opened ready once Luna is clean, Sol-list
-  PRs too since 2026-12-01; since 2026-10-21 CodeRabbit reviews only when an agent requests
-  it, on money or Mason-named PRs), required checks, a Sol review for a change on
+  PRs too since 2026-12-01; since 2026-10-21 CodeRabbit reviews only a PR labelled `needs-coderabbit`),
+  required checks, a Sol review for a change on
   `docs/reference/sol-required-paths.md` (Mason, 2026-10-30), then a merge pinned to the head. The merge is the deploy; a
   non-destructive migration (its grants routine, none widening access) is applied through the proof
   gate under the same conditions; one that deletes or overwrites data or widens

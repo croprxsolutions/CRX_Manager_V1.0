@@ -1,5 +1,7 @@
 # Product Data Model — Build Plan and Handoff Contract
 
+**Status (2026-12-02):** BUILT in part — the work shipped under the October grand plan, not this plan's own ledger: product parents, weights, chemistry and EPA registrations are live in the ledger (`20261108120000_product_parents`, `20261207100000_product_weights`, `20261209100000_product_chemistry`, `20261210100000_epa_registrations`) and released. Older text below saying no product-data migration exists is out of date. The text below is the original plan.
+
 > **UPDATE 2026-10-28: WP-1 and WP-2 refreshed; density goes first.** Read
 > `docs/plans/2026-10-28-product-data-model-REFRESH.md` before building anything here.
 > - It records Mason's 2026-10-28 decisions: density before ingredients; weight on the loader worksheet and blend ticket; one value per generic; an admin-only comparison.

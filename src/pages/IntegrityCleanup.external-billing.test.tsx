@@ -54,6 +54,8 @@ vi.mock('../lib/deliveryInvoiceCoverage', () => ({
   fetchActiveInvoiceCoveragePages: vi.fn(async () => ({ data: [], error: null })),
   activeInvoiceCoversDelivery: vi.fn(() => false),
   fetchDeliveryBillingRemainders: vi.fn(async () => ({ data: new Map(), error: null })),
+  // #2782: no fully returned, never-billed delivery in these fixtures.
+  fetchAllReturnedDeliveryIds: vi.fn(async () => ({ data: new Set<string>(), error: null })),
   unbilledRemainderLabel: vi.fn(() => ''),
 }));
 

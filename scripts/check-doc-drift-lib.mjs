@@ -78,11 +78,16 @@ export function chicagoCalendarStamp(now = new Date()) {
   return `${value('year')}${value('month')}${value('day')}`;
 }
 
-// A stale stamp fails only a change that adds or edits a migration; everyone else gets a
-// warning (2026-11-03 retro; docs-only changes too since Mason's 2026-11-29 retro). The
-// pre-push --freshness-only check and the release re-stamp PR still hold migrations to it.
-export function freshnessEnforcedFor(changedFiles) {
-  return changedFiles.some((file) => file.startsWith('supabase/migrations/'));
+// A stale stamp fails only a change whose OWN migration makes it stale: one dated after the
+// stamp and already due (on or before Chicago today). A bar set by the base branch's
+// migrations, a future-dated migration or a docs-only change only warns (2026-11-03 and
+// 2026-11-29 retros; base-set bar since Mason's 2026-12-03 retro: the PR that brought the
+// due migration owns the re-stamp). CI and pre-push --freshness-only both use this.
+export function freshnessEnforcedFor(changedFiles, stampDate, todayChicago) {
+  return changedFiles.some((file) => {
+    const date = /^supabase\/migrations\/(\d{8})/.exec(file)?.[1];
+    return date !== undefined && date > stampDate && date <= todayChicago;
+  });
 }
 
 // Files the change itself touches, from `git` (args => trimmed stdout) and the base sha CI

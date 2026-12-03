@@ -1,0 +1,5 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270414040000_restore_followup_delivery_remainders.sql` (SQL SHA-256 `5b5eae2f70f6087912ecfa00ffbc4a644f11d07ffaa34be12d1bb149f6f49512`). Cancelling or voiding a follow-up restores queue rows up to what the line still owes, including quantities temporarily covered by open loads. Scheduling recalculates what can fit on each order line.
+
+The migration verifies the three prior function body hashes and checks the installed bodies and private helper before commit. Existing pending rows are checked during scheduling and when reversing a follow-up for the same order line. The migration leaves rows already stuck by earlier cancels or voids as they are. The supplied production count at review was zero remainder rows.
+
+Isolated proof command `node scripts/smoke/prove-followup-delivery-remainders-real-schema.mjs`. The reverse SQL in `scripts/smoke/followup-delivery-remainders-reverse.sql` verifies the installed bodies, restores the prior definitions, and drops the helper. It preserves delivery and remainder changes already recorded.

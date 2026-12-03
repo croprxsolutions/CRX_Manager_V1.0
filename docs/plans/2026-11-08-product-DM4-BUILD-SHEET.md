@@ -1,5 +1,7 @@
 # Product Master Stage 2: DM-4 build sheet (EPA lookup proposals for chemistry and label facts)
 
+**Status (2026-12-02):** BUILT — `20270105110000_epa_chemistry_proposals` is live in the ledger; PR #1810 (database) and #1836 (screens) are released. The text below is the original plan.
+
 **Status (2026-11-08):** this is a plan only. No code and no migration have been written. It was written on 2026-11-08 against `main` (`4d47b2ad6`) and the live database, using read-only SQL only. For building, this sheet replaces the DM-4 outline in `docs/plans/2026-11-04-product-stage2-BUILD-SHEET.md` §7.4. Where the two differ, this sheet wins, and section 2 lists each difference. A reference like "§4" with no file name points to the Stage 2 sheet.
 
 **Cannot start yet.** The DM-4 database PR depends on REG-1 step 2 (REG-DB), which is waiting on Taha's PR #1524. It also depends on the REG-1 seed (Mason-gated) and the DATA-2 review (Mason-gated). Section 9 has the full list.

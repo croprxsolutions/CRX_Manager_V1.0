@@ -7,3 +7,5 @@ Align the startup reminder and automated delivery checks with the written Codex 
 Progress 2026-12-01: Codex's production guard now refuses every merge route outright (so "Codex stops at PR readiness" is enforced, and the `[HOLD FOR MASON]` check there is moot because no Codex merge can pass), and `npm run pr-readiness` prints NOT READY for a `[HOLD FOR MASON]` title. Still open:
 
 - No guard checks that the Luna xhigh and Opus 5.5 pre-push reviews ran on the exact head Codex pushes. Needs Mason's call before building: block every Codex push without a head-bound proof, or only warn? Neither review wrapper writes a proof for a staging-based branch today (the Opus `base-staging` scope is deliberately proof-ineligible), so a block also needs a new proof receipt from both wrappers.
+
+**Re-checked 2026-12-02 (before the progress above landed):** all three original gaps (Codex could merge, no head-bound review check, no `[HOLD FOR MASON]` check in Codex's guard or `npm run pr-readiness`) still stood; the 2026-12-01 progress closes the first and third.

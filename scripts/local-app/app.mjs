@@ -490,12 +490,14 @@ function describeBuild(build) {
   return `${source}: ${build.migrations.length} migrations, ${build.ledgerRows} ledger rows`;
 }
 
+const checkoutGit = (runCommand = run) => (args) => {
+  const result = runCommand('git', args, { allowFailure: true });
+  if (result.error || result.status !== 0) throw new Refused(`Could not snapshot the checkout (git ${args[0]} failed). Run the browser test again.`);
+  return result.stdout;
+};
+
 export function testedRevision(runCommand = run) {
-  return checkoutRevision(ROOT, (args) => {
-    const result = runCommand('git', args, { allowFailure: true });
-    if (result.error || result.status !== 0) throw new Refused(`Could not snapshot the checkout (git ${args[0]} failed). Run the browser test again.`);
-    return result.stdout;
-  });
+  return checkoutRevision(ROOT, checkoutGit(runCommand));
 }
 
 function schemaFingerprint(migrations) {
@@ -631,7 +633,7 @@ async function runBrowserTest(spec) {
 
 export async function test(spec = process.argv[3], {
   recordFile = TEST_RECORD_FILE,
-  startMonitor = IS_SCREEN_WALK ? () => watchCheckout(ROOT, ignoredCheckoutPaths) : null,
+  startMonitor = IS_SCREEN_WALK ? () => watchCheckout(ROOT, ignoredCheckoutPaths, checkoutGit()) : null,
   snapshot = testedRevision,
   browserTest = runBrowserTest,
 } = {}) {
@@ -649,7 +651,7 @@ export async function test(spec = process.argv[3], {
       // Give the OS watcher time to deliver events from the last moments of the run (an edit-then-restore leaves the fingerprint unchanged).
       // shortcut: a fixed 500 ms settle window, not a guarantee; add a watcher flush/sequence marker if a slower filesystem still slips through.
       await new Promise((resolve) => setTimeout(resolve, 500));
-      monitor.assertUnchanged();
+      monitor.assertUnchanged(before);
       const { build, startedAt, artifacts } = evidence;
       const record = {
         ...before, spec, databaseCommit: build.commit, databaseBuiltAt: build.builtAt,

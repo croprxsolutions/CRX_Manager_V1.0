@@ -83,11 +83,14 @@ try {
   inRepo('init', '-q', '-b', 'main');
   const mainTip = add('README.md', 'base');
   inRepo('update-ref', 'refs/remotes/origin/main', mainTip);
-  add('src/app.ts', 'staging app'); const stagingTip = add('.claude/schema-registry.json', 'staging registry');
+  add('src/app.ts', 'staging app'); add('supabase/migrations/20261203000000_base.sql', 'staging migration'); const stagingTip = add('.claude/schema-registry.json', 'staging registry');
   inRepo('update-ref', 'refs/remotes/origin/staging', stagingTip);
   const docsOnStaging = add('docs/plan.md', 'docs on staging');
   assert.equal(run(docsOnStaging), 'skip', 'a docs-only staging branch must not rebuild the app');
   assert.equal(run(docsOnStaging, '--registry'), 'skip', 'nor re-run the contract tests');
+  const mineOnStaging = add('supabase/migrations/20991231000000_mine.sql', 'branch migration');
+  assert.equal(run(mineOnStaging, '--freshness-files'), 'supabase/migrations/20991231000000_mine.sql',
+    "--freshness-files lists only the branch's own migrations, never the base's (2026-12-03 retro)");
   const appOnStaging = add('src/more.ts', 'app on staging');
   assert.equal(run(appOnStaging), 'build', 'an app change on a staging branch still builds');
   inRepo('checkout', '-q', '-b', 'hotfix', mainTip);

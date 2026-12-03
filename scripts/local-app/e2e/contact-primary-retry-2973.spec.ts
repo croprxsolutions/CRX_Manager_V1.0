@@ -6,7 +6,10 @@ const customerId = 'b2a97300-0000-4000-8000-000000002973';
 const farm = 'BH2 Contact Retry Farm (invented)';
 const contactName = 'Pat Retry (invented)';
 
+let created = false;
+
 test.afterAll(() => {
+  if (!created) return; // never delete a customer this run did not insert
   // The save logs activity against the customer; lift triggers only for these invented rows, like deleteLocalProducts.
   localSql(`BEGIN;
     SET LOCAL session_replication_role = replica;
@@ -18,7 +21,8 @@ test.afterAll(() => {
 
 test('#2973 retrying a failed primary promotion keeps one contact and makes it primary', async ({ page }) => {
   localSql(`INSERT INTO public.customers (id, farm_name, contact_name, assigned_tier, default_commission_split)
-    VALUES ('${customerId}', '${farm}', 'Invented Contact', 1, '{"splits":[]}') ON CONFLICT (id) DO NOTHING;`);
+    VALUES ('${customerId}', '${farm}', 'Invented Contact', 1, '{"splits":[]}');`);
+  created = true;
   await page.addLocatorHandler(
     page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
     async (dialog) => { await dialog.getByRole('button', { name: 'Close' }).click(); },

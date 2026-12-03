@@ -48,6 +48,11 @@ test('sales rep can save a pending claim for a billed customer unless Rebates is
     await page.getByRole('button', { name: /sign in/i }).click();
     await expect(page).not.toHaveURL(/login/);
 
+    const rebateRequests: string[] = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (/\/rest\/v1\/rebate_(programs|claims)$/.test(path)) rebateRequests.push(path);
+    });
     await page.goto('/rebates');
     await expect(page.getByText(program, { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /add program|edit program|delete program/i })).toHaveCount(0);
@@ -79,16 +84,14 @@ test('sales rep can save a pending claim for a billed customer unless Rebates is
     await expect(newClaim.getByRole('cell', { name: '$32.17' })).toBeVisible();
     await expect(newClaim.getByText('pending', { exact: true })).toBeVisible();
     await expect(newClaim.getByRole('button', { name: /submit|approve|delete|mark paid/i })).toHaveCount(0);
+    expect(rebateRequests.some(path => path.endsWith('/rebate_programs'))).toBe(true);
+    expect(rebateRequests.some(path => path.endsWith('/rebate_claims'))).toBe(true);
 
     localSql(`BEGIN;
       SET LOCAL session_replication_role = replica;
       UPDATE public.profiles SET denied_pages = ARRAY['rebates'] WHERE id = '${actor}';
       COMMIT;`);
-    const rebateRequests: string[] = [];
-    page.on('request', request => {
-      const path = new URL(request.url()).pathname;
-      if (/^\/rest\/v1\/rebate_(programs|claims)$/.test(path)) rebateRequests.push(path);
-    });
+    rebateRequests.length = 0;
     await page.goto('/rebates');
     await expect(page).toHaveURL(url => url.pathname === '/');
     await expect(page.getByRole('link', { name: 'Rebates', exact: true })).toHaveCount(0);

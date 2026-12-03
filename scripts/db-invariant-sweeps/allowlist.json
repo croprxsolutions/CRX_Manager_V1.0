@@ -2129,6 +2129,31 @@
         "public.create_direct_order(p_customer_id uuid, p_order_date date, p_order_name text, p_notes text, p_items jsonb, p_performed_by uuid, p_idempotency_key text, p_customer_po_number text, p_below_cost_reason text)": "54039f5dc95054c9fdae8c79f9dcd15d",
         "public.create_direct_order_with_credit_notice(p_customer_id uuid, p_order_date date, p_order_name text, p_notes text, p_items jsonb, p_performed_by uuid, p_idempotency_key text, p_customer_po_number text, p_below_cost_reason text)": "8ab8f71b8341773f5eb7cae0b2f5d35b"
       }
+    },
+    {
+      "predicate": "actor-forgery",
+      "violation_key": "create_direct_order_with_credit_notice(p_customer_id uuid, p_order_date date, p_order_name text, p_notes text, p_items jsonb, p_performed_by uuid, p_idempotency_key text, p_customer_po_number text, p_below_cost_reason text, p_salesman_id uuid)",
+      "justification": "New signature from 20270414110000_order_create_takes_rep (#2836): the wrapper gains p_salesman_id uuid DEFAULT NULL and passes it through as create_direct_order's 10th argument; nothing else in its body changes. Reviewed 2026-12-03 on the Docker replay of staging b09fd3373 with the file applied (pg_get_functiondef of the wrapper and the 10-argument create_direct_order). Before delegating it still only checks the key, takes the advisory lock and reads whether a receipt exists; p_performed_by goes to create_direct_order, which binds v_actor := auth.uid() and raises AUTH_REQUIRED and ACTOR_MISMATCH before any write (the new rep check after the replay lookup only reads and FOR SHARE-locks the named rep's profile; the first write is still _begin_below_cost_money_write, which repeats the check). The only exception handler still wraps the receipt-marker UPDATE after the call. Pins: post-apply digests from that replay (auth.uid() and _begin_below_cost_money_write equal the 9-argument entry's). The 9-argument entry goes when this file applies live (that signature is dropped).",
+      "dated": "2026-12-03",
+      "suspect_param": "p_performed_by",
+      "reviewed_contracts": {
+        "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
+        "public._begin_below_cost_money_write(p_operation text, p_performed_by uuid, p_payload jsonb)": "74abeacd4f2e9d91e0c9befc5615ab5d",
+        "public.create_direct_order(p_customer_id uuid, p_order_date date, p_order_name text, p_notes text, p_items jsonb, p_performed_by uuid, p_idempotency_key text, p_customer_po_number text, p_below_cost_reason text, p_salesman_id uuid)": "6ea60d26a5a3be3638adb58867854ca4",
+        "public.create_direct_order_with_credit_notice(p_customer_id uuid, p_order_date date, p_order_name text, p_notes text, p_items jsonb, p_performed_by uuid, p_idempotency_key text, p_customer_po_number text, p_below_cost_reason text, p_salesman_id uuid)": "18df2f38b61b8ea94f8c234bc95a3e9d"
+      }
+    },
+    {
+      "predicate": "auth-bound-role-ungated",
+      "violation_key": "create_direct_order_with_credit_notice(p_customer_id uuid, p_order_date date, p_order_name text, p_notes text, p_items jsonb, p_performed_by uuid, p_idempotency_key text, p_customer_po_number text, p_below_cost_reason text, p_salesman_id uuid)",
+      "justification": "New signature from 20270414110000_order_create_takes_rep (#2836); same disposition as the 9-argument entry (role gate in _begin_below_cost_money_write: admin, sales_rep, office; accepted by Taha 2 Dec). Reviewed 2026-12-03 on the Docker replay of staging b09fd3373 with the file applied: the wrapper's own write is still the receipt-marker UPDATE, bound to request_actor_id = auth.uid() and to the order create_direct_order just made. Before _begin_below_cost_money_write, the 10-argument create_direct_order adds only the rep check, which refuses anyone but an admin, Office or a sales rep naming themselves (SALESMAN_SCOPE_DENIED) before it reads or FOR SHARE-locks a profile, and writes nothing. The 9-argument entry goes when this file applies live.",
+      "dated": "2026-12-03",
+      "reviewed_contracts": {
+        "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
+        "public._begin_below_cost_money_write(p_operation text, p_performed_by uuid, p_payload jsonb)": "74abeacd4f2e9d91e0c9befc5615ab5d",
+        "public.create_direct_order(p_customer_id uuid, p_order_date date, p_order_name text, p_notes text, p_items jsonb, p_performed_by uuid, p_idempotency_key text, p_customer_po_number text, p_below_cost_reason text, p_salesman_id uuid)": "6ea60d26a5a3be3638adb58867854ca4",
+        "public.create_direct_order_with_credit_notice(p_customer_id uuid, p_order_date date, p_order_name text, p_notes text, p_items jsonb, p_performed_by uuid, p_idempotency_key text, p_customer_po_number text, p_below_cost_reason text, p_salesman_id uuid)": "18df2f38b61b8ea94f8c234bc95a3e9d"
+      }
     }
   ]
 }

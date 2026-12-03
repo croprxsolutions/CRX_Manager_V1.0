@@ -45,7 +45,9 @@ try {
   //    (its impl body is replaced; prune the live one after the apply).
   // 51 after 2026-12-02 (v0.2.2 re-keys): complete_delivery and start_and_complete_delivery's four entries move to the
   //    v0.2.2 signatures (p_record_completion_notice, 20270315140000) and create_direct_order_with_credit_notice gains one.
-  equal(actorEntries.length, 51, '51 reviewed actor contract sets (save_field has a live, an FP-1 and an FP-1 refusals candidate entry)');
+  // 52 after 2026-12-03 (20270414110000, #2836): create_direct_order_with_credit_notice gains a candidate entry for its
+  //    p_salesman_id signature beside its live one (prune the live one after the apply).
+  equal(actorEntries.length, 52, '52 reviewed actor contract sets (save_field has a live, an FP-1 and an FP-1 refusals candidate entry)');
   for (const name of ['complete_delivery', 'start_and_complete_delivery']) {
     const migrated = actorEntries.filter((entry) => entry.violation_key.startsWith(`${name}(`));
     equal(migrated.map((entry) => entry.suspect_param).sort(), ['p_performed_by', 'p_signed_by'], `${name} keeps one entry per flagged parameter`);

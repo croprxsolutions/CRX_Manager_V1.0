@@ -9,7 +9,8 @@
  *   APPLY   refused in autocommit; inside one transaction the rollback script brings back the old bodies (md5) and
  *           is rolled back; then the file is applied for real, and a second apply is refused.
  *   AFTER   each signed-in call is rolled back:
- *           - admin and Office: direct and rush orders carry the picked rep, logged once; no rep stays blank;
+ *           - admin: direct and rush orders carry the picked rep, logged once; Office: direct orders only (rush is
+ *             admin and sales rep only, INSUFFICIENT_ROLE); no rep stays blank;
  *           - a sales rep: names only themselves (another rep is refused and nothing is created), none = themselves;
  *           - an inactive rep, a driver's id, and a driver naming a rep are refused;
  *           - the same key twice returns the same sale (one sale, rep not re-set over a later change by

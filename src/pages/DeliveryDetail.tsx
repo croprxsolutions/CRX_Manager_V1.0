@@ -897,6 +897,12 @@ export default function DeliveryDetail() {
       return;
     }
 
+    // A window is a pair: emptying one end cannot be saved as "keep the other", so ask for both or neither.
+    if (!editWindowStart !== !editWindowEnd && (delivery.delivery_window_start || delivery.delivery_window_end)) {
+      toast('error', 'Set both delivery window times, or clear both.');
+      return;
+    }
+
     const editFraction = activeEditItems.map((i) => wholeItemMessage(i.product_name, i.unit_size || '', i.quantity)).find(Boolean);
     if (editFraction) {
       toast('error', `Nothing was saved. ${editFraction}`);

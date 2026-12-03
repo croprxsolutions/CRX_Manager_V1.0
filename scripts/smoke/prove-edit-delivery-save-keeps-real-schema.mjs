@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 // Always a disposable container this run creates (no reuse of another container or database: Sol r1).
-const NAME = process.env.CRX_PROVER_REUSE || `crx-save-keeps-${process.pid}-${Date.now().toString(36)}`;
+const NAME = `crx-save-keeps-${process.pid}-${Date.now().toString(36)}`;
 const DB = 'postgres';
 const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
@@ -339,7 +339,7 @@ function afterCases() {
 }
 
 function main() {
-  if (!process.env.CRX_PROVER_REUSE) buildContainer();
+  buildContainer();
   seed();
   beforeCases();
   stageText('candidate.sql', lf(CANDIDATE));

@@ -201,6 +201,17 @@ describe('DeliveryDetail edit: cleared fields and a stale form (#2922, #2923)', 
     expect(args).not.toHaveProperty('p_clear_fields');
   });
 
+  it('emptying only one end of an existing window is refused before saving', async () => {
+    tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), delivery_window_start: '08:00', delivery_window_end: '10:00' }];
+    render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    const start = await screen.findByLabelText('Delivery Window Start');
+    fireEvent.change(start, { target: { value: '' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Set both delivery window times, or clear both.'));
+    expect(editCalls()).toHaveLength(0);
+  });
+
   it('choosing "Use farm address" and emptying the notes asks the server to clear both', async () => {
     tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), delivery_address_id: 'addr-1' }];
     tables.data.customer_addresses = [{ id: 'addr-1', customer_id: 'cust-1', label: 'Shop', address_line: '1 Road', city: 'Town', state: 'IA' }];

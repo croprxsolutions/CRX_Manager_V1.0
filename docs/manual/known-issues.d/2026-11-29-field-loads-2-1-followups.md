@@ -132,3 +132,20 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 ## Taha review of #2769, MED 1 screen half (recorded by slice 2.2, 2026-12-03)
 
 - **RESOLVED by #2886 (merged to staging 2026-12-02):** Taha flagged that the dormant job source selector (`src/lib/jobSourcedFrom.ts`) let a line ticked "customer-supplied" pair with a distributor vendor. #2886 made the vendor decide: `customerSuppliedFromSourceVendor` sets the tick from the vendor (only the Customer vendor is $0; CRX stock or any other vendor bills), used by `jobChemicalPayload.ts` and `JobDetail.tsx`. That matches the database half (batch `save_job` and the `job_chemicals` source trigger). Nothing left to do.
+
+## Sol round 7 on #3027 (slice 2.2), MED and LOW findings deferred (2026-12-03)
+
+Sol's four HIGHs and the applicator-snapshot MED were fixed in #3027. These were logged instead (Mason, 2026-11-24: fix real money, stock, data or security bugs; log the rest for follow-up PRs). Everything here is behind the batch switch (`field_batch_stock_enabled` off in production).
+
+- **MED, mixer picker:** the 2.2 mixer job picker needs a job assignment or dispatch; 2.1 listed every open batch job for an active mixer, so a mix-site account with no spray assignment sees none.
+- **MED, mixer previous load:** the reader now returns the chosen job's latest load (full object) instead of the rig's latest load with `rig_last_load.mix`; the first pick on a new job can show no previous load while it shows carried gallons.
+- **MED, mixer acres left:** extra-field spraying reduces the acres the mixer reader proposes for planned fields.
+- **MED, combined pass + gauge write:** skips the rig lock the standalone gauge writer takes before choosing the latest load, and skips its shared-load invoice check.
+- **MED, load-correction retry:** a retried correction that already committed can get the admin-only refusal if a pass linked the load in between (the admin check runs before receipt lookup).
+- **MED, note-only extra acres:** a note-only extra cannot carry the sprayed acres; the office links a zero-acre placeholder.
+- **MED, duplicate warning after "kept":** a new duplicate of a pass already marked kept can lose its warning in the review list.
+- **MED, proof after adding an extra's field to the plan:** proof can show both the planned acres and the extra's sprayed acres for that field.
+- **MED, late paper entries:** price snapshots read prices on the keyed day but are dated the spray day.
+- **MED, crew catalog removal:** deleting a crew member who appears on a batch pass is refused by the old-path guard (`FIELD_WORK_RPC_REQUIRED`) instead of clearing the live reference.
+- **LOW, note-only label:** `AppliedRecordsManager.tsx` reads `extra_field_note`, but its query omits it.
+- **LOW, prover replay:** the real-schema prover skips later staging migrations whose files are already present locally, so it can pass on an incomplete schema.

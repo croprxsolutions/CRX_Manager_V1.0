@@ -11,3 +11,5 @@ Luna round 2 fixes (2026-11-30): pass weather numbers use the same finite-number
 Luna round 10 fix (2026-12-03): `get_field_job_work` now returns each pass's start and end weather, tach readings and crew member ids in the shape `save_field_work_pass` takes, so an edit can send them back instead of erasing them (the save replaces all of them). Proof case 9.
 
 Codex GitHub App fixes (2026-12-03): the closed-job legal record prints each product's actual rate in the recipe's rate unit (or per acre of the load unit when the units cannot convert), and its weather keeps the flat keys the existing logbook export and field dashboard read, beside the start and end readings; its EPA numbers use the job's kept number, so a catalog change before close does not reach it.
+
+Sol round 7 fixes (2026-12-03): the closed-job legal record keeps each pass's carrier rate as it was when sprayed, includes chemical carried over from the previous tank, leaves out a product corrected to zero, and stores the applicator name and license like the existing writer.

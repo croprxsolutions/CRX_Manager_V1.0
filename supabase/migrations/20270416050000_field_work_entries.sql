@@ -70,6 +70,8 @@ ALTER TABLE public.job_applied_records
   ADD COLUMN review_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
   ADD COLUMN review_at timestamptz,
   ADD COLUMN review_reason text,
+  -- Sol r7: the job's carrier rate when the pass was first saved; a later job edit does not change a filed dose.
+  ADD COLUMN carrier_rate_gpa numeric,
   ADD CONSTRAINT job_applied_records_entry_source_check CHECK (entry_source IN ('phone','office')),
   ADD CONSTRAINT job_applied_records_entry_version_check CHECK (entry_version > 0),
   ADD CONSTRAINT job_applied_records_review_decision_check CHECK (review_decision IS NULL OR review_decision IN ('removed','kept')),
@@ -967,7 +969,7 @@ BEGIN
     INSERT INTO public.job_applied_records(job_id,applicator_id,vehicle_id,application_date,spray_date,start_at,end_at,
       applied_acres,notes,created_by,entry_source,start_weather_time,start_temp_f,start_wind_direction,start_wind_mph,
       start_humidity_pct,start_weather_source,end_weather_time,end_temp_f,end_wind_direction,end_wind_mph,end_humidity_pct,
-      end_weather_source,beginning_tach,end_tach)
+      end_weather_source,beginning_tach,end_tach,carrier_rate_gpa)
     VALUES (p_job_id,NULLIF(p_pass->>'applicator_id','')::uuid,NULLIF(p_pass->>'vehicle_id','')::uuid,
       v_spray_date,v_spray_date,v_start,v_end,v_acres,NULLIF(p_pass->>'notes',''),v_actor,
       CASE WHEN public._field_work_is_office(v_actor) THEN 'office' ELSE 'phone' END,
@@ -977,7 +979,8 @@ BEGIN
       NULLIF(p_pass#>>'{end_weather,time}','')::time,public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,temp_f}','')),
       NULLIF(p_pass#>>'{end_weather,wind_direction}',''),public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,wind_mph}','')),
       public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,humidity_pct}','')),NULLIF(p_pass#>>'{end_weather,source}',''),
-      public._field_work_parse_finite_numeric(NULLIF(p_pass->>'beginning_tach','')),public._field_work_parse_finite_numeric(NULLIF(p_pass->>'end_tach','')))
+      public._field_work_parse_finite_numeric(NULLIF(p_pass->>'beginning_tach','')),public._field_work_parse_finite_numeric(NULLIF(p_pass->>'end_tach','')),
+      v_job.carrier_rate_gpa)
     RETURNING id INTO v_record_id;
   ELSE
     v_record_id := p_record_id; -- v_current_* and v_added_under were read under the row lock above; never re-read here.
@@ -1312,7 +1315,7 @@ CREATE FUNCTION public._field_work_pass_products(p_record_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   WITH pass AS (
-    SELECT r.id,r.job_id,r.applied_acres,j.carrier_rate_gpa FROM public.job_applied_records r
+    SELECT r.id,r.job_id,r.applied_acres,COALESCE(r.carrier_rate_gpa,j.carrier_rate_gpa) AS carrier_rate_gpa FROM public.job_applied_records r
       JOIN public.jobs j ON j.id=r.job_id WHERE r.id=p_record_id
   ), per_input AS (
     SELECT s.record_field_id,i.product_id,i.product_name,i.input_unit,i.rate_unit,
@@ -1329,8 +1332,27 @@ AS $function$
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
       JOIN public.field_loads l ON l.id=s.load_id
       JOIN public.field_load_inputs i ON i.revision_id=public._field_work_effective_revision(s.sprayed_revision_id)
+        AND i.input_amount>0 -- an input corrected to zero was not applied (Sol r7)
       JOIN public.products p ON p.id=i.product_id
       LEFT JOIN public.job_product_epa k ON k.job_id=pa.job_id AND k.product_id=i.product_id
+    UNION ALL
+    -- Sol r7: chemical carried in from the previous tank was sprayed too. Only when the load's acres are known;
+    -- the recipe-rate fallback already stands for the whole dose.
+    SELECT s.record_field_id,c.product_id,c.product_name,c.unit,c.rate_unit,
+           c.source_vendor_id,c.source_vendor_name,c.customer_supplied,p.is_rup,
+           CASE WHEN k.job_id IS NULL THEN public._epa_norm(p.epa_registration) ELSE k.epa_registration END,
+           p.product_form::text,l.id,s.applied_acres,
+           c.amount/((l.finished_gallons+l.carried_in_gallons)/pa.carrier_rate_gpa)
+      FROM pass pa JOIN public.job_applied_record_fields f ON f.application_record_id=pa.id
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+      JOIN public.field_loads l ON l.id=s.load_id
+      CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons))
+        AS c(product_id uuid,product_name text,amount numeric,unit text,rate_unit text,source_vendor_id uuid,
+             source_vendor_name text,customer_supplied boolean)
+      JOIN public.products p ON p.id=c.product_id
+      LEFT JOIN public.job_product_epa k ON k.job_id=pa.job_id AND k.product_id=c.product_id
+     WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND c.amount>0
+       AND pa.carrier_rate_gpa>0 AND l.finished_gallons+l.carried_in_gallons>0
   ), amounts AS (
     SELECT *,input_rate*applied_acres AS quantity FROM per_input
   ), grouped AS (
@@ -1435,7 +1457,8 @@ BEGIN
     v_record_number:=public.next_application_record_number();
     INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,applicator_id,field_id,
       application_date,application_time,product_data,total_acres,total_volume,total_volume_unit,vehicle_id,
-      weather_conditions,crew_members,notes,season,created_by,stock_deducted,job_applied_record_id,start_at,end_at,rup_values)
+      weather_conditions,crew_members,notes,season,created_by,stock_deducted,job_applied_record_id,start_at,end_at,rup_values,
+      applicator_name,applicator_license_number)
     VALUES(v_record_number,'job',p_job_id,v_job.customer_id,v_record.applicator_id,v_record.field_id,
       COALESCE(v_record.spray_date,v_record.application_date),(v_record.start_at AT TIME ZONE 'America/Chicago')::time,
       public._field_work_pass_products(v_record.id),v_record.field_acres,NULL,NULL,v_record.vehicle_id,
@@ -1448,7 +1471,12 @@ BEGIN
         'wind_direction',v_record.start_wind_direction,'wind_mph',v_record.start_wind_mph,'humidity_pct',v_record.start_humidity_pct),
         'end',jsonb_build_object('time',v_record.end_weather_time,'temperature_f',v_record.end_temp_f,
         'wind_direction',v_record.end_wind_direction,'wind_mph',v_record.end_wind_mph,'humidity_pct',v_record.end_humidity_pct)),
-      v_record.crew_members,v_record.notes,v_job.season,v_actor,false,v_record.id,v_record.start_at,v_record.end_at,v_record.rup_values)
+      v_record.crew_members,v_record.notes,v_job.season,v_actor,false,v_record.id,v_record.start_at,v_record.end_at,v_record.rup_values,
+      -- Same applicator snapshots as the legacy writer (20260707050000): name, newest active license, else the profile's.
+      (SELECT pr.full_name FROM public.profiles pr WHERE pr.id=v_record.applicator_id),
+      COALESCE((SELECT al.license_number FROM public.applicator_licenses al WHERE al.profile_id=v_record.applicator_id
+          AND al.is_active=true ORDER BY al.expiry_date DESC NULLS LAST LIMIT 1),
+        (SELECT pr.applicator_license_number FROM public.profiles pr WHERE pr.id=v_record.applicator_id)))
     RETURNING id INTO v_app_record_id;
     INSERT INTO public.application_record_fields(application_record_id,field_id,acres,sort_order)
       VALUES(v_app_record_id,v_record.field_id,v_record.field_acres,0);

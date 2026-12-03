@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
+import type { GeometryCollection, Polygon } from 'geojson';
 import { localSql } from './local-db';
 
 // This spec only: the keyless lane must prove real USDA tiles load, so that one public host may
@@ -55,7 +56,7 @@ async function scrollPhoneMapIntoView(page: Page) {
 async function expectDesktopFieldSetupControlsToFit(page: Page) {
   const selectors = [
     '.mapbox-gl-draw_ctrl-draw-btn',
-    '.crx-map-locate-control button',
+    '.crx-map-locate-control button[aria-label="Locate me"]',
     'input[placeholder="Search address or coordinates..."]',
     '.maplibregl-ctrl-zoom-in',
     '.maplibregl-ctrl-zoom-out',
@@ -146,12 +147,21 @@ async function expectPhoneDrawingOffsets(page: Page, drawing: boolean) {
     drawingClass: document.querySelector('.crx-field-setup-drawing') !== null,
     topRight: getComputedStyle(document.querySelector('.maplibregl-ctrl-top-right')!).top,
     attributionMargin: getComputedStyle(document.querySelector('.maplibregl-ctrl-attrib')!).marginBottom,
+    notice: (() => {
+      const notice = document.querySelector('.crx-map-picture-notice');
+      return notice ? getComputedStyle(notice).display : null;
+    })(),
   }));
   expect(offsets.drawingClass).toBe(drawing);
   if (drawing) {
     expect(offsets.topRight).toBe('68px');
     expect(offsets.attributionMargin).toBe('180px');
+    // The picture notice would sit mid-map over the drawing area on a phone (#2904).
+    // Without a Mapbox token the notice is on screen before drawing, so it must exist and be hidden here.
+    if (!fakeToken) expect(offsets.notice).not.toBeNull();
+    expect(offsets.notice ?? 'none').toBe('none');
   } else {
+    if (offsets.notice !== null) expect(offsets.notice).not.toBe('none');
     expect(offsets.topRight).not.toBe('68px');
     expect(offsets.attributionMargin).not.toBe('180px');
   }
@@ -197,6 +207,51 @@ async function drawPolygon(page: Page, offsetX: number) {
   for (const point of points) await page.mouse.click(point.x, point.y);
   await page.getByRole('button', { name: 'Done' }).click();
   if (offsetX !== 0) await expect(page.getByText('Part 2 of 2')).toBeVisible();
+}
+
+function routeUsdaTileFixture(page: Page) {
+  return page.route('https://basemap.nationalmap.gov/**', (route) =>
+    new URL(route.request().url()).pathname.startsWith(usdaTilePath)
+      ? route.fulfill({ status: 200, contentType: 'image/png', body: fixturePng }) : route.abort());
+}
+
+async function exerciseKeylessBoundaryAdoption(page: Page) {
+  const key = '-89.5_39.5';
+  // A new tab can open the release notes over the map.
+  await page.addLocatorHandler(page.getByRole('dialog', { name: /what's new/i }), async (dialog) => {
+    await dialog.getByRole('button', { name: 'Got it' }).click();
+  });
+  await routeUsdaTileFixture(page);
+  await page.route('**/csb/manifest.json', (route) => route.fulfill({ json: { tiles: [{ key }] } }));
+  await page.route(`**/csb/csb_${key}.json`, (route) => route.fulfill({
+    json: {
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        properties: { id: 'invented-csb', crop: 'Invented corn', acres: 45.0 },
+        geometry: { type: 'Polygon', coordinates: [[[-89.253, 39.747], [-89.247, 39.747], [-89.247, 39.753], [-89.253, 39.753], [-89.253, 39.747]]] },
+      }],
+    },
+  }));
+  await page.goto('/fields/new');
+  await expect(page.locator('.crx-map-layer-toggle > button')).toHaveText('USDA aerial');
+  const search = page.getByRole('textbox', { name: 'Search address or coordinates' });
+  await search.fill('39.75, -89.25');
+  await search.press('Enter');
+  await page.getByRole('button', { name: 'Adopt USDA boundary' }).click();
+  const { canvas, box } = await mapCanvas(page);
+  await canvas.click({ position: { x: box.width / 2, y: box.height / 2 } });
+  await expect(page.getByText('~45.0 ac · Invented corn')).toBeVisible();
+  await page.getByRole('button', { name: 'Add boundary', exact: true }).click();
+  await expect(page.getByText(/USDA boundary added/)).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel USDA' }).click();
+  await expect(page.getByRole('button', { name: 'Redraw boundary', exact: true })).toBeVisible();
+}
+
+// Compare the corners of these single-ring test polygons regardless of row order, ring direction,
+// or which vertex PostGIS starts with. Its GeoJSON output rounds coordinates before storing them.
+function polygonCorners(polygon: Polygon): string[] {
+  return polygon.coordinates[0].slice(0, -1).map(([lng, lat]) => `${lng.toFixed(9)},${lat.toFixed(9)}`).sort();
 }
 
 test('field maps use the local MapLibre style and preserve picture, boundary and marker behavior', async ({ page }) => {
@@ -356,12 +411,25 @@ ${error.stack ?? ''}`)}`);
   if (fakeToken) {
     const failurePage = await page.context().newPage();
     await failurePage.route('https://api.mapbox.com/**', (route) => route.fulfill({ status: 401, body: 'Unauthorized' }));
-    await failurePage.route('https://basemap.nationalmap.gov/**', (route) =>
-      new URL(route.request().url()).pathname.startsWith(usdaTilePath) ? route.continue() : route.abort());
+    await routeUsdaTileFixture(failurePage);
+    const usdaTile = failurePage.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.hostname === 'basemap.nationalmap.gov' && url.pathname.startsWith(usdaTilePath)
+        && response.ok() && response.headers()['content-type'] === 'image/png';
+    });
     await failurePage.goto('/fields/new');
     await expect(failurePage.getByText('Mapbox picture unavailable — showing USDA')).toBeVisible({ timeout: 20_000 });
+    expect(await (await usdaTile).finished()).toBeNull();
+    await expect(failurePage.locator('.crx-map-layer-toggle > button')).toHaveText('USDA aerial');
     await expect(failurePage.locator('.maplibregl-ctrl-attrib')).toContainText('USDA, USGS The National Map');
     await failurePage.close();
+  } else {
+    const adoptionPage = await page.context().newPage();
+    try {
+      await exerciseKeylessBoundaryAdoption(adoptionPage);
+    } finally {
+      await adoptionPage.close();
+    }
   }
   const suffix = Date.now().toString(36);
   const customerName = `Map proof farm ${suffix}`;
@@ -448,7 +516,7 @@ ${error.stack ?? ''}`)}`);
     for (const point of remaining) await page.mouse.click(point.x, point.y);
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.getByRole('button', { name: 'Add another section' })).toBeVisible();
-    await drawPolygon(page, 130);
+    await drawPolygon(page, 160);
   } else {
     await expect(page.getByRole('status').filter({ hasText: 'Mapbox picture unavailable — showing USDA' })).toBeVisible();
     const toggle = page.locator('.crx-map-layer-toggle');
@@ -463,7 +531,7 @@ ${error.stack ?? ''}`)}`);
     await zoomToFieldScale(page, usdaTileZooms);
     await panMapAwayFromExistingFields(page);
     await drawPolygon(page, 0);
-    await drawPolygon(page, 130);
+    await drawPolygon(page, 160);
   }
 
   await expect(page.getByText('Part 1 of 2')).toBeVisible();
@@ -567,7 +635,9 @@ ${error.stack ?? ''}`)}`);
     new URL(response.url()).pathname.endsWith('/rpc/set_field_boundary') && response.request().method() === 'POST',
   );
   await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect((await saveCornerEditResponse).ok()).toBe(true);
+  const cornerEditResponse = await saveCornerEditResponse;
+  expect(cornerEditResponse.ok()).toBe(true);
+  const sentGeometry = JSON.parse(cornerEditResponse.request().postDataJSON().p_boundary_geojson) as GeometryCollection<Polygon>;
   const tilesBeforeRememberedReload = mapboxTilePaths.length;
   await page.reload();
   await expect(page.getByRole('heading', { name: fieldName })).toBeVisible();
@@ -583,7 +653,17 @@ ${error.stack ?? ''}`)}`);
     return data;
   }, fieldId);
   expect(geometryAfterCornerEdit).toHaveLength(2);
-  expect(geometryAfterCornerEdit[0].polygon_geojson).not.toEqual(savedGeometry.parts[0].polygon_geojson);
+  const before = savedGeometry.parts.map((part) => polygonCorners(part.polygon_geojson as Polygon));
+  const after = geometryAfterCornerEdit.map((part) => polygonCorners(part.polygon_geojson as Polygon));
+  const sortedParts = (parts: string[][]) => parts.map((corners) => JSON.stringify(corners)).sort();
+  expect(sortedParts(after)).toEqual(sortedParts(sentGeometry.geometries.map(polygonCorners)));
+  // One part keeps its corners; the edited part changed. Matching by corners, not row order, catches a swapped row.
+  const unchanged = before.filter((corners) => after.some((part) => JSON.stringify(part) === JSON.stringify(corners)));
+  expect(unchanged).toHaveLength(1);
+  const beforeDrag = before.find((corners) => JSON.stringify(corners) !== JSON.stringify(unchanged[0]))!;
+  const afterDrag = after.find((corners) => JSON.stringify(corners) !== JSON.stringify(unchanged[0]))!;
+  expect(afterDrag).toHaveLength(beforeDrag.length);
+  expect(afterDrag).not.toEqual(beforeDrag);
   // The reloaded parts add up to the stored, re-measured total. The server merges overlapping parts
   // on save, so on-screen acres before reload can differ, and a drag into the overlap keeps the total.
   const measuredAfterCornerEdit = await page.evaluate(async (id) => {
@@ -596,6 +676,10 @@ ${error.stack ?? ''}`)}`);
     const labels = await Promise.all([/Part 1 of 2/, /Part 2 of 2/].map((part) => page.getByText(part).textContent()));
     return Math.abs(labels.reduce((sum, label) => sum + Number(/([\d.]+) ac/.exec(label ?? '')?.[1] ?? NaN), 0) - measuredAfterCornerEdit);
   }).toBeLessThanOrEqual(0.02);
+  // The page's own labels and the stored total could agree while both being wrong, so also measure the
+  // saved parts in the database itself (merged, in acres).
+  const databaseAcres = Number(localSql(`SELECT round((ST_Area(ST_Union(ST_SetSRID(ST_GeomFromGeoJSON(polygon_geojson::text), 4326))::geography) / 4046.8564224)::numeric, 2) FROM public.field_polygons WHERE field_id = '${fieldId}';`).trim());
+  expect(Math.abs(databaseAcres - measuredAfterCornerEdit)).toBeLessThanOrEqual(0.02);
   await screenshot(page, 'field-setup-corner-edit-saved-reloaded');
   if (fakeToken) {
     await editToggle.getByRole('button', { name: 'Roads', exact: true }).click();
@@ -763,14 +847,24 @@ ${error.stack ?? ''}`)}`);
   }
   await panMapAwayFromExistingFields(page);
   await page.getByRole('button', { name: /Draw field boundary|Redraw boundary/ }).click();
+  // Corners tapped before drawing starts are lost; wait for the drawing prompt first.
+  await expect(page.getByText(/Tap each corner of the field/)).toBeVisible();
   const { box: phoneMap } = await mapCanvas(page);
-  const phoneCenterX = phoneMap.x + phoneMap.width / 2;
-  const phoneCenterY = phoneMap.y + phoneMap.height / 2;
-  for (const point of [
-    { x: phoneCenterX - 45, y: phoneCenterY - 45 },
-    { x: phoneCenterX + 45, y: phoneCenterY - 45 },
-    { x: phoneCenterX + 45, y: phoneCenterY + 45 },
-  ]) await page.mouse.click(point.x, point.y);
+  // On a phone the drawing card, picture notice, attribution and buttons cover much of the map, and a tap
+  // on any of them is not a corner. Find three spots where the map itself is on top.
+  const phoneCorners = await page.evaluate(({ x, y, width, height }) => {
+    const canvas = document.querySelector('.maplibregl-canvas');
+    const clear = ([px, py]: number[]) => document.elementFromPoint(px, py) === canvas;
+    for (let top = y + 10; top + 60 < y + height - 10; top += 10) {
+      for (let left = x + 10; left + 75 < x + width - 10; left += 10) {
+        const points = [[left, top], [left + 75, top], [left + 75, top + 60]];
+        if (points.every(clear)) return points.map(([px, py]) => ({ x: px, y: py }));
+      }
+    }
+    return null;
+  }, phoneMap);
+  expect(phoneCorners, 'no clear map area for three phone corners').not.toBeNull();
+  for (const point of phoneCorners ?? []) await page.mouse.click(point.x, point.y);
   await expect(page.getByText(/(?:[3-9]|\d{2,}) corners placed/)).toBeVisible();
   await page.locator('.crx-map-locate-control').scrollIntoViewIfNeeded();
   await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText(

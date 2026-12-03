@@ -60,17 +60,22 @@ function changedBillingWrite(
   return { billsCustomer, outsideVendorId: form.outside_vendor_id || null, clearOutsideVendor: form.outside_vendor_id === '' };
 }
 
+function createOverrideDraft() {
+  const initialSeason = computeSeason().toString();
+  return { customer_id: '', rate: '', season: initialSeason, notes: '', initialSeason };
+}
+
 function hasUnsavedServiceChanges(
   isDirty: boolean,
   saving: boolean,
-  draft: { customer_id: string; rate: string; season: string; notes: string },
+  draft: ReturnType<typeof createOverrideDraft>,
 ): boolean {
   return Boolean(
     isDirty
     || saving
     || draft.customer_id
     || draft.rate
-    || draft.season !== computeSeason().toString()
+    || draft.season !== draft.initialSeason
     || draft.notes,
   );
 }
@@ -103,7 +108,7 @@ export default function ApplicationServiceDetail() {
   const [newOverrideCustomerName, setNewOverrideCustomerName] = useState('');
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
-  const [newOverride, setNewOverride] = useState({ customer_id: '', rate: '', season: computeSeason().toString(), notes: '' });
+  const [newOverride, setNewOverride] = useState(createOverrideDraft);
   // "We could not read the cost" is NOT the same fact as "the cost is $0.00", and
   // conflating them loses money: the form would show 0.00, and saving any other
   // field would then push that 0 back through saveCost and destroy the real cost.
@@ -229,7 +234,7 @@ export default function ApplicationServiceDetail() {
     setBillingReadAvailable(false);
     setActiveVendors(null);
     setExistingOutsideVendor(null);
-    setNewOverride({ customer_id: '', rate: '', season: computeSeason().toString(), notes: '' });
+    setNewOverride(createOverrideDraft());
     setNewOverrideCustomerName('');
     setDeleteOverrideId(null);
     if (!isNew && id) {
@@ -368,7 +373,7 @@ export default function ApplicationServiceDetail() {
       const result = await supabase.from('customer_application_rates').insert({ customer_id: newOverride.customer_id, application_service_id: id!, rate_per_acre_cents: overrideRateCents, season: parseInt(newOverride.season) || computeSeason(), notes: newOverride.notes || null, created_by: profile?.id }).select('*, customer:customers(farm_name)').single();
       checkMutationResult(result, 'Add customer rate override');
       setOverrides((prev) => [result.data as CustomerApplicationRate, ...prev]);
-      setNewOverride({ customer_id: '', rate: '', season: computeSeason().toString(), notes: '' });
+      setNewOverride(createOverrideDraft());
       setNewOverrideCustomerName('');
       if (profile) logActivity({ event: 'app_rate_override_added', description: `Rate override added`, performedBy: profile.id, entityType: 'customer_application_rate', entityId: result.data!.id });
       toast('success', 'Override added');

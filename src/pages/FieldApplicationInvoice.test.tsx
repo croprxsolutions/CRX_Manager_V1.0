@@ -1123,6 +1123,48 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(byName('Bare product')).toMatchObject({ rate_unit: 'oz', unit_size: 'Gal' });
     expect(byName('Hand-typed line')).toMatchObject({ rate_unit: 'oz', unit_size: 'oz' });
   });
+
+  it('a reopened draft loads only its chemical lines: the fee and fuel surcharge lines are left for Save to rebuild (Taha, 2026-12-01)', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [
+        { id: 'chem-1', product_id: null, description: 'Hand-typed chemical', rate_per_acre: 2, rate_unit: 'oz',
+          quantity: 20, unit_size: 'oz', unit_price_cents: 100, extended_cents: 2000, cost_cents: 0, sort_order: 0,
+          is_application_fee: false, price_source: 'manual' },
+        // As the save writes them: the fee's rate_per_acre is its price in cents.
+        { id: 'fuel-1', product_id: null, description: 'Fuel Surcharge', rate_per_acre: null, rate_unit: null,
+          quantity: 1, unit_size: null, unit_price_cents: 500, extended_cents: 500, cost_cents: 0, sort_order: 9998,
+          is_application_fee: true, price_source: 'manual' },
+        { id: 'fee-1', product_id: null, description: 'Aerial Application', rate_per_acre: 800, rate_unit: 'acre',
+          quantity: 10, unit_size: null, unit_price_cents: 800, extended_cents: 8000, cost_cents: 0, sort_order: 9999,
+          is_application_fee: true, price_source: 'tier' },
+      ] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'invoice_items' ? linesFrom(table) : existingFrom(table),
+    );
+    await renderPage();
+    await waitFor(() => expect(screen.getByText(/Field Application INV-1001/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+    expect(await screen.findByDisplayValue('Hand-typed chemical')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Aerial Application')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Fuel Surcharge')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Locations/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+
+    const callArgs = async (rpc: string) => waitFor(() => {
+      const call = mockRpc.mock.calls.find((c) => c[0] === rpc);
+      expect(call).toBeDefined();
+      return call![1] as { p_chemicals: Array<{ description: string }> };
+    });
+    for (const rpc of ['preview_field_app_invoice_split', 'save_field_app_invoice']) {
+      expect((await callArgs(rpc)).p_chemicals.map((c) => c.description)).toEqual(['Hand-typed chemical']);
+    }
+  });
 });
 
 describe('FieldApplicationInvoice — invoice load ownership', () => {

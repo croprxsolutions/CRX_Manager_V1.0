@@ -23,13 +23,13 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useFieldMarkers } from '../hooks/useFieldMarkers';
 import { useFieldMarkerEditor } from '../hooks/useFieldMarkerEditor';
 import { supabase, assertRpcResult, rpcAuthErrorMessage } from '../lib/db';
-import { getCachedFieldsGeojson, type FieldsGeojsonRow } from '../lib/fieldsGeojsonCache';
+import { getCachedFieldsGeojson, invalidateFieldsGeojsonCache, type FieldsGeojsonRow } from '../lib/fieldsGeojsonCache';
 import { lookupPlss, type PlssLookupResult } from '../lib/plssLookup';
 import { CsbLookupError, findCsbFeatureAt, type CsbFeature } from '../lib/csbLookup';
 import { CsbAdoptError, csbFeatureToDrawnParts } from '../lib/csbAdopt';
 import { canRemoveSingleBoundary } from '../lib/fieldBoundaryState';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
-import { fingerprintIntentPayload } from '../lib/idempotency';
+import { fingerprintIntentPayload, getIdempotencyMismatchResult } from '../lib/idempotency';
 import { Sentry } from '../lib/sentry';
 import { computeBounds } from '../hooks/useFitBounds';
 import {
@@ -64,6 +64,7 @@ import {
   pctTextToMicro,
   splitProblem,
   splitSaveErrorMessage,
+  savedStateMoved,
   splitSaveKey,
 } from '../lib/fieldSplit';
 
@@ -151,6 +152,20 @@ function boundaryPartsFromGeometry(geometry: Polygon | MultiPolygon, fieldId: st
 // One fresh page per field: moving between fields (or to New Field) on the same route would
 // otherwise keep the previous field's form, billing splits and in-flight reads, and Save sends
 // the whole form and split list.
+
+type SavedPartRow = { id: string; polygon_geojson: object; label: string | null; acres: number | null; sort_order: number };
+
+function savedPartsToDrawn(rows: SavedPartRow[]): DrawnPolygon[] {
+  return rows.map((p, i) => ({
+    drawId: p.id,
+    // id MUST mirror drawId so DrawLayer/MapboxDraw maps a later edit/delete of this
+    // saved polygon back to the right row (it matches by feature.id === drawId).
+    polygon: { type: 'Feature' as const, id: p.id, properties: {}, geometry: p.polygon_geojson as GeoJSON.Polygon },
+    acres: p.acres ?? 0,
+    label: p.label || `Part ${i + 1}`,
+  }));
+}
+
 export default function FieldSetup() {
   const { id } = useParams();
   const { profile } = useAuth();
@@ -231,6 +246,7 @@ function FieldSetupPage() {
   const [hasSavedBoundary, setHasSavedBoundary] = useState(false);
   const [mapCenter, setMapCenter] = useState<[number, number] | undefined>(undefined);
   const [mapZoom, setMapZoom] = useState<number | undefined>(undefined);
+  const [markerMapReady, setMarkerMapReady] = useState(false);
   const [initialBounds, setInitialBounds] = useState<ReturnType<typeof computeBounds>>(null);
   const [cameraTarget, setCameraTarget] = useState<{ center: [number, number]; zoom: number } | null>(null);
   const [mapSearchFocused, setMapSearchFocused] = useState(false);
@@ -290,14 +306,19 @@ function FieldSetupPage() {
   const canManageObstacles = profile?.role === 'admin' || profile?.role === 'sales_rep';
   const markerPlacementAllowed = canManageObstacles && canEnterObstacleMode(isBoundaryDrawing) && !adoptCsbMode && !saving && !measuring;
   const markerField = id && !isNew && field.id === id ? { id, name: field.field_name || 'this field' } : null;
-  const { forField, refresh: refreshMarkers, revokeField, forgetDeletedMarker } = useFieldMarkers(profile?.id, markerField ? [markerField.id] : []);
+  const { forField, refresh: refreshMarkers, revokeField, forgetDeletedMarker, applyEditedMarker } = useFieldMarkers(profile?.id, markerField ? [markerField.id] : []);
   const editor = useFieldMarkerEditor(profile?.id ?? '', canManageObstacles, forField, refreshMarkers,
-    { scope: `${profile?.id ?? ''}:${id ?? ''}`, placementAllowed: markerPlacementAllowed, onAccessDenied: revokeField, onDeleted: forgetDeletedMarker });
+    { scope: `${profile?.id ?? ''}:${id ?? ''}`, placementAllowed: markerPlacementAllowed, onAccessDenied: revokeField, onDeleted: forgetDeletedMarker, onEdited: applyEditedMarker });
   const read = forField(id ?? '');
   const markersReady = read.status === 'complete';
   const visibleMarkers = markerFilter ? read.markers.filter((marker) => marker.kind === markerFilter) : read.markers;
   // Keep the unsaved placement visible even when saved symbols are filtered.
   const obstaclesForMap = markersReady && editor.preview ? [...visibleMarkers, editor.preview] : visibleMarkers;
+
+  useEffect(() => {
+    // Reloading the saved field replaces the map with a loading skeleton.
+    if (loading) setMarkerMapReady(false);
+  }, [loading]);
 
   // Mapbox also emits move-end for zooms whose center did not change. Preserve the existing
   // center tuple for those events so the field-drawing subtree keeps its stable inputs.
@@ -375,6 +396,7 @@ function FieldSetupPage() {
   // Only the newest field read may set the page: moving to another field (or Try again) can
   // start one while an older read is still in flight.
   const fieldLoadSeqRef = useRef(0);
+  const partEditsRef = useRef(0); // counts drawn-part edits, so a re-read after a save never overwrites one made meanwhile
   // Returns true when the page shows this field's saved state. afterSave: the save already went through, so a failed
   // read says that instead of "Failed to load field" (one message, not a success plus a load error).
   const fetchField = useCallback(async (afterSave = false): Promise<boolean> => {
@@ -461,17 +483,8 @@ function FieldSetupPage() {
       if (superseded()) return false;
       let loadedPolygons: DrawnPolygon[] = [];
       if (!polyError && polyData) {
-        const polyRows = assertRpcResult<Array<{ id: string; polygon_geojson: object; label: string | null; acres: number | null; sort_order: number }>>(polyData, 'get_field_polygons');
-        if (polyRows.length > 0) {
-          loadedPolygons = polyRows.map((p, i) => ({
-            drawId: p.id,
-            // id MUST mirror drawId so DrawLayer/MapboxDraw maps a later edit/delete of this
-            // saved polygon back to the right row (it matches by feature.id === drawId).
-            polygon: { type: 'Feature' as const, id: p.id, properties: {}, geometry: p.polygon_geojson as GeoJSON.Polygon },
-            acres: p.acres ?? 0,
-            label: p.label || `Part ${i + 1}`,
-          }));
-        }
+        const polyRows = assertRpcResult<SavedPartRow[]>(polyData, 'get_field_polygons');
+        loadedPolygons = savedPartsToDrawn(polyRows);
       }
       if (loadedPolygons.length === 0 && loadedBoundary) {
         loadedPolygons = boundaryPartsFromGeometry(loadedBoundary.geometry, id);
@@ -572,7 +585,8 @@ function FieldSetupPage() {
   const billable = billableAcres(field.override_acres, measuredPreview, field.total_acres);
 
   // Duplicate field name check
-  // Only the latest check may set the warning; an older, slower reply is dropped.
+  // Only the latest check may set the warning; an older, slower reply is dropped. Typing clears the warning and cancels
+  // any check in flight, so a reply for the old name cannot show under a new one; blur re-checks.
   const duplicateCheckRef = useRef(0);
   const checkDuplicate = useCallback(async (name: string, customerId: string) => {
     const requestId = ++duplicateCheckRef.current;
@@ -637,7 +651,8 @@ function FieldSetupPage() {
     splitChanged: boolean,
     notesChanges: Array<{ customer_id: string; notes: string | null }>,
     isNew: boolean,
-  ): Promise<boolean> => {
+    ack?: SaveAck,
+  ): Promise<boolean | 'stale'> => {
     const request = {
       p_field_id: savedFieldId,
       // shortcut: Mason 2026-11-24, a split change starts today (Central) until FP-4; the date picker returns with FP-4.
@@ -653,9 +668,16 @@ function FieldSetupPage() {
       p_notes: notesChanges.length > 0 ? notesChanges : null,
       p_reason: 'Saved from Field Setup',
     };
+    // What this screen last showed (or the newer state the user just chose to replace): the database refuses once more
+    // if someone saved since. A new field has nothing to compare against.
+    const seen = isNew ? null : {
+      version_id: ack?.versionId ?? seenVersionIdRef.current ?? null,
+      notes: notesChanges.map((c) => ({ customer_id: c.customer_id, notes: (ack?.notes?.[c.customer_id] ?? seenNotesRef.current[c.customer_id] ?? '').trim() || null })),
+    };
     try {
       const { data: sData, error: sErr } = await supabase.rpc('set_field_billing_split', {
         ...request,
+        p_seen: seen as unknown as Json,
         p_payers: request.p_payers as unknown as Json, // null = no split change (notes only)
         p_notes: request.p_notes as unknown as Json,
         // Same request, same key, across retries and reloads (contract rule 3).
@@ -663,6 +685,7 @@ function FieldSetupPage() {
         // is a new change, not a replay of an old lost reply.
         p_idempotency_key: splitSaveKey(profile!.id, savedFieldId, fingerprintIntentPayload({
           ...request,
+          seen,
           base: inForceSplit?.id ?? null,
           baseNotes: Object.entries(loadedNotesRef.current).sort(([a], [b]) => a.localeCompare(b)),
         })),
@@ -672,6 +695,8 @@ function FieldSetupPage() {
       clearSplitSaveKey(profile!.id, savedFieldId);
     } catch (splitError) {
       const message = splitSaveErrorMessage((splitError as { message?: string } | null)?.message ?? 'Failed to save the billing split.');
+      // Someone saved after this screen loaded: the caller shows what changed and lets the user save anyway.
+      if (!isNew && /_CHANGED_SINCE_LOADED/.test((splitError as { message?: string } | null)?.message ?? '')) return 'stale';
       Sentry.captureException(toSentryError(splitError), { tags: { source: 'critical_action', action: 'set_field_billing_split' } });
       toast('error', isNew ? `Field created, but its billing split was not saved: ${message} Enter it again and save.` : message);
       return false;
@@ -710,6 +735,11 @@ function FieldSetupPage() {
         }
         return merged;
       });
+      // The saved state moved (maybe our own lost reply): every earlier unconfirmed retry key is for an older state, so a
+      // later identical edit (A to B to A to B) must write again, not replay an old reply.
+      if (savedStateMoved(inForceSplit?.id, loadedNotesRef.current, data.inForce?.id, data.notes)) {
+        clearSplitSaveKey(profile!.id, fieldId);
+      }
       loadedSplitsRef.current = rows;
       loadedNotesRef.current = data.notes;
       setSplitHistory(data.history);
@@ -728,6 +758,41 @@ function FieldSetupPage() {
   useEffect(() => { setStaleWarning(null); }, [id]); // the warning belongs to the field it was found on
 
   // ack: the newer version and note texts the user chose to replace; a later change still warns.
+  // The server merges overlapping parts on a boundary save, so the part acres and the billed total on screen
+  // may be stale: re-read the saved parts. A failed read leaves the (correct) saved acres alone.
+  const refreshSavedParts = async (fieldId: string, editsAtSave: number) => {
+    try {
+      const { data, error } = await supabase.rpc('get_field_polygons', { p_field_id: fieldId });
+      if (error) throw error;
+      const rows = assertRpcResult<SavedPartRow[]>(data, 'get_field_polygons');
+      if (rows.length === 0) throw new Error('get_field_polygons returned no parts after a boundary save');
+      if (partEditsRef.current === editsAtSave) setDrawnPolygons(savedPartsToDrawn(rows));
+    } catch (partError) {
+      toast('warning', 'Boundary saved. The part acres on screen may be out of date until you reload the page.');
+      Sentry.captureException(toSentryError(partError), { tags: { source: 'fetch', action: 'reload_field_polygons_after_save' } });
+    }
+  };
+
+  // Reads the saved split and notes and returns what someone else changed since this screen last showed them, if anything.
+  const findStaleWarning = async (
+    fieldId: string, splitChanged: boolean, notesChanges: Array<{ customer_id: string; notes: string | null }>, ack?: SaveAck,
+  ): Promise<StaleWarning | null> => {
+    const now = await loadFieldSplit(fieldId, localToday());
+    const latest = now.history[0] ?? null;
+    const split = splitChanged && latest && latest.id !== (ack?.versionId ?? seenVersionIdRef.current) ? latest : null;
+    const names = new Map([...pastPayers, ...billingSplits].map((p) => [p.customer_id, p.customer_name]));
+    const notes = staleNoteIds(notesChanges, seenNotesRef.current, now.notes, ack?.notes).map((cid) => ({
+      customer_id: cid, name: names.get(cid) ?? 'a payer', theirs: (now.notes[cid] ?? '').trim(),
+    }));
+    return split || notes.length > 0 ? { split, notes, ack } : null;
+  };
+
+  const openEarlierSavedField = (fieldId: string, message: string) => {
+    toast('warning', message);
+    skipUnsavedPromptRef.current = true;
+    navigate(`/fields/${fieldId}`, { replace: true });
+  };
+
   const handleSave = async (ack?: SaveAck) => {
     if (!field.field_name) {
       toast('error', 'Field name is required');
@@ -757,23 +822,18 @@ function FieldSetupPage() {
     }
 
     setSaving(true);
+    const saveSeq = fieldLoadSeqRef.current; // a warning found after the save must not land on another field's screen
     if ((splitChanged || notesChanges.length > 0) && !isNew && id) {
       const seq = fieldLoadSeqRef.current;
       try {
-        const now = await loadFieldSplit(id, localToday());
-        const latest = now.history[0] ?? null;
-        const split = splitChanged && latest && latest.id !== (ack?.versionId ?? seenVersionIdRef.current) ? latest : null;
-        const names = new Map([...pastPayers, ...billingSplits].map((p) => [p.customer_id, p.customer_name]));
-        const notes = staleNoteIds(notesChanges, seenNotesRef.current, now.notes, ack?.notes).map((cid) => ({
-          customer_id: cid, name: names.get(cid) ?? 'a payer', theirs: (now.notes[cid] ?? '').trim(),
-        }));
-        if (seq === fieldLoadSeqRef.current && (split || notes.length > 0)) {
-          setStaleWarning({ split, notes, ack });
+        const warning = await findStaleWarning(id, splitChanged, notesChanges, ack);
+        if (seq === fieldLoadSeqRef.current && warning) {
+          setStaleWarning(warning);
           setSaving(false);
           return;
         }
       } catch (checkError) {
-        // Only a warning: a failed check must not stop the save.
+        // A failed read does not stop the save: the database refuses it once if someone saved since this screen loaded.
         Sentry.captureException(toSentryError(checkError), { tags: { source: 'fetch', action: 'check_field_split_changed' } });
       }
     }
@@ -785,8 +845,8 @@ function FieldSetupPage() {
       // only, leave the split and notes alone). Never '[]' on an existing field: that clears the split to the owner.
       const billingPayload = isNew ? [] : null;
 
-      // save_field checks only the key. A new field keeps one key until confirmed, so an edited retry after a lost
-      // reply replays the field it already created; an edit to an existing field gets a key per exact payload.
+      // Keep one create key until the outcome is known. An edited retry can return the earlier
+      // create's ID in a mismatch receipt. Existing field edits get a key per exact payload.
       const saveScope = isNew ? 'new' : fingerprintIntentPayload([id, fieldPayload, billingPayload]);
       // Acreage is left out: applying the latest acreage to a field with the same details is what the user wants.
       const attempt = fingerprintIntentPayload([fieldPayload]);
@@ -807,12 +867,20 @@ function FieldSetupPage() {
         }));
       }
 
-      if (error) {
+      const receiptFieldId = isNew ? getIdempotencyMismatchResult(error, 'save_field')?.field_id : null;
+      const earlierFieldId = typeof receiptFieldId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(receiptFieldId)
+        ? receiptFieldId : null;
+      if (error && !earlierFieldId) {
         toast('error', rpcAuthErrorMessage(error as Parameters<typeof rpcAuthErrorMessage>[0]) ?? splitSaveErrorMessage(error.message));
       } else {
         if (detailsChanged) {
-          assertRpcResult(data, 'save_field');
+          assertRpcResult(earlierFieldId ?? data, 'save_field');
           saveFieldIdem.resetKeyFor(saveScope);
+        }
+        if (earlierFieldId) {
+          openEarlierSavedField(earlierFieldId, 'The first save created this field. Your later edits were not applied. The saved field is opening so you can re-enter your changes.');
+          setSaving(false);
+          return;
         }
         const savedFieldId = (isNew ? data : id) as string;
 
@@ -828,10 +896,9 @@ function FieldSetupPage() {
           const sent: Record<string, unknown> = { ...fieldPayload };
           createdBySave = !!saved && Object.entries(saved).every(([k, v]) => (v ?? null) === (sent[k] ?? null));
         }
+        // Since 20261114200000, an edited retry of a completed create always raises IDEMPOTENCY_INTENT_MISMATCH.
         if (!createdBySave) {
-          toast('warning', 'An earlier save may already have created this field. Opening it now; check its details and re-enter any acreage, boundary or billing split.');
-          skipUnsavedPromptRef.current = true;
-          navigate(`/fields/${savedFieldId}`, { replace: true });
+          openEarlierSavedField(savedFieldId, 'An earlier save may already have created this field. Opening it now; check its details and re-enter any acreage, boundary or billing split.');
           setSaving(false);
           return;
         }
@@ -850,6 +917,7 @@ function FieldSetupPage() {
           const geom = buildBoundaryGeometry(drawnPolygons.map((p) => p.polygon), boundaryGeoJSON);
           if (geom) {
             const boundaryIdemKey = saveFieldBoundaryIdem.getKey();
+            const partEditsAtSave = partEditsRef.current;
             try {
               const { data: bData, error: bErr } = await supabase.rpc('set_field_boundary', {
                 p_field_id: savedFieldId,
@@ -863,7 +931,9 @@ function FieldSetupPage() {
               saveFieldBoundaryIdem.resetKey();
               loadedHadBoundaryRef.current = true; // a newly persisted boundary cannot be removed in this editor
               setHasSavedBoundary(true);
-              setGeometryDirty(false);   // boundary persisted — don't re-measure on a later attribute-only save
+              // boundary persisted — don't re-measure on a later attribute-only save; a part edited mid-save stays unsaved
+              setGeometryDirty(partEditsRef.current !== partEditsAtSave);
+              await refreshSavedParts(savedFieldId, partEditsAtSave);
             } catch (geoError) {
               Sentry.captureException(toSentryError(geoError), { tags: { source: 'critical_action', action: 'set_field_boundary' } });
               toast('error', 'Field saved but the boundary could not be measured. Please re-draw and save.');
@@ -909,9 +979,16 @@ function FieldSetupPage() {
         // Split and payer notes: one dated version per split change; notes never make a version.
         // On an existing field a failed earlier step stops here: the split waits for the retry, so the form keeps every
         // unsaved edit. A new field still saves it, because the page moves to the created field either way.
-        const splitResult = (isNew || !persistError) && (splitChanged || notesChanges.length > 0)
-          ? await saveSplitAndNotes(savedFieldId, splitChanged, notesChanges, isNew)
+        let splitResult = (isNew || !persistError) && (splitChanged || notesChanges.length > 0)
+          ? await saveSplitAndNotes(savedFieldId, splitChanged, notesChanges, isNew, ack)
           : null;
+        let staleFound: StaleWarning | null = null;
+        if (splitResult === 'stale') {
+          // The database refused: show what changed; Save mine anyway resends from that newer state.
+          try { staleFound = await findStaleWarning(savedFieldId, splitChanged, notesChanges, ack); } catch { /* shown as a plain refusal below */ }
+          if (staleFound) persistError = true;
+          else { toast('error', splitSaveErrorMessage('FIELD_SPLIT_CHANGED_SINCE_LOADED')); splitResult = false; }
+        }
         const splitSaved = splitResult === true;
         if (splitResult === false) {
           persistError = true;
@@ -922,6 +999,7 @@ function FieldSetupPage() {
         const savedAcres = acresPatch;
         if (persistError) {
           if (savedAcres) setField((f) => ({ ...f, ...savedAcres }));
+          if (staleFound && saveSeq === fieldLoadSeqRef.current) setStaleWarning(staleFound);
           // An existing field stays dirty so the user retries. A brand-new field moves to the created
           // record so a retry edits it: Stay on /fields/new would create a second field, so the real
           // unsaved-changes prompt must not stop this move. That page reloads from the database.
@@ -958,11 +1036,15 @@ function FieldSetupPage() {
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_field' } });
       toast('error', err instanceof Error ? err.message : 'Failed to save field');
+    } finally {
+      // A save step can have committed even if its reply or a later step failed.
+      invalidateFieldsGeojsonCache();
     }
     setSaving(false);
   };
 
   const handlePolygonsChange = useCallback((polygons: DrawnPolygon[]) => {
+    partEditsRef.current += 1;
     setDrawnPolygons(polygons);
     const combinedGeometry = buildBoundaryGeometry(polygons.map((polygon) => polygon.polygon), null);
     if (!combinedGeometry) {
@@ -1199,7 +1281,7 @@ function FieldSetupPage() {
                 label="Field Name"
                 required
                 value={field.field_name || ''}
-                onChange={(e) => { update('field_name', e.target.value); if (!e.target.value) checkDuplicate('', field.customer_id || ''); }}
+                onChange={(e) => { update('field_name', e.target.value); checkDuplicate('', field.customer_id || ''); }}
                 onBlur={() => checkDuplicate(field.field_name || '', field.customer_id || '')}
                 placeholder="e.g. North 80"
               />
@@ -1213,6 +1295,7 @@ function FieldSetupPage() {
                   value={field.customer_id || ''}
                   selectedLabel={ownerName}
                   onSelect={(c) => {
+                    if (c?.id !== field.customer_id) setDuplicateWarning('');
                     update('customer_id', c?.id ?? '');
                     setOwnerName(c?.farm_name ?? '');
                     checkDuplicate(field.field_name || '', c?.id ?? '');
@@ -1350,14 +1433,21 @@ function FieldSetupPage() {
 
           {/* FSA Numbers — Collapsible */}
           <Card>
-            <button
-              type="button"
-              onClick={() => setFsaOpen(!fsaOpen)}
-              className="w-full flex items-center justify-between"
-            >
-              <CardHeader title="FSA" accent="Numbers" />
-              {fsaOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
-            </button>
+            {/* The button lives inside the heading (not the reverse): headings cannot sit inside buttons. */}
+            <h3 className="mb-4 text-lg font-semibold font-heading text-nav-dark">
+              <button
+                type="button"
+                onClick={() => setFsaOpen(!fsaOpen)}
+                aria-expanded={fsaOpen}
+                className="w-full flex items-center justify-between text-left"
+              >
+                <span>
+                  FSA
+                  <span className="split-heading-accent"> Numbers</span>
+                </span>
+                {fsaOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
+              </button>
+            </h3>
             {fsaOpen && (
               <div className="mt-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1389,15 +1479,21 @@ function FieldSetupPage() {
 
           {/* Billing Splits — Collapsible */}
           <Card>
-            <button
-              type="button"
-              onClick={() => setBillingOpen(!billingOpen)}
-              aria-expanded={billingOpen}
-              className="w-full flex items-center justify-between"
-            >
-              <CardHeader title="Default Billing" accent="Splits" />
-              {billingOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
-            </button>
+            {/* The button lives inside the heading (not the reverse): headings cannot sit inside buttons. */}
+            <h3 className="mb-4 text-lg font-semibold font-heading text-nav-dark">
+              <button
+                type="button"
+                onClick={() => setBillingOpen(!billingOpen)}
+                aria-expanded={billingOpen}
+                className="w-full flex items-center justify-between text-left"
+              >
+                <span>
+                  Default Billing
+                  <span className="split-heading-accent"> Splits</span>
+                </span>
+                {billingOpen ? <ChevronUp className="w-4 h-4 text-secondary" /> : <ChevronDown className="w-4 h-4 text-secondary" />}
+              </button>
+            </h3>
             {billingOpen && (
               // Locked while saving: the save reloads the split afterwards, which would drop an edit made meanwhile.
               <fieldset disabled={saving} className="mt-4 min-w-0">
@@ -1611,6 +1707,7 @@ function FieldSetupPage() {
               showFollowMe
               followMePaused={mapSearchFocused || isBoundaryDrawing || measuring || editor.placing || adoptCsbMode}
               showLayerToggle
+              onReadyChange={setMarkerMapReady}
               onMapMoveEnd={handleMapMoveEnd}
               onMapClick={handleMapClick}
               className={`h-[400px] w-full ${isBoundaryDrawing ? 'crx-field-setup-drawing' : ''} ${editor.placing || adoptCsbMode || measuring ? 'cursor-crosshair' : ''}`}
@@ -1664,7 +1761,8 @@ function FieldSetupPage() {
                 )}
               </div>
             )}
-            <FieldMarkerEditor editor={editor} ready={markersReady && markerPlacementAllowed} unavailable={read.status === 'unavailable'} />
+            <FieldMarkerEditor editor={editor} fieldName={markerField?.name}
+              ready={markersReady && markerPlacementAllowed} unavailable={read.status === 'unavailable'} />
             {/* Polygon list panel */}
             {drawnPolygons.length > 1 && (
               <div className="mt-3 space-y-2">
@@ -1696,7 +1794,7 @@ function FieldSetupPage() {
               {markerField ? (
                 <FieldMarkerPanel name="Field markers" read={read} refresh={refreshMarkers}
                   actions={markerPlacementAllowed && markersReady && !editor.draft && !editor.target && !editor.saving ? {
-                    add: () => editor.begin(markerField),
+                    add: markerMapReady ? () => editor.begin(markerField) : undefined,
                     edit: (marker) => editor.begin(markerField, marker),
                     remove: editor.setTarget,
                     canEdit: editor.canEdit,

@@ -8,10 +8,8 @@ import {
   TODO_CONFIRM_BATCH_CHEMICAL_SOURCE_INVALID_PREFIX,
   TODO_CONFIRM_BATCH_JOB_MUST_BE_BORN_OPEN_PREFIX,
   TODO_CONFIRM_FIELD_BATCH_STOCK_SETTING_KEY,
-  batchCustomerSuppliedLineNeedsVendor,
-  batchCustomerSuppliedLineVendorError,
-  isBatchVendorSourcedLine,
-  isJobChemicalNonBillable,
+  customerSuppliedFromSourceVendor,
+  loadActiveJobSourceVendors,
   jobStockPathFromFieldBatchSetting,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
@@ -54,17 +52,39 @@ describe('job sourced-from readiness', () => {
     const newJobPath = jobStockPathForSourcing(null, unavailable, batchPath);
     expect(jobSupportsVendorSourcing(true, true, newJobPath)).toBe(true);
     expect(jobSupportsVendorSourcing(false, true, newJobPath)).toBe(false);
-    expect(batchCustomerSuppliedLineNeedsVendor(newJobPath, true, null)).toBe(true);
-    expect(batchCustomerSuppliedLineVendorError(newJobPath, true, null))
-      .toBe('choose a vendor for this customer-supplied line on a batch job');
-    expect(batchCustomerSuppliedLineVendorError(newJobPath, true, 'vendor-1')).toBeNull();
   });
 
-  it('blocks only a known batch customer-supplied line without a vendor', () => {
-    expect(batchCustomerSuppliedLineNeedsVendor({ available: false, path: null }, true, null)).toBe(false);
-    expect(batchCustomerSuppliedLineNeedsVendor({ available: true, path: 'at_completion' }, true, null)).toBe(false);
-    expect(batchCustomerSuppliedLineNeedsVendor({ available: true, path: 'batch' }, true, null)).toBe(true);
-    expect(batchCustomerSuppliedLineNeedsVendor({ available: true, path: 'batch' }, true, 'vendor-1')).toBe(false);
+  it('the vendor picked decides customer supplied: only "Customer" is (Mason, 2026-12-02)', () => {
+    const vendors = [
+      { id: 'customer', name: 'Customer', isCustomerSource: true },
+      { id: 'partner', name: 'Spray Partner', isCustomerSource: false },
+      { id: 'legacy', name: 'No flag read' },
+    ];
+    expect(customerSuppliedFromSourceVendor('customer', vendors)).toBe(true);
+    expect(customerSuppliedFromSourceVendor('partner', vendors)).toBe(false);
+    expect(customerSuppliedFromSourceVendor('legacy', vendors)).toBe(false);
+    expect(customerSuppliedFromSourceVendor(null, vendors)).toBe(false);
+    expect(customerSuppliedFromSourceVendor(undefined, vendors)).toBe(false);
+    expect(customerSuppliedFromSourceVendor('unknown', vendors)).toBeNull();
+  });
+
+  it('reads the Customer marker with the vendor lists', async () => {
+    mockFrom.mockImplementation(() => {
+      const chain = resultChain({ data: [
+        { id: 'customer', name: 'Customer', is_customer_source: true },
+        { id: 'partner', name: 'Spray Partner', is_customer_source: false },
+      ], error: null, count: 2 } as never);
+      chain.is = () => chain;
+      chain.order = () => chain;
+      chain.range = () => chain;
+      return chain;
+    });
+    const read = await loadActiveJobSourceVendors();
+    expect(read.available).toBe(true);
+    expect(read.vendors).toEqual([
+      { id: 'customer', name: 'Customer', isCustomerSource: true },
+      { id: 'partner', name: 'Spray Partner', isCustomerSource: false },
+    ]);
   });
 
   it('supports vendor sourcing only for an office batch job with a known stock path', () => {
@@ -73,17 +93,6 @@ describe('job sourced-from readiness', () => {
     expect(jobSupportsVendorSourcing(true, true, { available: false, path: null })).toBe(false);
     expect(jobSupportsVendorSourcing(false, true, { available: true, path: 'batch' })).toBe(false);
     expect(jobSupportsVendorSourcing(true, false, { available: true, path: 'batch' })).toBe(false);
-  });
-
-  it('counts a vendor-sourced chemical as non-billable only on a ready batch job', () => {
-    const batch = { available: true, path: 'batch' } as const;
-    const atCompletion = { available: true, path: 'at_completion' } as const;
-    const unknown = { available: false, path: null } as const;
-    expect(isBatchVendorSourcedLine(true, batch, 'vendor-1')).toBe(true);
-    expect(isBatchVendorSourcedLine(true, atCompletion, 'vendor-1')).toBe(false);
-    expect(isBatchVendorSourcedLine(true, unknown, 'vendor-1')).toBe(false);
-    expect(isBatchVendorSourcedLine(false, batch, 'vendor-1')).toBe(false);
-    expect(isJobChemicalNonBillable(true, atCompletion, true, null)).toBe(true);
   });
 
   it('blocks save when office source data could not be read, but leaves disabled/crew paths alone', () => {
@@ -155,11 +164,15 @@ describe('job sourced-from readiness', () => {
 
   it('marks a saved vendor inactive without discarding its ID', async () => {
     mockFrom.mockReturnValue(resultChain({
-      data: [{ id: 'vendor-1', name: 'Old Supplier', deleted_at: '2026-11-01T00:00:00Z' }],
+      data: [
+        { id: 'vendor-1', name: 'Old Supplier', deleted_at: '2026-11-01T00:00:00Z', is_customer_source: false },
+        { id: 'customer', name: 'Customer', deleted_at: null, is_customer_source: true },
+      ],
       error: null,
     }));
-    await expect(loadSavedJobSourceVendors(['vendor-1'])).resolves.toEqual([
-      { id: 'vendor-1', name: 'Old Supplier', inactive: true },
+    await expect(loadSavedJobSourceVendors(['vendor-1', 'customer'])).resolves.toEqual([
+      { id: 'vendor-1', name: 'Old Supplier', inactive: true, isCustomerSource: false },
+      { id: 'customer', name: 'Customer', inactive: false, isCustomerSource: true },
     ]);
   });
 });

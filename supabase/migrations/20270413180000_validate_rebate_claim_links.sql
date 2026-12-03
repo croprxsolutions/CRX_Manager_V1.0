@@ -69,6 +69,7 @@ DECLARE
   v_order_customer uuid;
   v_is_payer boolean;
   v_program_product uuid;
+  v_order_deleted boolean;
 BEGIN
   IF p_idempotency_key IS NULL THEN
     RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: create_rebate_claim requires p_idempotency_key' USING ERRCODE = '22023';
@@ -94,6 +95,15 @@ BEGIN
     AND (p_customer_id IS NULL OR EXISTS (SELECT 1 FROM public.customers WHERE id = p_customer_id))
     AND (p_product_id IS NULL OR EXISTS (SELECT 1 FROM public.products WHERE id = p_product_id))
   THEN
+    -- A deleted order is refused before any payer check, so payer status cannot be inferred from it.
+    IF p_order_id IS NOT NULL THEN
+      SELECT deleted_at IS NOT NULL INTO v_order_deleted FROM public.orders
+      WHERE id = p_order_id FOR SHARE;
+      IF v_order_deleted THEN
+        RAISE EXCEPTION 'REBATE_CLAIM_ORDER_DELETED' USING ERRCODE = '22023';
+      END IF;
+    END IF;
+
     IF p_product_id IS NOT NULL THEN
       SELECT product_id INTO v_program_product FROM public.rebate_programs
       WHERE id = p_program_id FOR SHARE;
@@ -142,7 +152,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc
     WHERE oid = 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)'::regprocedure
-      AND md5(replace(prosrc, chr(13), '')) = '743ef30a8a034bc383e5e21d28edaacc'
+      AND md5(replace(prosrc, chr(13), '')) = 'c128c3058d2c3bbc1716475d0d6ea2d4'
       AND prosecdef AND proowner = 'postgres'::regrole
       AND proconfig = ARRAY['search_path=public, pg_temp']
   ) OR has_function_privilege('anon', 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)', 'EXECUTE')

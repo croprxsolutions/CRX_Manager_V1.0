@@ -13,6 +13,7 @@ DECLARE
   ordinary_order uuid := gen_random_uuid();
   split_order uuid := gen_random_uuid();
   empty_order uuid := gen_random_uuid();
+  deleted_order uuid := gen_random_uuid();
   split_line uuid := gen_random_uuid();
   program uuid := gen_random_uuid();
   actor uuid;
@@ -39,6 +40,8 @@ BEGIN
     (ordinary_order,'INVENTED-REBATE-ORDINARY',primary_farm,'confirmed'),
     (split_order,'INVENTED-REBATE-SPLIT',primary_farm,'confirmed'),
     (empty_order,'INVENTED-REBATE-EMPTY',primary_farm,'confirmed');
+  INSERT INTO public.orders (id,order_number,customer_id,status,deleted_at) VALUES
+    (deleted_order,'INVENTED-REBATE-DELETED',primary_farm,'confirmed',now());
   INSERT INTO public.order_items (id,order_id,product_id,product_name,unit_size,total_units_needed,quantity_remaining)
     VALUES (split_line,split_order,product,'Invented Rebate Product','Gal',2,2);
   INSERT INTO public.order_shares (order_id,customer_id,customer_name,split_percentage,amount_cents) VALUES
@@ -70,7 +73,11 @@ BEGIN
       (split_order,card_payer,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
       (split_order,primary_farm,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
       (split_order,unrelated,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
-      (split_order,line_payer,other_product,'REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH')
+      (split_order,line_payer,other_product,'REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH'),
+      -- A deleted order gives one answer whether or not the customer paid on it (Mason, 2026-12-03).
+      (deleted_order,primary_farm,product,'REBATE_CLAIM_ORDER_DELETED'),
+      (deleted_order,unrelated,product,'REBATE_CLAIM_ORDER_DELETED'),
+      (deleted_order,NULL,product,'REBATE_CLAIM_ORDER_DELETED')
     ) AS cases(order_id,customer_id,product_id,message) LOOP
       rejected_key := gen_random_uuid()::text;
       rejected_keys := array_append(rejected_keys,rejected_key);
@@ -182,6 +189,7 @@ DECLARE
   ord uuid := (ids->>'ord')::uuid;
   program uuid := (ids->>'program')::uuid;
   fresh_key text := gen_random_uuid()::text;
+  deleted_key text := gen_random_uuid()::text;
   replay jsonb;
 BEGIN
   IF NOT EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key=ids->>'replay_key') THEN
@@ -201,9 +209,23 @@ BEGIN
   EXCEPTION WHEN SQLSTATE '22023' THEN
     IF SQLERRM <> 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' THEN RAISE; END IF;
   END;
+  -- After the order is deleted the saved receipt still replays, but a new claim is refused.
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.orders SET deleted_at=now() WHERE id=ord;
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
+  replay := public.create_rebate_claim(program,2,1847,ord,farm,NULL,NULL,ids->>'replay_key');
+  IF replay IS DISTINCT FROM ids->'receipt' THEN RAISE EXCEPTION 'Order deletion altered a committed retry'; END IF;
+  BEGIN
+    PERFORM public.create_rebate_claim(program,2,1847,ord,farm,NULL,NULL,deleted_key);
+    RAISE EXCEPTION 'Claim on a deleted order accepted';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    IF SQLERRM <> 'REBATE_CLAIM_ORDER_DELETED' THEN RAISE; END IF;
+  END;
   RESET ROLE;
   IF (SELECT count(*) FROM public.rebate_claims WHERE program_id=program) <> 1
-    OR EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key=fresh_key) THEN
+    OR EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key IN (fresh_key,deleted_key)) THEN
     RAISE EXCEPTION 'Committed replay changed rows or receipts';
   END IF;
   SET LOCAL session_replication_role = replica;

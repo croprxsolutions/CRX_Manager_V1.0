@@ -7,8 +7,13 @@ const farm = 'BH2 Contact Retry Farm (invented)';
 const contactName = 'Pat Retry (invented)';
 
 test.afterAll(() => {
-  localSql(`DELETE FROM public.customer_contacts WHERE customer_id = '${customerId}';
-    DELETE FROM public.customers WHERE id = '${customerId}';`);
+  // The save logs activity against the customer; lift triggers only for these invented rows, like deleteLocalProducts.
+  localSql(`BEGIN;
+    SET LOCAL session_replication_role = replica;
+    DELETE FROM public.activity_feed WHERE customer_id = '${customerId}';
+    DELETE FROM public.customer_contacts WHERE customer_id = '${customerId}';
+    DELETE FROM public.customers WHERE id = '${customerId}';
+    COMMIT;`);
 });
 
 test('#2973 retrying a failed primary promotion keeps one contact and makes it primary', async ({ page }) => {

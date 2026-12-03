@@ -6,6 +6,7 @@ import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
 import type { YesterdayRecapData } from '../../types';
 import Badge from '../ui/Badge';
+import Button from '../ui/Button';
 import { toSentryError } from '../../lib/sentryError';
 
 export default function YesterdayRecap() {
@@ -15,29 +16,35 @@ export default function YesterdayRecap() {
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState(false);
 
-  useEffect(() => {
-    async function fetchRecap() {
-      try {
-        const { data: recap, error } = await supabase.rpc('get_yesterday_delivery_recap');
-        if (error) {
-          Sentry.captureException(new Error(`Failed to load yesterday recap: ${error.message}`));
-          toast('error', 'Failed to load yesterday recap');
-          setLoading(false);
-          return;
-        }
-        const result = assertRpcResult<YesterdayRecapData>(recap, 'get_yesterday_delivery_recap');
-        setData(result);
-        // Default expanded if there are issues
-        if (result?.summary?.total_with_issues > 0) {
-          setExpanded(true);
-        }
-      } catch (err: unknown) {
-        Sentry.captureException(toSentryError(err), { extra: { context: 'YesterdayRecap.fetchRecap' } });
-        toast('error', err instanceof Error ? err.message : 'Failed to load yesterday recap');
-      } finally {
-        setLoading(false);
+  const [failed, setFailed] = useState(false);
+
+  async function fetchRecap() {
+    setLoading(true);
+    setFailed(false);
+    try {
+      const { data: recap, error } = await supabase.rpc('get_yesterday_delivery_recap');
+      if (error) {
+        Sentry.captureException(new Error(`Failed to load yesterday recap: ${error.message}`));
+        toast('error', 'Failed to load yesterday recap');
+        setFailed(true);
+        return;
       }
+      const result = assertRpcResult<YesterdayRecapData>(recap, 'get_yesterday_delivery_recap');
+      setData(result);
+      // Default expanded if there are issues
+      if (result?.summary?.total_with_issues > 0) {
+        setExpanded(true);
+      }
+    } catch (err: unknown) {
+      setFailed(true);
+      Sentry.captureException(toSentryError(err), { extra: { context: 'YesterdayRecap.fetchRecap' } });
+      toast('error', err instanceof Error ? err.message : 'Failed to load yesterday recap');
+    } finally {
+      setLoading(false);
     }
+  }
+
+  useEffect(() => {
     fetchRecap();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -50,6 +57,16 @@ export default function YesterdayRecap() {
           <div className="w-5 h-5 bg-gray-200 rounded" />
           <div className="h-5 bg-gray-200 rounded w-48" />
         </div>
+      </div>
+    );
+  }
+
+  // A failed read must not look like a quiet day (#2715).
+  if (failed) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-amber-200 shadow-card p-4 text-sm text-amber-900">
+        <span>Yesterday's recap could not load.</span>
+        <Button variant="secondary" onClick={fetchRecap}>Try again</Button>
       </div>
     );
   }

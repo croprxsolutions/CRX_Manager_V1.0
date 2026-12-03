@@ -1,8 +1,12 @@
 -- Rollback for supabase/migrations/20270412110000_whole_item_quantities_followups.sql.
--- Run as one transaction (psql -1). Restores #2675's trigger body (20270313003100), adjust_inventory (20270201140000)
+-- Run as one transaction: psql -1 -f whole-item-followups-reverse.sql (psql only; it sets ON_ERROR_STOP itself,
+-- so a plain psql -f run in autocommit stops at the preflight refusal with nothing changed). Restores #2675's trigger body (20270313003100), adjust_inventory (20270201140000)
 -- and _manual_inventory_add_replay_impl_20261015 (20261102200000), drops the four follow-up triggers and the helper.
 -- Refuses unless the three bodies are exactly the follow-up's, so it cannot overwrite later work or run twice.
 -- #2675's quote, order and delivery triggers stay in place.
+
+-- Stop at the first error however psql is called, so a refused preflight never lets later statements run (#2864).
+\set ON_ERROR_STOP on
 
 SET LOCAL lock_timeout = '5s';
 

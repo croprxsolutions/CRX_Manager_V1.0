@@ -101,6 +101,61 @@ describe('pending pin storage', () => {
     await outcome;
   });
 
+  it('keeps a newer sign-in pending save when an old tab handles a late sign-out (#2624)', async () => {
+    vi.resetModules();
+    const oldTab = await import('./fieldMarkerPending');
+    await oldTab.syncPendingMarkerSession(auth('crew-a'));
+    await syncPendingMarkerSession(null);
+    await syncPendingMarkerSession(auth('crew-a', sessionB));
+    await reservePendingMarker('crew-a', placement);
+    expect(await oldTab.syncPendingMarkerSession(null)).toBe(true);
+    expect(await readPendingMarker('crew-a', placement.field_id)).toEqual(placement);
+    await oldTab.syncPendingMarkerSession(auth('crew-a', sessionB));
+    expect(await oldTab.readPendingMarker('crew-a', placement.field_id)).toEqual(placement);
+  });
+
+  it('leaves another tab’s pending save alone when a tab that never signed in sees a sign-out', async () => {
+    await reservePendingMarker('crew-a', placement);
+    vi.resetModules();
+    const freshTab = await import('./fieldMarkerPending');
+    expect(await freshTab.syncPendingMarkerSession(null)).toBe(true);
+    expect(await readPendingMarker('crew-a', placement.field_id)).toEqual(placement);
+  });
+
+  it('keeps a newer sign-out pending when an old tab signs out before its clear finishes', async () => {
+    vi.resetModules();
+    const oldTab = await import('./fieldMarkerPending');
+    await oldTab.syncPendingMarkerSession(auth('crew-a'));
+    await syncPendingMarkerSession(null);
+    await syncPendingMarkerSession(auth('crew-a', sessionB));
+    await reservePendingMarker('crew-a', placement);
+    const device = globalThis.indexedDB;
+    vi.stubGlobal('indexedDB', undefined);
+    expect(await syncPendingMarkerSession(null)).toBe(false);
+    vi.stubGlobal('indexedDB', device);
+    await oldTab.syncPendingMarkerSession(null);
+    vi.resetModules();
+    const reloaded = await import('./fieldMarkerPending');
+    await reloaded.syncPendingMarkerSession(auth('crew-a', sessionB));
+    expect(await reloaded.readPendingMarker('crew-a', placement.field_id)).toBeNull();
+  });
+
+  it('still clears the ended sign-in when its sign-out is handled late (#2624)', async () => {
+    vi.resetModules();
+    const oldTab = await import('./fieldMarkerPending');
+    await oldTab.syncPendingMarkerSession(auth('crew-a'));
+    await reservePendingMarker('crew-a', placement);
+    await oldTab.syncPendingMarkerSession(null);
+    await expect(readPendingMarker('crew-a', placement.field_id)).rejects.toThrow();
+  });
+
+  it('never re-adds a resumed save another tab finished or discarded (#2623)', async () => {
+    expect(await reservePendingMarker('crew-a', placement, true)).toBeNull();
+    expect(await readPendingMarker('crew-a', placement.field_id)).toBeNull();
+    await reservePendingMarker('crew-a', placement);
+    expect(await reservePendingMarker('crew-a', placement, true)).toEqual(placement);
+  });
+
   it('clears an earlier session when the same person signs in again', async () => {
     await reservePendingMarker('crew-a', placement);
     await syncPendingMarkerSession(auth('crew-a', sessionB));

@@ -26,12 +26,13 @@ function draftReadUnavailable(read: FieldMarkerState | undefined) {
 }
 
 export default function CrewFieldMarkerMap({ fields, actorId, jobByField, office, placementAllowed = true, refreshKey, active = true, onFieldClick, onMapLoad }: CrewFieldMarkerMapProps) {
-  const { forField, refresh, revokeField, forgetDeletedMarker } = useFieldMarkers(actorId, fields.map((field) => field.id), refreshKey, active);
+  const { forField, refresh, revokeField, forgetDeletedMarker, applyEditedMarker } = useFieldMarkers(actorId, fields.map((field) => field.id), refreshKey, active);
   const editor = useFieldMarkerEditor(actorId, office, forField, refresh, {
     placementAllowed,
     scope: (fieldId) => fields.some((field) => field.id === fieldId) ? jobByField.get(fieldId) : undefined,
     onAccessDenied: revokeField,
     onDeleted: forgetDeletedMarker,
+    onEdited: applyEditedMarker,
   });
   const [filter, setFilter] = useState('');
   const [markerMapReady, setMarkerMapReady] = useState(false);

@@ -306,9 +306,9 @@ function FieldSetupPage() {
   const canManageObstacles = profile?.role === 'admin' || profile?.role === 'sales_rep';
   const markerPlacementAllowed = canManageObstacles && canEnterObstacleMode(isBoundaryDrawing) && !adoptCsbMode && !saving && !measuring;
   const markerField = id && !isNew && field.id === id ? { id, name: field.field_name || 'this field' } : null;
-  const { forField, refresh: refreshMarkers, revokeField, forgetDeletedMarker } = useFieldMarkers(profile?.id, markerField ? [markerField.id] : []);
+  const { forField, refresh: refreshMarkers, revokeField, forgetDeletedMarker, applyEditedMarker } = useFieldMarkers(profile?.id, markerField ? [markerField.id] : []);
   const editor = useFieldMarkerEditor(profile?.id ?? '', canManageObstacles, forField, refreshMarkers,
-    { scope: `${profile?.id ?? ''}:${id ?? ''}`, placementAllowed: markerPlacementAllowed, onAccessDenied: revokeField, onDeleted: forgetDeletedMarker });
+    { scope: `${profile?.id ?? ''}:${id ?? ''}`, placementAllowed: markerPlacementAllowed, onAccessDenied: revokeField, onDeleted: forgetDeletedMarker, onEdited: applyEditedMarker });
   const read = forField(id ?? '');
   const markersReady = read.status === 'complete';
   const visibleMarkers = markerFilter ? read.markers.filter((marker) => marker.kind === markerFilter) : read.markers;
@@ -1279,6 +1279,7 @@ function FieldSetupPage() {
                   value={field.customer_id || ''}
                   selectedLabel={ownerName}
                   onSelect={(c) => {
+                    if (c?.id !== field.customer_id) setDuplicateWarning('');
                     update('customer_id', c?.id ?? '');
                     setOwnerName(c?.farm_name ?? '');
                     checkDuplicate(field.field_name || '', c?.id ?? '');

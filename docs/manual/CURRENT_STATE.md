@@ -8,119 +8,13 @@ ships or quarterly, whichever comes first.
 
 **Payment dates (#1179, applied 2026-10-31):** `20261029160200_chicago_payment_business_date.sql` sets omitted payment dates from the Chicago business date and preserves retry intent; existing payment/prepay season assignment for explicitly backdated payments remains unchanged. See [the payment audit](../audits/2026-10-28-chicago-payment-date.md) for evidence and release limits.
 
-## Current state at a glance (2026-10-19; migration ledger and registry lines 2026-10-20)
+## Current state at a glance (2026-10-19; the migration ledger line points to the header stamp)
 
-- **Effective ordering high-water: `20261020210000_blend_ticket_pricing_guards`**
-  (ledger version `20261021040052`, UTC; applied live 2026-10-21 04:00 UTC (11:00 PM Central, 2026-10-20) for
-  PR #982 under the autonomous-landing rule; read-only ledger read 2026-10-21 04:01 UTC: 1040 rows;
-  migration-history row 958). Before it, `20261019235000_bind_delivery_order_void_replay_receipts_batch3b`
-  (ledger `20261021024020`, applied 2026-10-21 02:40 UTC for PR #967 on Mason's in-chat owner approval, row 957),
-  `20261019230000_cost_margin_admin_only_screens_step2` (ledger
-  `20261020193610`, applied 2026-10-20 19:36 UTC, carried by PR #976 merged as `2c448ce4e`, row 956),
-  `20261019220000_start_and_complete_delivery` (ledger
-  `20261020022222`, PR #964), `20261019200000_bind_delivery_job_replay_receipts_batch3a` (ledger
-  `20261019205246`, PR #954) and `20261019010000_cost_margin_admin_only_rpc_leaks`
-  (ledger `20261019182757`, applied 2026-10-19 18:27 UTC, PR #957 merged as `8124ae21c`, row 953). Before those, `20261016140000_bind_stock_replay_receipts_batch2` (ledger
-  `20261019010324`, applied 2026-10-19 01:03 UTC, PR #951 merged as `d51d67c0b`, row 952), `20261016060000_bind_money_replay_receipts_batch1`
-  (ledger `20261016121253`, applied 2026-10-16 12:12 UTC, PR #942 merged as `982bc0dda`, row 951), `20261016030000_staff_photo_buckets_private` (ledger
-  `20261016051944`, applied 2026-10-16 05:19 UTC, PR #947 merged as `5851eb514`, row 950),
-  `20261015230000_staff_photo_storage_access`
-  (ledger `20261015210630`, applied 2026-10-15 21:06 UTC, PR #929 merged as `cd7b796a4`), `20261015200000_quotes_rep_own_name` (ledger
-  `20261015193420`, applied 2026-10-15 19:34 UTC, PR #938 merged as `1673d5b58`), `20261015130000_orders_blend_tickets_rep_own_name` (ledger `20261015163041`,
-  applied 2026-10-15 16:30 UTC, PR #933 merged as `b2203fd82`),
-  `20261014220000_rup_register_admin_only` (ledger `20261015135505`, applied 2026-10-15
-  13:55 UTC, PR #927 merged as `dd2bda843`) and `20261014210000_order_invoices_rep_own_name` (ledger
-  `20261015080515`, applied 08:05 UTC from PR #928, merged as `7cd781f77`). Before those,
-  `20261014150000_products_tier_price_cent_scale` (ledger `20261014150257`, applied 2026-10-14 from
-  PR #910, merged as `729f9fa2d`), and the same morning: `20261013220000_reps_work_any_customer` (ledger `20261014131450`, applied from PR #907, which
-  merged as `395bdcd9a`), which replaced `20261010120000_cap_delivery_invoice_at_delivered` (ledger
-  `20261012234633`, applied 2026-10-12 from PR #889). Nothing from PR #889 or PR #907 is left
-  unapplied. The effective ordering high-water is the
-  newest applied row's effective stamp: its authored 14-digit name stamp, or, for a row registered
-  under a bare name, a stamp synthesized from its ledger version. It is what the migration ordering
-  guard compares, so a new migration must sort above it. Re-read live before numbering one; this
-  line goes stale on the next apply. The full boundary history is in
-  `docs/reference/migration-history.md`.
-- **Applied since 2026-09-20 (authored name → ledger version):** `20260914100100_next_invoice_number_year_chicago`
-  (`20260921141423`), `20260914100200_commission_history_report_replay_guard` (`20260921141451`),
-  `20260914100300_refuse_stale_commission_payment_recipient` (`20260921141740`),
-  `20260914100400_enforce_commission_payment_business_date` (`20260921141901`),
-  `20260914100500_commission_dates_follow_chicago_business_day` (`20260922015509`),
-  `20260914100600_latest_commission_recipient_label` (`20260922020038`),
-  `20260914100700_customer_document_bytes_server_only` (`20260926163005`),
-  `20260914100800_bind_transfer_invoice_intent` (`20260927060531`),
-  `20260914100900_repair_commission_history_label_snapshots` (`20260928025520`, applied from PR
-  #832's branch checkout; #832 was later replaced by the field-season delivery PR),
-  `20260914101000_field_app_invoice_cross_season_edit_guard` (`20261002201451`),
-  `20260914101100_preserve_unchanged_source_invoice_dates` (`20261002201523`),
-  `20260914101200_refuse_generic_field_invoice_creation` (`20261002201542`), and
-  `20260914101300_finish_generic_field_invoice_cutover` (`20261002201609`); the last four applied
-  from PR #871's checkout. Then `20260921180000_soft_delete_customer_document_rpc`
-  (`20261002230949`, PR #800) and `20261006200000_refuse_field_invoice_through_order_rpcs`
-  (`20261007114554`, PR #885). Then, from PR #889 (2026-10-10 UTC):
-  `20261007150000_record_deliveries_billed_outside_crx` (`20261010014555`),
-  `20261007150050_lock_soft_deleted_orders` (`20261010014642`) and
-  `20261007150100_mark_spring_2026_deliveries_billed_in_chem_man` (`20261010043006`); then, from PR #889
-  (2026-10-12 UTC), `20261007150200_release_reservations_of_deleted_spring_orders` (`20261012234157`)
-  and `20261010120000_cap_delivery_invoice_at_delivered` (`20261012234633`). Then, from PR #907
-  (2026-10-14 UTC), `20261013220000_reps_work_any_customer` (`20261014131450`); then, from PR #910
-  (merged as `729f9fa2d`; 2026-10-14 UTC), `20261014150000_products_tier_price_cent_scale`
-  (`20261014150257`); then, from PR #928 (merged as `7cd781f77`; 2026-10-15 UTC),
-  `20261014210000_order_invoices_rep_own_name` (`20261015080515`); then, from PR #927 (merged as
-  `dd2bda843`; 2026-10-15 UTC), `20261014220000_rup_register_admin_only` (`20261015135505`); then,
-  from PR #933 (merged as `b2203fd82`; 2026-10-15 UTC),
-  `20261015130000_orders_blend_tickets_rep_own_name` (`20261015163041`); then, from PR #938 (merged
-  as `1673d5b58`; 2026-10-15 UTC), `20261015200000_quotes_rep_own_name` (`20261015193420`); then, from
-  PR #929 (merged as `cd7b796a4`; 2026-10-15 UTC), `20261015230000_staff_photo_storage_access`
-  (`20261015210630`); then, from PR #947 (merged as `5851eb514`; 2026-10-16 UTC),
-  `20261016030000_staff_photo_buckets_private` (`20261016051944`); then, from PR #942 (merged as
-  `982bc0dda`; 2026-10-16 UTC), `20261016060000_bind_money_replay_receipts_batch1` (`20261016121253`); then, from
-  PR #951 (merged as `d51d67c0b`; 2026-10-19 UTC), `20261016140000_bind_stock_replay_receipts_batch2` (`20261019010324`); then, from PR #957 (merged as `8124ae21c`;
-  2026-10-19 UTC), `20261019010000_cost_margin_admin_only_rpc_leaks` (`20261019182757`); then, from PR #954 (merged
-  as `9dbc953c3`; 2026-10-19 UTC), `20261019200000_bind_delivery_job_replay_receipts_batch3a` (`20261019205246`); then,
-  from PR #964 (merged as `b0cd83b0a`; 2026-10-20 UTC), `20261019220000_start_and_complete_delivery`
-  (`20261020022222`); then, carried by PR #976 (merged as `2c448ce4e`; 2026-10-20 UTC; screens in PR #965),
-  `20261019230000_cost_margin_admin_only_screens_step2` (`20261020193610`); then, from PR #967 (head `ed2bd8733`;
-  applied before its merge, 2026-10-21 UTC), `20261019235000_bind_delivery_order_void_replay_receipts_batch3b`
-  (`20261021024020`); then, from PR #982 (head `4a392f1ab`; applied before its merge, which landed as `948f238ad`,
-  2026-10-21 UTC), `20261020210000_blend_ticket_pricing_guards` (`20261021040052`).
-- **Nothing from the commission cohort is parked on `main` any more.** The whole cohort
-  `20260914100100`..`20260914100900` is live. (Until 2026-09-27 evening, `20260914100900` was the
-  one file written but not applied.) The four field-season migrations `20260914101000`..`20260914101300`
-  applied live on 2026-10-02; see "Field-season delivery" below.
+- **Effective ordering high-water:** not stated here, because it changes on every live apply. The latest live ledger row is in the "Last verified" stamp at the top of this file, and the timestamped ledger reads and boundary history are in `docs/reference/migration-history.md`. The high-water is the newest applied row's effective stamp: its authored 14-digit name stamp, or, for a row registered under a bare name, a stamp synthesized from its ledger version. The migration ordering guard compares against it, so a new migration must sort above it. Re-read the live ledger before numbering one.
 - **Read ordering from the authored NAME, not from `version`.** The two diverge: the ledger
   `version` is the apply-time stamp. `.claude/schema-registry.json`'s `migrations_high_water` holds
   a **version**, so a "greater than high-water" rule compared against it silently skips files.
-- **Schema registry:** `.claude/schema-registry.json` was regenerated from live on 2026-10-14 17:28 UTC
-  on PR #921, after `20261014150000`; on 2026-10-15 it was brought to live by delta (the applied names
-  `20261014210000_order_invoices_rep_own_name`, `20261014220000_rup_register_admin_only` and
-  `20261015130000_orders_blend_tickets_rep_own_name`, `20261015200000_quotes_rep_own_name` and
-  `20261015230000_staff_photo_storage_access`, and on 2026-10-16 `20261016030000_staff_photo_buckets_private`
-  and `20261016060000_bind_money_replay_receipts_batch1`, and on 2026-10-19 `20261016140000_bind_stock_replay_receipts_batch2`,
-  with `migrations_high_water` `20261019010324`;
-  those migrations changed function bodies, grants, RLS and storage policies, bucket flags, one index and
-  four triggers, none of which the
-  registry tracks). PR #954 then brought it to `migrations_high_water` `20261019205246`, listing
-  `20261019010000_cost_margin_admin_only_rpc_leaks` and `20261019200000_bind_delivery_job_replay_receipts_batch3a`.
-  On 2026-10-20 it was refreshed to `migrations_high_water` `20261020193610`, adding
-  `20261019220000_start_and_complete_delivery` (ledger `20261020022222`) and
-  `20261019230000_cost_margin_admin_only_screens_step2` (ledger `20261020193610`). Live hashes of the
-  sequences, generated columns, CHECK constraints and column lists matched the previous input exactly, so
-  only `generated_at`, the high-water and the applied-name list changed (both migrations changed function bodies and grants only).
-  On 2026-10-20 (Central) it was brought to `migrations_high_water` `20261021024020` by delta, adding
-  `20261019235000_bind_delivery_order_void_replay_receipts_batch3b`, which changed function bodies, grants and one
-  trigger function only, none of which the registry tracks.
-  On 2026-10-21 (~20:50 UTC) it was regenerated from live introspection (all six queries) to
-  `migrations_high_water` `20261021204100`, adding `20261020210000_blend_ticket_pricing_guards`,
-  `20261021030000_void_order_governed_split_draft_claims`, `20261021050000_from_scratch_invoices_charge_lines_only`
-  and `20261021070000_blend_invoice_approval_binding`; `below_cost_approvals.operation` now lists
-  `create_invoice_from_blend_ticket`, and the section counts are unchanged (38 status lists, 120 parsed checks).
-  On 2026-10-22 (~16:05 UTC) it was regenerated from live introspection (all six queries) to
-  `migrations_high_water` `20261022155943`, adding `20261021150000_split_invoice_cross_customer_lineage`,
-  `20261021155000_split_payer_return_credit` (PR #1010, with its new `return_credit_customer_claims` table)
-  and `20261022020000_blend_invoice_binding_lows` (PR #1020, function body only). At 16:52 UTC it was
-  regenerated again (all six queries) to `migrations_high_water` `20261022163441`, adding only
-  `20261022021000_order_invoice_refuses_field_split` (PR #1006, function bodies only).
+- **Schema registry:** `.claude/schema-registry.json` carries its own `migrations_high_water` (a ledger **version**, not an authored name) and `generated_at`; refresh it with `regen-schema-registry` after schema changes. Its per-apply refresh history is in `docs/reference/migration-history.md`.
 - **Customer documents:** the `customer-document-files` Edge Function went live as v1 on
   2026-09-22 UTC, the Documents tab that calls it merged in PR #764 (2026-09-23 UTC, the evening
   of 2026-09-22 Chicago), and migration
@@ -131,156 +25,17 @@ ships or quarterly, whichever comes first.
   `20260921180000_soft_delete_customer_document_rpc` applied live 2026-10-02 (PR #800), the page
   change shipped in PR #875, and a test rep's Remove was verified on the live site 2026-10-04.
 - **Open pull requests:** run `gh pr list --state open` — any list written here goes stale within
-  hours. #800 (above) merged 2026-10-02 after its migration applied live.
+  hours.
 
-## Migration and rollout record (condensed, point-in-time)
+## Migration and rollout record
 
-Every figure here was true when observed and is kept because this page is its only plain-English
-home. Per-migration pins, proofs and postflight live in `docs/reference/migration-history.md` and
-`docs/manual/KNOWN_ISSUES.md`; those win on any conflict.
+Per-migration pins, proofs and postflight live in `docs/reference/migration-history.md` and `docs/manual/KNOWN_ISSUES.md`; those win on any conflict. The September-to-October 2026 rollout narrative that used to sit here (commission-history cohort, hold-receipt binding, return-credit and PR #535 chains, field-season delivery applies, backlog queue) is in git history of this file and in those two files.
 
-**How the ordering boundary moved (September 2026).** `refuse_null_job_field_acres` (authored
-`20260904185900`, PR #606) applied 2026-09-05 under a bare ledger name with no 14-digit prefix
-(ledger `20260905185938`), so a name-ordered query could not see it; the ordering guard synthesizes
-`<version>_<name>` for such a row. History row 916 records the mismatch and was reconciled on
-2026-09-07. The boundary then moved to `20260906120000_preview_field_app_season_follows_invoice_date`
-(ledger `20260908045843`, 2026-09-08), `20260908120000_close_pr535_live_gaps` (row 923, ledger
-`20260909023300`, 2026-09-08), `20260908130000_bind_create_inventory_hold_receipt_to_intent`
-(row 927, ledger `20260915033227`, 2026-09-15, PR #691), `20260911120000_bind_adjust_inventory_receipt_to_intent`
-(row 930, ledger `20260920052149`, 2026-09-20; landed on `main` by PR #739 — #664, which first
-carried the file, closed unmerged — and the `20260908140000_number_generators_year_chicago` six-generator year fix for issue #617 applied
-just before it under `20260920051333`), `20260914100400` (2026-09-21), `20260914100600`
-(2026-09-22), `20260914100700` (2026-09-26), `20260914100800` (2026-09-27) and `20260914100900`
-(2026-09-27 evening, ledger `20260928025520`). Counters such as row counts and `max(version)`
-move with every apply by any lane; a stale count is expected drift, not evidence of a problem.
-
-**The 2026-09-14 commission cohort.** The set was restamped together on 2026-09-05 and again on
-2026-09-14 (from `20260905200000`..`20260905210000`) to sort above newly applied rows, preserving
-its order; `20260905200500` was superseded before apply and is not a file. In order the files:
-move the invoice-number year to Chicago time; harden commission snapshot replay; refuse a payment
-batch whose recipient went stale before posting; enforce an America/Chicago payout business date;
-make commission source dates follow the Chicago business day (`20260914100500`, which drains old
-writers, replaces both commission helpers and all four source-document writers in one transaction,
-and uses a transaction-local marker plus three owner-only compatibility triggers so a cached
-pre-cutover body is refused and retried); and make balance-report recipient labels follow the
-latest earned-state observation at the requested cutoff, including paid-only rows. `100100`
-through `100600` are applied, and so is the transfer intent wrapper that followed them,
-`20260914100800_bind_transfer_invoice_intent` (formerly `20260908130800`; applied 2026-09-27, ledger
-`20260927060531`). The last one, parked until it applied live the evening of 2026-09-27 (ledger
-`20260928025520`):
-- `20260914100900_repair_commission_history_label_snapshots` (renumbered from `20260905020100`, and
-  briefly `20260908130900` on PR #638's closed branch) appends corrected labels for 34 un-settled
-  opening commission snapshots. It is last on purpose: it refuses to run once any commission payment
-  has been posted, and running last means that refusal stops nothing else. Post-apply read-only
-  checks: 34 `revised` correction rows appended to `commission_earned_state_ledger` (35 -> 69 rows);
-  the latest labels hold 0 `[Unknown customer]` and 0 UUID-shaped source numbers; the 35
-  commissions and 8 commission payments unchanged, none posted, 0 settlement events. Pins and the
-  recorder checks are in history row 915.
-
-**`20260908130000` hold-receipt binding (applied 2026-09-15).** Applied with Mason's explicit
-in-chat approval and a fresh CLEAN `gpt-5.6-sol`/high apply proof. Post-apply checks confirmed the
-authenticated-only SECURITY DEFINER wrapper, the private impl with no client EXECUTE, and the
-enabled `guard_create_inventory_hold_insert_20260913` trigger. The exposure look-back (run
-2026-09-15) found every hold ever created was made by staff who are active admins today; it cannot show whether the NULL `p_force` path or the inactive-profile path was ever
-used, because `p_force` is not stored and profile state is read as of today. The related
-manual-hold same-key race is `RESOLVED 2026-09-15` in `docs/manual/KNOWN_ISSUES.md`; the
-pre-apply preflight detail is history row 927.
-
-**A merge is not an apply.** `main` can lag production and production can lag `main`: F06
-(`20260903150000_job_chemicals_persist_driver`, PR #582) sat merged-but-unapplied until it applied
-under `20260903153402`. Confirm each against live separately, and any migration whose safety
-argument rests on "the live body equals the last committed body" must verify against live. Live
-`save_job` is one overload at body md5 `8acf34542105a90212ddb0a5e7c5d272`, the body of
-`20260904185900_refuse_null_job_field_acres` (it replaced F06's `18d08d5f40aea91fe13ac3e5a686c549`).
-
-**Disk-vs-live file gaps are closed.** PR #535 (merged 2026-09-08) restored its six already-live
-`20260831*` files; PR #592 (2026-09-08) restored `20260903150100_ledger_backed_commission_history`
-and `20260903230000_commission_report_snapshot_contract`; PR #599 (2026-09-11, `791bc3d86`) put
-`20260904180000_invoice_season_follows_invoice_date` on `main`.
-
-**Earlier applies still worth knowing:**
-- **F2 number-generator gate** — applied, ledger `20260904023121`; the F2 entry in `KNOWN_ISSUES.md`
-  carries the eight-generator security/grant matrix.
-- **Commission history is live from the first complete post-cutover Chicago day.**
-  `20260903150100_ledger_backed_commission_history` applied 2026-09-03 (ledger `20260903202611`),
-  after a first candidate was rejected for backdating mutable current state. It adds
-  `commission_payments.voided_at`/`voided_by`, `commissions.cancelled_at` plus immutable
-  `cancelled_amount_cents`, one immutable cutover record, an append-only earned-state ledger, and a
-  signed posted/voided settlement ledger. Reports read only those immutable events, including
-  paid-only negative balances after a later cancellation or soft delete. The cutover is
-  `2026-09-03T20:26:11.402245Z`, so the first supported Chicago date is `2026-09-04`; earlier dates
-  (and the partial apply day) fail closed. Reports shows the recipient balance summary and the
-  payment-by-payment detail, capping future-ending presets at Chicago-today. New and revised
-  commissions must carry an `order_date`; payouts reject negative items or a payment date before the
-  order date. Zero-dollar commissions stay settleable and count as pending until a signed post
-  event exists. Postflight recorded the expected opening events and no settlement events.
-- **PR #535 gauntlet chain** — six migrations applied 2026-09-03 (`20260831160000`,
-  `…161000`, `…162000`, `…212415`, `…233000`, `…235900`). `update_vendor_bill` is a single
-  9-argument overload accepting `p_confirm_po_overage`/`p_po_overage_reason`; the cycle-count
-  revision guard (`CYCLE_COUNT_ITEM_REPARENT_FORBIDDEN`) is live, and the frontend half merged as
-  `914a6d36a`, so `src/pages/CycleCounts.tsx` always sends `p_expected_item_revision`. That is what
-  made row 923 safe to apply.
-- **PR #361 return-credit chain** — all six (`20260827041000`..`20260827041500`) applied 2026-09-01
-  in order with Mason's approval, each behind a migration-apply-guard proof and verified by
-  read-only live query. The temporary `aa_crx_block_return_credit_during_cogs_cutover` barrier was
-  removed by the last file, so return-credit issuance is open. Per Mason's 2026-08-26 decision an
-  issued return credit uses the season of the current America/Chicago business date, so prior
-  year-end summaries never restate (a late return can show negative usage in the current season).
-  Production then had zero credited returns and zero credit memos. The rejected `20260827223000`
-  ledger-order trigger was never part of the chain and remains unapplied.
-- **Section 9 remediation** — `20260826221000_bind_section9_ap_receiving_intent_and_month_dashboard`
-  and `20260826222000_correct_ap_aging_due_date_buckets` applied 2026-09-01. `get_ap_aging` is one
-  overload taking `p_as_of_date` with the five-bucket due-date contract; `get_ap_dashboard_summary`
-  takes `p_idempotency_key` and keys on `due_date`.
-- **Draw-down chain** — all four migrations applied 2026-08-24; the rollout record is in
-  `docs/reference/migration-history.md`. **Booking draws are RESUMED:** Mason released the pause in
-  chat on 2026-08-25 (`docs/manual/DECISION_LOG.md`, 2026-08-25). No end-to-end production draw had
-  been observed at release; Mason resumed knowing that. Do not re-impose the pause on that gap
-  alone — only on new evidence of an actual defect.
-- **`20260820120000` save-job chemical-unit invariant** (history row 891) applied 2026-08-25
-  (ledger `20260825142708`); any document still calling it parked is out of date.
-- **CRX-SEC-1 `20260813080000_lock_quote_versions_writes_to_rpc`** (row 886) applied 2026-08-16
-  (ledger `20260816174353`). `quote_versions` has one policy, `qversions_select`; `authenticated`
-  holds SELECT plus MAINTAIN and `anon` holds MAINTAIN only (MAINTAIN reads and writes no rows), so
-  browser roles cannot write it; `metabase_ro` holds SELECT but has no policy, so it reads zero rows. The assertion-only `20260813070000_pin_return_idempotency_helper_contract`
-  keeps `check_idempotency_intent` a single `postgres`-owned SECURITY DEFINER overload with no
-  anon/authenticated/service_role EXECUTE.
-- **Wave A** — six drafts `20260813010000`..`20260813060000` are PARKED under
-  `scripts/.staging-migrations/`, NOT applied, and must be restamped above the then-current
-  high-water before any governed apply (sha256 pins: history rows 872–877).
-- **2026-08-10** — `20260810183629_reconcile_pending_commission_snapshots` (ledger `20260810235207`)
-  had been applied with no file in git; it was recovered byte-for-byte from the ledger and is on
-  `main` as `20260810235207_reconcile_pending_commission_snapshots.sql`. Three whole-cent migrations (rows 868–870) applied with Mason's approval; a 2026-08-19
-  re-check found 8 validated `*_whole_cents_chk` constraints and 4 deferred columns
-  (`DECISION_LOG.md`). No live row was modified; CodeRabbit's "use bigint cents" finding on PR #354
-  was closed won't-fix with a hard guard substituted
-  (`docs/audits/2026-08-10-order-profit-bigint-cents-evaluation.md`).
-- **2026-08-09** — the five foundation-ultra-review migrations (rows 857–861,
-  `20260809170500`..`20260809170900`) applied; `20260809170900` applied against a finding
-  `KNOWN_ISSUES.md` had recorded as blocking (full account there), and the commented-out
-  fractional-cent repair inside `20260809170800` was not run.
-- **Team Board delegation** — `20260809130108` and `20260810010308` are live, the rollback-only
-  chain smoke reached exact `SMOKE_PASS_ROLLBACK` (2026-08-11 closeout), and the frontend merged in
-  PR #351. See "Recent production deployments" below.
-- **2026-08-07** — `20260807215532_profile_role_lock_covers_insert` and
-  `20260807220323_log_customer_fact_rpc` applied; Section 4 bulk-order-import hardening is live (see
-  the 2026-08-05 deployment entry below).
+**A merge is not an apply.** Merged to `staging` is not released to `main`, and neither is applied live. Only the ledger records in `docs/reference/migration-history.md` show what is live; confirm each against live separately. Any migration whose safety argument rests on "the live body equals the last committed body" must verify against live.
 
 ## Open-PR landing queue
 
-The 2026-09-11 backlog plan (`docs/plans/2026-09-11-open-pr-backlog-plan.md`) and its queue are
-finished; its guard-policy window ran to 2026-09-25. Of its rows, #599, #630, #646 and #650 merged; #624, #626,
-#634, #635, #638, #647, #449 and #544 closed (#635 was replaced by the merged #764, and #544 by
-issue #747). #605, #612 and #631 closed unmerged on 2026-09-30 (Chicago time) in Mason's triage. Its follow-up about locked
-pending-request dialogs lives in `docs/manual/KNOWN_ISSUES.md`, and the staff recovery steps are in
-`docs/workflows/INVENTORY_RULES.md`. For the live list, run `gh pr list --state open`.
-
-**Field-season delivery (applied live 2026-10-02).** All four applied live 2026-10-02 from PR #871's checkout, in stamp order: `20260914101000` (ledger `20261002201451`, with Mason's chat yes and his Windows Hello approval), `20260914101100` (`20261002201523`), `20260914101200` (`20261002201542`) and `20260914101300` (`20261002201609`, after the quiet-database check returned no rows). Post-apply read-only checks are in `docs/reference/migration-history.md` (top capture). The rest of this paragraph is kept as history. The Oct-1 filed-season guard ships as four migrations,
-`20260914101000`..`20260914101300` (rows 931–934 in `docs/reference/migration-history.md`), all
-LOCAL CANDIDATES, not applied, carried by the open field-season delivery PR (branch `claude/field-season-delivery-lap<N>-<date>`, the latest in the #793 → #828 → #829 → #832 → #837 → … line; a fresh PR replaces it whenever `main` moves, because the CodeRabbit lifecycle gate pins head and base; historical — since 2026-10-19 that gate is legacy, so update the PR's branch instead of replacing it). They apply only after
-`20260914100900` (that precondition is now met: it applied live 2026-09-27 evening, ledger
-`20260928025520`), in ascending stamp order, with `101000` and `101100` in one window; see the
-APPLY-WINDOW and COMMISSION-FIRST rules in that file. Owner rollout decision (Mason, 2026-09-28): these four land after 2026-10-01. `20260914101000` is classified access-change, which the apply tool refuses for every session until Mason approves that exact file with Windows Hello (owner-approval route, PR #845). **Order changed by Mason on 2026-09-30:** the delivery PR merges FIRST (its app changes are backward-compatible: a client-side filed-season date guard and plain-English error mapping, using only existing columns). The four migrations then apply from the owner-approval PR's checkout once main is merged into it. The landing gate needs the migration committed at the HEAD of an open, Sol-cleared PR with green checks (CodeRabbit approval was also required until 2026-10-19), not the PR that introduced it; `20260914100900` was applied the same way. After this PR merges, no PR adding a new migration may merge or apply before `20260914101300` is live.
+The 2026-09-11 backlog plan (`docs/plans/2026-09-11-open-pr-backlog-plan.md`) and its queue are finished. For the live list, run `gh pr list --state open`. Staff recovery steps for locked pending-request dialogs are in `docs/workflows/INVENTORY_RULES.md`; the follow-up is in `docs/manual/KNOWN_ISSUES.md`.
 
 ## Recent production deployments
 
@@ -418,43 +173,7 @@ APPLY-WINDOW and COMMISSION-FIRST rules in that file. Owner rollout decision (Ma
   `admin_update_profile`, called with the requesting admin's own login. Not yet done: a live Create User
   through Settings on v25 — Mason deferred it on 2026-10-23; the existing test accounts predate v25 and
   cannot prove it.
-- **2026-10-14 (sales reps work with any customer):** migration
-  `20261013220000_reps_work_any_customer` applied 13:14:50 UTC on Mason’s in-chat approval
-  (ledger `20261014131450`); PR #907 merged as `395bdcd9a` at 13:16 UTC (production deploys from
-  `main`); the `customer-document-files` Edge Function was redeployed as v2 at 13:54 UTC on his yes
-  (ACTIVE; signed-out calls refused), so the live function now admits reps to every customer's documents.
-  Not yet done: a signed-in rep click-through on the live site (goals doc, Goal 2).
-- **2026-09-22 → 2026-09-26 (customer documents served only through the server):** the
-  `customer-document-files` Edge Function was deployed live as v1 on 2026-09-22 UTC with Mason's
-  in-chat approval (ACTIVE; signed-out calls refused; preflight answers the production origin); the
-  Documents tab that calls it merged in PR #764 (`d0be12d53`, 2026-09-23 UTC, the evening of 2026-09-22 Chicago); and migration
-  `20260914100700_customer_document_bytes_server_only` applied 2026-09-26 (ledger
-  `20260926163005`). See "Current state at a glance" above.
 
-- **2026-08-11 verification (Team Board delegation fully live and deployed):** Team Board delegation is live across two migrations. `20260809130108_team_note_completion_rpc_and_assignment_notify` added the governed completion RPC — which admits the creator, current assignee, or an active admin — plus the assignment trigger that notifies active assignees and avoids self-notifications. Review then found the trigger lacked an active-actor gate, closed by `20260810010308_active_team_note_assignment_actor` (authored as `20260809154649`), which requires an active profile in both the `tnotes_insert` policy and the trigger itself. The full rollback-only chain passed against live with exact `SMOKE_PASS_ROLLBACK`, covering assignee completion, outsider and inactive-actor denials, replay/mismatch behavior, assignment notifications, and grants. The schema registry was then refreshed through the live high-water of that day, `20260810235207`. The UI caller and notification deep-link changes were carried by PR #351 (merge commit `8dcb82fb`), and closeout PR #372 merged as `261d10bd`; Vercel reported the production deployment successful and `/team-board` returned HTTP 200 with the app shell.
-
-- **2026-08-05:** Section 4 bulk-order-import lifecycle hardening is live through `20260806023048_surface_bulk_import_inventory_warnings`. The import RPC creates confirmed orders only, reserves inventory through the normal prebook/ledger model, returns canonical Net Position warnings, records order activity, binds retries to the original actor/payload, rejects non-finite values, locks Product cost into one bigint-cent immutable snapshot, keeps line profit whole-cent, and creates commissions from trigger-canonical stored profit. Live catalog and grants, an active-sales-rep rollback smoke with false caller cost, fractional lines, changed-intent replay, and forced shortage, zero fixture residue, all 21 invariant predicates, and a genuine schema-registry refresh passed.
-
-- **2026-07-30:** AP period-close boundary hardening is live via `20260731001654_ap_period_close_boundary_hardening`. `record_vendor_payment`, `void_vendor_payment`, and `void_vendor_bill` now serialize with close using the established date semantics. Authenticated users have SELECT-only access to `accounting_periods`; close/reopen remain the governed mutation path. Sol-high review, six concurrency schedules, live catalog proof, rollback smoke, and zero-remnant checks passed. This is AP-only; 26 other live period-check callers remain outside the protocol.
-
-- **2026-07-30:** Quote and Customer optimistic concurrency is live via `20260730235031_quote_customer_row_version_guard` (submitted as `20260730201230`). Whole-record saves, version snapshots, restores, and conversion reject stale tokens under the parent lock; browser roles cannot write Quote/Customer child collections directly. Postflight catalog/ACL checks, four rollback-only behavior chains, zero-residue checks, and all 21 live invariant predicates passed. PR #290 deployed the compatible frontend first; cached pre-migration bundles fail closed until refreshed, and no rollout toggle is required.
-
-- **2026-07-30:** Accounting-period close write serialization is live via `20260730114102_vendor_bill_period_close_lock`. The post-apply catalog, ACL, and whole-month-constraint checks passed; the rollback-only business chain reached its expected `SMOKE_PASS_ROLLBACK` terminal. Residual hardening remains: direct authenticated-admin writes to `accounting_periods`, existing vendor-bill completeness at close, and the broader non-vendor-bill writer race.
-
-- **2026-07-30:** Same-key accounting-period-close defense-in-depth follow-up is live via `20260730124308_close_accounting_period_idempotency_recheck`. The post-month-lock recheck is structurally asserted; the current helper's first key-only transaction advisory lock supplies behavioral same-key serialization. Sol mutation testing removed the later block and the current behavioral proof still passed. Live catalog proof and fixed-date delivery rollback smoke passed. Independent all-20 sweep: 7 raw/7 allowlisted/0 new rows across 5 predicates.
-
-- **2026-07-30:** Accounting-period date math is explicitly time-zone-independent via `20260730140808_accounting_period_immutable_date_math`. It changed no business rows; live proof found one validated two-cast constraint, 9 valid period rows, and the close RPC's owner/security/search-path/ACL/lock/replay contract intact.
-
-- **2026-07-30:** Validation-only postflight `20260730174628_vendor_bill_month_lock_helper_acl_postflight` is live exactly once at the 930-row ledger high-water (authored as `20260730170743`, then B7-renamed). It adds no schema or business data: it verifies the month-lock helper is uniquely `postgres`-owned, SECURITY INVOKER, on `search_path=public, pg_temp`, and executable by `postgres` alone; API roles are denied. The three governed callers must be unique `postgres`-owned SECURITY DEFINER routines. The network-isolated replay now covers 12 pre-candidate migrations plus 4 candidates (16 total) and rejects temporary untrusted-owner and custom-EXECUTE-grantee mutations before clean replay.
-
-- **2026-07-28:** `process-document` Edge Function deployed v20 → v21 from merged PR #268
-  (`7c096444`). Re-verified live 2026-07-29 by read-only `list_edge_functions`: version **21**,
-  status `ACTIVE`, `verify_jwt=true`, and the deployed bundle read back with
-  `VISION_OCR_TOTAL_TIMEOUT_MS = 120_000` and a shared `AbortSignal.timeout`. The production **boot**
-  path returned HTTP 200 for `https://croprxsolutions.app` — that is a reachability check only and
-  says nothing about CORS, since no preflight was issued and no
-  `Access-Control-Allow-*` response headers were captured. **The signed-in document-upload/OCR path still needs one real-app
-  smoke test** — that is the outstanding item, not the deploy itself.
 
 ## 1. Reality check
 
@@ -502,46 +221,7 @@ immediately — re-run before relying on them.
 | negative inventory | 19 rows | `inventory.quantity_available < 0` — owner re-base pending (unchanged since 2026-07-18) |
 | backup_snapshots | 878 rows | cumulative across the weekly in-DB snapshot runs; was 723 on 2026-08-09 |
 
-> **Whole-cent money re-measure, read-only live 2026-08-18 — the historical
-> sub-cent debt is nearly cleared.** Counting rows where the stored `numeric`
-> value differs from itself rounded to two decimals (all five columns below are
-> `numeric` with `numeric_precision` and `numeric_scale` both NULL — genuinely
-> unconstrained, so this test is real and not vacuously satisfied by a column
-> scale): `order_items.total_price` **0**, `order_items.profit` **0**,
-> `commissions.commission_amount` **0**, `commissions.order_profit` **0**. Only
-> `quotes.total_cost` still holds **2** sub-cent rows. This supersedes the
-> 2026-08-10 figures still quoted in `docs/manual/KNOWN_ISSUES.md`
-> (35 `order_items.total_price` + 2 `quotes.total_cost` + 3 + 3 `commissions`
-> = 43 dirty **column-values**, summed across four columns rather than four
-> disjoint row sets — the two `commissions` counts are 3/35 each and may be the
-> same 3 rows, so distinct dirty rows were 40–43) and the older 46 + 3 = 49
-> figure, which is a column-value sum in the same way. Note which term survived:
-> the 2 `quotes.total_cost` rows are exactly the ones that did **not** clear.
->
-> **Two of these zeros are enforced; two are only measured.** `order_items`
-> carries validated whole-cent CHECK constraints on both columns
-> (`order_items_total_price_whole_cents_chk`, `order_items_profit_whole_cents_chk`,
-> both `convalidated = true`), so those zeros cannot regress. `commissions` has
-> **no** whole-cent constraint on either `commission_amount` or `order_profit`
-> — its only money CHECK is `chk_commission_amount (commission_amount >= 0)` —
-> and `quotes` has whole-cent CHECKs on `total_price`/`total_profit` but **none
-> on `total_cost`**. So the commission zeros are today's measurement, not an
-> invariant, and nothing stops a future write from reintroducing sub-cent values
-> there. **What cleared the commission rows is established:**
-> `reconcile_pending_commission_snapshots` (ledger version `20260810235207`,
-> applied live 2026-08-10 with Mason's approval) rounded `order_profit` to whole
-> cents and recomputed `commission_amount` across exactly 11 pending rows. A first
-> draft of this paragraph named `20260812115238_repair_historical_order_line_cents`
-> as the only money-moving migration in the window and called the commission change
-> unexplained; both were wrong, and the retraction with the full attribution is in
-> `docs/manual/KNOWN_ISSUES.md`. `20260812115238` did move money — it rewrote order
-> lines, and the canonical `trg_recalc_order_totals` trigger refreshed the order
-> headers with them — but it never touches `commissions` directly.
-
-> **Correction:** the 2026-07-13 snapshot reported jobs = 104 and deliveries = 0;
-> the 2026-07-16 live read shows jobs = 4 and deliveries = 106. The two columns
-> appear to have been transposed in the earlier snapshot (or usage shifted
-> job→delivery in between) — trust the fresher numbers.
+> **Whole-cent money (read-only live re-measure 2026-08-18):** the historical sub-cent rows are cleared except 2 in `quotes.total_cost`. `order_items` has validated whole-cent CHECKs; `commissions` and `quotes.total_cost` have none, so those zeros are a measurement, not an invariant. Attribution and the retractions are in `docs/manual/KNOWN_ISSUES.md`.
 
 Note: `payments` and `blend_tickets` reading zero does not mean those features
 are broken — it means the business hasn't routed real transactions through
@@ -615,7 +295,7 @@ PR #875) and was verified on the live site 2026-10-04.
 
 - **Production URL:** `https://croprxsolutions.app`
 - **Supabase project:** `rhyzpcqhnizqbxphqdkr`
-- **Deploy model:** a **merge to `main`** deploys production on Vercel
+- **Deploy model:** a **merge to `main`** (only `release/next` and `hotfix/<name>` PRs; feature PRs merge into `staging` first) deploys production on Vercel
   automatically — there is no separate deploy step. Since the `protect-main`
   ruleset landed (2026-07-14) nobody can push to `main` directly. Landing
   follows the protected path in `AGENTS.md` and `.claude/commands/ship.md`:

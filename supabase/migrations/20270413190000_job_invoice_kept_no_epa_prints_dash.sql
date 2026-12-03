@@ -59,11 +59,11 @@ BEGIN
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_fill) IS DISTINCT FROM 'b874d36678293c157e9d739b6db6c86f' THEN
     RAISE EXCEPTION 'JOB_KEPT_NO_EPA_PREFLIGHT: the line EPA fill body is not the reviewed one (20261207113000)';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid IN (v_transfer, v_fill)
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid IN (v_transfer, v_fill, to_regprocedure('public._capture_invoice_line_rup()'))
               AND NOT COALESCE(p.prosecdef AND p.proowner = 'postgres'::regrole
                        AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
                        AND p.proacl = ARRAY['postgres=X/postgres']::aclitem[], false)) THEN
-    RAISE EXCEPTION 'JOB_KEPT_NO_EPA_PREFLIGHT: an owner, setting or grant of the transfer or line fill is not the reviewed one';
+    RAISE EXCEPTION 'JOB_KEPT_NO_EPA_PREFLIGHT: an owner, setting or grant of the transfer, line fill or restricted-use capture is not the reviewed one';
   END IF;
   IF to_regclass('public.job_product_epa') IS NULL OR to_regprocedure('public._epa_norm(text)') IS NULL
      OR to_regprocedure('public._job_kept_epa(uuid,uuid)') IS NULL THEN

@@ -37,7 +37,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc
     WHERE oid = to_regprocedure('public.notify_mentioned_users_in_comment()')
-      AND md5(replace(prosrc, chr(13), '')) = 'cfb4f0ef135dd6d3cc632a38c2db270c'
+      AND md5(replace(prosrc, chr(13), '')) = 'f0729e24e90eb66a2d8ea724510c0460'
       AND proconfig = ARRAY['search_path=public, pg_temp']
       AND prosecdef AND proowner = 'postgres'::regrole
   ) OR NOT EXISTS (
@@ -57,7 +57,7 @@ BEGIN
     WHERE t.tgrelid = 'public.team_note_comments'::regclass AND t.tgname = 'log_comment_changes'
       AND t.tgfoid = to_regprocedure('public.log_comment_activity()')
       AND t.tgenabled = 'O' AND t.tgtype = 29 AND t.tgattr::text = '' AND t.tgqual IS NULL
-      AND md5(replace(p.prosrc, chr(13), '')) = 'bafde03cb085e527caa406eb29ef6efc'
+      AND md5(replace(p.prosrc, chr(13), '')) = 'dd58390a700cfadf4aa7f4e66aff1a06'
   ) OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_index AS i
     JOIN pg_catalog.pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]

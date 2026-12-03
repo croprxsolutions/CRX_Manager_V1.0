@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270415150000_require_active_team_workload_caller.sql` (SQL sha256: `8afb871fbefd1674db850781b03b6bade0169cafc692d37fedab6422ee8f6f9d`) requires an active profile to read the Team Board workload summary (#2962) and sends mention alerts for new recipients on comment edits (#2961).
+**LOCAL CANDIDATE — NOT APPLIED.** `20270415150000_require_active_team_workload_caller.sql` (SQL sha256: `c07f291c1f09ccc74d207923211233d2bad15a89e18934f2cd8cb869c56eb9c9`) requires an active profile to read the Team Board workload summary (#2962) and sends mention alerts for new recipients on comment edits (#2961).
 
 Active callers keep the existing workload fields and Chicago date calculations. `get_team_workload()` denies calls without a user JWT for an active profile, including bare `service_role` calls, even though its execute grants are preserved. The workload check in `scripts/smoke/prove-ki18-batch2-chicago-boards-real-schema.mjs:348` must run with an active user's JWT subject, which the script currently sets in its session helper.
 

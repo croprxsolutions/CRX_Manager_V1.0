@@ -144,7 +144,7 @@ export default function TeamBoard() {
     // PR-07 follow-up: dropped creator + assignee FK embeds; resolved via
     // profile_public_view post-fetch (see lookup below).
     // Paged: one read stops at the server's 1,000-row cap and would cut off the oldest open tasks (#2959).
-    const { data: notesData, error: notesError } = await fetchAllRows<TeamNote & { id: string }>((from, to) => pageWithList(supabase
+    const { data: notesData, error: notesError } = await fetchAllRows((from, to) => pageWithList(supabase
       .from('team_notes')
       .select('*', { count: 'exact' })
       .is('deleted_at', null)

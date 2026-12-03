@@ -191,6 +191,33 @@ describe('DeliveryDetail edit: the driver choice (Mason 2026-11-23: the office m
   });
 });
 
+describe('DeliveryDetail edit: cleared fields and a stale form (#2922, #2923)', () => {
+  it('sends the delivery version the form opened with, and no clear when nothing was emptied', async () => {
+    tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), updated_at: '2026-12-01T10:00:00.123456+00:00' }];
+    await editAndSave();
+    await waitFor(() => expect(editCalls()).toHaveLength(1));
+    const args = editCalls()[0][1] as Record<string, unknown>;
+    expect(args.p_expected_updated_at).toBe('2026-12-01T10:00:00.123456+00:00');
+    expect(args).not.toHaveProperty('p_clear_fields');
+  });
+
+  it('choosing "Use farm address" and emptying the notes asks the server to clear both', async () => {
+    tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), delivery_address_id: 'addr-1' }];
+    tables.data.customer_addresses = [{ id: 'addr-1', customer_id: 'cust-1', label: 'Shop', address_line: '1 Road', city: 'Town', state: 'IA' }];
+    render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    const farm = await screen.findByRole('option', { name: /Use farm address/ });
+    fireEvent.change(farm.closest('select')!, { target: { value: '' } });
+    fireEvent.change(screen.getByPlaceholderText(/Special instructions/), { target: { value: '' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(editCalls()).toHaveLength(1));
+    const args = editCalls()[0][1] as Record<string, unknown>;
+    expect(args.p_clear_fields).toEqual(['address', 'notes']);
+    expect(args.p_delivery_address_id).toBeUndefined();
+    expect(args.p_delivery_notes).toBeUndefined();
+  });
+});
+
 describe('DeliveryDetail edit: a driver taken while the form is open (Sol r2 HIGH 1)', () => {
   it('saving the form after Take Delivery keeps the driver just taken', async () => {
     tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), assigned_driver: null }];

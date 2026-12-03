@@ -201,6 +201,8 @@ export default function DeliveryDetail() {
   const [editing, setEditing] = useState(false);
   const [editDriver, setEditDriver] = useState('');
   const [editDriverAtOpen, setEditDriverAtOpen] = useState('');
+  // The delivery as the form opened it: the server refuses a save when the delivery changed since (#2923).
+  const [editOpenedWith, setEditOpenedWith] = useState<Pick<Delivery, 'updated_at' | 'delivery_address_id' | 'scheduled_time' | 'delivery_window_start' | 'delivery_window_end' | 'delivery_notes'> | null>(null);
   const [editDate, setEditDate] = useState('');
   const [editTime, setEditTime] = useState('');
   const [editWindowStart, setEditWindowStart] = useState('');
@@ -759,6 +761,7 @@ export default function DeliveryDetail() {
     const openSeq = fetchSeqRef.current;
     setEditDriver(delivery.assigned_driver || '');
     setEditDriverAtOpen(delivery.assigned_driver || '');
+    setEditOpenedWith(delivery);
     clearUnconfirmedRef.current = false;
     setEditDate(delivery.scheduled_date);
     setEditTime(delivery.scheduled_time || '');
@@ -916,6 +919,8 @@ export default function DeliveryDetail() {
       p_priority: editPriority,
       p_items: itemsPayload,
       ...clearDriverArg(editDriver, editDriverAtOpen),
+      ...clearFieldsArg(editOpenedWith, { address: editAddress, time: editTime, windowStart: editWindowStart, windowEnd: editWindowEnd, notes: editNotes }),
+      p_expected_updated_at: editOpenedWith?.updated_at,
     };
     // One key per delivery and exact edit: an exact retry reuses it, a different edit gets its own.
     const editScope = fingerprintIntentPayload([editArgs]);
@@ -3253,7 +3258,7 @@ type EditDeliveryResult = { brand_lines_dropped?: { old_delivery_item_id: string
 
 // Refusals that mean the form showed an older delivery (driver changed, or the delivery started).
 function isStaleEditFormError(error: { message?: string }): boolean {
-  return /^(DRIVER_CHANGED|DRIVER_CLEAR_STARTED|Cannot edit delivery items once delivery is in progress)\b/.test(error.message ?? '');
+  return /^(DRIVER_CHANGED|DELIVERY_CHANGED|DRIVER_CLEAR_STARTED|Cannot edit delivery items once delivery is in progress)\b/.test(error.message ?? '');
 }
 
 // Send a driver only when the user changed it: an untouched list keeps whatever driver the delivery has now,
@@ -3265,6 +3270,22 @@ function pickedDriverArg(chosen: string, atOpen: string, clearUnconfirmed: boole
 
 function clearDriverArg(chosen: string, atOpen: string): { p_clear_driver?: true; p_expected_driver?: string } {
   return !chosen && atOpen ? { p_clear_driver: true, p_expected_driver: atOpen } : {};
+}
+
+// The server keeps a field it is not given, so a field the form opened with and now left empty is cleared by name
+// (20270416080000): "Use farm address", and an emptied time, window or notes (#2922).
+function clearFieldsArg(
+  opened: { delivery_address_id: string | null; scheduled_time: string | null; delivery_window_start: string | null; delivery_window_end: string | null; delivery_notes: string | null } | null,
+  now: { address: string; time: string; windowStart: string; windowEnd: string; notes: string },
+): { p_clear_fields?: string[] } {
+  if (!opened) return {};
+  const fields = [
+    opened.delivery_address_id && !now.address ? 'address' : '',
+    opened.scheduled_time && !now.time ? 'time' : '',
+    (opened.delivery_window_start || opened.delivery_window_end) && !now.windowStart && !now.windowEnd ? 'window' : '',
+    opened.delivery_notes && !now.notes ? 'notes' : '',
+  ].filter(Boolean);
+  return fields.length > 0 ? { p_clear_fields: fields } : {};
 }
 
 /** The edit's line items: sent only for a scheduled delivery. */

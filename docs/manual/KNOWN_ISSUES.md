@@ -1,6 +1,6 @@
 # Known Issues — what is open today
 
-**Last verified:** 2026-12-02 for the live ledger only (latest live row `20261128193152`); KI-30 EPA numbers 2026-11-09; other evidence retains its stated dates. Triage 2026-11-22: see changelog.d.
+**Last verified:** 2026-12-03 for the live ledger only (latest live row `20261203142516`); KI-30 EPA numbers 2026-11-09; other evidence retains its stated dates. Triage 2026-11-22: see changelog.d.
 
 **WP-PM-3 local candidate source review: 2026-11-02.** WP-PM-3 (`20261103100000_product_active_guard`) was applied live 2026-11-02; KI-89–KI-91 closed 2026-11-08 and KI-92 closed 2026-11-10 (see the closed list).
 
@@ -92,7 +92,7 @@ Each item's full entry is in its area section below. "Severity unsure" marks a r
 
 ### KI-190 — Partial Order commits a booking's current terms, not the ones the rep reviewed
 
-> **Re-checked 2026-12-02: PARTIAL.** Live: PR #2318 (`20270225100000_partial_order_checks_booking_version`, applied live 2026-11-28, ledger `20261128173920`) makes Partial Order send `p_expected_row_version` to `draw_down_quote`, and PR #2645 (`20270309090000_job_draw_bumps_booking_version`, applied live 2026-11-28) makes job draws move the booking version. Not live: PR #2764 and migration `20270319120000_order_draw_change_bumps_booking_version` (staging only, not applied), which cover the remaining order draw and change cases. Close this entry once #2764 is released and applied live and those cases are proved.
+> **Re-checked 2026-12-02: PARTIAL.** Live: PR #2318 (`20270225100000_partial_order_checks_booking_version`, applied live 2026-11-28, ledger `20261128173920`) makes Partial Order send `p_expected_row_version` to `draw_down_quote`, and PR #2645 (`20270309090000_job_draw_bumps_booking_version`, applied live 2026-11-28) makes job draws move the booking version. PR #2764's migration `20270319120000_order_draw_change_bumps_booking_version` was applied live 2026-12-03 (v0.2.2, ledger `20261203125923`); it covers the remaining order draw and change cases. Close this entry once those cases are proved on live.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · HIGH · Taha (to 2026-12-15) · plan W1-09 · #2181.
 

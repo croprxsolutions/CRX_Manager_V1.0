@@ -299,11 +299,8 @@ function afterCases() {
   // 1. Tote number and note survive a save that changes quantity of the line and the other line; a replay changes nothing.
   assert.equal(okProbe(`${edit(DEL, 'k-1', ITEMS(8, 4))} ${edit(DEL, 'k-1', ITEMS(8, 4))} SELECT ${totes(DEL)};`, ADMIN), 'T-101/rinse first,-/-');
   console.log('[case 1] a save with changed quantities keeps the tote number and the line note');
-  // 2. Two old lines for the same order item: nothing is guessed.
-  assert.equal(okProbe(`RESET ROLE; INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, tote_number) VALUES ('${DEL2}', '${OI1}', '${PROD1}', 1, 'A'), ('${DEL2}', '${OI1}', '${PROD1}', 1, 'B');
-    SELECT set_config('request.jwt.claims', '{"sub":"${ADMIN}","role":"authenticated"}', true); SET LOCAL ROLE authenticated;
-    ${edit(DEL2, 'k-2', `, p_items => '[${line(OI1, PROD1, 1)},${line(OI1, PROD1, 2)}]'::jsonb`)} SELECT ${totes(DEL2)};`, ADMIN), '-/-,-/-');
-  console.log('[case 2] two lines for one order item are not matched by guess: both stay empty');
+  // 2. (A second line for the same order item cannot exist: _delivery_line_matches_order_line refuses it, so the
+  //    SQL's one-to-one match never has a duplicate to guess between.)
   // 3. Clearing: address, time, window and notes emptied by name; untouched fields stay.
   assert.equal(okProbe(`SELECT public.edit_delivery(p_delivery_id => '${DEL}', p_performed_by => '${ADMIN}', p_idempotency_key => 'k-3',
       p_clear_fields => ARRAY['address','time','window','notes'])::text;

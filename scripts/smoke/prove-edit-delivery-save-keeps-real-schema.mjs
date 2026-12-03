@@ -275,10 +275,10 @@ function seed() {
   raw(`UPDATE public.profiles SET role = 'admin', is_active = true WHERE id = '${ADMIN}';
     INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${CUST}', '[PROVER] Keeps Farm', true);
     INSERT INTO public.customer_addresses (id, customer_id, label, address_line, city, state) VALUES ('${ADDR}', '${CUST}', 'Shop', '1 Road', 'Town', 'IA');
-    INSERT INTO public.products (id, product_name, sku, product_form) VALUES ('${PROD1}', '[PROVER] Prod One', 'KEEPS-1', 'liquid'), ('${PROD2}', '[PROVER] Prod Two', 'KEEPS-2', 'liquid');
+    INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit) VALUES ('${PROD1}', '[PROVER] Prod One', 'KEEPS-1', 'liquid', 'Gal'), ('${PROD2}', '[PROVER] Prod Two', 'KEEPS-2', 'liquid', 'Gal');
     INSERT INTO public.orders (id, order_number, customer_id, status) VALUES ('${ORD}', 'KEEPS-O1', '${CUST}', 'confirmed');
-    INSERT INTO public.order_items (id, order_id, product_id, product_name, quantity, quantity_remaining, unit_price) VALUES
-      ('${OI1}', '${ORD}', '${PROD1}', 'Prod One', 20, 20, 1), ('${OI2}', '${ORD}', '${PROD2}', 'Prod Two', 20, 20, 1);
+    INSERT INTO public.order_items (id, order_id, product_id, product_name, total_units_needed, quantity_remaining) VALUES
+      ('${OI1}', '${ORD}', '${PROD1}', 'Prod One', 20, 20), ('${OI2}', '${ORD}', '${PROD2}', 'Prod Two', 20, 20);
     INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date, scheduled_time, delivery_window_start, delivery_window_end, delivery_address_id, delivery_notes) VALUES
       ('${DEL}', 'KEEPS-D1', '${ORD}', '${CUST}', '${ADMIN}', 'scheduled', false, current_date, '08:00', '08:00', '10:00', '${ADDR}', 'gate code 1'),
       ('${DEL2}', 'KEEPS-D2', '${ORD}', '${CUST}', '${ADMIN}', 'scheduled', false, current_date, NULL, NULL, NULL, NULL, NULL);

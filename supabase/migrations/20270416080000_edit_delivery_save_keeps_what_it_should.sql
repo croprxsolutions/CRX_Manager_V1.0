@@ -15,7 +15,7 @@
 --   p_expected_updated_at timestamptz  the delivery's updated_at when the form opened. Under the delivery row lock, a
 --                                      different current value refuses the whole save (DELIVERY_CHANGED, 40001).
 --   Lines: when the line list is re-created, a line keeps its tote number and note when exactly one old and one new line
---   share order item, product and unit size (quantity may change); otherwise they stay empty, never guessed.
+--   share order item and product (quantity may change); otherwise they stay empty, never guessed.
 --   The replay fingerprint gains the two new values only when set. A request without them behaves exactly as before.
 --   A new argument list means a new signature: the 14-argument wrapper is dropped and the 16-argument one created in the
 --   same transaction, with the same grants (authenticated and service_role).
@@ -29,7 +29,7 @@
 -- idempotency-body-check: exempt -- the wrapper checks the key (check_idempotency_intent) and the impl records it;
 --   the wrapper only rewrites the stored result and binds the receipt, as the 20270226163000 wrapper did.
 --
--- ORDERING: after 20270226163000. Not re-runnable (preflight refuses). Postflight pins the new body md5 09764c38796ef92c4afd240971d27bc7.
+-- ORDERING: after 20270226163000. Not re-runnable (preflight refuses). Postflight pins the new body md5 348093e862211f4d0eb27dd05a07ba02.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -181,21 +181,20 @@ BEGIN
     p_performed_by, p_idempotency_key);
   PERFORM set_config('crx.delivery_brand_edit', '', true);
   -- 20270416080000: the body re-creates every line without its tote number or note. A line keeps both when exactly one
-  -- old and one new line share its order item, product and unit size (the quantity may have changed); otherwise they
-  -- are left empty, never guessed.
+  -- old and one new line share its order item and product (the quantity or unit may have changed); otherwise they are
+  -- left empty, never guessed.
   IF v_replay IS NULL AND (v_result ->> 'items_changed')::boolean IS TRUE THEN
     UPDATE public.delivery_items n
        SET tote_number = o.tote_number, notes = o.notes
       FROM (SELECT (x ->> 'order_item_id')::uuid AS order_item_id, (x ->> 'product_id')::uuid AS product_id,
-                   x ->> 'unit_size' AS unit_size, x ->> 'tote_number' AS tote_number, x ->> 'notes' AS notes,
-                   count(*) OVER (PARTITION BY x ->> 'order_item_id', x ->> 'product_id', x ->> 'unit_size') AS same_old
+                   x ->> 'tote_number' AS tote_number, x ->> 'notes' AS notes,
+                   count(*) OVER (PARTITION BY x ->> 'order_item_id', x ->> 'product_id') AS same_old
               FROM jsonb_array_elements(v_old_lines) x) o
      WHERE n.delivery_id = p_delivery_id AND o.same_old = 1 AND (o.tote_number IS NOT NULL OR o.notes IS NOT NULL)
        AND n.order_item_id IS NOT DISTINCT FROM o.order_item_id AND n.product_id = o.product_id
-       AND n.unit_size IS NOT DISTINCT FROM o.unit_size
        AND (SELECT count(*) FROM public.delivery_items m
              WHERE m.delivery_id = p_delivery_id AND m.order_item_id IS NOT DISTINCT FROM o.order_item_id
-               AND m.product_id = o.product_id AND m.unit_size IS NOT DISTINCT FROM o.unit_size) = 1;
+               AND m.product_id = o.product_id) = 1;
   END IF;
   -- 20270416080000: clear the fields the form emptied (the body keeps a field it is not given).
   IF v_replay IS NULL AND COALESCE(cardinality(p_clear_fields), 0) > 0 THEN
@@ -314,7 +313,7 @@ DECLARE
 BEGIN
   IF v_oid IS NULL
      OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'edit_delivery') <> 1
-     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '09764c38796ef92c4afd240971d27bc7'
+     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '348093e862211f4d0eb27dd05a07ba02'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[] THEN
     RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_POSTFLIGHT: edit_delivery is not one reviewed SECURITY DEFINER signature';

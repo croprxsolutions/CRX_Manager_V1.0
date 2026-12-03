@@ -891,7 +891,7 @@ export default function DeliveryDetail() {
 
     const isScheduled = delivery.status === 'scheduled';
     const activeEditItems = editItems.filter((i) => i.quantity > 0);
-    const problem = editSaveProblem(isScheduled, activeEditItems, delivery, { windowStart: editWindowStart, windowEnd: editWindowEnd });
+    const problem = editSaveProblem(isScheduled, activeEditItems, { windowStart: editWindowStart, windowEnd: editWindowEnd });
     if (problem) {
       toast('error', problem);
       return;
@@ -3267,15 +3267,14 @@ function clearDriverArg(chosen: string, atOpen: string): { p_clear_driver?: true
 }
 
 /** Why an edit cannot be saved yet, or null. A scheduled delivery keeps at least one line; a window is a pair, so
- *  emptying one end of an existing window cannot be saved as "keep the other" (#2922). */
+ *  a window needs both ends or neither (emptying one end cannot be saved as "keep the other", #2922). */
 function editSaveProblem(
   isScheduled: boolean,
   active: { product_name: string; unit_size?: string | null; quantity: number }[],
-  opened: { delivery_window_start: string | null; delivery_window_end: string | null },
   now: { windowStart: string; windowEnd: string },
 ): string | null {
   if (isScheduled && active.length === 0) return 'Delivery must have at least one item. Cancel the delivery instead.';
-  if (!now.windowStart !== !now.windowEnd && (opened.delivery_window_start || opened.delivery_window_end)) {
+  if (!now.windowStart !== !now.windowEnd) {
     return 'Set both delivery window times, or clear both.';
   }
   const fraction = active.map((i) => wholeItemMessage(i.product_name, i.unit_size || '', i.quantity)).find(Boolean);

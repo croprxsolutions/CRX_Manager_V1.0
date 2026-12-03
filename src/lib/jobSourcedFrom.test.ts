@@ -104,30 +104,44 @@ describe('job sourced-from readiness', () => {
     expect(jobSupportsVendorSourcing(true, false, { available: true, path: 'batch' })).toBe(false);
   });
 
+  it('lets a batch job without vendor lines save when only the vendor list failed', () => {
+    expect(sourceReadBlocksJobSave(true, true, {
+      isNew: false,
+      chemicalSourcesAvailable: true,
+      stockPath: { available: true, path: 'batch' },
+      vendorListAvailable: false,
+      hasSourceVendorLine: false,
+    })).toBe(false);
+  });
+
   it('blocks save when office source data could not be read, but leaves disabled/crew paths alone', () => {
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: false,
       chemicalSourcesAvailable: false,
       stockPath: { available: true, path: 'batch' },
       vendorListAvailable: false,
+      hasSourceVendorLine: true,
     })).toBe(true);
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: false,
       chemicalSourcesAvailable: true,
       stockPath: { available: true, path: 'batch' },
       vendorListAvailable: true,
+      hasSourceVendorLine: true,
     })).toBe(false);
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: false,
       chemicalSourcesAvailable: true,
       stockPath: { available: true, path: 'batch' },
       vendorListAvailable: false,
+      hasSourceVendorLine: true,
     })).toBe(true);
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: false,
       chemicalSourcesAvailable: false,
       stockPath: { available: true, path: 'at_completion' },
       vendorListAvailable: false,
+      hasSourceVendorLine: true,
     })).toBe(false);
     // Existing job, path unknown, saved sources unread: saving would send null vendors.
     expect(sourceReadBlocksJobSave(true, true, {
@@ -135,30 +149,35 @@ describe('job sourced-from readiness', () => {
       chemicalSourcesAvailable: false,
       stockPath: { available: false, path: null },
       vendorListAvailable: false,
+      hasSourceVendorLine: true,
     })).toBe(true);
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: false,
       chemicalSourcesAvailable: true,
       stockPath: { available: false, path: null },
       vendorListAvailable: false,
+      hasSourceVendorLine: true,
     })).toBe(false);
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: true,
       chemicalSourcesAvailable: false,
       stockPath: { available: false, path: null },
       vendorListAvailable: false,
+      hasSourceVendorLine: true,
     })).toBe(true);
     expect(sourceReadBlocksJobSave(false, true, {
       isNew: true,
       chemicalSourcesAvailable: false,
       stockPath: { available: false, path: null },
       vendorListAvailable: false,
+      hasSourceVendorLine: true,
     })).toBe(false);
     expect(sourceReadBlocksJobSave(true, false, {
       isNew: true,
       chemicalSourcesAvailable: false,
       stockPath: { available: false, path: null },
       vendorListAvailable: false,
+      hasSourceVendorLine: true,
     })).toBe(false);
   });
 

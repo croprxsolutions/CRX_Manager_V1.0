@@ -100,6 +100,8 @@ export function sourceReadBlocksJobSave(
     chemicalSourcesAvailable: boolean;
     stockPath: JobStockPathRead;
     vendorListAvailable: boolean;
+    /** Any current line has a source vendor; without one an unread vendor list changes nothing. */
+    hasSourceVendorLine: boolean;
   },
 ): boolean {
   if (!featureReady || !isOffice) return false;
@@ -108,7 +110,8 @@ export function sourceReadBlocksJobSave(
   // A new job needs its path; any other job must not save without its saved sources,
   // because the payload would send source_vendor_id: null and wipe them.
   if (!reads.stockPath.available && reads.isNew) return true;
-  return !reads.chemicalSourcesAvailable || (reads.stockPath.available && !reads.vendorListAvailable);
+  return !reads.chemicalSourcesAvailable
+    || (reads.stockPath.available && !reads.vendorListAvailable && reads.hasSourceVendorLine);
 }
 
 const unavailableStockPath: JobStockPathRead = { available: false, path: null };

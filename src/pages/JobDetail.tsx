@@ -3252,6 +3252,7 @@ export default function JobDetail() {
       chemicalSourcesAvailable: chemicalSourceDataAvailable,
       stockPath: jobStockPath,
       vendorListAvailable: sourceVendorsAvailable,
+      hasSourceVendorLine: chemRows.some((row) => Boolean(row.source_vendor_id)),
     })) {
       toast('error', 'The job sourcing details could not be loaded. Nothing was saved. Reload the job before saving again.');
       return;
@@ -3447,6 +3448,7 @@ export default function JobDetail() {
       chemicalSourcesAvailable: chemicalSourceDataAvailable,
       stockPath: jobStockPath,
       vendorListAvailable: sourceVendorsAvailable,
+      hasSourceVendorLine: chemRows.some((row) => Boolean(row.source_vendor_id)),
     })) {
       toast('error', 'The job sourcing details could not be loaded. Nothing was saved. Reload the job before saving again.');
       return;

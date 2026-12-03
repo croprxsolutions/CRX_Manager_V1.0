@@ -1901,17 +1901,20 @@ export function solProofMissReason(proofs, { headSha, prCommits = new Set(), now
   }
   const atHead = eligible.filter((d) => shaOf(d) === head);
   // The newest dated review speaks for the head: a fresh failed review outranks an older clean one.
-  // An undated review is described only when no dated one exists.
+  // A review with no readable time, or one dated in the future, is described only when no
+  // properly dated one exists. On a tie, a failed review speaks first, whatever the load order.
   const time = (d) => Date.parse(typeof d.timestamp === "string" ? d.timestamp : "");
+  const isFailed = (d) => ["blockers", "has-blockers", "needs-work", "findings"].includes(d.verdict);
   const candidates = atHead.length ? atHead : eligible;
-  const dated = candidates.filter((d) => Number.isFinite(time(d))).sort((a, b) => time(b) - time(a));
+  const dated = candidates.filter((d) => Number.isFinite(time(d)) && time(d) <= nowMs)
+    .sort((a, b) => time(b) - time(a) || Number(isFailed(b)) - Number(isFailed(a)));
   const newest = dated[0] ?? candidates[0];
   const where = atHead.length ? `this head ${short(head)}` : `earlier commit ${short(shaOf(newest))}`;
   if (!dated.length) {
-    return `UNREADABLE: Sol's latest review of ${where} has no readable time, so its age cannot be checked. Run the review again.`;
+    return `UNREADABLE: Sol's latest review of ${where} has no readable past time, so its age cannot be checked. Run the review again.`;
   }
   // Fixed wording only: the proof's own verdict text never reaches the message.
-  const failed = ["blockers", "has-blockers", "needs-work", "findings"].includes(newest.verdict);
+  const failed = isFailed(newest);
   if ((newest.verdict !== "clean" && !failed) || (!carriedSolProof(newest) && newest.codex_ran !== true)) {
     return `REVIEW INCOMPLETE: Sol's latest review of ${where} has no usable verdict or did not run. Run the review again.`;
   }
@@ -1919,7 +1922,7 @@ export function solProofMissReason(proofs, { headSha, prCommits = new Set(), now
     return atHead.length
       ? `REVIEW FAILED: Sol's latest review of ${where} did not come back clean. Fix its findings, push, and run the review again.`
       : `REVIEW FAILED: Sol's latest review was of ${where} and did not come back clean; head ${short(head)} has no ` +
-        "review yet. Run the review on the current head.";
+        "high-effort review yet. Run the review on the current head.";
   }
   if (!proofAgeOk(newest.timestamp, nowMs, SOL_PROOF_MAX_AGE_MS)) {
     return `EXPIRED: Sol's clean review of ${where} is more than 24 hours old. Run the review again on the current head.`;
@@ -2509,8 +2512,9 @@ export function mergeNearNestedCommand(command) {
   const readings = [joined.replace(/`/g, ""), joined.replace(/`/g, " ")];
   // mergePullRequest is not listed: the guards already refuse that name in any command.
   // `merge` must stand alone: `label:merge-queue`, `merge.json` or `mergeable` is not a merge.
-  return readings.some((plain) => /\bgh\b[\s\S]*?\bpr\b[\s\S]*?(?<![\w:.-])merge(?![\w:.-])/i.test(plain)
-    || /\/pulls\/[^/\s]+\/merge\b/i.test(plain));
+  // Three independent single-pass tests, not one ordered pattern, so a huge command cannot stall the hook.
+  return readings.some((plain) => (/\bgh\b/i.test(plain) && /\bpr\b/i.test(plain) && /(?<![\w:.-])merge(?![\w:.-])/i.test(plain))
+    || /\/pulls\/[^/\s]+\/merge(?![\w:.-])/i.test(plain));
 }
 
 export const MERGE_NEAR_NESTED_REASON =

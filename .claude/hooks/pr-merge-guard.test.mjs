@@ -370,6 +370,12 @@ ok(!mergeNearNestedCommand(`gh pr view 5 --json mergeable,mergeStateStatus --jq 
 ok(!mergeNearNestedCommand(`gh pr list --search "label:merge-queue" --json number --jq 'map(.number)'`), "a merge-queue label is not a merge");
 ok(!mergeNearNestedCommand(`gh pr view 5 --json title --jq '(.title)' > merge.json`), "a merge.json file name is not a merge");
 ok(mergeNearNestedCommand("gh pr me`rge 5 --admin"), "PowerShell's backtick escape inside the word still reads as merge");
+ok(!mergeNearNestedCommand(`printf '%s' '/pulls/9/merge.json' '(draft)'`), "a merge.json path is not the REST merge endpoint");
+{
+  const started = Date.now();
+  mergeNearNestedCommand(`(${"gh pr view 1 ".repeat(20000)}`);
+  ok(Date.now() - started < 2000, "a huge command with no merge is checked quickly");
+}
 
 // Guard cleanup part 2 (PR #882): read-only shapes the substitution reader used to
 // refuse pass through the real hook, not just expandNestedCommands().

@@ -128,3 +128,7 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 - No BLOCKER or HIGH. Its 26 MED and 6 LOW notes repeat earlier rounds except these two, both switch-on, mixer-screen work:
   - **MED:** a leftover flagged `LEFTOVER_EXCEEDS_TANK` (for example 120 gallons recorded from a 100-gallon tank) is still claimed in full as carry by the next confirmation and used in its mix; the next load should cap or refuse a flagged carry
   - **MED:** the load converter normalizes `fl. oz` to `fl oz` while the seeded conversion row normalizes to `oz`, so `16 fl. oz` saves with a missing-conversion flag and takes no stock; the mixer screen should send a supported unit, and the converter should treat the spellings alike
+
+## Taha review of #2769, MED 1 screen half (recorded by slice 2.2, 2026-12-03)
+
+- **MED, before the source selector is turned on:** the dormant job source selector (`src/lib/jobSourcedFrom.ts`) still lets a line ticked "customer-supplied" pair with a distributor vendor. The database half is fixed (batch `save_job` and the `job_chemicals` source trigger make only the Customer vendor $0). Harmless while `FIELD_SOURCED_FROM_DB_READY` is `false`; fix the screen before flipping it.

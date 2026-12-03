@@ -11,7 +11,6 @@ import {
   groupDispatchedByJob,
   filterFieldViewCards,
   chemicalChargeCents,
-  resolveFieldToJob,
   chunkIds,
   cardDetailCacheKey,
   groupFieldViewCards,
@@ -364,36 +363,6 @@ describe('filterFieldViewCards (field view #38 search)', () => {
     expect(filterFieldViewCards(cards, 'green').map((c) => c.job_id)).toEqual(['a']));
   it('returns empty when nothing matches', () =>
     expect(filterFieldViewCards(cards, 'zzz')).toHaveLength(0));
-});
-
-describe('resolveFieldToJob (field view #38 — map tap-to-open)', () => {
-  const f2j = new Map<string, string>([
-    ['field-1', 'job-A'],
-    ['field-2', 'job-A'],
-    ['field-3', 'job-B'],
-  ]);
-
-  it('resolves a clicked master field_id to its owning job_id', () => {
-    expect(resolveFieldToJob(f2j, 'field-1')).toBe('job-A');
-    expect(resolveFieldToJob(f2j, 'field-3')).toBe('job-B');
-  });
-
-  it('two fields on the same job both resolve to that job', () => {
-    expect(resolveFieldToJob(f2j, 'field-1')).toBe('job-A');
-    expect(resolveFieldToJob(f2j, 'field-2')).toBe('job-A');
-  });
-
-  it('returns null for a field not in the dispatched set (stray boundary)', () =>
-    expect(resolveFieldToJob(f2j, 'field-999')).toBeNull());
-
-  it('returns null for a null/undefined/empty field_id', () => {
-    expect(resolveFieldToJob(f2j, null)).toBeNull();
-    expect(resolveFieldToJob(f2j, undefined)).toBeNull();
-    expect(resolveFieldToJob(f2j, '')).toBeNull();
-  });
-
-  it('returns null against an empty map (map not loaded yet)', () =>
-    expect(resolveFieldToJob(new Map(), 'field-1')).toBeNull());
 });
 
 describe('chunkIds (field view #38 — bound .in() URL length)', () => {

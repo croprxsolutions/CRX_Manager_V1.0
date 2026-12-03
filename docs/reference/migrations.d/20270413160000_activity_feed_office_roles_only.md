@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** Applicator crew lockdown follow-up (known-issue item 10): `20270413160000_activity_feed_office_roles_only.sql` (SQL sha256: `f48af0710444d202893d091a8fbdcd0f8c054074679687f8ec3b89d15dd4a626`). Narrows who can read `activity_feed` from every active profile to active admins, sales reps and office profiles, so applicators, dispatched crew, drivers and entity recipients no longer see invoice and payment dollar amounts in the feed text.
+**APPLIED LIVE 2026-12-03 14:25:03 UTC (8:25 AM Central)**, ledger version `20261203142503` carrying name `20270413160000_activity_feed_office_roles_only` (release v0.2.2, #3012; read-only ledger check 2026-12-03). Applicator crew lockdown follow-up (known-issue item 10): `20270413160000_activity_feed_office_roles_only.sql` (SQL sha256: `f48af0710444d202893d091a8fbdcd0f8c054074679687f8ec3b89d15dd4a626`). Narrows who can read `activity_feed` from every active profile to active admins, sales reps and office profiles, so applicators, dispatched crew, drivers and entity recipients no longer see invoice and payment dollar amounts in the feed text.
 
 ## What changes
 

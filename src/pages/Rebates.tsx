@@ -25,7 +25,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
 import { parseLocalDate } from '../lib/dateUtils';
 import { computeSeason } from '../utils/season';
-import { formatCents as fmtCents, formatExactCents, formatUSD as fmt } from '../lib/money';
+import { formatExactCents, formatUSD as fmt } from '../lib/money';
 import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import type { RebateProgram, RebateClaim, RebateClaimStatus } from '../types';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
@@ -410,6 +410,11 @@ function Rebates() {
       toast('error', 'Fill in required fields');
       return;
     }
+    const quantity = Number(cForm.quantity);
+    if (!/^\d*(?:\.\d{0,2})?$/.test(cForm.quantity) || !(quantity > 0 && quantity < 100_000_000)) {
+      toast('error', 'Enter a quantity from 0.01 to 99,999,999.99 with up to two decimal places.');
+      return;
+    }
     const claimDollars = String(cForm.claim_amount_cents);
     const claimAmountCents = parseDollarsToCents(claimDollars);
     if (!isWholeCentDollarInput(claimDollars) || claimAmountCents === null || claimAmountCents <= 0) {
@@ -424,7 +429,7 @@ function Rebates() {
         // duplicate claim numbers under concurrent inserts).
         const { data, error } = await supabase.rpc('create_rebate_claim', {
           p_program_id: cForm.program_id,
-          p_quantity: Number(cForm.quantity),
+          p_quantity: quantity,
           p_claim_amount_cents: claimAmountCents,
           p_order_id: cForm.order_id || undefined,
           p_customer_id: cForm.customer_id || undefined,
@@ -528,10 +533,12 @@ function Rebates() {
       checkMutationResult(result, 'Delete rebate program');
       toast('success', `Rebate program "${programName}" deleted`);
       if (profile) logActivity({ event: 'rebate_program_deleted', description: `Rebate program "${programName}" deleted`, performedBy: profile.id });
-      fetchPrograms();
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'delete_rebate_program' } });
       toast('error', sanitizeError(err));
+    } finally {
+      fetchPrograms();
+      fetchClaims();
     }
   };
 
@@ -640,7 +647,7 @@ function Rebates() {
     { key: 'farm_name', header: 'Customer', render: (r) => r.farm_name || '-' },
     { key: 'order_number', header: 'Order', render: (r) => r.order_number || '-' },
     { key: 'quantity', header: 'Qty', render: (r) => r.quantity.toLocaleString() },
-    { key: 'claim_amount_cents', header: 'Claim Amount', sortable: true, render: (r) => <span className="font-mono">{fmtCents(r.claim_amount_cents)}</span> },
+    { key: 'claim_amount_cents', header: 'Claim Amount', sortable: true, render: (r) => <span className="font-mono">{formatClaimTotal([r.claim_amount_cents])}</span> },
     {
       key: 'status',
       header: 'Status',
@@ -1027,6 +1034,8 @@ function Rebates() {
             <Input
               label="Quantity *"
               type="number"
+              min="0.01"
+              step="0.01"
               value={cForm.quantity}
               onChange={(e) => setCForm({ ...cForm, quantity: e.target.value })}
             />

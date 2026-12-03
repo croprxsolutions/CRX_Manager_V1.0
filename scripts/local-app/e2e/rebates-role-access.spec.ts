@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import { formatExactCents } from '../../../src/lib/money';
 import { localSql } from './local-db';
 
 test('sales rep can save a pending claim for a billed customer unless Rebates is hidden', async ({ page }) => {
@@ -19,6 +20,8 @@ test('sales rep can save a pending claim for a billed customer unless Rebates is
   const farm = `Invented Other Customer ${suffix}`;
   const existingClaim = `INVENTED-${suffix}`;
   const orderNumber = `INVENTED-REBATE-${suffix}`;
+  const existingPending = BigInt(localSql(`SELECT COALESCE(SUM(claim_amount_cents), 0)
+    FROM public.rebate_claims WHERE status IN ('pending', 'submitted');`));
 
   try {
     localSql(`BEGIN;
@@ -55,7 +58,8 @@ test('sales rep can save a pending claim for a billed customer unless Rebates is
     });
     await page.goto('/rebates');
     await expect(page.getByText(program, { exact: true })).toBeVisible();
-    await expect(page.getByText('$45.21', { exact: true })).toBeVisible();
+    const pendingTotal = page.getByText('Pending Claims', { exact: true }).locator('../..');
+    await expect(pendingTotal.getByText(formatExactCents(existingPending + 4521n), { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /add program|edit program|delete program/i })).toHaveCount(0);
     await page.getByRole('button', { name: 'Claims', exact: true }).click();
     const otherClaim = page.getByRole('row').filter({ hasText: existingClaim });
@@ -78,13 +82,17 @@ test('sales rep can save a pending claim for a billed customer unless Rebates is
     }
     await expect(page.getByText(/Claim amount must be more than \$0\.00/).last()).toBeVisible();
     await amount.fill('32.17');
+    await dialog.getByLabel('Quantity *').fill('2.125');
+    await submit.click();
+    await expect(page.getByText(/up to two decimal places/)).toBeVisible();
+    await dialog.getByLabel('Quantity *').fill('2.25');
     const saved = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/rpc/create_rebate_claim'));
     await submit.click();
     expect((await saved).ok()).toBe(true);
     await expect(dialog).toBeHidden();
 
     const claimNumber = localSql(`SELECT claim_number FROM public.rebate_claims WHERE program_id = '${programId}'
-      AND created_by = '${actor}' AND status = 'pending' AND claim_amount_cents = 3217 AND quantity = 2
+      AND created_by = '${actor}' AND status = 'pending' AND claim_amount_cents = 3217 AND quantity = 2.25
       AND customer_id = '${customerId}' AND order_id = '${orderId}';`);
     expect(claimNumber).toMatch(/^RC-\d{4}-\d+$/);
     await page.reload();

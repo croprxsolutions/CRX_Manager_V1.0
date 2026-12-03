@@ -181,15 +181,38 @@ describe('Rebates Product identity writers', () => {
     expect(screen.queryByText('No rebate claims', { exact: true })).toBeNull();
   });
 
+  it('refreshes the pending total after an admin deletes a program', async () => {
+    const defaultFrom = mocks.from.getMockImplementation()!;
+    let claims = [{ id: 'pending-claim', status: 'pending', claim_amount_cents: 7200 }];
+    mocks.from.mockImplementation((table: string) => {
+      if (table !== 'rebate_claims') return defaultFrom(table);
+      const builder = query(claims);
+      builder.delete = vi.fn(() => {
+        claims = [];
+        return builder;
+      });
+      return builder;
+    });
+    render(<Rebates />);
+    expect(await screen.findByText('$72.00', { exact: true })).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle('Delete program'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete Program' }));
+
+    await waitFor(() => expect(screen.queryByText('$72.00', { exact: true })).toBeNull());
+    expect(await screen.findAllByText('$0.00', { exact: true })).toHaveLength(2);
+  });
+
   it('keeps claim totals exact when their sum exceeds the safe number range', async () => {
     const defaultFrom = mocks.from.getMockImplementation()!;
     mocks.from.mockImplementation((table: string) => table === 'rebate_claims' ? query([
-      { id: 'large-claim', status: 'pending', claim_amount_cents: Number.MAX_SAFE_INTEGER },
-      { id: 'small-claim', status: 'pending', claim_amount_cents: 2 },
+      { id: 'large-claim', quantity: 1, status: 'pending', claim_amount_cents: Number.MAX_SAFE_INTEGER },
+      { id: 'small-claim', quantity: 1, status: 'pending', claim_amount_cents: 2 },
     ]) : defaultFrom(table));
     render(<Rebates />);
 
     expect(await screen.findByText('$90,071,992,547,409.93', { exact: true })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^claims$/i }));
+    expect(await screen.findByText('$90,071,992,547,409.91', { exact: true })).toBeInTheDocument();
   });
 
   it('distinguishes same-name siblings and inserts exact Product UUID B for a program', async () => {
@@ -227,7 +250,8 @@ describe('Rebates Product identity writers', () => {
 
     fireEvent.change(selects[0], { target: { value: 'program-1' } });
     fireEvent.change(productSelect, { target: { value: 'product-b' } });
-    fireEvent.change(within(dialog).getByLabelText(/quantity/i), { target: { value: '2' } });
+    const quantity = within(dialog).getByLabelText(/quantity/i);
+    fireEvent.change(quantity, { target: { value: '2' } });
     const amount = within(dialog).getByLabelText(/claim amount/i);
     const submit = within(dialog).getByRole('button', { name: /create claim/i });
     for (const value of ['-25', '0']) {
@@ -238,11 +262,19 @@ describe('Rebates Product identity writers', () => {
     }
 
     fireEvent.change(amount, { target: { value: '25' } });
+    for (const value of ['2.125', '0', '100000000']) {
+      fireEvent.change(quantity, { target: { value } });
+      fireEvent.click(submit);
+      expect(mocks.toast).toHaveBeenLastCalledWith('error', expect.stringContaining('up to two decimal places'));
+      expect(mocks.rpc).not.toHaveBeenCalledWith('create_rebate_claim', expect.anything());
+    }
+
+    fireEvent.change(quantity, { target: { value: '2.25' } });
     fireEvent.click(submit);
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
       'create_rebate_claim',
-      expect.objectContaining({ p_product_id: 'product-b', p_claim_amount_cents: 2500, p_idempotency_key: 'idem-1' }),
+      expect.objectContaining({ p_product_id: 'product-b', p_quantity: 2.25, p_claim_amount_cents: 2500, p_idempotency_key: 'idem-1' }),
     ));
   });
 

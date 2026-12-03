@@ -158,10 +158,12 @@ export default function CropPrograms() {
       const stamp = loadedStampRef.current;
 
       if (stamp) {
+        // Always differs from the loaded stamp, so a same-millisecond save still moves it.
+        const nextStamp = new Date(Math.max(Date.now(), Date.parse(stamp) + 1)).toISOString();
         // Only replace the list this tab loaded; 0 rows means another admin saved since.
         const updateResult = await supabase
           .from('app_settings')
-          .update({ setting_value: value, updated_by: profile?.id, updated_at: new Date().toISOString() })
+          .update({ setting_value: value, updated_by: profile?.id, updated_at: nextStamp })
           .eq('setting_key', 'crop_programs')
           .eq('updated_at', stamp)
           .select();

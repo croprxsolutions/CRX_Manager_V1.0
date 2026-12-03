@@ -102,7 +102,7 @@ describe('role audit controls', () => {
     let finishAudit = () => {};
     mocks.logActivity.mockReturnValue(new Promise<void>((resolve) => { finishAudit = resolve; }));
     const update = vi.fn(() => ({ eq: () => ({ eq: () => ({ select: async () => ({ data: [{ id: 'setting' }], error: null }) }) }) }));
-    const result = { data: { id: 'setting', updated_at: 'stamp-1', setting_value: JSON.stringify([cropProgram]) }, error: null };
+    const result = { data: { id: 'setting', updated_at: '2026-01-01T00:00:00.000Z', setting_value: JSON.stringify([cropProgram]) }, error: null };
     mocks.from.mockReturnValue({
       update,
       select: () => ({ eq: () => ({ maybeSingle: async () => result }), order: async () => ({ data: [], error: null }) }),
@@ -123,7 +123,7 @@ describe('role audit controls', () => {
 
   it('refuses to save over a list another admin changed, and keeps the editor open', async () => {
     const update = vi.fn(() => ({ eq: () => ({ eq: () => ({ select: async () => ({ data: [], error: null }) }) }) }));
-    const result = { data: { id: 'setting', updated_at: 'stamp-1', setting_value: JSON.stringify([cropProgram]) }, error: null };
+    const result = { data: { id: 'setting', updated_at: '2026-01-01T00:00:00.000Z', setting_value: JSON.stringify([cropProgram]) }, error: null };
     mocks.from.mockReturnValue({
       update,
       select: () => ({ eq: () => ({ maybeSingle: async () => result }), order: async () => ({ data: [], error: null }) }),
@@ -140,9 +140,9 @@ describe('role audit controls', () => {
     let saved = '';
     const update = vi.fn((row: { setting_value: string }) => {
       saved = row.setting_value;
-      return { eq: () => ({ eq: () => ({ select: async () => ({ data: [{ id: 'setting', updated_at: 'stamp-2' }], error: null }) }) }) };
+      return { eq: () => ({ eq: () => ({ select: async () => ({ data: [{ id: 'setting', updated_at: '2026-01-01T00:00:01.000Z' }], error: null }) }) }) };
     });
-    const result = { data: { id: 'setting', updated_at: 'stamp-1', setting_value: JSON.stringify([cropProgram]) }, error: null };
+    const result = { data: { id: 'setting', updated_at: '2026-01-01T00:00:00.000Z', setting_value: JSON.stringify([cropProgram]) }, error: null };
     mocks.from.mockReturnValue({
       update,
       select: () => ({ eq: () => ({ maybeSingle: async () => result }), order: async () => ({ data: [], error: null }) }),

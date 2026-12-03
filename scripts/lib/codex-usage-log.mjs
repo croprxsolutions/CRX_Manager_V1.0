@@ -25,9 +25,10 @@ function argAfter(args, flag) {
 
 export function codexUsageRecord({ usage, args = [], result = {}, rerunReason = null, now = new Date() }) {
   const effort = args.map(String).find((a) => a.startsWith("model_reasoning_effort="));
+  // How the Codex process ended, not the verdict: a clean exit can still be a void review.
   const status = result.error?.code === "ETIMEDOUT" ? "timed-out"
     : result.error ? "did-not-start"
-    : result.status === 0 ? "completed"
+    : result.status === 0 ? "exited-ok"
     : `exit-${result.status ?? result.signal ?? "unknown"}`;
   return {
     at: now.toISOString(),

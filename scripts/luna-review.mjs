@@ -667,7 +667,8 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     const usage = codexDeps.spawn ? null : {
       role: opts.sol ? "sol-advisory" : opts.terra ? "terra" : "luna",
       target: frozen.ref ?? frozen.label,
-      rerunReason: opts.sol ? opts.reason : null,
+      // A fixed label: the free-text --reason could name a customer or carry a secret.
+      rerunReason: opts.sol ? "advisory Sol escalation" : null,
     };
     const run = runLunaReview({ diff: frozen.diff, settled, model, effort, usage, ...codexDeps });
     // Only a round that reached a verdict counts; a broken run is retried for free.

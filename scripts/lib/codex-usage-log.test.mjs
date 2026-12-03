@@ -21,7 +21,7 @@ const rec = codexUsageRecord({
 });
 assert.deepEqual(rec, {
   at: "2026-12-03T12:00:00.000Z", role: "sol", target: "a".repeat(40), model: "gpt-6.2-sol",
-  effort: "high", tokens_used: 9001, status: "completed", rerun_reason: null,
+  effort: "high", tokens_used: 9001, status: "exited-ok", rerun_reason: null,
 });
 assert.ok(!JSON.stringify(rec).includes("REVIEW TEXT") && !JSON.stringify(rec).includes("sk-"), "no review text or stderr is kept");
 assert.equal(codexUsageRecord({ usage: {}, args: ARGS, result: { error: { code: "ETIMEDOUT" } } }).status, "timed-out");
@@ -46,7 +46,7 @@ try {
     usage: { role: "sol", target: "b".repeat(40) }, logUsage: (r) => lines.push(r),
   });
   assert.equal(run.fallbackUsed, true);
-  assert.deepEqual(lines.map((l) => [l.status, l.tokens_used, Boolean(l.rerun_reason)]), [["exit-1", null, false], ["completed", 77, true]]);
+  assert.deepEqual(lines.map((l) => [l.status, l.tokens_used, Boolean(l.rerun_reason)]), [["exit-1", null, false], ["exited-ok", 77, true]]);
 
   // A logger that throws never changes the review result.
   const same = runCodexWithSandboxFallback({

@@ -110,6 +110,10 @@ test('sales rep can save a pending claim for a billed customer unless Rebates is
       SET LOCAL session_replication_role = replica;
       DELETE FROM public.idempotency_keys WHERE operation = 'create_rebate_claim'
         AND result->>'claim_id' IN (SELECT id::text FROM public.rebate_claims WHERE program_id = '${programId}');
+      DELETE FROM public.activity_feed WHERE performed_by = '${actor}'
+        AND event_type = 'rebate_claim_created'
+        AND description IN (SELECT 'Rebate claim ' || claim_number || ' created'
+          FROM public.rebate_claims WHERE program_id = '${programId}');
       DELETE FROM public.rebate_claims WHERE program_id = '${programId}';
       DELETE FROM public.rebate_programs WHERE id = '${programId}';
       DELETE FROM public.order_shares WHERE order_id = '${orderId}';

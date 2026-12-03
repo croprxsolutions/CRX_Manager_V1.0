@@ -140,6 +140,14 @@ function IntervalNotApplicable({ label, checked, disabled, epaPending, onChange 
   );
 }
 
+function assertSavedProductUnitsUnchanged(product: Partial<Product>, persistedProduct: Product | null): void {
+  if ((persistedProduct?.product_form && product.product_form !== persistedProduct.product_form)
+    || (persistedProduct?.container_unit && product.container_unit !== persistedProduct.container_unit)
+    || (persistedProduct?.inventory_unit && product.inventory_unit !== persistedProduct.inventory_unit)) {
+    throw new Error("This can't change on a saved product yet; it waits for the reviewed unit change.");
+  }
+}
+
 function nonpricingProductPayload(product: Partial<Product>, persisted?: Product, parentOwned = false): Record<string, unknown> {
   const payload: Record<string, unknown> = Object.fromEntries([
     ...PRODUCT_NONPRICING_FIELDS.map((field) => [field, product[field]] as const),
@@ -701,11 +709,7 @@ export default function ProductDetail() {
   const saveExistingProductDetails = async () => {
     const validation = productSetupValidationMessage(product, shownRei, shownPhi, persistedProduct);
     if (validation) throw new Error(validation);
-    if ((persistedProduct?.product_form && product.product_form !== persistedProduct.product_form)
-      || (persistedProduct?.container_unit && product.container_unit !== persistedProduct.container_unit)
-      || (persistedProduct?.inventory_unit && product.inventory_unit !== persistedProduct.inventory_unit)) {
-      throw new Error("This can't change on a saved product yet; it waits for the reviewed unit change.");
-    }
+    assertSavedProductUnitsUnchanged(product, persistedProduct);
     if (!persistedProduct || persistedProduct.id !== id || !Number.isInteger(persistedProduct.pricing_version)) {
       throw new Error('Reload this Product before saving details.');
     }

@@ -563,6 +563,18 @@ function setupEditRefusal(
   return null;
 }
 
+function replacementClearsMaxLabelRate(
+  row: ParsedSetupWorkbook['setupRows'][number], product: SetupWorkbookProduct, replacesEpa: boolean, problems: string[],
+): boolean {
+  const rate = row.max_label_rate.trim() || null;
+  const unit = row.max_label_rate_unit.trim() || null;
+  const editedRate = !sameDecimal(product.max_label_rate, rate) || (product.max_label_rate_unit?.trim() || null) !== unit;
+  if (replacesEpa && editedRate && (rate === null) !== (unit === null)) {
+    problems.push('Enter a maximum label rate with its unit when replacing an EPA number.');
+  }
+  return replacesEpa && (!editedRate || (rate === null && unit === null));
+}
+
 function compareSetupFields(
   row: ParsedSetupWorkbook['setupRows'][number], product: SetupWorkbookProduct,
   options: readonly UseTimingOption[], categories: readonly string[], parentName: string | undefined,
@@ -571,21 +583,18 @@ function compareSetupFields(
   const display: SetupChangeRow['display'] = [];
   const problems: string[] = [];
   const replacesEpa = replacesEpaRegistration(product.epa_registration, row.epa_registration);
-  const rate = row.max_label_rate.trim() || null;
-  const unit = row.max_label_rate_unit.trim() || null;
-  const editedRate = !sameDecimal(product.max_label_rate, rate) || (product.max_label_rate_unit?.trim() || null) !== unit;
-  if (replacesEpa && editedRate && (rate === null) !== (unit === null)) {
-    problems.push('Enter a maximum label rate with its unit when replacing an EPA number.');
-  }
+  const clearsMaxLabelRate = replacementClearsMaxLabelRate(row, product, replacesEpa, problems);
+  const recordClearedMaxLabelRate = (field: SetupField, rateField: boolean): boolean => {
+    if (!clearsMaxLabelRate || !rateField) return false;
+    // The server clears both together. Show one row, including for a legacy unit without a rate.
+    const showClear = field === 'max_label_rate' ? product.max_label_rate != null
+      : product.max_label_rate == null && product.max_label_rate_unit != null;
+    if (showClear) display.push({ field, before: shown(field, product[field], options), after: '(blank)', clearsLabelValue: true });
+    return true;
+  };
   for (const field of SETUP_EDITABLE_FIELDS) {
     const rateField = field === 'max_label_rate' || field === 'max_label_rate_unit';
-    if (replacesEpa && rateField && (!editedRate || (rate === null && unit === null))) {
-      // The server clears both together. Show one row, including for a legacy unit without a rate.
-      const showClear = field === 'max_label_rate' ? product.max_label_rate != null
-        : product.max_label_rate == null && product.max_label_rate_unit != null;
-      if (showClear) display.push({ field, before: shown(field, product[field], options), after: '(blank)', clearsLabelValue: true });
-      continue;
-    }
+    if (recordClearedMaxLabelRate(field, rateField)) continue;
     const labelValue = replacesEpa && LABEL_VALUE_FIELDS.has(field);
     const labelInput = labelValue || (replacesEpa && rateField);
     const parsed = parseSetupValue(field, row[field], options);

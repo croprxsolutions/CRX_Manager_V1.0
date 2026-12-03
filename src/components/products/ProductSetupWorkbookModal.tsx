@@ -38,6 +38,7 @@ import { assertBrandWorkbookFitsParserLimit, type ParsedBrandDocuments } from '.
 import { assertChemistryWorkbookFitsParserLimit } from '../../lib/productSetupChemistryWorkbook';
 import { classifyParentRatesSaveFailure, handleRatesSaveFailure, type DeferredRatesRebase, type RatesState } from './setupWorkbookRateRecovery';
 import SetupWorkbookChemistryTabs from './SetupWorkbookChemistryTabs';
+import SetupWorkbookChangesTable from './SetupWorkbookChangesTable';
 import BrandDocumentWorkbookPanel from './BrandDocumentWorkbookPanel';
 import type { ParsedChemistryWorkbook } from '../../lib/productSetupChemistryWorkbook';
 
@@ -159,31 +160,7 @@ function SetupTabPreview({ setup, saved, busy, blocked, onConfirm }: {
         <p className="text-amber-900">A new EPA number clears the old label's values left as downloaded. If the new label has the same value, enter it again after this save.</p>
       )}
       {setup.changes.length > 0 && (
-        <div className="max-h-64 overflow-auto">
-          <table className="w-full text-left">
-            <thead><tr className="text-secondary"><th className="font-medium">Product</th><th className="font-medium">Field</th><th className="font-medium">Now</th><th className="font-medium">New</th></tr></thead>
-            <tbody>
-              {rows.flatMap((row) => [
-                ...row.display.map((d) => (
-                  <tr key={`${row.product_id}-${d.field}`}>
-                    <td>{row.product_name}</td><td>{d.field}</td><td>{d.before}</td>
-                    <td className="font-medium text-nav-dark">
-                      {d.clearsLabelValue
-                        ? <span className="text-amber-900">Will be cleared{d.field === 'max_label_rate' ? ' along with its unit' : ''}</span>
-                        : d.after}
-                    </td>
-                  </tr>
-                )),
-                ...(row.quote_line ? [
-                  <tr key={`${row.product_id}-quote-line`} className="bg-amber-50">
-                    <td>{row.product_name}</td><td>New quote lines show</td>
-                    <td>{row.quote_line.before || '(blank)'}</td><td className="font-medium text-nav-dark">{row.quote_line.after || '(blank)'}</td>
-                  </tr>,
-                ] : []),
-              ])}
-            </tbody>
-          </table>
-        </div>
+        <SetupWorkbookChangesTable rows={rows} />
       )}
       {saved
         ? <div className="text-green-700" role="status">

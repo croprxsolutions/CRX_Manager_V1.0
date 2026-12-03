@@ -93,6 +93,16 @@ const EMPTY_EDITOR: EditorState = {
   error: null,
 };
 
+function canSaveRegistration(
+  normalizedInput: string, verifiedNumber: EditorState['verifiedNumber'], verified: EditorState['verifiedResult'],
+): boolean {
+  return normalizedInput.length > 0
+    && verifiedNumber === normalizedInput
+    && verified?.found === true
+    && typeof verified.productname === 'string'
+    && verified.eparegno?.trim() === normalizedInput;
+}
+
 const FILTERS: FindingFilter[] = [
   'ALL',
   'NAME_MISMATCH',
@@ -979,11 +989,7 @@ export default function LabelDataQuality() {
         const editor = editors[row.id] ?? EMPTY_EDITOR;
         const normalizedInput = editor.input.trim();
         const verified = editor.verifiedResult;
-        const canSave = normalizedInput.length > 0
-          && editor.verifiedNumber === normalizedInput
-          && verified?.found === true
-          && typeof verified.productname === 'string'
-          && verified.eparegno?.trim() === normalizedInput;
+        const canSave = canSaveRegistration(normalizedInput, editor.verifiedNumber, verified);
 
         return (
           <div className="space-y-2">

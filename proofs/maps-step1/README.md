@@ -6,7 +6,7 @@
 
 ## Proof locations
 
-- **Final run (after rebase and review fixes), both lanes passed:** `C:\Claude\map-swap-proofinal-rebased\` (43 screenshots plus both PDFs). The spec's single walkthrough test now has a 180 s limit; 90 s ran out on a cold dev server.
+- **Final run (after rebase and review fixes), both lanes passed:** `C:\Claude\map-swap-proof\final-rebased\` (43 screenshots plus both PDFs). The spec's single walkthrough test now has a 180 s limit; 90 s ran out on a cold dev server.
 
 - Compact review set: `C:\Claude\map-swap-proof\compact\` on the build PC (12 PNGs, each under 250 KB). Screenshots are kept out of the repo, as for step 0, because the code-review gate cannot read pictures; the walkthrough spec `scripts/local-app/e2e/maps-step1.spec.ts` re-creates them.
 - Full-size originals and PDFs: `C:\Claude\map-swap-proof\` (54 files, including both downloaded PDFs and the full-size screenshots).

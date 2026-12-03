@@ -6,24 +6,422 @@ import { GoogleTileRequestError } from './googleTileSession';
 import { useMapPicture } from './useMapPicture';
 
 function fakeMap(token: string) {
+  const container = document.createElement('div');
+  const sourceData: Array<(data: unknown) => void> = [];
+  const sourceLoading: Array<(data: unknown) => void> = [];
   const source = {
     tiles: [mapboxTileTemplate('satellite', token)],
-    setTiles: vi.fn(),
+    setTiles: vi.fn((tiles: string[]) => { source.tiles = tiles; }),
   };
+  const renderableTiles = vi.fn<() => string[]>(() => []);
   return {
     source,
+    container,
+    renderableTiles,
+    // The map reporting one loaded Mapbox picture tile.
+    deliverTile: (sourceId = MAPBOX_PICTURE_SOURCE_ID, state = 'loaded') => sourceData.forEach((handler) => handler({ sourceId, tile: { state } })),
+    deliverUsdaTile: (state = 'loaded', key = 'usda-tile') => sourceData.forEach((handler) => handler({ sourceId: USDA_PICTURE_SOURCE_ID, tile: { state, tileID: { key } } })),
+    loadUsdaTile: () => sourceLoading.forEach((handler) => handler({ sourceId: USDA_PICTURE_SOURCE_ID, tile: { state: 'loading' } })),
+    loadTile: () => sourceLoading.forEach((handler) => handler({ sourceId: MAPBOX_PICTURE_SOURCE_ID, tile: { state: 'loading' } })),
     map: {
+      style: { tileManagers: { [MAPBOX_PICTURE_SOURCE_ID]: { getRenderableIds: renderableTiles } } },
       getLayer: vi.fn((id: string) => id),
       getSource: vi.fn(() => source),
       isStyleLoaded: vi.fn(() => true),
-      on: vi.fn<(name: string, listener: (event: { sourceId: string; tile: { state: string } }) => void) => void>(),
-      off: vi.fn(),
+      isSourceLoaded: vi.fn(() => false),
+      on: vi.fn((event: string, handler: (data: { sourceId: string; tile: { state: string } }) => void) => {
+        if (event === 'sourcedata') sourceData.push(handler as (data: unknown) => void);
+        if (event === 'sourcedataloading') sourceLoading.push(handler as (data: unknown) => void);
+      }),
+      off: vi.fn((event: string, handler: (data: unknown) => void) => {
+        const listeners = event === 'sourcedata' ? sourceData : event === 'sourcedataloading' ? sourceLoading : [];
+        const index = listeners.indexOf(handler);
+        if (index >= 0) listeners.splice(index, 1);
+      }),
       setLayoutProperty: vi.fn(),
+      once: vi.fn(),
+      getContainer: vi.fn(() => container),
+      getCenter: vi.fn(() => ({ lng: -89.5, lat: 40.25 })),
+      getZoom: vi.fn(() => 14),
     },
   };
 }
 
 describe('useMapPicture', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('falls back on network failures without a status', () => {
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+    act(() => { for (let i = 0; i < 3; i++) result.current.onError({ sourceId: 'crx-mapbox-picture', error: {} }); });
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('keeps Satellite through patchy-signal errors once a tile has arrived', () => {
+    const { map, deliverTile } = fakeMap('pk.test');
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => deliverTile());
+    act(() => { for (let i = 0; i < 3; i++) result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 0 } }); });
+    expect(result.current.displayedPicture).toBe('satellite');
+    act(() => { for (let i = 0; i < 3; i++) result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } }); });
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('waits while the tab is hidden instead of falling back', () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      act(() => vi.advanceTimersByTime(11_000));
+      hidden.mockReturnValue(false);
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      act(() => vi.advanceTimersByTime(11_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { hidden.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('ignores a late tile from the Mapbox picture just left', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, deliverTile } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => result.current.selectPicture('roads'));
+      act(() => deliverTile());
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('gives a replacement map a full wait and ignores success from the old map', () => {
+    vi.useFakeTimers();
+    const first = fakeMap('pk.test');
+    const replacement = fakeMap('pk.test');
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+    act(() => result.current.onMapLoad(first.map as never));
+    act(() => vi.advanceTimersByTime(11_000));
+    act(() => result.current.onMapLoad(replacement.map as never));
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(result.current.displayedPicture).toBe('satellite');
+    act(() => first.deliverTile());
+    act(() => vi.advanceTimersByTime(10_999));
+    expect(result.current.displayedPicture).toBe('satellite');
+    act(() => result.current.onMapLoad(replacement.map as never)); // normal load event on the same map
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('does not treat an unfinished USDA tile as a picture', () => {
+    vi.useFakeTimers();
+    const { map, deliverUsdaTile } = fakeMap('pk.test');
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => deliverUsdaTile('loading'));
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('satellite');
+  });
+
+  it('falls back from USDA to Mapbox when USDA tiles hang without an error', () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      act(() => vi.advanceTimersByTime(11_000));
+      expect(result.current.displayedPicture).toBe('usda');
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      expect(result.current.notice).toBe('USDA picture unavailable — showing Mapbox');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('gives new USDA requests a full wait when earlier imagery is no longer visible', () => {
+    vi.useFakeTimers();
+    const { map, deliverUsdaTile, loadUsdaTile } = fakeMap('pk.test');
+    const usdaRenderable = vi.fn<() => string[]>(() => ['usda-tile']);
+    Object.assign(map.style.tileManagers, { [USDA_PICTURE_SOURCE_ID]: { getRenderableIds: usdaRenderable } });
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => deliverUsdaTile());
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(result.current.displayedPicture).toBe('usda');
+    usdaRenderable.mockReturnValue([]);
+    act(() => loadUsdaTile());
+    act(() => vi.advanceTimersByTime(11_999));
+    expect(result.current.displayedPicture).toBe('usda');
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.displayedPicture).toBe('satellite');
+  });
+
+  it('after a pan, keeps USDA when the new view shows tiles at the deadline', () => {
+    vi.useFakeTimers();
+    const { map, deliverUsdaTile, loadUsdaTile } = fakeMap('pk.test');
+    const usdaRenderable = vi.fn<() => string[]>(() => []);
+    Object.assign(map.style.tileManagers, { [USDA_PICTURE_SOURCE_ID]: { getRenderableIds: usdaRenderable } });
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => loadUsdaTile());
+    act(() => deliverUsdaTile('loaded', 'new view tile'));
+    usdaRenderable.mockReturnValue(['new view tile']);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('after a pan, a late tile from the old view does not stop the fallback', () => {
+    vi.useFakeTimers();
+    const { map, deliverUsdaTile, loadUsdaTile } = fakeMap('pk.test');
+    const usdaRenderable = vi.fn<() => string[]>(() => []);
+    Object.assign(map.style.tileManagers, { [USDA_PICTURE_SOURCE_ID]: { getRenderableIds: usdaRenderable } });
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => loadUsdaTile());
+    act(() => deliverUsdaTile('loaded', 'old view tile')); // finished, but no longer on screen
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('satellite');
+  });
+
+  it('each new USDA tile request restarts the 12 s wait', () => {
+    vi.useFakeTimers();
+    const { map, loadUsdaTile } = fakeMap('pk.test');
+    const usdaRenderable = vi.fn<() => string[]>(() => []);
+    Object.assign(map.style.tileManagers, { [USDA_PICTURE_SOURCE_ID]: { getRenderableIds: usdaRenderable } });
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => vi.advanceTimersByTime(6_000));
+    act(() => loadUsdaTile());
+    act(() => vi.advanceTimersByTime(11_999));
+    expect(result.current.displayedPicture).toBe('usda');
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.displayedPicture).toBe('satellite');
+  });
+
+  it('keeps USDA when it delivers a tile, or when nothing else is left to show', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, deliverUsdaTile } = fakeMap('pk.test');
+      Object.assign(map.style.tileManagers, { [USDA_PICTURE_SOURCE_ID]: { getRenderableIds: () => ['usda-tile'] } });
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => deliverUsdaTile());
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useMapPicture({}));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not let a past USDA success hide a later USDA hang after a USDA error', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, deliverUsdaTile, deliverTile } = fakeMap('pk.test');
+      map.isSourceLoaded.mockReturnValue(true);
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => deliverUsdaTile());
+      act(() => { for (let i = 0; i < 2; i++) result.current.onError({ sourceId: 'crx-usda-picture', error: { status: 503 } }); });
+      act(() => result.current.selectPicture('satellite'));
+      act(() => deliverTile());
+      act(() => result.current.selectPicture('usda'));
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falls back when the initial map never loads', () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('lets an in-progress Google switch finish when the old Mapbox picture times out', async () => {
+    vi.useFakeTimers();
+    const token = 'synthetic-mapbox';
+    window.localStorage.setItem(MAP_PICTURE_STORAGE_KEY, 'satellite');
+    const fetchMock = vi.fn((url: URL, _init?: RequestInit) => url.pathname.endsWith('createSession')
+      ? Promise.resolve(Response.json({ session: 'pending-switch', expiry: String(Math.floor(Date.now() / 1000) + 600), tileWidth: 256, tileHeight: 256 }))
+      : new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const { map } = fakeMap(token);
+    const positionedMap = {
+      ...map,
+      getBounds: () => ({ getNorth: () => 43, getSouth: () => 42, getEast: () => -92, getWest: () => -93 }),
+    };
+    const { result } = renderHook(() => useMapPicture({ token, googleToken: 'synthetic-pending-switch' }));
+    act(() => result.current.onMapLoad(positionedMap as never));
+    await act(() => vi.advanceTimersByTimeAsync(11_000));
+    await act(async () => result.current.selectPicture('google'));
+    const initialViewport = fetchMock.mock.calls.find(([url]) => url.pathname.endsWith('/viewport'))?.[1]?.signal;
+    expect(initialViewport?.aborted).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(initialViewport?.aborted).toBe(false);
+    expect(result.current.notice).toBe('Loading Google picture…');
+    // Abandoning the Google switch still leaves the hung Mapbox picture a fallback.
+    await act(async () => result.current.selectPicture('satellite'));
+    await act(() => vi.advanceTimersByTimeAsync(12_000));
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('keeps Mapbox once the map has loaded, and gives the feedback link the position at click time', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, container, deliverTile, renderableTiles } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => deliverTile());
+      renderableTiles.mockReturnValue(['tile on screen']);
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      container.innerHTML = '<a class="crx-mapbox-feedback" href="https://apps.mapbox.com/feedback/">Improve this map</a>';
+      const link = container.querySelector('a')!;
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-89.5/40.25/14');
+      map.getCenter.mockReturnValue({ lng: -90, lat: 41 });
+      link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 1 }));
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-90/41/14');
+      // Keyboard context menu and Tab focus carry no mouse click, so they refresh the link too.
+      map.getCenter.mockReturnValue({ lng: -91, lat: 42 });
+      link.dispatchEvent(new Event('contextmenu', { bubbles: true }));
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-91/42/14');
+      map.getCenter.mockReturnValue({ lng: -92, lat: 43 });
+      link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-92/43/14');
+      map.getCenter.mockReturnValue({ lng: -93, lat: 44 });
+      link.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }));
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-93/44/14');
+      map.getCenter.mockReturnValue({ lng: -94, lat: 45 });
+      link.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      expect(link.href).toBe('https://apps.mapbox.com/feedback/#/-94/45/14');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falls back when a Mapbox picture chosen after load never settles', () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+      act(() => result.current.onMapLoad(fakeMap('pk.test').map as never));
+      act(() => result.current.selectPicture('roads'));
+      act(() => vi.advanceTimersByTime(11_000));
+      expect(result.current.displayedPicture).toBe('roads');
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(result.current.displayedPicture).toBe('usda');
+      expect(result.current.notice).toBe('Mapbox picture unavailable — showing USDA');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps a Mapbox picture whose tiles came back from cache with no new tile event', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, deliverTile, renderableTiles } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => deliverTile());
+      act(() => result.current.selectPicture('usda'));
+      // The cached tile is already visible while adjacent tiles are still pending.
+      renderableTiles.mockReturnValue(['cached tile']);
+      act(() => result.current.selectPicture('satellite'));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.displayedPicture).toBe('satellite');
+      expect(result.current.notice).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('after a pan, a late Mapbox tile from the old view does not stop the fallback', () => {
+    vi.useFakeTimers();
+    const { map, deliverTile, loadTile } = fakeMap('pk.test');
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => loadTile());
+    act(() => deliverTile()); // finished, but no longer on screen
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('each new Mapbox tile request restarts the 12 s wait, and fresh tiles on screen keep it', () => {
+    vi.useFakeTimers();
+    const { map, deliverTile, loadTile, renderableTiles } = fakeMap('pk.test');
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => vi.advanceTimersByTime(6_000));
+    act(() => loadTile());
+    act(() => vi.advanceTimersByTime(11_999));
+    expect(result.current.displayedPicture).toBe('satellite');
+    // A status error, then a fresh tile: the host is alive, so tiles on screen still count.
+    act(() => result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 503 } }));
+    act(() => deliverTile());
+    renderableTiles.mockReturnValue(['new view tile']);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(result.current.displayedPicture).toBe('satellite');
+  });
+
+  it('after a pan, does not trust tiles left on screen once Mapbox errors and no fresh tile loads', () => {
+    vi.useFakeTimers();
+    const { map, deliverTile, loadTile, renderableTiles } = fakeMap('pk.test');
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+    act(() => result.current.onMapLoad(map as never));
+    act(() => deliverTile());
+    renderableTiles.mockReturnValue(['old view tile']);
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('satellite');
+    act(() => loadTile()); // the pan
+    act(() => result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } }));
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(result.current.displayedPicture).toBe('usda');
+  });
+
+  it('does not trust the cache when returning to a Mapbox picture that now errors', () => {
+    vi.useFakeTimers();
+    try {
+      const { map, deliverTile, renderableTiles } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      act(() => deliverTile());
+      act(() => result.current.selectPicture('usda'));
+      renderableTiles.mockReturnValue(['cached tile']);
+      act(() => result.current.selectPicture('satellite'));
+      act(() => result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } }));
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falls back when every Mapbox tile failed fast, even though the source reports loaded', () => {
+    vi.useFakeTimers();
+    try {
+      const { map } = fakeMap('pk.test');
+      const { result } = renderHook(() => useMapPicture({ token: 'pk.test' }));
+      act(() => result.current.onMapLoad(map as never));
+      // MapLibre counts errored tiles as finished, so isSourceLoaded is true with no tile shown.
+      map.isSourceLoaded.mockReturnValue(true);
+      act(() => {
+        result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } });
+        result.current.onError({ sourceId: 'crx-mapbox-picture', error: { status: 401 } });
+      });
+      act(() => vi.advanceTimersByTime(12_000));
+      expect(result.current.displayedPicture).toBe('usda');
+      expect(result.current.notice).toBe('Mapbox picture unavailable — showing USDA');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falls back from USDA to Mapbox once and does not loop', () => {
+    const { result } = renderHook(() => useMapPicture({ token: 'pk.test', baseLayer: 'usda' }));
+    const fail = (sourceId: string) => { for (let i = 0; i < 3; i++) result.current.onError({ sourceId, error: { status: 503 } }); };
+    act(() => fail('crx-usda-picture'));
+    expect(result.current.displayedPicture).toBe('satellite');
+    expect(result.current.notice).toBe('USDA picture unavailable — showing Mapbox');
+    act(() => fail('crx-mapbox-picture'));
+    expect(result.current.notice).toBe('Mapbox picture unavailable — field outlines remain visible');
+    expect(result.current.displayedPicture).toBeNull();
+  });
   beforeEach(() => window.localStorage.clear());
   afterEach(() => {
     vi.useRealTimers();
@@ -161,16 +559,16 @@ describe('useMapPicture', () => {
     expect(nextMapPicture(choice, failed, true, true)).toBeNull();
   });
 
-  it.each(['satellite', 'usda'] as const)('keeps a slow first %s picture selected until a provider reports errors', (baseLayer) => {
+  it('falls back from a first USDA picture that never delivers a tile, keeping the map style', () => {
     vi.useFakeTimers();
     const token = 'synthetic-slow-picture';
     const { map } = fakeMap(token);
-    const { result } = renderHook(() => useMapPicture({ token, baseLayer }));
+    const { result } = renderHook(() => useMapPicture({ token, baseLayer: 'usda' }));
     const style = result.current.mapStyle;
     act(() => result.current.onMapLoad(map as never));
     act(() => vi.advanceTimersByTime(60_000));
-    expect(result.current.displayedPicture).toBe(baseLayer);
-    expect(result.current.notice).toBeNull();
+    expect(result.current.displayedPicture).toBe('satellite');
+    expect(result.current.notice).toBe('USDA picture unavailable — showing Mapbox');
     expect(result.current.mapStyle).toBe(style);
   });
 
@@ -223,8 +621,10 @@ describe('useMapPicture', () => {
     try {
       const token = 'pk.test-not-a-real-token';
       const { result } = renderHook(() => useMapPicture({ token }));
-      const { map } = fakeMap(token);
+      const { map, deliverTile, renderableTiles } = fakeMap(token);
       act(() => result.current.onMapLoad(map as never));
+      act(() => deliverTile());
+      renderableTiles.mockReturnValue(['tile on screen']);
       act(() => vi.advanceTimersByTime(60_000));
       expect(result.current.displayedPicture).toBe('satellite');
       const mapboxError = { sourceId: 'crx-mapbox-picture', error: { status: 503 } };
@@ -257,8 +657,8 @@ describe('useMapPicture', () => {
     expect(result.current.displayedPicture).toBe('usda');
   });
 
-  it('keeps the current USDA picture and shows a notice after 3 errors without Google', () => {
-    const { result } = renderHook(() => useMapPicture({ token: 'synthetic-mapbox', baseLayer: 'usda' }));
+  it('keeps the current USDA picture and shows a notice after 3 errors without Google or Mapbox', () => {
+    const { result } = renderHook(() => useMapPicture({ token: '', baseLayer: 'usda' }));
     const usdaError = { sourceId: 'crx-usda-picture', error: { status: 503 } };
     act(() => result.current.onError(usdaError));
     expect(result.current.notice).toBeNull();
@@ -318,7 +718,7 @@ describe('useMapPicture', () => {
     expect(map.setLayoutProperty).toHaveBeenCalledWith(USDA_PICTURE_LAYER_ID, 'visibility', 'visible');
   });
 
-  it('saves an explicit picture choice and swaps Mapbox styles in the same source', () => {
+  it('saves an explicit choice and switches to the separate Roads source', () => {
     const token = 'pk.test-not-a-real-token';
     const { result } = renderHook(() => useMapPicture({ token }));
     const { map, source } = fakeMap(token);
@@ -326,7 +726,10 @@ describe('useMapPicture', () => {
     act(() => result.current.selectPicture('roads'));
 
     expect(window.localStorage.getItem(MAP_PICTURE_STORAGE_KEY)).toBe('roads');
-    expect(source.setTiles).toHaveBeenCalledWith([mapboxTileTemplate('roads', token)]);
+    const roads = `${MAPBOX_PICTURE_SOURCE_ID}-roads`;
+    expect(result.current.mapStyle.sources[roads]).toMatchObject({ tiles: [mapboxTileTemplate('roads', token)] });
+    expect(map.setLayoutProperty).toHaveBeenCalledWith(`${roads}-layer`, 'visibility', 'visible');
+    expect(source.setTiles).not.toHaveBeenCalled();
     expect(result.current.displayedPicture).toBe('roads');
   });
 });

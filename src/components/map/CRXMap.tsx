@@ -34,6 +34,8 @@ export interface CRXMapProps {
   className?: string;
   children?: ReactNode;
   onMapLoad?: (map: MapRef) => void;
+  /** Whether the map can be used now: true after load or after a hung picture falls back to USDA. */
+  onReadyChange?: (ready: boolean) => void;
   /** Fired after navigation settles so consumers can cheaply refresh viewport-dependent work. */
   onMapMoveEnd?: (center: [number, number]) => void;
   /** Fired when the map surface is clicked. Marker/layer handlers may stop propagation. */
@@ -63,6 +65,7 @@ export default function CRXMap({
   className = 'h-[500px] w-full',
   children,
   onMapLoad,
+  onReadyChange,
   onMapMoveEnd,
   onMapClick,
 }: CRXMapProps) {
@@ -90,6 +93,7 @@ export default function CRXMap({
   const [mapStatus, setMapStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [reloadKey, setReloadKey] = useState(0);
   const loadedRef = useRef(false);
+  useEffect(() => { onReadyChange?.(mapStatus === 'ready'); }, [mapStatus, onReadyChange]);
 
   const handleLoad = useCallback(
     (evt: MapLibreEvent) => {
@@ -123,6 +127,20 @@ export default function CRXMap({
     setMapStatus('loading');
     setReloadKey((k) => k + 1); // remount the Map to retry the style/tile load
   }, []);
+
+  // A hung Mapbox picture falls back to USDA; the spinner must not outlive that fallback.
+  const { mapboxAvailable, displayedPicture, notice } = mapPicture;
+  useEffect(() => {
+    const fellBackToUsda = mapboxAvailable && displayedPicture === 'usda' && !!notice;
+    const map = mapRef.current?.getMap();
+    if (!fellBackToUsda || !map) return;
+    // Only once the map itself has a loaded style; otherwise the spinner stays until the real load.
+    // getStyle() is undefined until the style JSON loads; unlike isStyleLoaded() it ignores tiles, so a hung tile cannot pin the spinner.
+    const clear = () => setMapStatus((status) => (status === 'loading' ? 'ready' : status));
+    if (map.getStyle()) return clear();
+    map.once('styledata', clear); // style arrives after the fallback: clear then, still without waiting on tiles
+    return () => { map.off('styledata', clear); };
+  }, [mapboxAvailable, displayedPicture, notice]);
 
   // Re-fit bounds when they change after initial load
   useEffect(() => {

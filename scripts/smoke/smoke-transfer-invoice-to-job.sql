@@ -57,8 +57,25 @@ BEGIN
     PERFORM apply_product_cost_basis_change_set((v_pricing->>'change_set_id')::uuid,
       v_pricing->>'request_fingerprint', v_admin, '[SMOKE] rt-price-apply-'||v_sfx);
   END;
-  INSERT INTO fields (customer_id, field_name, crop_type) VALUES (v_cust,'[SMOKE] RT F1 '||v_sfx,'corn') RETURNING id INTO v_field;
-  INSERT INTO fields (customer_id, field_name, crop_type) VALUES (v_cust,'[SMOKE] RT F2 '||v_sfx,'corn') RETURNING id INTO v_field2;
+  v_field := public.save_field(
+    NULL,
+    jsonb_build_object('customer_id', v_cust, 'field_name', '[SMOKE] RT F1 ' || v_sfx,
+                       'crop_type', 'corn'),
+    jsonb_build_array(
+      jsonb_build_object('customer_id', v_cust, 'split_pct', 100, 'is_primary', true)
+    ),
+    v_admin, '[SMOKE] rt-field-' || v_sfx
+  );
+  v_field2 := public.save_field(
+    NULL,
+    jsonb_build_object('customer_id', v_cust, 'field_name', '[SMOKE] RT F2 ' || v_sfx,
+                       'crop_type', 'corn'),
+    jsonb_build_array(
+      jsonb_build_object('customer_id', v_cust, 'split_pct', 60, 'is_primary', true),
+      jsonb_build_object('customer_id', v_cust2, 'split_pct', 40, 'is_primary', false)
+    ),
+    v_admin, '[SMOKE] rt-group-field-' || v_sfx
+  );
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role','authenticated')::text, true);
 
   -- Build a completed single-owner job and transfer it (round trip below).
@@ -152,8 +169,6 @@ BEGIN
   END;
 
   -- GROUP: a two-owner (60/40) job bills one invoice per owner and refuses the reverse.
-  INSERT INTO field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES (v_field2, v_cust, 60, true);
-  INSERT INTO field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES (v_field2, v_cust2, 40, false);
   INSERT INTO jobs (job_number, customer_id, status, job_date, season, total_price_cents, total_cost_cents, created_by)
     VALUES ('[SMOKE] RT GRP-'||v_sfx, v_cust, 'scheduled', CURRENT_DATE-3, 2026, 50000, 20000, v_admin) RETURNING id INTO v_grp_job;
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_grp_job, v_field2, 100, 1);

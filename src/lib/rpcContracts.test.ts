@@ -2934,12 +2934,16 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 // Pending migration-only RPCs keep explicit idempotency coverage until generated
 // client types or the schema overlay carry them.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
-  'cancel_order_with_notice', // 20270317140000. Prune once generated types cover this RPC.
-  'create_direct_order_with_credit_notice', // 20270315150000. The later New Order caller adds the generated types.
-  'send_direct_order_credit_notice', // 20270315150000. Prune once generated types cover this RPC.
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
-  'notify_saved_delivery_completion', // 20270315140000. Prune once generated types cover this RPC.
+  // 20270413210000 (field loads candidate): keyed writers are not in generated live types yet.
+  // Prune each entry once the generated types cover its current signature.
+  'confirm_field_load',
+  'add_to_field_load',
+  'correct_field_load',
+  'record_field_load_leftover',
+  // Private batch save implementation shares save_job's keyed receipt across stock paths.
+  '_save_job_cost_step2_batch_impl',
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.
   // 20270119160000 (USE-2, local candidate): admin and sales-rep adjuvant list writer; replays through
   // _product_parent_replay and saves its receipt. Prune once the generated types carry it.
@@ -2965,6 +2969,18 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _order_create_set_rep_20270412:
+    'private helper (local candidate 20270416020000): API-role EXECUTE is revoked; sets the new sale\'s rep only inside the keyed create_direct_order and create_rush_order, and only on their first (non-replayed) call',
+  // 20270413210000 field-load helpers: private writes run only under keyed public load RPCs;
+  // each helper's API-role EXECUTE is revoked in the candidate migration.
+  _field_load_create_revision:
+    'private field-load revision writer called only inside keyed load mutation RPCs; every API-role EXECUTE is revoked',
+  _field_load_store_inputs:
+    'private field-load input snapshot writer called only inside keyed load mutation RPCs; every API-role EXECUTE is revoked',
+  _field_load_write_stock_delta:
+    'private field-load inventory and ledger writer called only inside keyed load mutations; every API-role EXECUTE is revoked',
+  _lock_inventory_stock_keys:
+    'private stock-key lock helper called only by protected mutation paths and triggers; every API-role EXECUTE is revoked',
   _return_store_lot_allocation_20270315:
     'private helper (20270409110000, A2): API-role EXECUTE is revoked; writes a return line\'s invoice-line parts only inside the keyed create_return, receive_return and issue_return_credit',
   _return_price_from_invoice_lines_20270315:
@@ -3085,6 +3101,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   // 20270109100400 (#1868 sales tax not revenue, local candidate): private helper and trigger function. Prune once applied.
   _freeze_credit_sales_tax_20270109: 'internal #1868 helper (20270109100400): called only by its deferred trigger and the one-time backfill; writes one row per credited line pool of a posted return credit (skips one already frozen) or clears them when the credit leaves posted; every API-role EXECUTE is revoked',
   trg_freeze_credit_sales_tax_20270109: '#1868 trigger function (20270109100400): deferred constraint trigger and immediate clear trigger on invoices for credit memos, both call _freeze_credit_sales_tax_20270109; never an RPC, every API-role EXECUTE is revoked',
+  // 20270410150000 (#2679 count once, local candidate): trigger function, never an RPC. Prune once applied.
+  _retire_application_record_number_20270314: '#2679 trigger function (20270410150000): AFTER DELETE row trigger on application_records, keeps the deleted record number in application_record_numbers_retired so it is never reused; never an RPC, every API-role EXECUTE is revoked',
   // REI/PHI not applicable (local candidate 20270303130000): re-issued trigger function, never an RPC. Prune once applied.
   write_product_change_history: 'product history trigger function (re-issued in 20270303130000 to watch the REI/PHI not-applicable flags): AFTER INSERT/UPDATE row trigger on products, appends one history row per changed watched field inside the writing statement; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _relabel_empty_stock_rows: 'units-batch trigger function (20270121110000): AFTER UPDATE trigger on products, relabels the product\'s stock rows (already proven empty by the BEFORE trigger) to the new stock unit; runs only as a trigger, every API-role EXECUTE is revoked',
@@ -3186,6 +3204,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   check_rate_limit: 'rate-limit counter intentionally records every invocation, including retries',
   check_remainder_reminders: 'maintenance reminder sweep uses persisted sent markers to deduplicate',
   check_unpriced_orders: 'cron reminder sweep uses persisted reminder and escalation sent markers',
+  send_team_note_due_reminders:
+    'cron-only Team Board reminder sweep (#2715); the team_note_due_reminders primary key (note, due date, kind) deduplicates every send; every API-role EXECUTE is revoked and the body refuses a JWT caller',
   mark_overdue_invoices: 'service-role maintenance updates only invoices currently eligible as overdue',
   _lock_job_stock_rows_in_order:
     'AFTER row trigger on jobs (20270227170000): locks existing Main Warehouse stock rows in product order; creates and locks a missing one only when complete_job marked this job (crx.complete_job_rpc), after complete_job checked its idempotency key and took the number lock. Postgres refuses a direct call of a trigger function and every API-role EXECUTE is revoked',

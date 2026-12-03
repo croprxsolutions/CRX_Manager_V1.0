@@ -24,9 +24,9 @@ async function signIn(page: Page) {
 }
 
 // Products start pricing-free; cost and price are set as the database owner with triggers lifted, like app.mjs seed.
-function setCost(cost: string) {
+function setCost(cost: string, id = productId) {
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.products SET current_cost = ${cost}, tier1_price = 15.00 WHERE id = '${productId}';
+    UPDATE public.products SET current_cost = ${cost}, tier1_price = 15.00 WHERE id = '${id}';
     COMMIT;`);
 }
 
@@ -107,7 +107,7 @@ test('an approved below-cost retry is refused and re-shown when the cost changed
   await expect(page.getByLabel('Price per unit', { exact: true })).toHaveValue(/^10\.50?$/, { timeout: 20_000 });
 });
 
-test('a new order saves its approval without the shown fingerprint, after a Go back (#2617)', async ({ page }) => {
+test('a new order approval is bound to the list shown and kept out of the notes, after a Go back (#2742)', async ({ page }) => {
   test.setTimeout(120_000);
   const orderProductId = randomUUID();
   const orderProduct = `Below Cost Order ${run} (invented)`;
@@ -122,11 +122,11 @@ test('a new order saves its approval without the shown fingerprint, after a Go b
     UPDATE public.products SET current_cost = 12.25, tier1_price = 15.00 WHERE id = '${orderProductId}';
     COMMIT;`);
 
-  const sent: Array<{ key: string; notes: string }> = [];
+  const sent: Array<{ key: string; notes: string; reason: string }> = [];
   page.on('request', (request) => {
-    if (request.url().endsWith('/rpc/create_direct_order') && request.method() === 'POST') {
+    if (request.url().endsWith('/rpc/create_direct_order_with_credit_notice') && request.method() === 'POST') {
       const body = request.postDataJSON() ?? {};
-      sent.push({ key: String(body.p_idempotency_key ?? ''), notes: String(body.p_notes ?? '') });
+      sent.push({ key: String(body.p_idempotency_key ?? ''), notes: String(body.p_notes ?? ''), reason: String(body.p_below_cost_reason ?? '') });
     }
   });
 
@@ -147,18 +147,33 @@ test('a new order saves its approval without the shown fingerprint, after a Go b
   await dialog.getByRole('button', { name: 'Go back' }).click();
   await expect(dialog).toBeHidden();
 
-  // 2. The next try prompts again; approving it saves the order.
+  // 2. The next try prompts again at $12.25; the cost changes while it is open, so the approval is refused
+  // and the new list is shown.
   await page.getByRole('button', { name: 'Create Order', exact: true }).click();
+  await expect(dialog.getByText('$12.25', { exact: true })).toBeVisible({ timeout: 20_000 });
+  setCost('13.00', orderProductId);
+  await approve(page, 'walkthrough order first look');
+  await expect(page.getByText(/changed since you approved/)).toBeVisible({ timeout: 20_000 });
+  await expect(dialog.getByText('$13.00', { exact: true })).toBeVisible();
+  expect(localSql(`SELECT count(*) FROM public.below_cost_approvals WHERE product_id = '${orderProductId}'`)).toBe('0');
+
+  // 3. Approving the list now shown saves the order.
   await approve(page, 'walkthrough order approval');
   await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}/i, { timeout: 20_000 });
   await page.screenshot({ path: test.info().outputPath('4-new-order-saved.png'), fullPage: true });
 
-  // What the screen sent: nothing approved until the admin typed a reason, and never a fingerprint.
-  expect(sent.map((entry) => entry.notes)).toEqual(['Gate 12', 'Gate 12', 'Gate 12\nBelow-cost approved: walkthrough order approval']);
+  // What the screen sent: the notes as typed every time, and each reason in its own argument, bound to the list
+  // it was typed against.
+  expect(sent.map((entry) => entry.notes)).toEqual(['Gate 12', 'Gate 12', 'Gate 12', 'Gate 12']);
+  expect(sent[0].reason).toBe('');
+  expect(sent[1].reason).toBe('');
+  expect(sent[2].reason).toMatch(/^walkthrough order first look \[shown:[0-9a-f]{32}\]$/);
+  expect(sent[3].reason).toMatch(/^walkthrough order approval \[shown:[0-9a-f]{32}\]$/);
+  expect(sent[3].reason.slice(-41)).not.toBe(sent[2].reason.slice(-41));
   expect(new Set(sent.map((entry) => entry.key)).size).toBe(1);
 
-  // The saved notes, which sales reps can read, hold no approval line or fingerprint (the database removes the
-  // line, #2742); the approval log holds the reason.
+  // The saved notes, which sales reps can read, hold no approval line or fingerprint; the approval log holds
+  // the second reason only, without the marker.
   const orderId = page.url().match(/\/orders\/([0-9a-f-]{36})/i)![1];
   const notes = localSql(`SELECT notes FROM public.orders WHERE id = '${orderId}'`);
   expect(notes).toBe('Gate 12');

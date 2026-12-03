@@ -20,11 +20,14 @@ describe('standard delivery assignment notice boundary', () => {
 
   it('the newest create_delivery_with_items still sends the notice on a fresh save', () => {
     // A later replacement copied from an older body could drop the notice call with CI green.
-    const define = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+public\.create_delivery_with_items\s*\(/i;
+    // A quoted name ("public"."create_delivery_with_items") counts; /* */ and -- comments do not (Taha, #2687 LOW 1).
+    const define = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+"?public"?\s*\.\s*"?create_delivery_with_items"?\s*\(/i;
+    const code = (name: string) => readFileSync(join(migrations, name), 'utf8').replace(/\r\n/g, '\n')
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/--[^\n]*/g, '');
     const newest = readdirSync(migrations).filter((n) => n.endsWith('.sql')).sort()
-      .filter((n) => define.test(readFileSync(join(migrations, n), 'utf8'))).pop();
+      .filter((n) => define.test(code(n))).pop();
     expect(newest, 'no migration defines public.create_delivery_with_items').toBeDefined();
-    const file = readFileSync(join(migrations, newest!), 'utf8').replace(/\r\n/g, '\n').replace(/--[^\n]*/g, '');
+    const file = code(newest!);
     const start = file.search(define);
     const body = file.slice(start, file.indexOf('$function$;', start));
     const fresh = body.slice(body.indexOf('IF v_replay IS NULL THEN'), body.indexOf('RETURN v_result;'));

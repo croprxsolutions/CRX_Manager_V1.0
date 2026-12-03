@@ -328,7 +328,7 @@ describe('Call Lists adoption workspace', () => {
       error: null,
     });
     renderCallLists('/call-lists?list=no-recent-contact');
-    expect(await screen.findByText(/Showing 1 of 1 customers \(the first 1 of 250 matching/)).toBeInTheDocument();
+    expect(await screen.findByText(/Showing 1 of 1 customers \(first 1 of 250 matches/)).toBeInTheDocument();
   });
 
   it('falls back safely from invalid and role-forbidden query values', async () => {

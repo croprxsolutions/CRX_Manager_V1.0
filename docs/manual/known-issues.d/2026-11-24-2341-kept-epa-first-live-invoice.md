@@ -1,7 +1,7 @@
 ## 2026-11-24 — Check the first real job invoice after #2341 goes live
 
 **Severity:** LOW. **Area:** field billing / restricted-use records. **Status:** UNVERIFIED.
-**Owner:** Mason. **Tracked:** #2341, #2457.
+**Owner:** Mason. **Tracked:** #2341, #2457. Decided (Mason, 2026-12-01, "yes to all"): check it after the live app is in real use; still skipped until then.
 
 Migration `20270303100000_job_invoice_kept_epa` makes Create Invoice on a sprayed job use the EPA number
 the job was sprayed with (and the restricted-use record follow it), not today's catalog number. On staging

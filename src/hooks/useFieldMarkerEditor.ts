@@ -49,6 +49,10 @@ const pendingInOtherTab = {
   keepDraft: true,
 };
 
+const pendingUncheckedMessage = 'A previous marker save could not be checked. Retry it when you have signal, keep it for later, or discard it.';
+const pendingGoneMessage = 'This pending save was already finished or discarded. Check the map before adding the marker again.';
+const discardedMessage = 'Pending save discarded. If it reached the server before the connection dropped, the marker will still appear on the map; delete it there if it is not wanted.';
+
 function pendingReadMessage(error: unknown) {
   if (error instanceof PendingMarkerStorageError) return error.message;
   if (error instanceof MarkerSignalError) return 'Could not check this field’s pending saves. Check the connection and try again.';
@@ -69,16 +73,44 @@ async function finishPendingMarker(actorId: string, placement: MarkerPlacement, 
   }
 }
 
+/** The receipt for a stored save, or 'unchecked' when it cannot be looked up (lost access still throws). */
+async function pendingReceipt(pending: MarkerPlacement, actorId: string) {
+  try {
+    return await checkPendingMarker(pending, actorId);
+  } catch (error) {
+    if (error instanceof MarkerAccessDenied) throw error;
+    if (!(error instanceof MarkerSignalError)) Sentry.captureException(toSentryError(error), { tags: { action: 'check_pending_field_marker' } });
+    return 'unchecked' as const;
+  }
+}
+
+/** What Add marker opens: a fresh draft, the stored pending save, or a finished save's message. Null when the view changed. */
+async function resolvePendingMarker(actorId: string, field: Draft['field'], canOpen: () => boolean)
+  : Promise<{ draft: Draft; message: string } | { finished: string } | null> {
+  const pending = await readPendingMarker(actorId, field.id);
+  if (!canOpen()) return null;
+  if (!pending) {
+    return { draft: { field, id: crypto.randomUUID(), marker: null, kind: 'field_entrance', note: '', point: null, submitted: false }, message: '' };
+  }
+  const receipt = await pendingReceipt(pending, actorId);
+  if (!canOpen()) return null;
+  // An unchecked save still opens, so it can be retried, kept or discarded without signal (#2623).
+  if (receipt === 'unchecked') return { draft: pendingDraft(field, pending), message: pendingUncheckedMessage };
+  if (receipt === 'missing') return { draft: pendingDraft(field, pending), message: 'A previous marker save is pending. Retry this marker to check what happened.' };
+  return { finished: await finishPendingMarker(actorId, pending, receipt === 'removed' ? removedMarkerMessage : 'The pending marker was already saved.') };
+}
+
 export function useFieldMarkerEditor(
   actorId: string,
   office: boolean,
   forField: (id: string) => FieldMarkerState,
   refresh: () => void,
-  { placementAllowed = true, scope = '', onAccessDenied, onDeleted }: {
+  { placementAllowed = true, scope = '', onAccessDenied, onDeleted, onEdited }: {
     placementAllowed?: boolean;
     scope?: string | ((fieldId: string) => string | undefined);
     onAccessDenied?: (fieldId: string) => void;
     onDeleted?: (fieldId: string, markerId: string) => void;
+    onEdited?: (marker: FieldObstacle) => void;
   } = {},
 ) {
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -134,26 +166,17 @@ export function useFieldMarkerEditor(
     busy.current = true;
     setOperation('checking');
     try {
-      const pending = await readPendingMarker(actorId, field.id);
-      if (!canOpen()) return;
-      if (pending) {
-        const receipt = await checkPendingMarker(pending, actorId);
-        if (!canOpen()) return;
-        if (receipt !== 'missing') {
-          const message = await finishPendingMarker(actorId, pending, receipt === 'removed' ? removedMarkerMessage : 'The pending marker was already saved.');
-          if (canOpen()) {
-            setMessage(message);
-            refresh();
-          }
-          return;
-        }
+      const outcome = await resolvePendingMarker(actorId, field, canOpen);
+      if (!outcome || !canOpen()) return;
+      if ('finished' in outcome) {
+        setMessage(outcome.finished);
+        refresh();
+        return;
       }
       initialScope.current = expectedScope;
-      setDraft(pending ? pendingDraft(field, pending) : {
-        field, id: crypto.randomUUID(), marker: null, kind: 'field_entrance', note: '', point: null, submitted: false,
-      });
-      setPlacing(!pending);
-      setMessage(pending ? 'A previous marker save is pending. Retry this marker to check what happened.' : '');
+      setDraft(outcome.draft);
+      setPlacing(!outcome.draft.submitted);
+      setMessage(outcome.message);
     } catch (error) {
       if (error instanceof MarkerAccessDenied && canOpen()) {
         onAccessDenied?.(field.id);
@@ -231,22 +254,25 @@ export function useFieldMarkerEditor(
     if (marker) {
       if (!canEdit(marker)) return;
       const changes = { ...(draft.kind && { kind: draft.kind }), label, ...(point && { point_geojson: point }) };
-      await run(() => editFieldMarker(marker, actorId, changes),
-        'Marker updated.', 'The marker could not be updated. Cancel and reopen it to check the latest version.');
+      await run(async (inSameView) => {
+        const saved = await editFieldMarker(marker, actorId, changes);
+        if (inSameView()) onEdited?.(saved);
+      }, 'Marker updated.', 'The marker could not be updated. Cancel and reopen it to check the latest version.');
     } else if (point && draft.kind) {
-      await saveNewMarker(draft.field, { id: draft.id, field_id: draft.field.id, kind: draft.kind, label, point_geojson: point });
+      await saveNewMarker(draft.field, { id: draft.id, field_id: draft.field.id, kind: draft.kind, label, point_geojson: point }, draft.submitted);
     }
   }
 
-  async function saveNewMarker(field: Draft['field'], placement: MarkerPlacement) {
+  async function saveNewMarker(field: Draft['field'], placement: MarkerPlacement, resume: boolean) {
     await run(async (inSameView) => {
-      let pending: MarkerPlacement;
+      let pending: MarkerPlacement | null;
       try {
-        pending = await reservePendingMarker(actorId, placement);
+        pending = await reservePendingMarker(actorId, placement, resume);
       } catch (error) {
         return { message: pendingWriteMessage(error), keepDraft: true };
       }
       if (!inSameView()) return;
+      if (!pending) return { message: pendingGoneMessage };
       if (pending.id !== placement.id) return pendingInOtherTab;
       setDraft(pendingDraft(field, pending));
       if (!currentView.current.placementAllowed || currentView.current.forField(field.id).status !== 'complete') {
@@ -258,6 +284,16 @@ export function useFieldMarkerEditor(
       });
       return { message: await finishPendingMarker(actorId, pending, createMarkerMessages[state]) };
     }, 'Marker added.', 'The save could not be confirmed. Check the connection and retry this marker.');
+  }
+
+  /** Drops this device's pending save. Under the storage lock no tab can send it after this (#2623). */
+  async function discard() {
+    if (!draft?.submitted || busy.current) return;
+    const placement = { id: draft.id, field_id: draft.field.id };
+    await run(async () => {
+      await clearPendingMarker(actorId, placement);
+      return { message: discardedMessage };
+    }, discardedMessage, 'Could not discard the pending save on this device. Try again.');
   }
 
   async function remove() {
@@ -276,5 +312,5 @@ export function useFieldMarkerEditor(
 
   const preview = markerDraftPreview(draft, actorId);
   const message = operation === 'checking' ? 'Checking this device for a pending marker…' : resultMessage;
-  return { draft, preview, target, setTarget, placing, setPlacing, saving: operation !== null, message, canEdit, begin, place, patch, cancel, save, remove };
+  return { draft, preview, target, setTarget, placing, setPlacing, saving: operation !== null, message, canEdit, begin, place, patch, cancel, save, discard, remove };
 }

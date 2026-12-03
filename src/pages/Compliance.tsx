@@ -22,7 +22,8 @@ import { runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
 import { logActivity } from '../lib/activityLogger';
 import { exportToCSV, fmtCSV } from '../lib/csvExport';
-import { fetchAllRows } from '../lib/pagedRead';
+import { fetchAllRows, pageWithList } from '../lib/pagedRead';
+import { normalizeEpaRegistration } from '../lib/epaRegistrationStatus';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import RupIncompleteNotice, { RUP_FLAGS_KNOWN_INCOMPLETE } from '../components/compliance/RupIncompleteNotice';
 import DeliveriesMissingBrands from '../components/deliveries/DeliveriesMissingBrands';
@@ -174,22 +175,39 @@ export default function Compliance() {
 
   const fetchRUPProducts = useCallback(async () => {
     const seq = ++rupProductsLoadSeq.current;
-    const { data, error } = await supabase
-      .from('products')
-      .select('id, product_name, sku, vendor, manufacturer, epa_registration, signal_word, is_active')
-      .eq('is_rup', true)
-      .order('product_name');
+    const [products, registrations] = await Promise.all([
+      fetchAllRows((from, to) => pageWithList(supabase
+        .from('products')
+        .select('id, product_name, sku, vendor, manufacturer, epa_registration, signal_word, is_active, is_rup', { count: 'exact' })
+        // A product with no EPA number can only be RUP by its own tick.
+        .or('is_rup.eq.true,epa_registration.not.is.null')
+        .order('product_name')
+        .order('id')
+        .range(from, to))),
+      fetchAllRows((from, to) => pageWithList(supabase
+        .from('epa_registrations')
+        .select('epa_registration', { count: 'exact' })
+        .eq('rup_status', 'yes')
+        .order('epa_registration')
+        .range(from, to))),
+    ]);
     if (seq !== rupProductsLoadSeq.current) return;
 
-    // No list is not "No RUP products": treat it as a failed read.
-    if (error || !Array.isArray(data)) {
+    const error = products.error ?? registrations.error;
+    if (error) {
       toast('error', 'Failed to load RUP products');
-      Sentry.captureException(error ?? new Error('RUP products read returned no list'));
+      Sentry.captureException(error);
       setRUPProducts([]);
       setRupProductsFailed(true);
       return;
     }
-    setRUPProducts((data || []) as RUPProduct[]);
+
+    // Match the database rule against the product's normalized registration number.
+    const restrictedNumbers = new Set((registrations.data ?? []).map((row) => row.epa_registration));
+    setRUPProducts((products.data ?? []).filter((product) => {
+      const number = normalizeEpaRegistration(product.epa_registration);
+      return product.is_rup === true || (number !== null && restrictedNumbers.has(number));
+    }));
     setRupProductsFailed(false);
   }, [toast]);
 
@@ -720,7 +738,7 @@ export default function Compliance() {
                 searchPlaceholder="Search RUP products..."
                 searchKeys={['product_name', 'sku', 'manufacturer', 'epa_registration']}
                 emptyTitle="No RUP products"
-                emptyDescription="Mark products as RUP in the product editor to track them here."
+                emptyDescription="Products appear here when marked as restricted use on the product or its EPA registration."
               />
             </div>
           </Card>

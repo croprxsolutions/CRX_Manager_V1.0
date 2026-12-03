@@ -110,6 +110,8 @@ if (skip) {
     const dirs = replyDirs();
     which = resolvePlainReply({
       dirs, ownDirs, sessionId: payload?.session_id, purposes: [OWNER_SOL_SKIP_PURPOSE], readShown,
+      // A refused reply starting with yes answers a request only if one was just shown (2026-12-01).
+      onlyIfShown: Boolean(skip.refused) && /^\s*yes\b/i.test(reply),
     });
     if (which.ok) {
       res = recordReplyApproval({

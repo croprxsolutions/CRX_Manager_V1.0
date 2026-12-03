@@ -36,5 +36,10 @@ export default mergeConfig(appConfig, {
   plugins: [{
     name: 'crx-local-app-no-outside-fonts',
     transformIndexHtml: { order: 'pre', handler: (html) => html.replace(/^.*https:\/\/fonts\..*$/gm, '') },
+  }, {
+    // The "What's new" dialog opens over every screen for each new user and blocks walkthrough clicks;
+    // with no items it never opens. Its own behavior is covered by WhatsNewDialog.test.tsx.
+    name: 'crx-local-app-no-whats-new',
+    transform: (code, id) => (id.split('?')[0].replaceAll('\\', '/').endsWith('/src/releaseNotes.ts') ? `${code}\nreleaseNotes.items = [];\n` : null),
   }],
 });

@@ -34,7 +34,7 @@
 | `/receiving` | Receiving | Admin/sales. One inbound-inventory page with three tabs (`?tab=hub`, `quick`, `log`): **Hub** (`ReceivingHubPanel`: open PO lines grouped by product across vendors, a commitment snapshot from `get_inventory_position`, inline full-receipt Receive via `receive_po_items`), **Quick Receive** (`QuickReceivePanel`: 3-step wizard, vendor+products -> auto-match to oldest open POs -> confirm), **Log** (`ReceivingLogPanel`: summary cards, filters, searchable receiving log) |
 | `/receiving/quick` | Redirect -> `/receiving?tab=quick` | Admin/sales. Old bookmark; the Quick Receive wizard is now a tab of `/receiving` |
 | `/jobs` | Jobs | Job list with date/status/customer filters |
-| `/jobs/:id` | JobDetailRoute -> JobDetail | Roles: admin/sales_rep/applicator. The `JobDetailRoute` wrapper keys `JobDetail` by job id so switching jobs remounts the page. Full job editor: fields on map, chemicals, vehicle/applicator, complete, transfer to invoice |
+| `/jobs/:id` | JobDetailRoute -> JobDetail | Roles: admin/sales_rep/applicator. The `JobDetailRoute` wrapper keys `JobDetail` by job id so switching jobs remounts the page. Full job editor: fields on map, chemicals, vehicle/applicator, complete, transfer to invoice. In Applied Info, admins and sales reps with Jobs and Program Tracker access can see saved paying-farm plan links. An admin or the rep responsible for the job can edit them. |
 | `/vehicles` | Vehicles | Admin-only. Vehicle CRUD (ground/air), capacity, registration |
 | `/vehicles/:id` | VehicleDetail | Admin-only. Single vehicle edit form |
 | `/application-records` | ApplicationRecords | Read-only list of all chemical applications (from jobs + blend tickets). Roles: admin/sales_rep/applicator |

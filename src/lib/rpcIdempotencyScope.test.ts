@@ -228,6 +228,8 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   create_direct_order_with_credit_notice: ['create_direct_order'],
   send_direct_order_credit_notice: ['create_direct_order'],
   _guard_idempotency_key_insert: ['allocate_payment'],
+  // Field-load candidate batch implementation shares save_job's receipt so a retry survives a stock-path switch.
+  _save_job_cost_step2_batch_impl: ['save_job'],
   // Direct EXECUTE is revoked (live 2026-09-05: proacl `postgres=X/postgres`;
   // anon and authenticated both false, while the public create_quick_delivery
   // wrapper carries authenticated + service_role). Migration 20260803010917
@@ -364,6 +366,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // orphan existing receipts.
   _manual_inventory_add_replay_impl_20261015: ['manual_inventory_add'],
   _complete_job_replay_impl_20261015: ['complete_job'],
+  // Same rename for create_application_record_from_blend_ticket (20261016140000), which kept its documented
+  // alias literal. 20270410150000 (count once) re-emits the body only to count a job's stock once.
+  _create_app_record_from_bt_replay_impl_20261015: ['create_app_record_from_bt'],
   // Same rename for start_job; 20261217100000 (KI-73 part C) re-emits it only to end whole-job access with
   // the job. Changing the literal would orphan existing receipts.
   _start_job_replay_impl_20261015: ['start_job'],

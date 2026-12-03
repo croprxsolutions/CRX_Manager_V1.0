@@ -1,5 +1,7 @@
 # DM-1 build sheet: active ingredients, plus CMP-1 cost per lb of active
 
+**Status (2026-12-02):** BUILT — `20261209100000_product_chemistry` and `20261211100000_product_chemistry_confirmed_swaps` are live in the ledger; PRs #1634 and #1640 are released. The text below is the original plan.
+
 **Status: PLAN, 2026-11-06. NOT STARTED.** Duplicate ingredients are fixed by **replace, not link** (Mason, 2026-11-06; section 3). This is DM-1's own full build-sheet section, which `docs/plans/2026-11-04-product-stage2-BUILD-SHEET.md` (the Stage 2 sheet) requires before DM-1 is built (its section 7, opening paragraph, and section 7.8). It expands that sheet's outline in section 7.2 to the standard of its PAR-1 section (section 4), against PAR-1, PAR-2 and BLK-1a **as built and live**. Nothing here authorizes building; the package starts when Mason says so. Where this sheet and the Stage 2 outline disagree, this sheet wins for DM-1 *how*; the grand plan and Mason's settled decisions (D-A, D-Z, D-AA, D-L, DECISION_LOG) win on *what*. Every place the outline is wrong against current code or a settled decision is in section 2.
 
 **Words used here.** The Stage 2 sheet's words (parent, size, copied value, pass, harness, retry key) mean the same. Also:

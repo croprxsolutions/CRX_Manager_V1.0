@@ -8,7 +8,7 @@ import SplitHeading from '../components/ui/SplitHeading';
 import Button from '../components/ui/Button';
 import { useToast } from '../components/ui/Toast';
 import { supabase } from '../lib/db';
-import { fetchAllRows, fetchAllRowsForIds } from '../lib/pagedRead';
+import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { useAuth } from '../contexts/AuthContext';
 import LotsEditorModal from '../components/LotsEditorModal';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
@@ -25,6 +25,8 @@ type AppRecordRow = ApplicationRecord & {
   vehicle_name: string;
   product_count: number;
 };
+
+type RecordsLoad = { filterKey: string } & ({ rows: AppRecordRow[] } | { failed: true });
 
 // Crop season = October 1 to September 30
 function getPresetDates(preset: string): { start: string; end: string } {
@@ -53,12 +55,15 @@ export default function ApplicationRecords() {
   // applicators can view records but not edit lots.
   const canEditLots = role === 'admin' || role === 'sales_rep';
   const [lotsRecord, setLotsRecord] = useState<AppRecordRow | null>(null);
-  const [records, setRecords] = useState<AppRecordRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [load, setLoad] = useState<RecordsLoad | null>(null);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [customerFilter, setCustomerFilter] = useState('');
   const [customers, setCustomers] = useState<{ id: string; farm_name: string }[]>([]);
+  const filterKey = JSON.stringify([startDate, endDate, customerFilter]);
+  const currentLoad = load?.filterKey === filterKey ? load : null;
+  const records = currentLoad && 'rows' in currentLoad ? currentLoad.rows : [];
+  const canExport = records.length > 0;
 
   const fetchCustomers = useCallback(async () => {
     const { data, error } = await fetchAllRows<{ id: string; farm_name: string }>((from, to) =>
@@ -82,7 +87,9 @@ export default function ApplicationRecords() {
   const fetchSeq = useRef(0);
   const fetchRecords = useCallback(async () => {
     const seq = ++fetchSeq.current;
-    setLoading(true);
+    // A thrown read (not just a returned error) must not leave the table spinning.
+    try {
+    setLoad(null);
     // PR-07 follow-up: dropped applicator FK embed; resolve via profile_public_view.
     // U10 (2026-07-06): prefer the applicator_name snapshot column (as-of-application,
     // immune to later profile edits) and only fall back to the profiles join for old
@@ -101,17 +108,17 @@ export default function ApplicationRecords() {
       if (endDate) query = query.lte('application_date', endDate);
       if (customerFilter) query = query.eq('customer_id', customerFilter);
 
-      return query
+      return pageWithList(query
         .order('application_date', { ascending: false })
         .order('id')
-        .range(from, to);
+        .range(from, to));
     });
 
     if (seq !== fetchSeq.current) return;
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_application_records' } });
       toast('error', 'Failed to load application records');
-      setLoading(false);
+      setLoad({ filterKey, failed: true });
       return;
     }
 
@@ -156,9 +163,14 @@ export default function ApplicationRecords() {
       vehicle_name: r.vehicle?.vehicle_name || '-',
       product_count: Array.isArray(r.product_data) ? r.product_data.length : 0,
     })) as AppRecordRow[];
-    setRecords(rows);
-    setLoading(false);
-  }, [startDate, endDate, customerFilter, toast]);
+    setLoad({ filterKey, rows });
+    } catch (error) {
+      if (seq !== fetchSeq.current) return;
+      Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_application_records' } });
+      toast('error', 'Failed to load application records');
+      setLoad({ filterKey, failed: true });
+    }
+  }, [startDate, endDate, customerFilter, filterKey, toast]);
 
   useEffect(() => {
     fetchCustomers();
@@ -166,7 +178,8 @@ export default function ApplicationRecords() {
 
   useEffect(() => {
     fetchRecords();
-  }, [startDate, endDate, customerFilter, fetchRecords]);
+    return () => { fetchSeq.current += 1; };
+  }, [fetchRecords]);
 
   const applyPreset = (preset: string) => {
     if (preset === 'all') {
@@ -180,6 +193,7 @@ export default function ApplicationRecords() {
   };
 
   const handleExport = () => {
+    if (!canExport) return;
     exportToCSV(
       records as unknown as Record<string, unknown>[],
       [
@@ -342,6 +356,7 @@ export default function ApplicationRecords() {
               size="sm"
               icon={<Download className="w-4 h-4" />}
               showChevron={false}
+              disabled={!canExport}
               onClick={handleExport}
             >
               Export CSV
@@ -360,7 +375,9 @@ export default function ApplicationRecords() {
             searchKeys={['record_number', 'customer_name', 'field_name', 'applicator_name']}
             emptyTitle="No application records"
             emptyDescription="Application records are created from completed jobs or approved blend tickets."
-            loading={loading}
+            loading={currentLoad === null}
+            loadError={currentLoad !== null && 'failed' in currentLoad}
+            onRetry={() => void fetchRecords()}
           />
         </div>
       </Card>

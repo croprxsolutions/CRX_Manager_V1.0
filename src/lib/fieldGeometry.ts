@@ -1,5 +1,5 @@
 import area from '@turf/area';
-import type { Feature, Polygon, MultiPolygon, Position } from 'geojson';
+import type { Feature, GeometryCollection, Polygon, MultiPolygon, Position } from 'geojson';
 
 /**
  * Live metrics for a polygon ring as it is being drawn on the map: its geodesic acreage
@@ -48,6 +48,21 @@ export function buildBoundaryGeometry(
   }
   if (singleBoundary) return singleBoundary.geometry;
   return null;
+}
+
+/**
+ * The boundary as sent to `set_field_boundary` / `find_overlapping_fields`. A MultiPolygon
+ * whose parts overlap is invalid, and the server's ST_MakeValid then cuts the overlap OUT
+ * (a section drawn or adopted inside another becomes a hole, so the field underbills).
+ * Each Polygon of a GeometryCollection is validated on its own, so the server's
+ * ST_UnaryUnion merges overlapping parts instead.
+ */
+export function boundaryRpcGeometry(geom: Polygon | MultiPolygon): Polygon | GeometryCollection<Polygon> {
+  if (geom.type === 'Polygon') return geom;
+  return {
+    type: 'GeometryCollection',
+    geometries: geom.coordinates.map((coordinates) => ({ type: 'Polygon', coordinates })),
+  };
 }
 
 /**

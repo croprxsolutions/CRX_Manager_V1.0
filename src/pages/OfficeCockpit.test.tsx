@@ -101,8 +101,8 @@ vi.mock('../lib/db', async () => ({
           error: null,
         }));
       }
-      if (functionName === 'get_program_completion') {
-        return paged(Promise.resolve({ data: [{ completion_pct: 150 }, { completion_pct: 0 }], error: null }));
+      if (functionName === 'get_program_progress_summary') {
+        return paged(Promise.resolve({ data: { completion_pct: 50 }, error: null }));
       }
       return paged(Promise.resolve({ data: null, error: null }));
     }),

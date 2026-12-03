@@ -722,7 +722,7 @@ describe('MonthEndClose', () => {
         : Promise.resolve({ data: null, error: null })));
       renderMonthEnd();
       await switchToMonth(5);
-      expect(await screen.findByText(/1 returned check \(\$1,700\.00\) and 1 refund paid outside CRX \(\$120\.00\)/)).toBeInTheDocument();
+      expect(await screen.findByText('0 payments, less 1 returned check ($1,700.00), totaling -$1,700.00. Also 1 refund paid outside CRX ($120.00). Verify and check the box to confirm.')).toBeInTheDocument();
       expect(screen.queryByText('No payments this period')).not.toBeInTheDocument();
       expect(screen.getByText('Resolve all checklist items before closing the period.')).toBeInTheDocument();
       const tick = screen.getAllByRole('checkbox', { name: /I have reviewed this and confirm it is correct/ })[0];
@@ -739,6 +739,16 @@ describe('MonthEndClose', () => {
       expect(screen.getByText('2 · $450.00')).toBeInTheDocument();
       expect(screen.getByText('Checks returned')).toBeInTheDocument();
       expect(screen.getByText('1 · $400.00')).toBeInTheDocument();
+    });
+
+    it('says Payments Received the way Payment History does: counted payments, less the returned checks (X3/X7)', async () => {
+      mockRpc.mockImplementation((name: string) => (name === 'get_monthly_summary'
+        ? Promise.resolve({ data: { ...cleanSummary(), payments: { count: 11, total_cents: 191800 }, refunds: { count: 2, total_cents: 35000 }, returned_checks: { count: 3, total_cents: 310000 } }, error: null })
+        : Promise.resolve({ data: null, error: null })));
+      renderMonthEnd();
+      await switchToMonth(5);
+      expect(await screen.findByText('11 payments, less 3 returned checks ($3,100.00)')).toBeInTheDocument();
+      expect(screen.getByText('11 payments, less 3 returned checks ($3,100.00), totaling $1,918.00 (includes checks entered on Prepay Credits). Also 2 refunds paid outside CRX ($350.00). Verify and check the box to confirm.')).toBeInTheDocument();
     });
   });
 

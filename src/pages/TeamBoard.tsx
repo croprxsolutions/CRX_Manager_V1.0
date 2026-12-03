@@ -15,7 +15,7 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { useAuth } from '../contexts/AuthContext';
 import { sanitizeError, supabase, checkMutationResult, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { Sentry } from '../lib/sentry';
-import { addDaysToDate, BUSINESS_TIMEZONE, businessDayStartIso, localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
+import { addDaysToDate, BUSINESS_TIMEZONE, businessDayStartIso, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useRealtimeNotes } from '../hooks/useRealtimeSubscription';
@@ -34,9 +34,11 @@ import TodaysDeliveries from '../components/team/TodaysDeliveries';
 import YesterdayRecap from '../components/team/YesterdayRecap';
 import StaleTasksAlert from '../components/team/StaleTasksAlert';
 import WorkloadView from '../components/team/WorkloadView';
+import { isExpiredAnnouncement, isOverdueNote, isPastAnnouncement, isTrackedWork } from '../components/team/noteTracking';
 import type { TeamNote, Profile, NoteType, NotePriority, ExtendedTeamNote, LinkedEntityType } from '../types';
 import { useSearchParams } from 'react-router-dom';
 import { toSentryError } from '../lib/sentryError';
+import { createTeamNote } from '../components/team/saveTeamNote';
 
 const priorityVariant: Record<NotePriority, 'default' | 'info' | 'warning' | 'error'> = {
   low: 'default',
@@ -98,6 +100,8 @@ export default function TeamBoard() {
   const [viewTab, setViewTab] = useState<ViewTab>('board');
   const [isNoteDirty, setIsNoteDirty] = useState(false);
   const modalInitialized = useRef(false);
+  const newNoteIdRef = useRef<string | null>(null);
+  const [retryingNotes, setRetryingNotes] = useState(false);
   const blocker = useUnsavedChanges(modalOpen && isNoteDirty);
 
   // Global activity state
@@ -218,6 +222,11 @@ export default function TeamBoard() {
     setNotesLoadFailed(false);
     setLoading(false);
   }, []);
+
+  const retryNotes = async () => {
+    setRetryingNotes(true);
+    try { await fetchNotes(); } finally { setRetryingNotes(false); }
+  };
 
   useRealtimeNotes(() => {
     fetchNotes();
@@ -399,6 +408,7 @@ export default function TeamBoard() {
     setLinkedEntityId('');
     setEditingNote(null);
     setIsNoteDirty(false);
+    newNoteIdRef.current = null;
     modalInitialized.current = false;
   };
 
@@ -443,14 +453,20 @@ export default function TeamBoard() {
         priority,
         assigned_to: assignedTo || null,
         due_date: dueDate || null,
-        linked_entity_type: linkedEntityType || null,
+        linked_entity_type: (linkedEntityType || null) as LinkedEntityType | null,
         linked_entity_id: linkedEntityId || null,
       };
-      const result = editingNote
-        ? await supabase.from('team_notes').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', editingNote.id).select()
-        : await supabase.from('team_notes').insert({ ...fields, created_by: profile.id }).select();
-      checkMutationResult(result, editingNote ? 'Update note' : 'Insert team note');
-      toast('success', editingNote ? 'Note updated' : noteType === 'todo' ? 'Task added' : 'Note added');
+      if (editingNote) {
+        const result = await supabase.from('team_notes').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', editingNote.id).select();
+        checkMutationResult(result, 'Update note');
+        toast('success', 'Note updated');
+      } else {
+        // One id per opened form: a retried save cannot create a second note (#2714).
+        newNoteIdRef.current ??= crypto.randomUUID();
+        const matches = await createTeamNote(newNoteIdRef.current, { ...fields, created_by: profile.id });
+        if (matches) toast('success', noteType === 'todo' ? 'Task added' : 'Note added');
+        else toast('error', 'The earlier save already reached Team Board. Open it there to make changes.');
+      }
       setModalOpen(false);
       resetForm();
       fetchNotes();
@@ -594,14 +610,23 @@ export default function TeamBoard() {
     });
   };
 
+  // Expired announcements leave the board and live in History (Mason, 2026-12-02, #2715).
+  // Keyed on the Central date so counts and lists move together when the day turns over.
+  const [businessToday, setBusinessToday] = useState(() => todayInBusinessTz());
+  useEffect(() => {
+    // Re-check the Central date each minute so an open board drops expired announcements at midnight.
+    const timer = window.setInterval(() => setBusinessToday(todayInBusinessTz()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const boardNotes = useMemo(() => notes.filter(n => !isPastAnnouncement(n, businessToday)), [notes, businessToday]);
+
   // ── Computed stats ──
   const stats = useMemo(() => {
-    const open = notes.filter(n => !n.is_completed);
-    const completed = notes.filter(n => n.is_completed);
+    const open = boardNotes.filter(n => !n.is_completed);
+    const completed = boardNotes.filter(n => n.is_completed);
     const now = new Date();
-    const today = localToday();
     // Overdue only after the due day has passed (by the Chicago date), not from its first minute.
-    const overdue = open.filter(n => n.due_date && n.due_date.slice(0, 10) < today);
+    const overdue = open.filter(n => isOverdueNote(n, businessToday));
     const myTasks = open.filter(n => n.assigned_to === profile?.id);
 
     // Completed this week
@@ -611,18 +636,17 @@ export default function TeamBoard() {
     );
 
     return {
-      total: notes.length,
+      total: boardNotes.length,
       open: open.length,
       completed: completed.length,
       overdue: overdue.length,
       myTasks: myTasks.length,
       completedThisWeek: completedThisWeek.length,
     };
-  }, [notes, profile?.id]);
+  }, [boardNotes, businessToday, profile?.id]);
 
   // ── Helpers ──
-  const isOverdue = (note: TeamNote) =>
-    !note.is_completed && note.due_date && note.due_date.slice(0, 10) < localToday();
+  const isOverdue = (note: TeamNote) => isOverdueNote(note, businessToday);
 
   const getTimeToComplete = (created: string, completed: string) => {
     const diffMs = new Date(completed).getTime() - new Date(created).getTime();
@@ -634,7 +658,7 @@ export default function TeamBoard() {
     return `${mins}m`;
   };
 
-  const notesByType = (type: NoteType) => applyFilters(notes).filter((n) => n.note_type === type);
+  const notesByType = (type: NoteType) => applyFilters(boardNotes).filter((n) => n.note_type === type);
   const getName = (p: TeamNote['creator'] | { full_name: string } | null | undefined) => (p as unknown as { full_name: string })?.full_name || '';
 
   const formatDueDate = (d: string) => parseLocalDate(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -698,7 +722,7 @@ export default function TeamBoard() {
   }
 
   // ── View-specific content ──
-  const myTasks = notes.filter(n => !n.is_completed && n.assigned_to === profile?.id)
+  const myTasks = boardNotes.filter(n => !n.is_completed && n.assigned_to === profile?.id)
     .sort((a, b) => {
       // Overdue first, then by priority, then by due date
       const aOverdue = isOverdue(a) ? 0 : 1;
@@ -709,9 +733,14 @@ export default function TeamBoard() {
       return (a.due_date || '9999-12-31').localeCompare(b.due_date || '9999-12-31');
     });
 
-  const pinnedAndAnnouncements = notes
+  const pinnedAndAnnouncements = boardNotes
     .filter(n => !n.is_completed && (n.is_pinned || n.note_type === 'announcement'));
 
+  const expiredAnnouncements = notes
+    .filter(n => isExpiredAnnouncement(n, businessToday))
+    .sort((a, b) => (b.due_date || '').localeCompare(a.due_date || ''));
+
+  // History › Completed: checked-off items of every kind belong here, past announcements included (the board uses boardNotes).
   const completedNotes = notes
     .filter(n => n.is_completed)
     .filter(n => {
@@ -727,7 +756,7 @@ export default function TeamBoard() {
       {notesLoadFailed && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
           <span>Could not refresh notes. The board may be out of date.</span>
-          <Button onClick={fetchNotes} variant="secondary">Retry notes</Button>
+          <Button onClick={retryNotes} loading={retryingNotes} variant="secondary">Retry notes</Button>
         </div>
       )}
       {/* ── Stats Bar ── */}
@@ -735,6 +764,7 @@ export default function TeamBoard() {
         <div
           role="button"
           tabIndex={0}
+          aria-pressed={viewTab === 'board' && filters.showCompleted && !filters.overdueOnly}
           className={`bg-white rounded-xl border p-3 cursor-pointer transition-all ${viewTab === 'board' && filters.showCompleted && !filters.overdueOnly ? 'border-crx-green ring-1 ring-crx-green/20' : 'border-gray-100 hover:border-gray-200'}`}
           onClick={() => { setViewTab('board'); setFilters({ ...emptyBoardFilters, showCompleted: true }); }}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setViewTab('board'); setFilters({ ...emptyBoardFilters, showCompleted: true }); } }}
@@ -748,6 +778,7 @@ export default function TeamBoard() {
         <div
           role="button"
           tabIndex={0}
+          aria-pressed={viewTab === 'board' && !filters.showCompleted && !filters.overdueOnly}
           className={`bg-white rounded-xl border p-3 cursor-pointer transition-all ${viewTab === 'board' && !filters.showCompleted && !filters.overdueOnly ? 'border-crx-green ring-1 ring-crx-green/20' : 'border-gray-100 hover:border-gray-200'}`}
           onClick={() => { setViewTab('board'); setFilters(emptyBoardFilters); }}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setViewTab('board'); setFilters(emptyBoardFilters); } }}
@@ -863,14 +894,14 @@ export default function TeamBoard() {
               <TeamBoardFilters filters={filters} onChange={setFilters} onClear={() => setFilters(emptyBoardFilters)} />
             </div>
           </div>
-          {filters.overdueOnly && applyFilters(notes).length === 0 && (
+          {filters.overdueOnly && applyFilters(boardNotes).length === 0 && (
             <p className="text-sm text-secondary" role="status">No overdue items match these filters.</p>
           )}
           {/* Today's Deliveries */}
           {!filters.overdueOnly && <TodaysDeliveries />}
 
           {/* Stale Tasks — overdue tasks escalated by severity */}
-          {!filters.overdueOnly && <StaleTasksAlert notes={notes} onClickNote={handleNoteClick} />}
+          {!filters.overdueOnly && <StaleTasksAlert notes={boardNotes} onClickNote={handleNoteClick} />}
 
           {/* Your Tasks & Mentions — personalized section */}
           {!filters.overdueOnly && myTasks.length > 0 && (
@@ -924,7 +955,8 @@ export default function TeamBoard() {
                     <NoteCard
                       key={n.id}
                       note={n}
-                      showCheckbox={false}
+                      showCheckbox={isTrackedWork(n)}
+                      canComplete={canComplete(n)}
                       canEdit={canEdit(n)}
                       onToggleComplete={toggleComplete}
                       onTogglePin={togglePin}
@@ -963,7 +995,7 @@ export default function TeamBoard() {
                   {notesByType('note').length === 0 && (
                     <p className="text-sm text-secondary py-4 text-center">No notes</p>
                   )}
-                  {notesByType('note').map((n) => <NoteCard key={n.id} note={n} showCheckbox={false} showCompletionDetails canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
+                  {notesByType('note').map((n) => <NoteCard key={n.id} note={n} showCheckbox={isTrackedWork(n)} canComplete={canComplete(n)} showCompletionDetails canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
                 </div>
               </div>
             </Card>
@@ -987,7 +1019,7 @@ export default function TeamBoard() {
                   {notesByType('announcement').length === 0 && (
                     <p className="text-sm text-secondary py-4 text-center">No announcements</p>
                   )}
-                  {notesByType('announcement').map((n) => <NoteCard key={n.id} note={n} showCheckbox={false} showCompletionDetails canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
+                  {notesByType('announcement').map((n) => <NoteCard key={n.id} note={n} showCheckbox={isTrackedWork(n)} canComplete={canComplete(n)} showCompletionDetails canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
                 </div>
               </div>
             </Card>
@@ -1137,6 +1169,18 @@ export default function TeamBoard() {
                     </div>
                   </div>
                 ))}
+              </div>
+            </Card>
+          )}
+
+          {expiredAnnouncements.length > 0 && (
+            <Card padding={false}>
+              <div className="p-5">
+                <CardHeader title="Expired" accent="Announcements" />
+                <p className="text-xs text-secondary mt-1">Past their last day. Edit the date to put one back on the board.</p>
+                <div className="space-y-3 mt-3">
+                  {expiredAnnouncements.map(n => <NoteCard key={n.id} note={n} showCheckbox={false} canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
+                </div>
               </div>
             </Card>
           )}

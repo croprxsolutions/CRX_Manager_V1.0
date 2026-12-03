@@ -158,7 +158,7 @@ BEGIN
               WHERE oi.order_id = p_order_id AND payer.customer_id = p_customer_id
             ) INTO v_is_payer;
           ELSE
-            SELECT COALESCE(bool_or(s.customer_id = p_customer_id AND s.split_percentage > 0), false)
+            SELECT COALESCE(bool_or(s.customer_id = p_customer_id), false)
               OR (v_order_customer = p_customer_id AND COALESCE(sum(s.split_percentage), 0) < 100)
               INTO v_is_payer
               FROM public.order_shares s WHERE s.order_id = p_order_id;
@@ -191,7 +191,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc
     WHERE oid = 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)'::regprocedure
-      AND md5(replace(prosrc, chr(13), '')) = '4e5ddfc780b93c41a291973feaf349ca'
+      AND md5(replace(prosrc, chr(13), '')) = 'de7210c639e68ca4eb05e729e9f861f5'
       AND prosecdef AND proowner = 'postgres'::regrole
       AND proconfig = ARRAY['search_path=public, pg_temp']
   ) OR has_function_privilege('anon', 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)', 'EXECUTE')

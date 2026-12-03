@@ -2945,7 +2945,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   // Private batch save implementation shares save_job's keyed receipt across stock paths.
   '_save_job_cost_step2_batch_impl',
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.
-  'split_product_stock', // 20270413200000. Replays from product_stock_splits; saves the receipt. Prune once generated types cover it.
+  'split_product_stock', // 20270416060000. Replays from product_stock_splits; saves the receipt. Prune once generated types cover it.
   // 20270119160000 (USE-2, local candidate): admin and sales-rep adjuvant list writer; replays through
   // _product_parent_replay and saves its receipt. Prune once the generated types carry it.
   'set_registration_adjuvants',

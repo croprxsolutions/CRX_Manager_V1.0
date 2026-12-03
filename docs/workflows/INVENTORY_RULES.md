@@ -88,7 +88,7 @@ Every inventory change creates an `inventory_transactions` record. Here are all 
 | `delivered` | Delivery is completed | - (decreases stock) |
 | `returned` | Customer return is received back (+qty); its cancellation writes -qty | signed: read the stored sign (KI-159) |
 | `adjusted` | Manual inventory adjustment or cycle count variance | +/- (can go either direction) — **see caveat below** |
-| `transferred` | Split stock (`split_product_stock`, `20270413200000`): whole containers moved at Main Warehouse from one product size to a matching-brand size; one row on each product, paired in `product_stock_splits` | Signed: -qty on the source (`from_location`), +qty on the target (`to_location`) |
+| `transferred` | Split stock (`split_product_stock`, `20270416060000`): whole containers moved at Main Warehouse from one product size to a matching-brand size; one row on each product, paired in `product_stock_splits` | Signed: -qty on the source (`from_location`), +qty on the target (`to_location`) |
 | `job_applied` | Product applied during a job or field application (incl. blend-ticket applications) | - (decreases stock) |
 | `field_load` | Product mixed into an applicator load; the immutable load revision is linked | - (positive quantity with `from_location` decreases stock; a correction credit uses `to_location`) |
 | `prebooked` | A quick delivery creates its order, or an order edit adds a line or raises a quantity | No change to quantity_available (adds to quantity_prebooked) |
@@ -137,7 +137,7 @@ Admins fill totes from the tote's product page (Tote Fill card, with history and
   the full reversed quantity so the ledger always equals the applied change; a
   negative snapshot is surfaced for reconciliation rather than silently clamped.
 - **No reversing a receipt, cancelling a return or reversing a count after a split** (Mason, 2026-12-02,
-  "Strict block for #2835", enforced in `20270413200000`): once any stock has been split
+  "Strict block for #2835", enforced in `20270416060000`): once any stock has been split
   out of a product after a receipt or a received customer return came in, reversing that
   receipt or cancelling that return is refused with `STOCK_SPLIT_REVERSE_BLOCKED`, naming
   the first split. Splitting back does not lift it. Correct the stock with a stock

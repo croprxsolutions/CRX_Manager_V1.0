@@ -36,6 +36,7 @@ const as = id => `
   SELECT set_config('request.jwt.claims', '{"sub":"${id}","role":"authenticated"}', true);
   SELECT set_config('request.jwt.claim.sub', '${id}', true);
   SET LOCAL ROLE authenticated;`;
+const asAuthor = `SELECT set_config('request.jwt.claims', '{"sub":"${U.alice}"}', true); SELECT set_config('request.jwt.claim.sub', '${U.alice}', true);`; // note triggers log the acting user
 const asCron = `RESET ROLE; SELECT set_config('request.jwt.claims', '', true); SELECT set_config('request.jwt.claim.sub', '', true);`;
 // note(title, type, due offset or null, assignee, extra columns)
 const note = (title, type, due, assignee, extra = '') => `
@@ -58,12 +59,15 @@ SET client_min_messages = notice;
 BEGIN;
 -- Drain reminders already due for rows outside this proof, so the counts below see only the fixtures (rolled back).
 SELECT public.send_team_note_due_reminders();
+SET LOCAL session_replication_role = replica; -- invented users only; triggers back on before any note
 ${user(U.admin, 'Invented Proof Admin', 'admin', true)}
 ${user(U.alice, 'Invented Alice', 'sales_rep', true)}
 ${user(U.bob, 'Invented Bob', 'sales_rep', true)}
 ${user(U.gone, 'Invented Inactive', 'sales_rep', false)}
+SET LOCAL session_replication_role = origin;
 CREATE TEMP TABLE t_today AS SELECT (now() AT TIME ZONE 'America/Chicago')::date AS d;
 GRANT SELECT ON t_today TO authenticated;
+${asAuthor}
 ${note('P-before', 'todo', 3, U.bob)}
 ${note('P-dueday-unassigned', 'todo', 0, null)}
 ${note('P-after-note', 'note', -2, U.bob)}
@@ -89,9 +93,13 @@ ${expect('completed, deleted, tomorrow and undated get none',
   `(SELECT ${count('P-done')} + ${count('P-deleted')} + ${count('P-tomorrow')} + ${count('P-undated')} + ${count('P-ann-undated')})`, '0')}
 ${expect('reminder is a system notice (no sender)', `(SELECT count(*) FROM public.notifications WHERE notification_type = 'task_due_reminder' AND created_by IS NOT NULL)`, '0')}
 ${expect('second run the same day sends nothing', `SELECT public.send_team_note_due_reminders()::text INTO got;`, '0')}
+${asAuthor}
 UPDATE public.team_notes SET due_date = (SELECT d FROM t_today) WHERE title = 'P-tomorrow';
+${asCron}
 ${expect('moving a date to today sends that day once', `SELECT public.send_team_note_due_reminders()::text INTO got;`, '1')}
+${asAuthor}
 UPDATE public.team_notes SET is_completed = false WHERE title = 'P-done';
+${asCron}
 ${expect('reopened item gets the remaining reminder', `SELECT public.send_team_note_due_reminders()::text INTO got;`, '1')}
 SAVEPOINT denied;
 ${as(U.bob)}
@@ -120,6 +128,7 @@ ${expect('workload: Bob overdue is only the dated note (expired announcement exc
   `(SELECT (w->>'overdue_tasks') FROM jsonb_array_elements(public.get_team_workload()) w WHERE w->>'id' = '${U.bob}')`, '1')}
 ROLLBACK TO SAVEPOINT admin_reads;
 ${asCron}
+${asAuthor}
 UPDATE public.team_notes SET is_pinned = true, priority = 'urgent', assigned_to = '${U.admin}' WHERE title IN ('P-ann-after', 'P-ann-today');
 ${as(U.admin)}
 ${expect('dashboard drops the expired pinned urgent announcement',

@@ -740,6 +740,7 @@ export default function TeamBoard() {
     .filter(n => isExpiredAnnouncement(n, businessToday))
     .sort((a, b) => (b.due_date || '').localeCompare(a.due_date || ''));
 
+  // History › Completed: checked-off items of every kind belong here, past announcements included (the board uses boardNotes).
   const completedNotes = notes
     .filter(n => n.is_completed)
     .filter(n => {

@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270416030000_field_work_entries.sql` (LF-normalized SQL sha256: `7f1ca4bff009b6eaeee072b40bc41cbd66d071c2e4bd07b531649808978aa201`) adds the slice 2.2 batch work passes, status marker, review, acre closure, price snapshots, restricted-use prompts, and legal records.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270416030000_field_work_entries.sql` (LF-normalized SQL sha256: `a63d9fadc5fcb86cb4d4aa7ab729520c883426547e7da29c1eb87a94123f352a`) adds the slice 2.2 batch work passes, status marker, review, acre closure, price snapshots, restricted-use prompts, and legal records.
 
 The requested `20270316170000` stamp was earlier than the checked-in sequence. It was restamped after 2.1's `20270405120000_field_loads_and_stock.sql` to `20270410170000` on 2026-11-30, then again after #2769 merged 2.1 as `20270413210000_field_loads_and_stock.sql`, to `20270416000000` on 2026-12-03, then after staging added `20270416010000_validate_rebate_claim_links.sql`, to `20270416030000` from `node scripts/next-migration-stamp.mjs` the same day.
 

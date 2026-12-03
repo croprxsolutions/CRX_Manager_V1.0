@@ -279,6 +279,9 @@ export default function FieldView() {
 
   // Complete Job (queues offline — mirrors FieldStop's Complete step).
   const [completeFormOpenFor, setCompleteFormOpenFor] = useState<string | null>(null);
+  // Which job's form is open now, for replies that land after the operator moved to another job.
+  const completeFormOpenForRef = useRef<string | null>(null);
+  completeFormOpenForRef.current = completeFormOpenFor;
   const [completeForm, setCompleteForm] = useState<CompleteForm>(emptyCompleteForm());
   const [completeConfirmFor, setCompleteConfirmFor] = useState<FieldViewJobCard | null>(null);
   const [completing, setCompleting] = useState(false);
@@ -760,6 +763,14 @@ export default function FieldView() {
     setCompleteConfirmFor(card);
   };
 
+  // A reply closes and clears only its own job's form: another job's form opened meanwhile keeps its draft.
+  const closeCompleteFormFor = (jobId: string) => {
+    if (completeFormOpenForRef.current !== jobId) return;
+    completeFormOpenForRef.current = null;
+    setCompleteFormOpenFor(null);
+    setCompleteForm(emptyCompleteForm());
+  };
+
   const handleComplete = async () => {
     if (completionInFlight.current) return;
     const card = completeConfirmFor;
@@ -807,8 +818,7 @@ export default function FieldView() {
         completeIdem.resetKeyFor(completeScope);
         markQueued(card.job_id);
         toast('success', `Job ${card.job_number} saved offline — it will retry when connected and remain saved if it needs attention`);
-        setCompleteFormOpenFor(null);
-        setCompleteForm(emptyCompleteForm());
+        closeCompleteFormFor(card.job_id);
       } catch (error) {
         toast('error', getOfflineStorageErrorMessage(error));
       }
@@ -829,8 +839,7 @@ export default function FieldView() {
       const result = assertRpcResult<{ record_number?: string }>(data, 'complete_job');
       completeIdem.resetKeyFor(completeScope);
       toast('success', `Job ${card.job_number} completed${result.record_number ? ` — record ${result.record_number}` : ''}`);
-      setCompleteFormOpenFor(null);
-      setCompleteForm(emptyCompleteForm());
+      closeCompleteFormFor(card.job_id);
       await fetchCards();
     } catch (err) {
       if (shouldQueueCompletion(err, replyStatus)) {

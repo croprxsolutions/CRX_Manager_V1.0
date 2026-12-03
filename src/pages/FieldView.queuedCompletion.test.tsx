@@ -215,6 +215,28 @@ describe('FieldView: completion submission', () => {
     expect(second).not.toBe(first);
     expect(retry).toBe(first);
   });
+  it.each(['succeeds', 'is queued after a lost signal'])('a reply for one job keeps the draft typed into another job (reply %s)', async (outcome) => {
+    H.online = true;
+    H.showSecondJob = true;
+    let answer!: (value: unknown) => void;
+    H.completeJob.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('39.5');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' }));
+
+    const otherCard = within(screen.getByRole('button', { name: /J-101/ }).parentElement!);
+    fireEvent.click(otherCard.getAllByRole('button', { name: 'Complete Job' })[0]);
+    fireEvent.change(await otherCard.findByRole('spinbutton', { name: 'North 40' }), { target: { value: '12.5' } });
+    await act(async () => {
+      answer(outcome === 'succeeds'
+        ? { data: { record_number: 'AR-100' }, error: null, status: 200 }
+        : { data: null, error: { code: '', message: 'TypeError: Failed to fetch' }, status: 0 });
+    });
+
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('J-100')));
+    const reloadedCard = within(screen.getByRole('button', { name: /J-101/ }).parentElement!);
+    expect(reloadedCard.getByRole('spinbutton', { name: 'North 40' })).toHaveValue(12.5);
+  });
 });
 
 describe('FieldView: a completion saved offline', () => {

@@ -1891,28 +1891,39 @@ export function solProofMissReason(proofs, { headSha, prCommits = new Set(), now
     return "MISSING: no Sol review was found for this head or any earlier commit of this pull request " +
       "(a review of a commit that is no longer on the branch, for example after a force-push, does not count).";
   }
-  const atHead = mine.filter((d) => String(d.head_sha).toLowerCase() === head);
+  // Only a high-effort review can ever count, so only those are described below.
+  const eligible = mine.filter((d) => d.reasoning_effort === "high");
+  if (!eligible.length) {
+    return "NOT ACCEPTED: Sol reviews of this pull request exist, but none ran at the required high effort. " +
+      "Run the review again on the current head with the pinned script.";
+  }
+  const atHead = eligible.filter((d) => String(d.head_sha).toLowerCase() === head);
   // The newest review speaks for the head: a fresh failed review outranks an older clean one.
-  const time = (d) => Date.parse(d.timestamp || "") || 0;
-  const pool = (atHead.length ? atHead : mine).slice().sort((a, b) => time(b) - time(a));
+  const time = (d) => Date.parse(typeof d.timestamp === "string" ? d.timestamp : "") || 0;
+  const pool = (atHead.length ? atHead : eligible).slice().sort((a, b) => time(b) - time(a));
   const where = atHead.length ? `this head ${short(head)}` : `earlier commit ${short(pool[0].head_sha)}`;
   const newest = pool[0];
-  if (String(newest.verdict || "") !== "clean") {
-    return `REVIEW FAILED: Sol's latest review of ${where} came back "${String(newest.verdict || "no verdict")}", not clean. ` +
+  // Fixed wording only: the proof's own verdict text never reaches the message.
+  if (newest.verdict === undefined || newest.verdict === null || newest.verdict === "") {
+    return `REVIEW INCOMPLETE: Sol's latest review of ${where} ended without a verdict. Run the review again.`;
+  }
+  if (newest.verdict !== "clean") {
+    return `REVIEW FAILED: Sol's latest review of ${where} did not come back clean. ` +
       "Fix its findings, push, and run the review again.";
   }
   if (!proofAgeOk(newest.timestamp, nowMs, SOL_PROOF_MAX_AGE_MS)) {
-    return `EXPIRED: Sol's clean review of ${where} is more than 24 hours old. Run the review again on the current head.`;
+    return `EXPIRED: Sol's clean review of ${where} is more than 24 hours old, or its time is unreadable. ` +
+      "Run the review again on the current head.";
   }
   if (!atHead.length) {
     return `WRONG COMMIT: Sol's clean review covers ${where}, but it does not carry to head ${short(head)} ` +
       "(a later commit touches a Sol-listed file, or the base it was reviewed against no longer matches). " +
       "Run the review on the current head, or --carry-forward if the head only merged a newer base.";
   }
-  // The gate's other checks (base, effort, carry record, owner acceptance) are not re-derived here.
+  // The gate's other checks (base, carry record, owner acceptance) are not re-derived here.
   return `NOT ACCEPTED: Sol's clean, fresh review of ${where} failed the merge gate's other checks: most often its base ` +
-    "is no longer this pull request's base, or it ran at the wrong model or effort, or its carry or owner-acceptance " +
-    "record does not match. Run the review again on the current head with the pinned script.";
+    "is no longer this pull request's base, or its carry or owner-acceptance record does not match. " +
+    "Run the review again on the current head with the pinned script.";
 }
 
 // The full review at the root of a carry chain must name a real head and base,
@@ -2424,7 +2435,7 @@ function segmentOneReading(text, { honorQuotes, honorEscapes, splitSubshells = f
   const segments = [];
   let current = "";
   let quote = "";
-  let subshellDepth = 0;
+  let openedSubshell = false;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
     if (quote) {
@@ -2466,18 +2477,21 @@ function segmentOneReading(text, { honorQuotes, honorEscapes, splitSubshells = f
         continue;
       }
     }
-    // Subshell reading only: `$(…)`, a backtick or a bare `(…)` runs its contents as
-    // a command, even inside double quotes, so its start and end are separators too.
-    // A `(` glued to a word (`resolveReviewThread(`) is data, and `)` only closes one we opened.
+    // Subshell reading only: `$(…)`, PowerShell's `@(…)`, a backtick or a bare `(…)` runs
+    // its contents as a command, even inside double quotes, so each start is a separator.
+    // A `(` glued to a word (`resolveReviewThread(`) is data. This reading ignores quotes,
+    // so a `)` may be a quoted character: it emits the text so far as a segment but keeps
+    // it, and the inner command reaches its real end with every option (Sol, 2026-12-03).
     if (splitSubshells) {
-      const opens = char === "(" && (current.endsWith("$") || /(^|[\s;&|(<>])$/.test(current));
-      if (opens || char === "`" || (char === ")" && subshellDepth > 0)) {
-        if (opens) { subshellDepth += 1; if (current.endsWith("$")) current = current.slice(0, -1); }
-        if (char === ")") subshellDepth -= 1;
+      const opens = char === "(" && (/[$@]$/.test(current) || /(^|[\s;&|(<>])$/.test(current));
+      if (opens || char === "`") {
+        if (opens) { openedSubshell = true; if (/[$@]$/.test(current)) current = current.slice(0, -1); }
         segments.push(current);
         current = "";
         continue;
       }
+      // A `)` with no opener before it (`resolveReviewThread(input:{…})`) is data.
+      if (char === ")" && openedSubshell) segments.push(current);
     }
     if (char === ";" || char === "\n") { segments.push(current); current = ""; continue; }
     if (char === "\r" && text[index + 1] === "\n") { segments.push(current); current = ""; index += 1; continue; }

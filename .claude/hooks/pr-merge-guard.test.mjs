@@ -22,6 +22,7 @@ import {
   pullRequestApproved,
   pullRequestChecksGreen,
   pullRequestReviewBlocked,
+  splitCommandSegments,
 } from "./codex-push-lib.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -336,9 +337,15 @@ for (const command of [
   // A comment or a heredoc hides one quote from bash, so the "pair" spans a real command.
   `echo x # "\ngh pr merge 999999 --admin\n# "`,
   `cat <<'E'\n"\nE\ngh pr merge 999999 --admin\necho "`,
+  // PowerShell's array expression runs its contents; a quoted `)` must not cut the options (Sol, 2026-12-03).
+  `Write-Output @(gh pr merge 999999 --admin)`,
+  `echo $(gh pr merge 999999 --body 'a)b' --admin)`,
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   ok(r.decision?.permissionDecision === "deny", `a real merge next to quoted text still refuses: ${command}`);
+  // The merge itself must be found, flag and all, not merely some other refusal.
+  ok(splitCommandSegments(command).some((segment) => ghMergeRequest(segment)?.admin),
+    `the hidden merge is read with its --admin flag: ${command}`);
 }
 
 // Guard cleanup part 2 (PR #882): read-only shapes the substitution reader used to

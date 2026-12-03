@@ -44,7 +44,7 @@ const siblings = [
   },
 ];
 
-function query(data: unknown) {
+function query(data: unknown, error: { message: string } | null = null) {
   const builder: Record<string, unknown> = {};
   for (const method of ['select', 'eq', 'is', 'order', 'limit', 'delete']) {
     builder[method] = vi.fn(() => builder);
@@ -60,10 +60,10 @@ function query(data: unknown) {
   // Paged reads ask for one slice at a time and stop at an empty page.
   builder.range = vi.fn((from: number, to: number) => {
     mocks.ranges.push([from, to]);
-    return query(Array.isArray(data) ? data.slice(from, to + 1) : data);
+    return query(Array.isArray(data) ? data.slice(from, to + 1) : data, error);
   });
   builder.then = (resolve: (value: unknown) => void) =>
-    Promise.resolve({ data, error: null }).then(resolve);
+    Promise.resolve({ data, error }).then(resolve);
   return builder;
 }
 
@@ -105,7 +105,10 @@ describe('Rebates Product identity writers', () => {
     mocks.insertedProgram = null;
     mocks.ranges = [];
     mocks.role = 'admin';
-    mocks.rpc.mockResolvedValue({
+    mocks.rpc.mockImplementation(async (name: string) => name === '_activity_row_hidden_from_caller' ? {
+      data: false,
+      error: null,
+    } : {
       data: { claim_id: 'claim-1', claim_number: 'RC-1' },
       error: null,
     });
@@ -137,6 +140,7 @@ describe('Rebates Product identity writers', () => {
     mocks.role = 'sales_rep';
     render(<Rebates />);
     expect(await screen.findByText('Program One', { exact: true })).toBeInTheDocument();
+    expect(await screen.findByText('$72.00', { exact: true })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /add program|program one|edit|delete/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /^claims$/i }));
@@ -145,6 +149,26 @@ describe('Rebates Product identity writers', () => {
     expect(screen.getByRole('button', { name: /new claim/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^(submit|approve|mark paid|delete claim)$/i })).toBeNull();
     expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull();
+  });
+
+  it('withholds the sales-rep screen when the database protection is unavailable', async () => {
+    mocks.role = 'sales_rep';
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: 'PGRST202' } });
+    render(<Rebates />);
+
+    expect(await screen.findByText(/Rebates is unavailable/)).toBeInTheDocument();
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /new claim/i })).toBeNull();
+  });
+
+  it('marks claim totals unavailable when the claim read fails', async () => {
+    const defaultFrom = mocks.from.getMockImplementation()!;
+    mocks.from.mockImplementation((table: string) => table === 'rebate_claims'
+      ? query(null, { message: 'Could not load fixture claims' }) : defaultFrom(table));
+    render(<Rebates />);
+
+    expect(await screen.findAllByText('Unavailable', { exact: true })).toHaveLength(2);
+    expect(screen.queryByText('$0.00', { exact: true })).toBeNull();
   });
 
   it('distinguishes same-name siblings and inserts exact Product UUID B for a program', async () => {
@@ -183,8 +207,15 @@ describe('Rebates Product identity writers', () => {
     fireEvent.change(selects[0], { target: { value: 'program-1' } });
     fireEvent.change(productSelect, { target: { value: 'product-b' } });
     fireEvent.change(within(dialog).getByLabelText(/quantity/i), { target: { value: '2' } });
-    fireEvent.change(within(dialog).getByLabelText(/claim amount/i), { target: { value: '25' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: /create claim/i }));
+    const amount = within(dialog).getByLabelText(/claim amount/i);
+    const submit = within(dialog).getByRole('button', { name: /create claim/i });
+    fireEvent.change(amount, { target: { value: '-25' } });
+    fireEvent.click(submit);
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Claim amount must be zero or more'));
+    expect(mocks.rpc).not.toHaveBeenCalledWith('create_rebate_claim', expect.anything());
+
+    fireEvent.change(amount, { target: { value: '25' } });
+    fireEvent.click(submit);
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
       'create_rebate_claim',

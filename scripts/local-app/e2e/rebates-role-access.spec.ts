@@ -55,6 +55,7 @@ test('sales rep can save a pending claim for a billed customer unless Rebates is
     });
     await page.goto('/rebates');
     await expect(page.getByText(program, { exact: true })).toBeVisible();
+    await expect(page.getByText('$45.21', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /add program|edit program|delete program/i })).toHaveCount(0);
     await page.getByRole('button', { name: 'Claims', exact: true }).click();
     const otherClaim = page.getByRole('row').filter({ hasText: existingClaim });
@@ -68,7 +69,12 @@ test('sales rep can save a pending claim for a billed customer unless Rebates is
     await dialog.locator('select').filter({ has: page.getByRole('option', { name: farm, exact: true }) }).selectOption(customerId);
     await dialog.locator('select').filter({ has: page.getByRole('option', { name: orderNumber, exact: true }) }).selectOption(orderId);
     await dialog.getByLabel('Quantity *').fill('2');
-    await dialog.getByLabel('Claim Amount ($) *').fill('32.17');
+    const amount = dialog.getByLabel('Claim Amount ($) *');
+    await amount.fill('-32.17');
+    await dialog.getByRole('button', { name: 'Create Claim', exact: true }).click();
+    await expect(page.getByText(/Claim amount must be zero or more/)).toBeVisible();
+    await expect(dialog).toBeVisible();
+    await amount.fill('32.17');
     const saved = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/rpc/create_rebate_claim'));
     await dialog.getByRole('button', { name: 'Create Claim', exact: true }).click();
     expect((await saved).ok()).toBe(true);

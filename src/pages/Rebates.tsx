@@ -26,7 +26,7 @@ import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyM
 import { parseLocalDate } from '../lib/dateUtils';
 import { computeSeason } from '../utils/season';
 import { formatCents as fmtCents, formatUSD as fmt } from '../lib/money';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import type { RebateProgram, RebateClaim, RebateClaimStatus } from '../types';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { toSentryError } from '../lib/sentryError';
@@ -37,6 +37,7 @@ type RebatePickerProduct = ProductOptionPresentationModel & {
 };
 
 type TabKey = 'programs' | 'claims';
+type ClaimLoadState = 'loading' | 'ready' | 'unavailable';
 
 interface ProgramRow extends RebateProgram {
   [k: string]: unknown;
@@ -59,7 +60,72 @@ const REBATE_TYPE_LABELS: Record<string, string> = {
   flat: 'Flat',
 };
 
-export default function Rebates() {
+export default function RebatesAccess() {
+  const { profile, role } = useAuth();
+  return role === 'sales_rep' ? <SalesRepRebates key={profile?.id} /> : <Rebates />;
+}
+
+function SalesRepRebates() {
+  const [access, setAccess] = useState<'checking' | 'ready' | 'unavailable'>('checking');
+
+  useEffect(() => {
+    let current = true;
+    // This read-only helper arrived with #2706. Wait for that database protection before mounting the screen.
+    const checkAccess = async () => {
+      try {
+        const { data, error } = await supabase.rpc('_activity_row_hidden_from_caller', {
+          p_event_type: 'rebate_claim_created',
+          p_related_entity_type: 'rebate_claim',
+        });
+        if (error) throw error;
+        const hidden = assertRpcResult<boolean>(data, '_activity_row_hidden_from_caller');
+        if (current) setAccess(hidden === false ? 'ready' : 'unavailable');
+      } catch {
+        if (current) setAccess('unavailable');
+      }
+    };
+    void checkAccess();
+    return () => { current = false; };
+  }, []);
+
+  if (access === 'ready') return <Rebates />;
+  return <p role="status">{access === 'checking' ? 'Checking Rebates access…' : 'Rebates is unavailable right now. Refresh to try again.'}</p>;
+}
+
+function ClaimTotals({ claims, state }: { claims: ClaimRow[]; state: ClaimLoadState }) {
+  const pending = claims.filter((claim) => claim.status === 'pending' || claim.status === 'submitted');
+  const totalPending = pending.reduce((total, claim) => total + claim.claim_amount_cents, 0);
+  const totalPaid = claims
+    .filter((claim) => claim.status === 'paid')
+    .reduce((total, claim) => total + (claim.paid_amount_cents || claim.claim_amount_cents), 0);
+  const status = { loading: 'Loading…', ready: null, unavailable: 'Unavailable' }[state];
+
+  return (
+    <>
+      <Card>
+        <div className="flex items-center gap-3 mb-1">
+          <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center">
+            <DollarSign className="w-5 h-5 text-amber-600" />
+          </div>
+          <span className="text-sm text-secondary">Pending Claims</span>
+        </div>
+        <p className="text-2xl font-semibold font-heading text-amber-600">{status ?? fmtCents(totalPending)}</p>
+        {state === 'ready' && <p className="text-xs text-secondary">{pending.length} claims</p>}
+      </Card>
+      <Card>
+        <div className="flex items-center gap-3 mb-1">
+          <div className="w-10 h-10 rounded-lg bg-crx-green-light flex items-center justify-center">
+            <TrendingUp className="w-5 h-5 text-crx-green" />
+          </div>
+          <span className="text-sm text-secondary">Rebates Received</span>
+        </div>
+        <p className="text-2xl font-semibold font-heading text-crx-green">{status ?? fmtCents(totalPaid)}</p>
+      </Card>
+    </>
+  );
+}
+
+function Rebates() {
   const { profile, role } = useAuth();
   const { toast } = useToast();
   const isAdmin = role === 'admin';
@@ -73,7 +139,7 @@ export default function Rebates() {
   // transition. Same intent retries still get the same key (retry safety).
   const transitionKeysRef = useRef<Map<string, string>>(new Map());
   const [tab, setTab] = useState<TabKey>('programs');
-  const [loading, setLoading] = useState(true);
+  const [programsLoading, setProgramsLoading] = useState(true);
 
   // Programs
   const [programs, setPrograms] = useState<ProgramRow[]>([]);
@@ -81,6 +147,7 @@ export default function Rebates() {
 
   // Claims
   const [claims, setClaims] = useState<ClaimRow[]>([]);
+  const [claimLoadState, setClaimLoadState] = useState<ClaimLoadState>('loading');
   const [claimFilter, setClaimFilter] = useState<'all' | 'pending' | 'submitted' | 'approved' | 'paid'>('all');
 
   // Shared lookups
@@ -157,20 +224,19 @@ export default function Rebates() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Both tab loaders are multi-page reads sharing one spinner; an older, slower load
-  // (a refresh after a save, or the other tab's) must not overwrite newer state or
-  // clear the spinner early, so they share one sequence and only the latest may set state.
-  const fetchSeq = useRef(0);
+  // Totals load alongside programs. Each list ignores older responses from its own refreshes.
+  const programFetchSeq = useRef(0);
+  const claimFetchSeq = useRef(0);
   const fetchPrograms = useCallback(async () => {
-    const seq = ++fetchSeq.current;
-    setLoading(true);
+    const seq = ++programFetchSeq.current;
+    setProgramsLoading(true);
     const { data, error } = await fetchAllRows((from, to) => supabase
       .from('rebate_programs')
       .select('*, product:products(product_name)', { count: 'exact' })
       .order('start_date', { ascending: false })
       .order('id')
       .range(from, to));
-    if (seq !== fetchSeq.current) return;
+    if (seq !== programFetchSeq.current) return;
 
     if (error) {
       toast('error', 'Failed to load rebate programs');
@@ -181,23 +247,26 @@ export default function Rebates() {
       product_name: p.product?.product_name || null,
     })) as unknown as ProgramRow[];
     setPrograms(mapped);
-    setLoading(false);
+    setProgramsLoading(false);
   }, [toast]);
 
   const fetchClaims = useCallback(async () => {
-    const seq = ++fetchSeq.current;
-    setLoading(true);
+    const seq = ++claimFetchSeq.current;
+    setClaimLoadState('loading');
     const { data, error } = await fetchAllRows((from, to) => supabase
       .from('rebate_claims')
       .select('*, program:rebate_programs(program_name, manufacturer), customer:customers(farm_name), product:products(product_name), order:orders(order_number)', { count: 'exact' })
       .order('created_at', { ascending: false })
       .order('id')
       .range(from, to));
-    if (seq !== fetchSeq.current) return;
+    if (seq !== claimFetchSeq.current) return;
 
     if (error) {
       toast('error', 'Failed to load rebate claims');
       Sentry.captureException(error);
+      setClaims([]);
+      setClaimLoadState('unavailable');
+      return;
     }
     const mapped = ((data || []) as Array<Record<string, unknown> & { program?: { program_name?: string; manufacturer?: string }; customer?: { farm_name?: string }; product?: { product_name?: string }; order?: { order_number?: string } }>).map((c) => ({
       ...c,
@@ -208,12 +277,12 @@ export default function Rebates() {
       order_number: c.order?.order_number || '',
     })) as unknown as ClaimRow[];
     setClaims(mapped);
-    setLoading(false);
+    setClaimLoadState('ready');
   }, [toast]);
 
   useEffect(() => {
     if (tab === 'programs') fetchPrograms();
-    else fetchClaims();
+    fetchClaims();
   }, [tab, fetchPrograms, fetchClaims]);
 
   // ===== Program CRUD =====
@@ -324,8 +393,12 @@ export default function Rebates() {
       toast('error', 'Fill in required fields');
       return;
     }
-    const claimAmountCents = parseDollarsToCents(String(cForm.claim_amount_cents));
-    if (claimAmountCents === null) { toast('error', `Claim amount: ${MONEY_PRECISION_MESSAGE}`); return; }
+    const claimDollars = String(cForm.claim_amount_cents);
+    const claimAmountCents = parseDollarsToCents(claimDollars);
+    if (!isWholeCentDollarInput(claimDollars) || claimAmountCents === null) {
+      toast('error', `Claim amount must be zero or more. ${MONEY_PRECISION_MESSAGE}`);
+      return;
+    }
 
     await runCriticalAction<{ claim_id: string; claim_number: string }>({
       action: async () => {
@@ -467,13 +540,6 @@ export default function Rebates() {
       toast('error', sanitizeError(err));
     }
   };
-
-  // Stats
-  const pendingClaims = claims.filter((c) => c.status === 'pending' || c.status === 'submitted');
-  const totalPending = pendingClaims.reduce((s, c) => s + c.claim_amount_cents, 0);
-  const totalPaid = claims
-    .filter((c) => c.status === 'paid')
-    .reduce((s, c) => s + (c.paid_amount_cents || c.claim_amount_cents), 0);
 
   const filteredPrograms = programs.filter((p) => programFilter === 'all' || p.status === programFilter);
   const filteredClaims = claims.filter((c) => claimFilter === 'all' || c.status === claimFilter);
@@ -645,25 +711,7 @@ export default function Rebates() {
             {programs.filter((p) => p.status === 'active').length}
           </p>
         </Card>
-        <Card>
-          <div className="flex items-center gap-3 mb-1">
-            <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center">
-              <DollarSign className="w-5 h-5 text-amber-600" />
-            </div>
-            <span className="text-sm text-secondary">Pending Claims</span>
-          </div>
-          <p className="text-2xl font-semibold font-heading text-amber-600">{fmtCents(totalPending)}</p>
-          <p className="text-xs text-secondary">{pendingClaims.length} claims</p>
-        </Card>
-        <Card>
-          <div className="flex items-center gap-3 mb-1">
-            <div className="w-10 h-10 rounded-lg bg-crx-green-light flex items-center justify-center">
-              <TrendingUp className="w-5 h-5 text-crx-green" />
-            </div>
-            <span className="text-sm text-secondary">Rebates Received</span>
-          </div>
-          <p className="text-2xl font-semibold font-heading text-crx-green">{fmtCents(totalPaid)}</p>
-        </Card>
+        <ClaimTotals claims={claims} state={claimLoadState} />
       </div>
 
       {/* Tabs */}
@@ -728,7 +776,7 @@ export default function Rebates() {
             <DataTable<ProgramRow>
               columns={programColumns}
               data={filteredPrograms}
-              loading={loading}
+              loading={programsLoading}
               searchable
               searchPlaceholder="Search programs..."
               searchKeys={['program_name', 'manufacturer']}
@@ -740,7 +788,7 @@ export default function Rebates() {
             <DataTable<ClaimRow>
               columns={claimColumns.filter((column) => isAdmin || column.key !== 'id')}
               data={filteredClaims}
-              loading={loading}
+              loading={claimLoadState === 'loading'}
               searchable
               searchPlaceholder="Search claims..."
               searchKeys={['claim_number', 'program_name', 'manufacturer', 'farm_name']}

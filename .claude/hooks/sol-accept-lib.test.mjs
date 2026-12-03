@@ -453,6 +453,11 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
   assert.match(hook("yes, except 2"), /NOT SKIPPED/, "hook: #2271 'yes, except 2' skips nothing, out loud");
   tx(`Here is something else.\n${shown4}`);
   assert.match(hook("skip"), /NOT SKIPPED.*did not show/, "hook: the summary must be the whole last message");
+  // 2026-12-01 retro (#2835): with an old request still waiting, "Yes, fix it" to an unrelated
+  // question was answered NOT SKIPPED. A yes only counts as a skip attempt if a request was shown.
+  tx("Should I fix the skip check so it stops misfiring: yes, or not now?");
+  assert.equal(hook("Yes, fix it"), "", "hook: a yes to an unrelated question stays silent while a request waits");
+  assert.match(hook("skip both"), /NOT SKIPPED/, "hook: a skip-like reply still says it skipped nothing");
   tx("Merged #900.");
   assert.equal(hook("skip", "other-session-99"), "", "hook: another conversation that did not show it stays silent and skips nothing");
   // Mason, 2026-11-23: the conversation he is talking to shows a captain's request; his word there counts.

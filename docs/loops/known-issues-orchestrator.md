@@ -25,7 +25,7 @@ The orchestrator runs in a clean worktree on current `origin/staging` (check `gi
 2. `npm run known-issues-queue`. It fetches and reads the entries from `origin/staging` itself (not this checkout), and decides the lanes in code (`scripts/known-issues-queue.mjs`): only **WORK** rows are eligible. It skips accepted and fixed items, Taha's items and lanes until 2026-12-15 (quotes, bookings, purchasing and holds, chemical invoices and billing, payments and AR, statements, credits, month-end, tax, discounts, write-offs, commissions, and the shared below-cost sign-off; the title and Area use the merge gate's own word list in `.claude/hooks/taha-lane-lib.mjs`; field, job and blend-ticket billing are Mason's and stay workable), items waiting on a Mason decision, rollouts and pilots, live-watch items, and items already in an open PR. When unsure it skips. Never hand-pick a skipped item; a wrong skip is a script fix.
 3. Take WORK rows top-down (highest severity first), skipping any that shares an Area word (split on commas, "/" and "and") or a file or screen named in the entry with an item still running or handed off but not yet merged; when unsure, wait. Area text is free-form, so the hard backstop is the worker's own file check (brief steps 1 and 6): the second PR to touch a file stops as `BLOCKED`. Launch each with the worker brief below.
 4. When a worker reports:
-   - `READY #N <sha>` → re-check the PR yourself (`npm run pr-readiness -- <N>`: open, head matches, not draft unless Sol-list); then hand it to the captain (message below) and log it.
+   - `READY #N <sha>` → re-check the PR yourself (`npm run pr-readiness -- <N>`: state OPEN, head matches, not draft); then hand it to the captain (message below) and log it.
    - `BLOCKED <slug>: <reason>` → log it, leave the item, move on (never stall the queue on one item).
    - `NEEDS MASON <slug>: <question>` → collect it for Mason's report; move on.
 5. Go back to step 2 until the queue has no WORK rows left that are not running, handed off, blocked or waiting on Mason.
@@ -38,14 +38,14 @@ The orchestrator runs in a clean worktree on current `origin/staging` (check `gi
 > 3. Fix every item at the smallest complete scope, following `ship.md` Steps 0.5–7: tests, `npx tsc --noEmit`, lint, and observed behavior (the local app or a script run, with what you ran and saw). A new migration takes `npm run next-migration-stamp` and its `docs/changelog.d/` record.
 > 4. When every item is fixed, delete the known-issues file and say so in the changelog note. Any item you leave goes back into that file with its reason, or into a new `known-issues.d/` file.
 > 5. Review per `ship.md` Step 6: Terra once for code off the Sol list; Luna until clean, then Sol once, for a Sol-list change. The `AGENTS.md` round caps apply: hitting one means `BLOCKED`.
-> 6. Re-run `gh pr list --state open --json number,files`; if an open PR now touches any file you changed, stop and report `BLOCKED <slug>: same files as #<N>`. Otherwise commit, `git push -u origin ki/<slug>`, `gh pr create --base staging` (`--draft` for a Sol-list change), body ending in `## Follow-ups`. Never merge, never apply a migration live, never push to anyone else's branch or PR.
+> 6. Re-run `gh pr list --state open --json number,files`; if an open PR now touches any file you changed, stop and report `BLOCKED <slug>: same files as #<N>`. Otherwise commit, `git push -u origin ki/<slug>`, `gh pr create --base staging` (ready, not `--draft`, unless Mason put an owner hold on it; then title it `[HOLD FOR MASON] …`, open it as a draft and report `NEEDS MASON <slug>: #<N> waits on his hold`, not `READY`), body ending in `## Follow-ups`. Never merge, never apply a migration live, never push to anyone else's branch or PR.
 > 7. Your last message is exactly one line: `READY #<N> <full head sha>`, `BLOCKED <slug>: <reason>`, or `NEEDS MASON <slug>: <question>`, then at most five lines of proof (what you ran and saw).
 
 ## Hand-off to the merge captain
 
 `SendMessage` to the captain's `local_…` id, one PR per message:
 
-> `#<N> READY <full head sha> · KI <slug> · Sol-list <yes/no> · from known-issues orchestrator`. Watch it through Step 8 items 2–4b (ready, checks, comments, Taha hold, restamp) and merge into staging when its gates pass. Send me `#<N> MERGED <sha>` or `#<N> BLOCKED <reason>`.
+> `#<N> READY <full head sha> · KI <slug> · Sol-list <yes/no> · from known-issues orchestrator`. Watch it through Step 8 items 2–4b (checks, comments, Taha hold, restamp) and merge into staging when its gates pass. Send me `#<N> MERGED <sha>` or `#<N> BLOCKED <reason>`.
 
 A BLOCKED reply from the captain that needs code goes to a new worker with this fix-up brief instead (no new branch, no new PR):
 

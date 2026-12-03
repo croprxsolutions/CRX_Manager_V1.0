@@ -98,7 +98,7 @@ All three migrations are **APPLIED LIVE 2026-07-04 and verified** (Mason's expli
 
 ### 2026-07-04 — WaveB (Units Phase 1) — ⏭️ HANDED OFF *(SUPERSEDED — completed same day; see the R2d-CLEAN entry above)*
 - **Why hand off (not skip):** WaveB is the largest Wave-2 item and this session is deep (A5's 3 money RPCs + P2-8 + A9 + ~7 Codex rounds). A large, unit-sensitive multi-file feature deserves fresh, focused context — Codex catching an A9 cross-period bug I'd missed is the signal that tired context erodes the attention this needs. *(In the end a continued session did complete it — kept below for the scope spec.)*
-- **Scope (fully specced — mission doc PHASE 3 WaveB + `docs/roadmap/product-units-scheduling-deep-dive-2026-07-01.md`):**
+- **Scope (fully specced — mission doc PHASE 3 WaveB + `docs/archive/2026-summer-closeout/roadmap/product-units-scheduling-deep-dive-2026-07-01.md` (moved there from `docs/roadmap/`)):**
   1. `src/lib/units.ts` — canonical units module backed by the live `unit_conversions` table (fetch-once, cached options, one conversion helper); chemCalculator/quoteCalc factor tables become derived.
   2. Rate-unit DROPDOWNS at ProductDetail (~:482, free text today; note P2-1/P2-5b already touched this file), JobDetail rate_unit + unit grid, field-app line UM, LabelReview max-rate unit, CropPrograms.
   3. Read-only unit-DRIFT report (DISTINCT units that don't normalize) → Mason eyeballs → ONE normalization UPDATE migration (parked, owner-gated). BACKFILL BEFORE any enforcement.

@@ -7,7 +7,7 @@
  */
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 
 // Same module copy for the page's useNavigate and the hook's useBlocker.
@@ -51,7 +51,10 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 }));
 vi.mock('../components/customers/CustomerSearchPicker', () => ({
   default: ({ onSelect }: { onSelect: (customer: { id: string; farm_name: string }) => void }) => (
-    <button type="button" onClick={() => onSelect({ id: 'customer-1', farm_name: 'Test Farm' })}>Pick owner</button>
+    <>
+      <button type="button" onClick={() => onSelect({ id: 'customer-1', farm_name: 'Test Farm' })}>Pick owner</button>
+      <button type="button" onClick={() => onSelect({ id: 'customer-2', farm_name: 'Other Farm' })}>Pick another owner</button>
+    </>
   ),
 }));
 vi.mock('../components/map/CRXMap', () => ({ default: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
@@ -116,6 +119,56 @@ async function renderNewField() {
   fireEvent.click(screen.getByRole('button', { name: 'Pick owner' }));
   return router;
 }
+
+describe('FieldSetup duplicate-name warning', () => {
+  function pendingLookup() {
+    type Result = { data: Array<{ field_name: string }> };
+    let resolve!: (result: Result) => void;
+    const promise = new Promise<Result>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  it('clears while typing and ignores an older lookup after the name changes', async () => {
+    const olderLookup = pendingLookup();
+    let lookupCount = 0;
+    mockFrom.mockImplementation((table: string) => {
+      const query = chain(null);
+      if (table === 'fields') query.limit = () => ++lookupCount === 2
+        ? olderLookup.promise : Promise.resolve({ data: [{ field_name: 'North 80' }] });
+      return query;
+    });
+    await renderNewField();
+    const name = screen.getByLabelText(/Field Name/);
+    const warning = 'A field named "North 80" already exists for this customer.';
+    expect(await screen.findByText(warning)).toBeVisible();
+    fireEvent.blur(name);
+    fireEvent.change(name, { target: { value: 'South 40' } });
+    expect(screen.queryByText(warning)).toBeNull();
+    await act(async () => olderLookup.resolve({ data: [{ field_name: 'North 80' }] }));
+    expect(screen.queryByText(warning)).toBeNull();
+  });
+
+  it('clears the previous owner warning while checking the newly picked owner', async () => {
+    const newOwnerLookup = pendingLookup();
+    mockFrom.mockImplementation((table: string) => {
+      const query = chain(null);
+      if (table === 'fields') {
+        let customerId = '';
+        query.eq = (_column: string, id: string) => { customerId = id; return query; };
+        query.limit = () => customerId === 'customer-2'
+          ? newOwnerLookup.promise : Promise.resolve({ data: [{ field_name: 'North 80' }] });
+      }
+      return query;
+    });
+    await renderNewField();
+    const warning = 'A field named "North 80" already exists for this customer.';
+    expect(await screen.findByText(warning)).toBeVisible();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pick another owner' })));
+    expect(screen.queryByText(warning)).toBeNull();
+    await act(async () => newOwnerLookup.resolve({ data: [{ field_name: 'NORTH 80' }] }));
+    expect(await screen.findByText('A field named "NORTH 80" already exists for this customer.')).toBeVisible();
+  });
+});
 
 describe('FieldSetup — a new field whose acreage step fails', () => {
   beforeEach(() => {

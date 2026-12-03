@@ -11,9 +11,8 @@ contains Claude-only routing.
 
 E2E tests are staging-only. They sign in with a staging test account and
 seed/teardown shared `[E2E]`-prefixed fixtures. Production is categorically
-rejected; there is no override. No staging Supabase project exists yet
-(creating one is an open owner action in `TODO.md`), so the suite cannot run
-today.
+rejected; there is no override. The staging E2E secrets and test account are
+not set up yet and the CI job is switched off, so the suite does not run in CI today.
 
 ### Required env vars
 

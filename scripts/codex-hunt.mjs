@@ -86,7 +86,10 @@ const codex = resolveCodex()
 // prompt is given), so there is no argv length limit.
 // Model is pinned to the cheap read-only hunter tier — `--ignore-user-config` drops
 // any workstation default, so an unpinned run would fall to the CLI's built-in model.
-const args = ['exec', '--ignore-user-config', '--model', 'gpt-6-luna', '--sandbox', 'read-only', '--ephemeral', '-C', repoRoot]
+const args = ['exec', '--ignore-user-config', '--model', 'gpt-6-luna', '--sandbox', 'read-only', '--ephemeral', '-c', 'approval_policy=never', '-C', repoRoot]
+// On Windows the read-only sandbox needs the elevated native backend or every command is
+// 'blocked by policy'; it stays read-only (same backend as the push-proof reviewer).
+if (process.platform === 'win32') args.splice(args.indexOf('-C'), 0, '-c', 'windows.sandbox="elevated"')
 
 const res = spawnSync(codex, args, {
   input: prompt,                         // prompt via stdin — no argv length cap

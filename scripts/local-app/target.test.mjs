@@ -3,13 +3,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { commandExitCode, test as runTest, testedRevision, waitForWalkthroughFrontendStop, walkthroughStackIsRunning } from './app.mjs';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
   IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT,
@@ -229,9 +230,12 @@ describe('walkthrough lane lock', () => {
       for (const folder of [root, ...alternates]) rmSync(folder, { recursive: true, force: true });
     }
   });
-  it('refuses mutating walkthrough commands before Docker while a manual reservation exists', (t) => {
+  it('refuses mutating walkthrough commands before Docker and keeps the reservation when stop is refused', (t) => {
     const { root, dir, lock } = fixture();
     t.after(() => rmSync(root, { recursive: true, force: true }));
+    // Give the copied launcher a running frontend so this refusal path needs no Docker.
+    renameSync(path.join(dir, 'target.mjs'), path.join(dir, 'real-target.mjs'));
+    writeFileSync(path.join(dir, 'target.mjs'), "export * from './real-target.mjs';\nexport const portIsOpen = async () => true;\n");
     mkdirSync(path.dirname(lock), { recursive: true });
     const marker = path.join(path.dirname(lock), 'manual-walkthrough');
     writeFileSync(marker, 'manual walkthrough\n');
@@ -241,10 +245,15 @@ describe('walkthrough lane lock', () => {
       });
       assert.equal(result.status, 3, `${args[0]}: ${result.stdout}${result.stderr}`);
       assert.match(result.stderr, /manual walkthrough has this lane reserved/);
-      assert.match(result.stderr, /If you started it, run walkthrough\.mjs stop and retry/);
+      assert.match(result.stderr, /run node scripts\/local-app\/walkthrough\.mjs stop and retry/);
       assert.equal(existsSync(lock), false);
       assert.equal(readFileSync(marker, 'utf8'), 'manual walkthrough\n');
     }
+    const stopped = screen(dir, ['stop']);
+    assert.equal(stopped.status, 3);
+    assert.match(stopped.stderr, /No test app here yet/);
+    assert.equal(readFileSync(marker, 'utf8'), 'manual walkthrough\n');
+    assert.equal(existsSync(lock), false);
   });
   it('the other three profiles take no lane lock', () => {
     const { root, dir, lock } = fixture();
@@ -551,6 +560,26 @@ function scratch(t) {
   return root;
 }
 
+it('a walkthrough launcher through a directory junction or symlink runs the command', (t) => {
+  const alias = path.join(scratch(t), 'linked-launchers');
+  symlinkSync(HERE, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const result = spawnSync(process.execPath, [path.join(alias, 'walkthrough.mjs'), 'test'], {
+    encoding: 'utf8', timeout: 30000, env: cleanEnv(),
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.match(result.stderr, /Choose one feature proof/);
+});
+
+it('an unknown wrapper importing the app exits with launcher guidance', (t) => {
+  const wrapper = path.join(scratch(t), 'wrapper.mjs');
+  writeFileSync(wrapper, `await import(${JSON.stringify(new URL('./app.mjs', import.meta.url).href)});\n`);
+  const result = spawnSync(process.execPath, [wrapper, 'status'], {
+    encoding: 'utf8', timeout: 30000, env: cleanEnv(),
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Use a local app launcher directly.*walkthrough\.mjs/);
+});
+
 it('walkthrough proof changes with staged, unstaged, and untracked content', (t) => {
   const root = scratch(t);
   const git = (args) => execFileSync('git', args, { cwd: root });
@@ -558,7 +587,8 @@ it('walkthrough proof changes with staged, unstaged, and untracked content', (t)
   git(['init', '--quiet']);
   git(['config', 'core.autocrlf', 'false']);
   write('tracked', 'original\n');
-  git(['add', 'tracked']);
+  write('.gitignore', 'generated\n');
+  git(['add', 'tracked', '.gitignore']);
   const tree = git(['write-tree']).toString().trim();
   const commit = git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'Fixture']).toString().trim();
   git(['update-ref', 'HEAD', commit]);
@@ -570,6 +600,7 @@ it('walkthrough proof changes with staged, unstaged, and untracked content', (t)
   let snapshot = checkoutRevision(root, git);
   for (const change of [
     () => write('new file', 'changed untracked\n'),
+    () => renameSync(path.join(root, 'new file'), path.join(root, 'renamed file')),
     () => write('tracked', 'changed working\n'),
     () => {
       write('tracked', 'changed staged\n');
@@ -584,6 +615,7 @@ it('walkthrough proof changes with staged, unstaged, and untracked content', (t)
     assert.notEqual(after.workingTreeFingerprint, snapshot.workingTreeFingerprint);
     snapshot = after;
   }
+  write('generated', 'ignored output\n');
   assert.deepEqual(checkoutRevision(root, git), snapshot);
   for (const flag of ['assume-unchanged', 'skip-worktree']) {
     git(['update-index', `--${flag}`, 'tracked']);
@@ -594,22 +626,186 @@ it('walkthrough proof changes with staged, unstaged, and untracked content', (t)
   assert.throws(() => checkoutRevision(root, git), /without Git submodules/);
 });
 
-it('manual reservation persists until a successful stop and blocks lane mutations', async (t) => {
+it('manual reservation persists until stop and blocks lane mutations', async (t) => {
   const marker = path.join(scratch(t), 'manual-walkthrough');
   const fail = async () => { throw new Error('command failed'); };
   const pass = async () => {};
-  await assert.rejects(runWalkthroughCommand(marker, 'start', fail), /command failed/);
+  const running = async () => true;
+  await assert.rejects(runWalkthroughCommand(marker, 'start', fail, running), /command failed/);
   assert.equal(existsSync(marker), false);
-  await runWalkthroughCommand(marker, 'start', pass);
+  await runWalkthroughCommand(marker, 'start', pass, running);
+  const reservation = readFileSync(marker, 'utf8').trim();
+  assert.match(reservation, new RegExp(`^started \\d{4}-\\d{2}-\\d{2}T\\S+Z, PID ${process.pid}$`));
   for (const name of ['test', 'seed', 'rebuild']) {
-    await assert.rejects(runWalkthroughCommand(marker, name, fail), /manual walkthrough has this lane reserved/);
+    await assert.rejects(runWalkthroughCommand(marker, name, fail, running), (error) => {
+      assert.match(error.message, /manual walkthrough has this lane reserved/);
+      assert.ok(error.message.includes(reservation.replace(', PID ', ', start command PID ')));
+      return true;
+    });
   }
-  await runWalkthroughCommand(marker, 'status', pass);
-  await assert.rejects(runWalkthroughCommand(marker, 'stop', fail), /command failed/);
+  await runWalkthroughCommand(marker, 'status', pass, running);
   assert.equal(existsSync(marker), true);
-  await runWalkthroughCommand(marker, 'stop', pass);
+  await runWalkthroughCommand(marker, 'stop', pass, running);
   assert.equal(existsSync(marker), false);
-  await runWalkthroughCommand(marker, 'test', pass);
+  await runWalkthroughCommand(marker, 'test', pass, running);
+  assert.equal(existsSync(marker), false);
+});
+
+it('failed or refused stop rejects and releases a reservation only when the lane is observed stopped', async (t) => {
+  const marker = path.join(scratch(t), 'manual-walkthrough');
+  for (const failure of [new Error('shutdown failed'), new Refused('shutdown refused')]) {
+    writeFileSync(marker, 'manual walkthrough\n');
+    const fail = async () => { throw failure; };
+    await assert.rejects(runWalkthroughCommand(marker, 'stop', fail, async () => true), (error) => error === failure);
+    assert.equal(existsSync(marker), true);
+    await assert.rejects(runWalkthroughCommand(marker, 'stop', fail, async () => {
+      throw new Error('Could not check Docker');
+    }), (error) => error === failure);
+    assert.equal(existsSync(marker), true);
+    await assert.rejects(runWalkthroughCommand(marker, 'stop', fail, async () => false), (error) => error === failure);
+    assert.equal(existsSync(marker), false);
+  }
+});
+
+it('a reservation that disappears during the stack probe does not block the command', async (t) => {
+  const marker = path.join(scratch(t), 'manual-walkthrough');
+  writeFileSync(marker, 'manual walkthrough\n');
+  const seed = t.mock.fn(async () => {});
+  await runWalkthroughCommand(marker, 'seed', seed, async () => {
+    rmSync(marker);
+    return true;
+  });
+  assert.equal(seed.mock.callCount(), 1);
+});
+
+it('start replaces a stale reservation after the stack stops', async (t) => {
+  const marker = path.join(scratch(t), 'manual-walkthrough');
+  writeFileSync(marker, 'started 2000-01-01T00:00:00.000Z, PID 1\n');
+  await runWalkthroughCommand(marker, 'start', async () => {
+    assert.equal(existsSync(marker), false);
+  }, async () => false);
+  assert.match(readFileSync(marker, 'utf8'), new RegExp(`^started (?!2000-).*Z, PID ${process.pid}\\n$`));
+});
+
+it('status clears a stale reservation before reporting on the lane', async (t) => {
+  const marker = path.join(scratch(t), 'manual-walkthrough');
+  writeFileSync(marker, 'manual walkthrough\n');
+  const status = t.mock.fn(async () => { assert.equal(existsSync(marker), false); });
+  const notice = t.mock.method(console, 'log', () => {});
+  await runWalkthroughCommand(marker, 'status', status, async () => false);
+  assert.equal(status.mock.callCount(), 1);
+  assert.match(notice.mock.calls[0].arguments[0], /Cleared a stale manual walkthrough reservation/);
+  assert.equal(existsSync(marker), false);
+});
+
+it('frontend shutdown polls until the app port closes', async (t) => {
+  const isPortOpen = t.mock.fn(async () => false);
+  isPortOpen.mock.mockImplementationOnce(async () => true);
+  await waitForWalkthroughFrontendStop(isPortOpen);
+  assert.deepEqual(isPortOpen.mock.calls.map(({ arguments: args }) => args), [[APP_PORT], [APP_PORT]]);
+});
+
+it('frontend shutdown reports an error when the app port stays open past the deadline', async () => {
+  await assert.rejects(waitForWalkthroughFrontendStop(async () => true, 0), /walkthrough app port is still in use/);
+});
+
+it('a listening app port means the walkthrough stack is running without consulting Docker', async (t) => {
+  const runCommand = t.mock.fn();
+  const isPortOpen = t.mock.fn(async () => true);
+  assert.equal(await walkthroughStackIsRunning({ runCommand, isPortOpen }), true);
+  assert.deepEqual(isPortOpen.mock.calls.map(({ arguments: args }) => args), [[APP_PORT]]);
+  assert.equal(runCommand.mock.callCount(), 0);
+});
+
+it('checks for running containers with the exact Docker project label when the app port is closed', async (t) => {
+  const context = ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'];
+  const containers = ['ps', '-q', '--filter', `label=com.docker.compose.project=${PROJECT}`];
+  for (const stdout of ['', 'container-id\n']) {
+    const runCommand = t.mock.fn((command, args) => ({
+      stdout: Buffer.from(args[0] === 'context' ? 'npipe:////./pipe/dockerDesktopLinuxEngine\n' : stdout),
+    }));
+    assert.equal(await walkthroughStackIsRunning({ runCommand, isPortOpen: async () => false }), Boolean(stdout));
+    assert.deepEqual(runCommand.mock.calls.map(({ arguments: args }) => args), [['docker', context], ['docker', containers]]);
+  }
+});
+
+it('refuses to record checkout proof if a Git snapshot command fails', (t) => {
+  const runCommand = t.mock.fn(() => ({ status: 1 }));
+  assert.throws(() => testedRevision(runCommand), { name: Refused.name, message: /Could not snapshot the checkout \(git rev-parse failed\)/ });
+  assert.deepEqual(runCommand.mock.calls[0].arguments, ['git', ['rev-parse', 'HEAD'], { allowFailure: true }]);
+});
+
+it('the test command removes old proof first and exits 3 without writing proof for a changed checkout', async (t) => {
+  const recordFile = path.join(scratch(t), 'last-test.json');
+  writeFileSync(recordFile, JSON.stringify({ result: 'passed' }));
+  const close = t.mock.fn();
+  const assertUnchanged = t.mock.fn();
+  const spec = 'product-unit.spec.ts';
+  let fingerprint = 'before';
+  const snapshot = t.mock.fn(() => ({ commit: 'abc123', workingTreeFingerprint: fingerprint }));
+  const errorLog = t.mock.method(console, 'error', () => {});
+  const exit = await commandExitCode(() => runTest(spec, {
+    recordFile,
+    startMonitor: () => {
+      assert.equal(existsSync(recordFile), false);
+      return { close, assertUnchanged };
+    },
+    snapshot,
+    browserTest: async (selectedSpec) => {
+      assert.equal(selectedSpec, spec);
+      assert.equal(existsSync(recordFile), false);
+      assert.equal(snapshot.mock.callCount(), 1);
+      fingerprint = 'after';
+      return { build: {}, startedAt: 'start', artifacts: 'artifacts' };
+    },
+  }));
+  assert.equal(exit, 3);
+  assert.match(errorLog.mock.calls[0].arguments[0], /checkout changed during the browser test/);
+  assert.equal(snapshot.mock.callCount(), 2);
+  assert.equal(assertUnchanged.mock.callCount(), 0);
+  assert.equal(close.mock.callCount(), 1);
+  assert.equal(existsSync(recordFile), false);
+});
+
+it('the final watcher check sees notifications queued during the last snapshot', async (t) => {
+  const recordFile = path.join(scratch(t), 'last-test.json');
+  const revision = { commit: 'abc123', workingTreeFingerprint: 'unchanged' };
+  let changed = false;
+  const snapshot = t.mock.fn(() => revision);
+  snapshot.mock.mockImplementationOnce(() => {
+    setImmediate(() => { changed = true; });
+    return revision;
+  }, 1);
+  await assert.rejects(runTest('product-unit.spec.ts', {
+    recordFile,
+    startMonitor: () => ({
+      close() {},
+      assertUnchanged() {
+        if (changed) throw new Refused('Watcher saw a queued change.');
+      },
+    }),
+    snapshot,
+    browserTest: async () => ({ build: {}, startedAt: 'start', artifacts: 'artifacts' }),
+  }), /Watcher saw a queued change/);
+  assert.equal(existsSync(recordFile), false);
+});
+
+it('manual reservation clears with a notice only after the stack is observed stopped', async (t) => {
+  const marker = path.join(scratch(t), 'manual-walkthrough');
+  writeFileSync(marker, 'manual walkthrough\n');
+  const seed = t.mock.fn(async () => { assert.equal(existsSync(marker), false); });
+  const notice = t.mock.method(console, 'log', () => {});
+  await assert.rejects(runWalkthroughCommand(marker, 'seed', seed, async () => {
+    throw new Error('Could not check Docker');
+  }), /Could not check Docker/);
+  assert.equal(existsSync(marker), true);
+  assert.equal(seed.mock.callCount(), 0);
+  assert.equal(notice.mock.callCount(), 0);
+
+  await runWalkthroughCommand(marker, 'seed', seed, async () => false);
+  assert.equal(seed.mock.callCount(), 1);
+  assert.equal(notice.mock.callCount(), 1);
+  assert.match(notice.mock.calls[0].arguments[0], /Cleared a stale manual walkthrough reservation/);
 });
 
 it('watcher rejects a file edit that is restored before the final snapshot', async (t) => {

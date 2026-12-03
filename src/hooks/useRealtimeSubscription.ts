@@ -5,15 +5,17 @@ import type { RealtimeChannel, RealtimePostgresChangesPayload } from '@supabase/
 
 type RealtimePayload = RealtimePostgresChangesPayload<Record<string, unknown>>;
 type SubscriptionCallback = (payload: RealtimePayload) => void;
+type RealtimeEvent = 'INSERT' | 'UPDATE' | 'DELETE' | '*';
+let seq = 0;
 
 interface SubscriptionConfig {
   table: string;
-  event?: 'INSERT' | 'UPDATE' | 'DELETE' | '*';
+  event?: RealtimeEvent | readonly RealtimeEvent[];
   filter?: string;
   disabled?: boolean;
-  onInsert?: SubscriptionCallback;
-  onUpdate?: SubscriptionCallback;
-  onDelete?: SubscriptionCallback;
+  onInsert?: (payload: Extract<RealtimePayload, { eventType: 'INSERT' }>) => void;
+  onUpdate?: (payload: Extract<RealtimePayload, { eventType: 'UPDATE' }>) => void;
+  onDelete?: (payload: Extract<RealtimePayload, { eventType: 'DELETE' }>) => void;
   onChange?: SubscriptionCallback;
 }
 
@@ -24,50 +26,42 @@ export function useRealtimeSubscription(config: SubscriptionConfig) {
   const onInsertRef = useLatestRef(config.onInsert);
   const onUpdateRef = useLatestRef(config.onUpdate);
   const onDeleteRef = useLatestRef(config.onDelete);
+  // Compare event lists by value so an inline array does not resubscribe every render.
+  const eventKey = typeof config.event === 'object' ? config.event.join(',') : config.event ?? '*';
 
   useEffect(() => {
     if (config.disabled) return;
 
-    let channel: RealtimeChannel;
+    // The bell and inbox can subscribe to the same table in the same render.
+    const channelName = `${config.table}-changes-${++seq}`;
+    const channel: RealtimeChannel = supabase.channel(channelName);
+    const events = eventKey.split(',') as RealtimeEvent[];
+    const receive = (payload: RealtimePayload) => {
+      onChangeRef.current?.(payload);
 
-    const setupSubscription = () => {
-      const channelName = `${config.table}-changes-${Date.now()}`;
-      channel = supabase.channel(channelName);
-
-      const eventType = config.event || '*';
-
-      channel
-        .on(
-          'postgres_changes' as 'system',
-          {
-            event: eventType,
-            schema: 'public',
-            table: config.table,
-            filter: config.filter,
-          } as Record<string, string | undefined>,
-          (payload: RealtimePayload) => {
-            onChangeRef.current?.(payload);
-
-            if (payload.eventType === 'INSERT') {
-              onInsertRef.current?.(payload);
-            } else if (payload.eventType === 'UPDATE') {
-              onUpdateRef.current?.(payload);
-            } else if (payload.eventType === 'DELETE') {
-              onDeleteRef.current?.(payload);
-            }
-          }
-        )
-        .subscribe();
-    };
-
-    setupSubscription();
-
-    return () => {
-      if (channel) {
-        supabase.removeChannel(channel);
+      if (payload.eventType === 'INSERT') {
+        onInsertRef.current?.(payload);
+      } else if (payload.eventType === 'UPDATE') {
+        onUpdateRef.current?.(payload);
+      } else if (payload.eventType === 'DELETE') {
+        onDeleteRef.current?.(payload);
       }
     };
-  }, [config.table, config.event, config.filter, config.disabled, onChangeRef, onInsertRef, onUpdateRef, onDeleteRef]);
+
+    for (const event of events) {
+      channel.on('postgres_changes', {
+        event,
+        schema: 'public',
+        table: config.table,
+        filter: config.filter,
+      }, receive);
+    }
+    channel.subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [config.table, eventKey, config.filter, config.disabled, onChangeRef, onInsertRef, onUpdateRef, onDeleteRef]);
 }
 
 export function useRealtimeNotes(onNotesChange: () => void) {

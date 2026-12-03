@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import { localSql } from './local-db';
 
 // Whole-item follow-ups (20270412110000): on an Ea product, 0.5 typed on the stock adjustment, cycle count,
@@ -6,6 +6,7 @@ import { localSql } from './local-db';
 const ID = (k: string) => `md5('wif-${k}')::uuid`;
 const NAME = '[WIF] Seed Bag';
 const SENTENCE = /\[WIF\] Seed Bag is sold by the whole item \(Ea\), so 0\.5 can't be used\. Enter a whole number\./;
+const FIXTURE_INVOICES = `SELECT id FROM public.invoices WHERE delivery_id = ${ID('delivery')} OR order_id = ${ID('order')}`;
 const CLEAN = `BEGIN;
 SET LOCAL session_replication_role = replica;
 DELETE FROM public.activity_feed WHERE customer_id = ${ID('customer')};
@@ -16,6 +17,8 @@ DELETE FROM public.purchase_order_items WHERE product_id = ${ID('product')};
 DELETE FROM public.purchase_orders WHERE id = ${ID('po')};
 DELETE FROM public.cycle_count_items WHERE product_id = ${ID('product')};
 DELETE FROM public.inventory_transactions WHERE product_id = ${ID('product')};
+DELETE FROM public.invoice_items WHERE invoice_id IN (${FIXTURE_INVOICES});
+DELETE FROM public.invoices WHERE id IN (${FIXTURE_INVOICES});
 DELETE FROM public.delivery_items WHERE id = ${ID('line')};
 DELETE FROM public.deliveries WHERE id = ${ID('delivery')};
 DELETE FROM public.order_items WHERE id = ${ID('order-line')};
@@ -82,6 +85,8 @@ test.afterAll(() => {
   if (!seeded) return;
   localSql(`UPDATE public.cycle_counts SET status = 'cancelled' WHERE count_number = '${cycleCountNumber}' AND status = 'in_progress'`);
   localSql(CLEAN);
+  expect(localSql(`SELECT EXISTS (${FIXTURE_INVOICES})
+    OR EXISTS (SELECT 1 FROM public.invoice_items WHERE order_item_id = ${ID('order-line')})`)).toBe('f');
 });
 
 const stock = () => Number(localSql(`SELECT quantity_available FROM public.inventory WHERE id = ${ID('inventory')}`));
@@ -124,12 +129,60 @@ test('Whole-item follow-ups: adjust, count, return and receive refuse 0.5 Ea wit
   await page.getByText(cycleCountNumber).first().click();
   const countRow = page.getByRole('row').filter({ hasText: NAME }).first();
   await expect(countRow).toBeVisible({ timeout: 30000 });
-  const counted = countRow.getByPlaceholder('Count...');
-  await counted.fill('0.5');
-  await expect(page.getByText(SENTENCE).first()).toBeVisible({ timeout: 10000 });
-  await page.screenshot({ path: test.info().outputPath('2-count-refused.png'), fullPage: true });
-  await counted.fill(String(before - 1));
-  await expect.poll(() => localSql(`SELECT trim_scale(counted_qty)::text FROM public.cycle_count_items WHERE product_id = ${ID('product')}`), { timeout: 10000 }).toBe(String(before - 1));
+  const counted = countRow.getByRole('textbox', { name: `Counted quantity for ${NAME}` });
+  const readCountedQty = () => localSql(`SELECT trim_scale(counted_qty)::text FROM public.cycle_count_items WHERE product_id = ${ID('product')}`);
+  const isCountSave = (request: Request) => request.method() === 'POST'
+    && new URL(request.url()).pathname.endsWith('/rpc/update_cycle_count_item');
+  const countSaves: unknown[] = [];
+  const recordCountSave = (request: Request) => {
+    if (isCountSave(request)) countSaves.push(request.postDataJSON().p_counted_qty);
+  };
+  page.on('request', recordCountSave);
+  try {
+    await counted.pressSequentially('0.5');
+    await expect(page.getByText(SENTENCE).first()).toBeVisible({ timeout: 10000 });
+    await expect(counted).toHaveValue('0.5');
+    await expect(counted).toHaveAttribute('aria-invalid', 'true');
+    await expect(counted).toHaveAccessibleDescription('Not saved — re-enter');
+    expect(countSaves).toEqual([0.5]);
+    await page.screenshot({ path: test.info().outputPath('2-count-refused.png'), fullPage: true });
+
+    await Promise.all([
+      page.waitForResponse(response => isCountSave(response.request())),
+      counted.press('Tab'),
+    ]);
+    expect(countSaves).toEqual([0.5, 0.5]);
+
+    await counted.fill('2,250');
+    await counted.blur();
+    await expect(counted).toHaveAccessibleDescription('Enter a number');
+    await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByText(`Count for ${NAME} was not saved: not a number`)).toBeVisible();
+    expect(countSaves).toEqual([0.5, 0.5]);
+
+    await page.getByText(cycleCountNumber).first().click();
+    // A trailing point waits for blur or a flush, so the timer cannot satisfy these checks.
+    await counted.fill(`${before}.`);
+    await page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
+    await expect.poll(readCountedQty, { timeout: 10000 }).toBe(String(before));
+
+    await counted.fill(`${before - 1}.`);
+    await page.evaluate(() => {
+      const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      try {
+        document.dispatchEvent(new Event('visibilitychange'));
+      } finally {
+        if (originalVisibility) Object.defineProperty(document, 'visibilityState', originalVisibility);
+        else Reflect.deleteProperty(document, 'visibilityState');
+      }
+    });
+    await expect.poll(readCountedQty, { timeout: 10000 }).toBe(String(before - 1));
+    await counted.blur();
+    expect(countSaves).toEqual([0.5, 0.5, before, before - 1]);
+  } finally {
+    page.off('request', recordCountSave);
+  }
 
   // 3. Return from the delivered 2 Ea line.
   const customer = localSql(`SELECT ${ID('customer')}`);

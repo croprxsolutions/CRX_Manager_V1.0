@@ -827,7 +827,7 @@ it('a watcher that lost track rechecks the checkout instead of refusing outright
     write('untracked', 'draft\n');
     rmSync(path.join(root, 'gone'));
     mkdirSync(path.join(root, 'out'));
-    await wait(20); // fixture writes must predate the watch
+    await wait(20); // fixture writes land in an earlier timestamp tick than the watch
     const start = () => {
       let listener;
       const emitter = Object.assign(new EventEmitter(), { close() {} });
@@ -864,7 +864,7 @@ it('watcher rejects a file edit that is restored before the final snapshot', asy
   const root = scratch(t);
   const source = path.join(root, 'source');
   writeFileSync(source, 'before');
-  const monitor = watchCheckout(root, (paths) => new Set(paths.filter((file) => file === 'ignored')));
+  const monitor = watchCheckout(root, (paths) => new Set(paths.filter((file) => file === 'ignored')), () => Buffer.alloc(0));
   t.after(() => monitor.close());
   writeFileSync(path.join(root, 'ignored'), 'generated output');
   writeFileSync(source, 'changed');

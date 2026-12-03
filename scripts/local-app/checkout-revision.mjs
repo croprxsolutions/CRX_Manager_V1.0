@@ -33,8 +33,23 @@ export function checkoutRevision(root, git) {
 }
 
 /** Keep the native watcher running while the browser child runs asynchronously. */
+/** Modified time of every listed checkout file and its folders (null when missing). */
+function checkoutTimes(root, git) {
+  const files = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).toString().split('\0').filter(Boolean);
+  const entries = new Set(['.']);
+  for (const file of files) {
+    for (let entry = file; entry !== '.'; entry = path.posix.dirname(entry)) entries.add(entry);
+  }
+  const times = new Map();
+  for (const entry of entries) {
+    try { times.set(entry, lstatSync(path.join(root, entry)).mtimeMs); } catch { times.set(entry, null); }
+  }
+  return times;
+}
+
 export function watchCheckout(root, ignoredPaths, git, startWatch = watch) {
-  const startedMs = Date.now();
+  // Compare against saved times, not the clock: some filesystems stamp times that lag the wall clock.
+  const startTimes = checkoutTimes(root, git);
   const changed = new Set();
   let uncertain = false;
   const watcher = startWatch(root, { recursive: true }, (_, filename) => {
@@ -53,21 +68,14 @@ export function watchCheckout(root, ignoredPaths, git, startWatch = watch) {
     assertUnchanged(before) {
       if (uncertain) {
         // Windows drops watcher events when its change buffer overflows (rebuilds, other sessions' git writes),
-        // so re-read the checkout instead: same bytes, and no file or folder modified since the watch began
-        // (an edit restored to the same bytes, or a file added then removed, still leaves a newer modified time).
+        // so re-read the checkout instead: same bytes, and no file or folder modified time changed since the watch began
+        // (an edit restored to the same bytes, or a file added then removed, still changes a modified time).
         // shortcut: a tool that also restores modified times is not caught; this guards against accidents, not tampering.
         const now = checkoutRevision(root, git);
         if (now.commit !== before.commit || now.workingTreeFingerprint !== before.workingTreeFingerprint) refuseChanged();
-        const files = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).toString().split('\0').filter(Boolean);
-        const entries = new Set(['.']);
-        for (const file of files) {
-          for (let entry = file; entry !== '.'; entry = path.posix.dirname(entry)) entries.add(entry);
-        }
-        for (const entry of entries) {
-          let modifiedMs;
-          // A missing path matches the start too, or the fingerprint above would differ.
-          try { modifiedMs = lstatSync(path.join(root, entry)).mtimeMs; } catch { continue; }
-          if (modifiedMs >= startedMs) refuseChanged();
+        // A path new since the start would also have changed the fingerprint above.
+        for (const [entry, modifiedMs] of checkoutTimes(root, git)) {
+          if (startTimes.has(entry) && startTimes.get(entry) !== modifiedMs) refuseChanged();
         }
       }
       if (!changed.size) return;

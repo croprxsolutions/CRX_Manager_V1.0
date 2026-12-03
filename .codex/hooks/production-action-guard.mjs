@@ -711,7 +711,8 @@ export function pullRequestChecksGreen(pullRequest) {
 
 function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = null, claimBranches = [], codexMayMerge = false }) {
   // Codex stops at PR readiness (ship.md, Codex delivery policy; AGENTS.md "Codex never merges"): Claude lands staging PRs.
-  if (!codexMayMerge) {
+  // The test-only switch is void whenever this file runs as the live hook, whatever a caller passes.
+  if (!codexMayMerge || runningAsLiveHook()) {
     return denied(
       "CODEX PRODUCTION GATE: Codex never merges or enables auto-merge. Stop at PR readiness and report the PR " +
       "with its full head SHA; the authorized Claude lander merges it (.claude/commands/ship.md, Codex delivery policy)."
@@ -1106,7 +1107,7 @@ export function evaluateProductionAction({
   // Internal: > 0 when this call inspects a command found INSIDE another
   // command (see expandNestedCommands). Not part of the hook's input.
   nestingDepth = 0,
-  // Policy: Codex never merges. Only the test suite turns this on, to keep exercising the gates below it; main() never passes it.
+  // Policy: Codex never merges. Only the test suite turns this on, to keep exercising the gates below it; it is void when this file runs as the live hook.
   codexMayMerge = false,
   // (pullRequest) => Mason's live "skip coderabbit" waiver for that PR in this
   // session, or null. main() binds it to the hook's session id; a direct caller
@@ -1689,8 +1690,11 @@ async function main() {
   writeDenial(result.reason);
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
-if (invokedPath === path.resolve(fileURLToPath(import.meta.url))) {
+function runningAsLiveHook() {
+  return Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+}
+
+if (runningAsLiveHook()) {
   main().catch((error) => {
     writeDenial(`CODEX PRODUCTION GATE: unexpected guard failure; action denied. ${error?.message || error}`);
   });

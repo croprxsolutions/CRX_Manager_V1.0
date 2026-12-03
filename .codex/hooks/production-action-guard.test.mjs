@@ -211,6 +211,19 @@ function evaluatePush(repo, nowMs = Date.now(), command = "git push origin HEAD:
 // merely slow machine never trips it; finite so a hang fails fast and loudly.
 const GUARD_SPAWN_TIMEOUT_MS = 60_000;
 
+// The live hook (stdin entrypoint) refuses a merge too; the test-only switch never reaches it.
+{
+  const liveMerge = spawnSync(process.execPath, [guardPath], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) } }),
+    encoding: "utf8",
+    timeout: GUARD_SPAWN_TIMEOUT_MS,
+  });
+  assert.equal(liveMerge.status, 0, "live hook exits cleanly after a merge denial");
+  const liveDecision = JSON.parse(liveMerge.stdout);
+  assert.equal(liveDecision.hookSpecificOutput?.permissionDecision, "deny", "the live hook denies a Codex merge");
+  assert.match(String(liveDecision.hookSpecificOutput?.permissionDecisionReason || ""), /Codex never merges/);
+}
+
 function runClaudePushGuard(command, projectDir, payloadCwd = "") {
   const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];

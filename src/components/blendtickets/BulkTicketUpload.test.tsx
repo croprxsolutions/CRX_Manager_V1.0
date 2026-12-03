@@ -129,6 +129,22 @@ describe('BulkTicketUpload retry-safe atomic creation', () => {
 
   afterEach(() => vi.restoreAllMocks());
 
+  it('keeps warnings for rejected files while accepting valid files, and clears the warning on a clean selection', () => {
+    const { container } = render(<BulkTicketUpload {...defaultProps} />);
+    const oversized = image('oversized.jpg');
+    Object.defineProperty(oversized, 'size', { value: 10 * 1024 * 1024 + 1 });
+    selectImages(container, [image('notes.txt', 'text/plain'), oversized, image('valid.png', 'image/png')]);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Only JPEG, PNG, and WebP images are allowed');
+    expect(screen.getByRole('status')).toHaveTextContent('Files must be smaller than 10MB');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(uploadButton(1)).toBeEnabled();
+
+    selectImages(container, [image('another.jpg')]);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(uploadButton(2)).toBeEnabled();
+  });
+
   it('sends one atomic RPC with a stable UUID/key/path and finalizes the successful upload', async () => {
     const { container } = render(<BulkTicketUpload {...defaultProps} />);
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'c1' } });
@@ -180,7 +196,8 @@ describe('BulkTicketUpload retry-safe atomic creation', () => {
     selectImages(container, [first, second]);
     fireEvent.click(uploadButton(2));
 
-    expect(await screen.findByText('compression failed')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('compression failed');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(mocks.remove).toHaveBeenCalledWith([`${UUIDS[0]}/1.jpg`]);
     expect(mocks.rpc).not.toHaveBeenCalled();
 
@@ -297,7 +314,7 @@ describe('BulkTicketUpload retry-safe atomic creation', () => {
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 
-  it('restores and reconciles an uncertain intent after remount without a new UUID or blob upload', async () => {
+  it.each(['returned error', 'rejected lookup'])('unlocks status retry after a saved upload has a %s', async (failure) => {
     mocks.rpc
       .mockRejectedValueOnce(new Error('connection reset after commit attempt'))
       .mockImplementationOnce(async (_name: string, args: { p_ticket_id: string }) => ({
@@ -315,7 +332,20 @@ describe('BulkTicketUpload retry-safe atomic creation', () => {
     render(<BulkTicketUpload {...defaultProps} />);
     expect(await screen.findByText(/previous upload may have completed/i)).toBeInTheDocument();
     expect(screen.getByRole('combobox')).toHaveValue('c1');
-    fireEvent.click(screen.getByRole('button', { name: /check upload status & retry/i }));
+    const lookupError = new Error('Status lookup failed');
+    if (failure === 'returned error') mocks.lookup.mockResolvedValueOnce({ data: null, error: lookupError });
+    else mocks.lookup.mockRejectedValueOnce(lookupError);
+    const retry = screen.getByRole('button', { name: /check upload status & retry/i });
+    fireEvent.click(retry);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/upload status is uncertain/i);
+    expect(retry).toBeEnabled();
+    expect(screen.getByRole('combobox')).toBeDisabled();
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    expect(mocks.upload).toHaveBeenCalledTimes(1);
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(window.sessionStorage.length).toBe(1);
+    fireEvent.click(retry);
 
     await waitFor(() => expect(defaultProps.onUploadComplete).toHaveBeenCalledTimes(1));
     expect(uuidIndex).toBe(1);

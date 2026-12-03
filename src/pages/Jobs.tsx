@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Plus, Download, FileText, Trash2, ChevronDown, ChevronRight, Tag, Tags, Search, SlidersHorizontal, Users, Layers, Pencil, Settings2, Truck, FlaskConical, ClipboardList, PackageOpen, Beaker, Printer, Map as MapIcon } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -236,6 +236,7 @@ function OverflowChips({ items, expanded, onToggle, jobId, field }: {
 
 export default function Jobs() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { toast } = useToast();
   const { role, profile } = useAuth();
   // edit_jobs lets only an admin delete a completed job; a rep is never offered one, and no other role may delete.
@@ -852,7 +853,15 @@ export default function Jobs() {
   // filter (not plumbed into the shared JobFilters/jobFilters.ts facts system,
   // to keep this change additive and low-risk). Off by default. Declared before
   // clearAll, which resets it.
-  const [needsDispatchOnly, setNeedsDispatchOnly] = useState(false);
+  const [needsDispatchOnly, setNeedsDispatchOnly] = useState(() => searchParams.get('needsDispatch') === '1');
+  const updateNeedsDispatchOnly = useCallback((enabled: boolean) => {
+    setNeedsDispatchOnly(enabled);
+    if (!enabled && searchParams.has('needsDispatch')) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('needsDispatch');
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   // CLEAR ALL: reset BOTH draft and applied back to empty (criterion #3).
   const clearAll = useCallback(() => {
@@ -861,8 +870,8 @@ export default function Jobs() {
     setShowMore(false);
     // U13 (Codex R4 P2): the quick-filter lives outside the shared JobFilters
     // state, so Clear All must reset it explicitly or the table stays filtered.
-    setNeedsDispatchOnly(false);
-  }, []);
+    updateNeedsDispatchOnly(false);
+  }, [updateNeedsDispatchOnly]);
 
   // Date presets write the draft AND apply immediately (a one-click shortcut).
   const applyPreset = (preset: string) => {
@@ -2168,7 +2177,7 @@ export default function Jobs() {
           {!loadError && (
           <div className="flex items-center gap-2 mb-2">
             <button
-              onClick={() => setNeedsDispatchOnly((v) => !v)}
+              onClick={() => updateNeedsDispatchOnly(!needsDispatchOnly)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
                 needsDispatchOnly
                   ? 'bg-amber-50 border-amber-300 text-amber-800'

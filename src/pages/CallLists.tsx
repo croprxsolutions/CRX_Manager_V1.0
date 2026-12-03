@@ -687,7 +687,7 @@ export default function CallLists() {
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-secondary" />
             <input aria-label="Search call list by farm name" value={search} maxLength={100} onChange={(event) => updateQuery({ search: event.target.value || null }, true)} placeholder="Search farm name" className="min-h-11 w-full rounded-lg border border-gray-300 bg-white pl-10 pr-3 text-sm text-nav-dark focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20" />
           </div>
-          {!loading && !requiredEnrichmentPending && !loadError && <p className="text-sm text-secondary">Showing {filteredRows.length} of {rows.length} customers{rows.length > 0 && totalCount > rows.length ? ` (the first ${rows.length} of ${totalCount} matching; narrow the list to see the rest)` : ''}</p>}
+          {!loading && !requiredEnrichmentPending && !loadError && <p className="text-sm text-secondary" role="status">Showing {filteredRows.length} of {rows.length} {selectedList === 'stale-quotes' ? 'quotes' : 'customers'}{rows.length > 0 && totalCount > rows.length ? ` (first ${rows.length} of ${totalCount} matches)` : ''}</p>}
         </div>
 
         <div className="mt-4">

@@ -34,7 +34,7 @@ vi.mock('../lib/db', () => {
     last_printed_by: null,
   };
   const dataFor = (table: string) => {
-    if (table === 'jobs_crew') return [job];
+    if (table === 'jobs_crew') return [job, { ...job, id: 'job-2', job_number: 'JOB-002', applicator_id: 'assigned' }];
     if (table === 'job_chemicals_crew') return [
       { id: 'chemical-1', job_id: 'job-1', rate_per_acre: 1, rate_unit: 'gal/ac', product: { product_name: 'Test Blend' } },
     ];
@@ -59,7 +59,8 @@ vi.mock('../lib/db', () => {
 });
 
 function CurrentPath() {
-  return <output data-testid="current-path">{useLocation().pathname}</output>;
+  const { pathname, search } = useLocation();
+  return <output data-testid="current-path">{pathname}{search}</output>;
 }
 
 describe('Jobs mobile cards', () => {
@@ -90,6 +91,24 @@ describe('Jobs mobile cards', () => {
 });
 
 describe('Jobs Clear All', () => {
+  it.each([
+    { control: 'Clear All', buttonName: 'Clear All' },
+    { control: 'Needs Dispatch only', buttonName: /^Needs Dispatch only/ },
+  ])('clears the dispatch filter and its URL parameter with $control', async ({ buttonName }) => {
+    render(
+      <MemoryRouter initialEntries={['/jobs?needsDispatch=1&source=queue']}>
+        <Jobs />
+        <CurrentPath />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('button', { name: 'Open job JOB-001' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open job JOB-002' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: buttonName }));
+    expect(await screen.findByRole('button', { name: 'Open job JOB-002' })).toBeInTheDocument();
+    expect(screen.getByTestId('current-path')).toHaveTextContent(/^\/jobs\?source=queue$/);
+  });
+
   it('stays enabled when "Needs Dispatch only" is the only active filter, and resets it', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
     render(

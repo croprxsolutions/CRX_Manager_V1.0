@@ -27,8 +27,9 @@ import {
 import { validateParkedMigrationCrossReferences } from "../.claude/hooks/worktree-awareness-lib.mjs";
 
 // --pins-only [dir]: only the sha256 pin check, on dir (pre-push passes the pushed commit's files).
-// --freshness-only [dir]: only the CURRENT_STATE / KNOWN_ISSUES stamp checks, always enforced;
-// pre-push runs it when the push carries migration SQL (PR #1652 found the stale stamp in CI).
+// --freshness-only [dir]: only the CURRENT_STATE / KNOWN_ISSUES stamp checks; pre-push runs it when
+// the push carries migration SQL (PR #1652 found the stale stamp in CI) and lists the pushed files in
+// DOCS_FRESHNESS_CHANGED (one per line). An unset or empty list is unknown and always enforces.
 const pinsOnly = process.argv.indexOf("--pins-only");
 const freshnessOnly = process.argv.indexOf("--freshness-only");
 const onlyFlag = Math.max(pinsOnly, freshnessOnly);
@@ -43,7 +44,8 @@ const migrations = readdirSync(path.join(ROOT, "supabase", "migrations")).filter
 if (freshnessOnly >= 0) {
   const liveStateDocs = ["CURRENT_STATE.md", "KNOWN_ISSUES.md"];
   manualDocChecks(liveStateDocs);
-  liveStateFreshness(liveStateDocs, "FAIL");
+  const pushed = (process.env.DOCS_FRESHNESS_CHANGED || "").split(/\s+/).filter(Boolean);
+  liveStateFreshness(liveStateDocs, pushed.length ? pushed : null);
   report();
 }
 const history = readCombinedMigrationHistory(ROOT);
@@ -196,13 +198,14 @@ function manualDocChecks(manualDocs) {
 // unreadable base enforces, so a broken diff can never silence the gate.
 // Locally, feature branches come from staging (staging-first), so compare against it.
 const freshnessBase = process.env.DOCS_FRESHNESS_BASE || "origin/staging";
-let staleStatus = "FAIL";
+let changedFiles = null;
 try {
   const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim();
-  if (!freshnessEnforcedFor(freshnessChangedFiles(git, freshnessBase, process.env.GITHUB_EVENT_NAME))) staleStatus = "WARN";
-} catch { /* keep FAIL */ }
-liveStateFreshness(["CURRENT_STATE.md", "KNOWN_ISSUES.md"], staleStatus);
-function liveStateFreshness(docs, staleStatus) {
+  changedFiles = freshnessChangedFiles(git, freshnessBase, process.env.GITHUB_EVENT_NAME);
+} catch { /* unknown: enforce */ }
+liveStateFreshness(["CURRENT_STATE.md", "KNOWN_ISSUES.md"], changedFiles);
+// changedFiles: the change's own files, or null when unknown (a stale stamp then always FAILs).
+function liveStateFreshness(docs, changedFiles) {
   const migrationDates = migrations
     .map((name) => name.match(/^(\d{8})/)?.[1])
     .filter(Boolean); // YYYYMMDD of each migration
@@ -215,9 +218,10 @@ function liveStateFreshness(docs, staleStatus) {
     if (!m) continue; // no parseable stamp — already a FAIL above
     const stampDate = `${m[1]}${m[2]}${m[3]}`; // YYYYMMDD
     const fresh = !freshnessDate || stampDate >= freshnessDate;
+    const staleStatus = changedFiles === null || freshnessEnforcedFor(changedFiles, stampDate, todayChicago) ? "FAIL" : "WARN";
     row(`manual freshness ${doc}`, `stamp >= freshness boundary (${freshnessDate ?? "none"})`, `stamp ${stampDate}`,
       fresh ? "PASS" : staleStatus,
-      fresh ? "" : `migration ${freshnessDate} (newest one due by America/Chicago today ${todayChicago}) requires freshness through ${freshnessDate} but this doc is older — re-verify it against live state (list_migrations / the live schema), correct anything stale, THEN bump the stamp. Do not bump the date without re-reading.${staleStatus === "WARN" ? " (warning only: this change adds or edits no migration)" : ""}`);
+      fresh ? "" : `migration ${freshnessDate} (newest one due by America/Chicago today ${todayChicago}) requires freshness through ${freshnessDate} but this doc is older — re-verify it against live state (list_migrations / the live schema), correct anything stale, THEN bump the stamp. Do not bump the date without re-reading.${staleStatus === "WARN" ? " (warning only: the base branch's migration set this bar, not this change; the PR that brought it owns the re-stamp)" : ""}`);
 }
 
 }

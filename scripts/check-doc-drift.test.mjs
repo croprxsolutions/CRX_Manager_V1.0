@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './lib/test-temp-dir.mjs';
 import {
   chicagoCalendarStamp,
+  freshnessChangedFiles,
   freshnessEnforcedFor,
   frozenHistoryProblems,
   FROZEN_LIVE_CAPTURES,
@@ -71,13 +72,73 @@ assert.equal(
 assert.equal(manualFreshnessBoundary(['20260905'], '20260904'), undefined, 'only future migrations: no bar yet');
 assert.equal(manualFreshnessBoundary([], '20260904'), undefined, 'no migrations: no bar');
 
-assert.equal(freshnessEnforcedFor(['scripts/a.mjs', 'docs/changelog.d/x.md']), false,
+// (stamp 20261101, today 20261203)
+const enforced = (files) => freshnessEnforcedFor(files, '20261101', '20261203');
+assert.equal(enforced(['scripts/a.mjs', 'docs/changelog.d/x.md']), false,
   'a change with no migration and no live-state doc only warns on a stale stamp');
-assert.equal(freshnessEnforcedFor(['supabase/migrations/20261103000000_x.sql']), true,
-  'a new migration must carry a fresh stamp');
-assert.equal(freshnessEnforcedFor(['docs/manual/KNOWN_ISSUES.md']), true,
-  'touching a live-state doc must leave its stamp fresh');
-assert.equal(freshnessEnforcedFor([]), false, 'an empty diff only warns');
+assert.equal(enforced(['supabase/migrations/20261103000000_x.sql']), true,
+  'a new migration that is due and newer than the stamp must carry a fresh stamp');
+assert.equal(enforced(['supabase/migrations/20261203000000_x.sql']), true,
+  '(b) a migration dated today that the change adds sets the bar, so it fails');
+assert.equal(enforced(['supabase/migrations/20270109100000_x.sql']), false,
+  '(a) a future-dated migration is not due, so a bar the base set only warns (Mason, 2026-12-03)');
+assert.equal(enforced(['supabase/migrations/20261001000000_x.sql']), true,
+  'an old-dated migration the change edits still counts as newer than the stamp, so a stale stamp fails (Terra MED, 2026-12-03)');
+assert.equal(enforced(['docs/manual/KNOWN_ISSUES.md']), false,
+  'a docs-only change (a known-issue note, a re-stamp) is not held to the stamp (Mason, 2026-11-29)');
+assert.equal(enforced([]), false, 'an empty diff only warns');
+
+// GitHub tests a PR as a merge into the CURRENT base tip, while the event's base sha can be
+// older. #2661 (no migration) failed on 2026-11-29 because the diff from that older sha took
+// in today's migration another PR had merged into staging since (Mason, 2026-11-29).
+{
+  const root = tempDir('crx-freshness-diff-');
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+    const commit = (file, message) => {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(path.join(root, file), `${message}\n`);
+      git('add', '-A');
+      git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', message);
+      return git('rev-parse', 'HEAD');
+    };
+    git('init', '-q', '-b', 'staging');
+    git('config', 'core.autocrlf', 'false');
+    const oldBase = commit('README.md', 'base');
+    const prBranch = (name, file) => {
+      git('checkout', '-q', '-b', name, oldBase);
+      return commit(file, name);
+    };
+    const docsPr = prBranch('docs-pr', 'src/a.ts');
+    const migrationPr = prBranch('migration-pr', 'supabase/migrations/20991231000000_mine.sql');
+    git('checkout', '-q', 'staging');
+    commit('supabase/migrations/20991230000000_theirs.sql', 'another PR merged a migration');
+    const githubMerge = (head) => {
+      git('checkout', '-q', '--detach', 'staging');
+      git('-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', '--no-ff', '-m', 'Merge into staging', head);
+    };
+    githubMerge(docsPr);
+    const docsChanged = freshnessChangedFiles(git, oldBase, 'pull_request');
+    assert.deepEqual(docsChanged, ['src/a.ts'], 'a PR is charged only with its own files, not migrations merged into staging since its event base');
+    assert.equal(freshnessEnforcedFor(docsChanged, '20000101', '20991231'), false, 'so a no-migration PR passes on a day a newer migration exists');
+    githubMerge(migrationPr);
+    assert.equal(freshnessEnforcedFor(freshnessChangedFiles(git, oldBase, 'pull_request'), '20000101', '20991231'), true,
+      'a PR that adds a due migration is still held to the stamp');
+    assert.throws(() => freshnessChangedFiles(git, 'no-such-base', 'push'),
+      '(c) an unreadable base throws, and check-doc-drift then enforces (see --freshness-only below)');
+    // A staging/main push run (and any local run) keeps diffing from the base it is given.
+    assert.deepEqual(freshnessChangedFiles(git, oldBase, 'push').sort(),
+      ['supabase/migrations/20991230000000_theirs.sql', 'supabase/migrations/20991231000000_mine.sql'],
+      'a push run is charged with everything since its before-sha');
+    git('checkout', '-q', 'docs-pr');
+    commit('scripts/local.mjs', 'local commit');
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', '--no-ff', '-m', 'catch up', 'staging');
+    assert.ok(freshnessChangedFiles(git, oldBase, undefined).includes('scripts/local.mjs'),
+      'a local branch that merged staging keeps its own commits in the diff (outside a pull_request run)');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
 
 // --pins-only: the pre-push check refuses a record pinned to the CRLF hash and passes the LF one (PR #1579).
 {
@@ -110,7 +171,7 @@ assert.equal(freshnessEnforcedFor([]), false, 'an empty diff only warns');
 {
   const today = chicagoCalendarStamp();
   const dashed = `${today.slice(0, 4)}-${today.slice(4, 6)}-${today.slice(6)}`;
-  const freshnessOnly = (stamp, stampLine = `**Last verified:** ${stamp}`, migrationDates = [today]) => {
+  const freshnessOnly = (stamp, stampLine = `**Last verified:** ${stamp}`, migrationDates = [today], changed) => {
     const root = tempDir('crx-freshness-only-');
     try {
       mkdirSync(path.join(root, 'supabase/migrations'), { recursive: true });
@@ -119,7 +180,10 @@ assert.equal(freshnessEnforcedFor([]), false, 'an empty diff only warns');
       for (const doc of ['CURRENT_STATE.md', 'KNOWN_ISSUES.md']) {
         writeFileSync(path.join(root, 'docs/manual', doc), `# ${doc}\n\n${stampLine}\n`);
       }
-      return spawnSync(process.execPath, [path.resolve('scripts/check-doc-drift.mjs'), '--freshness-only', root], { encoding: 'utf8' });
+      const env = { ...process.env };
+      delete env.DOCS_FRESHNESS_CHANGED;
+      if (changed !== undefined) env.DOCS_FRESHNESS_CHANGED = changed;
+      return spawnSync(process.execPath, [path.resolve('scripts/check-doc-drift.mjs'), '--freshness-only', root], { encoding: 'utf8', env });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -147,6 +211,22 @@ assert.equal(freshnessEnforcedFor([]), false, 'an empty diff only warns');
   assert.equal(dueToday.status, 1, `(c) a migration dated today still needs today's stamps: ${dueToday.stdout}`);
   assert.match(dueToday.stdout, /FAIL manual freshness CURRENT_STATE\.md/);
   assert.match(dueToday.stdout, /FAIL manual freshness KNOWN_ISSUES\.md/);
+
+  // Pre-push lists the pushed files (2026-12-03 retro: two finished branches with 2027-dated
+  // migrations were refused because staging's own migration dated today set the bar).
+  const mine = `supabase/migrations/${future}120000_x.sql`;
+  const baseSetBar = freshnessOnly(y, undefined, [today, future], mine);
+  assert.equal(baseSetBar.status, 0, `(a) a bar set by the base's migration only warns: ${baseSetBar.stdout}${baseSetBar.stderr}`);
+  assert.match(baseSetBar.stdout, /WARN manual freshness CURRENT_STATE\.md/);
+  assert.match(baseSetBar.stdout, /WARN manual freshness KNOWN_ISSUES\.md/);
+  const ownBar = freshnessOnly(y, undefined, [today, future], `supabase/migrations/${today}120000_x.sql\n${mine}`);
+  assert.equal(ownBar.status, 1, `(b) a pushed migration dated today still fails: ${ownBar.stdout}`);
+  assert.match(ownBar.stdout, /FAIL manual freshness CURRENT_STATE\.md/);
+  for (const unknown of [undefined, '']) {
+    const r = freshnessOnly(y, undefined, [today, future], unknown);
+    assert.equal(r.status, 1, `(c) an unknown pushed-file list fails closed: ${r.stdout}`);
+    assert.match(r.stdout, /FAIL manual freshness KNOWN_ISSUES\.md/);
+  }
 }
 
 console.log('PASS - check-doc-drift helpers keep one record per migration, a frozen history file, short single stamps and Chicago-date freshness.');

@@ -42,7 +42,7 @@ vi.mock('../lib/jobSourcedFrom', async (importOriginal) => {
     loadJobChemicalSources: async () => sourceReadiness.chemicalSources,
     loadActiveJobSourceVendors: async () => ({
       available: true,
-      vendors: [{ id: 'vendor-1', name: 'Field Supplier', archived: false }],
+      vendors: [{ id: 'vendor-1', name: 'Field Supplier', archived: false, isCustomerSource: false }],
     }),
     loadJobVendorDisplayData: async (args: {
       sourceVendorIds: readonly (string | null | undefined)[];
@@ -227,24 +227,27 @@ describe('JobDetail office job sourcing', () => {
     expect(args.p_chemicals[0].price_per_unit_cents).toBe(2500);
   });
 
-  it('clears source vendor when Customer supplied is unchecked and requires a vendor when checked again', async () => {
+  it('bills a non-Customer vendor normally and shows no vendor-required message', async () => {
     mountJob();
-    fireEvent.click(await screen.findByRole('checkbox', { name: /Customer supplied/i }));
-    await waitFor(() => expect((screen.getByLabelText('Sourced from') as HTMLSelectElement).value).toBe(''));
-    fireEvent.click(screen.getByRole('checkbox', { name: /Customer supplied/i }));
-    expect(await screen.findByText('Choose a vendor for this customer-supplied line on a batch job.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('checkbox', { name: /Customer supplied/i }));
+    const suppliedCheckbox = await screen.findByRole('checkbox', { name: /Customer supplied/i }) as HTMLInputElement;
+    expect(suppliedCheckbox.disabled).toBe(true);
+    expect(suppliedCheckbox.checked).toBe(false);
+    expect(screen.queryByText('Choose a vendor for this customer-supplied line on a batch job.')).toBeNull();
     const args = await saveJob();
-    expect(args.p_chemicals[0]).toMatchObject({ customer_supplied: false, source_vendor_id: null });
+    expect(args.p_chemicals[0]).toMatchObject({ customer_supplied: false, source_vendor_id: 'vendor-1' });
   });
 
-  it('shows the existing choose-a-vendor rule for a checked batch line with no source', async () => {
+  it('treats a source-less batch line as CRX stock without the old vendor-required message', async () => {
     sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
     mountJob({
       ...JOB,
-      job_chemicals: [{ ...CHEMICAL, customer_supplied: false, price_per_unit_cents: 2000 }],
+      job_chemicals: [{ ...CHEMICAL, customer_supplied: true, price_per_unit_cents: 2000 }],
     });
-    fireEvent.click(await screen.findByRole('checkbox', { name: /Customer supplied/i }));
-    expect(await screen.findByText('Choose a vendor for this customer-supplied line on a batch job.')).toBeTruthy();
+    const suppliedCheckbox = await screen.findByRole('checkbox', { name: /Customer supplied/i }) as HTMLInputElement;
+    expect(suppliedCheckbox.disabled).toBe(true);
+    expect(suppliedCheckbox.checked).toBe(false);
+    expect(screen.queryByText('Choose a vendor for this customer-supplied line on a batch job.')).toBeNull();
+    const args = await saveJob();
+    expect(args.p_chemicals[0]).toMatchObject({ customer_supplied: false, source_vendor_id: null });
   });
 });

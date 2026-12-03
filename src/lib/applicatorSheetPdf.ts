@@ -39,6 +39,7 @@ import {
   fieldDirectionsUrl,
   fmtNum,
 } from './applicatorSheetData';
+import { formatRatePerAcre } from './chemicalApplicationReportData';
 
 /** Format a YYYY-MM-DD as a local date string (no timezone shift). */
 function fmtDate(d: string): string {
@@ -260,7 +261,7 @@ function drawSheet(
     margin: { left: margin, right: margin },
     head: [chemHead],
     body: data.products.map((p) => {
-      const rate = p.rate_per_acre != null ? `${fmtNum(p.rate_per_acre)} ${p.rate_unit || ''}/ac`.trim() : '—';
+      const rate = p.rate_per_acre != null ? formatRatePerAcre(p.rate_per_acre, p.rate_unit) : '—';
       const row: string[] = [p.product_name, p.epa_registration?.trim() || '—', rate];
       if (theme.enhanced && theme.columns.total_applied) {
         // Label the Total Applied magnitude with its OWN measure unit (total_unit),
@@ -402,16 +403,24 @@ function drawFieldHazards(
   startY: number,
 ): number {
   const imagesByField = new Map(data.maps?.perField.map((image) => [image.fieldId, image] as const));
+  const tooDetailedFields = new Set(data.maps?.tooDetailedFields);
   const rows = data.fields.flatMap(({ stop, field_name, field_id, hazards }) => {
     const markers = hazards?.markers ?? [];
-    const details = markers.map(({ name, note, pinIdentity }) => [name, note,
-      pinIdentity ? null : 'Pin could not be placed'].filter(Boolean).join(' · '));
+    const image = field_id ? imagesByField.get(field_id) : undefined;
+    const pinLabels = new Map(image?.hazardPins?.map(({ identity, label }) => [identity, label] as const));
+    const details = markers.map(({ name, note, pinIdentity, coordinates }) => {
+      const label = pinIdentity ? pinLabels.get(pinIdentity) : null;
+      const pinNotice = pinIdentity ? (image && !label ? 'No pin on this map' : null) : 'Pin could not be placed';
+      const location = coordinates ? `Lat: ${coordinates.lat.toFixed(6)}, Lng: ${coordinates.lng.toFixed(6)}` : 'Coordinates unavailable';
+      return [label ? `Pin ${label}` : null, name, note, pinNotice, label ? null : location]
+        .filter(Boolean).join(' · ');
+    });
     if (!hazards?.complete) details.push('Obstacles could not be checked — confirm on site');
     if (details.length === 0) details.push('None recorded');
-    const image = field_id ? imagesByField.get(field_id) : undefined;
-    if (data.fieldMapPagesRequested && !image) details.push('Map picture unavailable for this stop');
-    if (image && markers.some(({ pinIdentity }) => pinIdentity && !image.hazardPinIdentities?.includes(pinIdentity))) {
-      details.push('Some listed hazards may not appear as map pins');
+    if (data.fieldMapPagesRequested && !image) {
+      details.push(field_id && tooDetailedFields.has(field_id)
+        ? 'No picture: field too detailed'
+        : 'Map picture unavailable for this stop');
     }
     return details.map((text) => [String(stop), field_name, text]);
   });
@@ -423,7 +432,9 @@ function drawFieldHazards(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(...GRAY);
-    const overviewNotice = data.maps?.perField.length
+    const overviewNotice = data.maps?.overviewTooDetailed
+      ? 'No overview picture: field boundaries too detailed'
+      : data.maps?.perField.length
       ? 'Overview map picture unavailable'
       : 'Overview map picture unavailable. Retry or check field boundaries.';
     doc.text(overviewNotice, margin, y);
@@ -663,15 +674,18 @@ export async function generateApplicatorSheetPdf(
 
   if (resolvedOptions.mapsOnly) {
     const hasHazardTable = data.fields.some((field) => field.hazards);
+    const hasStopSummary = hasHazardTable || data.fields.some((field) => field.location);
+    let directionsStartY = 40;
     if (hasHazardTable) {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(11);
       doc.setTextColor(...CHARCOAL);
       doc.text(`Job ${data.job_number} · Field hazards`, 40, 40);
-      drawFieldHazards(doc, autoTable, data, 67);
+      directionsStartY = drawFieldHazards(doc, autoTable, data, 67);
     }
+    if (hasStopSummary) drawDirections(doc, data, directionsStartY);
     appendMapPages(doc, data);
-    if (!hasHazardTable) {
+    if (!hasStopSummary) {
       if (doc.getNumberOfPages() === 1) throw new Error(NO_MAP_PAGES_MESSAGE);
       doc.deletePage(1);
     }

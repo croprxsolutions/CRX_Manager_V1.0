@@ -14,7 +14,6 @@ import {
   SourcedFromControl,
 } from './JobDetailOfficeAdditions';
 import {
-  batchCustomerSuppliedLineNeedsVendor,
   jobStockPathForSourcing,
 } from '../../lib/jobSourcedFrom';
 
@@ -63,7 +62,8 @@ describe('Job Detail office additions', () => {
         onChange={onChange}
       />,
     );
-    expect(screen.getByText('Vendor-sourced: no CRX stock, $0')).toBeInTheDocument();
+    // Any vendor other than Customer is a normal sale (Mason, 2026-11-30): no "$0 / no stock" hint.
+    expect(screen.queryByText(/no CRX stock/)).not.toBeInTheDocument();
   });
 
   it('hides sourced-from for old-path and unknown-path jobs', () => {
@@ -93,7 +93,7 @@ describe('Job Detail office additions', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('shows the first-save batch control and vendor-required message for a new job', () => {
+  it('shows the first-save batch control for a new job, with no "choose a vendor" demand (the vendor decides, 2026-12-02)', () => {
     const unavailable = { available: false, path: null } as const;
     const stockPath = jobStockPathForSourcing(null, unavailable, {
       available: true,
@@ -107,12 +107,11 @@ describe('Job Detail office additions', () => {
         canEdit
         sourceVendorId={null}
         vendors={[{ id: 'vendor-1', name: 'Spray Partner' }]}
-        batchVendorRequired={batchCustomerSuppliedLineNeedsVendor(stockPath, true, null)}
         onChange={vi.fn()}
       />,
     );
     expect(screen.getByLabelText('Sourced from')).toBeEnabled();
-    expect(screen.getByText('Choose a vendor for this customer-supplied line on a batch job.')).toBeInTheDocument();
+    expect(screen.queryByText(/Choose a vendor for this customer-supplied line/)).not.toBeInTheDocument();
   });
 
   it('keeps new jobs on the at-completion path', () => {

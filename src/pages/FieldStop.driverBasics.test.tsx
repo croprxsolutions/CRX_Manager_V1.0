@@ -57,7 +57,7 @@ vi.mock('../lib/driverFarms', () => ({
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
-vi.mock('../lib/notificationTriggers', () => ({ notifyDeliveryRemainder: vi.fn(), notifyDeliveryCompleted: vi.fn() }));
+vi.mock('../lib/notificationTriggers', () => ({ notifySavedDeliveryCompletion: vi.fn() }));
 vi.mock('../lib/connectivity', () => ({ hasSignal: () => Promise.resolve(true), NO_SIGNAL_MESSAGE: 'no signal' }));
 vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => env.online }));
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked', reset: vi.fn(), proceed: vi.fn() }) }));

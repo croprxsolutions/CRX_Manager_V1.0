@@ -436,7 +436,10 @@ export function isMoneyPath(path) {
   if (/^supabase\/(?:migrations|functions)\//.test(p)) return true;
   if (!p.startsWith("src/")) return false;
   const words = pathWords(raw);
-  return MONEY_PATH_WORDS.some((stem) => words.some((word) => word.startsWith(stem)));
+  // Under src/components/map/ "credit" means map attribution (mapCredits.ts, the copyright line; Mason, 2026-11-29).
+  // Only that one word: every other money word and SOL_REQUIRED_PATHS still apply to map files.
+  const stems = p.startsWith("src/components/map/") ? MONEY_PATH_WORDS.filter((stem) => stem !== "credit") : MONEY_PATH_WORDS;
+  return stems.some((stem) => words.some((word) => word.startsWith(stem)));
 }
 
 // One GraphQL read: labels and the PR's commits with their latest commit statuses

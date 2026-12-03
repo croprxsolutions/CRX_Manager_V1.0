@@ -558,6 +558,58 @@ describe('CustomerDetail stale whole-record save', () => {
     expect(screen.queryByText('Outstanding')).not.toBeInTheDocument();
   });
 
+  describe('a sales rep (X8: own customers by commission split)', () => {
+    afterEach(() => { mockProfile.current = { id: 'admin-1', role: 'admin', full_name: 'Admin' }; });
+
+    function repFinancials(reply: { data: unknown; error: unknown }) {
+      mockProfile.current = { id: 'rep-1', role: 'sales_rep', full_name: 'Rep One' };
+      mockFrom.mockImplementation((table: string) => {
+        if (table === 'customers') return customerQuery(() => original);
+        return query({ data: [], error: null });
+      });
+      mockRpc.mockImplementation((name: string) => {
+        if (name === 'get_customer_ar_aging') return Promise.resolve(reply);
+        if (name === 'get_ar_aging') return { eq: () => Promise.resolve({ data: null, error: { message: 'Permission denied: requires admin role' } }) };
+        return Promise.resolve({ data: [], error: null });
+      });
+    }
+
+    it("sees an own customer's balance and aging, not the load error", async () => {
+      repFinancials({ data: [{ customer_id: 'customer-1', farm_name: 'Original Farm', current_amount: 1000, days_30: 250, days_60: 0, days_90: 0, over_90: 0, total_outstanding: 1250, prepay_balance_cents: 0, open_credit_cents: 0, unavailable_reason: null }], error: null });
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('$1,250.00')).toBeInTheDocument();
+      expect(screen.getByText('Aging')).toBeInTheDocument();
+      expect(screen.queryByText('Financials could not be loaded. Reload the page to try again.')).not.toBeInTheDocument();
+      expect(mockRpc).toHaveBeenCalledWith('get_customer_ar_aging', { p_customer_id: 'customer-1' });
+      expect(mockRpc).not.toHaveBeenCalledWith('get_ar_aging', expect.anything());
+    });
+
+    it("on another rep's customer says the balance is not shown, not the load error and not $0", async () => {
+      repFinancials({ data: null, error: { message: 'CUSTOMER_SCOPE_DENIED', code: 'P0001' } });
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Not shown')).toBeInTheDocument();
+      expect(screen.getByText("Shown to the reps on this customer's commission split and to admins")).toBeInTheDocument();
+      expect(screen.queryByText('Financials could not be loaded. Reload the page to try again.')).not.toBeInTheDocument();
+      expect(screen.getByText('Outstanding').parentElement?.textContent).not.toContain('$');
+      expect(screen.queryByText('Credit Utilization')).not.toBeInTheDocument();
+    });
+
+    it('still says the financials could not be loaded when the read fails for another reason', async () => {
+      repFinancials({ data: null, error: { message: 'boom' } });
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Financials could not be loaded. Reload the page to try again.')).toBeInTheDocument();
+    });
+  });
+
   it('reloads the financials tab when the route switches customers without remounting the page', async () => {
     // The financials tab caches its fetch in a ref. CustomerDetail is not
     // remounted when only :id changes, so before this guard existed the tab
@@ -1307,12 +1359,8 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Log Call' }));
   }
 
-  /**
-   * The modal toasts, then calls `onLogged`, then closes — all synchronously. Once
-   * the toast has landed the stale refresh has already been fired.
-   */
-  async function waitForTheRefreshToFire() {
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Interaction logged'));
+  async function waitForPreviousCustomerSave() {
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Interaction logged for Original Farm'));
   }
 
   beforeEach(() => {
@@ -1328,11 +1376,9 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     vi.unstubAllGlobals();
   });
 
-  it('refuses a timeline refresh fired for the customer the operator has already left', async () => {
-    // `onLogged` was captured while customer 1 was open and runs only after the
-    // save RPC answers. Firing it mints the newest sequence while still naming
-    // customer 1, so a sequence-only guard reports "current" and installs customer
-    // 1's timeline under customer 2's name.
+  it('keeps the current timeline when a save for the previous customer completes', async () => {
+    // A detached save can confirm the original call. Its old timeline must
+    // never be installed under the customer the rep opened afterward.
     const savedInteraction = openGate();
     installTables(async (customerId) => ({
       data: timelineRow(customerId === 'customer-1' ? 'Original Farm timeline entry' : 'Second Farm timeline entry'),
@@ -1355,7 +1401,7 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     expect(await screen.findByText('Second Farm timeline entry')).toBeInTheDocument();
 
     savedInteraction.open();
-    await waitForTheRefreshToFire();
+    await waitForPreviousCustomerSave();
     await waitFor(() => expect(screen.getByText('Second Farm timeline entry')).toBeInTheDocument());
     expect(screen.queryByText('Original Farm timeline entry')).not.toBeInTheDocument();
   });
@@ -1406,12 +1452,9 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     expect(screen.queryByText('Loading timeline...')).not.toBeInTheDocument();
   });
 
-  it('does not let the refused refresh strand the open customer behind a spinner', async () => {
-    // Why the refusal happens BEFORE the call takes a sequence number. Refusing it
-    // afterwards still burns a sequence, which invalidates the load that
-    // legitimately belongs to the customer now on screen; that load then returns
-    // having installed no rows AND without clearing tabLoading, so the tab spins
-    // for good.
+  it('keeps the open customer timeline loading when the previous customer save finishes first', async () => {
+    // Completing the old save must not invalidate the already-started read
+    // for the customer now on screen.
     const savedInteraction = openGate();
     const secondCustomerTimeline = openGate();
     installTables(async (customerId) => {
@@ -1433,9 +1476,9 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     fireEvent.click(screen.getByRole('button', { name: 'Jump to customer 2' }));
     await screen.findByText('Loading timeline...');
 
-    // The stale refresh for customer 1 fires while customer 2's own load is open.
+    // The save for customer 1 returns while customer 2's read is still pending.
     savedInteraction.open();
-    await waitForTheRefreshToFire();
+    await waitForPreviousCustomerSave();
     secondCustomerTimeline.open();
 
     expect(await screen.findByText('Second Farm timeline entry')).toBeInTheDocument();

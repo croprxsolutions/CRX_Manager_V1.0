@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Layers, Satellite, Map as MapIcon, Mountain, Globe } from 'lucide-react';
 import type { MapPicture } from './mapPreferences';
 
 interface LayerToggleProps {
-  activeLayer: MapPicture;
+  activeLayer: MapPicture | null;
   mapboxAvailable: boolean;
+  googleAvailable: boolean;
   onChange: (layer: MapPicture) => void;
 }
 
@@ -13,10 +14,12 @@ const LAYER_OPTIONS: { key: MapPicture; label: string; Icon: typeof Satellite; n
   { key: 'roads', label: 'Roads', Icon: MapIcon, needsMapbox: true },
   { key: 'terrain', label: 'Terrain', Icon: Mountain, needsMapbox: true },
   { key: 'usda', label: 'USDA aerial', Icon: Globe, needsMapbox: false },
+  { key: 'google', label: 'Google satellite', Icon: Satellite, needsMapbox: false },
 ];
 
-export default function LayerToggle({ activeLayer, mapboxAvailable, onChange }: LayerToggleProps) {
+export default function LayerToggle({ activeLayer, mapboxAvailable, googleAvailable, onChange }: LayerToggleProps) {
   const [open, setOpen] = useState(false);
+  const optionsId = useId();
   const [menuPlacement, setMenuPlacement] = useState({ up: true, maxHeight: 0 });
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -38,24 +41,31 @@ export default function LayerToggle({ activeLayer, mapboxAvailable, onChange }: 
       <button
         type="button"
         onClick={toggleMenu}
+        aria-expanded={open}
+        aria-controls={open ? optionsId : undefined}
+        title="Change map picture"
         className="bg-white rounded-lg shadow-md px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 flex items-center gap-2"
       >
         <Layers className="w-4 h-4" />
-        {LAYER_OPTIONS.find((l) => l.key === activeLayer)?.label ?? 'Satellite'}
+        {LAYER_OPTIONS.find((l) => l.key === activeLayer)?.label ?? 'No picture'}
       </button>
 
       {open && (
         <div
+          id={optionsId}
+          role="group"
+          aria-label="Map pictures"
           className={`absolute left-0 min-w-[140px] overflow-y-auto rounded-lg border bg-white p-1 shadow-lg ${menuPlacement.up ? 'bottom-full mb-2' : 'top-full mt-2'}`}
           style={menuPlacement.maxHeight > 0 ? { maxHeight: menuPlacement.maxHeight } : undefined}
         >
-          {LAYER_OPTIONS.map(({ key, label, Icon, needsMapbox }) => {
+          {LAYER_OPTIONS.filter(({ key }) => key !== 'google' || googleAvailable).map(({ key, label, Icon, needsMapbox }) => {
             const disabled = needsMapbox && !mapboxAvailable;
             return (
             <button
               key={key}
               type="button"
               disabled={disabled}
+              aria-pressed={key === activeLayer}
               onClick={() => {
                 onChange(key);
                 setOpen(false);

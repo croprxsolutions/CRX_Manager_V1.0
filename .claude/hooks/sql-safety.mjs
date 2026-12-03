@@ -14,12 +14,13 @@
 //      (B1 follow-on: issue_return_credit wrote returns.credited_by before the column existed)
 //   8. nextval()/currval()/setval() or '<name>_seq'::regclass referencing a sequence
 //      that doesn't exist live (B6: cm_invoice_number_seq was disk-only for months)
-//   Carve-outs: tables CREATEd, columns ADDed (ALTER TABLE ... ADD COLUMN), columns
+//   Carve-outs: tables CREATEd, columns ADDed (ALTER TABLE ... ADD COLUMN; for rule 7 also
+//   in an EARLIER-stamped migration file in the same folder), columns
 //   with DROP NOT NULL, and sequences CREATEd in the SAME file are exempt.
 //   Marker `-- sql-safety: exempt-registry` skips rules 6-8 only (rules 1-5 always run).
 //   Rules 6-8 fail-open when the registry is missing or still v1-shaped.
 
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { readStaleFlag } from "./registry-freshness-lib.mjs";
@@ -243,6 +244,54 @@ if (!registryExempt && hasV2) {
     }
   }
 
+  // Rule 7 carve-out (#2769, 2026-12-01): a column ADDed by an earlier PENDING
+  // migration (not yet applied live, stamped before this file) is not live yet
+  // but is not a typo either; it applies first. Pending = stamp above the
+  // registry's applied authored high-water and name not in its applied list
+  // (session-staleness.mjs's rule). Applied history is never scanned: the
+  // registry already reflects it, including later drops and renames, and a
+  // pending DROP/RENAME COLUMN removes the name again. No applied list → no
+  // carve-out. Read lazily, only when an INSERT names an unknown column.
+  let earlierAdded;
+  function earlierMigrationAddedCols() {
+    if (earlierAdded) return earlierAdded;
+    earlierAdded = {};
+    try {
+      const appliedNames = registry?._meta?.applied_migration_names;
+      if (!Array.isArray(appliedNames)) return earlierAdded;
+      const applied = new Set(appliedNames.map(n => String(n).replace(/\.sql$/, "")));
+      const stamps = appliedNames.map(n => (String(n).match(/^(\d{14})_/) || [])[1]).filter(Boolean);
+      const highWater = stamps.length ? stamps.sort().at(-1) : String(registry?._meta?.migrations_high_water || "");
+      if (!/^\d{14}$/.test(highWater)) return earlierAdded;
+      const dir = path.dirname(filePath);
+      const self = path.basename(filePath);
+      const pending = readdirSync(dir).filter(f => {
+        const stem = f.replace(/\.sql$/, "");
+        return f.endsWith(".sql") && f < self && /^\d{14}_/.test(f) && f.slice(0, 14) > highWater &&
+          !applied.has(stem) && !applied.has(stem.replace(/^\d{14}_/, ""));
+      }).sort();
+      const drop = (t, c) => earlierAdded[t]?.delete(c);
+      const applyAlters = (text, addsToo) => {
+        for (const am of text.matchAll(/ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?(\w+)\b([\s\S]*?)(?=;|$)/gi)) {
+          const t = am[1];
+          for (const cm of am[2].matchAll(/\b(ADD|DROP|RENAME)\s+(?:COLUMN\s+)?(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"?(\w+)"?(?:\s+TO\s+"?(\w+)"?)?/gi)) {
+            const [, op, col, to] = cm;
+            if (/^(?:CONSTRAINT|COLUMN)$/i.test(col)) continue;
+            if (/^ADD$/i.test(op)) { if (addsToo) (earlierAdded[t] = earlierAdded[t] || new Set()).add(col); }
+            else { drop(t, col); if (to && addsToo) (earlierAdded[t] = earlierAdded[t] || new Set()).add(to); }
+          }
+        }
+      };
+      // Strip block comments as well as line comments: commented-out DDL adds nothing.
+      for (const f of pending) applyAlters(readFileSync(path.join(dir, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, ""), true);
+      // This file's own DROP/RENAME also removes an earlier pending column (its ADDs
+      // are already in-file carve-outs); order inside the file is not modelled, so
+      // a removal anywhere in it denies the old name (stricter, never looser).
+      applyAlters(sql, false);
+    } catch { /* unreadable folder: no carve-out, rule 7 judges as before */ }
+    return earlierAdded;
+  }
+
   // Rule 7 — INSERT INTO <table> (...) listing a column that doesn't exist live.
   const insRe = /INSERT\s+INTO\s+(?:public\.)?(\w+)\s*\(([^)]+)\)/gi;
   while ((m6 = insRe.exec(sql)) !== null) {
@@ -252,7 +301,7 @@ if (!registryExempt && hasV2) {
     const cols = m6[2].split(",").map(c => c.replace(/"/g, "").trim());
     if (!cols.every(c => /^\w+$/.test(c))) continue; // not a plain column list — skip
     const allowed = new Set([...known, ...(inFileAddedCols[tbl] || [])]);
-    const unknown = cols.filter(c => !allowed.has(c));
+    const unknown = cols.filter(c => !allowed.has(c) && !earlierMigrationAddedCols()[tbl]?.has(c));
     if (unknown.length > 0) {
       violations.push(
         `INSERT INTO ${tbl} (...${unknown.join(", ")}...) — column(s) do not exist live ` +

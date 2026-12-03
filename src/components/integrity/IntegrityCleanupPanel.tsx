@@ -405,12 +405,13 @@ export default function IntegrityCleanupPanel() {
                 const rest = covered(d) ? remainders.get(d.id) : undefined;
                 const active = invRows.filter((invoice) => activeInvoiceCoversDelivery(invoice, d.id, d.order_id));
                 const wholeOrder = active.some((invoice) => invoice.delivery_id === null);
-                // A whole-order invoice's rest is the order's: every short delivery of it in this list.
+                // A whole-order invoice's rest is the order's: every short delivery of it in this list, at each
+                // one's share of the order's rest, so the total is what the server drafts (audit 2026-11-30, #2666).
                 const shown = !rest ? undefined : wholeOrder
                   ? allCompleted.filter((x) => x.order_id === d.order_id && remainders.has(x.id))
                     .reduce((sum, x) => {
                       const r = remainders.get(x.id) as DeliveryBillingRemainder;
-                      return { cents: sum.cents + r.unbilledCents, units: sum.units + r.unbilledQty };
+                      return { cents: sum.cents + r.orderRestCents, units: sum.units + r.unbilledQty };
                     }, { cents: 0, units: 0 })
                   : { cents: rest.unbilledCents, units: rest.unbilledQty };
                 return {

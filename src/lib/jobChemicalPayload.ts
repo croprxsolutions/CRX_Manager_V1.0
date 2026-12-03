@@ -1,8 +1,4 @@
-import {
-  FIELD_SOURCED_FROM_DB_READY,
-  isJobChemicalNonBillable,
-  type JobStockPathRead,
-} from './jobSourcedFrom';
+import { customerSuppliedFromSourceVendor, FIELD_SOURCED_FROM_DB_READY, type JobSourceVendor } from './jobSourcedFrom';
 import { centsTimesQuantity } from './money';
 
 export interface JobChemicalPayloadSource {
@@ -24,18 +20,36 @@ export interface JobChemicalPayloadSource {
   driver?: 'rate' | 'qty';
 }
 
+/**
+ * On a batch job (vendor sourcing on) "customer supplied" is not the checkbox: it is whether the
+ * line's vendor is "Customer" (Mason, 2026-12-02). Every reader of customer_supplied (totals,
+ * line checks, payload, the shown tick) uses these rows, so the screen bills what save_job will.
+ * Like batch save_job, a Customer line carries $0 cost and price; the typed amounts stay in the
+ * editor's own rows, so switching back before Save restores them. Pass vendorSourcingOn = false
+ * until the line sources are read: the saved tick (set from the vendor by the database) stands.
+ */
+export function withVendorDecidedSupply<T extends JobChemicalPayloadSource>(
+  rows: T[],
+  vendorSourcingOn: boolean,
+  vendors: JobSourceVendor[],
+): T[] {
+  if (!vendorSourcingOn) return rows;
+  return rows.map((row) => {
+    const supplied = customerSuppliedFromSourceVendor(row.source_vendor_id, vendors);
+    // A vendor the screen cannot classify: send the row as typed; save_job decides and never underbills it.
+    if (supplied === null) return row;
+    if (supplied) return { ...row, customer_supplied: true, cost_per_unit_cents: '0', price_per_unit_cents: '0' };
+    return row.customer_supplied ? { ...row, customer_supplied: false } : row;
+  });
+}
+
+// Only a customer-supplied line is $0. A line from any other vendor bills normally (Mason, 2026-11-30).
+// On a batch job pass the rows through withVendorDecidedSupply first.
 export function calculateJobChemicalTotals(
   rows: JobChemicalPayloadSource[],
-  featureReady: boolean,
-  stockPath: JobStockPathRead,
 ): { totalCostCents: number; totalPriceCents: number } {
   return rows.reduce((totals, row) => {
-    const isNonBillable = isJobChemicalNonBillable(
-      featureReady,
-      stockPath,
-      row.customer_supplied,
-      row.source_vendor_id,
-    );
+    const isNonBillable = row.customer_supplied;
     return {
       totalCostCents: totals.totalCostCents + (isNonBillable
         ? 0
@@ -47,17 +61,12 @@ export function calculateJobChemicalTotals(
   }, { totalCostCents: 0, totalPriceCents: 0 });
 }
 
-function customerSuppliedForPayload(row: JobChemicalPayloadSource, includeSourceVendor: boolean): boolean {
-  return row.customer_supplied || (includeSourceVendor && Boolean(row.source_vendor_id));
-}
-
 export function buildJobChemicalsPayload(
   rows: JobChemicalPayloadSource[],
   includeSourceVendor = FIELD_SOURCED_FROM_DB_READY,
 ) {
   return rows.map((row, index) => {
     const parsedRatePerAcre = Number.parseFloat(row.rate_per_acre);
-    const customerSupplied = customerSuppliedForPayload(row, includeSourceVendor);
     return {
     product_id: row.product_id,
     quantity: parseFloat(row.quantity) || 0,
@@ -71,7 +80,7 @@ export function buildJobChemicalsPayload(
     phi_days: row.phi_days === '' ? null : row.phi_days ?? null,
     warehouse: row.warehouse || null,
     vendor: row.vendor || null,
-    customer_supplied: customerSupplied || false,
+    customer_supplied: row.customer_supplied || false,
     sort_order: index,
     // F06 (2026-09-03): persisted to job_chemicals.driver so a RELOADED line knows which
     // side to hold when the acreage changes. Only the two values the calculator produces
@@ -79,7 +88,7 @@ export function buildJobChemicalsPayload(
     // client leaves exactly as saved. save_job refuses any other string
     // (CHEM_DRIVER_INVALID), so this narrowing is what keeps a stale tab from being refused.
     driver: row.driver === 'rate' || row.driver === 'qty' ? row.driver : null,
-    ...(includeSourceVendor ? { source_vendor_id: customerSupplied ? row.source_vendor_id || null : null } : {}),
+    ...(includeSourceVendor ? { source_vendor_id: row.source_vendor_id || null } : {}),
     };
   });
 }

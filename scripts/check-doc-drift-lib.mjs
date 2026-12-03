@@ -78,11 +78,27 @@ export function chicagoCalendarStamp(now = new Date()) {
   return `${value('year')}${value('month')}${value('day')}`;
 }
 
-// A stale stamp fails only the change that can fix it: one adding a migration or
-// touching the two live-state docs. Everyone else gets a warning (2026-11-03 retro).
-export function freshnessEnforcedFor(changedFiles) {
-  return changedFiles.some((file) => file.startsWith('supabase/migrations/')
-    || file === 'docs/manual/CURRENT_STATE.md' || file === 'docs/manual/KNOWN_ISSUES.md');
+// A stale stamp fails only a change whose OWN migration makes it stale: one dated after the
+// stamp (any it adds or edits counts, whatever its filename date) and already due (on or before Chicago today). A bar set by the base branch's
+// migrations, a future-dated migration or a docs-only change only warns (2026-11-03 and
+// 2026-11-29 retros; base-set bar since Mason's 2026-12-03 retro: the PR that brought the
+// due migration owns the re-stamp). CI and pre-push --freshness-only both use this.
+export function freshnessEnforcedFor(changedFiles, _stampDate, todayChicago) {
+  return changedFiles.some((file) => {
+    const date = /^supabase\/migrations\/(\d{8})/.exec(file)?.[1];
+    // A filename date is not the edit date: any due migration the change adds or edits counts as newer than the stamp.
+    return date !== undefined && date <= todayChicago;
+  });
+}
+
+// Files the change itself touches, from `git` (args => trimmed stdout) and the base sha CI
+// passes (the PR base or push-before sha). A pull_request run checks out GitHub's merge into
+// the CURRENT base tip (its first parent), while the event's base sha can be older: diffing
+// from it charged #2661 with a migration another PR merged meanwhile (2026-11-29).
+export function freshnessChangedFiles(git, base, eventName) {
+  const pullMerge = eventName === 'pull_request' && git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ').length === 3;
+  const from = pullMerge ? git('rev-parse', 'HEAD^1') : git('merge-base', base, 'HEAD');
+  return git('diff', '--name-only', '--no-renames', from, 'HEAD').split(/\r?\n/).filter(Boolean);
 }
 
 // The bar is the newest migration that is already due (dated today or earlier, Chicago).

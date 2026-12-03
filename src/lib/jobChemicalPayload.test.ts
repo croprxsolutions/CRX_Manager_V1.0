@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { buildJobChemicalsPayload, calculateJobChemicalTotals, type JobChemicalPayloadSource } from './jobChemicalPayload';
+import {
+  buildJobChemicalsPayload, calculateJobChemicalTotals, withVendorDecidedSupply, type JobChemicalPayloadSource,
+} from './jobChemicalPayload';
 import {
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
@@ -74,13 +76,13 @@ describe('buildJobChemicalsPayload', () => {
     expect(JSON.stringify(actual)).toBe(JSON.stringify(legacyPayload));
   });
 
-  it('never sends a source vendor with customer_supplied false when sourcing is enabled', () => {
+  it('sends a non-Customer source vendor with customer_supplied false when sourcing is enabled', () => {
     const payload = buildJobChemicalsPayload([row({
       customer_supplied: false,
       source_vendor_id: 'vendor-1',
     })], true)[0];
 
-    expect(payload).toMatchObject({ customer_supplied: true, source_vendor_id: 'vendor-1' });
+    expect(payload).toMatchObject({ customer_supplied: false, source_vendor_id: 'vendor-1' });
   });
 
   describe('F06: driver is persisted so a reloaded line knows which field was typed', () => {
@@ -201,39 +203,84 @@ describe('buildJobChemicalsPayload', () => {
   });
 
   describe('job chemical totals', () => {
-    const batchPath = { available: true, path: 'batch' } as const;
-
-    it('excludes a batch vendor-sourced line from both price and cost totals', () => {
+    it('bills a line from any vendor other than Customer normally (Mason, 2026-11-30)', () => {
       const vendorLine = row({
         quantity: '1',
         cost_per_unit_cents: '10000',
         price_per_unit_cents: '7500',
         source_vendor_id: 'vendor-1',
       });
-      expect(calculateJobChemicalTotals([vendorLine], true, batchPath)).toEqual({
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
+        totalCostCents: 10000,
+        totalPriceCents: 7500,
+      });
+    });
+
+    describe('on a batch job the vendor picked decides, not the checkbox (Mason, 2026-12-02)', () => {
+      const vendors = [
+        { id: 'customer', name: 'Customer', isCustomerSource: true },
+        { id: 'partner', name: 'Spray Partner', isCustomerSource: false },
+      ];
+      const line = (overrides: Partial<JobChemicalPayloadSource>) => row({
+        quantity: '2', cost_per_unit_cents: '1500', price_per_unit_cents: '2000', ...overrides,
+      });
+
+      it('vendor Customer with the box unticked bills $0 and is sent as customer supplied at $0', () => {
+        const billed = withVendorDecidedSupply([line({ source_vendor_id: 'customer', customer_supplied: false })], true, vendors);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 0, totalPriceCents: 0 });
+        expect(buildJobChemicalsPayload(billed, true)[0]).toMatchObject({
+          customer_supplied: true, cost_per_unit_cents: 0, price_per_unit_cents: 0, source_vendor_id: 'customer',
+        });
+      });
+
+      it('another vendor with the box ticked bills normally', () => {
+        const billed = withVendorDecidedSupply([line({ source_vendor_id: 'partner', customer_supplied: true })], true, vendors);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 3000, totalPriceCents: 4000 });
+        expect(buildJobChemicalsPayload(billed, true)[0]).toMatchObject({ customer_supplied: false, price_per_unit_cents: 2000 });
+      });
+
+      it('CRX stock (no vendor) bills even with a stale tick; a plain line is unchanged', () => {
+        const stale = line({ source_vendor_id: null, customer_supplied: true });
+        const plain = line({ source_vendor_id: null, customer_supplied: false });
+        const billed = withVendorDecidedSupply([stale, plain], true, vendors);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 6000, totalPriceCents: 8000 });
+        expect(billed[1]).toBe(plain);
+      });
+
+      it('a vendor missing from the list is left exactly as typed (its price is never zeroed)', () => {
+        const saved = line({ source_vendor_id: 'unknown', customer_supplied: true });
+        expect(withVendorDecidedSupply([saved], true, vendors)[0]).toBe(saved);
+      });
+
+      it('old-path job (or sources not read yet): the checkbox still decides, rows untouched', () => {
+        const rows = [line({ source_vendor_id: 'customer', customer_supplied: false }), line({ customer_supplied: true })];
+        const billed = withVendorDecidedSupply(rows, false, vendors);
+        expect(billed).toBe(rows);
+        expect(calculateJobChemicalTotals(billed)).toEqual({ totalCostCents: 3000, totalPriceCents: 4000 });
+      });
+
+      it('the Customer line keeps its typed price in the editor rows, so switching back restores it', () => {
+        const rows = [line({ source_vendor_id: 'customer' })];
+        withVendorDecidedSupply(rows, true, vendors);
+        expect(rows[0].price_per_unit_cents).toBe('2000');
+      });
+    });
+
+    it('leaves a customer-supplied line out of both price and cost totals', () => {
+      const ownLine = row({
+        quantity: '1',
+        cost_per_unit_cents: '10000',
+        price_per_unit_cents: '7500',
+        customer_supplied: true,
+        source_vendor_id: 'customer-vendor-1',
+      });
+      expect(calculateJobChemicalTotals([ownLine])).toEqual({
         totalCostCents: 0,
         totalPriceCents: 0,
       });
     });
 
-    it('leaves vendor-line totals unchanged when sourcing is disabled or the path is old', () => {
-      const vendorLine = row({
-        quantity: '1',
-        cost_per_unit_cents: '10000',
-        price_per_unit_cents: '7500',
-        source_vendor_id: 'vendor-1',
-      });
-      expect(calculateJobChemicalTotals([vendorLine], false, batchPath)).toEqual({
-        totalCostCents: 10000,
-        totalPriceCents: 7500,
-      });
-      expect(calculateJobChemicalTotals([vendorLine], true, { available: true, path: 'at_completion' })).toEqual({
-        totalCostCents: 10000,
-        totalPriceCents: 7500,
-      });
-    });
-
-    it('sends vendor source and excludes totals on a new batch job only when ready', () => {
+    it('sends vendor source on a new batch job only when ready, and still bills the line', () => {
       const unavailable = { available: false, path: null } as const;
       const newJobPath = jobStockPathForSourcing(null, unavailable, {
         available: true,
@@ -247,18 +294,18 @@ describe('buildJobChemicalsPayload', () => {
       });
       const ready = jobSupportsVendorSourcing(true, true, newJobPath);
       const readyPayload = buildJobChemicalsPayload([vendorLine], ready)[0];
-      expect(readyPayload.source_vendor_id).toBe('vendor-1');
+      expect(readyPayload).toMatchObject({ source_vendor_id: 'vendor-1', customer_supplied: false });
       expect(readyPayload).not.toHaveProperty('stock_path');
-      expect(calculateJobChemicalTotals([vendorLine], true, newJobPath)).toEqual({
-        totalCostCents: 0,
-        totalPriceCents: 0,
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
+        totalCostCents: 10000,
+        totalPriceCents: 7500,
       });
 
       const disabled = jobSupportsVendorSourcing(false, true, newJobPath);
       const disabledPayload = buildJobChemicalsPayload([vendorLine], disabled)[0];
       expect(disabledPayload).not.toHaveProperty('source_vendor_id');
       expect(disabledPayload).not.toHaveProperty('stock_path');
-      expect(calculateJobChemicalTotals([vendorLine], false, newJobPath)).toEqual({
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
         totalCostCents: 10000,
         totalPriceCents: 7500,
       });
@@ -281,7 +328,7 @@ describe('buildJobChemicalsPayload', () => {
       const payload = buildJobChemicalsPayload([vendorLine], false)[0];
       expect(payload).not.toHaveProperty('source_vendor_id');
       expect(payload).not.toHaveProperty('stock_path');
-      expect(calculateJobChemicalTotals([vendorLine], true, newJobPath)).toEqual({
+      expect(calculateJobChemicalTotals([vendorLine])).toEqual({
         totalCostCents: 10000,
         totalPriceCents: 7500,
       });

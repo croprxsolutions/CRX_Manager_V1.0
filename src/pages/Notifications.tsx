@@ -10,67 +10,255 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { sanitizeError, supabase, checkMutationResult } from '../lib/db';
 import { Sentry } from '../lib/sentry';
-import { fetchAllRows } from '../lib/pagedRead';
+import { fetchAllRows, PAGE_SIZE } from '../lib/pagedRead';
 import { withSenderNames } from '../lib/activityLogger';
+import { useRealtimeSubscription } from '../hooks/useRealtimeSubscription';
 import type { Notification as NotificationType } from '../types';
 import { toSentryError } from '../lib/sentryError';
+
+const REALTIME_DEBOUNCE_MS = 150;
+const REALTIME_MAX_WAIT_MS = 1000;
+const HIDDEN_CATCH_UP_MS = 30_000;
+const CATCH_UP_RETRY_DELAYS_MS = [15_000, 60_000] as const;
+const INBOX_REALTIME_EVENTS = ['INSERT', 'UPDATE'] as const;
+type InboxRefresh = 'insert' | 'catch-up';
+type InboxLoad = 'initial' | InboxRefresh;
+
+function patchReadNotifications(rows: NotificationType[], readById: ReadonlyMap<string, boolean>) {
+  if (readById.size === 0) return rows;
+  return rows.map((row) => {
+    const isRead = readById.get(row.id);
+    return isRead === undefined || isRead === row.is_read ? row : { ...row, is_read: isRead };
+  });
+}
+
+async function readNotificationRows(profileId: string, knownIds: ReadonlySet<string> | null, isCurrent: () => boolean) {
+  const loadAll = () => fetchAllRows<NotificationType>((from, to) => supabase.from('notifications')
+    .select('*', { count: 'exact' })
+    .eq('user_id', profileId)
+    .order('created_at', { ascending: false })
+    .order('id')
+    .range(from, to));
+
+  if (knownIds === null) return { ...await loadAll(), mergedIds: null };
+
+  const page = await supabase.from('notifications')
+    .select('*', { count: 'exact' })
+    .eq('user_id', profileId)
+    .order('created_at', { ascending: false })
+    .order('id')
+    .range(0, PAGE_SIZE - 1);
+  if (!isCurrent()) return null;
+  if (page.error) return { data: null, error: page.error, mergedIds: null };
+
+  const mergedIds = new Set(knownIds);
+  for (const row of page.data ?? []) mergedIds.add(row.id);
+  if (page.count === mergedIds.size) return { data: page.data, error: null, mergedIds };
+
+  // A deletion can leave a stale row anywhere in the inbox. Reconcile only
+  // when the server count disagrees with the merged list.
+  return { ...await loadAll(), mergedIds: null };
+}
+
+function useNotificationInbox(profileId: string | null) {
+  const [notifications, setNotifications] = useState<NotificationType[]>([]);
+  const [loading, setLoading] = useState(true);
+  // The last load failed: an error shows instead of "You're all caught up!".
+  const [loadFailed, setLoadFailed] = useState(false);
+  // Whose notifications are on screen (null: nobody's).
+  const shownProfileId = useRef<string | null>(null);
+  const loadedIds = useRef<Set<string> | null>(null);
+  const activeLoad = useRef<{ reads: Map<string, boolean> } | null>(null);
+  const refreshAfterLoad = useRef<InboxRefresh | null>(null);
+  const pendingReadById = useRef(new Map<string, boolean>());
+  const pendingInsert = useRef(false);
+  const pendingCatchUp = useRef(false);
+  const debounceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const maxWaitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const catchUpRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const catchUpRetries = useRef(0);
+
+  const fetchNotifications = useCallback(async function load(mode: InboxLoad = 'initial') {
+    // An insert queued behind a failed catch-up must still refresh the whole inbox.
+    if (mode === 'insert' && pendingCatchUp.current) mode = 'catch-up';
+    if (mode !== 'initial' && activeLoad.current) {
+      // A full catch-up also covers any insert refresh already queued.
+      if (refreshAfterLoad.current !== 'catch-up') refreshAfterLoad.current = mode;
+      return;
+    }
+    if (mode !== 'insert') {
+      clearTimeout(catchUpRetryTimer.current);
+      pendingCatchUp.current = false;
+    }
+    if (mode === 'initial') catchUpRetries.current = 0;
+    // A new person (or none) supersedes any read still in flight, and the last
+    // person's list leaves the screen at once rather than when the new read lands.
+    if (shownProfileId.current !== profileId) {
+      shownProfileId.current = profileId;
+      loadedIds.current = null;
+      setNotifications([]);
+      setLoadFailed(false);
+    }
+    // Guard: Ensure profile is loaded
+    if (!profileId) {
+      setLoading(false);
+      return;
+    }
+
+    const knownIds = loadedIds.current;
+    const reads = new Map<string, boolean>();
+    const request = { reads };
+    activeLoad.current = request;
+    pendingInsert.current = false;
+    const isCurrent = () => activeLoad.current === request;
+    // A thrown read becomes a load failure so the screen never stays loading and later events still refresh.
+    const loaded = await (async () => {
+      const result = await readNotificationRows(profileId, mode === 'insert' ? knownIds : null, isCurrent);
+      if (!result || !isCurrent()) return null;
+      return { ...result, rows: result.error ? [] : await withSenderNames(result.data ?? []) };
+    })().catch((err: unknown) => ({
+      error: { message: err instanceof Error ? err.message : String(err) },
+      mergedIds: null,
+      rows: [] as NotificationType[],
+    }));
+    if (!loaded || !isCurrent()) return;
+    const { error, mergedIds, rows } = loaded;
+    activeLoad.current = null;
+    if (error) {
+      handleLoadFailure(error);
+    } else {
+      applyLoadedNotifications();
+    }
+    if (mode === 'initial') setLoading(false);
+    const nextRefresh = refreshAfterLoad.current;
+    refreshAfterLoad.current = null;
+    if (nextRefresh) void load(nextRefresh);
+
+    function applyLoadedNotifications() {
+      if (mode === 'catch-up') catchUpRetries.current = 0;
+      // A request already in flight may still contain a pre-event snapshot.
+      const fresh = patchReadNotifications(rows, reads);
+      setNotifications((current) => {
+        if (!mergedIds) return fresh;
+        // A new row can push an existing one past the first-page boundary.
+        const freshIds = new Set(fresh.map((row) => row.id));
+        return [...fresh, ...current.filter((row) => !freshIds.has(row.id))];
+      });
+      loadedIds.current = mergedIds ?? new Set(fresh.map((row) => row.id));
+      setLoadFailed(false);
+    }
+
+    function handleLoadFailure(error: { message: string }) {
+      Sentry.captureException(error, { extra: { context: 'load_notifications' } });
+      // A failed insert refresh is retried as a full catch-up so a quiet inbox cannot stay stale.
+      if (mode === 'catch-up' || mode === 'insert') {
+        pendingCatchUp.current = true;
+        const delay = CATCH_UP_RETRY_DELAYS_MS[catchUpRetries.current];
+        if (delay === undefined) {
+          setLoadFailed(true);
+        } else {
+          catchUpRetries.current += 1;
+          catchUpRetryTimer.current = setTimeout(() => void load('catch-up'), delay);
+        }
+      }
+      if (mode === 'initial' || knownIds === null) {
+        loadedIds.current = null;
+        setNotifications([]);
+        setLoadFailed(true);
+      }
+    }
+  }, [profileId]);
+
+  useEffect(() => {
+    // Runs signed out too, so the last person's notifications are cleared.
+    void fetchNotifications();
+    const pending = pendingReadById.current;
+    return () => {
+      activeLoad.current = null;
+      refreshAfterLoad.current = null;
+      clearTimeout(debounceTimer.current);
+      clearTimeout(maxWaitTimer.current);
+      clearTimeout(catchUpRetryTimer.current);
+      maxWaitTimer.current = undefined;
+      pending.clear();
+      pendingInsert.current = false;
+      pendingCatchUp.current = false;
+    };
+  }, [fetchNotifications]);
+
+  const scheduleRealtimeUpdate = useCallback(() => {
+    const flush = () => {
+      clearTimeout(debounceTimer.current);
+      clearTimeout(maxWaitTimer.current);
+      maxWaitTimer.current = undefined;
+      if (pendingReadById.current.size > 0) {
+        const reads = new Map(pendingReadById.current);
+        pendingReadById.current.clear();
+        setNotifications((current) => patchReadNotifications(current, reads));
+      }
+      if (pendingCatchUp.current || pendingInsert.current) {
+        const mode = pendingCatchUp.current ? 'catch-up' : 'insert';
+        pendingCatchUp.current = false;
+        pendingInsert.current = false;
+        void fetchNotifications(mode);
+      }
+    };
+    clearTimeout(debounceTimer.current);
+    debounceTimer.current = setTimeout(flush, REALTIME_DEBOUNCE_MS);
+    maxWaitTimer.current ??= setTimeout(flush, REALTIME_MAX_WAIT_MS);
+  }, [fetchNotifications]);
+
+  const scheduleCatchUp = useCallback(() => {
+    if (refreshAfterLoad.current === 'catch-up') return;
+    pendingCatchUp.current = true;
+    scheduleRealtimeUpdate();
+  }, [scheduleRealtimeUpdate]);
+
+  useEffect(() => {
+    if (!profileId) return;
+    let hiddenAt = document.visibilityState === 'hidden' ? Date.now() : null;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt ??= Date.now();
+        return;
+      }
+      if (hiddenAt !== null && Date.now() - hiddenAt >= HIDDEN_CATCH_UP_MS) scheduleCatchUp();
+      hiddenAt = null;
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [profileId, scheduleCatchUp]);
+
+  // The saved update is the same whether it originated in the bell or another tab.
+  useRealtimeSubscription({
+    table: 'notifications',
+    event: INBOX_REALTIME_EVENTS,
+    filter: profileId ? `user_id=eq.${profileId}` : undefined,
+    disabled: !profileId,
+    onReconnect: scheduleCatchUp,
+    onUpdate: ({ new: row }) => {
+      if (!profileId || row.user_id !== profileId || typeof row.is_read !== 'boolean' || typeof row.id !== 'string') return;
+      pendingReadById.current.set(row.id, row.is_read);
+      activeLoad.current?.reads.set(row.id, row.is_read);
+      scheduleRealtimeUpdate();
+    },
+    onInsert: ({ new: row }) => {
+      if (!profileId || row.user_id !== profileId) return;
+      pendingInsert.current = true;
+      scheduleRealtimeUpdate();
+    },
+  });
+
+  return { notifications, setNotifications, loading, loadFailed, fetchNotifications };
+}
 
 export default function Notifications() {
   const { profile } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
-  const [notifications, setNotifications] = useState<NotificationType[]>([]);
+  const { notifications, setNotifications, loading, loadFailed, fetchNotifications } = useNotificationInbox(profile?.id ?? null);
   const [search, setSearch] = useState('');
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const [loading, setLoading] = useState(true);
-  // The last load failed: an error shows instead of "You're all caught up!".
-  const [loadFailed, setLoadFailed] = useState(false);
-  // Only the newest load may set state.
-  const loadSeq = useRef(0);
-  // Whose notifications are on screen (null: nobody's).
-  const shownProfileId = useRef<string | null>(null);
-
-  const fetchNotifications = useCallback(async () => {
-    // A new person (or none) supersedes any read still in flight, and the last
-    // person's list leaves the screen at once rather than when the new read lands.
-    const seq = ++loadSeq.current;
-    if (shownProfileId.current !== (profile?.id ?? null)) {
-      shownProfileId.current = profile?.id ?? null;
-      setNotifications([]);
-      setLoadFailed(false);
-    }
-    // Guard: Ensure profile is loaded
-    if (!profile) {
-      setLoading(false);
-      return;
-    }
-
-    // Every notification, newest first, page by page: the page showed only the
-    // newest 200 while some staff have over 1,000 unread (2026-10-20).
-    const { data, error } = await fetchAllRows<NotificationType>((from, to) => supabase
-      .from('notifications')
-      .select('*', { count: 'exact' })
-      .eq('user_id', profile.id)
-      .order('created_at', { ascending: false })
-      .order('id')
-      .range(from, to));
-    const rows = error ? [] : await withSenderNames((data || []) as NotificationType[]);
-    if (seq !== loadSeq.current) return;
-    if (error) {
-      Sentry.captureException(error, { extra: { context: 'load_notifications' } });
-      setNotifications([]);
-      setLoadFailed(true);
-    } else {
-      setNotifications(rows);
-      setLoadFailed(false);
-    }
-    setLoading(false);
-  }, [profile]);
-
-  useEffect(() => {
-    // Runs signed out too, so the last person's notifications are cleared.
-    fetchNotifications();
-  }, [profile, fetchNotifications]);
 
   const markAsRead = async (notification: NotificationType) => {
     if (!notification.is_read) {

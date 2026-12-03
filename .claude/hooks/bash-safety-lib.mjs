@@ -248,6 +248,29 @@ function computedScriptAfterRuntime(segment, match) {
   return false;
 }
 
+// The skip-hooks flag anywhere in the command, with quotes and backslashes
+// dropped first as the shell drops them (`--no-verify""`, `--no-ver""ify`).
+// One exception (2026-11-30 retro, Mason): inside a `grep` with no command
+// substitution, a single-quoted pattern that holds the text after other
+// characters is literal search text, never the flag, so it is set aside. Only
+// when everything outside single quotes is plain text (one line; no `$ " \ #`,
+// backtick or bracket): then the quote boundaries have one reading, and a
+// comment, `$'…'` or escaped quote cannot fold another command into the grep
+// (Codex P1 x2 on PR #2803).
+const NO_VERIFY = "--no-verify";
+const PLAIN_OUTSIDE_QUOTES = /^[A-Za-z0-9_ \t./:=,+@~|;&>*-]*$/;
+function usesNoVerify(text) {
+  const exemptable = PLAIN_OUTSIDE_QUOTES.test(text.replace(/'[^']*'/g, ""));
+  const kept = splitShellSegments(text).map((segment) => (
+    // plainReaderSegment: the same span reads as literal in PowerShell and
+    // cmd.exe too, which share this check (Codex P1 on 2df3c8663).
+    exemptable && segmentHead(segment) === "grep" && plainReaderSegment(segment)
+      ? segment.replace(/'([^']*)'/g, (span, body) => (body.includes(NO_VERIFY) && !body.startsWith(NO_VERIFY) ? "''" : span))
+      : segment
+  )).join("\n");
+  return /--no-verify\b/.test(kept.replace(/["'\\]/g, ""));
+}
+
 // Ordered [pattern, reason] checks. First match wins. Verbatim from the
 // original bash-safety.mjs inline table (2026-07 extraction), plus one addition
 // marked below.
@@ -280,7 +303,7 @@ export const DANGEROUS_CMD_CHECKS = [
   [/\bgit\b[^\r\n;&|]*\bswitch\b[^\r\n;&|]*\s(?:--discard-changes\b|--force\b|-[A-Za-z]*f[A-Za-z]*\b)/, "Blocked force switch. It throws away local modifications. Use `git stash` first, then a plain `git switch <branch>`."],
   [/\bgit\b[^\r\n;&|]*\brestore\b[^\r\n;&|]*\s(?:--\s+)?\.\s*(?:$|[;&|<>]|2>)/, "Blocked discard-all. Use targeted `git restore <file>`."],
   [/\bgit\b[^\r\n;&|]*\bclean\b[^\r\n;&|]*\s(?:--force\b|-[A-Za-z]*[fdx][A-Za-z]*\b)/, "Blocked `git clean -f`. Permanently deletes untracked files. Review with `git clean -n` first."],
-  [/--no-verify\b/, "Blocked `--no-verify`. Pre-commit hooks prevent bugs — fix the underlying issue."],
+  [{ test: usesNoVerify }, "Blocked `--no-verify`. Pre-commit hooks prevent bugs — fix the underlying issue."],
   [/\brm\s+-[A-Za-z]*r[A-Za-z]*f?[A-Za-z]*\s+(?:\.\.?\s*(?:$|;|&|\|)|\.\.?\/(?:src|supabase|docs)(?:\b|\/)|\/?(?:src|supabase|docs)(?:\b|\/))/, "Blocked recursive deletion of project source/migrations/docs."],
   // Long/split option spellings of the same recursive delete — `rm --recursive
   // --force src`, `rm -r --force src` (Codex P1 round 4, PR #352). A lookahead
@@ -414,6 +437,21 @@ export function checkDangerousCommand(cmd) {
     if (re.test(text)) return reason;
   }
   return checkDestructiveSql(text);
+}
+
+// ADVISORY ONLY (Mason, 2026-12-03: "Make it a warning"): `codex exec` with an open stdin
+// waits forever on "Reading additional input from stdin..." (lost ~2h on 2026-12-02).
+// Warns when a line STARTS with a bare `codex exec` (optionally after env assignments or a
+// path) and the line has no `<` or `|` anywhere. Never blocks.
+// Known gaps, accepted because it only warns: launches after `;`/`&&`/`timeout`, inside
+// `$(...)`, or on a line that has an unrelated `<` or `|` are not warned; a heredoc body line
+// starting with `codex exec`, or a background `&` launch (which gets /dev/null), may warn.
+const CODEX_EXEC_LINE_RE = /^\s*(?:\w+=\S*\s+)*(?:\S*[\\/])?codex(?:\.exe|\.cmd)?\s(?:.*\s)?exec\b/i;
+export function codexExecStdinWarning(cmd) {
+  const open = String(cmd || "").split(/\r?\n/).some((line) => CODEX_EXEC_LINE_RE.test(line) && !/[<|]/.test(line));
+  return open
+    ? "Warning: `codex exec` here may be left reading stdin and hang on \"Reading additional input from stdin...\". Pass the prompt as `codex exec ... - < prompt.md`, or add `< /dev/null`."
+    : null;
 }
 
 // Bash-based modification of an EXISTING file under supabase/migrations/ (via

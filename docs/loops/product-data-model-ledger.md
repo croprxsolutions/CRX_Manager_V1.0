@@ -1,5 +1,7 @@
 # Ledger — Product Data Model Rebuild (Phase 0 + Phase 1)
 
+**Status (2026-12-02):** BUILT in part, but this board was never updated (every row below still shows ⬜). The work shipped under the October grand plan instead: ingredients (`20261209100000_product_chemistry`), weights (`20261207100000_product_weights`), delivered brands (`20270104120000_delivery_brands`, `20270106110000_invoice_brands_rup`) and EPA auto-fill (`20270105110000_epa_chemistry_proposals`) are live in the ledger and released. The text below is the original plan.
+
 **Mission:** `docs/loops/product-data-model-loop-2026-08.md`
 **Scoresheet:** `docs/plans/2026-08-19-product-data-model-COVERAGE.md`
 **Worktree:** `C:\CRX_ProductData` (to be created from `main` after PR #429 merges)

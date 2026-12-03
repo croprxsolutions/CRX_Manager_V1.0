@@ -19,7 +19,6 @@ interface SourcedFromControlProps {
   vendors: JobSourceVendor[];
   savedSourceVendorIds?: string[];
   resolvedSavedSourceVendorIds?: string[];
-  batchVendorRequired?: boolean;
   vendorListLoadFailed?: boolean;
   onChange: (vendorId: string | null) => void;
 }
@@ -41,7 +40,6 @@ export function SourcedFromControl({
   vendors,
   savedSourceVendorIds = [],
   resolvedSavedSourceVendorIds = [],
-  batchVendorRequired = false,
   vendorListLoadFailed = false,
   onChange,
 }: SourcedFromControlProps) {
@@ -76,12 +74,6 @@ export function SourcedFromControl({
           ))}
         </select>
       </label>
-      {FIELD_SOURCED_FROM_DB_READY && sourceVendorId && (
-        <p className="mt-1 text-xs text-secondary">Vendor-sourced: no CRX stock, $0</p>
-      )}
-      {FIELD_SOURCED_FROM_DB_READY && batchVendorRequired && (
-        <p className="mt-1 text-xs text-red-700">Choose a vendor for this customer-supplied line on a batch job.</p>
-      )}
       {FIELD_SOURCED_FROM_DB_READY && vendorListLoadFailed && (
         <p className="mt-1 text-xs text-red-700">Vendor list could not be loaded — reload the job</p>
       )}

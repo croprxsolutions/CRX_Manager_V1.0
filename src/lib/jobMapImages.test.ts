@@ -25,7 +25,7 @@ vi.mock('./db', () => ({
 
 import { fetchJobFieldLocations, fetchJobMapImages, sprayNumbersByFieldId } from './jobMapImages';
 
-const noHazards = Promise.resolve(new Map<string, never>());
+const noHazards = new Map<string, never>();
 const hazardPoint = { type: 'Point', coordinates: [-89.04, 39.16] } satisfies FieldObstacle['point_geojson'];
 
 const squareBoundary = JSON.stringify({
@@ -124,9 +124,9 @@ describe('fetchJobMapImages', () => {
     expect(result?.perField[0].acres).toBe(10);
   });
 
-  it('adds small red obstacle points to a per-field close-up overlay', async () => {
+  it('keeps spaced labels, shares exact locations, and leaves an overlapping distinct hazard unplotted', async () => {
     setupRpc();
-    const hazards = Promise.resolve(new Map([['field-1', { markers: [{
+    const hazards = new Map([['field-1', Promise.resolve({ markers: [{
         id: 'obstacle-1',
         field_id: 'field-1',
         kind: 'oil_well',
@@ -135,7 +135,11 @@ describe('fetchJobMapImages', () => {
         created_by: 'user-1',
         created_at: '2026-07-11T12:00:00Z',
         updated_at: '2026-07-11T12:00:00Z',
-    }] }]]));
+    }, { id: 'same-location', point_geojson: hazardPoint }, {
+      id: 'near-location', point_geojson: { type: 'Point' as const, coordinates: [-89.03998, 39.16] as [number, number] },
+    }, {
+      id: 'east-location', point_geojson: { type: 'Point' as const, coordinates: [-89.02, 39.18] as [number, number] },
+    }] })]]);
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -145,7 +149,11 @@ describe('fetchJobMapImages', () => {
 
     const result = await fetchJobMapImages('job-1', { overview: false, hazards });
 
-    expect(result?.perField[0].hazardPinIdentities).toEqual([JSON.stringify(['obstacle-1', -89.04, 39.16])]);
+    expect(result?.perField[0].hazardPins).toEqual([
+      { identity: JSON.stringify(['obstacle-1', -89.04, 39.16]), label: 'A' },
+      { identity: JSON.stringify(['same-location', -89.04, 39.16]), label: 'A' },
+      { identity: JSON.stringify(['east-location', -89.02, 39.18]), label: 'B' },
+    ]);
     expect(mockFrom).not.toHaveBeenCalledWith('field_obstacles');
     const url = String(mockFetch.mock.calls[0][0]);
     const encodedOverlay = url.match(/geojson\((.+)\)\/auto/);
@@ -153,16 +161,17 @@ describe('fetchJobMapImages', () => {
     const overlay = JSON.parse(decodeURIComponent(encodedOverlay?.[1] ?? '')) as {
       features: Array<{ geometry: { type: string }; properties: Record<string, string> }>;
     };
-    const marker = overlay.features.find((feature) => feature.geometry.type === 'Point');
-    expect(marker?.properties).toEqual({
+    const markers = overlay.features.filter((feature) => feature.geometry.type === 'Point');
+    expect(markers.map(({ properties }) => properties)).toEqual(['a', 'b'].map((label) => ({
       'marker-color': '#dc2626',
-      'marker-size': 'small',
-    });
+      'marker-size': 'medium',
+      'marker-symbol': label,
+    })));
   });
 
   it('keeps an obstacle and the field fill even if private text would exceed the URL limit', async () => {
     setupRpc();
-    const hazards = Promise.resolve(new Map([['field-1', { markers: [{
+    const hazards = new Map([['field-1', Promise.resolve({ markers: [{
         id: 'obstacle-1',
         field_id: 'field-1',
         kind: 'other',
@@ -171,7 +180,7 @@ describe('fetchJobMapImages', () => {
         created_by: 'user-1',
         created_at: '2026-07-11T12:00:00Z',
         updated_at: '2026-07-11T12:00:00Z',
-    }] }]]));
+    }] })]]);
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -192,6 +201,30 @@ describe('fetchJobMapImages', () => {
       fill: '#FFD700',
       'fill-opacity': 0.15,
     });
+  });
+
+  it('returns no pin labels when the exact boundary leaves no room for pins in the request', async () => {
+    const ring = Array.from({ length: 92 }, (_, i) => [
+      -89.05 + 0.04 * Math.cos(i * 2 * Math.PI / 92),
+      39.15 + 0.04 * Math.sin(i * 2 * Math.PI / 92),
+    ]);
+    ring.push(ring[0]);
+    setupRpc(JSON.stringify({ type: 'Polygon', coordinates: [ring] }));
+    const markers = Array.from({ length: 26 }, (_, i) => ({
+      id: `obstacle-${i}`,
+      point_geojson: {
+        type: 'Point' as const,
+        coordinates: [-89.05 + (i % 6 - 2.5) * 0.012, 39.15 + (Math.floor(i / 6) - 2) * 0.012] as [number, number],
+      },
+    }));
+    const hazards = new Map([['field-1', Promise.resolve({ markers })]]);
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['png'], { type: 'image/png' }) });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const result = await fetchJobMapImages('job-1', { overview: false, hazards });
+
+    expect(result?.perField[0].hazardPins).toEqual([]);
+    expect(decodeURIComponent(String(mockFetch.mock.calls[0][0]))).not.toContain('marker-symbol');
   });
 
   it('still builds field outlines without pins when the shared hazard read is unavailable', async () => {
@@ -276,12 +309,33 @@ describe('fetchJobMapImages', () => {
     expect(result?.perField[0].acres).toBeNull();
   });
 
-  it('does not start field pictures after a late shared hazard snapshot misses the cutoff', async () => {
+  it('starts a ready third image before two earlier hazard reads finish', async () => {
     vi.useFakeTimers();
     setupRpc();
-    const hazards = new Promise<Map<string, never>>(resolve => {
-      setTimeout(() => resolve(new Map<string, never>()), 30_000);
+    mockRpc.mockResolvedValue({ data: [1, 2, 3].map((i) => ({ ...makeRow(), id: `field-${i}`, sort_order: i })), error: null });
+    const delayed = new Promise<undefined>(resolve => { setTimeout(() => resolve(undefined), 5_000); });
+    const hazards = new Map([['field-1', delayed], ['field-2', delayed], ['field-3', Promise.resolve(undefined)]]);
+    vi.stubGlobal('FileReader', class {
+      onloadend: (() => void) | null = null;
+      result = 'data:image/png;base64,cG5n';
+      readAsDataURL() { this.onloadend?.(); }
     });
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['png'], { type: 'image/png' }) });
+    vi.stubGlobal('fetch', fetcher);
+
+    const result = fetchJobMapImages('job-1', { overview: false, hazards });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await result)?.perField.map(({ fieldId }) => fieldId)).toEqual(['field-1', 'field-2', 'field-3']);
+  });
+
+  it('does not start a field picture after its hazard snapshot misses the cutoff', async () => {
+    vi.useFakeTimers();
+    setupRpc();
+    const hazards = new Map([['field-1', new Promise<undefined>(resolve => {
+      setTimeout(() => resolve(undefined), 30_000);
+    })]]);
     const fetcher = vi.fn();
     vi.stubGlobal('fetch', fetcher);
 
@@ -417,7 +471,10 @@ describe('fetchJobMapImages', () => {
       [-89.1, 39.2],
       [-89.1, 39.1],
     ];
-    setupRpc(JSON.stringify({ type: 'Polygon', coordinates: [originalCoordinates] }));
+    const hole = [[-89.08, 39.12], [-89.08, 39.14], [-89.06, 39.14], [-89.08, 39.12]];
+    const otherPart = [[-89.3, 39.1], [-89.2, 39.1], [-89.2, 39.2], [-89.3, 39.1]];
+    const original = { type: 'MultiPolygon', coordinates: [[originalCoordinates, hole], [otherPart]] };
+    setupRpc(JSON.stringify(original));
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -430,9 +487,9 @@ describe('fetchJobMapImages', () => {
     const url = String(mockFetch.mock.calls[0][0]);
     const encodedOverlay = url.match(/geojson\((.+)\)\/auto/);
     const overlay = JSON.parse(decodeURIComponent(encodedOverlay?.[1] ?? '')) as {
-      features: Array<{ geometry: { coordinates: number[][][] } }>;
+      features: Array<{ geometry: unknown }>;
     };
-    expect(overlay.features[0].geometry.coordinates[0]).toEqual(originalCoordinates);
+    expect(overlay.features[0].geometry).toEqual(original);
   });
 
   it('does not call Supabase or Mapbox when no token is configured', async () => {
@@ -446,20 +503,55 @@ describe('fetchJobMapImages', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('guards Mapbox against an un-simplifiable oversized polygon instead of requesting an overlong URL', async () => {
+  it('retains the size-limit reason when the outline still cannot fit after simplification', async () => {
     const vertices = Array.from({ length: 1_500 }, (_, index) => [
       -89 + (index % 2 === 0 ? 0 : 0.02),
       39 + index * 0.00001,
     ]);
-    vertices.push(vertices[0]);
+    vertices.push([-89.02, 39.015], [-89.02, 39], vertices[0]);
     setupRpc(JSON.stringify({ type: 'Polygon', coordinates: [vertices] }));
     const mockFetch = vi.fn();
     vi.stubGlobal('fetch', mockFetch);
 
-    const result = await fetchJobMapImages('job-1', { perField: false, hazards: noHazards });
+    const result = await fetchJobMapImages('job-1', { hazards: noHazards });
 
-    expect(result).toBeNull();
+    expect(result).toEqual({ overview: null, overviewTooDetailed: true, perField: [], tooDetailedFields: ['field-1'] });
+    await expect(fetchJobMapImages('job-1', { perField: false, hazards: noHazards }))
+      .resolves.toEqual({ overview: null, overviewTooDetailed: true, perField: [] });
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the overview and closeups when the combined exact outlines cannot fit', async () => {
+    setupRpc();
+    const rows = Array.from({ length: 6 }, (_, index) => {
+      const lng = -89 - index * 0.05;
+      const vertices = Array.from({ length: 32 }, (_, vertex) => {
+        const angle = vertex * Math.PI / 16;
+        return [lng + 0.015 * Math.cos(angle), 39 + 0.015 * Math.sin(angle)];
+      });
+      return {
+        ...makeRow(JSON.stringify({ type: 'Polygon', coordinates: [[...vertices, vertices[0]]] }), [lng, 39]),
+        id: 'field-' + index,
+        sort_order: index,
+      };
+    });
+    mockRpc.mockResolvedValue({ data: rows, error: null });
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(['png'], { type: 'image/png' }),
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const result = await fetchJobMapImages('job-1', { hazards: noHazards });
+
+    expect(result?.overviewTooDetailed).toBeUndefined();
+    expect(result?.overview).toBe('data:image/png;base64,cG5n');
+    expect(result?.perField.map(({ fieldId }) => fieldId)).toEqual(rows.map(({ id }) => id));
+    expect(mockFetch).toHaveBeenCalledTimes(rows.length + 1);
+    const overviewUrl = String(mockFetch.mock.calls[0][0]);
+    const overlay = JSON.parse(decodeURIComponent(overviewUrl.match(/geojson\((.+)\)\/auto/)?.[1] ?? ''));
+    expect(overlay.features).toHaveLength(rows.length);
+    expect(overlay.features[0].geometry.coordinates[0].length).toBeLessThan(33);
   });
 });
 

@@ -1,14 +1,15 @@
 import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
-import Map, { AttributionControl, NavigationControl, type MapRef } from 'react-map-gl/maplibre';
+import Map, { NavigationControl, type MapRef } from 'react-map-gl/maplibre';
 import type { MapLibreEvent } from 'maplibre-gl';
 import './maplibreSetup';
 import { Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
 import LayerToggle from './LayerToggle';
 import LocateMe from './LocateMe';
+import MapPictureAttribution from './MapPictureAttribution';
+import { MapPictureContext } from './MapPictureContext';
 import MapPictureNotice from './MapPictureNotice';
 import { type MapPicture } from './mapPreferences';
 import { useMapPicture } from './useMapPicture';
-import { mapAttribution } from './mapCredits';
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN as string | undefined;
 
@@ -17,16 +18,24 @@ export type BaseLayerType = MapPicture;
 export interface CRXMapProps {
   center?: [number, number];
   zoom?: number;
+  /** An explicit camera move from a user action such as choosing a search result. */
+  cameraTarget?: { center: [number, number]; zoom: number } | null;
   baseLayer?: BaseLayerType;
   interactive?: boolean;
   showLayerToggle?: boolean;
   showLocateMe?: boolean;
+  /** Shows Follow me beside Locate me. Only screens that pause it for their own map tools opt in. */
+  showFollowMe?: boolean;
+  /** Pauses Follow me while another map task (drawing, measuring, pin placement) is active. */
+  followMePaused?: boolean;
   printMode?: boolean;
   bounds?: [number, number, number, number] | null; // [minLng, minLat, maxLng, maxLat]
   boundsOptions?: { padding?: number; maxZoom?: number };
   className?: string;
   children?: ReactNode;
   onMapLoad?: (map: MapRef) => void;
+  /** Whether the map can be used now: true after load or after a hung picture falls back to USDA. */
+  onReadyChange?: (ready: boolean) => void;
   /** Fired after navigation settles so consumers can cheaply refresh viewport-dependent work. */
   onMapMoveEnd?: (center: [number, number]) => void;
   /** Fired when the map surface is clicked. Marker/layer handlers may stop propagation. */
@@ -36,19 +45,27 @@ export interface CRXMapProps {
 const DEFAULT_CENTER: [number, number] = [-89.0, 40.0];
 const DEFAULT_ZOOM = 7;
 
+function resolveBoundsOptions({ padding = 60, maxZoom = 16 }: NonNullable<CRXMapProps['boundsOptions']> = {}) {
+  return { padding, maxZoom };
+}
+
 export default function CRXMap({
   center = DEFAULT_CENTER,
   zoom = DEFAULT_ZOOM,
+  cameraTarget,
   baseLayer = 'satellite',
   interactive = true,
   showLayerToggle = false,
   showLocateMe = false,
+  showFollowMe = false,
+  followMePaused = false,
   bounds = null,
-  boundsOptions = { padding: 60, maxZoom: 16 },
+  boundsOptions,
   printMode = false,
   className = 'h-[500px] w-full',
   children,
   onMapLoad,
+  onReadyChange,
   onMapMoveEnd,
   onMapClick,
 }: CRXMapProps) {
@@ -57,7 +74,8 @@ export default function CRXMap({
     latitude: center[1],
     zoom,
   });
-  const mapPicture = useMapPicture({ token: MAPBOX_TOKEN, baseLayer, printMode });
+  const { padding, maxZoom } = resolveBoundsOptions(boundsOptions);
+  const mapPicture = useMapPicture({ token: MAPBOX_TOKEN, googleToken: import.meta.env.VITE_GOOGLE_MAP_TILES_KEY, baseLayer, printMode });
   const attachPictureMap = mapPicture.onMapLoad;
   const handlePictureError = mapPicture.onError;
 
@@ -66,12 +84,16 @@ export default function CRXMap({
     mapRef.current = ref;
     if (ref) attachPictureMap(ref.getMap());
   }, [attachPictureMap]);
+  useEffect(() => {
+    if (cameraTarget) mapRef.current?.getMap().jumpTo(cameraTarget, { crxSearchMove: true });
+  }, [cameraTarget]);
 
   // Map load lifecycle: show a spinner until the first load, and a retryable error state if
   // the map never loads. Transient tile/network errors AFTER a successful load are ignored.
   const [mapStatus, setMapStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [reloadKey, setReloadKey] = useState(0);
   const loadedRef = useRef(false);
+  useEffect(() => { onReadyChange?.(mapStatus === 'ready'); }, [mapStatus, onReadyChange]);
 
   const handleLoad = useCallback(
     (evt: MapLibreEvent) => {
@@ -83,11 +105,11 @@ export default function CRXMap({
       if (bounds) {
         evt.target.fitBounds(
           [[bounds[0], bounds[1]], [bounds[2], bounds[3]]],
-          { padding: boundsOptions?.padding ?? 60, maxZoom: boundsOptions?.maxZoom ?? 16 }
+          { padding, maxZoom }
         );
       }
     },
-    [onMapLoad, bounds, boundsOptions, attachPictureMap]
+    [onMapLoad, bounds, padding, maxZoom, attachPictureMap]
   );
 
   const handleError = useCallback((evt?: { sourceId?: string; tile?: unknown; error?: { status?: number; statusCode?: number } }) => {
@@ -106,14 +128,28 @@ export default function CRXMap({
     setReloadKey((k) => k + 1); // remount the Map to retry the style/tile load
   }, []);
 
+  // A hung Mapbox picture falls back to USDA; the spinner must not outlive that fallback.
+  const { mapboxAvailable, displayedPicture, notice } = mapPicture;
+  useEffect(() => {
+    const fellBackToUsda = mapboxAvailable && displayedPicture === 'usda' && !!notice;
+    const map = mapRef.current?.getMap();
+    if (!fellBackToUsda || !map) return;
+    // Only once the map itself has a loaded style; otherwise the spinner stays until the real load.
+    // getStyle() is undefined until the style JSON loads; unlike isStyleLoaded() it ignores tiles, so a hung tile cannot pin the spinner.
+    const clear = () => setMapStatus((status) => (status === 'loading' ? 'ready' : status));
+    if (map.getStyle()) return clear();
+    map.once('styledata', clear); // style arrives after the fallback: clear then, still without waiting on tiles
+    return () => { map.off('styledata', clear); };
+  }, [mapboxAvailable, displayedPicture, notice]);
+
   // Re-fit bounds when they change after initial load
   useEffect(() => {
     if (!bounds || !mapRef.current) return;
     mapRef.current.fitBounds(
       [[bounds[0], bounds[1]], [bounds[2], bounds[3]]],
-      { padding: boundsOptions?.padding ?? 60, maxZoom: boundsOptions?.maxZoom ?? 16 }
+      { padding, maxZoom }
     );
-  }, [bounds, boundsOptions]);
+  }, [bounds, padding, maxZoom]);
 
   const handleLocate = useCallback((longitude: number, latitude: number) => {
     setViewState((prev) => ({ ...prev, longitude, latitude, zoom: 15 }));
@@ -139,24 +175,20 @@ export default function CRXMap({
         onLoad={handleLoad}
         onError={handleError as unknown as (e: unknown) => void}
       >
-        <AttributionControl
-          key={mapPicture.displayedPicture}
-          position="bottom-right"
-          compact={false}
-          customAttribution={mapAttribution(mapPicture.displayedPicture)}
-        />
+        <MapPictureAttribution picture={mapPicture.displayedPicture} googleCredit={mapPicture.googleCredit} />
         {interactive && <NavigationControl position="top-right" />}
-        {showLocateMe && <LocateMe onLocate={handleLocate} />}
-        {children}
+        {showLocateMe && <LocateMe onLocate={handleLocate} showFollow={showFollowMe} paused={followMePaused} />}
+        <MapPictureContext.Provider value={mapPicture.displayedPicture}>{children}</MapPictureContext.Provider>
       </Map>
       {showLayerToggle && !printMode && (
         <LayerToggle
           activeLayer={mapPicture.displayedPicture}
           mapboxAvailable={mapPicture.mapboxAvailable}
+          googleAvailable={mapPicture.googleAvailable}
           onChange={mapPicture.selectPicture}
         />
       )}
-      <MapPictureNotice message={mapPicture.notice} />
+      <MapPictureNotice message={mapPicture.notice} onRetry={mapPicture.retryGoogle} />
       {mapStatus === 'loading' && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-gray-100/80 pointer-events-none">
           <div className="flex items-center gap-2 text-sm text-secondary">

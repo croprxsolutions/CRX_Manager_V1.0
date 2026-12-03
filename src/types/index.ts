@@ -3,7 +3,8 @@ import type { Database, Json } from './supabase';
 // Canonical generated row shape for the append-only financial audit ledger.
 export type FinancialAuditLog = Database['public']['Tables']['financial_audit_log']['Row'];
 
-export type UserRole = 'admin' | 'sales_rep' | 'driver' | 'applicator';
+// office: billing staff (M8). Bills and takes payments for every customer; never sees cost or margin.
+export type UserRole = 'admin' | 'sales_rep' | 'driver' | 'applicator' | 'office';
 export type ProductForm = 'liquid' | 'dry' | 'seed' | 'each';
 export type SalesSheetFormat = 'pdf' | 'csv';
 export type ContainerType = 'Jug' | 'Drum' | 'Pallet' | 'Mini-Bulk' | 'Shuttle' | 'Bag' | 'Tote' | 'Ea' | 'Jar';
@@ -863,11 +864,14 @@ export interface QuoteSection {
   /** 20270127110000; absent before that migration. */
   timing?: BookingTiming | null;
   confidence?: BookingConfidence | null;
+  /** True while the level is the one the one-time switch-on set (until a rep changes or reviews it). */
+  confidence_set_at_switch_on?: boolean;
 }
 
 /** A booking section's timing and confidence picks (quote_sections CHECKs, 20270127110000). */
 export type BookingTiming = 'pre_plant' | 'in_season' | 'late_summer';
-export type BookingConfidence = 'firm' | 'likely' | 'maybe';
+/** NULL = Just quoting (counts nothing). Firm buys and holds once sent; Maybe is a planning total only. */
+export type BookingConfidence = 'firm' | 'maybe';
 
 /** The last price charged to a customer for one product (get_last_charged_prices, To-Do 0.3). */
 export interface LastChargedPrice {
@@ -3943,6 +3947,8 @@ export interface ApplicationRecord {
   notes: string | null;
   season: number | null;
   invoice_id: string | null;
+  /** Whether the source operation actually deducted inventory (20270413210000). */
+  stock_deducted: boolean;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -4060,12 +4066,31 @@ export interface CompleteJobResult {
 // Sprint 8: Job Scheduling
 
 export type JobStatus = 'scheduled' | 'in_progress' | 'completed' | 'cancelled' | 'invoiced';
+export type JobStockPath = 'at_completion' | 'batch';
+
+/** Scalar result returned by get_new_job_stock_path(). */
+export type GetNewJobStockPathResult = JobStockPath;
+
+/** Safe row returned by get_field_vendor_names(); no pricing or contact fields. */
+export interface FieldVendorNameRow {
+  id: string;
+  name: string;
+  archived: boolean;
+}
+
+export interface GetFieldVendorNamesParams {
+  p_vendor_ids: string[];
+}
+
+export type GetFieldVendorNamesResult = FieldVendorNameRow[];
 
 export interface Job {
   id: string;
   job_number: string;
   customer_id: string;
   status: JobStatus;
+  /** Immutable stock treatment chosen by the database when the job is created. */
+  stock_path: JobStockPath;
   job_date: string;
   /** KI-73 part C: server-stamped when the job first reaches completed/invoiced; never written by the app. */
   completed_at?: string | null;
@@ -4329,10 +4354,14 @@ export interface JobChemical {
   phi_days: number | null;
   warehouse: string | null;
   vendor: string | null;
-  // #53/#54 (2026-07-06): grower supplied this product — applied but NOT deducted
-  // from our inventory and NOT billed (a $0 informational invoice line). It still
-  // appears in the application_records legal product_data (flagged customer_supplied).
+  // On at_completion jobs this remains the grower-supplied free tick. On batch jobs
+  // the database derives it true only from the protected Customer vendor; other
+  // vendor lines stay false and use normal CRX-sale pricing and stock.
   customer_supplied: boolean;
+  /** Supplier for a batch-path job line; null means CRX stock. */
+  source_vendor_id: string | null;
+  /** Current vendor name or the Customer display label from job_chemicals_crew. */
+  source_label?: string | null;
   sort_order: number;
   // F06 (2026-09-03): which field the operator TYPED on this line — 'rate' (quantity was
   // derived as rate × acres) or 'qty' (the total was typed and the rate back-solved).
@@ -4343,6 +4372,101 @@ export interface JobChemical {
   driver?: 'rate' | 'qty' | null;
   // Joined
   product?: Product;
+}
+
+export type FieldLoadStatus = 'confirmed' | 'closed';
+export type FieldLoadRevisionKind = 'confirm' | 'add' | 'correct';
+export type FieldLoadLeftoverDisposition = 'ran_dry' | 'carried' | 'to_tote' | 'none';
+
+/** Header for a tank load; corrections are append-only revisions and ledger rows. */
+export interface FieldLoad {
+  id: string;
+  vehicle_id: string;
+  mixed_by_name: string;
+  mixed_by_profile_id: string | null;
+  confirmed_by: string;
+  confirmed_at: string;
+  finished_gallons: number;
+  water_gallons: number;
+  carried_in_from_load_id: string | null;
+  carried_in_gallons: number;
+  carried_in_taken_by_load_id: string | null;
+  leftover_gallons: number | null;
+  leftover_disposition: FieldLoadLeftoverDisposition | null;
+  /** Revision used for the most recent leftover entry; blocks fresh same-revision writes. */
+  leftover_recorded_revision_id: string | null;
+  current_revision_id: string | null;
+  status: FieldLoadStatus;
+  requires_review: boolean;
+  review_flags: string[];
+  confirmation_fingerprint: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Job served by a confirmed load; links remain after a correction to zero. */
+export interface FieldLoadJob {
+  load_id: string;
+  job_id: string;
+  linked_at: string;
+}
+
+/** Immutable full load contents after confirmation, an addition, or a correction. */
+export interface FieldLoadRevision {
+  id: string;
+  load_id: string;
+  revision_number: number;
+  kind: FieldLoadRevisionKind;
+  corrects_revision_id: string | null;
+  reason: string | null;
+  performed_by: string;
+  created_at: string;
+}
+
+/** Product row in a revision, with frozen source, unit, location and origin IDs. */
+export interface FieldLoadInput {
+  id: string;
+  load_id: string;
+  revision_id: string;
+  product_id: string;
+  product_name: string;
+  input_amount: number;
+  input_unit: string;
+  stock_amount: number | null;
+  stock_unit: string | null;
+  rate_per_acre: number | null;
+  rate_unit: string | null;
+  originating_job_id: string | null;
+  originating_job_chemical_id: string | null;
+  source_customer_supplied: boolean;
+  source_vendor_id: string | null;
+  source_vendor_name: string | null;
+  /** Reader projection: '(customer)' for Customer, otherwise the snapshotted vendor name. */
+  source_label?: string | null;
+  warehouse_id: string | null;
+  stock_location: string | null;
+  substitute_for: string | null;
+  is_carried_in: boolean;
+  conversion_missing: boolean;
+  review_flags: string[];
+  created_at: string;
+}
+
+/** Signed inventory delta created by a field-load revision. */
+export interface FieldLoadLedgerTransaction {
+  id: string;
+  product_id: string;
+  transaction_type: 'field_load';
+  quantity: number;
+  from_location: string | null;
+  to_location: string | null;
+  job_id: string | null;
+  performed_by: string;
+  notes: string | null;
+  requires_review: boolean;
+  field_load_id: string;
+  field_load_revision_id: string;
+  created_at: string;
 }
 
 // Field-app parity #40: a per-job customer-facing notification log entry. 'pre'
@@ -4895,6 +5019,7 @@ export interface YearEndShareRow {
 export interface Vendor {
   id: string;
   name: string;
+  is_customer_source: boolean;
   contact_name: string | null;
   phone: string | null;
   email: string | null;
@@ -5390,6 +5515,11 @@ export interface BelowCostApprovalDetail {
   more_count: number;
   /** The whole save's shortfall in cents, listed lines and the rest; null when not sent. */
   total_shortfall_cents: number | null;
+  /**
+   * Fingerprint (32 lowercase hex) of the below-cost list this refusal showed (#2617); null when
+   * not sent (an older database, or blend's $0-line prompt). The approved retry sends it back.
+   */
+  shown: string | null;
 }
 
 export interface BelowCostLine {

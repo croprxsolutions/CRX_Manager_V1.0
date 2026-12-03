@@ -1,5 +1,7 @@
 # Product Master Stage 6: USE-1 and USE-3 build sheet (crop and timing pairs; quoting notes fill)
 
+**Status (2026-12-02):** BUILT — USE-1 `20261229120000_product_crop_use_pairs` is live in the ledger; USE-3 (quoting-notes preview) is PR #1711. Both are released. The text below is the original plan.
+
 **Status (2026-11-08):** a plan only. No code and no migration have been written. It was written against `main` (`4504e3e6a`) and the live database, using read-only SQL only. For building, this sheet replaces the USE-1 and USE-3 outlines in `docs/plans/2026-10-29-product-GRAND-PLAN.md` Stage 6. Where the two differ, this sheet wins on *how*, and section 2 lists each difference; the grand plan still wins on order and on Mason's settled decisions. A reference like "overlap 1" points to the grand plan's section 4. Nothing here authorizes building; each package starts when Mason says so.
 
 **Update (2026-11-09):** Mason answered all of section 9 and said "start the use-1". He also added one choice the sheet did not have: a **Burndown (preplant)** option (any crop, Herbicide), seeded by the USE-1 migration. Sections 3.2, 4.A, 4.C, 4.D, 4.F, 7 and 9 now include it. Latest live migration at build time: `20261222100000`.

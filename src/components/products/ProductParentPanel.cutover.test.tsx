@@ -20,7 +20,7 @@ const parent = {
 const show = (isAdmin = true) => render(
   <MemoryRouter>
     <ProductParentPanel parent={parent} productId="p1" isAdmin={isAdmin} profileId="u1" ratesLocked categoryOptions={[]}
-      timingOptions={[]} rateUnitOptions={[]} busy={false} onChanged={vi.fn()} />
+      timingOptions={[]} rateUnitOptions={[]} busy={false} onChanged={vi.fn()} onStockChanged={vi.fn()} />
   </MemoryRouter>,
 );
 

@@ -35,11 +35,11 @@ const product = {
   inventory_unit: 'gal',
   container_unit: 'jug',
   container_type: 'Jug',
-  epa_registration: null,
+  epa_registration: null as string | null,
   is_rup: false,
   signal_word: null,
-  rei_hours: null,
-  phi_days: null,
+  rei_hours: null as number | null,
+  phi_days: null as number | null,
   product_form: 'liquid',
   current_cost: 50,
   cost_updated_date: null,
@@ -384,6 +384,43 @@ describe('ProductDetail governed pricing flow', () => {
     // RT-4b: the database refuses direct rate writes, so a details save never sends a rate key.
     for (const key of ['rate_per_acre', 'rate_unit', 'suggested_rate']) expect(mockProductUpdate.mock.calls[0][0]).not.toHaveProperty(key);
     expect(mockProductEq).toHaveBeenCalledWith('pricing_version', product.pricing_version);
+  });
+
+  it('shows what will clear and saves an identical re-entered REI for the replacement EPA number', async () => {
+    const savedProduct = { ...product, epa_registration: '524-475', rei_hours: 12, phi_days: 7,
+      max_label_rate: 2, max_label_rate_unit: 'oz' };
+    productLoadResults.push({ data: savedProduct, error: null });
+    render(<ProductDetail />);
+    fireEvent.change(await screen.findByLabelText('EPA Registration'), { target: { value: '524-476' } });
+
+    const rei = screen.getByLabelText('REI (hours)');
+    expect(rei).toHaveValue(null);
+    expect(screen.getByLabelText('PHI (days)')).toHaveValue(null);
+    expect(screen.getByText('Saving this replacement will clear REI hours, PHI days, maximum label rate and unit.')).toBeVisible();
+
+    fireEvent.change(rei, { target: { value: '12' } });
+    expect(screen.getByText('Saving this replacement will clear PHI days, maximum label rate and unit.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockProductUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      epa_registration: '524-476', rei_hours: 12, phi_days: null, max_label_rate: null, max_label_rate_unit: null,
+    })));
+  });
+
+  it.each([
+    ['a first entry', null, '524-476'],
+    ['a removal', '524-475', ''],
+    ['a formatting-only edit', '524-475', ' 524-475 '],
+  ])('does not re-save label values on %s', async (_case, before, after) => {
+    const savedProduct = { ...product, epa_registration: before, rei_hours: 12, phi_days: 7,
+      max_label_rate: 2, max_label_rate_unit: 'oz' };
+    productLoadResults.push({ data: savedProduct, error: null });
+    render(<ProductDetail />);
+    fireEvent.change(await screen.findByLabelText('EPA Registration'), { target: { value: after } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockProductUpdate).toHaveBeenCalled());
+    for (const key of ['rei_hours', 'phi_days', 'max_label_rate', 'max_label_rate_unit']) {
+      expect(mockProductUpdate.mock.calls[0][0]).not.toHaveProperty(key);
+    }
   });
 
   it('labels a migration baseline as unverified current provenance when legacy cost history is empty', async () => {

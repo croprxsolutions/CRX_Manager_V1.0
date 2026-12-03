@@ -1,12 +1,32 @@
 import { useEffect, useState } from 'react';
 import { assertRpcResult, supabaseUntyped } from './db';
 import { parseLocalDate } from './dateUtils';
+import { EPA_REGISTRATION_PATTERN } from './productBrands';
 import { Sentry } from './sentry';
 import { toSentryError } from './sentryError';
+import type { ClearedProductLabelField } from '../types';
+
+export const PRODUCT_LABEL_FIELD_NAMES = {
+  rei_hours: 'REI hours',
+  phi_days: 'PHI days',
+  max_label_rate: 'maximum label rate and unit',
+} satisfies Record<ClearedProductLabelField, string>;
 
 /** Same key the database stores registrations under (`_normalize_epa_registration`). */
 export function normalizeEpaRegistration(value: string | null | undefined): string | null {
   return (value ?? '').replace(/\s/g, '').toUpperCase() || null;
+}
+
+/** Legacy placeholders do not identify a label. Formatting around a valid number is immaterial. */
+export function validEpaRegistration(value: string | null | undefined): string | null {
+  const normalized = normalizeEpaRegistration(value);
+  return normalized !== null && EPA_REGISTRATION_PATTERN.test(normalized) ? normalized : null;
+}
+
+export function replacesEpaRegistration(before: string | null | undefined, after: string | null | undefined): boolean {
+  const previous = validEpaRegistration(before);
+  const next = validEpaRegistration(after);
+  return previous !== null && next !== null && previous !== next;
 }
 
 /** "cancelled 3/1/2025", or says the date was not recorded. */

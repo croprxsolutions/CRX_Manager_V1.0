@@ -19,7 +19,7 @@ import ProductBrandsSection from '../components/products/ProductBrandsSection';
 import CancelledRegistrationBanner from '../components/products/CancelledRegistrationBanner';
 import { fetchParentEpaNumbers } from '../lib/epaProposals';
 import {
-  CHECK_TIMEOUT_MS, normalizeEpaRegistration, registrationCheck, useCancelledRegistrations, useStickyCancellations,
+  CHECK_TIMEOUT_MS, normalizeEpaRegistration, registrationCheck, replacesEpaRegistration, useCancelledRegistrations, useStickyCancellations,
 } from '../lib/epaRegistrationStatus';
 import ProductVendorsSection from '../components/products/ProductVendorsSection';
 import EpaLabelLink from '../components/products/EpaLabelLink';
@@ -154,8 +154,15 @@ function nonpricingProductPayload(product: Partial<Product>, persisted?: Product
     for (const field of PRODUCT_FIELDS_WRITTEN_ELSEWHERE) {
       if (payload[field] === (persisted[field] ?? null)) delete payload[field];
     }
-    // A new EPA number clears the ticks in the database (a new label needs a fresh review), so none ride along.
     if ('epa_registration' in payload) {
+      // Only a replacement sends the label values (blank, or newly typed); a first entry or removal
+      // must not re-save a maximum rate Label Review may have changed since this page loaded.
+      if (replacesEpaRegistration(persisted.epa_registration, payload.epa_registration as string | null)) {
+        for (const field of ['rei_hours', 'phi_days', 'max_label_rate', 'max_label_rate_unit'] as const) {
+          payload[field] = product[field] ?? null;
+        }
+      }
+      // A new label needs a fresh review of the interval ticks.
       delete payload.rei_not_applicable;
       delete payload.phi_not_applicable;
     }
@@ -580,6 +587,7 @@ export default function ProductDetail() {
   const blocker = useUnsavedChanges(isDirty || marginFloorDirty, skipUnsavedPromptRef);
 
   // Each fresh product read replaces the form (adjusted during render, so the old form never shows with it).
+  const [editedIntervals, setEditedIntervals] = useState({ rei: false, phi: false });
   const [installedRead, setInstalledRead] = useState<{ product: Product | null } | null>(null);
   const freshRead = productRead.status === 'loaded' ? productRead.data : null;
   const freshProduct = freshRead?.product;
@@ -590,6 +598,7 @@ export default function ProductDetail() {
     setReiDraft(freshProduct.rei_hours == null ? '' : String(freshProduct.rei_hours));
     setPhiDraft(freshProduct.phi_days == null ? '' : String(freshProduct.phi_days));
     setPersistedProduct(freshProduct);
+    setEditedIntervals({ rei: false, phi: false });
     setPricingMode(defaultPricingMode(freshProduct));
     setPricingMoneyDrafts({});
     setPricingMarginDrafts({});
@@ -674,11 +683,23 @@ export default function ProductDetail() {
 
   // Ticks belong to the saved EPA number; while a new one is unsaved they show off and stay locked (the save drops them).
   const epaPending = Boolean(persistedProduct) && (product.epa_registration?.trim() || null) !== (persistedProduct?.epa_registration?.trim() || null);
+  const replacesEpa = !parentOwned && replacesEpaRegistration(persistedProduct?.epa_registration, product.epa_registration);
+  const shownRei = replacesEpa && !editedIntervals.rei ? '' : reiDraft;
+  const shownPhi = replacesEpa && !editedIntervals.phi ? '' : phiDraft;
+  // The maximum rate is read-only here. Show what this save will leave on the product.
+  const clearsMaxRate = replacesEpa && product.max_label_rate === persistedProduct?.max_label_rate
+    && product.max_label_rate_unit === persistedProduct?.max_label_rate_unit;
+  const shownMaxRate = clearsMaxRate ? null : product.max_label_rate;
+  const clearedLabelFields = [
+    replacesEpa && shownRei === '' && persistedProduct?.rei_hours != null && 'REI hours',
+    replacesEpa && shownPhi === '' && persistedProduct?.phi_days != null && 'PHI days',
+    clearsMaxRate && (persistedProduct?.max_label_rate != null || persistedProduct?.max_label_rate_unit != null) && 'maximum label rate and unit',
+  ].filter(Boolean);
   const reiNotApplicable = Boolean(product.rei_not_applicable) && !epaPending;
   const phiNotApplicable = Boolean(product.phi_not_applicable) && !epaPending;
 
   const saveExistingProductDetails = async () => {
-    const validation = productSetupValidationMessage(product, reiDraft, phiDraft, persistedProduct);
+    const validation = productSetupValidationMessage(product, shownRei, shownPhi, persistedProduct);
     if (validation) throw new Error(validation);
     if ((persistedProduct?.product_form && product.product_form !== persistedProduct.product_form)
       || (persistedProduct?.container_unit && product.container_unit !== persistedProduct.container_unit)
@@ -688,7 +709,12 @@ export default function ProductDetail() {
     if (!persistedProduct || persistedProduct.id !== id || !Number.isInteger(persistedProduct.pricing_version)) {
       throw new Error('Reload this Product before saving details.');
     }
-    const payload = nonpricingProductPayload(normalizedProductSetup(product, reiDraft, phiDraft, persistedProduct), persistedProduct, parentOwned);
+    const details = normalizedProductSetup(product, shownRei, shownPhi, persistedProduct);
+    if (clearsMaxRate) {
+      details.max_label_rate = null;
+      details.max_label_rate_unit = null;
+    }
+    const payload = nonpricingProductPayload(details, persistedProduct, parentOwned);
     const query = supabaseUntyped
       .from('products')
       .update(payload)
@@ -909,7 +935,7 @@ export default function ProductDetail() {
       try { openPricingReview(); } catch (error) { toast('error', sanitizeError(error)); }
       return;
     }
-    const setupError = productSetupValidationMessage(product, reiDraft, phiDraft, persistedProduct);
+    const setupError = productSetupValidationMessage(product, shownRei, shownPhi, persistedProduct);
     if (setupError) {
       setNameRequired(setupError === 'Enter a product name.');
       toast('error', setupError);
@@ -1706,6 +1732,11 @@ export default function ProductDetail() {
                     );
                   })()}
                 </div>
+                {clearedLabelFields.length > 0 && (
+                  <p className="mt-1 text-sm text-amber-900" role="status">
+                    Saving this replacement will clear {clearedLabelFields.join(', ')}.
+                  </p>
+                )}
                 {parentOwned && <ParentOwnedHint parentName={shownParent?.name} identity />}
                 {isNew && (
                   <p className="mt-1 text-xs text-secondary">
@@ -1746,11 +1777,12 @@ export default function ProductDetail() {
                   type="number"
                   min={0}
                   step={1}
-                  value={reiDraft}
+                  value={shownRei}
                   onChange={(e) => {
                     if (reloadRequired) return;
                     const value = e.target.value;
                     setReiDraft(value);
+                    setEditedIntervals((current) => ({ ...current, rei: true }));
                     const hours = /^\d+$/.test(value) ? Number(value) : null;
                     if (hours !== null) update('rei_not_applicable', false);
                     update('rei_hours', hours);
@@ -1783,11 +1815,12 @@ export default function ProductDetail() {
                   type="number"
                   min={0}
                   step={1}
-                  value={phiDraft}
+                  value={shownPhi}
                   onChange={(e) => {
                     if (reloadRequired) return;
                     const value = e.target.value;
                     setPhiDraft(value);
+                    setEditedIntervals((current) => ({ ...current, phi: true }));
                     const days = /^\d+$/.test(value) ? Number(value) : null;
                     if (days !== null) update('phi_not_applicable', false);
                     update('phi_days', days);
@@ -2165,7 +2198,7 @@ export default function ProductDetail() {
                 <dl>
                   <dt id="product-max-label-rate-label" className="text-sm font-medium text-secondary">Max Label Rate</dt>
                   <dd className="text-sm text-nav-dark" data-testid="product-max-label-rate" aria-labelledby="product-max-label-rate-label">
-                    {product.max_label_rate != null ? `${product.max_label_rate} ${product.max_label_rate_unit ?? ''}`.trim() : 'Not recorded'}
+                    {shownMaxRate != null ? `${shownMaxRate} ${product.max_label_rate_unit ?? ''}`.trim() : 'Not recorded'}
                   </dd>
                 </dl>
                 <p className="mt-1 text-xs text-secondary">

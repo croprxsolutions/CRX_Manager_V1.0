@@ -9,8 +9,9 @@ import {
   validatePricingWorkbookArchive,
 } from './productPricingWorkbook';
 import type { ProductParent } from './productParents';
+import { replacesEpaRegistration } from './epaRegistrationStatus';
 import { quoteLineChange } from './quoteNotes';
-import type { ProductRatePerAcre, UseTimingOption } from '../types';
+import type { ClearedProductLabelField, ProductRatePerAcre, UseTimingOption } from '../types';
 import type { Json } from '../types/supabase';
 import { addChemistryWorkbookSheets, parseChemistryWorkbook, type ParsedChemistryWorkbook, type SetupWorkbookChemistryExport } from './productSetupChemistryWorkbook';
 import type { BrandDocumentWorkspaceRow } from './brandDocuments';
@@ -49,6 +50,8 @@ const SETUP_EDITABLE_FIELDS = [
   'max_label_rate_unit', 'use_timings', 'notes', 'internal_notes', 'quoting_notes',
 ] as const;
 export type SetupField = (typeof SETUP_EDITABLE_FIELDS)[number];
+
+const LABEL_VALUE_FIELDS = new Set<SetupField>(['rei_hours', 'phi_days', 'max_label_rate']);
 
 const SETUP_HEADERS = [
   'product_id', 'setup_fingerprint', 'is_active', 'product_form', 'inventory_unit', 'unit_size',
@@ -143,7 +146,7 @@ export interface SetupChangeRow {
   setup_fingerprint: string;
   changes: Partial<Record<SetupField, SetupValue>>;
   /** Before and after as the preview shows them. */
-  display: Array<{ field: SetupField; before: string; after: string }>;
+  display: Array<{ field: SetupField; before: string; after: string; clearsLabelValue?: true }>;
   /** Set when the edit changes what a new quote line shows the customer (quoting note, else description). */
   quote_line?: { before: string; after: string };
 }
@@ -222,7 +225,15 @@ export async function saveProductRates(input: {
 
 export interface SetupSaveResult {
   changed_count: number;
-  rows: Array<{ product_id: string; product_name: string; pricing_version_before: number; pricing_version_after: number; fields: string[] }>;
+  rows: Array<{
+    product_id: string;
+    product_name: string;
+    pricing_version_before: number;
+    pricing_version_after: number;
+    fields: string[];
+    /** Older save receipts omit this list. */
+    cleared?: ClearedProductLabelField[];
+  }>;
 }
 
 export async function applyProductSetup(input: {
@@ -552,6 +563,56 @@ function setupEditRefusal(
   return null;
 }
 
+function compareSetupFields(
+  row: ParsedSetupWorkbook['setupRows'][number], product: SetupWorkbookProduct,
+  options: readonly UseTimingOption[], categories: readonly string[], parentName: string | undefined,
+) {
+  const changes: SetupChangeRow['changes'] = {};
+  const display: SetupChangeRow['display'] = [];
+  const problems: string[] = [];
+  const replacesEpa = replacesEpaRegistration(product.epa_registration, row.epa_registration);
+  const rate = row.max_label_rate.trim() || null;
+  const unit = row.max_label_rate_unit.trim() || null;
+  const editedRate = !sameDecimal(product.max_label_rate, rate) || (product.max_label_rate_unit?.trim() || null) !== unit;
+  if (replacesEpa && editedRate && (rate === null) !== (unit === null)) {
+    problems.push('Enter a maximum label rate with its unit when replacing an EPA number.');
+  }
+  for (const field of SETUP_EDITABLE_FIELDS) {
+    const rateField = field === 'max_label_rate' || field === 'max_label_rate_unit';
+    if (replacesEpa && rateField && (!editedRate || (rate === null && unit === null))) {
+      // The server clears both together. Show one row, including for a legacy unit without a rate.
+      const showClear = field === 'max_label_rate' ? product.max_label_rate != null
+        : product.max_label_rate == null && product.max_label_rate_unit != null;
+      if (showClear) display.push({ field, before: shown(field, product[field], options), after: '(blank)', clearsLabelValue: true });
+      continue;
+    }
+    const labelValue = replacesEpa && LABEL_VALUE_FIELDS.has(field);
+    const labelInput = labelValue || (replacesEpa && rateField);
+    const parsed = parseSetupValue(field, row[field], options);
+    if ('problem' in parsed) {
+      // An old value nobody edited is not this upload's problem.
+      if (labelInput || row[field].trim() !== String(setupCell(product, field, options)).trim()) problems.push(parsed.problem);
+      continue;
+    }
+    const before = shown(field, product[field], options);
+    const sameValue = sameSetupValue(field, product, parsed.value);
+    // A cell left as downloaded belongs to the old label: the server clears it, like the rate pair.
+    if (labelValue && (parsed.value === null || (sameValue && !rateField))) {
+      if (product[field] != null) display.push({ field, before, after: '(blank)', clearsLabelValue: true });
+      continue;
+    }
+    if (sameValue && (!labelInput || parsed.value === null)) continue;
+    const refusal = setupEditRefusal(field, parsed.value, row.setup_fingerprint === product.setup_fingerprint, parentName, categories);
+    if (refusal) {
+      problems.push(refusal);
+      continue;
+    }
+    changes[field] = parsed.value;
+    if (!sameValue) display.push({ field, before, after: shown(field, parsed.value, options) });
+  }
+  return { changes, display, problems };
+}
+
 /**
  * The Setup tab's preview: compares each uploaded row with the product as it is now. A row whose
  * values differ and whose download fingerprint no longer matches is stale (someone changed it since);
@@ -578,26 +639,7 @@ export function buildSetupPreview(
       preview.invalid.push({ product_id: row.product_id, product_name: row.product_name || row.product_id, problem: 'product not found' });
       continue;
     }
-    const changes: SetupChangeRow['changes'] = {};
-    const display: SetupChangeRow['display'] = [];
-    const problems: string[] = [];
-    for (const field of SETUP_EDITABLE_FIELDS) {
-      const parsed = parseSetupValue(field, row[field], options);
-      if ('problem' in parsed) {
-        // An old value nobody edited is not this upload's problem.
-        if (row[field].trim() !== String(setupCell(product, field, options)).trim()) problems.push(parsed.problem);
-        continue;
-      }
-      if (sameSetupValue(field, product, parsed.value)) continue;
-      const refusal = setupEditRefusal(field, parsed.value, row.setup_fingerprint === product.setup_fingerprint,
-        groupedParents.get(product.product_id), categories);
-      if (refusal) {
-        problems.push(refusal);
-        continue;
-      }
-      changes[field] = parsed.value;
-      display.push({ field, before: shown(field, product[field], options), after: shown(field, parsed.value, options) });
-    }
+    const { changes, display, problems } = compareSetupFields(row, product, options, categories, groupedParents.get(product.product_id));
     if (problems.length > 0) {
       preview.invalid.push({ product_id: product.product_id, product_name: product.product_name, problem: problems.join('; ') });
     } else if (display.length > 0 && row.setup_fingerprint !== product.setup_fingerprint) {

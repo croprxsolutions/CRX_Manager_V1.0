@@ -39,12 +39,13 @@ import {
   EPA_REQUEST_INTERVAL_MS,
   waitForEpaRequestSlot,
 } from '../lib/epaRequestThrottle';
+import { replacesEpaRegistration } from '../lib/epaRegistrationStatus';
 import { isEpaLookupResult } from '../lib/epaLookupClient';
 import { getProductParents } from '../lib/productParents';
 import { Sentry } from '../lib/sentry';
 import type { EpaLookupResult, LabelCoverageReport } from '../types';
 
-const CACHE_KEY = 'crx-label-data-quality-run-v1';
+const CACHE_KEY = 'crx-label-data-quality-run-v2';
 
 type DisplayFindingType = EpaDataQualityFindingType | 'OK';
 type FindingFilter = DisplayFindingType | 'ALL';
@@ -202,6 +203,7 @@ function isCachedRun(value: unknown): value is CachedRun {
       && typeof product.product_name === 'string'
       && typeof product.epa_registration === 'string'
       && (product.epaRegistrationDb === undefined
+        || (product.epaRegistrationDb === null && product.epa_registration === '')
         || (typeof product.epaRegistrationDb === 'string'
           && product.epaRegistrationDb.trim() === product.epa_registration))
       && typeof product.is_rup === 'boolean'
@@ -331,6 +333,24 @@ function signalWordForRow(row: QualityRow): 'Danger' | 'Warning' | 'Caution' | n
   return row.epa?.found ? trustedAvailableSignalWord(row.findings) : null;
 }
 
+async function saveVerifiedEpaRegistration(product: EpaDataQualityProduct, registrationNumber: string): Promise<boolean> {
+  const expectedRegistration = product.epaRegistrationDb ?? (product.epa_registration || null);
+  const query = supabase
+    .from('products')
+    .update({ epa_registration: registrationNumber, signal_word: null })
+    .eq('id', product.id);
+  const mutation = await (expectedRegistration === null
+    ? query.is('epa_registration', null)
+    : query.eq('epa_registration', expectedRegistration)).select('id');
+  if (!mutation.error && mutation.data?.length === 0) {
+    // Read the same EPA value the optimistic save matched. A missing or unreadable row is a save failure.
+    const current = await supabase.from('products').select('epa_registration').eq('id', product.id).maybeSingle();
+    if (!current.error && current.data && current.data.epa_registration !== expectedRegistration) return false;
+  }
+  checkMutationResult(mutation, 'EPA registration update');
+  return true;
+}
+
 function CoverageStat({ label, value, total }: { label: string; value: number; total: number }) {
   const percentage = total > 0 ? Math.round((value / total) * 100) : 0;
   return (
@@ -368,7 +388,7 @@ export default function LabelDataQuality() {
   const cancelRequestedRef = useRef(false);
   const runSequenceRef = useRef(0);
 
-  const loadProducts = useCallback(async () => {
+  const loadProducts = useCallback(async (showError = true) => {
     setProductsLoading(true);
     try {
       // Every matching product, page by page (Goal 4): one read stops silently at 1000 rows.
@@ -401,7 +421,7 @@ export default function LabelDataQuality() {
           id: product.id,
           product_name: product.product_name,
           epa_registration: registration,
-          epaRegistrationDb: product.epa_registration ?? '',
+          epaRegistrationDb: product.epa_registration,
           is_rup: product.is_rup,
           signal_word: product.signal_word,
           category: product.category,
@@ -413,7 +433,7 @@ export default function LabelDataQuality() {
           id: product.id,
           product_name: product.product_name,
           epa_registration: '',
-          epaRegistrationDb: '',
+          epaRegistrationDb: product.epa_registration,
           is_rup: product.is_rup,
           signal_word: product.signal_word,
           category: product.category,
@@ -425,13 +445,13 @@ export default function LabelDataQuality() {
       Sentry.captureException(error instanceof Error ? error : new Error(errorMessage(error)), {
         tags: { page: 'label_data_quality', action: 'load_products' },
       });
-      toast('error', `Products failed to load: ${errorMessage(error)}`);
+      if (showError) toast('error', `Products failed to load: ${errorMessage(error)}`);
     } finally {
       setProductsLoading(false);
     }
   }, [toast]);
 
-  const loadCoverage = useCallback(async () => {
+  const loadCoverage = useCallback(async (showError = true) => {
     setCoverageLoading(true);
     try {
       const { data, error } = await supabaseUntyped.rpc('get_label_coverage_report');
@@ -441,7 +461,7 @@ export default function LabelDataQuality() {
       Sentry.captureException(error instanceof Error ? error : new Error(errorMessage(error)), {
         tags: { page: 'label_data_quality', action: 'load_coverage' },
       });
-      toast('error', `Coverage report failed: ${errorMessage(error)}`);
+      if (showError) toast('error', `Coverage report failed: ${errorMessage(error)}`);
     } finally {
       setCoverageLoading(false);
     }
@@ -818,12 +838,18 @@ export default function LabelDataQuality() {
 
     updateEditor(row.id, { saving: true, error: null });
     try {
-      const mutation = await supabase
-        .from('products')
-        .update({ epa_registration: registrationNumber, signal_word: null })
-        .eq('id', row.product.id)
-        .select('id');
-      checkMutationResult(mutation, 'update_product_epa_registration');
+      if (!(await saveVerifiedEpaRegistration(row.product, registrationNumber))) {
+        setProducts((current) => current.filter((product) => product.id !== row.id));
+        setRows((current) => {
+          const next = current.filter((item) => item.id !== row.id);
+          if (lastChecked) writeCachedRun(next, lastChecked);
+          return next;
+        });
+        updateEditor(row.id, EMPTY_EDITOR);
+        toast('error', 'This product changed while you were reviewing it. Run the EPA check again before making another correction.');
+        await Promise.allSettled([loadProducts(false), loadCoverage(false)]);
+        return;
+      }
 
       const hadRegistration = row.product.epa_registration.trim().length > 0;
       void logActivity({
@@ -867,6 +893,7 @@ export default function LabelDataQuality() {
         return next;
       });
       toast('success', `${row.product.product_name} now uses verified EPA registration ${registrationNumber}.`);
+      void loadCoverage();
     } catch (error) {
       Sentry.captureException(error instanceof Error ? error : new Error(errorMessage(error)), {
         tags: { page: 'label_data_quality', action: 'save_registration' },
@@ -876,7 +903,7 @@ export default function LabelDataQuality() {
     } finally {
       updateEditor(row.id, { saving: false });
     }
-  }, [editors, lastChecked, parentNames, profile?.id, running, toast, updateEditor]);
+  }, [editors, lastChecked, loadCoverage, loadProducts, parentNames, profile?.id, running, toast, updateEditor]);
 
   const filteredRows = useMemo(() => (
     filter === 'ALL' ? allRows : allRows.filter((row) => findingTypes(row).includes(filter))
@@ -1001,6 +1028,11 @@ export default function LabelDataQuality() {
                 <span className="font-semibold">Verified EPA product:</span> {verified.productname}
                 {' · '}{verified.productStatus ?? 'Status not provided'}
               </div>
+            )}
+            {canSave && replacesEpaRegistration(row.product.epa_registration, normalizedInput) && (
+              <p className="text-xs text-amber-900" role="status">
+                Saving this replacement will clear the product’s REI hours, PHI days, and maximum label rate and unit.
+              </p>
             )}
             {editor.error && <p className="text-xs text-red-700">{editor.error}</p>}
           </div>

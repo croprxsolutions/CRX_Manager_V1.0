@@ -14,8 +14,8 @@ export interface EditableColumn<T> {
   render?: (row: T) => ReactNode;
   sortable?: boolean;
   className?: string;
-  /** Enable inline editing for this column */
-  editable?: boolean;
+  /** Enable inline editing for this column, optionally per row. */
+  editable?: boolean | ((row: T) => boolean);
   /** Input type when editing */
   editType?: 'text' | 'number' | 'decimal' | 'select' | 'toggle';
   /** Options for select type: { value, label } */
@@ -535,7 +535,7 @@ export default function EditableDataTable<T extends Record<string, any>>({
                   >
                     {columns.map((col) => (
                       <td key={col.key} className={`px-4 py-2 ${col.className || ''}`}>
-                        {editMode && col.editable
+                        {editMode && (typeof col.editable === 'function' ? col.editable(row) : col.editable)
                           ? renderEditCell(row, col)
                           : col.render
                             ? col.render(row)

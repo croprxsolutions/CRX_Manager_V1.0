@@ -244,7 +244,12 @@ export interface CommitLabelDraftResult {
   decision: 'accepted' | 'edited' | 'rejected';
   applied: string[];
   skipped: string[];
+  // Receipts created before EPA replacement reporting omit these fields.
+  cleared?: ClearedProductLabelField[];
+  skip_reasons?: Record<string, string>;
 }
+
+export type ClearedProductLabelField = 'rei_hours' | 'phi_days' | 'max_label_rate';
 
 export interface CostHistory {
   id: string;

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +10,7 @@ vi.mock('../../lib/productParents', async (importOriginal) => ({
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
+import ParentIdentityModal from './ParentIdentityModal';
 import ProductParentPanel from './ProductParentPanel';
 import type { ProductParent } from '../../lib/productParents';
 
@@ -25,6 +26,21 @@ const show = (isAdmin = true) => render(
 );
 
 beforeEach(() => { mockSource.mockReset(); });
+
+describe('EPA number correction', () => {
+  it.each([
+    ['100-123', '100-124', true],
+    [null, '100-124', false],
+    ['100-123', '', false],
+    ['100- 123', '100-123', false],
+    ['100-123-a', '100-124', false],
+  ])('shows the clearing warning for %s to %s only for a replacement', (before, after, warns) => {
+    render(<ParentIdentityModal parent={{ ...parent, generic_epa_registration: before }} profileId="u1"
+      onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('EPA number'), { target: { value: after } });
+    expect(Boolean(screen.queryByText(/Sizes with a blank or placeholder EPA number keep their values/))).toBe(warns);
+  });
+});
 
 describe('RT-4a: rate in use on the Parent panel', () => {
   it('shows the old rate and offers the switch to an admin', async () => {

@@ -108,6 +108,78 @@ describe('setup workbook', () => {
     expect(preview.changes[0].display).toContainEqual({ field: 'is_rup', before: 'yes', after: 'no' });
   });
 
+  it('shows missing or unchanged label values clearing and sends only new label values', async () => {
+    const exp = exported([product()]);
+    const parsed = await roundTrip(exp, (wb) => {
+      setCell(wb, 'Setup', 'epa_registration', '524-476');
+      setCell(wb, 'Setup', 'rei_hours', '');
+      setCell(wb, 'Setup', 'phi_days', '');
+    });
+    const preview = buildSetupPreview(parsed.setupRows, exp, OPTIONS, CATEGORIES, NONE);
+    expect(preview.invalid).toEqual([]);
+    expect(preview.changes[0].changes).toEqual({
+      epa_registration: '524-476',
+    });
+    expect(preview.changes[0].display.filter((entry) => entry.clearsLabelValue).map((entry) => entry.field))
+      .toEqual(['rei_hours', 'phi_days', 'max_label_rate']);
+
+    const [row] = parsed.setupRows;
+    const unchanged = buildSetupPreview([{ ...row, rei_hours: '12', phi_days: '60' }], exp, OPTIONS, CATEGORIES, NONE);
+    expect(unchanged.changes[0].changes).toEqual({ epa_registration: '524-476' });
+    expect(unchanged.changes[0].display.filter((entry) => entry.clearsLabelValue).map((entry) => entry.field))
+      .toEqual(['rei_hours', 'phi_days', 'max_label_rate']);
+    const withIntervals = buildSetupPreview([{ ...row, rei_hours: '24', phi_days: '30' }], exp, OPTIONS, CATEGORIES, NONE);
+    expect(withIntervals.changes[0].changes).toMatchObject({ rei_hours: 24, phi_days: 30 });
+    const editedRate = buildSetupPreview([{ ...row, max_label_rate_unit: 'pt' }], exp, OPTIONS, CATEGORIES, NONE);
+    expect(editedRate.changes[0].changes).toMatchObject({ max_label_rate: '32', max_label_rate_unit: 'pt' });
+    const editedAmount = buildSetupPreview([{ ...row, max_label_rate: '40' }], exp, OPTIONS, CATEGORIES, NONE);
+    expect(editedAmount.changes[0].changes).toMatchObject({ max_label_rate: '40', max_label_rate_unit: 'oz' });
+    const withNoRate = buildSetupPreview([{ ...row, max_label_rate: '', max_label_rate_unit: '' }], exp, OPTIONS, CATEGORIES, NONE);
+    expect(withNoRate.changes[0].display.filter((entry) => entry.field.startsWith('max_label_rate')))
+      .toEqual([{ field: 'max_label_rate', before: '32', after: '(blank)', clearsLabelValue: true }]);
+
+    const unitOnly = buildSetupPreview([{ ...row, max_label_rate: '' }], exp, OPTIONS, CATEGORIES, NONE);
+    expect(unitOnly.changes).toEqual([]);
+    expect(unitOnly.invalid[0].problem).toContain('Enter a maximum label rate with its unit');
+    const rateOnly = buildSetupPreview([{ ...row, max_label_rate_unit: '' }], exp, OPTIONS, CATEGORIES, NONE);
+    expect(rateOnly.changes).toEqual([]);
+    expect(rateOnly.invalid[0].problem).toContain('Enter a maximum label rate with its unit');
+  });
+
+  it.each(['32', null])('omits an unedited legacy unit when replacing EPA with an old rate of %s', async (rate) => {
+    const exp = exported([product({ max_label_rate: rate, max_label_rate_unit: 'legacy unit' })]);
+    const parsed = await roundTrip(exp, (wb) => setCell(wb, 'Setup', 'epa_registration', '524-476'));
+    const preview = buildSetupPreview(parsed.setupRows, exp, OPTIONS, CATEGORIES, NONE);
+    expect(preview.invalid).toEqual([]);
+    expect(preview.changes[0].changes).not.toHaveProperty('max_label_rate');
+    expect(preview.changes[0].changes).not.toHaveProperty('max_label_rate_unit');
+    expect(preview.changes[0].display.filter((entry) => entry.field.startsWith('max_label_rate')))
+      .toEqual([expect.objectContaining({ field: rate === null ? 'max_label_rate_unit' : 'max_label_rate', clearsLabelValue: true })]);
+  });
+
+  it('lists only populated label fields clearing on EPA replacement', async () => {
+    const exp = exported([product({ rei_hours: 0, phi_days: null, max_label_rate: null, max_label_rate_unit: null })]);
+    const parsed = await roundTrip(exp, (wb) => {
+      setCell(wb, 'Setup', 'epa_registration', '524-476');
+      setCell(wb, 'Setup', 'rei_hours', '');
+    });
+    const preview = buildSetupPreview(parsed.setupRows, exp, OPTIONS, CATEGORIES, NONE);
+    expect(preview.changes[0].display.filter((entry) => entry.clearsLabelValue).map((entry) => entry.field))
+      .toEqual(['rei_hours']);
+  });
+
+  it.each([
+    [null, '524-475'],
+    ['524-475', ''],
+    ['524 - 475', '524-475'],
+    ['524-475-a', '524-476'],
+  ])('does not mark omitted label values for clearing when EPA goes from %s to %s', async (before, after) => {
+    const exp = exported([product({ epa_registration: before })]);
+    const parsed = await roundTrip(exp, (wb) => setCell(wb, 'Setup', 'epa_registration', after));
+    const preview = buildSetupPreview(parsed.setupRows, exp, OPTIONS, CATEGORIES, NONE);
+    expect(preview.changes[0].display.some((entry) => entry.clearsLabelValue)).toBe(false);
+  });
+
   it('marks only the rows that change what a new quote line shows', async () => {
     const id = (n: number) => `${n}${n}${n}${n}${n}${n}${n}${n}-${n}${n}${n}${n}-4${n}${n}${n}-8${n}${n}${n}-${String(n).repeat(12)}`;
     const exp = exported([

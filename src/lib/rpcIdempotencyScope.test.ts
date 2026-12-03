@@ -228,6 +228,10 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   create_direct_order_with_credit_notice: ['create_direct_order'],
   send_direct_order_credit_notice: ['create_direct_order'],
   _guard_idempotency_key_insert: ['allocate_payment'],
+  // Bodies renamed behind their public receipt wrappers (WP-PM-10, KI-10 batch 4d) keep the public
+  // RPC's operation so a retry through either layer finds the same receipt; 20270415130000 re-emits them.
+  _apply_product_setup_update: ['apply_product_setup'],
+  _commit_label_draft_replay_impl_20261015: ['commit_label_draft'],
   // Direct EXECUTE is revoked (live 2026-09-05: proacl `postgres=X/postgres`;
   // anon and authenticated both false, while the public create_quick_delivery
   // wrapper carries authenticated + service_role). Migration 20260803010917

@@ -311,6 +311,10 @@ Two more consequences worth knowing before you carve a column out:
   from `authenticated` does not reach it. That is what keeps the money engine working — and equally,
   it means a SECDEF function is a live bypass of the carve-out unless it gates internally.
 
+### Replacing a product's EPA number clears label values only when the writer omits them
+
+A writer whose UPDATE lists `rei_hours`, `phi_days` or `max_label_rate` (even `SET x = x`) is treated as supplying them, so the replacement trigger will not clear them. Send them only when they are new values for the new label.
+
 ---
 
 ## A green CodeRabbit check does not mean a review happened (2026-08-17)

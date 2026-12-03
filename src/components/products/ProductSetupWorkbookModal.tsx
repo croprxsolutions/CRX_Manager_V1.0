@@ -7,6 +7,7 @@ import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { hasRpcCode, RpcErrorCodes, sanitizeError } from '../../lib/db';
 import { formatExactUSD } from '../../lib/money';
 import { getProductParents, previewParentRates, setParentRates, type ParentRatePreview } from '../../lib/productParents';
+import { PRODUCT_LABEL_FIELD_NAMES } from '../../lib/epaRegistrationStatus';
 import { listProductCategories } from '../../lib/productSetup';
 import { listProductUseTimingOptions } from '../../lib/productUseTimings';
 import {
@@ -29,6 +30,7 @@ import {
   type RatePreviewRow,
   type RateUploadRow,
   type SetupPreview,
+  type SetupSaveResult,
 } from '../../lib/productSetupWorkbook';
 import { loadSetupWorkbookChemistry } from '../../lib/productSetupChemistry';
 import { readBrandDocumentWorkspace } from '../../lib/brandDocuments';
@@ -130,7 +132,7 @@ function ParentRatesTabPreview({ rows, previews, saved, busy, blocked, onConfirm
 }
 
 function SetupTabPreview({ setup, saved, busy, blocked, onConfirm }: {
-  setup: SetupPreview; saved: string[] | null; busy: boolean; blocked: boolean; onConfirm: () => void;
+  setup: SetupPreview; saved: SetupSaveResult['rows'] | null; busy: boolean; blocked: boolean; onConfirm: () => void;
 }) {
   const [onlyQuoteLines, setOnlyQuoteLines] = useState(false);
   const quoteLineCount = setup.changes.filter((row) => row.quote_line).length;
@@ -153,6 +155,9 @@ function SetupTabPreview({ setup, saved, busy, blocked, onConfirm }: {
       {(setup.stale.length > 0 || setup.invalid.length > 0) && (
         <p className="text-red-700">Fix these rows, or download a fresh workbook, before saving this tab.</p>
       )}
+      {rows.some((row) => row.display.some((d) => d.clearsLabelValue)) && (
+        <p className="text-amber-900">A new EPA number clears the old label's values left as downloaded. If the new label has the same value, enter it again after this save.</p>
+      )}
       {setup.changes.length > 0 && (
         <div className="max-h-64 overflow-auto">
           <table className="w-full text-left">
@@ -160,7 +165,14 @@ function SetupTabPreview({ setup, saved, busy, blocked, onConfirm }: {
             <tbody>
               {rows.flatMap((row) => [
                 ...row.display.map((d) => (
-                  <tr key={`${row.product_id}-${d.field}`}><td>{row.product_name}</td><td>{d.field}</td><td>{d.before}</td><td className="font-medium text-nav-dark">{d.after}</td></tr>
+                  <tr key={`${row.product_id}-${d.field}`}>
+                    <td>{row.product_name}</td><td>{d.field}</td><td>{d.before}</td>
+                    <td className="font-medium text-nav-dark">
+                      {d.clearsLabelValue
+                        ? <span className="text-amber-900">Will be cleared{d.field === 'max_label_rate' ? ' along with its unit' : ''}</span>
+                        : d.after}
+                    </td>
+                  </tr>
                 )),
                 ...(row.quote_line ? [
                   <tr key={`${row.product_id}-quote-line`} className="bg-amber-50">
@@ -174,7 +186,12 @@ function SetupTabPreview({ setup, saved, busy, blocked, onConfirm }: {
         </div>
       )}
       {saved
-        ? <p className="text-green-700">Saved: {saved.join(', ')}</p>
+        ? <div className="text-green-700" role="status">
+            <p>Saved: {saved.map((row) => row.product_name).join(', ')}</p>
+            {saved.filter((row) => row.cleared?.length).map((row) => (
+              <p key={row.product_id}>{row.product_name}: Cleared {row.cleared?.map((field) => PRODUCT_LABEL_FIELD_NAMES[field]).join(', ')}.</p>
+            ))}
+          </div>
         : <Button onClick={onConfirm} loading={busy} disabled={blocked}>
           {quoteLineCount > 0 ? `Confirm Setup tab (${plural(quoteLineCount)} change what customers see)` : 'Confirm Setup tab'}
         </Button>}
@@ -249,7 +266,7 @@ function tabStates(
 
 interface SetupWorkbookDialogProps {
   open: boolean; profileId: string; busy: boolean; parentBusy: boolean; onClose: () => void; onSaved: () => void; fileRef: React.RefObject<HTMLInputElement | null>;
-  download: () => void; upload: (file: File) => void; setup: SetupPreview | null; setupSaved: string[] | null;
+  download: () => void; upload: (file: File) => void; setup: SetupPreview | null; setupSaved: SetupSaveResult['rows'] | null;
   setupBlocked: boolean; confirmSetup: () => void; rates: { rows: RateUploadRow[]; preview: RatePreview | null } | null;
   rateChanges: RatePreviewRow[]; rateProblems: RatePreviewRow[]; ratesSaved: number | null; ratesBlocked: boolean;
   confirmRates: () => void; retryRatesPreview: () => void;
@@ -438,7 +455,7 @@ export default function ProductSetupWorkbookModal({ open, profileId, onClose, on
   const [busy, setBusy] = useState(false);
   const [setup, setSetup] = useState<SetupPreview | null>(null);
   const [rates, setRates] = useState<RatesState>(null);
-  const [setupSaved, setSetupSaved] = useState<string[] | null>(null);
+  const [setupSaved, setSetupSaved] = useState<SetupSaveResult['rows'] | null>(null);
   const [ratesSaved, setRatesSaved] = useState<number | null>(null);
   const [parentRates, setParentRatesState] = useState<{ rows: ParentRateUploadRow[]; previews: ParentRatePreview[] | null } | null>(null);
   const [parentRatesSaved, setParentRatesSaved] = useState<number | null>(null);
@@ -569,7 +586,7 @@ export default function ProductSetupWorkbookModal({ open, profileId, onClose, on
       if (generation !== chemistryGenerationRef.current) return;
       setupKey.resetKey();
       onSaved();
-      setSetupSaved(saved.rows.map((row) => row.product_name));
+      setSetupSaved(saved.rows);
       toast('success', `Saved setup changes to ${saved.changed_count} products`);
       // The old parent previews are stale now; drop them first so a failed re-read cannot leave them confirmable.
       if (parentRates && parentRatesSaved == null && !keepParentRatesRetry) setParentRatesState({ rows: parentRates.rows, previews: null });

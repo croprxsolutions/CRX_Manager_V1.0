@@ -16,6 +16,7 @@ import {
   getRegistrations,
   normalizeEpaRegistration,
   registrationCheck,
+  replacesEpaRegistration,
   useCancelledRegistrations,
   useStickyCancellations,
   type BrandListState,
@@ -43,6 +44,19 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) 
 
 const cancelledRow = (n: string, on: string | null = null) => ({ epa_registration: n, registration_status: 'cancelled', cancelled_on: on });
 const reply = (rows: unknown[]) => ({ data: rows, error: null });
+
+describe('replacesEpaRegistration', () => {
+  it.each([
+    [' 100- 123 ', '100-123', false],
+    [' 100-123-a ', '100-123-A', false],
+    ['100-123-A', '100-124', false],
+    ['100-0123', '100-124', false],
+    ['100-123', 'placeholder', false],
+    [' 100- 123 ', '100-124-5905', true],
+  ])('classifies %s to %s as replacement = %s', (before, after, expected) => {
+    expect(replacesEpaRegistration(before, after)).toBe(expected);
+  });
+});
 
 describe('getCancelledRegistrations', () => {
   beforeEach(() => mockRpc.mockReset());

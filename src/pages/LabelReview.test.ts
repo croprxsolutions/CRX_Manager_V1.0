@@ -9,8 +9,27 @@
  * - draftToEditState conversion
  */
 
-import { describe, it, expect } from 'vitest';
+import { createElement } from 'react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, it, expect, vi } from 'vitest';
 import type { ProductLabelDraft, LabelDraftStatus, LabelDraftConfidence } from '../types';
+import LabelReview from './LabelReview';
+
+const mocks = vi.hoisted(() => ({
+  from: vi.fn(),
+  rpc: vi.fn(),
+  toast: vi.fn(),
+  logActivity: vi.fn(),
+}));
+
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'admin' } }) }));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock('../lib/activityLogger', () => ({ logActivity: mocks.logActivity }));
+vi.mock('../lib/db', () => ({
+  supabaseUntyped: { from: mocks.from, rpc: mocks.rpc },
+  assertRpcResult: (data: unknown) => data,
+}));
 
 // ─── Helpers copied / re-exported for testing ───────────────────────────────
 // These are pure functions we can test without mounting the component.
@@ -107,6 +126,53 @@ function makeDraft(overrides: Partial<ProductLabelDraft> = {}): ProductLabelDraf
     ...overrides,
   };
 }
+
+describe('Label Review EPA replacement', () => {
+  it.each(['62719-499', null])('reports what the save cleared when the draft showed EPA %s', async (savedEpa) => {
+    const draft = makeDraft({
+      rei_hours: null,
+      phi_days: null,
+      max_label_rate_unit: null,
+      product: {
+        id: 'prod-1', product_name: 'Test product', sku: 'TEST', vendor: 'Test supplier',
+        signal_word: 'Warning', rei_hours: 12, phi_days: 7, epa_registration: savedEpa,
+        max_label_rate: 2, max_label_rate_unit: 'oz',
+      },
+    });
+    mocks.rpc.mockClear().mockResolvedValue({
+      data: {
+        draft_id: draft.id, product_id: draft.product_id, decision: 'accepted',
+        applied: ['epa_registration'], skipped: ['max_label_rate'],
+        skip_reasons: { max_label_rate: 'Enter a maximum label rate and its unit together.' },
+        cleared: ['rei_hours', 'phi_days', 'max_label_rate'],
+      },
+      error: null,
+    });
+    mocks.from.mockImplementation((table: string) => ({
+      select: () => ({ order: async () => ({ data: table === 'product_label_drafts' ? [draft] : [], error: null }) }),
+    }));
+
+    render(createElement(MemoryRouter, {}, createElement(LabelReview)));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Force overwrite/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Accept as drafted' }));
+
+    if (savedEpa) {
+      const confirmation = screen.getByRole('dialog', { name: 'Some fields already have values' });
+      expect(within(confirmation).getByText(/will clear existing REI hours, PHI days, and the maximum label rate/)).toBeVisible();
+      expect(mocks.rpc).not.toHaveBeenCalled();
+      fireEvent.click(within(confirmation).getByRole('button', { name: 'Overwrite existing' }));
+    } else {
+      // The server can see an EPA replacement even when the loaded draft showed an empty number.
+      expect(screen.queryByText(/will clear existing REI hours/)).not.toBeInTheDocument();
+    }
+    expect(mocks.rpc).toHaveBeenCalledWith('commit_label_draft', expect.objectContaining({
+      p_decision: 'accepted', p_force_overwrite: true,
+    }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success',
+      expect.stringContaining('Cleared REI hours, PHI days, maximum label rate and unit. Enter a maximum label rate and its unit together.')));
+  });
+});
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 

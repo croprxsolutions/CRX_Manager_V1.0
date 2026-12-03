@@ -4,6 +4,7 @@ import Input from '../ui/Input';
 import Modal from '../ui/Modal';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { replacesEpaRegistration } from '../../lib/epaRegistrationStatus';
 import { hasRpcCode, RpcErrorCodes, sanitizeError } from '../../lib/db';
 import {
   correctParentIdentity, previewIdentityCorrection,
@@ -107,6 +108,13 @@ export default function ParentIdentityModal({ parent, profileId, onClose, onSave
             onChange={(event) => setValues((current) => ({ ...current, [key]: event.target.value }))} />
         ))}
         <p className="text-xs text-secondary">A new EPA number applies to every size and to jobs not sprayed yet. Old invoices, sprayed jobs and restricted-use records keep the number saved on them.</p>
+        {('generic_epa_registration' in changes && (previewed
+          ? previewed.sizes.some((size) => replacesEpaRegistration(size.epa_registration, values.generic_epa_registration))
+          : replacesEpaRegistration(parent.generic_epa_registration, values.generic_epa_registration))) && (
+          <p className="text-sm text-secondary" role="status">
+            Replacing a size’s EPA number clears its REI hours, PHI days, and maximum label rate and unit. Sizes with a blank or placeholder EPA number keep their values.
+          </p>
+        )}
         <ReasonField id="parent-identity-reason" label="Reason" value={reason} onChange={setReason} />
         <ReasonField id="parent-identity-evidence" label="Evidence (what shows it)" value={evidence} onChange={setEvidence} />
         {previewed && (

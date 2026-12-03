@@ -1,4 +1,4 @@
-import { useState, useRef, type FormEvent } from 'react';
+import { useState, useRef, useMemo, type FormEvent } from 'react';
 import { Search } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
@@ -23,6 +23,7 @@ export default function LotTrace() {
   const { toast } = useToast();
   const [lotNumber, setLotNumber] = useState('');
   const [rows, setRows] = useState<LotApplicationTraceRow[]>([]);
+  const applicationCount = useMemo(() => new Set(rows.map((row) => row.application_record_id)).size, [rows]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [searchedLot, setSearchedLot] = useState('');
@@ -168,9 +169,9 @@ export default function LotTrace() {
       ) : searched ? (
         <Card padding={false}>
           <div className="p-5">
-            {rows.length > 0 && (
+            {applicationCount > 0 && (
               <p className="mb-3 text-sm text-secondary">
-                {rows.length} application{rows.length !== 1 ? 's' : ''} used lot{' '}
+                {applicationCount} application{applicationCount !== 1 ? 's' : ''} used lot{' '}
                 <span className="font-mono text-nav-dark">{searchedLot}</span>.
               </p>
             )}

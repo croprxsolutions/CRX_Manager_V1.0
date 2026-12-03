@@ -197,6 +197,36 @@ describe('InventoryPage Product identity writers', () => {
     }
   });
 
+  it('makes thresholds read-only until a product has inventory and saves the real row', async () => {
+    const updateQuery = query([{ id: 'inventory-a' }]);
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'inventory') return updateQuery;
+      return query(table === 'products' ? siblings : []);
+    });
+    mocks.rpc.mockImplementation(async (name: string) => ({
+      data: name === 'get_inventory_position' ? [
+        inventoryPosition(),
+        inventoryPosition({ inventory_id: null, product_id: 'product-b', product_name: 'Product B', quantity_on_order: 10 }),
+      ] : [],
+      error: null,
+    }));
+    renderInventoryAt('/inventory');
+
+    expect(await screen.findAllByText('Use Add Inventory')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    const thresholdInputs = screen.getAllByRole('spinbutton');
+    expect(thresholdInputs).toHaveLength(2);
+    expect(screen.queryByRole('spinbutton', { name: /Product B/ })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Reorder point for Product A' }), { target: { value: '12' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minimum stock for Product A' }), { target: { value: '4' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save (1)' }));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Updated 1 inventory item(s)'));
+    expect(updateQuery.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reorder_point: 12, min_stock_level: 4 }));
+    expect(updateQuery.eq).toHaveBeenCalledWith('id', 'inventory-a');
+  });
+
   it('distinguishes siblings and sends exact UUID B to manual_inventory_add', async () => {
     render(<MemoryRouter><InventoryPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: /add inventory/i }));

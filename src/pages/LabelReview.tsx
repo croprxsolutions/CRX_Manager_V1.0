@@ -38,6 +38,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { logActivity } from '../lib/activityLogger';
 import { usePageMeta } from '../hooks/usePageMeta';
 import { unitOptionsForForm, isKnownUnit } from '../lib/units';
+import { PRODUCT_LABEL_FIELD_NAMES, replacesEpaRegistration, validEpaRegistration } from '../lib/epaRegistrationStatus';
 import type {
   ProductLabelDraft,
   LabelCoverageReport,
@@ -86,6 +87,24 @@ function errMessage(err: unknown): string {
 }
 
 type LabelFieldKey = 'signal_word' | 'rei_hours' | 'phi_days' | 'epa_registration' | 'max_label_rate';
+
+function describeLabelDraftSave(result: CommitLabelDraftResult) {
+  const cleared = (result.cleared ?? []).map((field) => PRODUCT_LABEL_FIELD_NAMES[field]);
+  const skipReasons = [...new Set(Object.values(result.skip_reasons ?? {}))];
+  const details = [
+    result.applied.length ? `Applied ${result.applied.join(', ')}.` : '',
+    result.skipped.length ? `Skipped ${result.skipped.join(', ')}.` : '',
+    cleared.length ? `Cleared ${cleared.join(', ')}.` : '',
+    ...skipReasons,
+  ].filter(Boolean).join(' ');
+  const skipped = result.skipped.length ? ` (${result.skipped.length} field(s) skipped)` : '';
+  const message = [
+    `Draft ${result.decision}${skipped}.`,
+    cleared.length ? `Cleared ${cleared.join(', ')}.` : '',
+    ...skipReasons,
+  ].filter(Boolean).join(' ');
+  return { details, message };
+}
 
 // ─── Edit modal state ────────────────────────────────────────────────────────
 
@@ -198,6 +217,7 @@ export default function LabelReview() {
     draftId: string;
     decision: 'accepted' | 'edited';
     editState: EditState | null;
+    replacesEpa: boolean;
   } | null>(null);
 
   const commitKey = useIdempotencyKey('commit_label_draft', profile?.id ?? '');
@@ -259,7 +279,7 @@ export default function LabelReview() {
     if (es.signal_word && p.signal_word)         conflicts.push('signal_word');
     if (es.rei_hours && p.rei_hours != null)     conflicts.push('rei_hours');
     if (es.phi_days && p.phi_days != null)       conflicts.push('phi_days');
-    if (es.epa_registration && p.epa_registration) conflicts.push('epa_registration');
+    if (es.epa_registration && validEpaRegistration(p.epa_registration)) conflicts.push('epa_registration');
     if (es.max_label_rate && p.max_label_rate != null) conflicts.push('max_label_rate');
     return conflicts;
   }
@@ -293,21 +313,17 @@ export default function LabelReview() {
       const { data, error } = await supabaseUntyped.rpc('commit_label_draft', params);
       if (error) throw error;
       const result = assertRpcResult<CommitLabelDraftResult>(data, 'commit_label_draft');
+      const { details, message } = describeLabelDraftSave(result);
 
-      await logActivity({
+      toast('success', message);
+      void logActivity({
         event:       `label_draft_${decision}`,
-        description: `Label draft ${draftId} ${decision} for product ${result.product_id}` +
-          (result.applied.length ? `; applied: ${result.applied.join(', ')}` : '') +
-          (result.skipped.length ? `; skipped (non-empty): ${result.skipped.join(', ')}` : ''),
+        description: `Label draft ${draftId} ${decision} for product ${result.product_id}. ${details}`.trim(),
         performedBy: profile.id,
         entityType:  'product',
         entityId:    result.product_id,
       });
 
-      const skippedMsg = result.skipped.length
-        ? ` (${result.skipped.length} field(s) skipped — already filled)`
-        : '';
-      toast('success', `Draft ${decision}${skippedMsg}`);
       commitKey.resetKey();
       setEditDraft(null);
       setEditState(null);
@@ -359,9 +375,14 @@ export default function LabelReview() {
         : decision;
 
     const conflicts = detectOverwrittenFields(editDraft, editState);
-    if (conflicts.length > 0 && !forceOverwrite) {
-      // Show confirm modal instead of proceeding
-      setOverwriteConfirmPending({ draftId: editDraft.id, decision: effective, editState });
+    const replacesEpa = replacesEpaRegistration(editDraft.product?.epa_registration, editState.epa_registration);
+    if (replacesEpa || (conflicts.length > 0 && !forceOverwrite)) {
+      setOverwriteConfirmPending({
+        draftId: editDraft.id,
+        decision: effective,
+        editState: effective === 'edited' ? editState : null,
+        replacesEpa,
+      });
       return;
     }
     void commitDraft(editDraft.id, effective, effective === 'edited' ? editState : null, forceOverwrite);
@@ -892,6 +913,12 @@ export default function LabelReview() {
               apply only the <strong>empty</strong> fields and keep the existing ones, or
               overwrite the existing values with the drafted ones.
             </p>
+            {overwriteConfirmPending.replacesEpa && (
+              <p className="text-sm text-amber-900">
+                Overwriting the EPA number will clear existing REI hours, PHI days, and the maximum label rate
+                unless you supply those values from the new label. A maximum label rate needs its unit.
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <Button
                 variant="secondary"

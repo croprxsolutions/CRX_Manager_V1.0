@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { EpaLookupResult, LabelCoverageReport } from '../types';
 
-const CACHE_KEY = 'crx-label-data-quality-run-v1';
+const CACHE_KEY = 'crx-label-data-quality-run-v2';
 
 const H = vi.hoisted(() => ({
   products: [
@@ -62,7 +62,8 @@ function verifiedLookup(overrides: Partial<EpaLookupResult> = {}): EpaLookupResu
   };
 }
 
-vi.mock('../lib/db', () => {
+vi.mock('../lib/db', async (importOriginal) => {
+  H.checkMutationResult.mockImplementation((await importOriginal<typeof import('../lib/db')>()).checkMutationResult);
   function productBuilder() {
     let mutation = false;
     let missingPesticideQuery = false;
@@ -84,6 +85,7 @@ vi.mock('../lib/db', () => {
       return builder;
     });
     builder.not = vi.fn(self);
+    builder.maybeSingle = vi.fn(async () => ({ data: H.products[0] ?? null, error: null }));
     builder.in = vi.fn(() => {
       missingPesticideQuery = true;
       return builder;
@@ -239,9 +241,10 @@ describe('LabelDataQuality', () => {
       signal_word: null,
     }));
     expect(H.eq).toHaveBeenCalledWith('id', 'product-1');
+    expect(H.eq).toHaveBeenCalledWith('epa_registration', '100-885');
     expect(H.checkMutationResult).toHaveBeenCalledWith(
       expect.objectContaining({ error: null }),
-      'update_product_epa_registration',
+      'EPA registration update',
     );
     expect(H.logActivity).toHaveBeenCalledWith({
       event: 'product_epa_registration_corrected',
@@ -255,16 +258,17 @@ describe('LabelDataQuality', () => {
       expect.stringContaining('verified EPA registration 264-849'),
     ));
     expect(await screen.findByRole('button', { name: 'Apply “Caution”' })).toBeDisabled();
+    expect(H.rpc.mock.calls.filter(([name]) => name === 'get_label_coverage_report')).toHaveLength(2);
     const savedCache = JSON.parse(sessionStorage.getItem(CACHE_KEY) ?? '{}');
     expect(savedCache.rows[0].product.signal_word).toBeNull();
   });
 
-  it('renders pesticide products missing an EPA number and saves a first verified number', async () => {
+  it.each([null, ''])('saves a first verified number when the stored EPA number is %j', async (storedRegistration) => {
     sessionStorage.clear();
     H.missingProducts = [{
       id: 'missing-1',
       product_name: 'Missing Herbicide',
-      epa_registration: null,
+      epa_registration: storedRegistration,
       is_rup: false,
       signal_word: null,
       category: 'Herbicide',
@@ -294,10 +298,87 @@ describe('LabelDataQuality', () => {
       signal_word: null,
     }));
     expect(H.eq).toHaveBeenCalledWith('id', 'missing-1');
+    if (storedRegistration === null) {
+      expect(H.is).toHaveBeenCalledWith('epa_registration', null);
+    } else {
+      expect(H.eq).toHaveBeenCalledWith('epa_registration', '');
+    }
     expect(H.logActivity).toHaveBeenCalledWith(expect.objectContaining({
       event: 'product_epa_registration_set',
       description: expect.stringContaining('Set EPA registration for Missing Herbicide'),
     }));
+  });
+
+  it('reloads after a stale correction and clears its old verification and cached finding', async () => {
+    const cachedRun = JSON.parse(sessionStorage.getItem(CACHE_KEY) ?? '{}');
+    cachedRun.rows[0].product.epaRegistrationDb = ' 100-885 ';
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify(cachedRun));
+    H.mutationResults = [{ data: [], error: null }];
+
+    render(<MemoryRouter><LabelDataQuality /></MemoryRouter>);
+    const input = await screen.findByLabelText('Corrected EPA registration for Callisto Herbicide');
+    fireEvent.change(input, { target: { value: '264-849' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+
+    H.products = [{ ...H.products[0], epa_registration: '264-850' }];
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('This product changed')));
+    expect(H.eq).toHaveBeenCalledWith('epa_registration', ' 100-885 ');
+    expect(H.toast).not.toHaveBeenCalledWith('success', expect.anything());
+    expect(H.logActivity).not.toHaveBeenCalled();
+    expect(screen.queryByText('Dividend XL')).not.toBeInTheDocument();
+    expect(JSON.parse(sessionStorage.getItem(CACHE_KEY) ?? '{}').rows).toEqual([]);
+    expect(H.rpc.mock.calls.filter(([name]) => name === 'get_label_coverage_report')).toHaveLength(2);
+
+    const runAgain = screen.getByRole('button', { name: 'Run EPA check again' });
+    await waitFor(() => expect(runAgain).toBeEnabled());
+    fireEvent.click(runAgain);
+    await waitFor(() => expect(H.invoke).toHaveBeenCalledWith('epa-lookup', { body: { regNumber: '264-850' } }));
+  });
+
+  it('shows one stale-save error if the automatic refresh fails', async () => {
+    H.mutationResults = [{ data: [], error: null }];
+    render(<MemoryRouter><LabelDataQuality /></MemoryRouter>);
+    const input = await screen.findByLabelText('Corrected EPA registration for Callisto Herbicide');
+    fireEvent.change(input, { target: { value: '264-849' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    expect(screen.getByText(/Saving this replacement will clear the product/)).toBeInTheDocument();
+
+    H.products = [{ ...H.products[0], epa_registration: '264-850' }];
+    H.rpc.mockRejectedValueOnce(new Error('Coverage refresh failed'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(H.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: { page: 'label_data_quality', action: 'load_coverage' },
+    }));
+    expect(H.toast).toHaveBeenCalledExactlyOnceWith('error', expect.stringContaining('This product changed'));
+  });
+
+  it.each([true, false])('shows a save error when no rows were written and the original row is readable = %s', async (readable) => {
+    H.mutationResults = [{ data: [], error: null }];
+    render(<MemoryRouter><LabelDataQuality /></MemoryRouter>);
+    const input = await screen.findByLabelText('Corrected EPA registration for Callisto Herbicide');
+    fireEvent.change(input, { target: { value: '264-849' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+
+    if (!readable) H.products = [];
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Save failed:/)).toBeInTheDocument();
+    expect(H.toast).not.toHaveBeenCalledWith('error', expect.stringContaining('This product changed'));
+    expect(screen.getByText('Dividend XL')).toBeInTheDocument();
+    expect(H.logActivity).not.toHaveBeenCalled();
+  });
+
+  it('ignores runs cached before raw EPA values distinguished null from an empty string', async () => {
+    sessionStorage.setItem('crx-label-data-quality-run-v1', sessionStorage.getItem(CACHE_KEY) ?? '');
+    sessionStorage.removeItem(CACHE_KEY);
+    render(<MemoryRouter><LabelDataQuality /></MemoryRouter>);
+    await screen.findByRole('button', { name: 'Run EPA check' });
+    expect(screen.queryByLabelText('Corrected EPA registration for Callisto Herbicide')).not.toBeInTheDocument();
   });
 
   it('blocks cached signal-word applies until a fresh EPA scan completes', async () => {
@@ -580,7 +661,6 @@ describe('LabelDataQuality', () => {
   it('keeps the editor when parents fail to load, reports it, and shows the database refusal in plain words', async () => {
     H.getProductParents.mockRejectedValue(new Error('parents offline'));
     H.mutationResults = [{ data: null, error: { message: 'PRODUCT_PARENT_VALUE: epa_registration belongs to parent "Callisto 4L"; edit it on the parent' } }];
-    H.checkMutationResult.mockImplementation((result: { error: unknown }) => { if (result.error) throw result.error; });
     render(
       <MemoryRouter initialEntries={['/label-data-quality']}>
         <LabelDataQuality />

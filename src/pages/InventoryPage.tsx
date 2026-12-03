@@ -1245,15 +1245,14 @@ export default function InventoryPage() {
   };
 
   const BULK_EDITABLE_INVENTORY_FIELDS = new Set(['reorder_point', 'min_stock_level']);
+  const canEditThresholds = (row: InventoryRow) => isAdmin && !row.id.startsWith('virtual-');
 
   const handleBulkSave = async (changes: Map<string, Record<string, unknown>>) => {
     try {
+      if ([...changes.keys()].some((inventoryId) => inventoryId.startsWith('virtual-'))) {
+        throw new Error('Use Add Inventory before editing thresholds for a product with no inventory record.');
+      }
       for (const [inventoryId, fields] of changes) {
-        // Skip virtual rows (they don't have real DB records)
-        if (inventoryId.startsWith('virtual-')) {
-          continue;
-        }
-
         const unsafeFields = Object.keys(fields).filter((field) => !BULK_EDITABLE_INVENTORY_FIELDS.has(field));
         if (unsafeFields.length > 0) {
           throw new Error(`Inventory inline edit cannot update: ${unsafeFields.join(', ')}`);
@@ -1267,10 +1266,9 @@ export default function InventoryPage() {
         checkMutationResult(result, 'Update inventory item');
       }
 
-      const realChanges = [...changes.keys()].filter((k) => !k.startsWith('virtual-')).length;
-      toast('success', `Updated ${realChanges} inventory item(s)`);
+      toast('success', `Updated ${changes.size} inventory item(s)`);
       if (profile) {
-        logActivity({ event: 'inventory_bulk_updated', description: `${realChanges} inventory item(s) updated via inline edit`, performedBy: profile.id, entityType: 'inventory' });
+        logActivity({ event: 'inventory_bulk_updated', description: `${changes.size} inventory item(s) updated via inline edit`, performedBy: profile.id, entityType: 'inventory' });
       }
       fetchInventory();
     } catch (err: unknown) {
@@ -1404,13 +1402,14 @@ export default function InventoryPage() {
       key: 'reorder_point',
       header: 'Reorder Pt',
       sortable: true,
-      editable: isAdmin,
+      editable: canEditThresholds,
+      editAriaLabel: (row) => `Reorder point for ${row.product_name}`,
       editType: 'number',
       editMin: 0,
       editStep: '1',
       render: (row) => (
         <span className={`font-mono text-sm ${row.is_low_stock ? 'text-red-600 font-semibold' : ''}`}>
-          {row.reorder_point || '-'}
+          {isAdmin && row.id.startsWith('virtual-') ? 'Use Add Inventory' : row.reorder_point || '-'}
         </span>
       ),
     },
@@ -1418,12 +1417,15 @@ export default function InventoryPage() {
       key: 'min_stock_level',
       header: 'Min Stock',
       sortable: true,
-      editable: isAdmin,
+      editable: canEditThresholds,
+      editAriaLabel: (row) => `Minimum stock for ${row.product_name}`,
       editType: 'number',
       editMin: 0,
       editStep: '1',
       render: (row) => (
-        <span className="font-mono text-sm">{row.min_stock_level || '-'}</span>
+        <span className="font-mono text-sm">
+          {isAdmin && row.id.startsWith('virtual-') ? 'Use Add Inventory' : row.min_stock_level || '-'}
+        </span>
       ),
     },
     ...(isAdmin

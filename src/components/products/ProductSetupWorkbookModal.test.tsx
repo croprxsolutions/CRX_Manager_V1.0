@@ -103,7 +103,7 @@ async function upload(
   await screen.findByText('No open proposals.');
 }
 
-describe('ProductSetupWorkbookModal parent rates', () => {
+describe('ProductSetupWorkbookModal', () => {
   beforeEach(() => {
     // Reset, not clear: an unused mockReturnValueOnce from a failed test must not leak into the next one.
     vi.resetAllMocks();
@@ -127,6 +127,29 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     H.pendingSaves.mockReturnValue([]);
     H.startChemistrySave.mockResolvedValue({});
     H.finishChemistrySave.mockResolvedValue({});
+  });
+
+  it('previews clearing and shows the server’s cleared fields after saving the Setup tab', async () => {
+    H.buildSetupPreview.mockReturnValue({
+      stale: [], invalid: [], changes: [{ product_id: SIZE, product_name: 'Atrazine', setup_fingerprint: 'download',
+        changes: { epa_registration: '524-476' },
+        display: [
+          { field: 'rei_hours', before: '12', after: '(blank)', clearsLabelValue: true },
+          { field: 'phi_days', before: '60', after: '(blank)', clearsLabelValue: true },
+          { field: 'max_label_rate', before: '32', after: '(blank)', clearsLabelValue: true },
+        ],
+      }],
+    });
+    H.applySetup.mockResolvedValueOnce({
+      changed_count: 1, rows: [{ product_id: SIZE, product_name: 'Atrazine', cleared: ['phi_days', 'max_label_rate'] }],
+    });
+    await upload(await setupMembershipHash([SIZE], [parent]), []);
+    expect(await screen.findAllByText('Will be cleared')).toHaveLength(2);
+    expect(screen.getByText('Will be cleared along with its unit')).toBeInTheDocument();
+    expect(H.applySetup).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Setup tab' }));
+    expect(await screen.findByText('Saved: Atrazine')).toBeInTheDocument();
+    expect(screen.getByText('Atrazine: Cleared PHI days, maximum label rate and unit.')).toBeInTheDocument();
   });
 
   it('refuses malformed chemistry before sending any tab preview or write RPC', async () => {

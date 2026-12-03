@@ -66,6 +66,24 @@ describe('LotTrace', () => {
     expect(await screen.findByText(/No applications found for "nope"/i)).toBeInTheDocument();
   });
 
+  it.each([1, 2])('counts %i distinct applications and keeps every product row', async (applicationCount) => {
+    const secondApplication = { ...ROW, application_record_id: 'r2', record_number: 'AR-1002' };
+    const traceRows = [ROW, { ...ROW, product_id: 'p2', product_name: 'Herbicide B' }];
+    if (applicationCount === 2) traceRows.push(secondApplication);
+    mockTraceLot.mockResolvedValue(traceRows);
+    render(<LotTrace />);
+
+    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
+    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
+
+    const expectedSummary = `${applicationCount} application${applicationCount === 1 ? '' : 's'} used lot LOT-9.`;
+    expect(await screen.findByText((_text, element) => (
+      element?.tagName === 'P' && element.textContent === expectedSummary
+    ))).toBeInTheDocument();
+    expect(screen.getAllByText('Herbicide A')).toHaveLength(applicationCount);
+    expect(screen.getByText('Herbicide B')).toBeInTheDocument();
+  });
+
   it('surfaces an error toast when the trace RPC fails', async () => {
     mockTraceLot.mockRejectedValue(new Error('relation does not exist'));
     render(<LotTrace />);

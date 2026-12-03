@@ -181,6 +181,17 @@ describe('Rebates Product identity writers', () => {
     expect(screen.queryByText('No rebate claims', { exact: true })).toBeNull();
   });
 
+  it('keeps claim totals exact when their sum exceeds the safe number range', async () => {
+    const defaultFrom = mocks.from.getMockImplementation()!;
+    mocks.from.mockImplementation((table: string) => table === 'rebate_claims' ? query([
+      { id: 'large-claim', status: 'pending', claim_amount_cents: Number.MAX_SAFE_INTEGER },
+      { id: 'small-claim', status: 'pending', claim_amount_cents: 2 },
+    ]) : defaultFrom(table));
+    render(<Rebates />);
+
+    expect(await screen.findByText('$90,071,992,547,409.93', { exact: true })).toBeInTheDocument();
+  });
+
   it('distinguishes same-name siblings and inserts exact Product UUID B for a program', async () => {
     render(<Rebates />);
     fireEvent.click(await screen.findByRole('button', { name: /add program/i }));

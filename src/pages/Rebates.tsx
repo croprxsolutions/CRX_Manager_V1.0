@@ -25,7 +25,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
 import { parseLocalDate } from '../lib/dateUtils';
 import { computeSeason } from '../utils/season';
-import { formatCents as fmtCents, formatUSD as fmt } from '../lib/money';
+import { formatCents as fmtCents, formatExactCents, formatUSD as fmt } from '../lib/money';
 import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import type { RebateProgram, RebateClaim, RebateClaimStatus } from '../types';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
@@ -99,12 +99,19 @@ function SalesRepRebates() {
   return <p role="status">{access === 'checking' ? 'Checking Rebates access…' : 'Rebates is unavailable right now. Refresh to try again.'}</p>;
 }
 
+function formatClaimTotal(amounts: number[]): string {
+  let total = 0n;
+  for (const cents of amounts) {
+    if (!Number.isSafeInteger(cents)) return 'Unavailable';
+    total += BigInt(cents);
+  }
+  return formatExactCents(total);
+}
+
 function ClaimTotals({ claims, state }: { claims: ClaimRow[]; state: ClaimLoadState }) {
   const pending = claims.filter((claim) => claim.status === 'pending' || claim.status === 'submitted');
-  const totalPending = pending.reduce((total, claim) => total + claim.claim_amount_cents, 0);
-  const totalPaid = claims
-    .filter((claim) => claim.status === 'paid')
-    .reduce((total, claim) => total + (claim.paid_amount_cents ?? claim.claim_amount_cents), 0);
+  const paidAmounts = claims.filter((claim) => claim.status === 'paid')
+    .map((claim) => claim.paid_amount_cents ?? claim.claim_amount_cents);
   const status = { loading: 'Loading…', ready: null, unavailable: 'Unavailable' }[state];
 
   return (
@@ -116,7 +123,9 @@ function ClaimTotals({ claims, state }: { claims: ClaimRow[]; state: ClaimLoadSt
           </div>
           <span className="text-sm text-secondary">Pending Claims</span>
         </div>
-        <p className="text-2xl font-semibold font-heading text-amber-600">{status ?? fmtCents(totalPending)}</p>
+        <p className="text-2xl font-semibold font-heading text-amber-600">
+          {status ?? formatClaimTotal(pending.map((claim) => claim.claim_amount_cents))}
+        </p>
         {state === 'ready' && <p className="text-xs text-secondary">{pending.length} claims</p>}
       </Card>
       <Card>
@@ -126,7 +135,7 @@ function ClaimTotals({ claims, state }: { claims: ClaimRow[]; state: ClaimLoadSt
           </div>
           <span className="text-sm text-secondary">Rebates Received</span>
         </div>
-        <p className="text-2xl font-semibold font-heading text-crx-green">{status ?? fmtCents(totalPaid)}</p>
+        <p className="text-2xl font-semibold font-heading text-crx-green">{status ?? formatClaimTotal(paidAmounts)}</p>
       </Card>
     </>
   );
@@ -289,6 +298,7 @@ function Rebates() {
 
   useEffect(() => {
     if (tab === 'programs') fetchPrograms();
+    // Claim totals are visible on both tabs, including the initial Programs tab.
     fetchClaims();
   }, [tab, fetchPrograms, fetchClaims]);
 

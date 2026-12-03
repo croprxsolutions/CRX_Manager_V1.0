@@ -19,6 +19,15 @@ describe('sanitizeError', () => {
       .toBe('The selected product does not match this rebate program. Choose the product named in the program');
   });
 
+  it.each([
+    ['REBATE_CLAIM_ORDER_DELETED', 'The selected order was deleted. Choose another order'],
+    ['REBATE_CLAIM_LINKS_CHANGED_RETRY', 'Nothing was saved. Refresh Rebates and select the claim details again'],
+    ['CLAIM_AMOUNT_INVALID', 'Claim amount must be more than $0.00'],
+    ['PAGE_ACCESS_DENIED', 'You do not have access to this page. Ask an administrator if you need access'],
+  ])('explains the rebate claim refusal %s', (message, expected) => {
+    expect(sanitizeError({ message })).toBe(expected);
+  });
+
   it('keeps document-link errors actionable and strips control characters', () => {
     expect(sanitizeError({ message: 'BRAND_DOCUMENT_URL_BLOCKED: Use a manufacturer link.\tChoose another URL.' }))
       .toBe('Use a manufacturer link. Choose another URL.');

@@ -97,6 +97,13 @@ eq(checkDangerousCommand("codex exec -m gpt-6-luna - < prompt.md > out.txt 2>&1"
 eq(checkDangerousCommand("cat prompt.md | codex exec -"), null, "codex exec fed from a pipe allowed");
 eq(checkDangerousCommand('codex exec "x" < /dev/null'), null, "codex exec with closed stdin allowed");
 eq(checkDangerousCommand('grep -rn "codex exec" .claude'), null, "a search mentioning codex exec allowed");
+// Codex App P2s on PR #3006: quoted `;` / `2>&1` must not hide the redirect, and every launch is checked.
+eq(checkCommandDeep('codex exec "review; report bugs" < /dev/null'), null, "quoted semicolon keeps the stdin redirect");
+eq(checkCommandDeep('codex exec "review" > out.txt 2>&1 < /dev/null'), null, "2>&1 before the stdin redirect allowed");
+ok(checkDangerousCommand('codex exec - < prompt.md; codex exec "review"'), "a later open-stdin launch after a safe one blocked");
+ok(checkDangerousCommand('echo "codex exec"; codex exec "review"'), "a launch after a quoted mention blocked");
+ok(checkDangerousCommand('false || codex exec "review"'), "|| is not a pipe into codex");
+eq(checkDangerousCommand("codex exec -m gpt-6-luna - <<'EOF'\nreview this\nEOF"), null, "codex exec fed by a heredoc allowed");
 ok(checkDangerousCommand("git clean -fd"), "git clean -f blocked");
 ok(checkDangerousCommand("npm test -- --no-verify"), "--no-verify blocked");
 // The flag is blocked anywhere and in any spelling the shell turns back into it;

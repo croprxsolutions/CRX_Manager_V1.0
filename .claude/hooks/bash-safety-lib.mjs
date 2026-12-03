@@ -81,8 +81,11 @@ function quotedWord(text) {
 // PR #619). A backslash escapes the next character outside single quotes. An
 // unterminated quote swallows the rest of the line, which is what the shell
 // would refuse to run at all.
+// `segments.separators[i]` is the character that ended segment i.
 export function splitShellSegments(text) {
   const segments = [];
+  const separators = [];
+  segments.separators = separators;
   let current = "";
   let quote = null;
   for (let index = 0; index < text.length; index += 1) {
@@ -112,6 +115,7 @@ export function splitShellSegments(text) {
     const redirectionAmpersand = char === "&"
       && (text[index - 1] === ">" || text[index - 1] === "<" || text[index + 1] === ">");
     if ((char === "&" && !redirectionAmpersand) || char === ";" || char === "|" || char === "\r" || char === "\n") {
+      separators.push(char);
       segments.push(current);
       current = "";
       continue;
@@ -441,17 +445,26 @@ export function checkDangerousCommand(cmd) {
 
 // `codex exec` with an open stdin waits forever on "Reading additional input from stdin..."
 // (lost ~2h on 2026-12-02 after a memory note already warned). Require stdin to be fed:
-// a `<` redirect (file, heredoc or /dev/null) after `exec`, or a pipe into codex.
-const CODEX_EXEC_RE = /\bcodex(?:\.exe|\.cmd)?["']?\s+(?:[^\r\n;&|<>]*\s)?exec\b/;
+// a `<` redirect (file, heredoc or /dev/null) in the same command, or a pipe into codex.
+// Every quote-aware segment is checked, so quoted `;` or `2>&1` cannot hide the redirect
+// and an earlier safe launch or mention cannot hide a later one (Codex App P2, PR #3006).
+const CODEX_PREFIX_WORDS = new Set(["then", "do", "else", "nohup", "time", "exec", "command", "!"]);
 export function checkCodexExecStdin(cmd) {
-  for (const line of String(cmd || "").split(/\r?\n/)) {
-    const m = CODEX_EXEC_RE.exec(line);
-    if (!m) continue;
-    const before = line.slice(0, m.index).replace(/["']?[^\s|;&(]*$/, "");
+  const segments = splitShellSegments(String(cmd || ""));
+  for (let i = 0; i < segments.length; i += 1) {
+    const words = splitShellWords(segments[i]).map((w) => w.replace(/^[({]+/, "")).filter(Boolean);
+    let k = 0;
+    while (k < words.length) {
+      if (/^\w+=/.test(words[k]) || CODEX_PREFIX_WORDS.has(words[k])) k += 1;
+      else if (words[k] === "timeout") for (k += 1; k < words.length && /^-|^\d/.test(words[k]); k += 1);
+      else break;
+    }
     // Only a codex run in command position counts; `grep "codex exec"` or an echo does not.
-    if (!/(?:^|[;&|(]|\b(?:then|do|nohup|time)|\btimeout\s+\S+)(?:\s*\w+=\S*)*\s*$/.test(before)) continue;
-    const after = line.slice(m.index).split(/[;&]|\|\|/)[0];
-    if (/\|\s*$/.test(before) || /(?:^|[^<0-9])<(?!\()/.test(after)) continue;
+    if (!/(?:^|[\\/])codex(?:\.exe|\.cmd)?$/i.test((words[k] || "").replace(/["']/g, ""))) continue;
+    if (!words.slice(k + 1).includes("exec")) continue;
+    // `a | codex exec` is fed; `a || codex exec` is not (the empty segment between the bars).
+    const piped = i > 0 && segments.separators[i - 1] === "|" && segments[i - 1].trim() !== "";
+    if (piped || words.some((w) => /^0?<(?![(&])/.test(w))) continue;
     return "Blocked `codex exec` with stdin left open: it hangs on \"Reading additional input from stdin...\". Pass the prompt as `codex exec ... - < prompt.md`, or add `< /dev/null`.";
   }
   return null;

@@ -73,6 +73,51 @@ describe('Team Board office workflow', () => {
     expect(screen.getAllByRole('heading', { name: 'Urgent due today' }).length).toBeGreaterThan(0);
   });
 
+  it('moves an announcement past its last day to History, without counting it as overdue (#2715)', async () => {
+    mockQueries([
+      task('Ended yesterday', { note_type: 'announcement', due_date: '2026-10-19' }),
+      task('Ends today', { note_type: 'announcement', due_date: '2026-10-20', assigned_to: null }),
+    ]);
+    mount();
+    await screen.findByRole('textbox', { name: 'Search notes' });
+    expect(screen.queryByRole('heading', { name: 'Ended yesterday' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { name: 'Ends today' }).length).toBeGreaterThan(0);
+    expect(button(/^Overdue 0$/)).toBeVisible();
+    fireEvent.click(screen.getAllByRole('button', { name: /^Completed/ }).at(-1)!);
+    expect(screen.getByRole('heading', { name: 'Ended yesterday' })).toBeVisible();
+    expect(screen.queryByText(/^Overdue \d+d$/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Due soon')).not.toBeInTheDocument();
+  });
+
+  it('keeps a checked-off announcement off the board after its last day, even with finished items shown (#2715)', async () => {
+    mockQueries([
+      task('Done and ended', { note_type: 'announcement', due_date: '2026-10-19', is_completed: true, completed_at: '2026-10-19T15:00:00Z' }),
+      task('Done to-do', { is_completed: true, completed_at: '2026-10-19T15:00:00Z' }),
+    ]);
+    mount();
+    await screen.findByRole('textbox', { name: 'Search notes' });
+    fireEvent.click(button(/^Filters/));
+    fireEvent.click(screen.getByRole('checkbox', { name: /show completed/i }));
+    expect(screen.getAllByRole('heading', { name: 'Done to-do' }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('heading', { name: 'Done and ended' })).not.toBeInTheDocument();
+  });
+
+  it('treats dated or assigned notes as tracked work with a checkbox; plain notes stay informational (#2715)', async () => {
+    mockQueries([
+      task('Dated note', { note_type: 'note', due_date: '2026-10-19', assigned_to: null }),
+      task('Assigned note', { note_type: 'note' }),
+      task('Plain note', { note_type: 'note', assigned_to: null }),
+    ]);
+    mount();
+    await screen.findByRole('textbox', { name: 'Search notes' });
+    expect(button(/^Overdue 1$/)).toBeVisible();
+    expect(screen.getAllByRole('button', { name: 'Complete Dated note' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: 'Complete Assigned note' }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Complete Plain note' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: /^My Tasks/ }).at(-1)!);
+    expect(screen.getAllByRole('heading', { level: 4 }).map(title => title.textContent)).toEqual(['Assigned note']);
+  });
+
   it('orders urgent work first and undated tasks after dated tasks of the same priority', async () => {
     mockQueries([
       task('Undated medium', { priority: 'medium' }),

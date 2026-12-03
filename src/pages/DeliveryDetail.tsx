@@ -889,23 +889,11 @@ export default function DeliveryDetail() {
       return;
     }
 
-    // Validate: if scheduled and items changed, must have at least 1 item with qty > 0
     const isScheduled = delivery.status === 'scheduled';
     const activeEditItems = editItems.filter((i) => i.quantity > 0);
-    if (isScheduled && activeEditItems.length === 0) {
-      toast('error', 'Delivery must have at least one item. Cancel the delivery instead.');
-      return;
-    }
-
-    // A window is a pair: emptying one end cannot be saved as "keep the other", so ask for both or neither.
-    if (!editWindowStart !== !editWindowEnd && (delivery.delivery_window_start || delivery.delivery_window_end)) {
-      toast('error', 'Set both delivery window times, or clear both.');
-      return;
-    }
-
-    const editFraction = activeEditItems.map((i) => wholeItemMessage(i.product_name, i.unit_size || '', i.quantity)).find(Boolean);
-    if (editFraction) {
-      toast('error', `Nothing was saved. ${editFraction}`);
+    const problem = editSaveProblem(isScheduled, activeEditItems, delivery, { windowStart: editWindowStart, windowEnd: editWindowEnd });
+    if (problem) {
+      toast('error', problem);
       return;
     }
 
@@ -3276,6 +3264,22 @@ function pickedDriverArg(chosen: string, atOpen: string, clearUnconfirmed: boole
 
 function clearDriverArg(chosen: string, atOpen: string): { p_clear_driver?: true; p_expected_driver?: string } {
   return !chosen && atOpen ? { p_clear_driver: true, p_expected_driver: atOpen } : {};
+}
+
+/** Why an edit cannot be saved yet, or null. A scheduled delivery keeps at least one line; a window is a pair, so
+ *  emptying one end of an existing window cannot be saved as "keep the other" (#2922). */
+function editSaveProblem(
+  isScheduled: boolean,
+  active: { product_name: string; unit_size?: string | null; quantity: number }[],
+  opened: { delivery_window_start: string | null; delivery_window_end: string | null },
+  now: { windowStart: string; windowEnd: string },
+): string | null {
+  if (isScheduled && active.length === 0) return 'Delivery must have at least one item. Cancel the delivery instead.';
+  if (!now.windowStart !== !now.windowEnd && (opened.delivery_window_start || opened.delivery_window_end)) {
+    return 'Set both delivery window times, or clear both.';
+  }
+  const fraction = active.map((i) => wholeItemMessage(i.product_name, i.unit_size || '', i.quantity)).find(Boolean);
+  return fraction ? `Nothing was saved. ${fraction}` : null;
 }
 
 // The server keeps a field it is not given, so a field the form opened with and now left empty is cleared by name

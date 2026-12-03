@@ -104,6 +104,11 @@ ok(checkDangerousCommand('codex exec - < prompt.md; codex exec "review"'), "a la
 ok(checkDangerousCommand('echo "codex exec"; codex exec "review"'), "a launch after a quoted mention blocked");
 ok(checkDangerousCommand('false || codex exec "review"'), "|| is not a pipe into codex");
 eq(checkDangerousCommand("codex exec -m gpt-6-luna - <<'EOF'\nreview this\nEOF"), null, "codex exec fed by a heredoc allowed");
+eq(checkCommandDeep("codex exec -<prompt.md"), null, "a glued stdin redirect allowed");
+eq(checkCommandDeep('codex exec "review"</dev/null'), null, "a redirect glued to a quoted word allowed");
+ok(checkCommandDeep('codex exec "a < b"'), "a < inside quotes does not count as a redirect");
+ok(checkCommandDeep('timeout -s TERM 120s codex exec "review"'), "timeout option values are skipped before codex");
+ok(checkCommandDeep('timeout --kill-after 5 60 codex exec "review"'), "timeout long option value skipped");
 ok(checkDangerousCommand("git clean -fd"), "git clean -f blocked");
 ok(checkDangerousCommand("npm test -- --no-verify"), "--no-verify blocked");
 // The flag is blocked anywhere and in any spelling the shell turns back into it;

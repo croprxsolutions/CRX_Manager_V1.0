@@ -456,15 +456,22 @@ export function checkCodexExecStdin(cmd) {
     let k = 0;
     while (k < words.length) {
       if (/^\w+=/.test(words[k]) || CODEX_PREFIX_WORDS.has(words[k])) k += 1;
-      else if (words[k] === "timeout") for (k += 1; k < words.length && /^-|^\d/.test(words[k]); k += 1);
-      else break;
+      else if (words[k] === "timeout") {
+        // `timeout [-s SIG] [-k DUR] [--flag] DURATION cmd`: option values are separate words.
+        for (k += 1; k < words.length && words[k].startsWith("-"); k += 1) {
+          if (/^(?:-[sk]|--signal|--kill-after)$/.test(words[k])) k += 1;
+        }
+        k += 1; // the duration
+      } else break;
     }
     // Only a codex run in command position counts; `grep "codex exec"` or an echo does not.
     if (!/(?:^|[\\/])codex(?:\.exe|\.cmd)?$/i.test((words[k] || "").replace(/["']/g, ""))) continue;
     if (!words.slice(k + 1).includes("exec")) continue;
     // `a | codex exec` is fed; `a || codex exec` is not (the empty segment between the bars).
     const piped = i > 0 && segments.separators[i - 1] === "|" && segments[i - 1].trim() !== "";
-    if (piped || words.some((w) => /^0?<(?![(&])/.test(w))) continue;
+    // A redirect may be glued to a word (`-<prompt.md`, `"x"</dev/null`); `2<`, `<(` and `<&` do not feed stdin.
+    const fed = words.some((w) => /(?:^|[^1-9<])<(?![(&])/.test(w.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, "")));
+    if (piped || fed) continue;
     return "Blocked `codex exec` with stdin left open: it hangs on \"Reading additional input from stdin...\". Pass the prompt as `codex exec ... - < prompt.md`, or add `< /dev/null`.";
   }
   return null;

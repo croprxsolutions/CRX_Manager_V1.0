@@ -180,7 +180,10 @@ export default function LogbookReport() {
   // new selection is incomplete and does not start another read.
   // A thrown read (not just a returned error) must not leave the table spinning.
   const reloadLogbook = useCallback(() => {
-    (tab === 'faa' ? fetchFAA() : fetchLogbook()).catch(() => setLoad({ selectionKey, failed: true }));
+    const seq = logbookLoadSeq.current + 1; // the fetch below takes this number
+    (tab === 'faa' ? fetchFAA() : fetchLogbook()).catch(() => {
+      if (seq === logbookLoadSeq.current) setLoad({ selectionKey, failed: true });
+    });
   }, [tab, fetchFAA, fetchLogbook, selectionKey]);
 
   useEffect(() => {

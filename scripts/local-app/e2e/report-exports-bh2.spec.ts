@@ -5,6 +5,8 @@ import { deleteLocalProducts, localSql } from './local-db';
 const productId = 'b2a96800-0000-4000-8000-000000002968';
 const productName = 'BH2 RUP By Registration (invented)';
 const registration = '98765-4321';
+// Only rows this proof created carry this source, so cleanup never removes real local data.
+const proofSource = 'bh2 report-exports proof (invented)';
 
 async function signIn(page: Page) {
   await page.addLocatorHandler(
@@ -21,14 +23,14 @@ async function signIn(page: Page) {
 test.afterAll(() => {
   // Each failed test restarts the worker, so an earlier afterAll may already have removed it.
   if (localSql(`SELECT count(*) FROM public.products WHERE id = '${productId}';`) === '1') deleteLocalProducts([productId]);
-  localSql(`DELETE FROM public.epa_registrations WHERE epa_registration = '${registration}';`);
+  localSql(`DELETE FROM public.epa_registrations WHERE epa_registration = '${registration}' AND source = '${proofSource}';`);
 });
 
 test('#2968 RUP Products lists a product that is RUP only through its EPA registration', async ({ page }) => {
   localSql(`BEGIN;
-    INSERT INTO public.epa_registrations (epa_registration, rup_status, created_by, updated_by)
-      SELECT '${registration}', 'yes', id, id FROM public.profiles WHERE role = 'admin' ORDER BY created_at LIMIT 1
-      ON CONFLICT (epa_registration) DO UPDATE SET rup_status = 'yes';
+    INSERT INTO public.epa_registrations (epa_registration, rup_status, source, created_by, updated_by)
+      SELECT '${registration}', 'yes', '${proofSource}', id, id FROM public.profiles WHERE role = 'admin' ORDER BY created_at LIMIT 1
+      ON CONFLICT (epa_registration) DO NOTHING;
     INSERT INTO public.products (id, product_name, category, product_form, inventory_unit, container_unit, container_type,
       container_size, unit_size, is_active, is_rup, epa_registration)
       VALUES ('${productId}', '${productName}', 'Herbicide', 'liquid', 'Gal', 'Gal', 'Jug', 1, 'Gal', true, false, '${registration}')

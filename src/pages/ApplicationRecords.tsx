@@ -87,6 +87,8 @@ export default function ApplicationRecords() {
   const fetchSeq = useRef(0);
   const fetchRecords = useCallback(async () => {
     const seq = ++fetchSeq.current;
+    // A thrown read (not just a returned error) must not leave the table spinning.
+    try {
     setLoad(null);
     // PR-07 follow-up: dropped applicator FK embed; resolve via profile_public_view.
     // U10 (2026-07-06): prefer the applicator_name snapshot column (as-of-application,
@@ -162,6 +164,12 @@ export default function ApplicationRecords() {
       product_count: Array.isArray(r.product_data) ? r.product_data.length : 0,
     })) as AppRecordRow[];
     setLoad({ filterKey, rows });
+    } catch (error) {
+      if (seq !== fetchSeq.current) return;
+      Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_application_records' } });
+      toast('error', 'Failed to load application records');
+      setLoad({ filterKey, failed: true });
+    }
   }, [startDate, endDate, customerFilter, filterKey, toast]);
 
   useEffect(() => {

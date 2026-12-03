@@ -198,6 +198,7 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
   const [unitConversions, setUnitConversions] = useState<UnitConversion[]>([]);
   const [unitLoad, setUnitLoad] = useState<UnitLoadState>('pending');
   const [recipes, setRecipes] = useState<(BlendRecipe & { items: BlendRecipeItem[] })[]>([]);
+  const [recipeLookupFailed, setRecipeLookupFailed] = useState(false);
   const [selectedRecipeId, setSelectedRecipeId] = useState('');
   const [saving, setSaving] = useState(false);
   const [attemptUncertain, setAttemptUncertain] = useState(false);
@@ -323,14 +324,19 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
       }
 
       // Fetch active blend recipes with their items
-      const { data: recipeData, error: recipeError } = await supabase
-        .from('blend_recipes')
-        .select('*, items:blend_recipe_items(*)')
-        .eq('is_active', true)
-        .is('deleted_at', null)
-        .order('name');
-      if (recipeError) Sentry.captureException(toSentryError(recipeError), { extra: { context: 'Failed to load recipes' } });
-      if (recipeData) setRecipes(recipeData as unknown as (BlendRecipe & { items: BlendRecipeItem[] })[]);
+      try {
+        const { data: recipeData, error: recipeError } = await supabase
+          .from('blend_recipes')
+          .select('*, items:blend_recipe_items(*)')
+          .eq('is_active', true)
+          .is('deleted_at', null)
+          .order('name');
+        if (recipeError) throw recipeError;
+        if (recipeData) setRecipes(recipeData as unknown as (BlendRecipe & { items: BlendRecipeItem[] })[]);
+      } catch (error) {
+        Sentry.captureException(toSentryError(error), { extra: { context: 'Failed to load recipes' } });
+        setRecipeLookupFailed(true);
+      }
     };
     loadData();
   }, []);
@@ -762,6 +768,9 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
       </Card>
 
       {/* Recipe Quick-Fill */}
+      {recipeLookupFailed && (
+        <p role="status" className="text-sm text-red-700">Saved recipes could not be loaded. You can still add products manually.</p>
+      )}
       {recipes.length > 0 && (
         <Card className="p-6">
           <div className="flex items-center gap-2 mb-3">

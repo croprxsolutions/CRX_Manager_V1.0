@@ -23,13 +23,13 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useFieldMarkers } from '../hooks/useFieldMarkers';
 import { useFieldMarkerEditor } from '../hooks/useFieldMarkerEditor';
 import { supabase, assertRpcResult, rpcAuthErrorMessage } from '../lib/db';
-import { getCachedFieldsGeojson, type FieldsGeojsonRow } from '../lib/fieldsGeojsonCache';
+import { getCachedFieldsGeojson, invalidateFieldsGeojsonCache, type FieldsGeojsonRow } from '../lib/fieldsGeojsonCache';
 import { lookupPlss, type PlssLookupResult } from '../lib/plssLookup';
 import { CsbLookupError, findCsbFeatureAt, type CsbFeature } from '../lib/csbLookup';
 import { CsbAdoptError, csbFeatureToDrawnParts } from '../lib/csbAdopt';
 import { canRemoveSingleBoundary } from '../lib/fieldBoundaryState';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
-import { fingerprintIntentPayload } from '../lib/idempotency';
+import { fingerprintIntentPayload, getIdempotencyMismatchResult } from '../lib/idempotency';
 import { Sentry } from '../lib/sentry';
 import { computeBounds } from '../hooks/useFitBounds';
 import {
@@ -787,6 +787,12 @@ function FieldSetupPage() {
     return split || notes.length > 0 ? { split, notes, ack } : null;
   };
 
+  const openEarlierSavedField = (fieldId: string, message: string) => {
+    toast('warning', message);
+    skipUnsavedPromptRef.current = true;
+    navigate(`/fields/${fieldId}`, { replace: true });
+  };
+
   const handleSave = async (ack?: SaveAck) => {
     if (!field.field_name) {
       toast('error', 'Field name is required');
@@ -839,8 +845,8 @@ function FieldSetupPage() {
       // only, leave the split and notes alone). Never '[]' on an existing field: that clears the split to the owner.
       const billingPayload = isNew ? [] : null;
 
-      // save_field checks only the key. A new field keeps one key until confirmed, so an edited retry after a lost
-      // reply replays the field it already created; an edit to an existing field gets a key per exact payload.
+      // Keep one create key until the outcome is known. An edited retry can return the earlier
+      // create's ID in a mismatch receipt. Existing field edits get a key per exact payload.
       const saveScope = isNew ? 'new' : fingerprintIntentPayload([id, fieldPayload, billingPayload]);
       // Acreage is left out: applying the latest acreage to a field with the same details is what the user wants.
       const attempt = fingerprintIntentPayload([fieldPayload]);
@@ -861,12 +867,20 @@ function FieldSetupPage() {
         }));
       }
 
-      if (error) {
+      const receiptFieldId = isNew ? getIdempotencyMismatchResult(error, 'save_field')?.field_id : null;
+      const earlierFieldId = typeof receiptFieldId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(receiptFieldId)
+        ? receiptFieldId : null;
+      if (error && !earlierFieldId) {
         toast('error', rpcAuthErrorMessage(error as Parameters<typeof rpcAuthErrorMessage>[0]) ?? splitSaveErrorMessage(error.message));
       } else {
         if (detailsChanged) {
-          assertRpcResult(data, 'save_field');
+          assertRpcResult(earlierFieldId ?? data, 'save_field');
           saveFieldIdem.resetKeyFor(saveScope);
+        }
+        if (earlierFieldId) {
+          openEarlierSavedField(earlierFieldId, 'The first save created this field. Your later edits were not applied. The saved field is opening so you can re-enter your changes.');
+          setSaving(false);
+          return;
         }
         const savedFieldId = (isNew ? data : id) as string;
 
@@ -882,10 +896,9 @@ function FieldSetupPage() {
           const sent: Record<string, unknown> = { ...fieldPayload };
           createdBySave = !!saved && Object.entries(saved).every(([k, v]) => (v ?? null) === (sent[k] ?? null));
         }
+        // Since 20261114200000, an edited retry of a completed create always raises IDEMPOTENCY_INTENT_MISMATCH.
         if (!createdBySave) {
-          toast('warning', 'An earlier save may already have created this field. Opening it now; check its details and re-enter any acreage, boundary or billing split.');
-          skipUnsavedPromptRef.current = true;
-          navigate(`/fields/${savedFieldId}`, { replace: true });
+          openEarlierSavedField(savedFieldId, 'An earlier save may already have created this field. Opening it now; check its details and re-enter any acreage, boundary or billing split.');
           setSaving(false);
           return;
         }
@@ -1023,6 +1036,9 @@ function FieldSetupPage() {
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_field' } });
       toast('error', err instanceof Error ? err.message : 'Failed to save field');
+    } finally {
+      // A save step can have committed even if its reply or a later step failed.
+      invalidateFieldsGeojsonCache();
     }
     setSaving(false);
   };

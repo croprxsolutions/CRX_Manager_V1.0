@@ -1,11 +1,11 @@
--- Rollback for 20270412130000_order_create_takes_rep.sql (its own reviewed migration when needed): roll back the
+-- Rollback for 20270414110000_order_create_takes_rep.sql (its own reviewed migration when needed): roll back the
 -- screen that sends p_salesman_id first. Re-creates create_direct_order (20270409140000's body) and create_rush_order
 -- (20261016140000's body) and create_direct_order_with_credit_notice (20270409140000's body) with their old arguments
 -- and grants, and drops the two helpers. Sales reps already set stay.
 -- Known limit: a create receipt written with a rep keeps that fingerprint, so a retry of it through the old function
 -- (within the 24 h replay window) is refused as a different request; the refusal carries the sale's order_id and New
 -- Order opens it, so nothing is created twice. Accepted by Taha, 2 Dec.
--- It refuses autocommit, and any body, owner, setting or grant that is not as 20270412130000 left it.
+-- It refuses autocommit, and any body, owner, setting or grant that is not as 20270414110000 left it.
 -- Proven by scripts/smoke/prove-order-create-takes-rep-real-schema.mjs (the old bodies' md5s come back).
 -- Run only as one transaction with psql -1 -v ON_ERROR_STOP=1 (or the Supabase migration apply); a plain autocommit psql run is unsupported (Q-A, accepted by Taha 2 Dec).
 SET LOCAL lock_timeout = '5s';
@@ -23,22 +23,22 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.order_create_takes_rep_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
-  -- One fingerprint, here and in 20270412130000 (Taha, 2 Dec): body md5, owner, SECURITY DEFINER, settings, grants and the
+  -- One fingerprint, here and in 20270414110000 (Taha, 2 Dec): body md5, owner, SECURITY DEFINER, settings, grants and the
   -- argument list with its defaults. Out of scope: default privileges and trigger definitions.
   -- A later change, or a grant revoked since (say, to switch a function off), is refused, never silently undone.
   IF EXISTS (
     SELECT 1
     FROM (VALUES
-      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', 'd6baeb8e28a6e7108340d20ec11363d8'),
-      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', '6650e17f305d3832fa961d43259bb015'),
-      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '0e4923a6f9ec57f3a3b21286431504ef')
+      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '948d02e6761351c252b0f55374dd7381'),
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', 'e1938d1db8f981e611055253a8724c5d'),
+      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '01b7f19b673b15c2a9420c332abbcb76')
     ) AS expected(signature, fingerprint)
     LEFT JOIN pg_catalog.pg_proc AS p ON p.oid = to_regprocedure(expected.signature)
     WHERE md5(concat_ws('|', md5(replace(p.prosrc, chr(13), '')), p.proowner::regrole::text, p.prosecdef::text,
             coalesce(p.proconfig::text, ''), coalesce(p.proacl::text, ''), pg_get_function_arguments(p.oid)))
           IS DISTINCT FROM expected.fingerprint
   ) THEN
-    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_PREFLIGHT: the functions are not as 20270412130000 left them (body, owner, security, settings, grants or arguments)';
+    RAISE EXCEPTION 'ORDER_CREATE_REP_REVERSE_PREFLIGHT: the functions are not as 20270414110000 left them (body, owner, security, settings, grants or arguments)';
   END IF;
 END;
 $preflight$;
@@ -236,7 +236,7 @@ DROP FUNCTION public._order_create_rep_check_20270412(uuid);
 
 DO $postflight$
 BEGIN
-  -- The restored functions match staging's before 20270412130000 exactly (the same fingerprint it checks first).
+  -- The restored functions match staging's before 20270414110000 exactly (the same fingerprint it checks first).
   IF EXISTS (
     SELECT 1
     FROM (VALUES

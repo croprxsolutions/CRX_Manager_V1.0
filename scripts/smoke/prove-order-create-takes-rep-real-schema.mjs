@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270412130000_order_create_takes_rep.sql (New Order saves the sale's rep with the sale).
+ * Real-schema proof for 20270414110000_order_create_takes_rep.sql (New Order saves the sale's rep with the sale).
  *
  * Builds the production baseline plus every post-baseline migration before the candidate in a network-disabled
  * PostgreSQL container (scripts/smoke/undo-paths/harness.mjs; never live), seeds an admin, Office, two active sales
@@ -24,7 +24,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, asUser, refuse, attempt } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270412130000_order_create_takes_rep.sql';
+const CANDIDATE = '20270414110000_order_create_takes_rep.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 // ORDER_CREATE_REP_CANDIDATE=<file>: run another version of the candidate (e.g. an earlier round, to see it fail).
 const candidate = lf(process.env.ORDER_CREATE_REP_CANDIDATE || path.join(ROOT, 'supabase', 'migrations', CANDIDATE));

@@ -1,5 +1,5 @@
 -- Written 2026-12-01. STATUS: NOT APPLIED (staging candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270412130000_order_create_takes_rep.md. Re-read the live ledger before applying.
+-- docs/reference/migrations.d/20270414110000_order_create_takes_rep.md. Re-read the live ledger before applying.
 --
 -- WHY: New Order set the sale's rep in a second call (set_order_salesman) after the create. A reload, or an invoice
 -- drafted on the new sale in between, lost the pick or blocked it (Sol HIGH on the order rep screens, 1 Dec), and
@@ -189,12 +189,12 @@ BEGIN
     'items', p_items,
     'customer_po_number', p_customer_po_number
   ) || CASE WHEN p_salesman_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('salesman_id', p_salesman_id) END);
-  -- The rep is part of the request only when one is sent, so a retry of a save made before 20270412130000 still matches.
+  -- The rep is part of the request only when one is sent, so a retry of a save made before this change still matches.
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'create_direct_order', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL AND jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
   END IF;
-  -- The sale's rep, chosen on New Order (20270412130000): an active sales rep, named by an admin or Office (any rep)
+  -- The sale's rep, chosen on New Order: an active sales rep, named by an admin or Office (any rep)
   -- or a sales rep (only themselves), checked before anything is written. NULL keeps today's rule (a rep's own sale
   -- is theirs; anyone else's stays blank). A replay is not checked again: it returns the sale already made, even if
   -- the rep has left since (Sol r1 HIGH).
@@ -263,12 +263,12 @@ BEGIN
     'notes', p_notes,
     'customer_po_number', p_customer_po_number
   ) || CASE WHEN p_salesman_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('salesman_id', p_salesman_id) END);
-  -- The rep is part of the request only when one is sent, so a retry of a save made before 20270412130000 still matches.
+  -- The rep is part of the request only when one is sent, so a retry of a save made before this change still matches.
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'create_rush_order', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL AND jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
   END IF;
-  -- The sale's rep, chosen on New Order (20270412130000): an active sales rep, named by an admin or Office (any rep)
+  -- The sale's rep, chosen on New Order: an active sales rep, named by an admin or Office (any rep)
   -- or a sales rep (only themselves), checked before anything is written. NULL keeps today's rule (a rep's own sale
   -- is theirs; anyone else's stays blank). A replay is not checked again: it returns the sale already made, even if
   -- the rep has left since (Sol r1 HIGH).
@@ -331,7 +331,7 @@ BEGIN
       AND expires_at >= now()
   ) INTO v_has_receipt;
 
-  -- The sale's rep goes through to the create (20270412130000), checked and saved there with the sale.
+  -- The sale's rep goes through to the create, checked and saved there with the sale.
   v_result := public.create_direct_order(
     p_customer_id, p_order_date, p_order_name, p_notes, p_items,
     p_performed_by, p_idempotency_key, p_customer_po_number, p_below_cost_reason, p_salesman_id
@@ -373,9 +373,9 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM (VALUES
-      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', 'd6baeb8e28a6e7108340d20ec11363d8'),
-      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', '6650e17f305d3832fa961d43259bb015'),
-      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '0e4923a6f9ec57f3a3b21286431504ef'),
+      ('public.create_direct_order(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '948d02e6761351c252b0f55374dd7381'),
+      ('public.create_rush_order(uuid,jsonb,text,text,uuid,text,uuid)', 'e1938d1db8f981e611055253a8724c5d'),
+      ('public.create_direct_order_with_credit_notice(uuid,date,text,text,jsonb,uuid,text,text,text,uuid)', '01b7f19b673b15c2a9420c332abbcb76'),
       ('public._order_create_rep_check_20270412(uuid)', 'dfb9104497ff6aa6a88376709d3e63c9'),
       ('public._order_create_set_rep_20270412(uuid,uuid)', '924715c6994785f07e075a6f6aa0cd9c'),
       ('public.set_order_salesman(uuid,uuid,bigint,text)', '9d826826e74667b7f621d781c32df134')

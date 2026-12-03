@@ -131,4 +131,4 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 
 ## Taha review of #2769, MED 1 screen half (recorded by slice 2.2, 2026-12-03)
 
-- **MED, before the source selector is turned on:** the dormant job source selector (`src/lib/jobSourcedFrom.ts`) still lets a line ticked "customer-supplied" pair with a distributor vendor. The database half is fixed (batch `save_job` and the `job_chemicals` source trigger make only the Customer vendor $0). Harmless while `FIELD_SOURCED_FROM_DB_READY` is `false`; fix the screen before flipping it.
+- **RESOLVED by #2886 (merged to staging 2026-12-02):** Taha flagged that the dormant job source selector (`src/lib/jobSourcedFrom.ts`) let a line ticked "customer-supplied" pair with a distributor vendor. #2886 made the vendor decide: `customerSuppliedFromSourceVendor` sets the tick from the vendor (only the Customer vendor is $0; CRX stock or any other vendor bills), used by `jobChemicalPayload.ts` and `JobDetail.tsx`. That matches the database half (batch `save_job` and the `job_chemicals` source trigger). Nothing left to do.

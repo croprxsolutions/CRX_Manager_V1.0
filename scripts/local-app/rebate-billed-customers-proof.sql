@@ -18,6 +18,7 @@ DECLARE
   split_line uuid := gen_random_uuid();
   rebate_note uuid := gen_random_uuid();
   other_note uuid := gen_random_uuid();
+  field_ref uuid := gen_random_uuid();
   program uuid := gen_random_uuid();
   actor uuid;
   allowed record;
@@ -56,9 +57,14 @@ BEGIN
   INSERT INTO public.order_item_shares (order_item_id,customer_id,split_percentage) VALUES (split_line,line_payer,100);
   INSERT INTO public.rebate_programs (id,program_name,manufacturer,season,start_date,end_date,rebate_amount,product_id)
     VALUES (program,'Invented Rebates Program','Invented Maker',public.current_season(),CURRENT_DATE,CURRENT_DATE+1,7,product);
-  INSERT INTO public.activity_feed (id,event_type,description,performed_by) VALUES
-    (rebate_note,'rebate_program_created','Rebate program "Invented Rebates Program" created',admin_id),
-    (other_note,'order_created','Invented order note',admin_id);
+  -- The rebate row is the newest feed row and the customer's latest activity, so every reader would show it.
+  INSERT INTO public.activity_feed (id,event_type,description,performed_by,customer_id,created_at) VALUES
+    (rebate_note,'rebate_program_created','Rebate program "Invented Rebates Program" created',admin_id,primary_farm,now()+interval '1 day'),
+    (other_note,'order_created','Invented order note',admin_id,primary_farm,now());
+  INSERT INTO public.fields (id,customer_id,field_name) VALUES (field_ref,primary_farm,'Invented Rebate Field');
+  INSERT INTO public.activity_feed (event_type,description,performed_by,related_entity_type,related_entity_id) VALUES
+    ('rebate_claim_created','Rebate claim INVENTED-RC-FIELD created',admin_id,'field',field_ref),
+    ('field_updated','Invented field note',admin_id,'field',field_ref);
   SET LOCAL session_replication_role = origin;
 
   FOREACH actor IN ARRAY ARRAY[rep,admin_id] LOOP
@@ -130,6 +136,17 @@ BEGIN
   RESET ROLE;
   IF receipt IS DISTINCT FROM replay THEN RAISE EXCEPTION 'Eligibility change altered a saved retry'; END IF;
 
+  -- Every activity-feed reader shows the rebate rows to a rep who can see Rebates (so the checks below can fail).
+  SET LOCAL ROLE authenticated;
+  IF public.operational_dashboard_summary()::text NOT LIKE '%Invented Rebates Program%'
+    OR public.get_field_dashboard(field_ref,NULL)::text NOT LIKE '%INVENTED-RC-FIELD%'
+    OR (public.get_customer_summary(primary_farm)->>'last_activity')::timestamptz <> now()+interval '1 day' THEN
+    RAISE EXCEPTION 'A feed reader hid rebate rows from a rep who can see Rebates';
+  END IF;
+  RESET ROLE;
+  IF public._dashboard_summary_cost_impl_20261019()::text NOT LIKE '%Invented Rebates Program%' THEN
+    RAISE EXCEPTION 'The admin dashboard hid rebate rows from a rep who can see Rebates';
+  END IF;
   SET LOCAL session_replication_role = replica;
   UPDATE public.profiles SET denied_pages=ARRAY['rebates'] WHERE id=rep;
   SET LOCAL session_replication_role = origin;
@@ -143,6 +160,23 @@ BEGIN
     OR NOT EXISTS (SELECT FROM public.activity_feed WHERE id=other_note) THEN
     RAISE EXCEPTION 'Hidden Rebates feed rows were visible or other feed rows were lost';
   END IF;
+  -- The definer readers bypass the table policy, so each one is checked as the hidden rep.
+  IF public.operational_dashboard_summary()::text LIKE '%Invented Rebates Program%' THEN
+    RAISE EXCEPTION 'KPI Overview showed a hidden rep a rebate row';
+  END IF;
+  IF public.get_field_dashboard(field_ref,NULL)::text LIKE '%INVENTED-RC-FIELD%'
+    OR public.get_field_dashboard(field_ref,NULL)::text NOT LIKE '%Invented field note%' THEN
+    RAISE EXCEPTION 'Field dashboard showed a hidden rep a rebate row or lost the field row';
+  END IF;
+  IF (public.get_customer_summary(primary_farm)->>'last_activity')::timestamptz <> now() THEN
+    RAISE EXCEPTION 'Customer summary dated its last activity from a hidden rebate row';
+  END IF;
+  RESET ROLE;
+  -- dashboard_summary() is admin-only; its body is checked directly with the hidden rep as the caller.
+  IF public._dashboard_summary_cost_impl_20261019()::text LIKE '%Invented Rebates Program%' THEN
+    RAISE EXCEPTION 'The admin dashboard body showed a hidden rep a rebate row';
+  END IF;
+  SET LOCAL ROLE authenticated;
   BEGIN
     PERFORM public.create_rebate_claim(program,2,1847,split_order,line_payer,product,NULL,replay_key);
     RAISE EXCEPTION 'Hidden Rebates receipt was visible';
@@ -233,7 +267,9 @@ DECLARE
   program uuid := gen_random_uuid();
   replay_key text := gen_random_uuid()::text;
   receipt jsonb;
-  counters jsonb := (SELECT COALESCE(jsonb_object_agg(year::text,next_value),'{}') FROM public.rebate_claim_counters);
+  claim_year int;
+  counter_before int;
+  counter_after int;
 BEGIN
   SET LOCAL session_replication_role = replica;
   INSERT INTO auth.users (id,email) VALUES (rep,rep || '@fixture.example.test');
@@ -249,8 +285,14 @@ BEGIN
   SET LOCAL ROLE authenticated;
   receipt := public.create_rebate_claim(program,2,1847,ord,farm,NULL,NULL,replay_key);
   RESET ROLE;
+  -- Only the year this claim numbered from is restored, and only if no other claim used it since.
+  SELECT c.year, c.next_value INTO claim_year, counter_after FROM public.rebate_claims r
+    JOIN public.rebate_claim_counters c ON r.claim_number LIKE 'RC-' || c.year || '-%'
+    WHERE r.id = (receipt->>'claim_id')::uuid;
+  counter_before := NULLIF(counter_after - 1, 1);
   PERFORM set_config('crx_rebate_proof.ids',jsonb_build_object('rep',rep,'farm',farm,'other_farm',other_farm,
-    'ord',ord,'program',program,'replay_key',replay_key,'receipt',receipt,'counters',counters)::text,false);
+    'ord',ord,'program',program,'replay_key',replay_key,'receipt',receipt,
+    'claim_year',claim_year,'counter_before',counter_before,'counter_after',counter_after)::text,false);
 END;
 $commit$;
 COMMIT;
@@ -318,9 +360,13 @@ BEGIN
   DELETE FROM public.customers WHERE id IN (farm,(ids->>'other_farm')::uuid);
   DELETE FROM public.profiles WHERE id=rep;
   DELETE FROM auth.users WHERE id=rep;
-  DELETE FROM public.rebate_claim_counters c WHERE NOT (ids->'counters') ? c.year::text;
-  UPDATE public.rebate_claim_counters c SET next_value=(ids->'counters'->>c.year::text)::int
-    WHERE (ids->'counters') ? c.year::text;
+  IF ids->>'counter_before' IS NULL THEN
+    DELETE FROM public.rebate_claim_counters
+      WHERE year=(ids->>'claim_year')::int AND next_value=(ids->>'counter_after')::int;
+  ELSE
+    UPDATE public.rebate_claim_counters SET next_value=(ids->>'counter_before')::int
+      WHERE year=(ids->>'claim_year')::int AND next_value=(ids->>'counter_after')::int;
+  END IF;
 END;
 $replay$;
 COMMIT;

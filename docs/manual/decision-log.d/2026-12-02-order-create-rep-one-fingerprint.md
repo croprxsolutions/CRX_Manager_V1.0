@@ -1,6 +1,6 @@
 ## 2026-12-02 — #2836: one function fingerprint both ways; rollback receipt limit accepted
 
-**Decision (Taha, 2026-12-02):** "#2836: one full check both ways, accept the receipt limit". `20270414110000` and its
+**Decision (Taha, 2026-12-02):** "#2836: one full check both ways, accept the receipt limit". `20270416020000` and its
 rollback check one fingerprint on all three creators (`create_direct_order`, `create_rush_order`,
 `create_direct_order_with_credit_notice`): body md5, owner, SECURITY DEFINER, settings, grants and the argument list
 with its defaults, before and after. Default privileges and trigger definitions are out of scope. The rollback receipt

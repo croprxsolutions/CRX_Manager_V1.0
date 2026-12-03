@@ -1,5 +1,5 @@
 -- Written 2026-12-01. STATUS: NOT APPLIED (staging candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270414110000_order_create_takes_rep.md. Re-read the live ledger before applying.
+-- docs/reference/migrations.d/20270416020000_order_create_takes_rep.md. Re-read the live ledger before applying.
 --
 -- WHY: New Order set the sale's rep in a second call (set_order_salesman) after the create. A reload, or an invoice
 -- drafted on the new sale in between, lost the pick or blocked it (Sol HIGH on the order rep screens, 1 Dec), and

@@ -36,8 +36,9 @@ Nobody pushes to `main` directly — the `protect-main` ruleset rejects it.
 
 1. Open a PR, ready, once Luna is clean; only an owner hold (`[HOLD FOR MASON]`) opens as a draft. The Codex GitHub App
    reviews a PR when it opens ready; for a Sol-list file, Sol then runs on that head (its pre-flight needs the open, ready PR). CodeRabbit is advice only (since 2026-10-19 it never
-   approves or blocks) and makes no automatic reviews since 2026-10-21: it reviews a money or
-   Mason-named PR when the agent requests it. Fix or answer any comments that arrive before the merge.
+   approves or blocks) and makes no automatic reviews since 2026-10-21. Only a PR labelled `needs-coderabbit`
+   (added when Mason asks) needs one completed review, requested once with `@coderabbitai full review`; never post
+   `@coderabbitai` commands on an unlabelled PR (`.claude/commands/ship.md` Step 8). Fix or answer any comments that arrive before the merge.
 2. The PR merges only through the protected path in `.claude/commands/ship.md` Step 8:
    every check green, no `CHANGES_REQUESTED`, a clean Sol review for a change on
    `docs/reference/sol-required-paths.md`, then

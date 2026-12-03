@@ -28,19 +28,20 @@ function task(title: string, overrides: Partial<TeamNote> = {}) {
 
 function mockQueries(rows: ReturnType<typeof task>[], initialError = false) {
   const readNotes = vi.fn().mockResolvedValue({ data: rows, error: null });
-  const insert = vi.fn().mockResolvedValue({ data: [], error: null });
+  const insert = vi.fn().mockResolvedValue({ data: null, error: null });
+  const prior = vi.fn().mockResolvedValue({ data: null, error: null });
   if (initialError) readNotes.mockResolvedValueOnce({ data: null, error: new Error('Offline') });
   db.from.mockImplementation((table: string) => {
     const chain = {
       select: vi.fn(() => chain), eq: vi.fn(() => chain), is: vi.fn(() => chain), neq: vi.fn(() => chain),
       order: vi.fn(() => chain), in: vi.fn(() => chain),
-      insert: vi.fn(() => ({ select: insert })),
+      insert, maybeSingle: prior,
       then: (resolve: (reply: unknown) => void) =>
         (table === 'team_notes' ? readNotes() : Promise.resolve({ data: [], error: null })).then(resolve),
     };
     return chain;
   });
-  return { insert, readNotes };
+  return { insert, prior, readNotes };
 }
 
 const mount = () => render(<MemoryRouter><TeamBoard /></MemoryRouter>);
@@ -123,6 +124,33 @@ describe('Team Board office workflow', () => {
     expect(screen.getAllByRole('heading', { name: 'Existing task', hidden: true })).not.toHaveLength(0);
   });
 
+  it('shows Retry notes as pending while the reload runs (#2715)', async () => {
+    const { readNotes } = mockQueries([task('Existing task')]);
+    mount();
+    await screen.findByRole('textbox', { name: 'Search notes' });
+    readNotes.mockResolvedValueOnce({ data: null, error: new Error('Offline') });
+    await act(async () => { db.realtime.mock.lastCall?.[0](); });
+    let finish: (reply: unknown) => void = () => {};
+    readNotes.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(button('Retry notes'));
+    expect(button('Retry notes')).toBeDisabled();
+    await act(async () => { finish({ data: [task('Existing task')], error: null }); });
+    expect(screen.queryByText('Could not refresh notes. The board may be out of date.')).not.toBeInTheDocument();
+  });
+
+  it('Total and Open shortcuts announce whether they are on (#2715)', async () => {
+    mockQueries([task('Open task')]);
+    mount();
+    await screen.findByRole('textbox', { name: 'Search notes' });
+    const total = button(/^Total/);
+    const open = button(/^Open \d/);
+    expect(open).toHaveAttribute('aria-pressed', 'true');
+    expect(total).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(total);
+    expect(total).toHaveAttribute('aria-pressed', 'true');
+    expect(open).toHaveAttribute('aria-pressed', 'false');
+  });
+
   it('discards an old refresh failure when a newer refresh has loaded', async () => {
     const { readNotes } = mockQueries([task('Original list')]);
     mount();
@@ -142,9 +170,9 @@ describe('Team Board office workflow', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('locks the submitted fields and keeps the draft available if no saved row is returned', async () => {
+  it('locks the submitted fields while saving and keeps the draft if the save fails', async () => {
     const { insert } = mockQueries([]);
-    let finishInsert: (reply: { data: []; error: null }) => void = () => {};
+    let finishInsert: (reply: { data: null; error: Error }) => void = () => {};
     insert.mockReturnValueOnce(new Promise(resolve => { finishInsert = resolve; }));
     mount();
     fireEvent.click(await screen.findByRole('button', { name: 'Add Task' }));
@@ -154,10 +182,44 @@ describe('Team Board office workflow', () => {
     const submit = dialog.getByRole('button', { name: 'Add Task' });
     fireEvent.click(submit);
     expect(dialog.getByLabelText('Title')).toBeDisabled();
-    await act(async () => { finishInsert({ data: [], error: null }); });
+    await act(async () => { finishInsert({ data: null, error: new Error('Offline') }); });
     await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', expect.any(String)));
     expect(dialog.getByLabelText('Title')).toHaveValue('Keep this draft');
     expect(submit).toBeEnabled();
     expect(insert).toHaveBeenCalledOnce();
+  });
+
+  it('a retried save after a lost reply reuses the same id and does not add a second task (#2714)', async () => {
+    const { insert, prior } = mockQueries([]);
+    insert
+      .mockResolvedValueOnce({ data: null, error: new Error('Lost save response') })
+      .mockResolvedValueOnce({ data: null, error: { code: '23505', message: 'duplicate key' } });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Task' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('Title'), { target: { value: 'Call Oak' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Add Task' }));
+    await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', expect.any(String)));
+    const [first] = insert.mock.calls[0];
+    prior.mockResolvedValueOnce({ data: { ...first, id: undefined, deleted_at: null }, error: null });
+    fireEvent.click(dialog.getByRole('button', { name: 'Add Task' }));
+    await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('success', 'Task added'));
+    expect(insert).toHaveBeenCalledTimes(2);
+    expect(insert.mock.calls[1][0].id).toBe(first.id);
+    expect(first.id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('a new form after a save gets a fresh id', async () => {
+    const { insert } = mockQueries([]);
+    mount();
+    for (const title of ['First', 'Second']) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Task' }));
+      const dialog = within(screen.getByRole('dialog'));
+      fireEvent.change(dialog.getByLabelText('Title'), { target: { value: title } });
+      fireEvent.click(dialog.getByRole('button', { name: 'Add Task' }));
+      await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    }
+    expect(insert).toHaveBeenCalledTimes(2);
+    expect(insert.mock.calls[0][0].id).not.toBe(insert.mock.calls[1][0].id);
   });
 });

@@ -39,6 +39,7 @@ writeFileSync(path.join(tmp, ".claude", "schema-registry.json"), JSON.stringify(
   columns: { invoices: ["id", "status"] },
   not_null_columns: { invoices: { no_default: ["status"], with_default: [] } },
   sequences: [],
+  _meta: { migrations_high_water: "20260701000000", applied_migration_names: ["20260701000000_applied_hist"] },
 }));
 
 const migPath = path.join(tmp, "supabase", "migrations", "20260826000000_test.sql");
@@ -181,6 +182,52 @@ try {
     new_string: "-- lf migration, edited",
   });
   ok(isAllow(r), "LF disk: a benign Edit on a benign file is allowed (unchanged behavior)");
+
+  // ── Rule 7 and earlier PENDING migrations (#2769, 2026-12-01): a column
+  // added by an earlier migration that is not applied yet is not a typo, so an
+  // INSERT naming it is allowed. Still denied: a column only a LATER file adds,
+  // one no file adds, one an APPLIED migration added (the registry is the truth
+  // for applied history, e.g. a later rename), and one a pending file drops or
+  // renames away. ──
+  const migDir = path.join(tmp, "supabase", "migrations");
+  const mig = (name, sql) => { const p = path.join(migDir, name); writeFileSync(p, sql); return p; };
+  const fixtures = [
+    mig("20260701000000_applied_hist.sql", "ALTER TABLE invoices ADD COLUMN temperature text;\n"),
+    mig("20260801000000_earlier.sql",
+      "ALTER TABLE public.invoices ADD COLUMN IF NOT EXISTS already_counted boolean;\n" +
+      "ALTER TABLE invoices ADD COLUMN dropped_col text;\n" +
+      "ALTER TABLE invoices ADD COLUMN old_name text;\n"),
+    mig("20260805000000_pending_changes.sql",
+      "ALTER TABLE invoices DROP COLUMN IF EXISTS dropped_col;\n" +
+      "ALTER TABLE invoices RENAME COLUMN old_name TO new_name;\n"),
+    mig("20260901000000_later.sql", "ALTER TABLE invoices ADD COLUMN later_col text;\n"),
+  ];
+  const insert = (col) => runHook("Write", { content: `INSERT INTO invoices (id, status, ${col}) VALUES (1, 'x', 'y');\n` });
+  ok(isAllow(insert("already_counted")), "rule 7: a column an earlier pending migration adds is allowed");
+  ok(isAllow(insert("new_name")), "rule 7: a column an earlier pending migration renames to is allowed");
+  for (const [col, why] of [
+    ["later_col", "only a LATER migration adds"],
+    ["misspeled", "no migration adds"],
+    ["temperature", "an APPLIED migration added (registry says it is gone)"],
+    ["dropped_col", "a pending migration drops"],
+    ["old_name", "a pending migration renames away"],
+  ]) {
+    r = insert(col);
+    ok(isDeny(r) && r.stdout.includes(col), `rule 7: a column ${why} is still denied`);
+  }
+  // The edited file's own DROP/RENAME removes an earlier pending column too (Codex App P1).
+  r = runHook("Write", { content: "ALTER TABLE invoices RENAME COLUMN already_counted TO counted;\n" +
+    "INSERT INTO invoices (id, status, already_counted) VALUES (1, 'x', true);\n" });
+  ok(isDeny(r) && r.stdout.includes("already_counted"), "rule 7: a pending column this file renames away is denied");
+  r = runHook("Write", { content: "ALTER TABLE invoices DROP COLUMN already_counted;\n" +
+    "INSERT INTO invoices (id, status, already_counted) VALUES (1, 'x', true);\n" });
+  ok(isDeny(r) && r.stdout.includes("already_counted"), "rule 7: a pending column this file drops is denied");
+  // A block-commented ADD COLUMN in a pending sibling adds nothing (Codex App P2).
+  fixtures.push(mig("20260806000000_commented.sql",
+    "/* ALTER TABLE invoices ADD COLUMN ghost_col text; */\nSELECT 1;\n"));
+  r = insert("ghost_col");
+  ok(isDeny(r) && r.stdout.includes("ghost_col"), "rule 7: a column only a block-commented ADD names is still denied");
+  fixtures.forEach((p) => unlinkSync(p));
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

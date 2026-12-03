@@ -29,18 +29,31 @@ async function sha256Hex(value: string): Promise<string> {
   ).join('');
 }
 
+// PostgREST errors are plain objects: keep their code and message, not "[object Object]" (#2812).
+// Never throws: the caller must not reject (see logNotificationFailure).
+function failureReason(error: unknown): string {
+  try {
+    if (typeof error !== 'object' || error === null) return String(error);
+    const { message, code } = error as { message?: unknown; code?: unknown };
+    if (typeof message === 'string') return typeof code === 'string' && code ? `${code}: ${message}` : message;
+    return JSON.stringify(error) ?? 'Unreadable error';
+  } catch {
+    return 'Unreadable error';
+  }
+}
+
 /**
  * Log a notification failure to the failed_notifications table.
  * This replaces silent console.error swallowing with persistent tracking.
  */
-async function logNotificationFailure(
+export async function logNotificationFailure(
   notificationType: string,
   error: unknown,
   entityType?: string,
   entityId?: string,
   payload?: Record<string, unknown>
 ): Promise<void> {
-  const errorMessage = error instanceof Error ? error.message : String(error);
+  const errorMessage = failureReason(error);
 
   // Report to Sentry for visibility.
   //
@@ -253,7 +266,7 @@ export async function notifyDamagedReceiving(
 
 /**
  * Notify admins when a customer's credit limit is exceeded by a new order.
- * Call this from NewOrder after order creation.
+ * Browser sender for Quote Builder and Quotes. New Order sends through send_direct_order_credit_notice instead.
  */
 export async function notifyCreditLimitExceeded(
   customerName: string,

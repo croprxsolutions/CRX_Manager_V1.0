@@ -53,6 +53,7 @@ if (typeof document !== 'undefined' && !document.getElementById('crx-maplibre-st
       .crx-field-setup-drawing .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib { margin-bottom: 180px !important; }
       .crx-field-setup-drawing .crx-google-picture-credit { bottom: 180px; }
       .crx-field-setup-drawing .maplibregl-ctrl-top-right { top: 68px; }
+      .crx-field-setup-drawing .crx-map-picture-notice { display: none; }
     }`;
   document.head.append(style);
 }

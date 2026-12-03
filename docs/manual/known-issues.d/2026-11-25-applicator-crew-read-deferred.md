@@ -1,6 +1,6 @@
 ## 2026-11-25 — Applicator price hide, step 1 (crew views): deferred review items
 
-**Severity:** MED / LOW. **Area:** applicator price hide (crew read path, migration `20270308040000_applicator_crew_read_path.sql`). **Status:** OPEN (trimmed 2026-12-01; step 3 shipped, #2702).
+**Severity:** MED / LOW. **Area:** applicator price hide (crew read path, migration `20270308040000_applicator_crew_read_path.sql`). **Status:** ACCEPTED 2026-12-02 (re-checked in #2861: no cheap check can compare the crew views to their tables, the function-settings check belongs in the next migration touching those five functions, and the LOW proof gaps matter only if the step-1 proof script is reused, which CI does not). Reopen when a migration next changes the row rules of jobs, job_chemicals, job_field_shares or field_billing_defaults, or the five functions.
 **Owner:** whoever builds step 3 (lockdown). **Tracked:** #2602 (merged into staging); contract `docs/plans/2026-11-25-applicator-crew-read-path-CONTRACT.md`, gate settlement sections.
 
 Step 1 added four crew views (`jobs_crew`, `job_chemicals_crew`, `job_field_shares_crew`, `field_billing_defaults_crew`) that copy today's row rules and leave out prices, memo and split values. Sol rounds 1–4 were clean; these items were deferred, not fixed:
@@ -15,3 +15,9 @@ Re-checked 2026-12-01 against current staging. Fixed or moot since this was logg
   - the office board comparison strips the protected values
   - the loader fixture uses a product that does not exist (foreign keys are skipped on purpose; no compared read needs the row)
   - reuse mode trusts the container name (the lockdown proof now checks name, networking and migration state; step 1's does not)
+
+Re-checked again 2026-12-01 (staging b2c25a85c); nothing built, each item stays for the reason given:
+- No open PR fixes any of these (searched open PRs touching the crew views or this file).
+- Views-vs-base-tables check: no existing check script or CI guard compares the four views to their tables after later migrations, and adding one means a new migration or a new CI check, which is more than a small fix. Stays open.
+- Function execution settings check: left for the next migration that touches those five functions (no migration just for it).
+- The LOW proof gaps: `prove-applicator-crew-read-path-real-schema.mjs` is not run by any CI or check; it is only imported by the lockdown proof (itself manual). Not reused as a gate, so they stay unfixed.

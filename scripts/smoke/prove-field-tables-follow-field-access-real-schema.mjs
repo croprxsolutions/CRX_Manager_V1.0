@@ -176,6 +176,10 @@ function buildContainer() {
     ledger(path.basename(file, '.sql'));
     replayed += 1;
   }
+  // The pins below (fbd_select as before the crew lockdown, 20270314160000) hold only on a chain replayed up to the
+  // candidate. A chain that already holds the lockdown would report false failures, so stop with the reason.
+  assert.equal(scalar("SELECT coalesce(to_regclass('public.field_billing_defaults_crew')::text, 'none');"), 'none',
+    'the replay chain already holds the applicator crew lockdown; this prover pins the pre-lockdown fbd_select policy and replays only up to the candidate');
   installLiveAuthUid();
   console.log(`[prover] replayed ${replayed} post-baseline migrations before the candidate (skipped: ${[...PARKED].join(', ')}; ledger only: ${[...LEDGER_ONLY].join(', ')})`);
 }

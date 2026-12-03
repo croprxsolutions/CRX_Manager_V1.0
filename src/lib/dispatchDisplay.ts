@@ -354,24 +354,6 @@ export function cardDetailCacheKey(card: FieldViewJobCard): string {
 }
 
 /**
- * Resolve a clicked master `field_id` to the `job_id` it belongs to, using the
- * `field_id → job_id` map built from the caller's dispatched `job_fields` (#38 map
- * tap-to-open). `get_dispatched_list` does NOT carry the master `field_id`, so the
- * field view fetches `job_fields(job_id, field_id)` separately and feeds that map
- * here. Returns `null` when the clicked field isn't one of the caller's dispatched
- * job fields (e.g. a stray boundary). A master field shared across two of the
- * caller's dispatched jobs is a rare tie — the map already collapsed it to one
- * job_id (first writer wins); that's acceptable per the spec.
- */
-export function resolveFieldToJob(
-  fieldToJob: Map<string, string>,
-  fieldId: string | null | undefined
-): string | null {
-  if (!fieldId) return null;
-  return fieldToJob.get(fieldId) ?? null;
-}
-
-/**
  * Per-product charge for the read-only card's Chemicals/Charges line, in cents.
  * Charge = quantity × price_per_unit_cents (there is no separate job-charges table —
  * charges are DERIVED from the job_chemicals price column). Returns a non-negative

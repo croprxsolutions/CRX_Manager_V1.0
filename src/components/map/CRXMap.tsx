@@ -34,6 +34,8 @@ export interface CRXMapProps {
   className?: string;
   children?: ReactNode;
   onMapLoad?: (map: MapRef) => void;
+  /** Whether the map can be used now: true after load or after a hung picture falls back to USDA. */
+  onReadyChange?: (ready: boolean) => void;
   /** Fired after navigation settles so consumers can cheaply refresh viewport-dependent work. */
   onMapMoveEnd?: (center: [number, number]) => void;
   /** Fired when the map surface is clicked. Marker/layer handlers may stop propagation. */
@@ -63,6 +65,7 @@ export default function CRXMap({
   className = 'h-[500px] w-full',
   children,
   onMapLoad,
+  onReadyChange,
   onMapMoveEnd,
   onMapClick,
 }: CRXMapProps) {
@@ -90,6 +93,7 @@ export default function CRXMap({
   const [mapStatus, setMapStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [reloadKey, setReloadKey] = useState(0);
   const loadedRef = useRef(false);
+  useEffect(() => { onReadyChange?.(mapStatus === 'ready'); }, [mapStatus, onReadyChange]);
 
   const handleLoad = useCallback(
     (evt: MapLibreEvent) => {

@@ -269,7 +269,10 @@ describe('Team Board office workflow', () => {
   });
 
   it('reads every note past the 1,000-row server cap so old open tasks stay on My Tasks (#2959)', async () => {
-    const all = Array.from({ length: 1005 }, (_, n) => task(`T${String(n).padStart(4, '0')}`, { assigned_to: n === 1004 ? 'office' : 'other' }));
+    const all = Array.from({ length: 1005 }, (_, n) => n === 1004
+      ? task('T1004', { assigned_to: 'office' })
+      // Finished tasks are not drawn on the board, so the test stays fast with 1,000+ rows.
+      : task(`T${String(n).padStart(4, '0')}`, { is_completed: true, completed_at: '2026-10-19T15:00:00Z' }));
     db.from.mockImplementation((table: string) => {
       let start = 0;
       const chain = {

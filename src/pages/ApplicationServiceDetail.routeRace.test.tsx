@@ -138,7 +138,10 @@ beforeEach(() => {
   mocks.captureException.mockReset();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe('ApplicationServiceDetail route changes', () => {
   it('shows the loading skeleton between a loaded service and the next service', async () => {
@@ -517,5 +520,52 @@ describe('ApplicationServiceDetail route changes', () => {
     expect(router.state.location.pathname).toBe('/application-services/service-a');
     fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
     expect(screen.getByPlaceholderText('Optional note')).toHaveValue('Draft override');
+  });
+
+  it('leaves an untouched override after the October rollover and warns for a season edit', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-09-30T23:59:00-05:00'));
+    const serviceRead = deferred<{ data: ServiceRow; error: null }>();
+    const overrideRead = deferred<{ data: Array<{ id: string; customer: { farm_name: string }; rate_per_acre_cents: number; season: number }>; error: null }>();
+    const serviceReads = new Map([['service-a', serviceRead]]);
+    const overrideReads = new Map([['service-a', overrideRead]]);
+    mocks.from.mockImplementation((table: string) => routeOverrides(table, serviceReads, overrideReads));
+    mocks.loadBilling.mockResolvedValue({
+      available: false,
+      billsCustomer: false,
+      outsideVendorId: '',
+      existingVendor: null,
+      activeVendors: [],
+    });
+    mocks.rpc.mockResolvedValue({ data: [{ service_id: 'service-a', cost_per_acre_cents: '800' }], error: null });
+
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    const { router } = renderDetail(<ApplicationServiceDetail />);
+    await act(async () => {
+      serviceRead.resolve({ data: routeRow('service-a', 'Service A', 1500, true, 1), error: null });
+      overrideRead.resolve({ data: [], error: null });
+    });
+    expect(screen.getByDisplayValue('2026')).toBeInTheDocument();
+
+    const crossRollover = async () => {
+      vi.setSystemTime(new Date('2026-10-01T00:01:00-05:00'));
+      // A same-record URL change rerenders the form without editing its fields.
+      await act(() => router.navigate('?rollover=1'));
+    };
+
+    await crossRollover();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to application services' }));
+    expect(screen.queryByRole('alertdialog', { name: 'Leave without saving?' })).not.toBeInTheDocument();
+    expect(await screen.findByText('Application services list')).toBeInTheDocument();
+
+    vi.setSystemTime(new Date('2026-09-30T23:59:00-05:00'));
+    await act(() => router.navigate('/application-services/service-a'));
+    expect(await screen.findByDisplayValue('2026')).toBeInTheDocument();
+    await crossRollover();
+    fireEvent.change(screen.getByDisplayValue('2026'), { target: { value: '2027' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to application services' }));
+    expect(await screen.findByRole('alertdialog', { name: 'Leave without saving?' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByDisplayValue('2027')).toBeInTheDocument();
   });
 });

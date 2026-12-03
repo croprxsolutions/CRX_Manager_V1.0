@@ -1,17 +1,23 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { localToday } from '../lib/dateUtils';
 import FieldView from './FieldView';
 
 const fixtures = vi.hoisted(() => ({
   mapReads: vi.fn(), jobReads: vi.fn(), toast: vi.fn(),
   queued: new Set<string>(),
   jobGate: null as Promise<void> | null,
+  legacyGate: null as Promise<void> | null,
   locationGate: null as Promise<void> | null,
+  geometryGate: null as Promise<void> | null,
   geometryError: null as { message: string } | null,
   locationsError: null as { message: string } | null,
   dispatchError: null as { message: string; code?: string } | null,
   wholeJobStatus: 'scheduled',
+  splitJobStatus: 'scheduled',
+  wholeJobDate: null as string | null,
+  splitJobDate: null as string | null,
   omitGeometry: false,
   omitLocation: false,
   unlinkedLocation: false,
@@ -38,8 +44,10 @@ function reply(rows: readonly unknown[], error: { message: string } | null = nul
     eq: () => reply(rows, error, gate),
     is: () => reply(rows, error, gate),
     or: () => reply(rows, error, gate),
+    maybeSingle: () => reply([], null, gate),
     order: () => reply(rows, error, gate),
     range: () => reply(rows, error, gate),
+    abortSignal: () => reply(rows, error, gate),
     then: result.then.bind(result),
   };
 }
@@ -48,9 +56,9 @@ vi.mock('../lib/db', async (importOriginal) => ({
   ...await importOriginal<typeof import('../lib/db')>(),
   supabase: {
     from: (table: string) => ({
-      select: () => table === 'jobs_crew' ? reply([{
-        id: 'whole-job', job_number: 'J-100', status: fixtures.wholeJobStatus, job_date: null, customer: { farm_name: 'Whole job farm' },
-      }]) : {
+      select: () => table === 'job_chemicals_crew' ? reply([]) : table === 'jobs_crew' ? reply([{
+        id: 'whole-job', job_number: 'J-100', status: fixtures.wholeJobStatus, job_date: fixtures.wholeJobDate, customer: { farm_name: 'Whole job farm' },
+      }], null, fixtures.legacyGate) : {
         in: (column: 'id' | 'job_id', ids: string[]) => {
           fixtures.mapReads(column, ids);
           const rows = jobFields.filter((row) => ids.includes(row[column]) && !(fixtures.omitLocation && row.id === 'my-location'));
@@ -66,12 +74,13 @@ vi.mock('../lib/db', async (importOriginal) => ({
     rpc: (name: string, args?: { p_field_ids: string[] }) => {
       if (name !== 'get_dispatched_list') {
         const rows = geometry.filter((row) => args?.p_field_ids.includes(row.id) && !(fixtures.omitGeometry && row.id === 'my-field'));
-        return reply(rows, fixtures.geometryError, null);
+        return reply(rows, fixtures.geometryError, fixtures.geometryGate);
       }
       fixtures.jobReads();
       return reply([{
         dispatch_id: 'dispatch', job_field_id: fixtures.movedField ? 'other-location' : 'my-location', job_id: 'split-job', job_number: 'J-101',
-        job_status: 'scheduled', field_id: fixtures.movedField ? 'other-field' : 'my-field', dispatch_status: 'dispatched', assignee_kind: 'applicator',
+        job_status: fixtures.splitJobStatus, job_date: fixtures.splitJobDate, field_id: fixtures.movedField ? 'other-field' : 'my-field',
+        dispatch_status: 'dispatched', assignee_kind: 'applicator',
         applicator_id: 'user-1', field_name: 'My dispatched field', customer_name: 'Split job farm',
       }], fixtures.dispatchError);
     },
@@ -85,25 +94,35 @@ vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: vi.fn() }));
 vi.mock('../hooks/useQueuedJobCompletions', () => ({ useQueuedJobCompletions: () => ({ queuedJobIds: fixtures.queued, markQueued: vi.fn() }) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../components/map/CrewFieldMarkerMap', () => ({
-  default: ({ fields, placementAllowed, refreshKey }: { fields: typeof geometry; placementAllowed: boolean; refreshKey: number }) => (
+  default: ({ fields, placementAllowed, refreshKey, onFieldClick }: {
+    fields: typeof geometry; placementAllowed: boolean; refreshKey: number; onFieldClick: (id: string) => void;
+  }) => (
     <section aria-label="Marker fields" data-refresh-key={refreshKey}>
-      {fields.map((field) => <h3 key={field.id}>{field.field_name}</h3>)}
+      {fields.map((field) => <h3 key={field.id}><button onClick={() => onFieldClick(field.id)}>{field.field_name}</button></h3>)}
       <input aria-label="Draft marker note" />
       <button disabled={!placementAllowed}>Add marker</button>
     </section>
   ),
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 beforeEach(() => {
   vi.clearAllMocks();
   fixtures.queued = new Set();
   fixtures.jobGate = null;
+  fixtures.legacyGate = null;
   fixtures.locationGate = null;
+  fixtures.geometryGate = null;
   fixtures.geometryError = null;
   fixtures.locationsError = null;
   fixtures.dispatchError = null;
   fixtures.wholeJobStatus = 'scheduled';
+  fixtures.splitJobStatus = 'scheduled';
+  fixtures.wholeJobDate = null;
+  fixtures.splitJobDate = null;
   fixtures.omitGeometry = false;
   fixtures.omitLocation = false;
   fixtures.unlinkedLocation = false;
@@ -117,8 +136,161 @@ const fieldView = () => <MemoryRouter><FieldView /></MemoryRouter>;
 async function openMap() {
   await screen.findByText('J-100');
   fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+  await waitFor(() => expect(screen.queryByText('Checking assigned fields…')).not.toBeInTheDocument());
   return within(screen.getByRole('region', { name: 'Marker fields' }));
 }
+
+it('rechecks dispatch on first Map open and keeps the same map mounted while fields refresh', async () => {
+  render(fieldView());
+  await screen.findByText('J-100');
+  fixtures.movedField = true;
+  let finish = () => {};
+  fixtures.jobGate = new Promise<void>((resolve) => { finish = resolve; });
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+
+  const region = screen.getByRole('region', { name: 'Marker fields' });
+  const map = within(region);
+  expect(fixtures.jobReads).toHaveBeenCalledTimes(2);
+  expect(await map.findByRole('heading', { name: 'Whole-job field' })).toBeVisible();
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeDisabled();
+  await act(async () => finish());
+  expect(map.getByRole('heading', { name: 'Other crew field' })).toBeVisible();
+  expect(map.queryByRole('heading', { name: 'My dispatched field' })).not.toBeInTheDocument();
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeEnabled();
+  expect(screen.getByRole('region', { name: 'Marker fields' })).toBe(region);
+  expect(fixtures.jobReads).toHaveBeenCalledTimes(2);
+});
+
+it('loads the first map when the original list read is still pending', async () => {
+  let finishList = () => {};
+  fixtures.jobGate = new Promise<void>((resolve) => { finishList = resolve; });
+  render(fieldView());
+  fixtures.jobGate = null;
+  fixtures.movedField = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+
+  const map = within(screen.getByRole('region', { name: 'Marker fields' }));
+  expect(await map.findByRole('heading', { name: 'Other crew field' })).toBeVisible();
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeEnabled();
+  await act(async () => finishList());
+  expect(map.getByRole('heading', { name: 'Other crew field' })).toBeVisible();
+  expect(map.queryByRole('heading', { name: 'My dispatched field' })).not.toBeInTheDocument();
+});
+
+it.each(['mount', 'reload', 'sent completion'] as const)('waits for slow My Day reads after %s', async (source) => {
+  localStorage.clear();
+  if (source === 'sent completion') fixtures.queued = new Set(['whole-job']);
+  const view = source === 'mount' ? undefined : render(fieldView());
+  if (view) await screen.findByText('J-100');
+
+  vi.useFakeTimers();
+  let finish = () => {};
+  fixtures.jobGate = new Promise<void>((resolve) => { finish = resolve; });
+  if (source === 'mount') render(fieldView());
+  if (source === 'reload') fireEvent.click(screen.getByRole('button', { name: 'Reload my jobs' }));
+  if (source === 'sent completion') {
+    fixtures.queued = new Set();
+    view?.rerender(fieldView());
+  }
+  await act(async () => vi.advanceTimersByTimeAsync(16_000));
+  expect(screen.queryByText("Couldn't load your jobs")).not.toBeInTheDocument();
+  expect(screen.queryByText(/saved copy/i)).not.toBeInTheDocument();
+  expect(screen.queryByText('J-100')).not.toBeInTheDocument();
+
+  fixtures.jobGate = null;
+  await act(async () => finish());
+  expect(screen.getByText('J-100')).toBeVisible();
+});
+
+it('lets the map retry after a timeout during initial list load without showing an empty My Day', async () => {
+  localStorage.clear();
+  vi.useFakeTimers();
+  let finishList = () => {};
+  fixtures.jobGate = new Promise<void>((resolve) => { finishList = resolve; });
+  render(fieldView());
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  fixtures.jobGate = new Promise<void>(() => {});
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+
+  await act(async () => vi.advanceTimersByTimeAsync(14_999));
+  expect(screen.getByText('Checking assigned fields…')).toBeVisible();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(screen.getByRole('button', { name: 'Reload map' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  expect(screen.getByText("Couldn't load your jobs")).toBeVisible();
+  expect(screen.queryByText(/No jobs assigned to you right now/)).not.toBeInTheDocument();
+
+  fixtures.jobGate = null;
+  fixtures.movedField = true;
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Map' })));
+  await act(async () => finishList());
+  expect(screen.getByRole('heading', { name: 'Other crew field' })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'My dispatched field' })).not.toBeInTheDocument();
+});
+
+it.each([
+  { status: 'completed', search: '', job: 'J-100' },
+  { status: 'cancelled', search: '', job: 'J-100' },
+  { status: 'invoiced', search: '', job: 'J-100' },
+  { status: 'completed', search: 'farm', job: 'J-100' },
+  { status: 'completed', search: ' split JOB ', job: 'J-101' },
+  { status: 'scheduled', search: ' whole JOB ', job: 'J-100' },
+  { status: 'scheduled', search: '', job: 'J-100' },
+  { status: 'scheduled', search: 'no matching job', job: 'J-100' },
+])('opens $job on a shared field tap with $status and search "$search"', async ({ status, search, job }) => {
+  fixtures.sharedField = true;
+  fixtures.splitJobStatus = status;
+  render(fieldView());
+  await screen.findByText('J-100');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search job number or customer' }), { target: { value: search } });
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+  await waitFor(() => expect(screen.queryByText('Checking assigned fields…')).not.toBeInTheDocument());
+  const field = await screen.findByRole('button', { name: 'My dispatched field' });
+  await act(async () => fireEvent.click(field));
+  expect(screen.getByRole('button', { name: new RegExp(job) })).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('textbox', { name: 'Search job number or customer' })).toHaveValue(search === 'no matching job' ? '' : search);
+});
+
+it.each([
+  { wholeDate: '2000-01-01', splitDate: localToday(), job: 'J-101' },
+  { wholeDate: '2000-01-01', splitDate: '2000-01-02', job: 'J-100' },
+])('opens the first active job in display order ($job) for a shared field', async ({ wholeDate, splitDate, job }) => {
+  fixtures.sharedField = true;
+  fixtures.wholeJobDate = wholeDate;
+  fixtures.splitJobDate = splitDate;
+  render(fieldView());
+  const map = await openMap();
+  await act(async () => fireEvent.click(map.getByRole('button', { name: 'My dispatched field' })));
+  expect(screen.getByRole('button', { name: new RegExp(job) })).toHaveAttribute('aria-expanded', 'true');
+});
+
+it.each(['jobGate', 'legacyGate', 'locationGate', 'geometryGate'] as const)('warns at the read deadline and ignores the late %s reply after Retry', async (gate) => {
+  render(fieldView());
+  const map = await openMap();
+  expect(map.getByRole('heading', { name: 'My dispatched field' })).toBeVisible();
+  vi.useFakeTimers();
+  let finish = () => {};
+  fixtures[gate] = new Promise<void>((resolve) => { finish = resolve; });
+  fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+  await act(async () => {});
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeDisabled();
+
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(screen.getByText(/Couldn't check all assigned fields/)).toBeVisible();
+  const retry = screen.getByRole('button', { name: 'Reload map' });
+  expect(retry).toBeEnabled();
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeDisabled();
+
+  fixtures[gate] = null;
+  fixtures.movedField = true;
+  await act(async () => fireEvent.click(retry));
+  expect(map.getByRole('heading', { name: 'Other crew field' })).toBeVisible();
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeEnabled();
+  await act(async () => finish());
+  expect(map.queryByRole('heading', { name: 'My dispatched field' })).not.toBeInTheDocument();
+  expect(map.getByRole('heading', { name: 'Other crew field' })).toBeVisible();
+});
 
 it('includes whole-job fields and only the dispatched locations on a split job', async () => {
   render(fieldView());
@@ -126,7 +298,8 @@ it('includes whole-job fields and only the dispatched locations on a split job',
   expect(await map.findByRole('heading', { name: 'Whole-job field' })).toBeInTheDocument();
   expect(map.getByRole('heading', { name: 'My dispatched field' })).toBeInTheDocument();
   expect(map.queryByRole('heading', { name: 'Other crew field' })).toBeNull();
-  expect(fixtures.mapReads.mock.calls).toEqual([['id', ['my-location']], ['job_id', ['whole-job']]]);
+  const reads = [['id', ['my-location']], ['job_id', ['whole-job']]];
+  expect(fixtures.mapReads.mock.calls).toEqual([...reads, ...reads]);
 });
 
 it('keeps a shared field on the map when its first job is filtered out', async () => {
@@ -166,7 +339,7 @@ it('keeps a checking map read-only and removes a whole-job field when the new as
   fixtures.movedWholeField = true;
   fireEvent.click(screen.getByRole('button', { name: 'List' }));
   fireEvent.click(screen.getByRole('button', { name: 'Reload my jobs' }));
-  await waitFor(() => expect(fixtures.mapReads).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(fixtures.mapReads).toHaveBeenCalledTimes(5));
   fireEvent.click(screen.getByRole('button', { name: 'Map' }));
   expect(screen.getByText('Checking assigned fields…')).toBeInTheDocument();
   expect(map.getByRole('button', { name: 'Add marker' })).toBeDisabled();
@@ -204,22 +377,27 @@ it.each(['omitLocation', 'omitGeometry', 'unlinkedLocation'] as const)('labels a
   expect(screen.getByText(/Couldn't check all assigned fields/)).toBeInTheDocument();
 });
 
-it('keeps the marker draft mounted while a sent completion refreshes the job list', async () => {
+it('keeps the map usable for rechecking and retains the draft during a slow list refresh after send', async () => {
   fixtures.queued = new Set(['whole-job']);
   const view = render(fieldView());
   const map = await openMap();
   await map.findByRole('heading', { name: 'Whole-job field' });
   const note = map.getByRole('textbox', { name: 'Draft marker note' });
   fireEvent.change(note, { target: { value: 'Keep this draft' } });
+  vi.useFakeTimers();
   let finish = () => {};
   fixtures.jobGate = new Promise<void>((resolve) => { finish = resolve; });
   fixtures.queued = new Set();
   view.rerender(fieldView());
-  await waitFor(() => expect(fixtures.jobReads).toHaveBeenCalledTimes(2));
+  await act(async () => vi.advanceTimersByTimeAsync(16_000));
+  expect(fixtures.jobReads).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole('button', { name: 'Reload map' })).toBeEnabled();
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeDisabled();
   expect(note).toBeInTheDocument();
   expect(note).toHaveValue('Keep this draft');
   fixtures.jobGate = null;
   await act(async () => finish());
+  expect(map.getByRole('button', { name: 'Add marker' })).toBeEnabled();
   expect(map.getByRole('textbox', { name: 'Draft marker note' })).toHaveValue('Keep this draft');
 });
 
@@ -359,7 +537,7 @@ it('ignores an older map assignment response after a newer job reload removes it
   fixtures.jobGate = new Promise<void>((resolve) => { finishOld = resolve; });
   fireEvent.click(screen.getByRole('button', { name: 'List' }));
   fireEvent.click(screen.getByRole('button', { name: 'Map' }));
-  await waitFor(() => expect(fixtures.jobReads).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(fixtures.jobReads).toHaveBeenCalledTimes(3));
 
   fixtures.jobGate = null;
   fixtures.movedField = true;
@@ -380,8 +558,8 @@ it('keeps the job load error after a map recheck fails before any jobs were load
   render(fieldView());
   expect(await screen.findByText("Couldn't load your jobs")).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Map' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Reload map' }));
-  await waitFor(() => expect(fixtures.jobReads).toHaveBeenCalledTimes(2));
+  fireEvent.click(await screen.findByRole('button', { name: 'Reload map' }));
+  await waitFor(() => expect(fixtures.jobReads).toHaveBeenCalledTimes(3));
   await screen.findByRole('button', { name: 'Reload map' });
   fireEvent.click(screen.getByRole('button', { name: 'List' }));
   expect(await screen.findByText("Couldn't load your jobs")).toBeInTheDocument();

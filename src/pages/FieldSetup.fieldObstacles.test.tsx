@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MarkerPlacement } from '../lib/fieldMarkerData';
 import type { CRXMapProps } from '../components/map/CRXMap';
@@ -462,6 +462,26 @@ describe('FieldSetup field obstacles', () => {
     expect(await screen.findByText('Marker added.')).toBeInTheDocument();
     expect(mockInsert).toHaveBeenCalledTimes(1);
     expect(markerRows).toHaveLength(2);
+  });
+
+  it('cancelling the discard dialog does not send the pending save', async () => {
+    configureSupabase(null, null, true);
+    render(<FieldSetup />);
+    await screen.findByText(/West well/);
+    fireEvent.click(screen.getByRole('button', { name: 'Add marker' }));
+    await screen.findByText('Tap the map where the marker belongs.');
+    fireEvent.click(screen.getByRole('button', { name: 'Mock map click' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save marker' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry save' })).toBeEnabled());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard pending save' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Discard pending save?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Marker added.')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry save' })).toBeEnabled();
   });
 
   it.each([true, false])('recovers the same submitted pin without restoring a deleted pin (removed: %s)', async (removed) => {

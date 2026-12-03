@@ -84,8 +84,15 @@ BEGIN
     PERFORM apply_product_cost_basis_change_set((v_pricing->>'change_set_id')::uuid,
       v_pricing->>'request_fingerprint', v_admin, '[SMOKE] im-price-apply-'||v_sfx);
   END;
-  INSERT INTO fields (customer_id, field_name, crop_type)
-    VALUES (v_cust,'[SMOKE] IMMUT F1 '||v_sfx,'corn') RETURNING id INTO v_field;
+  v_field := public.save_field(
+    NULL,
+    jsonb_build_object('customer_id', v_cust, 'field_name', '[SMOKE] IMMUT F1 ' || v_sfx,
+                       'crop_type', 'corn'),
+    jsonb_build_array(
+      jsonb_build_object('customer_id', v_cust, 'split_pct', 100, 'is_primary', true)
+    ),
+    v_admin, '[SMOKE] immut-field-' || v_sfx
+  );
 
   -- Build a completed job, then transfer it to an invoice so its status='invoiced'
   -- and invoice_id is set the SANCTIONED way (exercises L1 as part of setup).

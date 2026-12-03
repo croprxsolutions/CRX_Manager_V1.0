@@ -104,9 +104,15 @@ BEGIN
     '[SMOKE] pricing-apply-' || v_sfx
   );
 
-  INSERT INTO fields (customer_id, field_name, crop_type, total_acres)
-  VALUES (v_customer, '[SMOKE] Loop Field ' || v_sfx, 'soybeans', 120)
-  RETURNING id INTO v_field;
+  v_field := public.save_field(
+    NULL,
+    jsonb_build_object('customer_id', v_customer, 'field_name', '[SMOKE] Loop Field ' || v_sfx,
+                       'crop_type', 'soybeans', 'total_acres', 120),
+    jsonb_build_array(
+      jsonb_build_object('customer_id', v_customer, 'split_pct', 100, 'is_primary', true)
+    ),
+    v_admin, '[SMOKE] loop-field-' || v_sfx
+  );
 
   -- Job priced: A 10 x 2500c = 25000 price / 1000c = 10000 cost;
   --             B  5 x 2000c = 10000 price /  800c =  4000 cost.
@@ -234,7 +240,12 @@ BEGIN
   -- =================================================== 4) EDIT while unposted
   -- Operator reconciles actual: Chem B went out at 6 GL, not 5 (=> 12000c).
   UPDATE invoice_items
-     SET quantity = 6, unit_price_cents = 12000, extended_cents = 12000
+     SET quantity = 6,
+         unit_price_cents = CASE
+           WHEN to_regprocedure('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)') IS NOT NULL THEN 2000
+           ELSE 12000  -- Older replay proofs store the whole charge as the unit price.
+         END,
+         extended_cents = 12000
    WHERE invoice_id = v_invoice AND product_id = v_prod_b;
   GET DIAGNOSTICS v_rc = ROW_COUNT;
   IF v_rc <> 1 THEN RAISE EXCEPTION 'FAIL: invoice_item edit affected % rows (expected 1)', v_rc; END IF;

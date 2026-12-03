@@ -20,10 +20,11 @@ import {
   X,
   Eye,
 } from 'lucide-react';
-import { supabaseUntyped, assertRpcResult } from '../lib/db';
+import { supabaseUntyped, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { logActivity } from '../lib/activityLogger';
+import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useLatestRef } from '../hooks/useLatestRef';
@@ -89,10 +90,27 @@ async function readAllFlags(includeDismissed: boolean): Promise<WatchdogFlag[]> 
   return assertRpcResult<WatchdogFlag[]>(data, 'get_watchdog_flags');
 }
 
+async function readFlag(flagId: string): Promise<WatchdogFlag | undefined> {
+  const { data, error } = await supabaseUntyped.rpc('get_watchdog_flags', {
+    p_job_id:            null,
+    p_invoice_id:        null,
+    p_flag_type:         null,
+    p_include_dismissed: true,
+  }).eq('id', flagId);
+  if (error) throw error;
+  const [updated] = assertRpcResult<WatchdogFlag[]>(data, 'get_watchdog_flags');
+  return updated;
+}
+
+type DismissalReload = 'saved' | 'mismatch' | 'list-changed';
+type FinishDismissal = (reload?: DismissalReload, updated?: WatchdogFlag) => Promise<void>;
+type BeginDismissal = (flagId: string) => FinishDismissal | undefined;
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function WatchdogExceptions() {
   const { profile } = useAuth();
+  const dismissIdem = useIdempotencyKey('dismiss_watchdog_flag', profile?.id ?? 'anon');
 
   const [flags, setFlags]                   = useState<WatchdogFlag[]>([]);
   const [loading, setLoading]               = useState(true);
@@ -105,16 +123,20 @@ export default function WatchdogExceptions() {
   const [lastRefreshed, setLastRefreshed]   = useState<Date | null>(null);
   const [refreshSummary, setRefreshSummary] = useState<string | null>(null);
   const [sweepFailed, setSweepFailed] = useState(false);
+  const [listChanged, setListChanged] = useState(false);
   const includeDismissed = useLatestRef(showDismissed);
   const loadSequence = useRef(0);
+  const listReadPending = useRef(false);
   const mounted = useRef(false);
+  const dismissalsInFlight = useRef(new Set<string>());
 
   // ── Fetch ──────────────────────────────────────────────────────────────────
 
-  const fetchFlags = useCallback(async () => {
+  const fetchFlags = useCallback(async (keepListVisible = false) => {
     if (!mounted.current) return;
     const sequence = ++loadSequence.current;
-    setLoading(true);
+    listReadPending.current = true;
+    if (!keepListVisible) setLoading(true);
     try {
       const result = await readAllFlags(includeDismissed.current);
       if (sequence !== loadSequence.current) return;
@@ -127,7 +149,10 @@ export default function WatchdogExceptions() {
       setFlags([]);
       setLoadFailed(true);
     } finally {
-      if (sequence === loadSequence.current) setLoading(false);
+      if (sequence === loadSequence.current) {
+        listReadPending.current = false;
+        setLoading(false);
+      }
     }
   }, [includeDismissed]);
 
@@ -139,6 +164,30 @@ export default function WatchdogExceptions() {
       loadSequence.current += 1;
     };
   }, [fetchFlags, showDismissed]);
+
+  const beginDismissal: BeginDismissal = flagId => {
+    if (dismissalsInFlight.current.has(flagId)) return;
+    dismissalsInFlight.current.add(flagId);
+    setListChanged(false);
+    const sequence = loadSequence.current;
+    const listReadAlreadyPending = listReadPending.current;
+
+    return async (reload, updated) => {
+      if (mounted.current) {
+        if (reload === 'list-changed') setListChanged(true);
+        // An overlapping list read may predate the save.
+        if (reload || listReadAlreadyPending || sequence !== loadSequence.current) {
+          await fetchFlags(true); // keep rows mounted so other rows keep their messages
+        } else if (updated) {
+          const visible = includeDismissed.current || !updated.is_dismissed;
+          setFlags(current => visible
+            ? current.map(flag => flag.id === flagId ? updated : flag)
+            : current.filter(flag => flag.id !== flagId));
+        }
+      }
+      dismissalsInFlight.current.delete(flagId);
+    };
+  };
 
   // ── Re-run DB detection sweep ──────────────────────────────────────────────
 
@@ -238,6 +287,11 @@ export default function WatchdogExceptions() {
           {refreshSummary}
         </div>
       )}
+      {listChanged && (
+        <p role="alert" className="text-sm text-amber-800">
+          This list changed (a sweep may have re-created the flag). Review it again.
+        </p>
+      )}
 
       {/* Loading */}
       {loading && (
@@ -256,7 +310,8 @@ export default function WatchdogExceptions() {
           expandedTypes={expandedTypes}
           toggleType={toggleType}
           profileId={profile?.id ?? null}
-          onDismissed={fetchFlags}
+          dismissIdem={dismissIdem}
+          beginDismissal={beginDismissal}
         />
       )}
     </div>
@@ -269,10 +324,11 @@ interface FlagListProps {
   expandedTypes: Set<WatchdogFlagType>;
   toggleType: (type: WatchdogFlagType) => void;
   profileId: string | null;
-  onDismissed: () => void;
+  dismissIdem: ReturnType<typeof useIdempotencyKey>;
+  beginDismissal: BeginDismissal;
 }
 
-function FlagList({ flags, showDismissed, expandedTypes, toggleType, profileId, onDismissed }: FlagListProps) {
+function FlagList({ flags, showDismissed, expandedTypes, toggleType, profileId, dismissIdem, beginDismissal }: FlagListProps) {
   // ── Grouping ───────────────────────────────────────────────────────────────
 
   const grouped = useMemo(() => {
@@ -339,7 +395,8 @@ function FlagList({ flags, showDismissed, expandedTypes, toggleType, profileId, 
                       key={flag.id}
                       flag={flag}
                       profileId={profileId}
-                      onDismissed={onDismissed}
+                      dismissIdem={dismissIdem}
+                      beginDismissal={beginDismissal}
                     />
                   ))
                 )}
@@ -363,52 +420,101 @@ function FlagList({ flags, showDismissed, expandedTypes, toggleType, profileId, 
   );
 }
 
-// ── FlagRow — owns its own dismiss state + idempotency hook ───────────────────
+// ── FlagRow ─────────────────────────────────────────────────────────────────
 
 interface FlagRowProps {
   flag:        WatchdogFlag;
   profileId:   string | null;
-  onDismissed: () => void;
+  dismissIdem: ReturnType<typeof useIdempotencyKey>;
+  beginDismissal: BeginDismissal;
 }
 
-function FlagRow({ flag, profileId, onDismissed }: FlagRowProps) {
+function FlagRow({ flag, profileId, dismissIdem, beginDismissal }: FlagRowProps) {
   const [pending,    setPending]    = useState(false);
   const [dismissing, setDismissing] = useState(false);
-  const dismissIdem = useIdempotencyKey('dismiss_watchdog_flag', profileId ?? 'anon');
+  const [dismissError, setDismissError] = useState<string | null>(null);
+  const [checkingDismissal, setCheckingDismissal] = useState(false);
 
-  const handleDismiss = useCallback(async (resolution: WatchdogResolution) => {
-    if (!profileId) return;
+  const recordDismissal = async (resolution: WatchdogResolution, actorId: string) => {
+    await logActivity({
+      event:       'watchdog_flag_dismissed',
+      description: `Watchdog flag dismissed as "${resolution}": ${flag.message}`,
+      performedBy: actorId,
+      entityType:  'watchdog_flag',
+      entityId:    flag.id,
+    });
+    dismissIdem.resetKeyFor(flag.id);
+    setPending(false);
+  };
+
+  const handleDismiss = async (resolution: WatchdogResolution) => {
+    if (!profileId || dismissing) return;
+    const finishDismissal = beginDismissal(flag.id);
+    if (!finishDismissal) return;
     setDismissing(true);
+    setDismissError(null);
+    let reload: DismissalReload | undefined;
+    let updated: WatchdogFlag | undefined;
     try {
       const { data, error } = await supabaseUntyped.rpc('dismiss_watchdog_flag', {
         p_flag_id:          flag.id,
         p_resolution:       resolution,
         p_note:             null,
         p_performed_by:     profileId,
-        p_idempotency_key:  dismissIdem.getKey(),
+        // Both choices share the key so a changed choice cannot replay as a new dismissal.
+        p_idempotency_key:  dismissIdem.getKeyFor(flag.id),
       });
       if (error) throw error;
       assertRpcResult<DismissWatchdogFlagResult>(data, 'dismiss_watchdog_flag');
 
-      await logActivity({
-        event:       'watchdog_flag_dismissed',
-        description: `Watchdog flag dismissed as "${resolution}": ${flag.message}`,
-        performedBy: profileId,
-        entityType:  'watchdog_flag',
-        entityId:    flag.id,
-      });
-
-      dismissIdem.resetKey();
-      setPending(false);
-      onDismissed();
+      await recordDismissal(resolution, profileId);
+      reload = 'saved';
     } catch (err) {
       Sentry.captureException(err, {
         tags: { page: 'WatchdogExceptions', action: 'dismiss' },
       });
+      if (hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_INTENT_MISMATCH)) {
+        setDismissError('Your first choice may already be saved. Reloading…');
+        reload = 'mismatch';
+        return;
+      }
+      // Matched here, not via db.ts RpcErrorCodes, to keep this frontend fix out of db.ts.
+      if (/^WATCHDOG_FLAG_NOT_FOUND\b/.test(String((err as { message?: unknown } | null)?.message ?? ''))) {
+        reload = 'list-changed';
+        return;
+      }
+      if (isDefinitiveRpcRejection(err)) {
+        dismissIdem.resetKeyFor(flag.id); // nothing was saved, so a retry may start fresh
+        setDismissError('Could not dismiss this flag. Try again.');
+        return;
+      }
+
+      setCheckingDismissal(true);
+      try {
+        updated = await readFlag(flag.id);
+        if (!updated) {
+          reload = 'list-changed';
+        } else if (!updated.is_dismissed) {
+          setDismissError('Could not confirm the dismissal. Try again.');
+        } else if (updated.dismissed_by === profileId && updated.resolution === resolution) {
+          await recordDismissal(resolution, profileId);
+        } else {
+          dismissIdem.resetKeyFor(flag.id); // someone else already settled this flag
+        }
+      } catch (reloadError) {
+        Sentry.captureException(reloadError, {
+          tags: { page: 'WatchdogExceptions', action: 'reload_flag' },
+        });
+        setDismissError('Could not check whether the dismissal was saved. Check your connection and try again.');
+      } finally {
+        setCheckingDismissal(false);
+      }
     } finally {
+      await finishDismissal(reload, updated);
+      if (reload === 'mismatch') setDismissError(null);
       setDismissing(false);
     }
-  }, [flag, profileId, dismissIdem, onDismissed]);
+  };
 
   return (
     <div
@@ -424,6 +530,8 @@ function FlagRow({ flag, profileId, onDismissed }: FlagRowProps) {
 
       <div className="flex-1 min-w-0 break-words">
         <p className="text-sm text-primary">{flag.message}</p>
+        {checkingDismissal && <p role="status" className="mt-1 text-sm text-secondary">Checking whether the dismissal was saved…</p>}
+        {dismissError && <p role="alert" className="mt-1 text-sm text-red-700">{dismissError}</p>}
 
         {/* Metadata line */}
         <div className="flex flex-wrap gap-x-4 gap-y-0.5 mt-1">
@@ -475,7 +583,8 @@ function FlagRow({ flag, profileId, onDismissed }: FlagRowProps) {
               </button>
               <button
                 onClick={() => setPending(false)}
-                className="text-secondary hover:text-primary transition-colors"
+                disabled={dismissing}
+                className="text-secondary hover:text-primary disabled:opacity-50 transition-colors"
                 aria-label="Cancel dismiss"
               >
                 <X className="w-3 h-3" />

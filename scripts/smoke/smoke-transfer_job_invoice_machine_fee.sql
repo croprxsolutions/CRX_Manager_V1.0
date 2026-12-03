@@ -32,7 +32,7 @@ DECLARE
   v_res jsonb; v_inv uuid; v_invR RECORD; v_n int; v_fee RECORD; v_share_sum bigint; v_items_sum bigint; v_a bigint; v_b bigint; v_status text; v_forged uuid := gen_random_uuid();
   v_constraint text;
   -- 20270224110000 forbids per-acre overrides; older replays (historical provers) still test the split-override refusal.
-  v_no_per_acre boolean := EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'field_billing_defaults_no_per_acre_price');
+  v_no_per_acre boolean := EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'field_billing_defaults_no_per_acre_price' AND conrelid = 'public.field_billing_defaults'::regclass);
 BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role='admin' AND is_active=true ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: no admin'; END IF;

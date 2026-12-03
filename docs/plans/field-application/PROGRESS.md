@@ -56,7 +56,7 @@ Every slice batch also asks, for its release: the merge into `main` (Taha or Mas
 |---|---|---|---|
 | FP-1 field splits + payer notes | MERGED | #2487 (`20270305190000_field_split_versions`), follow-up #2539 (`20270307150000_field_owner_change_refreshes_copy`); staging applies passed (db-apply runs 45629192766, 45672118827) | Screen half #2498 + #2558 merged. VERIFIED waits on the scenario re-run on staging (thin end-to-end check, slice 2 database lane) |
 | Chem Man field import | DEFERRED | | until the field build is done (Mason, 2026-11-24); then his export (private folder he names), a trial on a local copy, live after his yes. Testing meanwhile uses the 10 TEST fields on staging |
-| FP-2 billable acres | PARKED | | until after 2026-12-15 (its quote-to-job change is in Taha's quotes area); then with Taha's review |
+| FP-2 billable acres | PARKED (Mason 2026-11-27, orchestrator chat: "hold off on that work"; it edits Taha's writers, against the 11-22 promise to Taha) | | until after 2026-12-15 (its quote-to-job change is in Taha's quotes area); then with Taha's review |
 
 ## Slice 1 · paperwork
 
@@ -103,12 +103,12 @@ Briefs (2026-11-25, from the merged slice 1 code): `docs/loops/field-app-s2-db.m
 | Item | State | Note |
 |---|---|---|
 | Start gate: applicator data-access fix (database half of #2574) | BLOCKED (Field Setup lane building it) | Only database writer until it merges into staging; every slice 2 applicator read follows its safe-column shape |
-| 2.1 Loads and stock | NOT STARTED | Can merge before 12-15 if `jobs.stock_path` is set by a `jobs` insert trigger (no quote or booking writer edited) and Taha's holds and purchasing-plan change (his PR, after the 11-28 release) has landed; 2.1 adds the Customer vendor and customer-owned stock (2026-11-27 vendor decision and split) |
+| 2.1 Loads and stock | PR OPEN (draft, Sol clean 2026-11-30) | Can merge before 12-15 if `jobs.stock_path` is set by a `jobs` insert trigger (no quote or booking writer edited). Non-Customer vendor job lines stay `customer_supplied = false` and count as CRX demand; Customer lines derive true and are already skipped by existing holds, purchasing-plan and booking-draw paths, so no Taha skip change is needed for 2.1 job lines. Customer drop-off stock remains Part B and outside `inventory` (2026-11-29 #2738) |
 | 2.2 Work entries and statuses | NOT STARTED | New `ready_for_review` status must count as open work in the customer-deactivation guard Taha's #2526 rewrites; extra-field read function waits on Mason's yes |
 | 2.3 Application services | NOT STARTED | Must not change commission writers (Taha's #2525) |
-| 2.4 FP-4 jobs carry splits | PARKED until after 2026-12-15 | Quote-to-job writer (Taha); needs FP-2 |
+| 2.4 FP-4 jobs carry splits | PARKED (Mason 2026-11-27, orchestrator chat: "hold off on that work"; it edits Taha's writers, against the 11-22 promise to Taha) | Quote-to-job writer and `transfer_job_to_invoice` (Taha); needs FP-2 |
 | 2.5 Review checks | NOT STARTED | |
-| 2.6 FP-3 archive fields | PARKED until after 2026-12-15 | Taha reviews (BUILD-PLAN) |
+| 2.6 FP-3 archive fields | PARKED (Mason 2026-11-27, orchestrator chat: "hold off on that work"; it edits Taha's writers, against the 11-22 promise to Taha) | Quote, blend-ticket and order writers (Taha) |
 | 2.7 Mixer account | NOT STARTED | Mason said yes 2026-11-25; created after loads and stock is on staging |
 | Crew and office screens | NOT STARTED | Unblocked once the map engine swap (design step 1, engine part) merges into staging; Google pictures and search come in a later step and do not block these screens |
 

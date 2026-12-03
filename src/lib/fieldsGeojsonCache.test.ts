@@ -23,7 +23,8 @@ vi.mock('./db', () => ({
 import {
   FIELDS_GEOJSON_CACHE_TTL_MS,
   getCachedFieldsGeojson,
-  resetFieldsGeojsonCacheForTests,
+  invalidateFieldsGeojsonCache,
+  type FieldsGeojsonRow,
 } from './fieldsGeojsonCache';
 
 const fields = [{
@@ -41,7 +42,7 @@ const fields = [{
 
 describe('fieldsGeojsonCache', () => {
   beforeEach(() => {
-    resetFieldsGeojsonCacheForTests();
+    invalidateFieldsGeojsonCache();
     vi.clearAllMocks();
     reply.mockResolvedValue({ data: fields, error: null });
   });
@@ -60,11 +61,25 @@ describe('fieldsGeojsonCache', () => {
     reply.mockResolvedValueOnce({ data: [{ ...fields[0], id: 'field-2' }], error: null });
     await expect(getCachedFieldsGeojson(1_000 + FIELDS_GEOJSON_CACHE_TTL_MS)).resolves.toEqual([{ ...fields[0], id: 'field-2' }]);
 
-    resetFieldsGeojsonCacheForTests();
+    invalidateFieldsGeojsonCache();
     reply.mockResolvedValueOnce({ data: null, error: new Error('RLS denied') });
     await expect(getCachedFieldsGeojson(1_000)).rejects.toThrow('RLS denied');
     await getCachedFieldsGeojson(1_001);
 
     expect(rpc).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not cache a map read that started before invalidation', async () => {
+    let finishRead!: (value: { data: FieldsGeojsonRow[]; error: null }) => void;
+    reply.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+    const oldRead = getCachedFieldsGeojson(1_000);
+    invalidateFieldsGeojsonCache();
+    const updated = [{ ...fields[0], id: 'field-2' }];
+    reply.mockResolvedValueOnce({ data: updated, error: null });
+    await expect(getCachedFieldsGeojson(1_001)).resolves.toEqual(updated);
+
+    finishRead({ data: fields, error: null });
+    await expect(oldRead).resolves.toEqual(fields);
+    await expect(getCachedFieldsGeojson(1_002)).resolves.toEqual(updated);
   });
 });

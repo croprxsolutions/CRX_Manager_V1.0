@@ -238,8 +238,8 @@ const J = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
 // A rolled-back probe: as postgres with triggers on (uid null) or as a signed-in user. Returns the last row.
 function probe(sql, uid = null) {
   const claims = uid ? `SELECT set_config('request.jwt.claims', '{"sub":"${uid}","role":"authenticated"}', true);\nSET LOCAL ROLE authenticated;` : '';
-  const r = docker([...psqlArgs(), '-A', '-t'], { allowFailure: true, input: `BEGIN;\n${claims}\n${sql}\nROLLBACK;\n` });
-  return { status: r.status, output: `${r.stdout}\n${r.stderr}`, last: r.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) ?? '' };
+  const r = docker([...psqlArgs(), '-A', '-t', '-v', 'VERBOSITY=verbose'], { allowFailure: true, input: `BEGIN;\n${claims}\n${sql}\nROLLBACK;\n` });
+  return { status: r.status, output: `${r.stdout}\n${r.stderr}`, stderr: r.stderr, last: r.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) ?? '' };
 }
 
 
@@ -286,7 +286,11 @@ function committed(sql) {
 // A rolled-back call as the signed-in admin.
 const asAdmin = (sql) => probe(sql, ADMIN);
 const WHOLE = (name, unit, n) => new RegExp(`WHOLE_ITEMS_ONLY: \\[PROVER\\] ${name} is sold by the whole item \\(${unit}\\), so ${n.replace('.', '\\.')} can't be used\\. Enter a whole number\\.`);
-function refusedAs(r, re, what) { assert.notEqual(r.status, 0, `${what} should be refused:\n${r.output}`); assert.match(r.output, re, r.output); assert.match(r.output, /check_violation|23514|WHOLE_ITEMS_ONLY/); }
+function refusedAs(r, re, what) {
+  assert.notEqual(r.status, 0, `${what} should be refused:\n${r.output}`);
+  assert.match(r.stderr, /^(?:psql:[^\r\n]+:\d+:[ \t]+)?ERROR:[ \t]+23514:/m, `${what} should raise SQLSTATE 23514:\n${r.output}`);
+  assert.match(r.stderr, re, r.output);
+}
 function okAs(r, what) { assert.equal(r.status, 0, `${what} should work:\n${r.output}`); }
 
 let key = 0;
@@ -447,19 +451,19 @@ function afterCases() {
   refusedAs(asAdmin(ret(0.5)), WHOLE('Seed Ea', 'Ea', '0.5'), 'returning 0.5 Ea');
   assert.equal(scalar(`SELECT count(*) FROM public.returns WHERE order_id = '${ORD}';`), '0');
   okAs(asAdmin(ret(1)), 'returning 1 Ea');
-  // Split-billed sale (Mason 2026-11-26): a payer's share of one item may come back as a fraction, through the real
-  // create_return. Posted invoices (made with triggers off) bill the 2 Ea line 1 + 1 to two payers. With only the
-  // order customer's invoice, the order still flagged for split billing, 0.5 is refused: one payer is not a split.
+  // Replace the delivery's 2 Ea auto-invoice inside each rolled-back probe so both billing setups cover exactly 2 Ea.
+  // The partner can return 0.5 Ea on the split sale. With one payer, the split flag alone does not allow a fraction.
   const C2 = id('c2');
-  const splitReturn = (payers) => probe(`SET LOCAL session_replication_role = replica;
+  const splitReturn = (payers, quantityPerPayer) => probe(`SET LOCAL session_replication_role = replica;
+    UPDATE public.invoices SET status = 'cancelled' WHERE order_id = '${ORD}' AND delivery_id = '${DW}';
     INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${C2}', '[PROVER] Whole FU Partner', true);
     UPDATE public.orders SET needs_split_billing = true WHERE id = '${ORD}';
-    ${payers.map((c, n) => `INSERT INTO public.invoices (id, customer_id, order_id, invoice_number, status, posted_at, invoice_date, created_by, invoice_group_id)
-      VALUES ('${id(`d${n}`)}', '${c}', '${ORD}', 'WHOLEFU-I${n}', 'posted', now(), current_date, '${ADMIN}', '${id('d9')}');
+    ${payers.map((c, n) => `INSERT INTO public.invoices (id, customer_id, order_id, invoice_number, status, posted_at, invoice_date, created_by, invoice_group_id, total_amount_cents)
+      VALUES ('${id(`d${n}`)}', '${c}', '${ORD}', 'WHOLEFU-I${n}', 'posted', now(), current_date, '${ADMIN}', '${id('d9')}', ${quantityPerPayer * 1000});
     INSERT INTO public.invoice_items (invoice_id, product_id, order_item_id, description, quantity, unit_size, unit_price_cents, extended_cents)
-      VALUES ('${id(`d${n}`)}', '${PE}', '${OE}', '[PROVER] Seed Ea', 1, 'Ea', 1000, 1000);
+      VALUES ('${id(`d${n}`)}', '${PE}', '${OE}', '[PROVER] Seed Ea', ${quantityPerPayer}, 'Ea', 1000, ${quantityPerPayer * 1000});
     INSERT INTO public.split_invoice_provenance (invoice_id, order_id, invoice_group_id, customer_id, invoice_type, season, total_amount_cents, content_claim, created_by)
-      SELECT i.id, i.order_id, '${id('d9')}', i.customer_id, i.invoice_type, 2027, 1000, public._split_invoice_content_claim(i.id), '${ADMIN}'
+      SELECT i.id, i.order_id, '${id('d9')}', i.customer_id, i.invoice_type, 2027, i.total_amount_cents, public._split_invoice_content_claim(i.id), '${ADMIN}'
         FROM public.invoices i WHERE i.id = '${id(`d${n}`)}';`).join('\n')}
     SET LOCAL session_replication_role = origin;
     ${AS_ADMIN}
@@ -467,12 +471,17 @@ function afterCases() {
       ${J({ customer_id: payers.at(-1), order_id: ORD, reason: 'damaged', reason_notes: null, notes: null })},
       ${J([{ order_item_id: OE, product_id: PE, product_name: '[PROVER] Seed Ea', quantity: 0.5, unit: 'Ea', unit_price_cents: 1000, condition: 'unopened', restock: true, sort_order: 0, notes: null }])},
       '${k('split')}');
-    SELECT trim_scale(ri.quantity)::text FROM public.return_items ri JOIN public.returns r ON r.id = ri.return_id
+    SELECT (SELECT trim_scale(sum(ii.quantity)) FROM public.invoice_items ii JOIN public.invoices i ON i.id = ii.invoice_id
+             WHERE ii.order_item_id = oi.id AND i.invoice_type <> 'credit_memo'
+               AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled'))
+           || '/' || trim_scale(oi.quantity_delivered) || '/' || trim_scale(ri.quantity)
+      FROM public.return_items ri JOIN public.returns r ON r.id = ri.return_id
+      JOIN public.order_items oi ON oi.id = ri.order_item_id
      WHERE r.order_id = '${ORD}' AND r.customer_id = '${payers.at(-1)}';`);
-  const split = splitReturn([CUST, C2]);
+  const split = splitReturn([CUST, C2], 1);
   okAs(split, 'the partner payer returning 0.5 Ea of a line billed 1 + 1 to two payers');
-  assert.equal(split.last, '0.5', split.output);
-  refusedAs(splitReturn([CUST]), WHOLE('Seed Ea', 'Ea', '0.5'), 'returning 0.5 Ea of a line billed to one payer (order flagged split)');
+  assert.equal(split.last, '2/2/0.5', `Expected billed/delivered/returned quantities 2/2/0.5:\n${split.output}`);
+  refusedAs(splitReturn([CUST], 2), WHOLE('Seed Ea', 'Ea', '0.5'), 'returning 0.5 Ea of a line billed to one payer (order flagged split)');
   console.log('[case 6] returns: 0.5 Ea refused, no return; 1 Ea works; create_return takes 0.5 Ea from a payer of a line billed to two payers, refused when one payer was billed');
 
   // 9. No API role can call the helper or the trigger function; the two RPCs keep their grants.

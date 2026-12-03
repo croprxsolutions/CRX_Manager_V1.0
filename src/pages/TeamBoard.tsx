@@ -15,6 +15,7 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { useAuth } from '../contexts/AuthContext';
 import { sanitizeError, supabase, checkMutationResult, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { Sentry } from '../lib/sentry';
+import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { addDaysToDate, BUSINESS_TIMEZONE, businessDayStartIso, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
@@ -38,7 +39,7 @@ import { isExpiredAnnouncement, isOverdueNote, isPastAnnouncement, isTrackedWork
 import type { TeamNote, Profile, NoteType, NotePriority, ExtendedTeamNote, LinkedEntityType } from '../types';
 import { useSearchParams } from 'react-router-dom';
 import { toSentryError } from '../lib/sentryError';
-import { createTeamNote } from '../components/team/saveTeamNote';
+import { createTeamNote, updateTeamNote } from '../components/team/saveTeamNote';
 
 const priorityVariant: Record<NotePriority, 'default' | 'info' | 'warning' | 'error'> = {
   low: 'default',
@@ -142,12 +143,15 @@ export default function TeamBoard() {
     // Note: completed_by FK may be auto-named, so we use the column reference
     // PR-07 follow-up: dropped creator + assignee FK embeds; resolved via
     // profile_public_view post-fetch (see lookup below).
-    const { data: notesData, error: notesError } = await supabase
+    // Paged: one read stops at the server's 1,000-row cap and would cut off the oldest open tasks (#2959).
+    const { data: notesData, error: notesError } = await fetchAllRows((from, to) => pageWithList(supabase
       .from('team_notes')
-      .select('*')
+      .select('*', { count: 'exact' })
       .is('deleted_at', null)
       .order('is_pinned', { ascending: false })
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(from, to)));
 
     if (request !== notesRequest.current) return;
     if (notesError) {
@@ -160,21 +164,26 @@ export default function TeamBoard() {
     if (notesData && notesData.length > 0) {
       // Batch fetch all tags in one query instead of per-note
       const noteIds = notesData.map((n: { id: string }) => n.id);
-      const { data: allTagLinks } = await supabase
+      const { data: allTagLinks } = await fetchAllRowsForIds<{ note_id: string; note_tags: { id: string; name: string; color: string } | null }, string>(noteIds, (ids, from, to) => supabase
         .from('team_note_tags')
-        .select('note_id, tag_id, note_tags(id, name, color)')
-        .in('note_id', noteIds);
+        .select('note_id, tag_id, note_tags(id, name, color)', { count: 'exact' })
+        .in('note_id', ids)
+        .order('note_id')
+        .order('tag_id')
+        .range(from, to) as unknown as ReturnType<typeof pageWithList<{ note_id: string; note_tags: { id: string; name: string; color: string } | null }>>);
 
       // Batch fetch comment counts
-      const { data: commentCounts } = await supabase
+      const { data: commentCounts } = await fetchAllRowsForIds<{ note_id: string }, string>(noteIds, (ids, from, to) => supabase
         .from('team_note_comments')
-        .select('note_id')
-        .in('note_id', noteIds)
-        .is('deleted_at', null);
+        .select('note_id, id', { count: 'exact' })
+        .in('note_id', ids)
+        .is('deleted_at', null)
+        .order('id')
+        .range(from, to));
 
       // Build lookup maps
       const tagMap: Record<string, Array<{ id: string; name: string; color: string }>> = {};
-      ((allTagLinks || []) as unknown as Array<{ note_id: string; note_tags: { id: string; name: string; color: string } | null }>).forEach((link) => {
+      (allTagLinks || []).forEach((link) => {
         if (!link.note_tags) return;
         if (!tagMap[link.note_id]) tagMap[link.note_id] = [];
         tagMap[link.note_id].push(link.note_tags);
@@ -457,8 +466,11 @@ export default function TeamBoard() {
         linked_entity_id: linkedEntityId || null,
       };
       if (editingNote) {
-        const result = await supabase.from('team_notes').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', editingNote.id).select();
-        checkMutationResult(result, 'Update note');
+        if (!await updateTeamNote(editingNote, fields)) {
+          toast('error', 'Someone else changed this task while you were editing. Your edits are still in this form and were not saved. Copy them, close the form, and reopen the task to see the latest.');
+          fetchNotes();
+          return;
+        }
         toast('success', 'Note updated');
       } else {
         // One id per opened form: a retried save cannot create a second note (#2714).

@@ -93,7 +93,7 @@ import { usesOfficeJobReads } from '../lib/costFields';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useQueuedJobCompletions } from '../hooks/useQueuedJobCompletions';
-import { getIdempotencyBindingRejection } from '../lib/idempotency';
+import { getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getOfflineStorageErrorMessage, queueAction } from '../lib/offlineQueue';
 import { supabase, assertRpcResult, sanitizeError } from '../lib/db';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
@@ -162,6 +162,26 @@ function emptyCompleteForm(): CompleteForm {
     wind_speed: '', wind_direction: '', temperature: '', humidity: '',
     actual_gallons_applied: '', notes: '', fieldAcres: {},
   };
+}
+
+function readAppliedAcres(card: FieldViewJobCard, fieldAcres: CompleteForm['fieldAcres']) {
+  const fields = [];
+  for (const location of card.locations) {
+    // The RPC can only override acreage for locations linked to a master field.
+    if (!location.field_id) continue;
+    const entered = fieldAcres[location.job_field_id]?.trim();
+    const acres = Number(entered);
+    if (!entered || !Number.isFinite(acres) || acres < 0) {
+      return { error: `Enter applied acres for ${location.field_name || 'this field'}.` };
+    }
+    fields.push({ field_id: location.field_id, acres_applied: acres });
+  }
+  return { fields };
+}
+
+function shouldQueueCompletion(error: unknown, replyStatus: number | undefined): boolean {
+  const noServerReply = replyStatus === 0 || (replyStatus === undefined && isNetworkFailure(error));
+  return noServerReply && !isDefinitiveRpcRejection(error);
 }
 
 type ViewMode = 'list' | 'map';
@@ -262,6 +282,7 @@ export default function FieldView() {
   const [completeForm, setCompleteForm] = useState<CompleteForm>(emptyCompleteForm());
   const [completeConfirmFor, setCompleteConfirmFor] = useState<FieldViewJobCard | null>(null);
   const [completing, setCompleting] = useState(false);
+  const completionInFlight = useRef(false);
   // Jobs whose completion is saved on this phone and still waiting to send: no second
   // Complete for them until it sends, needs attention, or is discarded.
   const { queuedJobIds, markQueued } = useQueuedJobCompletions(profile);
@@ -740,26 +761,18 @@ export default function FieldView() {
   };
 
   const handleComplete = async () => {
+    if (completionInFlight.current) return;
     const card = completeConfirmFor;
     if (!card || !profile) return;
     const detail = details[cardDetailCacheKey(card)];
     setCompleteConfirmFor(null); // close confirm immediately
     // A completion for this job is already saved on this phone: a second one is never queued or sent.
     if (queuedJobIds.has(card.job_id)) return;
-    setCompleting(true);
-
-    // field_id comes from get_dispatched_list (U12 Codex P1 — the RPC now returns
-    // job_fields.field_id per row, threaded through DispatchedListRow → card
-    // locations). complete_job's field_acres override is keyed by the master
-    // fields.id, so a location with no linked master field (null) is skipped —
-    // it can't be addressed by the override and falls back to planned acres.
-    const fieldAcresPayload = card.locations
-      .filter((l) => l.field_id)
-      .map((l) => ({
-        field_id: l.field_id,
-        acres_applied: Number(completeForm.fieldAcres[l.job_field_id] ?? l.location_acres ?? 0),
-      }))
-      .filter((f) => Number.isFinite(f.acres_applied));
+    const acreage = readAppliedAcres(card, completeForm.fieldAcres);
+    if (acreage.error) {
+      toast('error', acreage.error);
+      return;
+    }
 
     const appliedInfo = {
       wind_speed: completeForm.wind_speed || null,
@@ -768,18 +781,17 @@ export default function FieldView() {
       humidity: completeForm.humidity || null,
       actual_gallons_applied: completeForm.actual_gallons_applied || null,
       notes: completeForm.notes || null,
-      field_acres: fieldAcresPayload,
+      field_acres: acreage.fields,
     };
+    const completeScope = card.job_id;
     const rpcParams = {
       p_job_id: card.job_id,
       p_applied_info: appliedInfo as unknown as Json,
       p_performed_by: profile.id,
-      p_idempotency_key: completeIdem.getKey(),
+      p_idempotency_key: completeIdem.getKeyFor(completeScope),
     };
 
-    // OFFLINE — requires the card's detail to have been fetched ONLINE already (so
-    // jobUpdatedAt exists as the conflict snapshot). Mirrors FieldStop's pattern.
-    if (!isOnline) {
+    const saveOffline = async () => {
       try {
         await queueAction({
           operation: 'complete_job',
@@ -792,7 +804,7 @@ export default function FieldView() {
           entityId: card.job_id,
           snapshotAt: detail?.jobUpdatedAt ?? undefined,
         });
-        completeIdem.resetKey();
+        completeIdem.resetKeyFor(completeScope);
         markQueued(card.job_id);
         toast('success', `Job ${card.job_number} saved offline — it will retry when connected and remain saved if it needs attention`);
         setCompleteFormOpenFor(null);
@@ -800,27 +812,38 @@ export default function FieldView() {
       } catch (error) {
         toast('error', getOfflineStorageErrorMessage(error));
       }
-      setCompleting(false);
-      return;
-    }
+    };
 
+    completionInFlight.current = true;
+    setCompleting(true);
+    let replyStatus: number | undefined;
     try {
-      const { data, error } = await supabase.rpc('complete_job', rpcParams);
+      if (!isOnline) {
+        await saveOffline();
+        return;
+      }
+
+      const { data, error, status } = await supabase.rpc('complete_job', rpcParams);
+      replyStatus = status;
       if (error) throw error;
       const result = assertRpcResult<{ record_number?: string }>(data, 'complete_job');
-      completeIdem.resetKey();
+      completeIdem.resetKeyFor(completeScope);
       toast('success', `Job ${card.job_number} completed${result.record_number ? ` — record ${result.record_number}` : ''}`);
       setCompleteFormOpenFor(null);
       setCompleteForm(emptyCompleteForm());
       await fetchCards();
     } catch (err) {
+      if (shouldQueueCompletion(err, replyStatus)) {
+        await saveOffline();
+        return;
+      }
       // Any replay-binding refusal (another request's or person's key, or a receipt that can never be
       // used) retires the key; nothing ran for THIS request. Safe for a completion even if an earlier
       // attempt committed: the next try runs fresh and the body refuses a record no longer in_progress.
       // Close the form and reload so a completion an earlier attempt already committed shows; the
       // typed values stay in completeForm if the job is still open and the form is reopened.
       if (getIdempotencyBindingRejection(err)) {
-        completeIdem.resetKey();
+        completeIdem.resetKeyFor(completeScope);
         // Only this job's form: another job's form opened meanwhile keeps its draft.
         setCompleteFormOpenFor((open) => (open === card.job_id ? null : open));
         fetchCards();
@@ -836,8 +859,10 @@ export default function FieldView() {
       toast('error', msg.includes('Not authorized to complete this job')
         ? 'This job is split with another applicator or crew — the office will complete and close it.'
         : msg);
+    } finally {
+      completionInFlight.current = false;
+      setCompleting(false);
     }
-    setCompleting(false);
   };
 
   const canSubmitComplete = !completing;

@@ -827,7 +827,7 @@ export default function JobDetail() {
   // persisted via the direct .update() after save_job (frozen RPC contract).
   const [carrierRateGpa, setCarrierRateGpa] = useState('');
   const [carrierRateOrigin, setCarrierRateOrigin] = useState<CarrierRateOrigin>(null);
-  const [carrierDefaultPending, setCarrierDefaultPending] = useState<{ vehicleId: string; shouldFillBlank: boolean } | null>(null);
+  const [carrierDefaultPending, setCarrierDefaultPending] = useState<{ vehicleId: string; blocksSave: boolean } | null>(null);
   const [carrierDefaultLoadFailedForVehicle, setCarrierDefaultLoadFailedForVehicle] = useState<string | null>(null);
   const carrierRateAutoFilledRef = useRef(false);
   const carrierDefaultToApplyRef = useRef<string | null>(null);
@@ -1738,8 +1738,9 @@ export default function JobDetail() {
     const applyToCurrentJob = carrierDefaultToApplyRef.current === vehicleId;
     if (applyToCurrentJob) carrierDefaultToApplyRef.current = null;
     const editCountAtRequest = carrierRateEditCountRef.current;
-    const shouldWaitForBlankCarrierRate = applyToCurrentJob && !carrierRateValueRef.current.trim();
-    setCarrierDefaultPending({ vehicleId, shouldFillBlank: shouldWaitForBlankCarrierRate });
+    // A blank rate, or one auto-filled from the previous rig, will be replaced by this rig's default: wait for it.
+    const blocksSave = applyToCurrentJob && (!carrierRateValueRef.current.trim() || carrierRateAutoFilledRef.current);
+    setCarrierDefaultPending({ vehicleId, blocksSave });
     setCarrierDefaultLoadFailedForVehicle(null);
     void loadVehicleCarrierDefault(vehicleId).then((read) => {
       if (cancelled || !stillOnThisJob()) return;
@@ -2150,10 +2151,9 @@ export default function JobDetail() {
   }, [chemRows, allProducts, labelMaxFor, jobEarliestHarvestDate, jobDate]);
 
   const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
-    && !carrierRateGpa.trim()
     && carrierDefaultPending !== null
     && carrierDefaultPending.vehicleId === vehicleId
-    && carrierDefaultPending.shouldFillBlank;
+    && carrierDefaultPending.blocksSave;
 
   // BILLING-HAZARD GUARD. A row whose quantity is counted in the RATE's unit but priced per a
   // DIFFERENT `unit` invoices wrong by exactly their ratio, because transfer_job_to_invoice

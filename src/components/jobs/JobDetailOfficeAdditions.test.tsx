@@ -177,13 +177,32 @@ describe('Job Detail office additions', () => {
         available
         canEdit
         sourceVendorId="vendor-old"
-        vendors={[{ id: 'vendor-old', name: 'Old Supplier' }]}
+        vendors={[]}
         savedSourceVendorIds={['vendor-old']}
         resolvedSavedSourceVendorIds={[]}
         onChange={vi.fn()}
       />,
     );
     expect(screen.getByRole('option', { name: 'Vendor name could not be loaded' })).toBeDisabled();
+  });
+
+  it('shows the active list name for a linked source vendor whose saved-name lookup failed', () => {
+    render(
+      <SourcedFromControl
+        isOffice
+        stockPath={{ available: true, path: 'batch' }}
+        available
+        canEdit
+        sourceVendorId="vendor-old"
+        vendors={[{ id: 'vendor-old', name: 'Old Supplier' }]}
+        savedSourceVendorIds={['vendor-old']}
+        resolvedSavedSourceVendorIds={[]}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('option', { name: 'Vendor name could not be loaded' })).toBeNull();
+    expect((screen.getByRole('combobox', { name: 'Sourced from' }) as HTMLSelectElement).value).toBe('vendor-old');
+    expect(screen.getByRole('option', { name: 'Old Supplier' })).toBeTruthy();
   });
 
   it('shows a reload note when the batch vendor list failed to load', () => {

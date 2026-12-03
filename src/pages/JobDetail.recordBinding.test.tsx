@@ -1020,6 +1020,42 @@ describe('JobDetail cross-record binding', () => {
     expect(saveButton).toBeEnabled();
   });
 
+  it('waits to save a new job when the rig changes after its rate was auto-filled from the previous rig', async () => {
+    let resolveRigTwo: (read: { available: boolean; defaultGpa: number | null }) => void = () => {};
+    const rigTwoReply = new Promise<{ available: boolean; defaultGpa: number | null }>((resolve) => {
+      resolveRigTwo = resolve;
+    });
+    mockLoadVehicleCarrierDefault.mockImplementation((vehicleId: string) => (vehicleId === 'rig-1'
+      ? Promise.resolve({ available: true, defaultGpa: 15 })
+      : rigTwoReply));
+    mockFrom.mockImplementation((table: string) => (table === 'vehicles'
+      ? buildChain({ data: [
+        { id: 'rig-1', vehicle_name: 'Rig One', vehicle_type: 'sprayer', status: 'active' },
+        { id: 'rig-2', vehicle_name: 'Rig Two', vehicle_type: 'sprayer', status: 'active' },
+      ], error: null })
+      : buildChain({ data: [], error: null })));
+
+    mountAt('/jobs/new');
+    await screen.findByRole('option', { name: /Rig Two/ });
+    const vehiclePicker = screen.getByText('Vehicle').parentElement?.querySelector('select') as HTMLSelectElement;
+    const carrierRate = screen.getByPlaceholderText('e.g. 15') as HTMLInputElement;
+    const saveButton = screen.getByRole('button', { name: /Save Job/ });
+    fireEvent.change(vehiclePicker, { target: { value: 'rig-1' } });
+    await waitFor(() => expect(carrierRate.value).toBe('15'));
+    expect(saveButton).toBeEnabled();
+
+    fireEvent.change(vehiclePicker, { target: { value: 'rig-2' } });
+    await waitFor(() => expect(mockLoadVehicleCarrierDefault).toHaveBeenCalledWith('rig-2'));
+    expect(saveButton).toBeDisabled();
+
+    await act(async () => {
+      resolveRigTwo({ available: true, defaultGpa: 8 });
+      await rigTwoReply;
+    });
+    await waitFor(() => expect(carrierRate.value).toBe('8'));
+    expect(saveButton).toBeEnabled();
+  });
+
   it('uses the sourcing read save blocker when a batch job vendor list fails', async () => {
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
       ? { data: {}, error: null }

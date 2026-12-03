@@ -49,7 +49,7 @@ export function SourcedFromControl({
     sourceVendorId,
     savedSourceVendorIds,
     resolvedSavedSourceVendorIds,
-  );
+  ) && !vendors.some((vendor) => vendor.id === sourceVendorId);
   return (
     <div className="pt-1">
       <label className="block text-xs font-medium text-secondary mb-1">

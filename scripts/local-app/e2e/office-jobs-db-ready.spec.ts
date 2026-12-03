@@ -52,9 +52,11 @@ test('office jobs screen works on the DB 2.1 schema', async ({ page }) => {
     await page.getByRole('button', { name: /sign in/i }).click();
     await expect(page).not.toHaveURL(/login/);
 
+    auth = undefined; // only a request made after sign-in carries the office session's token
     await page.goto(`/jobs/${job}`);
     await expect(page.getByText(jobNumber).first()).toBeVisible({ timeout: 20_000 });
     expect(auth?.headers.authorization).toMatch(/^Bearer /);
+    expect(auth!.headers.authorization).not.toBe(`Bearer ${auth!.headers.apikey}`); // a user token, not the public key
 
     // The RPC names and shapes src/lib/jobSourcedFrom.ts reads, asked with the signed-in office token.
     const stockPath = await page.request.post(`${auth!.origin}/rest/v1/rpc/get_new_job_stock_path`, { headers: auth!.headers, data: {} });

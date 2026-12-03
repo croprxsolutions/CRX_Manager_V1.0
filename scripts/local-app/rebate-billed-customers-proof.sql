@@ -52,6 +52,7 @@ BEGIN
   INSERT INTO public.order_shares (order_id,customer_id,customer_name,split_percentage,amount_cents) VALUES
     (split_order,card_payer,'Invented Card Payer',40,4000),
     (empty_order,card_payer,'Invented Card Payer',40,4000),
+    (empty_order,unrelated,'Invented Unrelated Farm',0,0),
     (fallback_order,card_payer,'Invented Card Payer',40,4000);
   INSERT INTO public.order_item_shares (order_item_id,customer_id,split_percentage) VALUES (split_line,line_payer,100);
   INSERT INTO public.rebate_programs (id,program_name,manufacturer,season,start_date,end_date,rebate_amount,product_id)
@@ -86,6 +87,8 @@ BEGIN
       (split_order,primary_farm,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
       (split_order,unrelated,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
       (fallback_order,unrelated,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
+      -- A 0% order-wide share on a no-line order is not a payer.
+      (empty_order,unrelated,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
       (split_order,line_payer,other_product,'REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH'),
       -- A deleted order gives one answer whether or not the customer paid on it (Mason, 2026-12-03).
       (deleted_order,primary_farm,product,'REBATE_CLAIM_ORDER_DELETED'),

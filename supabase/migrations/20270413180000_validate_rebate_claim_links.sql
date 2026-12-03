@@ -129,6 +129,8 @@ BEGIN
     IF p_order_id IS NOT NULL THEN
       SELECT deleted_at IS NOT NULL INTO v_order_deleted FROM public.orders
       WHERE id = p_order_id FOR SHARE;
+      -- A row gone since the existence check leaves the late-reference refusal below to decide.
+      IF NOT FOUND THEN v_links_checked := false; END IF;
       IF v_order_deleted THEN
         RAISE EXCEPTION 'REBATE_CLAIM_ORDER_DELETED' USING ERRCODE = '22023';
       END IF;
@@ -137,6 +139,7 @@ BEGIN
     IF p_product_id IS NOT NULL THEN
       SELECT product_id INTO v_program_product FROM public.rebate_programs
       WHERE id = p_program_id FOR SHARE;
+      IF NOT FOUND THEN v_links_checked := false; END IF;
       IF v_program_product IS NOT NULL AND v_program_product IS DISTINCT FROM p_product_id THEN
         RAISE EXCEPTION 'REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH' USING ERRCODE = '22023';
       END IF;
@@ -155,7 +158,7 @@ BEGIN
               WHERE oi.order_id = p_order_id AND payer.customer_id = p_customer_id
             ) INTO v_is_payer;
           ELSE
-            SELECT COALESCE(bool_or(s.customer_id = p_customer_id), false)
+            SELECT COALESCE(bool_or(s.customer_id = p_customer_id AND s.split_percentage > 0), false)
               OR (v_order_customer = p_customer_id AND COALESCE(sum(s.split_percentage), 0) < 100)
               INTO v_is_payer
               FROM public.order_shares s WHERE s.order_id = p_order_id;
@@ -164,6 +167,8 @@ BEGIN
         IF v_is_payer IS DISTINCT FROM true THEN
           RAISE EXCEPTION 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' USING ERRCODE = '22023';
         END IF;
+      ELSE
+        v_links_checked := false;
       END IF;
     END IF;
   END IF;
@@ -186,7 +191,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc
     WHERE oid = 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)'::regprocedure
-      AND md5(replace(prosrc, chr(13), '')) = '8d0b83e48a45666c22a01123349fde8f'
+      AND md5(replace(prosrc, chr(13), '')) = '4e5ddfc780b93c41a291973feaf349ca'
       AND prosecdef AND proowner = 'postgres'::regrole
       AND proconfig = ARRAY['search_path=public, pg_temp']
   ) OR has_function_privilege('anon', 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)', 'EXECUTE')

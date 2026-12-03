@@ -449,8 +449,24 @@ export function checkDangerousCommand(cmd) {
 // Every quote-aware segment is checked, so quoted `;` or `2>&1` cannot hide the redirect
 // and an earlier safe launch or mention cannot hide a later one (Codex App P2, PR #3006).
 const CODEX_PREFIX_WORDS = new Set(["then", "do", "else", "nohup", "time", "exec", "command", "!"]);
+// Drop heredoc bodies: their lines are stdin text, not commands (Codex App P2, PR #3006).
+function stripHeredocBodies(text) {
+  const out = [];
+  let end = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (end) {
+      if (line.replace(/^\t+/, "") === end) end = null;
+      continue;
+    }
+    out.push(line);
+    // shortcut: a `<<` inside quotes also starts a "body"; that only skips lines (fails open), never blocks.
+    const m = /(?:^|[^<])<<-?\s*(["']?)([\w.-]+)\1/.exec(line);
+    if (m) end = m[2];
+  }
+  return out.join("\n");
+}
 export function checkCodexExecStdin(cmd) {
-  const segments = splitShellSegments(String(cmd || ""));
+  const segments = splitShellSegments(stripHeredocBodies(String(cmd || "")));
   for (let i = 0; i < segments.length; i += 1) {
     // A redirect inside `$(...)` or backticks belongs to that inner command, not codex.
     const own = segments[i].replace(/\$\([^()]*\)|`[^`]*`/g, "SUBST");

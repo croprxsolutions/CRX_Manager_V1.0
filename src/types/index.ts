@@ -4651,6 +4651,12 @@ export interface FieldWorkJobPassSummary {
   notes: string | null;
   created_by: string | null;
   applied_acres: number | null;
+  /** Same shapes save_field_work_pass takes; send them back on edit, because a save replaces them. */
+  start_weather: Json;
+  end_weather: Json;
+  beginning_tach: number | null;
+  end_tach: number | null;
+  crew_member_ids: string[];
   duplicate: boolean;
   field: FieldWorkPassFieldSummary;
   segments: FieldWorkPassSegmentView[];

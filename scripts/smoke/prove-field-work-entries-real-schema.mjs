@@ -722,6 +722,9 @@ async function prove() {
     left: 0, crew: [X.crewMember],
     start_weather: { time: '09:00', temp_f: 68, wind_direction: 'N', wind_mph: 5, humidity_pct: 50, source: 'manual' },
   });
+  // The work reader must hand back what an edit replaces (Luna r10 MED): weather and crew round-trip.
+  const cleanWorkPass = ok(rpc(USERS.admin, `public.get_field_job_work('${X.clean}'::uuid)`), 'clean work reader')
+    .passes.find((p) => p.record_id === cleanPass.result.record_id);
   const cleanClose = rpc(USERS.admin, `public.close_field_job('${X.clean}'::uuid,'fw22-clean-close')`, { commit: true });
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
@@ -732,15 +735,17 @@ async function prove() {
     FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const proofAtClose = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.clean}'::uuid,'${X.customer}'::uuid)`), 'customer batch proof');
   caseResult(9, 'close blockers and clean legal close',
-    'missing field and positive acres without segments block; clean close stores crew and weather on its legal row and the closed spray reader returns both; proof records 10 acres',
-    `missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
+    'missing field and positive acres without segments block; the open work reader returns the pass weather and crew; clean close stores crew and weather on its legal row and the closed spray reader returns both; proof records 10 acres',
+    `work_reader_weather=${JSON.stringify(cleanWorkPass?.start_weather)}; work_reader_crew=${JSON.stringify(cleanWorkPass?.crew_member_ids)}; missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
     noPass.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && segmentBlock.includes('FIELD_JOB_CLOSE_SEGMENTS_REQUIRED')
       && missingPassField.includes('FIELD_PASS_FIELD_REQUIRED') && leftoverBlock.includes('FIELD_JOB_CLOSE_LEFTOVER_REQUIRED')
       && noSegmentPass.raw.startsWith('ok|') && cleanClose.startsWith('ok|') && cleanRecordData.startsWith(`1:EPA-X:${cleanPass.result.record_id}`)
       && legalRup.includes('wind') && storedLegalSnapshots === '[UNDO] Work Crew Member:68'
       && closedSpray?.crew_members?.some((crew) => crew.member_name === '[UNDO] Work Crew Member')
       && closedSpray?.weather_conditions?.start?.temperature_f === 68
-      && proofAtClose.fields.some((f) => f.field_id === X.fieldClean && f.acres === 10));
+      && proofAtClose.fields.some((f) => f.field_id === X.fieldClean && f.acres === 10)
+      && cleanWorkPass?.start_weather?.temp_f === 68 && cleanWorkPass?.start_weather?.source === 'manual'
+      && JSON.stringify(cleanWorkPass?.crew_member_ids) === JSON.stringify([X.crewMember]));
 
   // 10. S20 reported acres: missing, zero, and explicitly closed are distinct.
   const closureLoad = rpc(USERS.admin, `public.confirm_field_load('${X.loadClosure}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,NULL,NULL,ARRAY['${X.closure}'::uuid],${q(JSON.stringify([c(X.productX,1,'gal',X.closure)]))}::jsonb,'confirm-closure')`, { commit: true });
@@ -1317,7 +1322,6 @@ async function prove() {
     previewProduct === 'EPA-X' && legalProduct === 'EPA-X' && catalogProduct === '123456-78901' && legalAfterCatalogEdit === 'EPA-X');
 }
 
-let created = false;
 try {
   mkdirSync(PROOF_DIR, { recursive: true });
   say(`FIELD_WORK_ENTRIES_PROOF_START migration=${CANDIDATE} sha256=${HASH} container=${NAME}`);

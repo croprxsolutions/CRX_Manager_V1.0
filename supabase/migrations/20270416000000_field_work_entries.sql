@@ -1612,7 +1612,16 @@ BEGIN
     'passes',COALESCE((SELECT jsonb_agg(jsonb_build_object('record_id',r.id,'applicator_id',r.applicator_id,'vehicle_id',r.vehicle_id,
       'application_date',r.application_date,'spray_date',COALESCE(r.spray_date,r.application_date),'start_at',r.start_at,'end_at',r.end_at,
       'entry_source',r.entry_source,'entry_version',r.entry_version,'review_decision',r.review_decision,'review_reason',r.review_reason,
-      'notes',r.notes,'created_by',r.created_by,'applied_acres',r.applied_acres,'duplicate',
+      'notes',r.notes,'created_by',r.created_by,'applied_acres',r.applied_acres,
+      -- Same shape save_field_work_pass takes, so an edit can send these back unchanged (it replaces them).
+      'start_weather',jsonb_build_object('time',r.start_weather_time,'temp_f',r.start_temp_f,'wind_direction',r.start_wind_direction,
+        'wind_mph',r.start_wind_mph,'humidity_pct',r.start_humidity_pct,'source',r.start_weather_source),
+      'end_weather',jsonb_build_object('time',r.end_weather_time,'temp_f',r.end_temp_f,'wind_direction',r.end_wind_direction,
+        'wind_mph',r.end_wind_mph,'humidity_pct',r.end_humidity_pct,'source',r.end_weather_source),
+      'beginning_tach',r.beginning_tach,'end_tach',r.end_tach,
+      'crew_member_ids',COALESCE((SELECT jsonb_agg(c.member_id ORDER BY c.member_id) FROM public.job_applied_record_crew c
+        WHERE c.application_record_id=r.id),'[]'::jsonb),
+      'duplicate',
       r.review_decision IS NULL AND
       EXISTS(SELECT 1 FROM public.job_applied_records other JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=other.id
         JOIN public.job_applied_record_fields thisf ON thisf.application_record_id=r.id

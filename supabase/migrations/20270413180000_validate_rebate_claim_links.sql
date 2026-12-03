@@ -1,4 +1,5 @@
 -- Local candidate. Validates linked payers and products for both office roles.
+-- It also hides rebate activity-feed rows from a non-admin whose Rebates page is hidden (Mason, 2026-12-03).
 -- Existing claim history, optional links, program eligibility and status transitions stay under the existing rules.
 -- Restore the pinned wrapper in a reviewed forward migration if rollback is needed.
 SET LOCAL lock_timeout = '5s';
@@ -13,6 +14,8 @@ BEGIN
   THEN
     RAISE EXCEPTION 'REBATE_CLAIM_LINKS_REQUIRES_TRANSACTION';
   END IF;
+  -- Held to commit, so no policy can change between these checks and the ALTER POLICY statements.
+  LOCK TABLE public.rebate_claims, public.rebate_programs, public.activity_feed IN ACCESS EXCLUSIVE MODE;
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc
     WHERE oid = to_regprocedure('public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)')
@@ -35,6 +38,16 @@ BEGIN
       AND regexp_replace(lower(replace(pg_get_expr(p.polqual, p.polrelid), 'public.', '')), '[()[:space:]]', '', 'g')
           IN ('is_adminoris_sales_rep', 'selectis_adminasis_adminorselectis_sales_repasis_sales_rep')
   ) <> 2 THEN RAISE EXCEPTION 'REBATE_CLAIM_READ_POLICIES_CHANGED'; END IF;
+  -- Exactly the feed read policy 20270413160000 left, and no other policy that grants SELECT.
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = 'public.activity_feed'::regclass AND relrowsecurity)
+    OR (SELECT count(*) FROM pg_catalog.pg_policies
+        WHERE schemaname = 'public' AND tablename = 'activity_feed' AND cmd IN ('SELECT', 'ALL')) <> 1
+    OR NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_policies
+      WHERE schemaname = 'public' AND tablename = 'activity_feed' AND policyname = 'activity_select'
+        AND cmd = 'SELECT' AND permissive = 'PERMISSIVE' AND roles = ARRAY['authenticated']::name[]
+        AND md5(regexp_replace(replace(qual, 'public.', ''), '\s+', '', 'g')) = '340e7db3496bb3fe1ef8e1ccda2c7a7c')
+  THEN RAISE EXCEPTION 'REBATE_ACTIVITY_FEED_POLICY_CHANGED'; END IF;
 END
 $preflight$;
 
@@ -45,6 +58,21 @@ ALTER POLICY rebate_claims_select ON public.rebate_claims TO authenticated
 ALTER POLICY rebate_programs_select ON public.rebate_programs TO authenticated
   USING (is_admin() OR (is_sales_rep() AND NOT EXISTS (
     SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND 'rebates' = ANY(p.denied_pages))));
+
+-- Office roles keep today's feed. A non-admin with Rebates hidden no longer reads rebate rows,
+-- which the Rebates screen logs with event types starting 'rebate_' (program names, claim numbers).
+ALTER POLICY activity_select ON public.activity_feed
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.profiles p
+       WHERE p.id = (SELECT auth.uid())
+         AND p.is_active = true
+         AND p.role IN ('admin', 'sales_rep', 'office')
+         AND (p.role = 'admin'
+           OR NOT COALESCE('rebates' = ANY(p.denied_pages), false)
+           OR NOT (COALESCE(event_type, '') LIKE 'rebate\_%' OR COALESCE(related_entity_type, '') LIKE 'rebate\_%'))
+    )
+  );
 
 CREATE OR REPLACE FUNCTION public.create_rebate_claim(
   p_program_id uuid,
@@ -70,6 +98,7 @@ DECLARE
   v_is_payer boolean;
   v_program_product uuid;
   v_order_deleted boolean;
+  v_links_checked boolean := false;
 BEGIN
   IF p_idempotency_key IS NULL THEN
     RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: create_rebate_claim requires p_idempotency_key' USING ERRCODE = '22023';
@@ -95,6 +124,7 @@ BEGIN
     AND (p_customer_id IS NULL OR EXISTS (SELECT 1 FROM public.customers WHERE id = p_customer_id))
     AND (p_product_id IS NULL OR EXISTS (SELECT 1 FROM public.products WHERE id = p_product_id))
   THEN
+    v_links_checked := true;
     -- A deleted order is refused before any payer check, so payer status cannot be inferred from it.
     IF p_order_id IS NOT NULL THEN
       SELECT deleted_at IS NOT NULL INTO v_order_deleted FROM public.orders
@@ -140,6 +170,10 @@ BEGIN
   v_result := public._create_rebate_claim_replay_impl_20261015(
     p_program_id, p_quantity, p_claim_amount_cents, p_order_id, p_customer_id, p_product_id,
     p_notes, p_idempotency_key);
+  -- A skipped check expects a foreign-key error. A save here means a reference appeared mid-call; refuse it.
+  IF v_replay IS NULL AND NOT v_links_checked THEN
+    RAISE EXCEPTION 'REBATE_CLAIM_LINKS_CHANGED_RETRY' USING ERRCODE = '40001';
+  END IF;
   IF v_replay IS NULL THEN
     PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'create_rebate_claim', v_fingerprint);
   END IF;
@@ -152,12 +186,22 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc
     WHERE oid = 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)'::regprocedure
-      AND md5(replace(prosrc, chr(13), '')) = 'c128c3058d2c3bbc1716475d0d6ea2d4'
+      AND md5(replace(prosrc, chr(13), '')) = '8d0b83e48a45666c22a01123349fde8f'
       AND prosecdef AND proowner = 'postgres'::regrole
       AND proconfig = ARRAY['search_path=public, pg_temp']
   ) OR has_function_privilege('anon', 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)', 'EXECUTE')
     OR NOT has_function_privilege('authenticated', 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)', 'EXECUTE')
     OR NOT has_function_privilege('service_role', 'public.create_rebate_claim(uuid,numeric,bigint,uuid,uuid,uuid,text,text)', 'EXECUTE')
+    OR (SELECT count(*) FROM pg_policy
+        WHERE polrelid IN ('public.rebate_claims'::regclass, 'public.rebate_programs'::regclass)
+          AND polcmd IN ('r', '*') AND pg_get_expr(polqual, polrelid) LIKE '%denied_pages%') <> 2
+    OR (SELECT count(*) FROM pg_policy
+        WHERE polrelid IN ('public.rebate_claims'::regclass, 'public.rebate_programs'::regclass) AND polcmd IN ('r', '*')) <> 2
+    OR (SELECT count(*) FROM pg_catalog.pg_policies
+        WHERE schemaname = 'public' AND tablename = 'activity_feed' AND cmd IN ('SELECT', 'ALL')) <> 1
+    OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policies
+        WHERE schemaname = 'public' AND tablename = 'activity_feed' AND policyname = 'activity_select'
+          AND qual LIKE '%office%' AND qual LIKE '%denied_pages%' AND qual LIKE '%rebate%')
   THEN RAISE EXCEPTION 'REBATE_CLAIM_LINKS_POSTFLIGHT_MISMATCH'; END IF;
 END
 $postflight$;

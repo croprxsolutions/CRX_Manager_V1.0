@@ -14,7 +14,10 @@ DECLARE
   split_order uuid := gen_random_uuid();
   empty_order uuid := gen_random_uuid();
   deleted_order uuid := gen_random_uuid();
+  fallback_order uuid := gen_random_uuid();
   split_line uuid := gen_random_uuid();
+  rebate_note uuid := gen_random_uuid();
+  other_note uuid := gen_random_uuid();
   program uuid := gen_random_uuid();
   actor uuid;
   allowed record;
@@ -39,28 +42,37 @@ BEGIN
   INSERT INTO public.orders (id,order_number,customer_id,status) VALUES
     (ordinary_order,'INVENTED-REBATE-ORDINARY',primary_farm,'confirmed'),
     (split_order,'INVENTED-REBATE-SPLIT',primary_farm,'confirmed'),
-    (empty_order,'INVENTED-REBATE-EMPTY',primary_farm,'confirmed');
+    (empty_order,'INVENTED-REBATE-EMPTY',primary_farm,'confirmed'),
+    (fallback_order,'INVENTED-REBATE-FALLBACK',primary_farm,'confirmed');
   INSERT INTO public.orders (id,order_number,customer_id,status,deleted_at) VALUES
     (deleted_order,'INVENTED-REBATE-DELETED',primary_farm,'confirmed',now());
   INSERT INTO public.order_items (id,order_id,product_id,product_name,unit_size,total_units_needed,quantity_remaining)
-    VALUES (split_line,split_order,product,'Invented Rebate Product','Gal',2,2);
+    VALUES (split_line,split_order,product,'Invented Rebate Product','Gal',2,2),
+    (gen_random_uuid(),fallback_order,product,'Invented Rebate Product','Gal',2,2);
   INSERT INTO public.order_shares (order_id,customer_id,customer_name,split_percentage,amount_cents) VALUES
     (split_order,card_payer,'Invented Card Payer',40,4000),
-    (empty_order,card_payer,'Invented Card Payer',40,4000);
+    (empty_order,card_payer,'Invented Card Payer',40,4000),
+    (fallback_order,card_payer,'Invented Card Payer',40,4000);
   INSERT INTO public.order_item_shares (order_item_id,customer_id,split_percentage) VALUES (split_line,line_payer,100);
   INSERT INTO public.rebate_programs (id,program_name,manufacturer,season,start_date,end_date,rebate_amount,product_id)
     VALUES (program,'Invented Rebates Program','Invented Maker',public.current_season(),CURRENT_DATE,CURRENT_DATE+1,7,product);
+  INSERT INTO public.activity_feed (id,event_type,description,performed_by) VALUES
+    (rebate_note,'rebate_program_created','Rebate program "Invented Rebates Program" created',admin_id),
+    (other_note,'order_created','Invented order note',admin_id);
   SET LOCAL session_replication_role = origin;
 
   FOREACH actor IN ARRAY ARRAY[rep,admin_id] LOOP
     PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',actor,'role','authenticated')::text,true);
     PERFORM set_config('request.jwt.claim.sub',actor::text,true);
     SET LOCAL ROLE authenticated;
-    IF NOT EXISTS (SELECT FROM public.rebate_programs WHERE id=program) THEN
-      RAISE EXCEPTION 'Rebate program was hidden from an authorized user';
+    IF NOT EXISTS (SELECT FROM public.rebate_programs WHERE id=program)
+      OR (SELECT count(*) FROM public.activity_feed WHERE id IN (rebate_note,other_note)) <> 2 THEN
+      RAISE EXCEPTION 'Rebate program or its feed row was hidden from an authorized user';
     END IF;
     FOR allowed IN SELECT * FROM (VALUES
-      (ordinary_order,primary_farm), (split_order,line_payer), (empty_order,card_payer), (empty_order,primary_farm)
+      (ordinary_order,primary_farm), (split_order,line_payer), (empty_order,card_payer), (empty_order,primary_farm),
+      -- A populated order with no line override uses its order-wide card payer.
+      (fallback_order,card_payer)
     ) AS cases(order_id,customer_id) LOOP
       receipt := public.create_rebate_claim(program,2,1847,allowed.order_id,allowed.customer_id,product,NULL,gen_random_uuid()::text);
       IF NOT EXISTS (SELECT FROM public.rebate_claims c WHERE c.id=(receipt->>'claim_id')::uuid
@@ -73,6 +85,7 @@ BEGIN
       (split_order,card_payer,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
       (split_order,primary_farm,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
       (split_order,unrelated,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
+      (fallback_order,unrelated,product,'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH'),
       (split_order,line_payer,other_product,'REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH'),
       -- A deleted order gives one answer whether or not the customer paid on it (Mason, 2026-12-03).
       (deleted_order,primary_farm,product,'REBATE_CLAIM_ORDER_DELETED'),
@@ -125,6 +138,11 @@ BEGIN
     OR EXISTS (SELECT FROM public.rebate_programs WHERE id=program) THEN
     RAISE EXCEPTION 'Hidden Rebates rows were visible';
   END IF;
+  -- Mason, 2026-12-03: a rep with Rebates hidden reads no rebate feed rows and keeps the rest of the feed.
+  IF EXISTS (SELECT FROM public.activity_feed WHERE id=rebate_note)
+    OR NOT EXISTS (SELECT FROM public.activity_feed WHERE id=other_note) THEN
+    RAISE EXCEPTION 'Hidden Rebates feed rows were visible or other feed rows were lost';
+  END IF;
   BEGIN
     PERFORM public.create_rebate_claim(program,2,1847,split_order,line_payer,product,NULL,replay_key);
     RAISE EXCEPTION 'Hidden Rebates receipt was visible';
@@ -140,12 +158,68 @@ BEGIN
     IF SQLERRM <> 'PAGE_ACCESS_DENIED' THEN RAISE; END IF;
   END;
   RESET ROLE;
-  IF (SELECT count(*) FROM public.rebate_claims WHERE program_id=program) <> 11
+  -- Admins keep the feed and rebate rows even with the key set.
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',admin_id,'role','authenticated')::text,true);
+  PERFORM set_config('request.jwt.claim.sub',admin_id::text,true);
+  SET LOCAL ROLE authenticated;
+  IF (SELECT count(*) FROM public.activity_feed WHERE id IN (rebate_note,other_note)) <> 2 THEN
+    RAISE EXCEPTION 'Admin lost rebate feed rows';
+  END IF;
+  RESET ROLE;
+  IF (SELECT count(*) FROM public.rebate_claims WHERE program_id=program) <> 13
     OR EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key=ANY(rejected_keys)) THEN
     RAISE EXCEPTION 'A rejected claim changed rows or receipts';
   END IF;
 END;
 $proof$;
+ROLLBACK;
+
+-- A reference that appears mid-call (here a program inserted by a trigger before the foreign-key check)
+-- must not let a claim skip the link checks and save against a deleted order.
+BEGIN;
+CREATE FUNCTION public.crx_rebate_proof_race() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = public, pg_temp AS $race_fn$
+BEGIN
+  INSERT INTO public.rebate_programs (id,program_name,manufacturer,season,start_date,end_date,rebate_amount)
+  VALUES (NEW.program_id,'Invented Late Program','Invented Maker',public.current_season(),CURRENT_DATE,CURRENT_DATE+1,7)
+  ON CONFLICT (id) DO NOTHING;
+  RETURN NEW;
+END
+$race_fn$;
+CREATE TRIGGER crx_rebate_proof_race BEFORE INSERT ON public.rebate_claims
+  FOR EACH ROW EXECUTE FUNCTION public.crx_rebate_proof_race();
+DO $race$
+DECLARE
+  rep uuid := gen_random_uuid();
+  farm uuid := gen_random_uuid();
+  ord uuid := gen_random_uuid();
+  late_program uuid := gen_random_uuid();
+  race_key text := gen_random_uuid()::text;
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO auth.users (id,email) VALUES (rep,rep || '@fixture.example.test');
+  INSERT INTO public.profiles (id,email,full_name,role,is_active)
+    VALUES (rep,rep || '@fixture.example.test','Invented Race Rep','sales_rep',true);
+  INSERT INTO public.customers (id,farm_name) VALUES (farm,'Invented Race Farm');
+  INSERT INTO public.orders (id,order_number,customer_id,status,deleted_at)
+    VALUES (ord,'INVENTED-REBATE-RACE',farm,'confirmed',now());
+  SET LOCAL session_replication_role = origin;
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',rep,'role','authenticated')::text,true);
+  PERFORM set_config('request.jwt.claim.sub',rep::text,true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.create_rebate_claim(late_program,2,1847,ord,farm,NULL,NULL,race_key);
+    RAISE EXCEPTION 'A late program let a claim skip the link checks';
+  EXCEPTION WHEN SQLSTATE '40001' THEN
+    IF SQLERRM <> 'REBATE_CLAIM_LINKS_CHANGED_RETRY' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  IF EXISTS (SELECT FROM public.rebate_claims WHERE order_id=ord)
+    OR EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key=race_key) THEN
+    RAISE EXCEPTION 'A refused late-program claim changed rows or receipts';
+  END IF;
+END;
+$race$;
 ROLLBACK;
 
 -- A committed receipt replays after eligibility changes; the invented rows are removed afterwards.
@@ -159,6 +233,7 @@ DECLARE
   program uuid := gen_random_uuid();
   replay_key text := gen_random_uuid()::text;
   receipt jsonb;
+  counters jsonb := (SELECT COALESCE(jsonb_object_agg(year::text,next_value),'{}') FROM public.rebate_claim_counters);
 BEGIN
   SET LOCAL session_replication_role = replica;
   INSERT INTO auth.users (id,email) VALUES (rep,rep || '@fixture.example.test');
@@ -175,7 +250,7 @@ BEGIN
   receipt := public.create_rebate_claim(program,2,1847,ord,farm,NULL,NULL,replay_key);
   RESET ROLE;
   PERFORM set_config('crx_rebate_proof.ids',jsonb_build_object('rep',rep,'farm',farm,'other_farm',other_farm,
-    'ord',ord,'program',program,'replay_key',replay_key,'receipt',receipt)::text,false);
+    'ord',ord,'program',program,'replay_key',replay_key,'receipt',receipt,'counters',counters)::text,false);
 END;
 $commit$;
 COMMIT;
@@ -191,7 +266,10 @@ DECLARE
   fresh_key text := gen_random_uuid()::text;
   deleted_key text := gen_random_uuid()::text;
   replay jsonb;
+  failure text;
 BEGIN
+  -- Any failed check is saved, the invented rows and claim counter are restored, and the error is raised after COMMIT.
+  BEGIN
   IF NOT EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key=ids->>'replay_key') THEN
     RAISE EXCEPTION 'Committed claim saved no receipt';
   END IF;
@@ -228,6 +306,10 @@ BEGIN
     OR EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key IN (fresh_key,deleted_key)) THEN
     RAISE EXCEPTION 'Committed replay changed rows or receipts';
   END IF;
+  EXCEPTION WHEN OTHERS THEN failure := SQLERRM;
+  END;
+  RESET ROLE;
+  PERFORM set_config('crx_rebate_proof.failure',COALESCE(failure,''),false);
   SET LOCAL session_replication_role = replica;
   DELETE FROM public.idempotency_keys WHERE idempotency_key=ids->>'replay_key';
   DELETE FROM public.rebate_claims WHERE program_id=program;
@@ -236,7 +318,17 @@ BEGIN
   DELETE FROM public.customers WHERE id IN (farm,(ids->>'other_farm')::uuid);
   DELETE FROM public.profiles WHERE id=rep;
   DELETE FROM auth.users WHERE id=rep;
+  DELETE FROM public.rebate_claim_counters c WHERE NOT (ids->'counters') ? c.year::text;
+  UPDATE public.rebate_claim_counters c SET next_value=(ids->'counters'->>c.year::text)::int
+    WHERE (ids->'counters') ? c.year::text;
 END;
 $replay$;
 COMMIT;
+DO $failure$
+BEGIN
+  IF current_setting('crx_rebate_proof.failure') <> '' THEN
+    RAISE EXCEPTION '%', current_setting('crx_rebate_proof.failure');
+  END IF;
+END;
+$failure$;
 SELECT 'LOCAL_REBATE_BILLED_CUSTOMERS_PASS';

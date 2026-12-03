@@ -1,6 +1,6 @@
 # Sprayer Packet Feature — TODO (deferred)
 
-**Status:** Awaiting design pass before build. Do NOT start without explicit Mason approval.
+**Status (checked 2026-12-02):** Candidate for removal pending a line-by-line scope comparison and Mason's review. The Applicator Field Sheet (`src/lib/applicatorSheetPdf.ts`, added 2026-06-25, print options in `PrintOptionsDialog.tsx`) already prints the customers, fields with acres, chemicals and rates, a hand-fill applied-acres column and weather fields, and field-paper work merged 2026-11-24 to 2026-11-29 added an optional safety sheet (#2468), a Maps Only print (#2458), field directions (#2456), spray-order numbers on printed maps (#2455) and saved hazards on the sheet (#2723, #2745). I did not compare it line by line with the scope below or find a recorded Mason sign-off that it replaces the packet. Original status: awaiting design pass; do NOT start without explicit Mason approval.
 
 ## Scope (per Mason's audit Q1, 2026-05-06)
 

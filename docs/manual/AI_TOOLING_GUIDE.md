@@ -36,8 +36,8 @@ hooks themselves. If this page and those disagree, they win; please fix this pag
 | Proof | A small JSON file in `.claude/session-state/` (git-ignored, so it exists only on the machine that made it) saying a reviewer ran on an exact commit and came back clean. Agents cannot write these by hand; a hook refuses any command that names one. Only the wrapper scripts mint them. |
 | Luna | `gpt-6-luna`, the Codex model used for repeated review rounds while the change is being fixed. |
 | Sol | `gpt-6.2-sol` at high effort, the single final review that must run last, on the exact commit that will merge. |
-| CodeRabbit | A GitHub review bot. Advisory since 2026-10-19 and silent unless asked since 2026-10-21; required (as a clean review) only on PRs that touch money, invoices, payments, inventory or costs, or that Mason names. |
-| Codex GitHub App | A second GitHub review bot (`chatgpt-codex-connector`). It reviews when a draft PR is marked ready. |
+| CodeRabbit | A GitHub review bot. Advisory since 2026-10-19 and silent unless asked since 2026-10-21. Optional: only a PR labelled `needs-coderabbit` (added when Mason asks) needs one completed review; never post `@coderabbitai` commands on an unlabelled PR (`.claude/commands/ship.md` Step 8). |
+| Codex GitHub App | A second GitHub review bot (`chatgpt-codex-connector`). It reviews when a PR opens ready (or a draft is marked ready). |
 | Sol list | The files that need a Sol review: money, inventory, database and logins. A PR off the list merges on green checks. Defined in `docs/reference/sol-required-paths.md` and `.claude/hooks/sol-risk-lib.mjs`. |
 
 ## What runs where
@@ -95,8 +95,8 @@ outside the approved doors, and test data written into production.
 - `pr-merge-guard` (run through `merge-guard-launcher`, which denies if the guard crashes) checks
   every `gh pr merge` or merge API call. It allows a merge into `main` only when the newest run of
   every check is green, GitHub says the PR is mergeable, no review asks for changes, every
-  CodeRabbit thread has a reply and is resolved, no Codex App thread is open on the head, a money
-  PR has a completed CodeRabbit review (unless Mason waived it with `skip coderabbit #<PR>`), the
+  CodeRabbit thread has a reply and is resolved, no Codex App thread is open on the head, a PR
+  labelled `needs-coderabbit` has a completed CodeRabbit review (unless Mason waived it with `skip coderabbit #<PR>`), the
   command pins `--match-head-commit <sha>`, and a fresh Sol proof matches that head and GitHub's
   real base. A Sol-exempt PR skips only the Sol proof. `--auto` and `--admin` are refused.
 - `codex-push-guard` checks pushes; `review-proof-guard` stops anyone writing a proof file by hand.
@@ -202,7 +202,7 @@ Traced from the code on 2026-10-23 (`main` at `f52fbea6b`).
 
 **So:** a developer with write access and no agent tooling can open a PR, wait for the three green
 checks and press **Merge** on GitHub, or run `gh pr merge` in a plain terminal. GitHub will allow it.
-What it skips without any warning: the Sol review, the money-PR CodeRabbit review, the
+What it skips without any warning: the Sol review, the labelled-PR CodeRabbit review, the
 review-thread rules, the `--match-head-commit` pin, and the "migration applied first" order. The
 same is true for Mason clicking Merge, which he has done on purpose for PRs the agents' gate
 refused, such as #1038.
@@ -247,7 +247,7 @@ to run it on the PR's head. Follow the current ship workflow for the merge.
   runs the Sol review inside GitHub Actions with an OpenAI API key stored as a repository secret.
   It is a bigger change: a new secret (Mason's call), a cost per PR, and careful workflow security,
   because the job would run on untrusted PR code.
-- The other merge-time rules (money-PR CodeRabbit review, open review threads, migration applied
+- The other merge-time rules (labelled-PR CodeRabbit review, open review threads, migration applied
   first) would still be checked only locally. They could move into the same CI job later, one at a
   time, each as its own reviewed change.
 - `ci.yml` re-runs on every push; the new job must also re-run when the status is posted (a
@@ -266,7 +266,7 @@ Read the refusal first. Every gate prints which condition failed, and most print
 | No Sol proof / proof does not match head or base | A commit or a `main` merge after the review, or the review is older than 24 hours | Rerun `write-codex-push-proof.mjs` on the clean head; after a plain `main` merge, try `--carry-forward` first |
 | A check is not green / `mergeStateStatus` not CLEAN | A check failed or is pending, or the branch is behind | `gh pr checks <n>`; `gh pr update-branch <n>` if behind |
 | CodeRabbit thread unresolved or has no reply | A thread from any commit | Reply on it, then resolve it |
-| Money PR has no completed CodeRabbit review | Required for money PRs | Post `@coderabbitai full review` once; if it says it is rate-limited, wait the stated time and check before asking again |
+| Labelled PR has no completed CodeRabbit review | Required only for a PR labelled `needs-coderabbit` | Post `@coderabbitai full review` once on that PR (never on an unlabelled one); if it says it is rate-limited, wait the stated time and check before asking again |
 | `HOLD` or a hold latch | Mason (or text read as his) said stop | Only Mason's next message clears it |
 | Hook crashed or timed out (merge launcher denies) | Node, network or GitHub slow | Retry once; then `npm run agent-health` |
 | Codex cannot start its sandbox on Windows | Codex app helper holding the sandbox | Quit the Codex desktop app from the tray and rerun |

@@ -2393,6 +2393,12 @@
       "description": "CONTAINER ONLY - run via scripts/smoke/prove-booking-close-guard-real-schema.mjs. Migration 20270317180000 (release #1990 Sol r54 HIGH 2, #2065): close_quote_as_applied is refused BOOKING_HAS_JOB while a spray job from the booking (by quote_id or section) is scheduled or in progress, for a rep and an admin, and closes once the job is completed or cancelled or there is none; close_quote_as_short and close_quote_as_applied by a rep who does not own the booking are refused BOOKING_NOT_YOURS while the owner, an admin and a system session close it; close short with a scheduled job and a decline with a scheduled job are refused as before. Fails before the migration (C1). Terminal rollback.",
       "covers": ["close_quote_as_applied", "close_quote_as_short", "_enforce_booking_live_job_rules"],
       "area": ["lifecycle"]
+    },
+    "get_payments_received": {
+      "chain": "smoke-payments-received-one-list.sql",
+      "description": "X3/X7 (migration 20270412120000): Payment History and Month-End count one database list. For each of the last 14 months Month-End's payments figure equals the list's count and sum, and get_payments_received (as an active admin) returns exactly the list's rows; with no signed-in user it is refused. Chain: a check recorded and returned today adds 1 to this month's count and leaves its total unchanged, with a + counted payment row and a - uncounted Returned check row. Full cases (closed October unchanged, Prepay Credits checks, year boundary, void vs returned, Office = admin, rollback) run in scripts/smoke/prove-payments-received-one-list-real-schema.mjs. Self-contained fixtures and terminal rollback.",
+      "covers": ["get_payments_received", "_payments_received_rows_20270410", "_month_payments_received_20270208"],
+      "area": ["billing"]
     }
   }
 }

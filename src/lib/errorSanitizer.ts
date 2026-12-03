@@ -353,6 +353,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was saved. This order line is already on the delivery'],
   [/duplicate key value violates unique constraint "[^"]+"/i,
    'A record with this information already exists'],
+  [/violates foreign key constraint "job_payer_program_links_saved_split_fk"/i,
+   'Nothing was saved. Ask the rep responsible for this job or an admin to remove the paying farm’s plan link before removing that farm from the split'],
   [/violates foreign key constraint "[^"]+"/i,
    'This record references data that does not exist or has been removed'],
   [/violates check constraint "[^"]+"/i,

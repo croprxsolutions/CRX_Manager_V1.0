@@ -102,6 +102,36 @@ describe('field marker reads', () => {
     await waitFor(() => expect(hook.result.current.forField('field-a')).toMatchObject({ status: 'stale', markers: [] }));
   });
 
+  it('shows a confirmed edit at once and keeps it when the next check loses signal (#2625)', async () => {
+    const moved: FieldObstacle = { ...marker, point_geojson: { type: 'Point', coordinates: [-88, 41] }, updated_at: '2026-11-24T16:00:00Z' };
+    vi.mocked(readFieldMarkers).mockResolvedValueOnce({ available: true, count: 1, markers: [marker] })
+      .mockRejectedValueOnce(new MarkerSignalError());
+    const hook = renderHook(() => useFieldMarkers('crew', ['field-a']));
+    await waitFor(() => expect(hook.result.current.forField('field-a').markers).toEqual([marker]));
+    act(() => hook.result.current.applyEditedMarker(moved));
+    expect(hook.result.current.forField('field-a').markers).toEqual([moved]);
+    act(() => hook.result.current.refresh());
+    await waitFor(() => expect(hook.result.current.forField('field-a')).toMatchObject({ status: 'stale', markers: [moved] }));
+  });
+
+  it('does not let a read already in flight restore the pre-edit pin', async () => {
+    let finish: (row: Awaited<ReturnType<typeof readFieldMarkers>>) => void = () => {};
+    const prior = { available: true, count: 1, markers: [marker] };
+    const moved: FieldObstacle = { ...marker, point_geojson: { type: 'Point', coordinates: [-88, 41] }, updated_at: '2026-11-24T16:00:00Z' };
+    vi.mocked(readFieldMarkers).mockResolvedValueOnce(prior)
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(new MarkerSignalError());
+    const hook = renderHook(() => useFieldMarkers('crew', ['field-a']));
+    await waitFor(() => expect(hook.result.current.forField('field-a').markers).toEqual([marker]));
+    act(() => hook.result.current.refresh());
+    await act(async () => {
+      hook.result.current.applyEditedMarker(moved);
+      finish(prior);
+      hook.result.current.refresh();
+    });
+    await waitFor(() => expect(hook.result.current.forField('field-a')).toMatchObject({ status: 'stale', markers: [moved] }));
+  });
+
   it('drops late results from the previous account and reports count mismatches', async () => {
     let finishFirst: (result: Awaited<ReturnType<typeof readFieldMarkers>>) => void = () => {};
     vi.mocked(readFieldMarkers)

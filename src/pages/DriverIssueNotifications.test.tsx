@@ -16,7 +16,10 @@ vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'of
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ withSenderNames: async <T,>(rows: T) => rows }));
-vi.mock('../hooks/useRealtimeSubscription', () => ({ useRealtimeNotifications: () => undefined }));
+vi.mock('../hooks/useRealtimeSubscription', () => ({
+  useRealtimeNotifications: () => undefined,
+  useRealtimeSubscription: () => undefined,
+}));
 
 import Notifications from './Notifications';
 import NotificationsPanel from '../components/team/NotificationsPanel';

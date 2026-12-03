@@ -52,7 +52,7 @@ function statusText(state: FieldMarkerState): string | null {
 }
 
 interface MarkerActions {
-  add: () => void;
+  add: (() => void) | undefined;
   edit: (marker: FieldObstacle) => void;
   remove: (marker: FieldObstacle) => void;
   canEdit: (marker: FieldObstacle) => boolean;
@@ -65,12 +65,16 @@ export default function FieldMarkerPanel({ name, read, actions, refresh }: {
   refresh: () => void;
 }) {
   const message = statusText(read);
+  const addReasonId = useId();
+  const addDisabled = actions != null && !actions.add;
   return (
     <section className="min-w-0 rounded-lg border border-gray-200 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold text-nav-dark">{name}</h3>
-        {actions && <Button type="button" variant="secondary" onClick={actions.add} icon={<MapPin size={18} />}>Add marker</Button>}
+        {actions && <Button type="button" variant="secondary" onClick={actions.add} disabled={addDisabled}
+          aria-describedby={addDisabled ? addReasonId : undefined} icon={<MapPin size={18} />}>Add marker</Button>}
       </div>
+      {addDisabled && <p id={addReasonId} className="mt-1 text-sm text-secondary">Add marker requires a working map.</p>}
       {message && <p role="status" className="mt-1 text-sm text-secondary">{message}</p>}
       {read.authorsUnavailable && <p role="status" className="mt-1 text-sm text-secondary">Marker authors could not be checked.</p>}
       {(read.authorsUnavailable || ['unavailable', 'incomplete', 'stale'].includes(read.status)) && (

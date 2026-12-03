@@ -21,6 +21,7 @@ import {
   resolveNpmScriptChain,
   readPackageScripts,
   checkPrBase,
+  codexExecStdinWarning,
 } from "./bash-safety-lib.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -90,33 +91,22 @@ ok(checkDangerousCommand("git push --force origin main"), "force push blocked");
 ok(checkDangerousCommand("git push -f origin main"), "force push -f blocked");
 ok(checkDangerousCommand("git reset --hard HEAD~1"), "hard reset blocked");
 ok(checkDangerousCommand("git checkout ."), "discard-all checkout blocked");
-// codex exec with stdin left open hangs forever (2026-12-02 retro).
-ok(checkDangerousCommand('codex exec -m gpt-6-luna "$(cat prompt.md)" > out.txt 2>&1'), "codex exec with open stdin blocked");
-ok(checkDangerousCommand('CODEX_HOME=/tmp /c/npm/codex.exe exec "x"'), "codex exec via path with env prefix blocked");
-eq(checkDangerousCommand("codex exec -m gpt-6-luna - < prompt.md > out.txt 2>&1"), null, "codex exec fed from a file allowed");
-eq(checkDangerousCommand("cat prompt.md | codex exec -"), null, "codex exec fed from a pipe allowed");
-eq(checkDangerousCommand('codex exec "x" < /dev/null'), null, "codex exec with closed stdin allowed");
-eq(checkDangerousCommand('grep -rn "codex exec" .claude'), null, "a search mentioning codex exec allowed");
-// Codex App P2s on PR #3006: quoted `;` / `2>&1` must not hide the redirect, and every launch is checked.
-eq(checkCommandDeep('codex exec "review; report bugs" < /dev/null'), null, "quoted semicolon keeps the stdin redirect");
-eq(checkCommandDeep('codex exec "review" > out.txt 2>&1 < /dev/null'), null, "2>&1 before the stdin redirect allowed");
-ok(checkDangerousCommand('codex exec - < prompt.md; codex exec "review"'), "a later open-stdin launch after a safe one blocked");
-ok(checkDangerousCommand('echo "codex exec"; codex exec "review"'), "a launch after a quoted mention blocked");
-ok(checkDangerousCommand('false || codex exec "review"'), "|| is not a pipe into codex");
-eq(checkDangerousCommand("codex exec -m gpt-6-luna - <<'EOF'\nreview this\nEOF"), null, "codex exec fed by a heredoc allowed");
-eq(checkCommandDeep("codex exec -<prompt.md"), null, "a glued stdin redirect allowed");
-eq(checkCommandDeep('codex exec "review"</dev/null'), null, "a redirect glued to a quoted word allowed");
-ok(checkCommandDeep('codex exec "a < b"'), "a < inside quotes does not count as a redirect");
-ok(checkCommandDeep('timeout -s TERM 120s codex exec "review"'), "timeout option values are skipped before codex");
-ok(checkCommandDeep('timeout --kill-after 5 60 codex exec "review"'), "timeout long option value skipped");
-ok(checkCommandDeep("codex exec $(cat <prompt.md)"), "a redirect inside a command substitution does not feed codex");
-ok(checkCommandDeep("codex exec `cat <prompt.md`"), "a redirect inside backticks does not feed codex");
-eq(checkCommandDeep('codex exec "review" > out.txt 2>&1 &'), null, "a background launch gets /dev/null stdin");
-ok(checkCommandDeep('codex exec "review" && echo done'), "&& is not a background launch");
-eq(checkCommandDeep("codex exec - <<'EOF'\nReview this command:\ncodex exec \"example\"\nEOF"), null, "a codex exec line inside a heredoc body is prompt text");
-ok(checkCommandDeep("cat <<EOF > p.md\nx\nEOF\ncodex exec \"review\""), "a launch after a heredoc ends is still checked");
-eq(checkCommandDeep("printf prompt |\n codex exec -"), null, "a pipe continued on the next line feeds codex");
-ok(checkCommandDeep("false ||\n codex exec \"review\""), "|| continued on the next line is not a pipe");
+// codex exec with stdin left open hangs forever (2026-12-02 retro). ADVISORY only (Mason, 2026-12-03).
+{
+  const bare = 'codex exec -m gpt-6-luna "$(cat prompt.md)" > out.txt 2>&1';
+  eq(checkCommandDeep(bare), null, "codex exec with open stdin is never blocked");
+  ok(codexExecStdinWarning(bare), "codex exec with open stdin warns");
+  ok(codexExecStdinWarning('CODEX_HOME=/tmp /c/npm/codex.exe exec "x"'), "codex exec via path with env prefix warns");
+  for (const fed of [
+    "codex exec -m gpt-6-luna - < prompt.md > out.txt 2>&1",
+    "cat prompt.md | codex exec -",
+    'codex exec "x" < /dev/null',
+    "codex exec - <<'EOF'\nreview this\nEOF",
+    'grep -rn "codex exec" .claude',
+    'echo "codex exec"',
+    "codex --version",
+  ]) eq(codexExecStdinWarning(fed), null, `no warning: ${fed}`);
+}
 ok(checkDangerousCommand("git clean -fd"), "git clean -f blocked");
 ok(checkDangerousCommand("npm test -- --no-verify"), "--no-verify blocked");
 // The flag is blocked anywhere and in any spelling the shell turns back into it;
@@ -793,6 +783,11 @@ ok(!r.stdout.includes('"permissionDecision":"deny"'), "bash-safety.mjs allows np
 r = runHook({ tool_name: "Bash", tool_input: { command: "git push --force origin main" } });
 eq(r.status, 0, "bash-safety.mjs exits 0 on dangerous command");
 ok(r.stdout.includes('"permissionDecision":"deny"'), "bash-safety.mjs denies a force push");
+
+r = runHook({ tool_name: "Bash", tool_input: { command: 'codex exec "review" > out.txt 2>&1' } });
+eq(r.status, 0, "bash-safety.mjs exits 0 on a bare codex exec");
+ok(!r.stdout.includes("permissionDecision"), "bash-safety.mjs never blocks or asks on a bare codex exec");
+ok(JSON.parse(r.stdout).systemMessage.includes("codex exec"), "bash-safety.mjs warns on a bare codex exec");
 
 // The shapes that used to be refused with a misleading "maintenance producer"
 // message pass the LIVE hook too, not only the library predicate.

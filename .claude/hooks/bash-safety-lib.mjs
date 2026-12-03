@@ -81,11 +81,8 @@ function quotedWord(text) {
 // PR #619). A backslash escapes the next character outside single quotes. An
 // unterminated quote swallows the rest of the line, which is what the shell
 // would refuse to run at all.
-// `segments.separators[i]` is the character that ended segment i.
 export function splitShellSegments(text) {
   const segments = [];
-  const separators = [];
-  segments.separators = separators;
   let current = "";
   let quote = null;
   for (let index = 0; index < text.length; index += 1) {
@@ -115,7 +112,6 @@ export function splitShellSegments(text) {
     const redirectionAmpersand = char === "&"
       && (text[index - 1] === ">" || text[index - 1] === "<" || text[index + 1] === ">");
     if ((char === "&" && !redirectionAmpersand) || char === ";" || char === "|" || char === "\r" || char === "\n") {
-      separators.push(char);
       segments.push(current);
       current = "";
       continue;
@@ -440,65 +436,22 @@ export function checkDangerousCommand(cmd) {
   for (const [re, reason] of DANGEROUS_CMD_CHECKS) {
     if (re.test(text)) return reason;
   }
-  return checkDestructiveSql(text) || checkCodexExecStdin(text);
+  return checkDestructiveSql(text);
 }
 
-// `codex exec` with an open stdin waits forever on "Reading additional input from stdin..."
-// (lost ~2h on 2026-12-02 after a memory note already warned). Require stdin to be fed:
-// a `<` redirect (file, heredoc or /dev/null) in the same command, or a pipe into codex.
-// Every quote-aware segment is checked, so quoted `;` or `2>&1` cannot hide the redirect
-// and an earlier safe launch or mention cannot hide a later one (Codex App P2, PR #3006).
-const CODEX_PREFIX_WORDS = new Set(["then", "do", "else", "nohup", "time", "exec", "command", "!"]);
-// Drop heredoc bodies: their lines are stdin text, not commands (Codex App P2, PR #3006).
-function stripHeredocBodies(text) {
-  const out = [];
-  let end = null;
-  for (const line of text.split(/\r?\n/)) {
-    if (end) {
-      if (line.replace(/^\t+/, "") === end) end = null;
-      continue;
-    }
-    out.push(line);
-    // shortcut: a `<<` inside quotes also starts a "body"; that only skips lines (fails open), never blocks.
-    const m = /(?:^|[^<])<<-?\s*(["']?)([\w.-]+)\1/.exec(line);
-    if (m) end = m[2];
-  }
-  return out.join("\n");
-}
-export function checkCodexExecStdin(cmd) {
-  const segments = splitShellSegments(stripHeredocBodies(String(cmd || "")));
-  for (let i = 0; i < segments.length; i += 1) {
-    // A redirect inside `$(...)` or backticks belongs to that inner command, not codex.
-    const own = segments[i].replace(/\$\([^()]*\)|`[^`]*`/g, "SUBST");
-    const words = splitShellWords(own).map((w) => w.replace(/^[({]+/, "")).filter(Boolean);
-    let k = 0;
-    while (k < words.length) {
-      if (/^\w+=/.test(words[k]) || CODEX_PREFIX_WORDS.has(words[k])) k += 1;
-      else if (words[k] === "timeout") {
-        // `timeout [-s SIG] [-k DUR] [--flag] DURATION cmd`: option values are separate words.
-        for (k += 1; k < words.length && words[k].startsWith("-"); k += 1) {
-          if (/^(?:-[sk]|--signal|--kill-after)$/.test(words[k])) k += 1;
-        }
-        k += 1; // the duration
-      } else break;
-    }
-    // Only a codex run in command position counts; `grep "codex exec"` or an echo does not.
-    if (!/(?:^|[\\/])codex(?:\.exe|\.cmd)?$/i.test((words[k] || "").replace(/["']/g, ""))) continue;
-    if (!words.slice(k + 1).includes("exec")) continue;
-    // `a | codex exec` is fed; `a || codex exec` is not (the empty segment between the bars).
-    // A pipe may end the previous line (`a |\n codex exec -`): skip blank line-break segments.
-    let j = i - 1;
-    while (j >= 0 && segments[j].trim() === "" && /[\r\n]/.test(segments.separators[j])) j -= 1;
-    const piped = j >= 0 && segments.separators[j] === "|" && segments[j].trim() !== "";
-    // A redirect may be glued to a word (`-<prompt.md`, `"x"</dev/null`); `2<`, `<(` and `<&` do not feed stdin.
-    const fed = words.some((w) => /(?:^|[^1-9<])<(?![(&])/.test(w.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, "")));
-    // A background job (`... &`, not `&&`) in the non-interactive tool shell gets /dev/null as stdin.
-    const background = segments.separators[i] === "&"
-      && !(segments[i + 1]?.trim() === "" && segments.separators[i + 1] === "&");
-    if (piped || fed || background) continue;
-    return "Blocked `codex exec` with stdin left open: it hangs on \"Reading additional input from stdin...\". Pass the prompt as `codex exec ... - < prompt.md`, or add `< /dev/null`.";
-  }
-  return null;
+// ADVISORY ONLY (Mason, 2026-12-03: "Make it a warning"): `codex exec` with an open stdin
+// waits forever on "Reading additional input from stdin..." (lost ~2h on 2026-12-02).
+// Warns when a line STARTS with a bare `codex exec` (optionally after env assignments or a
+// path) and the line has no `<` or `|` anywhere. Never blocks.
+// Known gaps, accepted because it only warns: launches after `;`/`&&`/`timeout`, inside
+// `$(...)`, or on a line that has an unrelated `<` or `|` are not warned; a heredoc body line
+// starting with `codex exec`, or a background `&` launch (which gets /dev/null), may warn.
+const CODEX_EXEC_LINE_RE = /^\s*(?:\w+=\S*\s+)*(?:\S*[\\/])?codex(?:\.exe|\.cmd)?\s(?:.*\s)?exec\b/i;
+export function codexExecStdinWarning(cmd) {
+  const open = String(cmd || "").split(/\r?\n/).some((line) => CODEX_EXEC_LINE_RE.test(line) && !/[<|]/.test(line));
+  return open
+    ? "Warning: `codex exec` here may be left reading stdin and hang on \"Reading additional input from stdin...\". Pass the prompt as `codex exec ... - < prompt.md`, or add `< /dev/null`."
+    : null;
 }
 
 // Bash-based modification of an EXISTING file under supabase/migrations/ (via

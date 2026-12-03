@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { FieldMarkerState, FieldObstacle } from '../../types';
 import JobFieldMap from './JobFieldMap';
 
@@ -10,7 +10,7 @@ const { rpc, forField, refresh } = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/db', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../lib/db')>(),
-  supabase: { rpc },
+  supabase: { rpc: (...args: unknown[]) => ({ abortSignal: () => rpc(...args) }) },
 }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'crew' } }) }));
 vi.mock('../../hooks/useFieldMarkers', () => ({ useFieldMarkers: () => ({ forField, refresh }) }));
@@ -36,6 +36,29 @@ function mapScreen(refreshKey?: number) {
 function renderMap() {
   return render(mapScreen());
 }
+
+afterEach(() => vi.useRealTimers());
+
+it('shows Retry after a stalled first field read and ignores its late reply', async () => {
+  vi.useFakeTimers();
+  let finish = () => {};
+  rpc.mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve({ data: [], error: null });
+  }));
+  rpc.mockResolvedValueOnce({ data: [north], error: null });
+  forField.mockReturnValue({ status: 'complete', markers: [], authors: new Map() });
+  renderMap();
+  expect(screen.getByText('Loading map…')).toBeVisible();
+
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(screen.getByText('Could not load this job’s fields.')).toBeVisible();
+  const retry = screen.getByRole('button', { name: 'Check again' });
+  expect(retry).toBeEnabled();
+  await act(async () => fireEvent.click(retry));
+  expect(screen.getByRole('heading', { name: 'North field' })).toBeVisible();
+  await act(async () => finish());
+  expect(screen.getByRole('heading', { name: 'North field' })).toBeVisible();
+});
 
 it('shows a field lookup failure instead of reporting that the job has no locations', async () => {
   rpc.mockResolvedValueOnce({ data: null, error: new Error('Unavailable') });

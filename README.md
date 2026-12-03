@@ -162,7 +162,7 @@ See the [database schema reference](./docs/reference/database-schema.md) for the
 
 Deployed to **Vercel** at [croprxsolutions.app](https://croprxsolutions.app). Configuration in `vercel.json` with security headers.
 
-`main` is protected: nobody pushes to it directly. A change lands through a branch, a pull request, the required CI checks, and review; merging that pull request into `main` is what deploys the live site, and Vercel keeps one-click rollback to an earlier deployment.
+`main` is protected: nobody pushes to it directly. A change lands through a branch, a pull request, the required CI checks, and review; feature pull requests merge into `staging` first, and only a `release/next` or `hotfix/<name>` pull request merged into `main` deploys the live site, and Vercel keeps one-click rollback to an earlier deployment.
 
 See [DEPLOYMENT.md](./DEPLOYMENT.md) for full deployment instructions, environment setup, and rollback procedures.
 
@@ -180,7 +180,7 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for full deployment instructions, environme
 ## Current State
 
 - Every page inside the app is lazy-loaded (the login and password pages load eagerly); the page and route list is in [docs/reference/pages-routes.md](./docs/reference/pages-routes.md)
-- Unit tests (Vitest) live next to the code in `src/`; the main Playwright E2E suite (`tests/e2e/`) needs a staging Supabase project that does not exist yet (see [TESTING.md](./TESTING.md)); the self-contained Playwright proofs in `tests/row-version-ui/` and `tests/phase1a-ui/` run locally
+- Unit tests (Vitest) live next to the code in `src/`; the main Playwright E2E suite (`tests/e2e/`) needs staging E2E secrets and a test account that are not set up yet (see [TESTING.md](./TESTING.md)); the self-contained Playwright proofs in `tests/row-version-ui/` and `tests/phase1a-ui/` run locally
 - When a pull request is routed to full CI (any change beyond docs), CI blocks a merge on any ESLint warning, TypeScript error, failing unit test, or failed build
 - Git hooks: pre-commit runs fast checks on staged files; pre-push runs TypeScript and the production build (see the note under Commands)
 - **Deployed to Vercel** at [croprxsolutions.app](https://croprxsolutions.app) (live)

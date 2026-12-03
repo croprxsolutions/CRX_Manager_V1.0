@@ -11,6 +11,7 @@ import Button from '../ui/Button';
 import type { LinkedEntityType, TeamNote, NotePriority } from '../../types';
 import type { BadgeVariant } from '../ui/Badge';
 import { toSentryError } from '../../lib/sentryError';
+import { TEAM_NOTES_CHANGED_EVENT, type TeamNotesChanged } from './saveTeamNote';
 
 interface RelatedNotesProps {
   entityType: LinkedEntityType;
@@ -41,7 +42,7 @@ export default function RelatedNotes({ entityType, entityId, onCreateTask }: Rel
   // the newest request may write state. `Try again` re-enters the same path.
   const requestSeq = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (keepExpanded = false) => {
     const seq = ++requestSeq.current;
     setLoading(true);
     setLoadError(false);
@@ -54,8 +55,8 @@ export default function RelatedNotes({ entityType, entityId, onCreateTask }: Rel
       if (error) throw error;
       const result = assertRpcResult<TeamNote[]>(data, 'get_notes_for_entity');
       setNotes(result);
-      // Default expanded if notes exist, collapsed if empty
-      setExpanded(result.length > 0);
+      // Default expanded if notes exist, collapsed if empty; a save-triggered reload keeps the user's choice.
+      if (!keepExpanded) setExpanded(result.length > 0);
     } catch (err: unknown) {
       if (seq !== requestSeq.current) return;
       // A failed load must not read as "no notes": blank the list, flag the
@@ -76,6 +77,15 @@ export default function RelatedNotes({ entityType, entityId, onCreateTask }: Rel
   }, [entityType, entityId, toast]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const onChanged = (event: Event) => {
+      const { detail } = event as CustomEvent<TeamNotesChanged>;
+      if (detail.entityType === entityType && detail.entityId === entityId) void load(true);
+    };
+    window.addEventListener(TEAM_NOTES_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(TEAM_NOTES_CHANGED_EVENT, onChanged);
+  }, [entityType, entityId, load]);
 
   const isExpanded = expanded ?? false;
 

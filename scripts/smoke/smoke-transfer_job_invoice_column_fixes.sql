@@ -9,8 +9,8 @@
 --   resolves with correct values:
 --     B-a  invoices.application_date = jobs.job_date (CURRENT_DATE - 3, set
 --          deliberately != invoice_date so a wrong source can't pass)
---     B-b/B-c  invoice_items unit_price/extended/cost = per-unit cents x
---          quantity via safe_cents_qty, incl. a fractional-quantity rounding
+--     B-b/B-c  invoice_items store quantity, unit, price and catalog cost per sold unit. Line amounts
+--          use safe_cents_qty, including a fractional-quantity rounding
 --          case (444c x 2.5 = 1110; 999c x 2.5 = 2498 — ROUND half-away);
 --          invoices.total_cost_cents = sum of line costs
 --     B-d  activity_feed row (event_type 'job_invoiced', related job,
@@ -88,6 +88,9 @@ DECLARE
   v_inv RECORD;
   v_item RECORD;
   v_n int;
+  -- The 20270207 transfer helper stores per-sold-unit lines at catalog cost; older schemas
+  -- (historical provers) store one line at the whole charge and copy the job-line cost.
+  v_per_unit boolean := to_regprocedure('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)') IS NOT NULL;
   v_feed RECORD;
 BEGIN
   v_idem := 'SMOKE-tji-' || v_sfx;
@@ -119,8 +122,8 @@ BEGIN
     v_pricing := preview_product_cost_basis_changes('product_page', NULL,
       jsonb_build_array(jsonb_build_object(
         'product_id', v_prod_b, 'row_version', (SELECT pricing_version FROM products WHERE id = v_prod_b),
-        'pricing_mode', 'price_driven', 'new_cost', '1.00',
-        'tier1_price', '10.00', 'tier2_price', '10.00', 'tier3_price', '10.00',
+        'pricing_mode', 'price_driven', 'new_cost', '4.44',
+        'tier1_price', '9.99', 'tier2_price', '9.99', 'tier3_price', '9.99',
         'change_reason', '[SMOKE] cost fixture', 'price_source', '[SMOKE]',
         'basis_type', 'manual_override', 'basis_source', 'product_page',
         'basis_reason', '[SMOKE] cost fixture', 'basis_selection', false)),
@@ -140,8 +143,8 @@ BEGIN
     v_pricing := preview_product_cost_basis_changes('product_page', NULL,
       jsonb_build_array(jsonb_build_object(
         'product_id', v_prod_a, 'row_version', (SELECT pricing_version FROM products WHERE id = v_prod_a),
-        'pricing_mode', 'price_driven', 'new_cost', '1.00',
-        'tier1_price', '10.00', 'tier2_price', '10.00', 'tier3_price', '10.00',
+        'pricing_mode', 'price_driven', 'new_cost', '10.00',
+        'tier1_price', '25.00', 'tier2_price', '25.00', 'tier3_price', '25.00',
         'change_reason', '[SMOKE] cost fixture', 'price_source', '[SMOKE]',
         'basis_type', 'manual_override', 'basis_source', 'product_page',
         'basis_reason', '[SMOKE] cost fixture', 'basis_selection', false)),
@@ -156,32 +159,40 @@ BEGIN
   END;
 
 
-  INSERT INTO fields (customer_id, field_name, crop_type)
-  VALUES (v_customer, '[SMOKE] North 40 ' || v_sfx, 'corn')
-  RETURNING id INTO v_field;
+  v_field := public.save_field(
+    NULL,
+    jsonb_build_object('customer_id', v_customer, 'field_name', '[SMOKE] North 40 ' || v_sfx,
+                       'crop_type', 'corn'),
+    jsonb_build_array(
+      jsonb_build_object('customer_id', v_customer, 'split_pct', 100, 'is_primary', true)
+    ),
+    v_admin, '[SMOKE] columns-field-' || v_sfx
+  );
 
   -- Job: total_price_cents = 27498 = sum of the two chem line prices below,
   -- so invoice total, line totals, and the share row all tie out.
   INSERT INTO jobs (job_number, customer_id, status, job_date, notes,
                     total_price_cents, total_cost_cents, created_by)
   VALUES ('[SMOKE] JOB-' || v_sfx, v_customer, 'scheduled', v_job_date,
-          '[SMOKE] header notes', 27498, 11110, v_admin)
+          '[SMOKE] header notes', 27498, 13, v_admin)
   RETURNING id INTO v_job;
 
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order)
   VALUES (v_job, v_field, 100, 1);
 
-  -- Chem Alpha: 10 x 2500c price / 1000c cost -> line price 25000, cost 10000;
+  -- With the 20270207 transfer helper, job lines carry a 1c cost so assertions prove catalog cost wins.
+  -- Older schemas (historical provers) copy the job-line cost, so there the line carries the catalog cost.
+  -- Chem Alpha: 10 x 2500c price / 1000c catalog cost -> line price 25000, cost 10000;
   -- rate 0.5 PT/ac x 100 ac = 50 PT -> 6.25 GL (liquid PT/8).
   INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre,
                              rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order)
-  VALUES (v_job, v_prod_a, 10, 'Gal', 0.5, 'PT', 1000, 2500, 1);
+  VALUES (v_job, v_prod_a, 10, 'Gal', 0.5, 'PT', CASE WHEN v_per_unit THEN 1 ELSE 1000 END, 2500, 1);
 
   -- Chem Beta: fractional qty rounding — 2.5 x 999c = 2497.5 -> 2498;
-  -- 2.5 x 444c = 1110. No rate (total_applied stays NULL).
+  -- 2.5 x 444c catalog cost = 1110. No rate (total_applied stays NULL).
   INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre,
                              rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order)
-  VALUES (v_job, v_prod_b, 2.5, 'Gal', NULL, NULL, 444, 999, 2);
+  VALUES (v_job, v_prod_b, 2.5, 'Gal', NULL, NULL, CASE WHEN v_per_unit THEN 1 ELSE 444 END, 999, 2);
 
   -- Lifecycle: the enforcer-legal path to 'completed'
   UPDATE jobs SET status = 'in_progress' WHERE id = v_job;
@@ -216,8 +227,8 @@ BEGIN
   IF v_inv.total_amount_cents <> 27498 THEN
     RAISE EXCEPTION 'FAIL: total_amount_cents % (expected 27498)', v_inv.total_amount_cents;
   END IF;
-  -- B-b: rolled-up cost from per-unit x qty (10000 + 1110)
-  IF v_inv.total_cost_cents <> 11110 THEN
+  -- B-b: rolled-up catalog cost (10000 + 1110)
+  IF v_inv.total_cost_cents IS DISTINCT FROM 11110 THEN
     RAISE EXCEPTION 'FAIL: total_cost_cents % (expected 11110)', v_inv.total_cost_cents;
   END IF;
   IF v_inv.total_acres <> 100 OR v_inv.crop_type IS DISTINCT FROM 'corn' THEN
@@ -234,8 +245,14 @@ BEGIN
   -- Item 1: Chem Alpha (product_name sort order)
   SELECT * INTO v_item FROM invoice_items WHERE invoice_id = v_invoice_id AND product_id = v_prod_a;
   IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: Chem Alpha item missing'; END IF;
-  IF v_item.unit_price_cents <> 25000 OR v_item.extended_cents <> 25000 OR v_item.cost_cents <> 10000 THEN
-    RAISE EXCEPTION 'FAIL: Alpha money %/%/% (expected 25000/25000/10000)',
+  IF v_per_unit AND (v_item.quantity IS DISTINCT FROM 10 OR v_item.unit_size IS DISTINCT FROM 'Gal') THEN
+    RAISE EXCEPTION 'FAIL: Alpha quantity/unit %/% (expected 10/Gal)', v_item.quantity, v_item.unit_size;
+  END IF;
+  IF v_per_unit AND (v_item.unit_price_cents <> 2500 OR v_item.extended_cents <> 25000 OR v_item.cost_cents IS DISTINCT FROM 1000) THEN
+    RAISE EXCEPTION 'FAIL: Alpha money %/%/% (expected 2500/25000/1000)',
+      v_item.unit_price_cents, v_item.extended_cents, v_item.cost_cents;
+  ELSIF NOT v_per_unit AND (v_item.unit_price_cents <> 25000 OR v_item.extended_cents <> 25000 OR v_item.cost_cents IS DISTINCT FROM 10000) THEN
+    RAISE EXCEPTION 'FAIL: Alpha money (older schema) %/%/% (expected 25000/25000/10000)',
       v_item.unit_price_cents, v_item.extended_cents, v_item.cost_cents;
   END IF;
   IF v_item.sort_order <> 1 OR v_item.acres <> 100 OR v_item.rate_per_acre <> 0.5 THEN
@@ -248,21 +265,27 @@ BEGIN
   -- Item 2: Chem Beta (fractional-quantity rounding case)
   SELECT * INTO v_item FROM invoice_items WHERE invoice_id = v_invoice_id AND product_id = v_prod_b;
   IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: Chem Beta item missing'; END IF;
-  IF v_item.unit_price_cents <> 2498 OR v_item.extended_cents <> 2498 OR v_item.cost_cents <> 1110 THEN
-    RAISE EXCEPTION 'FAIL: Beta money %/%/% (expected 2498/2498/1110)',
+  IF v_per_unit AND (v_item.quantity IS DISTINCT FROM 2.5 OR v_item.unit_size IS DISTINCT FROM 'Gal') THEN
+    RAISE EXCEPTION 'FAIL: Beta quantity/unit %/% (expected 2.5/Gal)', v_item.quantity, v_item.unit_size;
+  END IF;
+  IF v_per_unit AND (v_item.unit_price_cents <> 999 OR v_item.extended_cents <> 2498 OR v_item.cost_cents IS DISTINCT FROM 444) THEN
+    RAISE EXCEPTION 'FAIL: Beta money %/%/% (expected 999/2498/444)',
+      v_item.unit_price_cents, v_item.extended_cents, v_item.cost_cents;
+  ELSIF NOT v_per_unit AND (v_item.unit_price_cents <> 2498 OR v_item.extended_cents <> 2498 OR v_item.cost_cents IS DISTINCT FROM 1110) THEN
+    RAISE EXCEPTION 'FAIL: Beta money (older schema) %/%/% (expected 2498/2498/1110)',
       v_item.unit_price_cents, v_item.extended_cents, v_item.cost_cents;
   END IF;
   IF v_item.sort_order <> 2 OR v_item.total_applied IS NOT NULL OR v_item.total_applied_gl_lb IS NOT NULL THEN
     RAISE EXCEPTION 'FAIL: Beta sort/applied %/%/%', v_item.sort_order, v_item.total_applied, v_item.total_applied_gl_lb;
   END IF;
 
-  -- ------------------------------------------------------- shares fallback
+  -- ------------------------------------------------------- single-payer share
   SELECT count(*) INTO v_n FROM invoice_shares WHERE invoice_id = v_invoice_id;
   IF v_n <> 1 THEN RAISE EXCEPTION 'FAIL: % invoice_shares (expected 1)', v_n; END IF;
   PERFORM 1 FROM invoice_shares
    WHERE invoice_id = v_invoice_id AND customer_id = v_customer
      AND amount_cents = 27498 AND split_percentage = 100.0 AND is_primary = true;
-  IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: fallback share row wrong'; END IF;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: single-payer share row wrong'; END IF;
 
   -- ------------------------------------------------------- job back-link
   PERFORM 1 FROM jobs WHERE id = v_job AND status = 'invoiced' AND invoice_id = v_invoice_id;

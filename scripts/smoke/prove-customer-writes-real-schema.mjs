@@ -122,13 +122,14 @@ function verifyRepWrites(tier) {
       WHERE id = '${farm}';
     UPDATE public.customer_contacts SET name = 'Rep contact' WHERE id = '${contact}';
     INSERT INTO public.customer_contacts (customer_id, name) VALUES ('${farm}', 'New rep contact');
-    UPDATE public.customer_addresses SET label = 'Rep address' WHERE id = '${address}';
-    INSERT INTO public.customer_addresses (customer_id, label) VALUES ('${farm}', 'New rep address');
     SELECT concat_ws('/', (SELECT crops[1] FROM public.customers WHERE id = '${farm}' AND finance_charge_rate = 8 AND payment_terms = 'Net 30'),
       (SELECT name FROM public.customer_contacts WHERE id = '${contact}'),
       (SELECT label FROM public.customer_addresses WHERE id = '${address}'),
       (SELECT count(*) FROM public.customer_contacts WHERE customer_id = '${farm}'),
-      (SELECT count(*) FROM public.customer_addresses WHERE customer_id = '${farm}'));`, 'corn/Rep contact/Rep address/2/2');
+      (SELECT count(*) FROM public.customer_addresses WHERE customer_id = '${farm}'));`, 'corn/Rep contact/Original address/2/1');
+  // Addresses change only through save_customer: no role writes customer_addresses directly (20260730235031).
+  refuses(USERS.rep, `UPDATE public.customer_addresses SET label = 'Rep address' WHERE id = '${address}';`,
+    /permission denied for table customer_addresses/);
   refuses(USERS.rep, `INSERT INTO public.customers (farm_name, assigned_sales_rep, assigned_tier)
     VALUES ('Wrong rep', '${deniedRep}', ${tier});`, /row-level security/);
 }
@@ -137,10 +138,9 @@ function verifyOfficeRefusals(tier) {
   refuses(office, `INSERT INTO public.customers (farm_name, assigned_tier)
     VALUES ('Office direct create', ${tier});`, /row-level security/);
   refuses(office, `INSERT INTO public.customer_addresses (customer_id, label)
-    VALUES ('${farm}', 'Office direct address');`, /row-level security/);
-  succeeds(office, `WITH updated AS (UPDATE public.customer_addresses SET label = 'Denied'
-    WHERE id = '${address}' RETURNING id)
-    SELECT count(*) FROM updated;`, '0');
+    VALUES ('${farm}', 'Office direct address');`, /permission denied for table customer_addresses/);
+  refuses(office, `UPDATE public.customer_addresses SET label = 'Denied' WHERE id = '${address}';`,
+    /permission denied for table customer_addresses/);
   assert.equal(scalar(`SELECT label FROM public.customer_addresses WHERE id = '${address}';`), 'Original address');
 
   const customerSnapshot = `SELECT to_jsonb(c) FROM public.customers c WHERE id = '${farm}';`;
@@ -245,15 +245,16 @@ try {
   succeeds(USERS.rep, `SELECT (${createSql(USERS.rep, tier, 'proof-rep')})->>'status';`, 'saved');
   refuses(deniedRep, `INSERT INTO public.customers (farm_name, assigned_sales_rep, assigned_tier)
     VALUES ('Denied direct create', '${deniedRep}', ${tier});`, /row-level security/);
-  succeeds(deniedRep, `WITH updated AS (UPDATE public.customer_addresses SET label = 'Denied' WHERE id = '${address}' RETURNING id)
-    SELECT count(*) FROM updated;`, '0');
+  refuses(deniedRep, `UPDATE public.customer_addresses SET label = 'Denied' WHERE id = '${address}';`,
+    /permission denied for table customer_addresses/);
 
   for (const [change, denial] of [
     [`assigned_sales_rep = '${office}'`, /REP_CANNOT_REASSIGN/],
     [`assigned_tier = ${tier === 1 ? 2 : 1}`, /TIER_ADMIN_ONLY/],
     ['credit_limit_cents = 100', /CREDIT_LIMIT_ADMIN_ONLY/],
     ['default_commission_split = \'{"splits":[]}\'', /COMMISSION_SPLIT_ADMIN_ONLY/],
-    ['standing_discount_pct = 1', /STANDING_DISCOUNT_ADMIN_ONLY/],
+    // Standing discounts are switched off (BILLING_M4_OFF) until commission turns on; either refusal stops Office.
+    ['standing_discount_pct = 1', /STANDING_DISCOUNT_ADMIN_ONLY|BILLING_M4_OFF/],
     ['prepay_balance_cents = 100', /PREPAY_BALANCE_SERVER_ONLY/],
     ['is_active = false', /CUSTOMER_STATUS_ROLE_REQUIRED/],
   ]) {

@@ -83,6 +83,8 @@ interface EditorState {
   error: string | null;
 }
 
+type VerifiedEpaResult = EpaLookupResult & { found: true; productname: string; eparegno: string };
+
 const EMPTY_EDITOR: EditorState = {
   input: '',
   verifying: false,
@@ -151,6 +153,79 @@ function errorMessage(error: unknown): string {
   return 'Unknown error';
 }
 
+function normalizedEpaKey(value: string | null): string | null {
+  const normalized = value?.replace(/\s/g, '').toUpperCase() ?? '';
+  return normalized || null;
+}
+
+type EpaSaveKind = 'correction' | 'spelling_cleanup' | 'unchanged';
+
+function epaSaveKind(product: EpaDataQualityProduct, registrationNumber: string): EpaSaveKind {
+  if (normalizedEpaKey(product.epaRegistrationDb) !== normalizedEpaKey(registrationNumber)) return 'correction';
+  return classifyRegistrationNumber(product.epa_registration).supported ? 'unchanged' : 'spelling_cleanup';
+}
+
+function updateEpaRegistration(
+  product: EpaDataQualityProduct,
+  registrationNumber: string,
+  spellingCleanup: boolean,
+) {
+  const request = supabase
+    .from('products')
+    .update(spellingCleanup
+      ? { epa_registration: registrationNumber }
+      : { epa_registration: registrationNumber, signal_word: null })
+    .eq('id', product.id)
+    .eq('is_active', true);
+  const matchedRequest = product.epaRegistrationDb === null
+    ? request.is('epa_registration', null)
+    : request.eq('epa_registration', product.epaRegistrationDb);
+  return matchedRequest.select('id');
+}
+
+function epaRegistrationActivity(
+  row: QualityRow,
+  registrationNumber: string,
+  verifiedProductName: string,
+  saveKind: EpaSaveKind,
+): { event: string; description: string } {
+  if (saveKind === 'spelling_cleanup') {
+    return {
+      event: 'product_epa_registration_spelling_cleanup',
+      description: `Cleaned up EPA registration spelling for ${row.product.product_name} (${row.product.id}) from ${row.product.epaRegistrationDb} to ${registrationNumber}; verified EPA product: ${verifiedProductName}.`,
+    };
+  }
+  if (normalizedEpaKey(row.product.epaRegistrationDb) === null) {
+    return {
+      event: 'product_epa_registration_set',
+      description: `Set EPA registration for ${row.product.product_name} (${row.product.id}) to ${registrationNumber}; verified EPA product: ${verifiedProductName}.`,
+    };
+  }
+  return {
+    event: 'product_epa_registration_corrected',
+    description: `Corrected EPA registration for ${row.product.product_name} (${row.product.id}) from ${row.product.epa_registration} to ${registrationNumber}; verified EPA product: ${verifiedProductName}.`,
+  };
+}
+
+function verifiedCorrectionResult(editor: EditorState, registrationNumber: string): VerifiedEpaResult | null {
+  const result = editor.verifiedResult;
+  if (!result
+      || registrationNumber.length === 0
+      || editor.verifiedNumber !== registrationNumber
+      || result.found !== true
+      || typeof result.productname !== 'string'
+      || typeof result.eparegno !== 'string'
+      || result.eparegno.trim() !== registrationNumber) {
+    return null;
+  }
+  return {
+    ...result,
+    found: true,
+    productname: result.productname,
+    eparegno: result.eparegno,
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -201,9 +276,8 @@ function isCachedRun(value: unknown): value is CachedRun {
     return typeof product.id === 'string'
       && typeof product.product_name === 'string'
       && typeof product.epa_registration === 'string'
-      && (product.epaRegistrationDb === undefined
-        || (typeof product.epaRegistrationDb === 'string'
-          && product.epaRegistrationDb.trim() === product.epa_registration))
+      && (product.epaRegistrationDb === null || typeof product.epaRegistrationDb === 'string')
+      && (product.epaRegistrationDb?.trim() ?? '') === product.epa_registration
       && typeof product.is_rup === 'boolean'
       && (product.signal_word === null || typeof product.signal_word === 'string')
       && hasConsistentFindings
@@ -216,8 +290,11 @@ function readCachedRun(): CachedRun | null {
     const raw = sessionStorage.getItem(CACHE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    return isCachedRun(parsed) ? parsed : null;
+    if (isCachedRun(parsed)) return parsed;
+    clearCachedRun();
+    return null;
   } catch {
+    clearCachedRun();
     return null;
   }
 }
@@ -401,7 +478,7 @@ export default function LabelDataQuality() {
           id: product.id,
           product_name: product.product_name,
           epa_registration: registration,
-          epaRegistrationDb: product.epa_registration ?? '',
+          epaRegistrationDb: product.epa_registration,
           is_rup: product.is_rup,
           signal_word: product.signal_word,
           category: product.category,
@@ -413,7 +490,7 @@ export default function LabelDataQuality() {
           id: product.id,
           product_name: product.product_name,
           epa_registration: '',
-          epaRegistrationDb: '',
+          epaRegistrationDb: product.epa_registration,
           is_rup: product.is_rup,
           signal_word: product.signal_word,
           category: product.category,
@@ -496,6 +573,20 @@ export default function LabelDataQuality() {
       [productId]: { ...(current[productId] ?? EMPTY_EDITOR), ...update },
     }));
   }, []);
+
+  const invalidateStaleEpaSave = useCallback(async (productId: string) => {
+    toast('info', 'This product changed or is no longer editable since the last EPA check. Run the check again before saving.');
+    setRows((current) => current.filter((item) => item.id !== productId));
+    const cached = readCachedRun();
+    if (cached) writeCachedRun(cached.rows.filter((item) => item.id !== productId), cached.checkedAt);
+    else clearCachedRun();
+    setEditors((current) => {
+      const next = { ...current };
+      delete next[productId];
+      return next;
+    });
+    await Promise.all([loadProducts(), loadCoverage()]);
+  }, [loadCoverage, loadProducts, toast]);
 
   const updateLocalSignalWord = useCallback((productId: string, signalWord: 'Danger' | 'Warning' | 'Caution') => {
     setProducts((current) => current.map((product) => (
@@ -799,13 +890,8 @@ export default function LabelDataQuality() {
   const handleSave = useCallback(async (row: QualityRow) => {
     const editor = editors[row.id] ?? EMPTY_EDITOR;
     const registrationNumber = editor.input.trim();
-    const verifiedResult = editor.verifiedResult;
-    const canSave = registrationNumber.length > 0
-      && editor.verifiedNumber === registrationNumber
-      && verifiedResult?.found === true
-      && typeof verifiedResult.productname === 'string'
-      && verifiedResult.eparegno?.trim() === registrationNumber;
-    if (!canSave || editor.saving || running) return;
+    const verifiedResult = verifiedCorrectionResult(editor, registrationNumber);
+    if (!verifiedResult || editor.saving || running) return;
     const parentName = parentNames.get(row.product.id);
     if (parentName) {
       updateEditor(row.id, { error: `Set on parent ${parentName}. Correcting a grouped product's EPA number isn't available yet.` });
@@ -816,21 +902,31 @@ export default function LabelDataQuality() {
       return;
     }
 
+    const saveKind = epaSaveKind(row.product, registrationNumber);
+    if (saveKind === 'unchanged') {
+      toast('info', 'That EPA number is already saved.');
+      return;
+    }
+    const spellingCleanup = saveKind === 'spelling_cleanup';
+
     updateEditor(row.id, { saving: true, error: null });
     try {
-      const mutation = await supabase
-        .from('products')
-        .update({ epa_registration: registrationNumber, signal_word: null })
-        .eq('id', row.product.id)
-        .select('id');
+      const mutation = await updateEpaRegistration(row.product, registrationNumber, spellingCleanup);
+      if (mutation.error) throw mutation.error;
+      if (mutation.data?.length === 0) {
+        await invalidateStaleEpaSave(row.id);
+        return;
+      }
       checkMutationResult(mutation, 'update_product_epa_registration');
 
-      const hadRegistration = row.product.epa_registration.trim().length > 0;
+      const activity = epaRegistrationActivity(
+        row,
+        registrationNumber,
+        verifiedResult.productname,
+        saveKind,
+      );
       void logActivity({
-        event: hadRegistration ? 'product_epa_registration_corrected' : 'product_epa_registration_set',
-        description: hadRegistration
-          ? `Corrected EPA registration for ${row.product.product_name} (${row.product.id}) from ${row.product.epa_registration} to ${registrationNumber}; verified EPA product: ${verifiedResult.productname}.`
-          : `Set EPA registration for ${row.product.product_name} (${row.product.id}) to ${registrationNumber}; verified EPA product: ${verifiedResult.productname}.`,
+        ...activity,
         performedBy: profile.id,
         entityType: 'product',
         entityId: row.product.id,
@@ -840,7 +936,7 @@ export default function LabelDataQuality() {
         ...row.product,
         epa_registration: registrationNumber,
         epaRegistrationDb: registrationNumber,
-        signal_word: null,
+        signal_word: spellingCleanup ? row.product.signal_word : null,
       };
       const classification = classifyRegistrationNumber(registrationNumber);
       const findings = buildFindingsForRegistration(
@@ -866,7 +962,10 @@ export default function LabelDataQuality() {
         delete next[row.id];
         return next;
       });
-      toast('success', `${row.product.product_name} now uses verified EPA registration ${registrationNumber}.`);
+      toast('success', spellingCleanup
+        ? `Cleaned up EPA registration spelling for ${row.product.product_name} to ${registrationNumber}.`
+        : `${row.product.product_name} now uses verified EPA registration ${registrationNumber}.`);
+      void loadCoverage();
     } catch (error) {
       Sentry.captureException(error instanceof Error ? error : new Error(errorMessage(error)), {
         tags: { page: 'label_data_quality', action: 'save_registration' },
@@ -876,7 +975,7 @@ export default function LabelDataQuality() {
     } finally {
       updateEditor(row.id, { saving: false });
     }
-  }, [editors, lastChecked, parentNames, profile?.id, running, toast, updateEditor]);
+  }, [editors, invalidateStaleEpaSave, lastChecked, loadCoverage, parentNames, profile?.id, running, toast, updateEditor]);
 
   const filteredRows = useMemo(() => (
     filter === 'ALL' ? allRows : allRows.filter((row) => findingTypes(row).includes(filter))
@@ -952,11 +1051,7 @@ export default function LabelDataQuality() {
         const editor = editors[row.id] ?? EMPTY_EDITOR;
         const normalizedInput = editor.input.trim();
         const verified = editor.verifiedResult;
-        const canSave = normalizedInput.length > 0
-          && editor.verifiedNumber === normalizedInput
-          && verified?.found === true
-          && typeof verified.productname === 'string'
-          && verified.eparegno?.trim() === normalizedInput;
+        const canSave = verifiedCorrectionResult(editor, normalizedInput) !== null;
 
         return (
           <div className="space-y-2">

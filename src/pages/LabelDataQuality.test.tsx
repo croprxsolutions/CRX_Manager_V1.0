@@ -4,6 +4,11 @@ import { MemoryRouter } from 'react-router-dom';
 import type { EpaLookupResult, LabelCoverageReport } from '../types';
 
 const CACHE_KEY = 'crx-label-data-quality-run-v1';
+const EPA_BASELINES = [
+  { label: 'SQL NULL', raw: null },
+  { label: 'stored empty string', raw: '' },
+  { label: 'padded text', raw: ' 100-885 ' },
+] as const;
 
 const H = vi.hoisted(() => ({
   products: [
@@ -14,12 +19,13 @@ const H = vi.hoisted(() => ({
       is_rup: false,
       signal_word: null,
     },
-  ],
-  missingProducts: [] as Array<Record<string, unknown>>,
+  ] as Array<Record<string, unknown>>,
+  productsReadError: null as { message: string } | null,
   mutationResults: [] as Array<{ data: unknown; error: unknown }>,
   invoke: vi.fn(),
   rpc: vi.fn(),
   from: vi.fn(),
+  select: vi.fn(),
   eq: vi.fn(),
   is: vi.fn(),
   update: vi.fn(),
@@ -62,46 +68,152 @@ function verifiedLookup(overrides: Partial<EpaLookupResult> = {}): EpaLookupResu
   };
 }
 
+function cacheCorrectionResult(
+  rawEpa: string | null,
+  displayEpa: string,
+  signalWord: string | null = null,
+  findingType: 'NAME_MISMATCH' | 'UNSUPPORTED_REGNUM' = 'NAME_MISMATCH',
+): void {
+  const found = findingType === 'NAME_MISMATCH';
+  sessionStorage.setItem(CACHE_KEY, JSON.stringify({
+    version: 1,
+    checkedAt: '2026-07-10T20:00:00.000Z',
+    rows: [{
+      id: 'product-1',
+      productName: 'Callisto Herbicide',
+      registrationNumber: displayEpa,
+      epaProductName: found ? 'Different EPA Name' : '',
+      product: {
+        id: 'product-1',
+        product_name: 'Callisto Herbicide',
+        epa_registration: displayEpa,
+        epaRegistrationDb: rawEpa,
+        is_rup: false,
+        signal_word: signalWord,
+      },
+      epa: found ? {
+        found: true,
+        productName: 'Different EPA Name',
+        status: 'Active',
+        isCancelled: false,
+      } : null,
+      findings: [{
+        type: findingType,
+        level: found ? 'suspected_error' : 'action',
+        registrationNumber: displayEpa,
+        productId: 'product-1',
+        productName: 'Callisto Herbicide',
+        message: findingType,
+      }],
+    }],
+  }));
+}
+
+function setProductBaseline(rawEpa: string | null, signalWord: string | null = null): void {
+  const displayEpa = rawEpa?.trim() ?? '';
+  H.products = [{
+    id: 'product-1',
+    product_name: 'Callisto Herbicide',
+    epa_registration: rawEpa,
+    is_active: true,
+    category: 'Herbicide',
+    is_rup: false,
+    signal_word: signalWord,
+  }];
+  sessionStorage.clear();
+  if (displayEpa) {
+    cacheCorrectionResult(
+      rawEpa,
+      displayEpa,
+      signalWord,
+      displayEpa.includes(' ') ? 'UNSUPPORTED_REGNUM' : 'NAME_MISMATCH',
+    );
+  }
+}
+
 vi.mock('../lib/db', () => {
   function productBuilder() {
-    let mutation = false;
-    let missingPesticideQuery = false;
-    const mutationResult = {
-      data: [{ id: 'product-1', epa_registration: '264-849' }],
-      error: null,
-    };
-    const selectResult = { data: H.products, error: null };
+    let updateValues: Record<string, unknown> | null = null;
+    let missingEpaQuery = false;
+    const readError = H.productsReadError;
+    const filters: Array<{ kind: 'eq' | 'is' | 'not' | 'in'; column: string; value: unknown }> = [];
     const builder: Record<string, unknown> = {};
     const self = () => builder;
+    const matches = (product: Record<string, unknown>) => filters.every((filter) => {
+      const value = product[filter.column];
+      if (filter.kind === 'eq') {
+        // Existing fixtures omitted is_active; treat those as active rows.
+        return value === filter.value
+          || (filter.column === 'is_active' && value === undefined && filter.value === true);
+      }
+      if (filter.kind === 'is') return value === filter.value;
+      if (filter.kind === 'not') return value !== filter.value;
+      return Array.isArray(filter.value) && filter.value.includes(value);
+    });
 
-    builder.select = vi.fn(self);
-    builder.eq = vi.fn((...args: unknown[]) => {
-      H.eq(...args);
+    builder.select = vi.fn((columns?: unknown) => {
+      H.select(columns);
       return builder;
     });
-    builder.is = vi.fn((...args: unknown[]) => {
-      H.is(...args);
+    builder.eq = vi.fn((column: string, value: unknown) => {
+      H.eq(column, value);
+      filters.push({ kind: 'eq', column, value });
       return builder;
     });
-    builder.not = vi.fn(self);
-    builder.in = vi.fn(() => {
-      missingPesticideQuery = true;
+    builder.is = vi.fn((column: string, value: unknown) => {
+      H.is(column, value);
+      filters.push({ kind: 'is', column, value });
       return builder;
     });
-    builder.or = vi.fn(self);
+    builder.not = vi.fn((column: string, _operator: string, value: unknown) => {
+      filters.push({ kind: 'not', column, value });
+      return builder;
+    });
+    builder.in = vi.fn((column: string, value: unknown) => {
+      filters.push({ kind: 'in', column, value });
+      return builder;
+    });
+    builder.or = vi.fn((expression: string) => {
+      missingEpaQuery = expression === 'epa_registration.is.null,epa_registration.eq.';
+      return builder;
+    });
     builder.order = vi.fn(self);
     builder.range = vi.fn(self);
     builder.update = vi.fn((values: unknown) => {
-      mutation = true;
       H.update(values);
+      updateValues = values as Record<string, unknown>;
       return builder;
     });
     builder.then = vi.fn((resolve: (value: unknown) => void, reject: (reason: unknown) => void) => (
-      Promise.resolve(mutation
-        ? H.mutationResults.shift() ?? mutationResult
-        : missingPesticideQuery
-          ? { data: H.missingProducts, error: null }
-          : selectResult).then(resolve, reject)
+      Promise.resolve().then(() => {
+        if (updateValues) {
+          const matched = H.products.filter(matches);
+          const override = H.mutationResults.shift();
+          if (override) {
+            if (!override.error && Array.isArray(override.data)) {
+              const returnedIds = new Set(override.data.flatMap((row) => (
+                row && typeof row === 'object' && 'id' in row && typeof row.id === 'string' ? [row.id] : []
+              )));
+              H.products = H.products.map((product) => (
+                matches(product) && typeof product.id === 'string' && returnedIds.has(product.id)
+                  ? { ...product, ...updateValues }
+                  : product
+              ));
+            }
+            return override;
+          }
+          H.products = H.products.map((product) => (
+            matches(product) ? { ...product, ...updateValues } : product
+          ));
+          return { data: matched.map((product) => ({ id: product.id })), error: null };
+        }
+        if (readError) return { data: null, error: readError };
+        return {
+          data: H.products.filter((product) => matches(product)
+            && (!missingEpaQuery || product.epa_registration === null || product.epa_registration === '')),
+          error: null,
+        };
+      }).then(resolve, reject)
     ));
     return builder;
   }
@@ -144,6 +256,14 @@ vi.mock('../lib/sentry', () => ({
 
 import LabelDataQuality from './LabelDataQuality';
 
+async function verifyCorrection(productName: string, registrationNumber: string): Promise<void> {
+  fireEvent.change(await screen.findByLabelText(`Corrected EPA registration for ${productName}`), {
+    target: { value: registrationNumber },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+}
+
 describe('LabelDataQuality', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -154,7 +274,7 @@ describe('LabelDataQuality', () => {
       is_rup: false,
       signal_word: null,
     }];
-    H.missingProducts = [];
+    H.productsReadError = null;
     H.mutationResults = [];
     H.rpc.mockResolvedValue({ data: coverage, error: null });
     H.getProductParents.mockResolvedValue([]);
@@ -172,6 +292,7 @@ describe('LabelDataQuality', () => {
           id: 'product-1',
           product_name: 'Callisto Herbicide',
           epa_registration: '100-885',
+          epaRegistrationDb: '100-885',
           is_rup: false,
           signal_word: null,
         },
@@ -259,12 +380,198 @@ describe('LabelDataQuality', () => {
     expect(savedCache.rows[0].product.signal_word).toBeNull();
   });
 
+  it.each(EPA_BASELINES)('rejects a stale save from the $label EPA baseline', async ({ raw }) => {
+    setProductBaseline(raw);
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '264-849');
+
+    H.products = H.products.map((product) => ({ ...product, epa_registration: '200-222' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    const staleMessage = 'This product changed or is no longer editable since the last EPA check. Run the check again before saving.';
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', staleMessage));
+    expect(H.update).toHaveBeenCalledWith({ epa_registration: '264-849', signal_word: null });
+    expect(H.eq).toHaveBeenCalledWith('id', 'product-1');
+    expect(H.eq).toHaveBeenCalledWith('is_active', true);
+    if (raw === null) expect(H.is).toHaveBeenCalledWith('epa_registration', null);
+    else expect(H.eq).toHaveBeenCalledWith('epa_registration', raw);
+    expect(H.select).toHaveBeenCalledWith('id');
+    expect(H.checkMutationResult).not.toHaveBeenCalled();
+    expect(H.logActivity).not.toHaveBeenCalled();
+    expect(H.toast).not.toHaveBeenCalledWith('success', expect.any(String));
+    await waitFor(() => expect(screen.queryByLabelText('Corrected EPA registration for Callisto Herbicide'))
+      .not.toBeInTheDocument());
+    expect(sessionStorage.getItem(CACHE_KEY) ?? '').not.toContain('product-1');
+  });
+
+  it.each(EPA_BASELINES)('saves an uncontested correction from the $label EPA baseline', async ({ raw }) => {
+    setProductBaseline(raw);
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '264-849');
+    await screen.findByText('595');
+    const coverageCallsBeforeSave = H.rpc.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(H.checkMutationResult).toHaveBeenCalledWith(
+      expect.objectContaining({ error: null }),
+      'update_product_epa_registration',
+    ));
+    expect(H.update).toHaveBeenCalledWith({ epa_registration: '264-849', signal_word: null });
+    expect(H.eq).toHaveBeenCalledWith('id', 'product-1');
+    expect(H.eq).toHaveBeenCalledWith('is_active', true);
+    if (raw === null) expect(H.is).toHaveBeenCalledWith('epa_registration', null);
+    else expect(H.eq).toHaveBeenCalledWith('epa_registration', raw);
+    expect(H.select).toHaveBeenCalledWith('id');
+    expect(H.logActivity).toHaveBeenCalledWith(expect.objectContaining({
+      event: raw === null || raw === '' ? 'product_epa_registration_set' : 'product_epa_registration_corrected',
+    }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith(
+      'success',
+      expect.stringContaining('verified EPA registration 264-849'),
+    ));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(coverageCallsBeforeSave + 1));
+    expect(H.products[0]).toMatchObject({ epa_registration: '264-849', signal_word: null });
+  });
+
+  it('rejects a save when the product is deactivated after verification', async () => {
+    setProductBaseline('100-885');
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '264-849');
+    H.products = H.products.map((product) => ({ ...product, is_active: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith(
+      'info',
+      'This product changed or is no longer editable since the last EPA check. Run the check again before saving.',
+    ));
+    expect(H.eq).toHaveBeenCalledWith('is_active', true);
+    expect(H.products[0]).toMatchObject({ epa_registration: '100-885', is_active: false });
+    expect(H.logActivity).not.toHaveBeenCalled();
+  });
+
+  it('does not write an identical EPA key', async () => {
+    setProductBaseline('100-885', 'Warning');
+    H.invoke.mockResolvedValue({
+      data: verifiedLookup({ eparegno: '100-885' }),
+      error: null,
+    });
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '100-885');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', 'That EPA number is already saved.'));
+    expect(H.update).not.toHaveBeenCalled();
+    expect(H.checkMutationResult).not.toHaveBeenCalled();
+    expect(H.logActivity).not.toHaveBeenCalled();
+    expect(H.products[0]).toMatchObject({ epa_registration: '100-885', signal_word: 'Warning' });
+  });
+
+  it('cleans up a rejected stored spelling without clearing its signal word', async () => {
+    setProductBaseline('100 -885', 'Danger');
+    H.invoke.mockResolvedValue({
+      data: verifiedLookup({ eparegno: '100-885' }),
+      error: null,
+    });
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '100-885');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(H.checkMutationResult).toHaveBeenCalled());
+    expect(H.update).toHaveBeenCalledWith({ epa_registration: '100-885' });
+    expect(H.eq).toHaveBeenCalledWith('epa_registration', '100 -885');
+    expect(H.eq).toHaveBeenCalledWith('is_active', true);
+    expect(H.select).toHaveBeenCalledWith('id');
+    expect(H.products[0]).toMatchObject({ epa_registration: '100-885', signal_word: 'Danger' });
+    expect(H.logActivity).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'product_epa_registration_spelling_cleanup',
+      description: expect.stringContaining('Cleaned up EPA registration spelling'),
+    }));
+    expect(H.logActivity).not.toHaveBeenCalledWith(expect.objectContaining({
+      event: 'product_epa_registration_corrected',
+    }));
+    expect(H.toast).toHaveBeenCalledWith(
+      'success',
+      'Cleaned up EPA registration spelling for Callisto Herbicide to 100-885.',
+    );
+  });
+
+  it('reports both reload failures after a zero-row save', async () => {
+    setProductBaseline('100-885');
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '264-849');
+    H.products = H.products.map((product) => ({ ...product, epa_registration: '200-222' }));
+    await screen.findByText('595');
+    H.productsReadError = { message: 'products offline' };
+    H.rpc.mockResolvedValueOnce({ data: null, error: { message: 'coverage offline' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(H.toast).toHaveBeenCalledWith('error', 'Products failed to load: products offline');
+      expect(H.toast).toHaveBeenCalledWith('error', 'Coverage report failed: coverage offline');
+    });
+    expect(H.toast).toHaveBeenCalledWith(
+      'info',
+      'This product changed or is no longer editable since the last EPA check. Run the check again before saving.',
+    );
+    expect(H.logActivity).not.toHaveBeenCalled();
+    expect(H.checkMutationResult).not.toHaveBeenCalled();
+  });
+
+  it('keeps the confirmed save message when the coverage refresh fails', async () => {
+    setProductBaseline('100-885');
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '264-849');
+    await screen.findByText('595');
+    H.rpc.mockResolvedValueOnce({ data: null, error: { message: 'coverage offline' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(H.toast).toHaveBeenCalledWith(
+        'success',
+        expect.stringContaining('verified EPA registration 264-849'),
+      );
+      expect(H.toast).toHaveBeenCalledWith('error', 'Coverage report failed: coverage offline');
+    });
+    expect(H.logActivity).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'product_epa_registration_corrected',
+    }));
+  });
+
   it('renders pesticide products missing an EPA number and saves a first verified number', async () => {
     sessionStorage.clear();
-    H.missingProducts = [{
+    H.products = [{
       id: 'missing-1',
       product_name: 'Missing Herbicide',
       epa_registration: null,
+      is_active: true,
       is_rup: false,
       signal_word: null,
       category: 'Herbicide',
@@ -562,6 +869,30 @@ describe('LabelDataQuality', () => {
     expect(screen.queryByText('Inconsistent Product')).not.toBeInTheDocument();
   });
 
+  it('discards a legacy cached row without the raw EPA snapshot', async () => {
+    const legacyCache = JSON.parse(sessionStorage.getItem(CACHE_KEY) ?? '{}') as {
+      rows: Array<{ product: { epaRegistrationDb?: string } }>;
+    };
+    delete legacyCache.rows[0].product.epaRegistrationDb;
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify(legacyCache));
+
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('No EPA check results yet')).toBeInTheDocument();
+    expect(screen.queryByText('Dividend XL')).not.toBeInTheDocument();
+    expect(sessionStorage.getItem(CACHE_KEY)).toBeNull();
+    expect(H.invoke).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run EPA check' }));
+    await waitFor(() => expect(H.invoke).toHaveBeenCalledWith('epa-lookup', {
+      body: { regNumber: '100-885' },
+    }));
+  });
+
   it('replaces the EPA correction with a parent note for a grouped size', async () => {
     H.getProductParents.mockResolvedValue([{ id: 'parent-1', name: 'Callisto 4L', sizes: [{ product_id: 'product-1' }] }]);
     render(
@@ -604,7 +935,8 @@ function cachedSignalRow(
   productName: string,
   findings: Array<{ type: string; epaValue?: string }>,
   found = true,
-  epaRegistrationDb?: string,
+  epaRegistrationDb: string | null = '264-849',
+  includeRawSnapshot = true,
 ) {
   return {
     id,
@@ -615,7 +947,7 @@ function cachedSignalRow(
       id,
       product_name: productName,
       epa_registration: '264-849',
-      ...(epaRegistrationDb === undefined ? {} : { epaRegistrationDb }),
+      ...(includeRawSnapshot ? { epaRegistrationDb } : {}),
       is_rup: false,
       signal_word: null,
     },

@@ -67,6 +67,16 @@ Added proof cases (run locally, recorded in the PR):
 12. Prover: old 7-argument request shape through the local API after the migration still saves (F24); reverse script then re-apply succeeds (F25).
 13. Browser: a save whose reply is dropped (fetch intercepted after the server commits), then an edit to another user succeeds, then retrying the first returns success with one write (F21).
 
+## Targeted re-check (Astra, 2026-12-04, 13 findings) — settled, no further challenge
+
+- Retry promise narrowed (R1, R4, R6): an exact retry is promised from the same open form after a lost reply or error, while the stored receipt lasts. Once the admin closes the form, reopening the user is a check of the current state, not proof of which save landed.
+- Authority (R2, R3): the active-admin check runs before the receipt helper is called, so a refused caller never sees receipt details. Authority is judged at the start of the call, as for every other admin RPC; a revocation that commits while a call waits does not undo that call.
+- Conflict recovery (R5): if the admin reopens before the list refresh lands and gets a second conflict, nothing is written; reopening after the refresh works.
+- Phone (R8, R9): the server strips spaces, tabs and line breaks; an omitted phone keeps the stored value; only an explicit `''` (or whitespace) clears it. Proof adds an active-flag-only save that keeps the phone.
+- Role and pages are one edit (R10); the existing confirmation already lists page changes.
+- Precision (R11): proof case 9 also compares the sent `p_expected_updated_at` with the exact string the list returned.
+- Actor and order (R7): the hook is keyed by the signed-in admin's id; the request is always built in the same field order, so a retry produces the same key. Refuted (R13): old callers' fingerprint is unchanged because the timestamp joins it only when sent. R12 overlap: the advisory lock in `check_idempotency_intent` is the serialization; no extra proof.
+
 ## Open business decisions
 
 None blocking. M1 (older cached apps and the post-create activation keep unversioned saves until #2997 makes the timestamp required) was recorded on 2026-12-02; restated to Mason via the desk inbox on 2026-12-04 with a recommendation to keep it.

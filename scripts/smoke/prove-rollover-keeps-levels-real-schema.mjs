@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270416170000_rollover_keeps_levels (#2788 follow-up, #2770 item 4).
+ * Real-schema proof for 20270416200000_rollover_keeps_levels (#2788 follow-up, #2770 item 4).
  * Builds the production baseline plus every replayable migration before the candidate (Docker, no
  * network), makes bookings through the screens' RPCs (save_quote, create_quote_version,
  * rollover_quote_to_season), then checks a rollover before the candidate, after it, after the
@@ -40,7 +40,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-rollover-${process.pid}-${Date.now().t
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270416170000_rollover_keeps_levels.sql';
+const CANDIDATE = '20270416200000_rollover_keeps_levels.sql';
 const CANDIDATE_PATH = process.env.ROLLOVER_CANDIDATE_PATH || path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'rollover-keeps-levels-reverse.sql');
 const IMPL = 'public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)';

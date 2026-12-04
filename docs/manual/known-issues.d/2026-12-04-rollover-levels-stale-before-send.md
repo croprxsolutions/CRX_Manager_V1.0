@@ -1,0 +1,11 @@
+## 2026-12-04 — A rolled-over booking's copied levels can go stale before it is sent
+
+**Severity:** HIGH (Sol). **Area:** Bookings / stock holds. **Status:** ACCEPTED until the B7 close-prompt PR lands (Mon 7 – Wed 9 Dec; Taha, accepted 2026-12-04). **Owner:** Taha. **Tracked:** #2770 item 4 follow-up.
+
+Roll over (20270416200000) copies each open section's level and its undrawn quantities when the new draft is made. If the old booking changes before the new one is sent, the copy is not refreshed. For example, the old booking's remainder may be delivered, or the old booking may finish. A Firm section copied from it can then still hold its full copied quantity once sent.
+
+**Workaround:** if the old booking changes before you send the new one, re-set the new booking's levels and quantities first.
+
+B7 will add a per-product Send check: Send is refused while a product the old booking drew more of since the copy is still at its copied Firm quantity. Its design inputs are the two gaps Sol found in a first version (round 4):
+- A section re-created under a new id escaped the check.
+- During a rollback, the check is absent until the re-apply.

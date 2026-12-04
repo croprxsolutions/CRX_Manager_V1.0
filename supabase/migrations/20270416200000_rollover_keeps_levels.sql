@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270416170000_rollover_keeps_levels
+-- 20270416200000_rollover_keeps_levels
 -- Roll over keeps each section's level and need date (#2788 follow-up, #2770 item 4; Thursday audit #25).
 -- STATUS: NOT APPLIED. Main restamps at merge time.
 --
@@ -34,6 +34,8 @@
 --   sent". After the new one is sent both can hold until the rep closes the old remainder by hand; B7's
 --   close prompt is not built yet. Accepted by Taha 2026-12-04 until that prompt lands
 --   (docs/manual/known-issues.d/2026-12-04-rollover-old-booking-keeps-hold.md).
+--   Copied levels are not refreshed if the old booking changes before the new one is sent; also accepted
+--   until B7, which adds a per-product Send check (known-issues.d/2026-12-04-rollover-levels-stale-before-send.md).
 --
 -- NOT CHANGED: the public rollover_quote_to_season wrapper (replay receipts), draws and remainder
 --   quantities, prices, the rep (quote_rollover_sources), timing and field (not carried today), duplicate

@@ -117,6 +117,7 @@ export function useRealtimeNotes(onNotesChange: () => void) {
   useRealtimeSubscription({
     table: 'team_notes',
     onChange: onNotesChange,
+    onReconnect: onNotesChange,
   });
 }
 
@@ -126,6 +127,7 @@ export function useRealtimeComments(noteId: string | null, onCommentsChange: () 
     filter: noteId ? `note_id=eq.${noteId}` : undefined,
     disabled: !noteId,
     onChange: onCommentsChange,
+    onReconnect: onCommentsChange,
   });
 }
 
@@ -134,6 +136,7 @@ export function useRealtimeNotifications(userId: string, onNotificationChange: (
     table: 'notifications',
     filter: `user_id=eq.${userId}`,
     onChange: onNotificationChange,
+    onReconnect: onNotificationChange,
   });
 }
 
@@ -143,5 +146,6 @@ export function useRealtimeActivity(noteId: string | null, onActivityChange: () 
     filter: noteId ? `note_id=eq.${noteId}` : undefined,
     disabled: !noteId,
     onChange: onActivityChange,
+    onReconnect: onActivityChange,
   });
 }

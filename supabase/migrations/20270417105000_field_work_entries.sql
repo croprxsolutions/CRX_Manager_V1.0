@@ -1,4 +1,4 @@
--- 20270416190000: batch-path work entries, field review, legal records and price snapshots.
+-- 20270417105000: batch-path work entries, field review, legal records and price snapshots.
 -- Contract: docs/plans/2026-11-29-field-work-entries-CONTRACT.md (including Re-check settlements v3).
 -- ROLLBACK: stop creating batch-path jobs by leaving field_batch_stock_enabled off. Existing batch
 -- jobs must finish through these RPCs; removing this migration would lose the only safe close path.
@@ -948,6 +948,10 @@ BEGIN
                 AND EXISTS(SELECT 1 FROM public.jobs j WHERE j.id=p_job_id AND j.created_by=v_actor)) THEN
       RAISE EXCEPTION 'FIELD_PASS_EDITOR: Only an admin, the job''s creator, whoever entered this pass or its named applicator can edit it.';
     END IF;
+    -- Sol r10 HIGH 1: an edit must not quietly undo the office's removal and count the acres again.
+    IF v_existing.review_decision='removed' THEN
+      RAISE EXCEPTION 'FIELD_PASS_REMOVED: The office removed this pass. Ask the office to undo the removal before editing it.';
+    END IF;
     SELECT f.field_id,r.spray_date,f.applied_acres,f.extra_added_under_customer_id
       INTO v_current_field,v_current_date,v_current_acres,v_added_under
       FROM public.job_applied_record_fields f JOIN public.job_applied_records r ON r.id=f.application_record_id
@@ -1351,6 +1355,11 @@ BEGIN
   PERFORM l.id FROM public.field_loads l JOIN public.field_load_jobs lj ON lj.load_id=l.id
     WHERE lj.job_id=p_job_id ORDER BY l.id FOR UPDATE OF l;
   IF NOT EXISTS(SELECT 1 FROM public.field_load_jobs WHERE job_id=p_job_id) THEN RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_LOAD_REQUIRED: Confirm at least one load before ending this job.'; END IF;
+  -- Sol r10 HIGH 2: same rule as close (Mason "Block close until filing undone"): a filed blend ticket says the job was sprayed.
+  IF EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
+        WHERE ar.source_type='blend_ticket' AND bt.job_id=p_job_id) THEN
+    RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_TICKET_FILED: This job''s blend ticket is already filed as a spray record. Undo that filing before ending it unsprayed.';
+  END IF;
   IF EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed'
        AND COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_record_fields f WHERE f.application_record_id=r.id),0)>0) THEN
     RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_HAS_ACRES: This job has active sprayed acres. Close it through field review.';
@@ -1610,7 +1619,7 @@ BEGIN
   FOR v_record IN SELECT r.id,r.applicator_id,r.vehicle_id,r.spray_date,r.application_date,r.start_at,r.end_at,
         r.notes,r.applied_acres,r.start_weather_time,r.start_temp_f,r.start_wind_direction,r.start_wind_mph,r.start_humidity_pct,
         r.end_weather_time,r.end_temp_f,r.end_wind_direction,r.end_wind_mph,r.end_humidity_pct,
-        f.field_id,f.rup_values,f.applied_acres AS field_acres,
+        f.field_id,f.rup_values,f.applied_acres AS field_acres,f.extra_field,f.extra_added_under_customer_id,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('member_id',c.member_id,'member_name',c.member_name_snapshot,
           'crew_id',c.crew_id_snapshot,'crew_name',c.crew_name_snapshot) ORDER BY c.member_name_snapshot,c.member_id)
           FROM public.job_applied_record_crew c WHERE c.application_record_id=r.id),'[]'::jsonb) AS crew_members
@@ -1629,7 +1638,10 @@ BEGIN
       application_date,application_time,product_data,total_acres,total_volume,total_volume_unit,vehicle_id,
       weather_conditions,crew_members,notes,season,created_by,stock_deducted,job_applied_record_id,start_at,end_at,rup_values,
       applicator_name,applicator_license_number)
-    VALUES(v_record_number,'job',p_job_id,v_job.customer_id,v_record.applicator_id,v_record.field_id,
+    -- Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, as the proof shows it, not the job's customer.
+    VALUES(v_record_number,'job',p_job_id,
+      CASE WHEN v_record.extra_field THEN COALESCE(v_record.extra_added_under_customer_id,v_job.customer_id) ELSE v_job.customer_id END,
+      v_record.applicator_id,v_record.field_id,
       COALESCE(v_record.spray_date,v_record.application_date),(v_record.start_at AT TIME ZONE 'America/Chicago')::time,
       public._field_work_pass_products(v_record.id),v_record.field_acres,NULL,NULL,v_record.vehicle_id,
       -- Flat keys keep existing logbook and dashboard weather readers working; start/end hold both readings.

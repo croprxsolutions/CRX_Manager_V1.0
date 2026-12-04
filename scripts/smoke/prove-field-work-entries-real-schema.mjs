@@ -16,7 +16,7 @@ import {
 } from './undo-paths/harness.mjs';
 
 const BASE = '20270413210000_field_loads_and_stock.sql';
-const CANDIDATE = '20270416190000_field_work_entries.sql';
+const CANDIDATE = '20270417105000_field_work_entries.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';
 const LOG_PATH = path.join(PROOF_DIR, 'full.log');
@@ -538,6 +538,9 @@ async function prove() {
   const repEdit = rpc(USERS.rep, savePass(X.duplicate, d1.payload, 'fw22-rep-edit', d1.result.record_id, 1));
   const remove = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'removed','duplicate paper ticket',1,'fw22-review-remove')`, { commit: true });
   const removedTotal = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.duplicate}';`);
+  // Sol r10 HIGH 1: an edit cannot quietly undo the office's removal (rolled back).
+  const removedEdit = rpc(USERS.admin, savePass(X.duplicate, d2.payload, 'fw22-removed-edit', d2.result.record_id, 2));
+  assert.ok(removedEdit.includes('FIELD_PASS_REMOVED'), `removed_edit=${removedEdit.slice(0, 300)}`);
   const cleared = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'clear',NULL,2,'fw22-review-clear')`, { commit: true });
   const clearedTotal = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.duplicate}';`);
   const kept = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'kept','real second pass',3,'fw22-review-kept')`, { commit: true });
@@ -824,6 +827,13 @@ async function prove() {
     DO $$BEGIN UPDATE public.jobs SET deleted_at=now() WHERE id='${u('9f1')}'; INSERT INTO fw22_filed VALUES ('NOT REFUSED');
       EXCEPTION WHEN OTHERS THEN INSERT INTO fw22_filed VALUES (SQLERRM); END$$;
     SELECT string_agg(left(v,26),'|') FROM fw22_filed;`);
+  // Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, not the job's customer (rolled back).
+  const extraPayerRecord = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    UPDATE public.job_applied_record_fields SET extra_field=true,extra_added_under_customer_id='${X.otherCustomer}'
+     WHERE application_record_id='${cleanPass.result.record_id}';
+    PERFORM public.close_field_job('${X.clean}'::uuid,'fw22-extra-payer-close');
+    v:=(SELECT string_agg(customer_id::text,',') FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job');`);
+  assert.equal(extraPayerRecord, `ok|${X.otherCustomer}`, `extra_payer_record=${extraPayerRecord.slice(0, 300)}`);
   const cleanClose = rpc(USERS.admin, `public.close_field_job('${X.clean}'::uuid,'fw22-clean-close')`, { commit: true });
   // Taha review HIGH 2: once the batch job is closed, its blend ticket cannot be filed as a second spray record (rolled back).
   const ticketAfterClose = attempt(USERS.admin, `INSERT INTO public.blend_tickets(id,ticket_number,uploaded_by,job_id) VALUES ('${u('9f4')}','FW22-BT-AFTER','${USERS.admin}','${X.clean}');
@@ -935,6 +945,12 @@ async function prove() {
   const rainLoad = confirmLoad(X.unsprayed, X.loadRain, { product: X.productX, amount: 1, finished: 10, leftover: null, disposition: null });
   assert.ok(rainLoad.startsWith('ok|'), rainLoad);
   const stockBeforeRainEnd = scalar(`SELECT count(*) FROM public.inventory_transactions WHERE field_load_id='${X.loadRain}';`);
+  // Sol r10 HIGH 2: a filed blend ticket blocks Ended unsprayed, as it blocks close (rolled back).
+  const unsprayedTicket = attempt(USERS.admin, `INSERT INTO public.blend_tickets(id,ticket_number,uploaded_by,job_id) VALUES ('${u('9f5')}','FW22-BT-RAIN','${USERS.admin}','${X.unsprayed}');
+    INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,application_date)
+      VALUES ('FW22-AR-RAIN','blend_ticket','${u('9f5')}','${X.customer}',current_date);
+    v:=(public.end_field_job_unsprayed('${X.unsprayed}'::uuid,'rained out','fw22-rain-ticket'))::text;`);
+  assert.ok(unsprayedTicket.includes('FIELD_JOB_UNSPRAYED_TICKET_FILED'), `unsprayed_ticket=${unsprayedTicket.slice(0, 300)}`);
   const endRain = rpc(USERS.admin, `public.end_field_job_unsprayed('${X.unsprayed}'::uuid,'rained out after mixing','fw22-rain-end')`, { commit: true });
   const rainRev = revision(X.loadRain);
   const rainLeftover = rpc(USERS.admin, `public.record_field_load_leftover('${X.loadRain}'::uuid,'${rainRev}'::uuid,4,'carried','fw22-rain-leftover')`, { commit: true });

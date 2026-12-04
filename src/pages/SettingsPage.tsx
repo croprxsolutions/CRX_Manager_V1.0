@@ -248,6 +248,40 @@ const GROUP_KEYS = {
 } as const;
 type SettingsGroup = keyof typeof GROUP_KEYS;
 
+const isUniqueViolation = (err: unknown) =>
+  typeof err === 'object' && err !== null && 'code' in err && err.code === '23505';
+
+/**
+ * Writes one company setting only if it still holds `stored` (undefined = no row yet), so a stale screen never
+ * overwrites another admin's change (#2979). Returns 'conflict' when someone else changed or added it; throws on
+ * any other failure, including a refusal (no row updated while the row still holds `stored`).
+ */
+async function writeCompanySetting(key: string, value: string, stored: string | undefined): Promise<'saved' | 'conflict'> {
+  const updatedAt = new Date().toISOString();
+  if (stored === undefined) {
+    const result = await supabase
+      .from('app_settings')
+      .insert({ setting_key: key, setting_value: value, updated_at: updatedAt })
+      .select();
+    if (isUniqueViolation(result.error)) return 'conflict';
+    checkMutationResult(result, `Save setting: ${key}`);
+    return 'saved';
+  }
+  const result = await supabase
+    .from('app_settings')
+    .update({ setting_value: value, updated_at: updatedAt })
+    .eq('setting_key', key)
+    .eq('setting_value', stored)
+    .select();
+  if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
+    // No row matched: a conflict only if the row is visible and holds another value; else a refusal.
+    const now = await supabase.from('app_settings').select('setting_value').eq('setting_key', key);
+    if (!now.error && Array.isArray(now.data) && now.data.length === 1 && now.data[0].setting_value !== stored) return 'conflict';
+  }
+  checkMutationResult(result, `Save setting: ${key}`);
+  return 'saved';
+}
+
 // --- Permissions Panel ---
 
 function UserPermissionsPanel({
@@ -541,49 +575,14 @@ export default function SettingsPage() {
       const written = new Map<string, string>();
       let conflict = false;
       let failure: unknown = null;
-
       for (const key of changedKeys('company')) {
-        const value = values[key];
-        const updatedAt = new Date().toISOString();
-        try {
-          const stored = companyStored.get(key);
-          if (stored !== undefined) {
-            const result = await supabase
-              .from('app_settings')
-              .update({ setting_value: value, updated_at: updatedAt })
-              .eq('setting_key', key)
-              .eq('setting_value', stored)
-              .select();
-            if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
-              // No row matched: a conflict only if the row is visible and holds another value; else a refusal.
-              const now = await supabase.from('app_settings').select('setting_value').eq('setting_key', key);
-              if (!now.error && Array.isArray(now.data) && now.data.length === 1 && now.data[0].setting_value !== stored) {
-                conflict = true;
-                continue;
-              }
-            }
-            checkMutationResult(result, `Save setting: ${key}`);
-          } else {
-            const result = await supabase
-              .from('app_settings')
-              .insert({ setting_key: key, setting_value: value, updated_at: updatedAt })
-              .select();
-            try {
-              checkMutationResult(result, `Save setting: ${key}`);
-            } catch (err: unknown) {
-              // Unique violation: another admin added this setting after the screen loaded.
-              if (typeof err === 'object' && err !== null && 'code' in err && err.code === '23505') {
-                conflict = true;
-                continue;
-              }
-              throw err;
-            }
-          }
-          written.set(key, value);
-        } catch (err: unknown) {
+        const outcome = await writeCompanySetting(key, values[key], companyStored.get(key)).catch((err: unknown) => {
           failure = err;
-          break;
-        }
+          return null;
+        });
+        if (outcome === null) break;
+        if (outcome === 'conflict') conflict = true;
+        else written.set(key, values[key]);
       }
 
       const savedKeys = [...written.keys()];

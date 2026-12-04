@@ -11,7 +11,7 @@
  *   2. the same two tabs: the other user's owner change stays and this user's note is saved;
  *   3. a waiting save keeps the other session's details and ranks the committed owner as main payer;
  *   4. omitted and empty lists behave as documented on edits (including activity), and a create writes every detail;
- *   5. malformed changed_columns, a non-object payload, and a missing field are refused;
+ *   5. malformed changed_columns, a listed detail missing from the payload, a non-object payload, and a missing field are refused;
  *   6. a lost-reply retry returns the stored result without writing again, and a changed retry is refused.
  *
  * Run: node scripts/smoke/prove-save-field-keeps-unsent-details-real-schema.mjs   (needs Docker; never touches live)
@@ -146,21 +146,24 @@ try {
   console.log('[compat] no list writes every detail; an empty list keeps existing details and logs one activity; a create writes every detail');
 
   // 5. Malformed input is refused and writes nothing.
-  const before = row(F1);
+  const before = scalar(`SELECT to_jsonb(f) FROM public.fields f WHERE id = '${F1}';`);
+  const activityBeforeRefusals = scalar(`SELECT count(*) ${fieldActivity(F1)};`);
   for (const [label, body] of [
     ['a string list', payload({ changed_columns: 'notes' })],
     ['a null list', payload({ changed_columns: null })],
     ['an unknown column', payload({ changed_columns: ['id'] })],
     ['a non-string entry', payload({ changed_columns: [1] })],
+    ['a listed column without a payload key', payload({ notes: undefined, changed_columns: ['notes'] })],
     ['a payload that is not an object', `'"customer_id"'::jsonb`],
   ]) {
-    const r = refused(USERS.admin, F1, body, `bad-${label}`);
-    assert.match(r, /FIELD_PAYLOAD_INVALID/, `${label} refused: ${r}`);
+    const r = save(USERS.admin, F1, body, `bad-${label}`);
+    assert.match(r, /^22023\|FIELD_PAYLOAD_INVALID/, `${label} refused: ${r}`);
   }
   assert.match(refused(USERS.admin, id('ff'), payload({ changed_columns: ['notes'] }), 'missing-field'), /FIELD_NOT_FOUND/,
     'a missing field is refused even when customer_id is absent from changed_columns');
-  assert.equal(row(F1), before, 'refusals wrote nothing');
-  console.log('[refuse] malformed changed_columns, a non-object payload, and a missing field are refused');
+  assert.equal(scalar(`SELECT to_jsonb(f) FROM public.fields f WHERE id = '${F1}';`), before, 'refusals left the field row unchanged');
+  assert.equal(scalar(`SELECT count(*) ${fieldActivity(F1)};`), activityBeforeRefusals, 'refusals logged no save activity');
+  console.log('[refuse] malformed changed_columns, missing payload keys, a non-object payload, and a missing field are refused');
 
   // 6. Lost-reply retry: same key, same request returns the stored id.
   const retryPayload = payload({ notes: 'retry', changed_columns: ['notes'] });

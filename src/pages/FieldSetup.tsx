@@ -90,6 +90,8 @@ const splitRowsFrom = (version: SplitVersion | null): BillingSplit[] =>
 const splitShape = (rows: BillingSplit[]) =>
   JSON.stringify(rows.map((r) => [r.customer_id, r.productMicro, r.appMicro]).sort());
 
+const normalizeFieldDetail = (value: string | number | boolean | null | undefined) => value === '' ? null : value ?? null;
+
 function fieldPayloadOf(field: Partial<Field>) {
   return {
     customer_id: field.customer_id,
@@ -873,8 +875,9 @@ function FieldSetupPage() {
     }
     try {
       const fullPayload = fieldPayloadOf(field);
-      const loadedPayload: Record<string, unknown> = fieldPayloadOf(loadedFieldRef.current ?? {});
-      const changedColumns = Object.keys(fullPayload).filter((k) => JSON.stringify(fullPayload[k as keyof typeof fullPayload]) !== JSON.stringify(loadedPayload[k]));
+      const changedColumns = (Object.keys(fullPayload) as Array<keyof typeof fullPayload>).filter(
+        (column) => normalizeFieldDetail(field[column]) !== normalizeFieldDetail(loadedFieldRef.current?.[column]),
+      );
       // #2930: an edit names the details this user changed; save_field keeps the saved value of the rest, so an
       // older tab cannot undo another user's change (e.g. of owner). The full payload stays for a database without it.
       const fieldPayload = isNew ? fullPayload : { ...fullPayload, changed_columns: changedColumns };

@@ -6,7 +6,8 @@ keeps the saved value of every other one. Untouched columns keep their stored va
 and empty strings. An empty list leaves the field row untouched and still records one save activity and refreshes the
 billing defaults copy when no split is written. Bulk import and creates still write every detail. Older app bundles
 cached by the PWA service worker keep the previous full write behavior until the user refreshes and loads the new
-version. Malformed lists and non-object details are refused (`FIELD_PAYLOAD_INVALID`). Grants are unchanged.
+version. Malformed lists, listed columns missing from the payload, and non-object details are refused
+(`FIELD_PAYLOAD_INVALID`, SQLSTATE `22023`). Grants are unchanged.
 
 Field Setup (`src/pages/FieldSetup.tsx`) sends the full details plus the list of details its user changed, so a database
 without the migration ignores the list and accepts the full payload. Either deployment order is compatible. After a save

@@ -345,7 +345,7 @@ describe('FieldSetup — saving an existing field', () => {
   });
 
   it('shows the newer owner and clears the unsaved warning without remounting the form or map', async () => {
-    const initial = { ...original, customer: { farm_name: 'Test Farm' }, notes: '' };
+    const initial = { ...original, customer: { farm_name: 'Test Farm' }, irrigation: null, notes: '' };
     const updated = { ...initial, customer_id: 'customer-2', customer: { farm_name: 'Other Farm' }, notes: 'New note' };
     let saved = false;
     let finishRead!: (result: { data: typeof updated; error: null }) => void;
@@ -376,12 +376,26 @@ describe('FieldSetup — saving an existing field', () => {
     expect(draw).toBeInTheDocument();
     await act(async () => finishRead({ data: updated, error: null }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
-    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ customer_id: 'customer-1', changed_columns: ['notes'] });
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ customer_id: 'customer-1', irrigation: false, changed_columns: ['notes'] });
     expect(screen.getByLabelText('Selected owner')).toHaveTextContent('Other Farm');
     expect(notes).toHaveValue('New note');
     expect(draw).toBeInTheDocument();
     expect(mockRpc.mock.calls.filter(([name]) => name === 'get_field_geojson')).toHaveLength(1);
     await waitFor(() => expect(leaveWarningArmed()).toBe(false));
+  });
+
+  it('sends an explicit IL edit on a field with a blank state along with the edited notes', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'fields' ? { ...original, state: null } : null));
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    const state = await screen.findByLabelText('State');
+    expect(state).toHaveValue('');
+    fireEvent.change(state, { target: { value: 'IL' } });
+    fireEvent.change(screen.getByPlaceholderText('General notes about this field...'), { target: { value: 'New note' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ state: 'IL', notes: 'New note', changed_columns: ['state', 'notes'] });
   });
 
   it('keeps the saved form open and warns when the detail refresh fails', async () => {

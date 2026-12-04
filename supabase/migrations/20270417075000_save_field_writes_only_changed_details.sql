@@ -53,7 +53,8 @@ BEGIN
         WHERE jsonb_typeof(e) <> 'string'
            OR e #>> '{}' NOT IN ('customer_id', 'field_name', 'legal_description', 'county', 'state', 'total_acres',
                                  'fsa_farm_number', 'fsa_tract_number', 'fsa_field_number', 'crop_type', 'soil_type',
-                                 'irrigation', 'notes', 'is_active'))
+                                 'irrigation', 'notes', 'is_active')
+           OR NOT (p_field_payload ? (e #>> '{}')))
      ELSE v_changed IS NOT NULL END) THEN
     RAISE EXCEPTION 'FIELD_PAYLOAD_INVALID: changed_columns must list field detail names' USING ERRCODE = '22023';
   END IF;

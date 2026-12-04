@@ -343,6 +343,27 @@ describe('SettingsPage — concurrent edits and retries', () => {
     }));
   });
 
+  it('sends the resulting page list with a role change, empty for admin, and cannot close while saving', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockRpc.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? [{ ...USERS[0], denied_pages: ['reports'] }] : []));
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    fireEvent.change(dialog.getByLabelText('Role'), { target: { value: 'admin' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    const confirm = await screen.findAllByRole('button', { name: 'Save Changes' });
+    fireEvent.click(confirm[confirm.length - 1]);
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_role: 'admin', new_denied_pages: [], p_idempotency_key: expect.any(String),
+    }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('dialog', { name: /Edit\s*User/ })).toBeInTheDocument();
+    finish({ data: { success: true }, error: null });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'User updated successfully'));
+  });
+
   it('keeps the form open when the reply does not confirm success', async () => {
     mockRpc.mockResolvedValueOnce({ data: {}, error: null });
     await renderPage();

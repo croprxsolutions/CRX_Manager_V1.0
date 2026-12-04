@@ -1626,7 +1626,7 @@ export default function SettingsPage() {
               )}
             </div>
             <div className="flex gap-2">
-              <Button variant="secondary" onClick={() => setEditModalOpen(false)}>Cancel</Button>
+              <Button variant="secondary" onClick={() => setEditModalOpen(false)} disabled={savingUser}>Cancel</Button>
               <Button onClick={handleEditUser} loading={savingUser} disabled={!editChanged || !!editConflict || !editingUser?.updated_at}>Save Changes</Button>
             </div>
           </div>

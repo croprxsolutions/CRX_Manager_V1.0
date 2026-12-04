@@ -180,12 +180,22 @@ async function main() {
     const result = attempt(SECOND_ADMIN, asUser(`SELECT ${rpc(key, `, new_is_active => ${active}`, ADMIN)} INTO v;`), { commit: true });
     assert.match(result, /^ok\|\{"success"\s*:\s*true\}/, `second admin must be able to set is_active=${active}: ${result}`);
   };
+  // A refusal must name admin access; a missing function or a broken replay lookup is not a refusal.
+  const assertRefused = (uid, expression, who) => {
+    const before = profile();
+    const denied = attempt(uid, asUser(`SELECT ${expression} INTO v;`), { commit: true });
+    assert.doesNotMatch(denied, /success|does not exist|^42883/, `${who} must be refused, not fail elsewhere: ${denied}`);
+    assert.match(denied, /admin/i, `${who} must be refused for lacking admin access: ${denied}`);
+    assert.deepEqual(profile(), before, `${who} must not change the profile`);
+  };
+  assertRefused(TARGET, rpc('profile-proof-non-admin', ", new_phone => '555-0199'"), 'an active non-admin');
   setAdminActive(false, 'profile-proof-deactivate-admin');
-  for (const expression of [oldReplay, rpc('profile-proof-inactive-fresh')]) {
-    const denied = attempt(ADMIN, asUser(`SELECT ${expression} INTO v;`), { commit: true });
-    assert.doesNotMatch(denied, /success/, `an inactive admin must not get a success or a receipt: ${denied}`);
+  for (const expression of [oldReplay, rpc('profile-proof-inactive-fresh', ", new_phone => '555-0198'")]) {
+    assertRefused(ADMIN, expression, 'an inactive admin');
   }
   setAdminActive(true, 'profile-proof-reactivate-admin');
+  assert.deepEqual(call(rpc('profile-proof-refill', ", new_phone => '555-0102'")), success);
+  assert.equal(profile().phone, '555-0102', 'the whitespace case starts from a stored number');
   const reappliedPhone = rpc('profile-proof-whitespace', `, new_phone => E' \\t\\n\\r'`);
   assert.deepEqual(call(reappliedPhone), success);
   assert.equal(profile().phone, null);

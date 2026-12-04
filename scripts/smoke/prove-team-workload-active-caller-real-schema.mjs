@@ -48,6 +48,15 @@ const expectRefusal = (label, identity, role = 'authenticated') => `
     IF SQLERRM <> 'Access denied: active profile required' THEN RAISE; END IF;
   END $refuse$;`;
 
+// Before the change the old body answers any caller: this is the gap #2962 closes.
+const expectAllowedBefore = (label, identity) => `
+  ${identity}
+  DO $allow$ BEGIN
+    SET LOCAL ROLE authenticated;
+    IF public.get_team_workload() IS NULL THEN RAISE EXCEPTION '% got no workload before the change', '${label}'; END IF;
+    RESET ROLE;
+  END $allow$;`;
+
 const noIdentity = `
   SET LOCAL request.jwt.claim.sub = '';
   SET LOCAL request.jwt.claims = '';`;
@@ -74,6 +83,8 @@ try {
         RAISE EXCEPTION 'Expected the seeded task in the workload for %', '${role}';
       END IF;
       INSERT INTO workload_before VALUES ('${role}', v_result);`)).join('\n')}
+    ${expectAllowedBefore('inactive profile', claims(inactive))}
+    ${expectAllowedBefore('user without a profile', claims(noProfile))}
 
     ${migration}
 

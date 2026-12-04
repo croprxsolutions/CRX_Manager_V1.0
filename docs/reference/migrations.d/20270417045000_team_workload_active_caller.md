@@ -2,4 +2,4 @@
 
 The migration updates `public.get_team_workload()` in place and verifies the body, `SECURITY DEFINER`, search path, owner and grants. The source search found no scheduled job, Edge Function, or other database function that calls it. The profile check applies to all callers, including `service_role`.
 
-Local proof command `node scripts/smoke/prove-team-workload-active-caller-real-schema.mjs` compares active workloads across the change and checks refused callers after it. The real-schema run is pending Docker access. Rollback would use a reviewed forward migration restoring the body from `20270416040000_team_note_expiry_and_due_reminders.sql`.
+Local proof command `node scripts/smoke/prove-team-workload-active-caller-real-schema.mjs` compares active workloads across the change and checks refused callers after it. It passed on 2026-12-04 (TEAM_WORKLOAD_ACTIVE_CALLER_PROOF_PASS, full chain). Rollback would use a reviewed forward migration restoring the body from `20270416040000_team_note_expiry_and_due_reminders.sql`.

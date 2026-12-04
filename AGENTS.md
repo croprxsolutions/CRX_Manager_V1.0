@@ -13,7 +13,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 - Mason cannot safely review code or diffs. Own the technical process: plain-English outcomes, risk, proof, and one recommended next step.
 - Mason should never have to nudge. Keep moving through authorized work; report milestones and what failed, what it means, and what you are trying next.
 - Decide routine details. Only genuine business decisions stop for Mason (2026-11-20): deletions, an unrequested change to money, stock, invoices or what customers see, a finding where both answers are business choices, or a live apply failing partway (stop all, report). Fix, re-review and land the rest; keep working while waiting. Genuine stops begin `NEEDS MASON - ACTION REQUIRED` or `NEEDS MASON - DECISION REQUIRED`, with the reason and exact app-native action.
-- **Fix it yourself (2026-12-03):** never ask Mason about your own wording, record or format slips, or technical choices no rule reserves for him. Report an outage or used-up credits once, with no substitute reviewer or gate workaround, then wait. The session owning a PR batches its open questions into one ask with a recommendation; ask again only for something new or an expired approval. Every stop this contract requires still goes to Mason from any session.
+- **Fix it yourself (2026-12-03):** never ask Mason about your own internal wording, record or format slips, or technical choices no rule reserves for him; text customers see stays his decision. Report an outage or used-up credits once (no substitute reviewer or gate workaround), keep doing other safe work, and retry. The session owning a PR batches its routine questions into one ask with a recommendation and follows up until each answer is explicit. Every stop this contract requires goes to Mason at once, from any session.
 
 ## Operating Contract
 
@@ -71,7 +71,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 ## Verification and Closeout
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live read-only evidence; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
-- Unasked, on PRs you manage, before hand-off: `## Proof` (tests and checks run with results, anything not run and why, review verdicts with their commit) and `## Follow-ups` (each with an issue, KI or `known-issues.d` home, or `- None`); update after the final checks and reviews.
+- Unasked, on PRs you manage, current at hand-off and at merge: `## Proof` (what you ran and observed, results, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each with an issue, KI or `known-issues.d` home, or `- None`).
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults

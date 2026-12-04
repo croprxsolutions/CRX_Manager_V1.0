@@ -114,10 +114,32 @@ const isMergeBase = (args) => args?.[0] === "api" && /\/compare\/[0-9a-f]{40}\.\
 const isRootTree = (args) => args?.[0] === "api" && /\/git\/trees\/[0-9a-f]{40}$/.test(String(args?.[1] ?? ""));
 // The PR's own file list answers "" (no files) unless a test passes `prFiles` (Taha lane block, #2303).
 const withMainCompareDefault = (runGh, answer = MAIN_INSIDE_STAGING, prFiles = "") => runGh && ((args, ...rest) => (isMainCompare(args) ? answer : isReleasePrList(args) ? "" : isPrFileList(args) ? prFiles : isMergeBase(args) ? "c".repeat(40) : isRootTree(args) ? "t".repeat(40) : runGh(args, ...rest)));
+// Production never sets codexMayMerge (Codex never merges); the suite turns it on to keep testing the gates under it.
 const evaluateProductionAction = (options) => evaluateProductionActionRaw(
-  { ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
+  { codexMayMerge: true, ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
     options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh)) },
 );
+
+// Codex never merges: every merge route is refused before the PR is read (known issue 2026-11-24).
+const gqlMutation = (name) => `gh api graphql -f query='mutation{${name}(input:{pullRequestId:"X"}){clientMutationId}}'`;
+for (const [toolName, toolInput, reason = /Codex never merges/] of [
+  ["Bash", { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) }],
+  ["Bash", { command: 'bash -c "gh pr merge 123 --squash"' }],
+  ["Bash", { command: "gh pr merge 123 --auto --squash" }],
+  ["Bash", { command: "gh api -X PUT repos/croprxsolutions/CRX_Manager_V1.0/pulls/123/merge -f merge_method=squash" }],
+  ["Bash", { command: "curl -X PUT https://api.github.com/repos/o/r/pulls/123/merge" }, /raw GitHub REST merge/],
+  ["Bash", { command: gqlMutation("merge" + "PullRequest") }, /mergePullRequest mutations are denied/],
+  ["Bash", { command: gqlMutation("enable" + "PullRequestAutoMerge") }, /unrecognized mutating `gh api`/],
+  ["mcp__github__merge_pull_request", { owner: "croprxsolutions", repo: "CRX_Manager_V1.0", pullNumber: 123 }],
+]) {
+  const ghCalls = [];
+  const verdict = evaluateProductionActionRaw({
+    toolName, toolInput, repoDir: process.cwd(), runGit: () => "", runGh: (args) => { ghCalls.push(args); return ""; },
+  });
+  assert.equal(verdict.blocked, true, `${toolName} ${toolInput.command || ""} must be denied`);
+  assert.match(verdict.reason, reason);
+  assert.equal(ghCalls.length, 0, "the refusal needs no GitHub lookup");
+}
 
 const projectRoot = process.cwd();
 // Git exports repository selectors while running hooks. This test creates
@@ -194,6 +216,20 @@ function evaluatePush(repo, nowMs = Date.now(), command = "git push origin HEAD:
 // rather than "a guard hung" (CodeRabbit, 2026-09-09). Generous enough that a
 // merely slow machine never trips it; finite so a hang fails fast and loudly.
 const GUARD_SPAWN_TIMEOUT_MS = 60_000;
+
+// The live hook (stdin entrypoint) refuses a merge end to end. main() never passes the test-only
+// switch, so this proves the live path, not the runningAsLiveHook() backstop on its own.
+{
+  const liveMerge = spawnSync(process.execPath, [guardPath], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) } }),
+    encoding: "utf8",
+    timeout: GUARD_SPAWN_TIMEOUT_MS,
+  });
+  assert.equal(liveMerge.status, 0, "live hook exits cleanly after a merge denial");
+  const liveDecision = JSON.parse(liveMerge.stdout);
+  assert.equal(liveDecision.hookSpecificOutput?.permissionDecision, "deny", "the live hook denies a Codex merge");
+  assert.match(String(liveDecision.hookSpecificOutput?.permissionDecisionReason || ""), /Codex never merges/);
+}
 
 function runClaudePushGuard(command, projectDir, payloadCwd = "") {
   const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir };

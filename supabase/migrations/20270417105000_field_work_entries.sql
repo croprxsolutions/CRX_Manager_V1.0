@@ -677,8 +677,16 @@ BEGIN
     END IF;
     RETURN v_replay->'result';
   END IF;
-  PERFORM j.id FROM public.jobs j JOIN public.field_load_jobs lj ON lj.job_id=j.id
-    WHERE lj.load_id=p_load_id ORDER BY j.id FOR NO KEY UPDATE OF j;
+  -- Codex App P2: also lock every job that took carryover from this load (down any chain), in the same id order, so a
+  -- downstream close and this correction serialize and FIELD_LOAD_CARRY_FILED below reads their status under the lock.
+  PERFORM j.id FROM public.jobs j WHERE j.id IN (
+      SELECT lj.job_id FROM public.field_load_jobs lj WHERE lj.load_id=p_load_id
+      UNION SELECT lj.job_id FROM public.field_load_jobs lj WHERE lj.load_id IN (
+        WITH RECURSIVE down AS (
+          SELECT l.id FROM public.field_loads l WHERE l.carried_in_from_load_id=p_load_id AND l.carried_in_gallons>0
+          UNION SELECT l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0)
+        SELECT id FROM down))
+    ORDER BY j.id FOR NO KEY UPDATE;
   PERFORM 1 FROM public.field_loads l WHERE l.id=p_load_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
   SELECT l.work_ever_linked_at IS NOT NULL INTO v_linked FROM public.field_loads l WHERE l.id=p_load_id;

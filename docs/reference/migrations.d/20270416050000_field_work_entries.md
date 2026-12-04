@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270416050000_field_work_entries.sql` (LF-normalized SQL sha256: `0a50934c1a1439d92d9c17be4d06723bce5f49c88a442d835e92d3f9097ea6bf`) adds the slice 2.2 batch work passes, status marker, review, acre closure, price snapshots, restricted-use prompts, and legal records.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270416050000_field_work_entries.sql` (LF-normalized SQL sha256: `841e598f5b845846ecf0d07c349b4ee9f9b0ce0b2029e0a3275d18bd3e0624bf`) adds the slice 2.2 batch work passes, status marker, review, acre closure, price snapshots, restricted-use prompts, and legal records.
 
 The requested `20270316170000` stamp was earlier than the checked-in sequence. It was restamped after 2.1's `20270405120000_field_loads_and_stock.sql` to `20270410170000` on 2026-11-30, then again after #2769 merged 2.1 as `20270413210000_field_loads_and_stock.sql`, to `20270416000000` on 2026-12-03, then after staging added `20270416010000_validate_rebate_claim_links.sql`, to `20270416030000` the same day, then after staging added `20270416040000_team_note_expiry_and_due_reminders.sql`, to `20270416050000` from `node scripts/next-migration-stamp.mjs` the same day.
 
@@ -39,3 +39,5 @@ Sol round 7 finding 1 (Mason 2026-12-03, "fix it"): `review_field_work_pass` let
 Codex App review (2026-12-03): with no carrier-rate snapshot, chemical carried in from the previous tank cannot be dosed, so `close_field_job` refuses (FIELD_JOB_CLOSE_CARRIER_RATE_REQUIRED) and `get_field_job_work` lists the blocker instead of filing a record without it; re-saving the pass fills a missing snapshot from the job rate. Proof case 9.
 
 Codex App review (2026-12-03): `close_field_job` also refuses (FIELD_JOB_CLOSE_DOSE_REQUIRED, and `get_field_job_work` lists the blocker) when any product on an active pass has no computable quantity or rate, such as a fresh input with no recipe rate on a pass with no carrier rate, instead of filing it blank. Proof case 9.
+
+Codex App review (2026-12-03): new `_field_work_carried_unconverted(load)` walks a load's carried-in chain; `close_field_job` refuses (FIELD_JOB_CLOSE_CARRIED_UNIT, also a `get_field_job_work` blocker) when carried-in mix holds an input with no stock-unit conversion, because `_field_load_carried_mix` cannot include it. Proof case 9.

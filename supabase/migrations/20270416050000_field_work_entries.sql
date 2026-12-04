@@ -1318,6 +1318,23 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_effective_revision(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Codex App P2: _field_load_carried_mix (2.1) skips inputs with no stock-unit conversion, so carried chemical
+-- from such an input cannot be filed; close refuses while any load in the carried chain has one.
+CREATE FUNCTION public._field_work_carried_unconverted(p_source_load_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  WITH RECURSIVE chain(load_id, depth) AS (
+    SELECT p_source_load_id, 0
+    UNION ALL
+    SELECT l.carried_in_from_load_id, chain.depth+1 FROM chain JOIN public.field_loads l ON l.id=chain.load_id
+     WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND chain.depth<100
+  )
+  SELECT EXISTS(SELECT 1 FROM chain JOIN public.field_loads l ON l.id=chain.load_id
+    JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
+   WHERE i.stock_amount IS NULL AND i.input_amount>0)
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_carried_unconverted(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public._field_work_pass_products(p_record_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1445,6 +1462,13 @@ BEGIN
         WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0 AND COALESCE(r.carrier_rate_gpa,0)<=0
           AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_CARRIER_RATE_REQUIRED: A pass sprayed a tank with carried-in mix but has no carrier rate. Set the job carrier rate, then re-save that pass.';
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
+        WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+          AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
+          AND public._field_work_carried_unconverted(l.carried_in_from_load_id)) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_CARRIED_UNIT: A pass sprayed carried-in mix holding a product with no stock-unit conversion. Correct that load first.';
   END IF;
   IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id
       WHERE lj.job_id=p_job_id AND (l.leftover_disposition IS NULL OR l.leftover_recorded_revision_id IS DISTINCT FROM l.current_revision_id)) THEN
@@ -1723,6 +1747,12 @@ BEGIN
           AND r.applied_acres>0 AND EXISTS(SELECT 1 FROM jsonb_array_elements(public._field_work_pass_products(r.id)) e
         WHERE jsonb_typeof(e->'quantity') IS DISTINCT FROM 'number' OR jsonb_typeof(e->'rate_per_acre') IS DISTINCT FROM 'number'))
         THEN 'A product on a pass has no rate: set the job carrier rate and re-save the pass, or correct the load.' END),
+      (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
+        WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+          AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
+          AND public._field_work_carried_unconverted(l.carried_in_from_load_id))
+        THEN 'Carried-in mix holds a product with no stock-unit conversion: correct that load first.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
           AND (f.field_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.record_field_id=f.id)))

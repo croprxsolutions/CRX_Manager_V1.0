@@ -67,7 +67,7 @@ GRANT SELECT (bills_customer, outside_vendor_id), REFERENCES (bills_customer, ou
 
 ALTER TABLE public.vehicles
   ADD COLUMN default_carrier_gpa numeric
-    CONSTRAINT vehicles_default_carrier_gpa_positive CHECK (default_carrier_gpa IS NULL OR (default_carrier_gpa > 0 AND default_carrier_gpa < 'Infinity'::numeric));
+    CONSTRAINT vehicles_default_carrier_gpa_positive CHECK (default_carrier_gpa IS NULL OR default_carrier_gpa BETWEEN 0.001 AND 1000000);
 COMMENT ON COLUMN public.vehicles.default_carrier_gpa IS
   'The rig''s normal finished gallons per acre (water plus product). Prefills a new job''s carrier_rate_gpa; the job keeps its own value.';
 
@@ -380,7 +380,7 @@ BEGIN
            jarf.field_id, f.field_name, jarf.applied_acres AS acres,
            j.application_service_id, s.name AS application_service_name,
            j.application_service_vendor_id AS outside_vendor_id, vn.name AS outside_vendor_name,
-           j.application_service_bills_customer AS billed_by_crx
+           COALESCE(j.application_service_bills_customer, false) AS billed_by_crx  -- no service: no application fee
       FROM public.job_applied_record_fields jarf
       JOIN public.job_applied_records jar ON jar.id = jarf.application_record_id
       JOIN public.jobs j ON j.id = jar.job_id
@@ -448,16 +448,17 @@ BEGIN
                     WHERE lj.load_id = l.id AND j.season = p_season AND j.deleted_at IS NULL AND j.status <> 'cancelled')
   ), line AS (
     SELECT ld.id AS load_id, ld.load_date, ld.confirmed_at, ld.vehicle_id, ld.vehicle_name,
-           i.product_id, i.product_name, i.input_unit AS unit, sum(i.input_amount) AS amount,
+           i.product_id, max(i.product_name) AS product_name, i.input_unit AS unit, sum(i.input_amount) AS amount,
            i.source_customer_supplied AS customer_supplied, i.source_vendor_id,
            CASE WHEN i.source_customer_supplied THEN '(customer)'
                 WHEN i.source_vendor_id IS NULL THEN 'CRX stock'
-                ELSE i.source_vendor_name END AS sourced_from
+                ELSE max(i.source_vendor_name) END AS sourced_from
       FROM load ld
       JOIN public.field_load_inputs i ON i.revision_id = ld.current_revision_id
      WHERE NOT i.is_carried_in
-     GROUP BY ld.id, ld.load_date, ld.confirmed_at, ld.vehicle_id, ld.vehicle_name, i.product_id, i.product_name,
-              i.input_unit, i.source_customer_supplied, i.source_vendor_id, i.source_vendor_name
+     -- grouped by ids, not stored names, so a renamed product or vendor stays one row
+     GROUP BY ld.id, ld.load_date, ld.confirmed_at, ld.vehicle_id, ld.vehicle_name, i.product_id,
+              i.input_unit, i.source_customer_supplied, i.source_vendor_id
   )
   SELECT jsonb_build_object(
     'season', p_season, 'from', p_from, 'to', p_to,

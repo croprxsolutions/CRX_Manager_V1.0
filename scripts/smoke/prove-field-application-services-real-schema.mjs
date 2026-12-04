@@ -75,6 +75,7 @@ function seedFixtures() {
       stock_amount, source_customer_supplied, source_vendor_id, source_vendor_name, is_carried_in) VALUES
     ('${X.load1}', '${X.rev1}', ${PRODUCT_X}, 'X', 58, 'gal', 58, false, NULL, NULL, false),
     ('${X.load1}', '${X.rev1}', ${PRODUCT_Z}, 'Z', 10, 'gal', 10, false, '${X.vendorOut}', '[F23] Custom Air LLC', false),
+    ('${X.load1}', '${X.rev1}', ${PRODUCT_Z}, 'Z', 3, 'gal', 3, false, '${X.vendorOut}', '[F23] Custom Air (old name)', false),
     ('${X.load1}', '${X.rev1}', ${PRODUCT_X}, 'X', 5, 'gal', 5, false, NULL, NULL, true),
     ('${X.load2}', '${X.rev2}', ${PRODUCT_X}, 'X', 40, 'gal', 40, false, NULL, NULL, false);
   CREATE SCHEMA IF NOT EXISTS f23;
@@ -86,7 +87,7 @@ function seedFixtures() {
 const save = (args) => `r := public.admin_save_application_service(${args});`;
 const base = (service, name, key) => `p_service_id => ${service}, p_name => '${name}', p_default_rate_per_acre_cents => 500,
   p_cost_per_acre_cents => NULL, p_is_active => true, p_sort_order => 9, p_vehicle_id => NULL, p_idempotency_key => '${key}'`;
-const expect = (cond, msg) => `IF NOT (${cond}) THEN RAISE EXCEPTION 'CASE_FAILED: %', ${msg}; END IF;`;
+const expect = (cond, msg) => `IF (${cond}) IS NOT TRUE THEN RAISE EXCEPTION 'CASE_FAILED: %', ${msg}; END IF;`;
 const newJob = (job, service, vehicle = 'NULL') => `INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status,
   application_service_id, vehicle_id) VALUES ('${job}', 'F23-' || left('${job}', 4) || right('${job}', 4), '${X.grower1}', '2027-04-12', 2027,
   'in_progress', ${service}, ${vehicle});`;
@@ -187,6 +188,8 @@ const CASES = [
     ${expect("t LIKE '%vehicles_default_carrier_gpa_positive%'", 't')}
     ${refuse(`UPDATE public.vehicles SET default_carrier_gpa = 'Infinity' WHERE id = '${X.rig1}';`)}
     ${expect("t LIKE '%vehicles_default_carrier_gpa_positive%'", 't')}
+    ${refuse(`UPDATE public.vehicles SET default_carrier_gpa = 0.0005 WHERE id = '${X.rig1}';`)}
+    ${expect("t LIKE '%vehicles_default_carrier_gpa_positive%'", 't')}
     ${signIn(USERS.rep)}
     ${asUser(`UPDATE public.vehicles SET default_carrier_gpa = 20 WHERE id = '${X.rig1}';`)}
     SELECT default_carrier_gpa::text INTO v FROM public.vehicles WHERE id = '${X.rig1}';
@@ -246,7 +249,7 @@ const CASES = [
     ${asUser("r := public.get_field_blend_report(2027, '2027-04-01', '2027-04-30');")}
     SELECT string_agg((e->>'product_name') || ':' || (e->>'amount') || ':' || (e->>'sourced_from') || ':' || jsonb_array_length(e->'jobs') || ':' || (e->>'vehicle_name'), ',' ORDER BY e->>'product_name')
       INTO v FROM jsonb_array_elements(r->'rows') e WHERE e->>'load_id' IN ('${X.load1}', '${X.load2}');
-    ${expect("v = 'X:58:CRX stock:2:[F23] Rig 1,Z:10:[F23] Custom Air LLC:2:[F23] Rig 1'", 'v')}
+    ${expect("v = 'X:58:CRX stock:2:[F23] Rig 1,Z:13:[F23] Custom Air LLC:2:[F23] Rig 1'", 'v')}
     ${asUser("r := public.get_field_blend_report(2027);")}
     SELECT count(*) INTO n FROM jsonb_array_elements(r->'rows') e WHERE e->>'load_id' IN ('${X.load1}', '${X.load2}');
     ${expect('n = 3', 'n')}
@@ -293,6 +296,8 @@ try {
     buildContainer({ stopBefore: CANDIDATE });
     seedUsers();
   } else {
+    // Reuse resets the container's postgres database, so only ever on a throwaway proof container.
+    assert.ok(/^crx-f23-/.test(NAME), `F23_REUSE needs UNDO_PATHS_CONTAINER named crx-f23-*, got ${NAME}`);
     restoreOrSnapshot();
   }
   assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270416110000_field_application_services';"), '0',

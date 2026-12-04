@@ -3849,7 +3849,7 @@ export interface Vehicle {
   status: VehicleStatus;
   notes: string | null;
   /** The rig's normal finished gallons per acre; prefills a new job's carrier_rate_gpa (20270416110000). */
-  default_carrier_gpa: number | null;
+  default_carrier_gpa?: number | null; // admin_vehicle_register does not return it
   created_by: string | null;
   created_at: string;
   updated_at: string;

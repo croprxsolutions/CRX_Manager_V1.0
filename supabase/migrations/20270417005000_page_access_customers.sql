@@ -17,6 +17,8 @@
 -- Customers created while Office access was enabled remain unassigned until assigned by an admin.
 -- =============================================================================
 
+SET LOCAL lock_timeout = '5s';
+
 DO $preflight$
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
@@ -33,6 +35,17 @@ BEGIN
       WHERE p.oid = to_regprocedure('public.guard_customer_rep_edit_20261013()'))
      IS DISTINCT FROM '67f7df38fed4788191db38a4de30575c' THEN
     RAISE EXCEPTION 'PREFLIGHT_CUSTOMER_REP_GUARD_DRIFT: expected the 20261111100000 body';
+  END IF;
+  -- The seven write policies altered below, as left by 20260206174345 and 20261013220000.
+  IF (SELECT md5(string_agg(tablename || '.' || policyname || '|' || cmd || '|' || coalesce(qual, '') || '|' || coalesce(with_check, ''),
+                            E'\n' ORDER BY tablename, policyname))
+      FROM pg_policies WHERE schemaname = 'public' AND (tablename, policyname) IN (
+        ('customers', 'customers_insert'), ('customers', 'customers_update'),
+        ('customer_addresses', 'addresses_insert'), ('customer_addresses', 'addresses_update'),
+        ('customer_addresses', 'addresses_delete'),
+        ('customer_contacts', 'customer_contacts_insert'), ('customer_contacts', 'customer_contacts_update')))
+     IS DISTINCT FROM '18d4326fd292fd864ac26eb40bb1db16' THEN
+    RAISE EXCEPTION 'PREFLIGHT_CUSTOMER_WRITE_POLICY_DRIFT: expected the 20261013220000 policy texts';
   END IF;
 END;
 $preflight$;

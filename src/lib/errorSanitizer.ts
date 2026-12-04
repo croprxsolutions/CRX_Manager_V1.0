@@ -10,7 +10,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_DELETED\b/, 'The selected order was deleted. Choose another order'],
   [/^REBATE_CLAIM_LINKS_CHANGED_RETRY\b/, 'Nothing was saved. Refresh Rebates and select the claim details again'],
   [/^CLAIM_AMOUNT_INVALID\b/, 'Claim amount must be more than $0.00'],
-  [/^PAGE_ACCESS_DENIED: customers$/, 'Nothing was saved. You no longer have access to Customers. Ask an administrator if you need access'],
+  [/^PAGE_ACCESS_DENIED: customers$/, 'Nothing was saved. You do not have access to Customers. Ask an administrator if you need access'],
   // _require_page_access raises 'PAGE_ACCESS_DENIED: <page>' (one or more page keys).
   [/^PAGE_ACCESS_DENIED(?::\s*[a-z, -]+)?$/, 'You do not have access to this page. Ask an administrator if you need access'],
   [/^PRODUCT_WEIGHT_REVIEW_NOT_OPEN\b/, 'Nothing was saved. Weight review changed. Check the current Weight card before trying again'],
@@ -403,7 +403,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // operator intact.
   [/permission denied for \S/i,
    'You do not have permission to perform this action'],
-  [/^new row violates row-level security policy for table "(?:customers|customer_addresses|customer_contacts)"$/,
+  [/^new row violates row-level security policy (?:\(USING expression\) )?for table "(?:customers|customer_addresses|customer_contacts)"$/,
    'You do not have permission to save these customer changes'],
   // PostgREST schema-cache misses name the function, table, column or
   // relationship it could not resolve — e.g. `Could not find the function

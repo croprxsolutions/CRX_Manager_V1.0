@@ -30,8 +30,11 @@ describe('sanitizeError', () => {
 
   it('explains a refused customer save without exposing database details', () => {
     expect(sanitizeError({ code: '42501', message: 'PAGE_ACCESS_DENIED: customers' }))
-      .toBe('Nothing was saved. You no longer have access to Customers. Ask an administrator if you need access');
+      .toBe('Nothing was saved. You do not have access to Customers. Ask an administrator if you need access');
     expect(sanitizeError({ code: '42501', message: 'new row violates row-level security policy for table "customer_contacts"' }))
+      .toBe('You do not have permission to save these customer changes');
+    // An UPDATE whose new row fails the USING clause names it before the table.
+    expect(sanitizeError({ code: '42501', message: 'new row violates row-level security policy (USING expression) for table "customers"' }))
       .toBe('You do not have permission to save these customer changes');
     const zeroRows = 'update customer crops failed: no rows were affected. You may not have permission.';
     expect(sanitizeError(new Error(zeroRows))).toBe(zeroRows);

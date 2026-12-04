@@ -2,7 +2,7 @@
 // Self-test for pr-readiness's pure helpers with fixture PR views.
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
-import { checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -136,6 +136,11 @@ assert.match(tahaApprovalLine(7, { ...labelled, reviews: [taha("APPROVED"), taha
 assert.equal(tahaApprovalLine(7, { ...labelled, reviews: [taha("APPROVED"), taha("COMMENTED")] }), "  ready-for-taha: Taha APPROVED the head");
 assert.equal(formatBlock(7, { ...labelled, title: "t", statusCheckRollup: [] }, { nodes: [] }, "NO SOL NEEDED: x", null).split("\n")[3].startsWith("  ready-for-taha: waiting"), true);
 
+// [HOLD FOR MASON] in the title is never ready; no title is unreadable, so also not ready.
+assert.match(ownerHoldLine({ title: "feat: x [hold for mason]" }), /^  owner hold: NOT READY - .*HOLD FOR MASON/);
+assert.match(ownerHoldLine({}), /NOT READY/);
+assert.equal(ownerHoldLine({ title: "feat: x" }), null);
+assert.match(formatBlock(7, { title: "x [HOLD FOR MASON]", statusCheckRollup: [] }, { nodes: [] }, "NO SOL NEEDED: x", null), /\n {2}owner hold: NOT READY/);
 
 // Main CI suite: a head with only Vercel's checks (GitHub dropped the PR event, #2881 on 2026-12-02) is NOT READY.
 const vercelOnly = [

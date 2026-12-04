@@ -16,6 +16,7 @@ import { solRiskOnGitHub } from "../.claude/hooks/sol-risk-lib.mjs";
 import { fileURLToPath } from "node:url";
 import { isCodexBotLogin } from "../.claude/hooks/codex-bot-review-lib.mjs";
 import { readTeammateComments } from "../.claude/hooks/teammate-comments-lib.mjs";
+import { ownerHoldProblem } from "../.claude/hooks/pr-owner-hold-lib.mjs";
 import { TAHA_LOGIN } from "../.claude/hooks/migration-landing-gate-lib.mjs";
 
 const REPO = "croprxsolutions/CRX_Manager_V1.0";
@@ -122,6 +123,13 @@ export function tahaApprovalLine(n, view) {
     + ` (after any push: gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
+// [HOLD FOR MASON] in the title (the merge gate's rule): not ready while the marker stays in the title.
+// The lander removes it only after Mason's recorded yes covers the current head (ship.md Step 8).
+export function ownerHoldLine(view) {
+  const problem = ownerHoldProblem(view);
+  return problem ? `  owner hold: NOT READY - ${problem}` : null;
+}
+
 // sol-needed says "SOL NEEDED" for a PR on the Sol list, which reads as "Sol is missing".
 // Here it only means the list: whether a clean Sol proof exists is the merge gate's call.
 export function solListLine(sol) {
@@ -135,6 +143,7 @@ export function formatBlock(n, view, threadsNode, sol, teammates) {
     `#${n} ${view.title}`,
     `  state=${view.state} head=${view.headRefOid} author=${view.author?.login} draft=${view.isDraft} mergeState=${view.mergeStateStatus}`,
     teammateLines(n, teammates),
+    ...[ownerHoldLine(view)].filter(Boolean),
     ...[tahaApprovalLine(n, view)].filter(Boolean),
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`
       + (cancelledPassed.length ? `; ${cancelledPassed.length} cancelled, passed later (${cancelledPassed.join("; ")})` : ""),

@@ -34,6 +34,7 @@ export default function LotTrace() {
   // a slow lookup for lot A that resolves AFTER a newer lookup for lot B would write A's rows
   // (or error) under lot B's label, a false trace on a recall/compliance screen.
   const reqIdRef = useRef(0);
+  const applicationCount = new Set(rows.map((row) => row.application_record_id)).size;
 
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
@@ -170,7 +171,7 @@ export default function LotTrace() {
           <div className="p-5">
             {rows.length > 0 && (
               <p className="mb-3 text-sm text-secondary">
-                {rows.length} application{rows.length !== 1 ? 's' : ''} used lot{' '}
+                {applicationCount} application{applicationCount !== 1 ? 's' : ''} used lot{' '}
                 <span className="font-mono text-nav-dark">{searchedLot}</span>.
               </p>
             )}

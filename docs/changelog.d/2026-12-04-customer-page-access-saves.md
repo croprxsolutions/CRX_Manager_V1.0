@@ -6,7 +6,7 @@
 
 Customer updates and contact and address writes check Customers access. Address policies provide backup protection because the app writes addresses through `save_customer`. Contact promotion and sync use the same caller permissions. Reads, cost access, other page gates and delete policies retain their existing rules.
 
-A new negative finance-charge grace period or rate is now refused for every role, on the customer screen and on direct edits, so the monthly finance-charge run cannot bill current invoices. An existing negative value does not block other edits to that customer.
+A negative finance-charge grace period or rate is now refused for every role, on the customer screen and on direct edits, whenever it is entered or finance charges are turned on, so the monthly finance-charge run cannot bill current invoices. An existing negative value does not block other edits to that customer, as long as finance charges stay as they were.
 
 The shared error formatter explains Customers access refusals and tells Office staff to ask an admin for a sales rep assignment.
 

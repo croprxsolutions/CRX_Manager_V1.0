@@ -126,19 +126,24 @@ ALTER POLICY customer_contacts_update ON public.customer_contacts
   WITH CHECK ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')));
 
 -- The finance-charge run treats grace days as an offset from the due date, so a negative value
--- would charge invoices that are still current. Refuse a new negative grace period or rate from
--- every writer (save_customer and direct updates). An unchanged legacy value does not block other edits.
+-- would charge invoices that are still current. Refuse a negative grace period or a negative or
+-- non-finite rate from every writer (save_customer and direct updates) when it is set, changed, or
+-- when finance charges are turned on. An unchanged legacy value does not block other edits.
 CREATE OR REPLACE FUNCTION public.guard_customer_finance_charge_nonnegative()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY INVOKER
  SET search_path = public, pg_temp
 AS $function$
+DECLARE
+  v_all boolean := TG_OP = 'INSERT'
+    OR (NEW.finance_charge_enabled IS TRUE AND OLD.finance_charge_enabled IS NOT TRUE);
 BEGIN
+  -- numeric NaN sorts above Infinity, so one comparison refuses both.
   IF (NEW.finance_charge_grace_days < 0
-      AND (TG_OP = 'INSERT' OR NEW.finance_charge_grace_days IS DISTINCT FROM OLD.finance_charge_grace_days))
-     OR (NEW.finance_charge_rate < 0
-      AND (TG_OP = 'INSERT' OR NEW.finance_charge_rate IS DISTINCT FROM OLD.finance_charge_rate)) THEN
+      AND (v_all OR NEW.finance_charge_grace_days IS DISTINCT FROM OLD.finance_charge_grace_days))
+     OR ((NEW.finance_charge_rate < 0 OR NEW.finance_charge_rate >= 'Infinity'::numeric)
+      AND (v_all OR NEW.finance_charge_rate IS DISTINCT FROM OLD.finance_charge_rate)) THEN
     RAISE EXCEPTION 'FINANCE_CHARGE_NEGATIVE: finance-charge grace days and rate cannot be negative'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -148,7 +153,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.guard_customer_finance_charge_nonnegative() FROM PUBLIC, anon, authenticated, service_role;
 DROP TRIGGER IF EXISTS customers_finance_charge_nonnegative ON public.customers;
 CREATE TRIGGER customers_finance_charge_nonnegative
-  BEFORE INSERT OR UPDATE OF finance_charge_grace_days, finance_charge_rate ON public.customers
+  BEFORE INSERT OR UPDATE OF finance_charge_enabled, finance_charge_grace_days, finance_charge_rate ON public.customers
   FOR EACH ROW EXECUTE FUNCTION public.guard_customer_finance_charge_nonnegative();
 
 -- Keep the guard invoker so current_user still distinguishes direct edits from billing RPCs.
@@ -557,7 +562,7 @@ BEGIN
     SELECT 1 FROM pg_proc p JOIN pg_trigger t ON t.tgfoid = p.oid
      WHERE p.oid = 'public.guard_customer_finance_charge_nonnegative()'::regprocedure
        AND NOT p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp']
-       AND md5(replace(p.prosrc, chr(13), '')) = '43f80fc1af54cd78db1352010b1ea1d7'
+       AND md5(replace(p.prosrc, chr(13), '')) = 'f057b93b7320c9e972e130dcdf0c1cc6'
        AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
        AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
        AND t.tgrelid = 'public.customers'::regclass

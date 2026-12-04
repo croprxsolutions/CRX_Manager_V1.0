@@ -221,13 +221,18 @@ try {
   saved(office, { edit: true, patch: { finance_charge_grace_days: 0, finance_charge_rate: 1.5 } });
   refused(office, changeFarm('finance_charge_grace_days = -5'), negativeFinance);
   refused(office, changeFarm('finance_charge_rate = -0.5'), negativeFinance);
+  refused(office, changeFarm("finance_charge_rate = 'NaN'"), negativeFinance);
+  refused(office, changeFarm("finance_charge_rate = 'Infinity'"), negativeFinance);
   // A stored legacy negative value does not block an unrelated edit that resends it unchanged.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.customers SET finance_charge_grace_days = -3 WHERE id = '${farm}';
+    UPDATE public.customers SET finance_charge_grace_days = -3, finance_charge_enabled = false WHERE id = '${farm}';
     COMMIT;`, { user: 'supabase_admin' });
   saved(office, { edit: true, patch: { finance_charge_grace_days: -3, notes: '[PAGE] Legacy grace kept' } }, { keep: true });
   assert.deepEqual(probe(office, `SELECT finance_charge_grace_days || ':' || notes FROM public.customers WHERE id = '${farm}';`),
     { value: '-3:[PAGE] Legacy grace kept' });
+  // Turning finance charges on cannot put a legacy negative value back into use.
+  refused(office, save(office, { edit: true, patch: { finance_charge_grace_days: -3, finance_charge_enabled: true } }), negativeFinance);
+  refused(office, changeFarm('finance_charge_enabled = true'), negativeFinance);
   saved(office, { edit: true, patch: { finance_charge_grace_days: 0 } }, { keep: true });
   refused(office, changeFarm('prepay_balance_cents = 12345'), /^PREPAY_BALANCE_SERVER_ONLY:/);
   assert.deepEqual(probe(office, recordPrepay), { value: '12345' });
@@ -237,7 +242,7 @@ try {
     COMMIT;`, { user: 'supabase_admin' });
   refused(office, changeFarm('is_active = false'), /^CUSTOMER_HAS_OPEN_INVOICES:/);
   refused(office, save(office, { edit: true, patch: { is_active: false } }), /^CUSTOMER_HAS_OPEN_INVOICES:/);
-  console.log('[after] Allowed Office writes and contact mirrors, unassigned creates on the Settings Default Tier, admin-only field refusals, negative finance-charge refusals (screen and direct), legacy negative values not blocking other edits, and prepay passed');
+  console.log('[after] Allowed Office writes and contact mirrors, unassigned creates on the Settings Default Tier, admin-only field refusals, negative finance-charge refusals (screen and direct), legacy negative values not blocking other edits but refused when finance charges are turned on, non-finite rates refused, and prepay passed');
 
   const retry = { key: 'page-access-customers-proof' };
   const receipt = saved(rep, retry, { keep: true });

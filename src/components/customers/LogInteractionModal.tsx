@@ -191,7 +191,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged, 
       // the call log and reports back via follow_up_note_id/follow_up_error.
       const { data, error } = await supabase.rpc('log_customer_interaction', {
         p_customer_id: customerId,
-        p_interaction_type: type,
+        p_interaction_type: callOnly ? 'call' : type,  // Office logs calls only, whatever was picked before
         p_direction: direction,
         p_occurred_at: occurredAtIso,
         p_summary: summary.trim(),

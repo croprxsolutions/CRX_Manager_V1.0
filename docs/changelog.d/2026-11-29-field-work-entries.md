@@ -13,3 +13,5 @@ Luna round 10 fix (2026-12-03): `get_field_job_work` now returns each pass's sta
 Codex GitHub App fixes (2026-12-03): the closed-job legal record prints each product's actual rate in the recipe's rate unit (or per acre of the load unit when the units cannot convert), and its weather keeps the flat keys the existing logbook export and field dashboard read, beside the start and end readings; its EPA numbers use the job's kept number, so a catalog change before close does not reach it.
 
 Sol round 7 fixes (2026-12-03): the closed-job legal record keeps each pass's carrier rate as it was when sprayed, includes chemical carried over from the previous tank, leaves out a product corrected to zero, and stores the applicator name and license like the existing writer.
+
+Sol round 7 finding 1 (Mason, 2026-12-03): only an admin, the job's creator or whoever entered a work pass can remove it in review; any office user can still keep it or undo a removal.

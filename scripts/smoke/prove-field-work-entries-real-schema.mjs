@@ -532,6 +532,8 @@ async function prove() {
     `public.review_field_work_pass('${d2.result.record_id}'::uuid,'removed','null version',NULL,'fw22-review-null-version')`, 'FIELD_PASS_CHANGED');
   const stateAfterNullReview = scalar(`SELECT entry_version||':'||COALESCE(review_decision,'null') FROM public.job_applied_records WHERE id='${d2.result.record_id}';`);
   const nullDecision = refuseRpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,NULL,'no decision',1,'fw22-review-null-decision')`, 'FIELD_WORK_REVIEW_INVALID');
+  // Sol r7 finding 1 (Mason "fix it"): a rep who neither created the job nor entered the pass cannot remove it (rolled back).
+  const repRemove = rpc(USERS.rep, `public.review_field_work_pass('${d1.result.record_id}'::uuid,'removed','other rep pass',1,'fw22-review-rep-remove')`);
   const remove = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'removed','duplicate paper ticket',1,'fw22-review-remove')`, { commit: true });
   const removedTotal = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.duplicate}';`);
   const cleared = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'clear',NULL,2,'fw22-review-clear')`, { commit: true });
@@ -545,9 +547,9 @@ async function prove() {
   const historyGuardEdit = attempt(USERS.admin, `UPDATE public.job_applied_record_reviews SET reason='edited' WHERE application_record_id='${d2.result.record_id}';`);
   const historyGuardDelete = attempt(USERS.admin, `DELETE FROM public.job_applied_record_reviews WHERE application_record_id='${d2.result.record_id}';`);
   caseResult(6, 'S27 duplicate remove, clear, keep and append-only history',
-    'NULL review version refuses with FIELD_PASS_CHANGED and leaves version 1 undecided; phone+paper=98 duplicate flagged; remove=49; clear=98; kept=98 duplicate flag clears; 3 append-only events',
-    `null_review=${nullReview}; after_null=${stateAfterNullReview}; flag=${duplicateFlag}; remove=${remove.startsWith('ok|')}; after_remove=${removedTotal}; clear=${cleared.startsWith('ok|')}; after_clear=${clearedTotal}; kept=${keptState}; duplicate_after_keep=${duplicateAfterKeep}; history=${history}; edit=${historyEdit}; delete=${historyDelete}; owner_edit=${historyGuardEdit}; owner_delete=${historyGuardDelete}; null_decision=${nullDecision}`,
-    nullDecision.includes('FIELD_WORK_REVIEW_INVALID') && nullReview.includes('FIELD_PASS_CHANGED') && stateAfterNullReview === '1:null'
+    'a rep who neither created the job nor entered the pass cannot remove it; NULL review version refuses with FIELD_PASS_CHANGED and leaves version 1 undecided; phone+paper=98 duplicate flagged; remove=49; clear=98; kept=98 duplicate flag clears; 3 append-only events',
+    `null_review=${nullReview}; after_null=${stateAfterNullReview}; flag=${duplicateFlag}; remove=${remove.startsWith('ok|')}; after_remove=${removedTotal}; clear=${cleared.startsWith('ok|')}; after_clear=${clearedTotal}; kept=${keptState}; duplicate_after_keep=${duplicateAfterKeep}; history=${history}; edit=${historyEdit}; delete=${historyDelete}; owner_edit=${historyGuardEdit}; owner_delete=${historyGuardDelete}; null_decision=${nullDecision}; rep_remove=${repRemove}`,
+    repRemove.includes('FIELD_WORK_REMOVE_ROLE') && nullDecision.includes('FIELD_WORK_REVIEW_INVALID') && nullReview.includes('FIELD_PASS_CHANGED') && stateAfterNullReview === '1:null'
       && duplicateFlag === 'true' && removedTotal === '49' && clearedTotal === '98' && keptState === '98:kept:4'
       && duplicateAfterKeep === 'false' && history === '3'
       && historyEdit.includes('permission denied for table job_applied_record_reviews')

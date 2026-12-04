@@ -379,9 +379,15 @@ async function prove() {
   const baseSql = readFileSync(path.join(ROOT, 'supabase', 'migrations', BASE), 'utf8').replaceAll('\r\n', '\n');
   applySql(baseSql, `2.1 migration ${BASE}`);
   say(`BASE_MIGRATION_APPLY_OK ${BASE}`);
-  for (const file of tail.filter((x) => path.basename(x) > BASE)) {
-    applySql(git(['show', `${stagingHead}:${file}`]).replaceAll('\r\n', '\n'), `staging migration ${path.basename(file)}`);
-    say(`STAGING_MIGRATION_APPLY_OK ${path.basename(file)}`);
+  // Sol r12 LOW: replay every migration between 2.1 and 2.2 in order, local ones too, not only staging-only files.
+  const between = [
+    ...chain.filter((x) => x > BASE && x < CANDIDATE).map((name) => ({ name, local: true })),
+    ...tail.filter((x) => path.basename(x) > BASE).map((file) => ({ name: path.basename(file), file })),
+  ].sort((x, y) => (x.name < y.name ? -1 : 1));
+  for (const m of between) {
+    const sql = m.local ? readFileSync(path.join(ROOT, 'supabase', 'migrations', m.name), 'utf8') : git(['show', `${stagingHead}:${m.file}`]);
+    applySql(sql.replaceAll('\r\n', '\n'), `${m.local ? 'local' : 'staging'} migration ${m.name}`);
+    say(`${m.local ? 'LOCAL' : 'STAGING'}_MIGRATION_APPLY_OK ${m.name}`);
   }
   applySql(SQL, `2.2 migration ${CANDIDATE}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
@@ -847,6 +853,21 @@ async function prove() {
     DO $$BEGIN PERFORM public._field_work_capture_prices('${X.clean}'::uuid,current_date,'first_spray'); END$$;
     SELECT COALESCE((SELECT source FROM public.field_job_price_snapshots WHERE job_id='${X.clean}' AND product_id='${X.productX}'),'none');`);
   assert.equal(removedRecipePrice, 'first_spray', `removed_recipe_price=${removedRecipePrice.slice(0, 300)}`);
+  // Sol r12 HIGH 5 (Mason "Block all 4 now"): a pass cannot name a rig other than the rig of the load it sprayed (rolled back).
+  const rigMismatch = attempt(USERS.admin, `INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${u('9f5')}','[UNDO] Other Rig','ground','active');
+    PERFORM ${savePass(X.clean, { ...cleanPass.payload, vehicle_id: u('9f5') }, 'fw22-rig-mismatch', cleanPass.result.record_id, `(SELECT entry_version FROM public.job_applied_records WHERE id='${cleanPass.result.record_id}')`)};
+    SET CONSTRAINTS ALL IMMEDIATE; v:='saved';`);
+  assert.ok(rigMismatch.includes('FIELD_PASS_RIG_MISMATCH'), `rig_mismatch=${rigMismatch.slice(0, 300)}`);
+  // Sol r12 HIGH 3 (Mason "Block all 4 now"): a load shared with another job and no carrier rate blocks close (rolled back).
+  const sharedNoRate = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
+    INSERT INTO public.field_load_jobs(load_id,job_id) VALUES ('${X.loadClean}','${X.extras}') ON CONFLICT DO NOTHING;
+    v:=(public.close_field_job('${X.clean}'::uuid,'fw22-shared-no-rate'))::text;`);
+  assert.ok(sharedNoRate.includes('FIELD_JOB_CLOSE_SHARED_NO_RATE'), `shared_no_rate=${sharedNoRate.slice(0, 300)}`);
+  // Sol r12 HIGH 4 (Mason "Block all 4 now"): a leftover that, with the sprayed gallons, is more than the tank blocks close (rolled back).
+  const leftoverTooLarge = attempt(USERS.admin, `UPDATE public.field_loads SET leftover_gallons=finished_gallons+carried_in_gallons WHERE id='${X.loadClean}';
+    v:=(public.close_field_job('${X.clean}'::uuid,'fw22-leftover-too-large'))::text;`);
+  assert.ok(leftoverTooLarge.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE'), `leftover_too_large=${leftoverTooLarge.slice(0, 300)}`);
   // Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, not the job's customer (rolled back).
   const extraPayerRecord = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_record_fields SET extra_field=true,extra_added_under_customer_id='${X.otherCustomer}'
@@ -860,6 +881,10 @@ async function prove() {
     INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,application_date)
       VALUES ('FW22-AR-AFTER','blend_ticket','${u('9f4')}','${X.customer}',current_date);
     v:='filed';`);
+  // Sol r12 HIGH 2 (Mason "Block all 4 now"): a load whose carryover a closed job already filed cannot be corrected (rolled back).
+  const carryFiledCorrection = attempt(USERS.admin, `UPDATE public.field_loads SET carried_in_from_load_id='${X.loadCorrection}',carried_in_gallons=1 WHERE id='${X.loadClean}';
+    v:=(public.correct_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,'after downstream close',${q(JSON.stringify([c(X.productX, 3, 'gal', X.correction)]))}::jsonb,'fw22-carry-filed-correct'))::text;`);
+  assert.ok(carryFiledCorrection.includes('FIELD_LOAD_CARRY_FILED'), `carry_filed_correction=${carryFiledCorrection.slice(0, 300)}`);
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const closedSprayReader = ok(rpc(USERS.admin,

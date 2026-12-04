@@ -602,6 +602,12 @@ BEGIN
         SELECT 1 FROM public.field_load_jobs lj WHERE lj.load_id=s.load_id AND lj.job_id=v_job_id))) THEN
     RAISE EXCEPTION 'FIELD_PASS_SEGMENT_LINK: Each segment must reference a revision on a load linked to this job.';
   END IF;
+  -- Sol r12 HIGH 5 (Mason "Block all 4 now"): a pass's rig must be the rig that carried every load it sprayed.
+  IF EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
+      WHERE r.id=v_record_id AND r.vehicle_id IS NOT NULL AND l.vehicle_id<>r.vehicle_id) THEN
+    RAISE EXCEPTION 'FIELD_PASS_RIG_MISMATCH: The pass rig must be the rig that carried the load it sprayed.';
+  END IF;
   RETURN NULL;
 END;
 $function$;
@@ -686,6 +692,14 @@ BEGIN
   IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.blend_tickets bt ON bt.job_id=lj.job_id
       JOIN public.invoices i ON i.blend_ticket_id=bt.id WHERE lj.load_id=p_load_id AND i.deleted_at IS NULL
        AND COALESCE(i.status,'') NOT IN ('voided','cancelled')) THEN RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED'; END IF;
+  -- Sol r12 HIGH 2 (Mason "Block all 4 now"): a closed job already filed a dose from this tank's carryover (directly or down a chain).
+  IF EXISTS(WITH RECURSIVE down AS (
+        SELECT l.id FROM public.field_loads l WHERE l.carried_in_from_load_id=p_load_id AND l.carried_in_gallons>0
+        UNION SELECT l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0)
+      SELECT 1 FROM down JOIN public.field_load_jobs lj ON lj.load_id=down.id JOIN public.jobs j ON j.id=lj.job_id
+       WHERE j.status IN ('completed','invoiced')) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_CARRY_FILED: A job that took carryover from this load is already closed. Correcting this load is not supported yet.';
+  END IF;
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'correct_field_load',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_result:=public._field_load_create_revision(p_load_id,p_expected_revision_id,'correct',p_reason,p_inputs,v_actor);
@@ -1467,6 +1481,38 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_load_has_add(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Sol r12 HIGH 3 (Mason "Block all 4 now"): a load shared by two or more jobs whose pass dose would come from the
+-- recipe-rate fallback (no carrier rate, or no tank gallons) cannot be split between the jobs yet.
+CREATE FUNCTION public._field_work_shared_fallback(p_job_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+    JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
+    WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+      AND (COALESCE(r.carrier_rate_gpa,0)<=0 OR l.finished_gallons+l.carried_in_gallons<=0)
+      AND (SELECT count(*) FROM public.field_load_jobs lj WHERE lj.load_id=s.load_id)>1)
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_shared_fallback(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Sol r12 HIGH 4 (Mason "Block all 4 now"): a load this job sprayed whose recorded leftover plus the gallons its passes
+-- sprayed (acres x carrier rate, every job on the load) is more than the tank held. Close would file the whole tank as
+-- sprayed while the leftover also carries on; the full reconciliation is slice 2.5.
+CREATE FUNCTION public._field_work_load_overdrawn(p_job_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT EXISTS(SELECT 1 FROM public.field_loads l
+    WHERE l.id IN (SELECT s.load_id FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+       WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0)
+      AND COALESCE(l.leftover_gallons,0)>0
+      AND COALESCE(l.leftover_gallons,0)+COALESCE((SELECT sum(s2.applied_acres*r2.carrier_rate_gpa)
+            FROM public.job_applied_record_segments s2 JOIN public.job_applied_record_fields f2 ON f2.id=s2.record_field_id
+            JOIN public.job_applied_records r2 ON r2.id=f2.application_record_id
+           WHERE s2.load_id=l.id AND r2.review_decision IS DISTINCT FROM 'removed' AND r2.carrier_rate_gpa>0),0)
+          > l.finished_gallons+l.carried_in_gallons)
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_load_overdrawn(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public._field_work_pass_products(p_record_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1629,6 +1675,12 @@ BEGIN
         WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
           AND public._field_work_load_has_add(s.load_id)) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_MID_TANK_ADD: A pass sprayed a load that had product added mid-tank. Closing such a job is not supported yet.';
+  END IF;
+  IF public._field_work_shared_fallback(p_job_id) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_SHARED_NO_RATE: A pass sprayed a load shared with another job but has no carrier rate. Set the job carrier rate and re-save the pass.';
+  END IF;
+  IF public._field_work_load_overdrawn(p_job_id) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE: A load''s leftover plus the gallons its passes sprayed is more than the tank held. Correct the pass acres or the leftover.';
   END IF;
   -- Sol r8 HIGH 4 (Mason "Block close until filing undone"): a filed blend ticket is already a legal record for this job.
   IF EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
@@ -1937,6 +1989,10 @@ BEGIN
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
           AND public._field_work_load_has_add(s.load_id))
         THEN 'A pass sprayed a load that had product added mid-tank: closing such a job is not supported yet.' END),
+      (CASE WHEN public._field_work_shared_fallback(v_job.id)
+        THEN 'A pass sprayed a load shared with another job but has no carrier rate: set the job carrier rate and re-save the pass.' END),
+      (CASE WHEN public._field_work_load_overdrawn(v_job.id)
+        THEN 'A load''s leftover plus the gallons its passes sprayed is more than the tank held: correct the pass acres or the leftover.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
           WHERE ar.source_type='blend_ticket' AND bt.job_id=v_job.id)
         THEN 'The blend ticket is already filed as a spray record: undo that filing before closing.' END),

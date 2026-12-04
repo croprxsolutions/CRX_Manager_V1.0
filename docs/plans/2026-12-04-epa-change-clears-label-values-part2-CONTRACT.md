@@ -9,7 +9,7 @@
 
 ## Rules
 
-1. **Trigger.** Extend `public.clear_product_interval_not_applicable()` in place (sole definition `20270303130000_product_interval_not_applicable.sql`). On an UPDATE whose normalized EPA (`NULLIF(upper(regexp_replace(COALESCE(x,''),'\s','','g')),'')` on OLD and NEW) really changes: set `rei_hours`, `phi_days`, `max_label_rate`, `max_label_rate_unit` to NULL and `rei_not_applicable`, `phi_not_applicable` to false, unconditionally (values supplied in the same write are not kept; staff enter the new label's values in a second save). `signal_word`: cleared when `NEW.signal_word IS NOT DISTINCT FROM OLD.signal_word`; a different word supplied in the same write is kept. INSERTs and spelling-only changes are untouched. The trigger's `BEFORE INSERT OR UPDATE OF …` column list gains `signal_word` only if needed for correctness (it fires on `epa_registration` already). Keep binding, invoker mode, owner, `search_path = public, pg_temp`, and revokes.
+1. **Trigger.** Extend `public.clear_product_interval_not_applicable()` in place (predecessor `20270303130000_product_interval_not_applicable.sql`). An UPDATE that changes the normalized EPA (`NULLIF(upper(regexp_replace(COALESCE(x,''),'\s','','g')),'')` on OLD and NEW) records the prior EPA, REI, PHI, not-applicable flags and signal word in the same transaction, then clears unchanged label values. Changed values follow the Sol round 1 rules below. The EPA branch skips INSERTs and spelling-only corrections. Keep the existing `BEFORE INSERT OR UPDATE OF …` binding, owner, `search_path = public, pg_temp` and owner-only EXECUTE. Use `SECURITY DEFINER` so the trigger can append to the private history as its owner. Product UPDATE permission still belongs to the calling user, and active staff have SELECT-only history access.
 2. **Label Review** (`commit_label_draft` → `_commit_label_draft_replay_impl_20261015`, latest body found by searching all migrations). Before writing anything, the commit is refused (exception, nothing written, no receipt stored as success) when either:
    - the label's EPA (the draft's proposed EPA if it proposes one, else `label_draft_targets.product_epa_registration` recorded at draft creation; a draft with neither is treated as mismatched) does not match the product's current EPA under the normalized rule, unless the draft itself is changing the EPA to the label's EPA (then the next rule applies); or
    - the draft both changes the product's EPA and would apply any label value (REI, PHI, the not-applicable flags, max/unit, signal word).
@@ -28,7 +28,7 @@ Direct admin update A→B clears all six values and the flags and an unchanged s
 
 ## Accepted limits (known-issues)
 
-Previews do not list values that will be cleared; the server cannot verify re-entered values came from the label; max coverage counts any non-null max; reprinted chemical reports fall back to current product REI/PHI; earlier corrections keep their values (follow-up review list); old open browser tabs during cutover.
+Previews do not list values that will be cleared. The server cannot verify where re-entered values came from. Max coverage counts any non-null max. Corrections before this migration have no interval history, so those reprints can fall back to current product REI/PHI. The review list for earlier corrections and old browser tabs at cutover remain accepted limits.
 
 ## Review round 1 settlement
 
@@ -53,3 +53,21 @@ Items 2–4 update the triggers, refusal rules, and proof expectations above.
 9. **Pins and text checks.** Postflight and workbook smoke pins use the exact LF function bodies. The migration text checks verify items 2–4 and record the lock and reservation-trigger dependencies for item 1.
 10. **Local proof.** Added the report fallback comparison, existing and partial override checks, an unsprayed line, same-save Product Detail values, workbook null clears, and a manual first-EPA draft. The report comparison is a release gate and is expected to fail until item 1 is implemented. Mason runs the Docker proof.
 11. **Scope.** The proof fixtures are disposable. The candidate performs no job-table writes while item 1 is blocked.
+
+## Sol round 1 settlement, HIGH resolution (A2)
+
+This resolves item 1. The insert-only history keeps the product ID after product deletion and stores the prior EPA spelling the same way KI-195 stores job EPA numbers. The existing trigger runs as its owner, with a fixed search path and owner-only execution. Active signed-in staff can read this public label information. Product update permissions still determine who can change an EPA number.
+
+When a printed job has a kept EPA, the first history row strictly after the EPA was recorded supplies both intervals if its EPA matches. A later return to the same EPA never changes that choice. Each explicit job-line value takes precedence, including zero. With no matching first row, the report uses the current product. A failed or incomplete history read stops the print. The optional Applicator Safety Sheet keeps its separately approved current-label source.
+
+The migration writes no job rows and creates no backfill. Apply it before deploying the report reader. Keep the history table on rollback so existing entries and the report reader remain available. The local proof checks completed and unsprayed jobs, a return to the original EPA, line overrides, spelling-only updates, and read and write access as signed-in staff.
+
+The lookup uses the time KI-195 stored the EPA, which may be later than the physical spray. A job recorded while a direct EPA correction is still uncommitted can keep the previous EPA after the correction's history timestamp, because KI-195's product lock permits non-key edits. That overlap can still fall back to current intervals. The local proof covers corrections made after the job's EPA record commits.
+
+## A2 review round settlement
+
+- Every real EPA change appends a prior-label row, including when both intervals are blank. The row also stores both not-applicable flags and the signal word. Spelling-only saves append nothing. An earlier blank label remains authoritative after a replacement label is filled in or corrected again.
+- The SQL and TypeScript readers pick the earliest correction strictly after the kept EPA timestamp, then compare the two EPA values with the trigger's whitespace, case and blank rules. A saved job-line interval takes precedence, including zero. The WPS notice also prints the historical signal word and the shared reader updates flags when the calling label map carries them.
+- The customer spray proof uses the same lookup. The existing read-only `get_job_proof_data` remains `SECURITY DEFINER` with its active admin or sales-rep gate and customer-specific field scope. It calls `_job_product_label_at_spray` as `postgres`. That helper runs with invoker rights and only `postgres` can execute it. Direct history reads require an active authenticated profile.
+- The correction notice omits products whose known kept EPA differs from the current product's normalized EPA. Crew job cards and the Field Application Invoice PHI warning retain live product values, as documented alongside the concurrent-correction and pre-migration limits in the [known-issues entry](../manual/known-issues.d/2026-12-04-epa-change-label-values-part2-limits.md).
+- The disposable proof adds blank-interval history, a legacy spelling corrected through the normal product guard, the customer proof result and active versus deactivated profile reads. Replaying the migration and running these cases remain required before apply.

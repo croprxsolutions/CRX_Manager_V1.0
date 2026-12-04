@@ -1,3 +1,5 @@
+import { normalizeEpaRegistration } from './epaRegistrationStatus';
+
 export type LabelField = 'rei_hours' | 'phi_days';
 
 export interface LabelCorrectionRow {
@@ -8,6 +10,7 @@ export interface LabelCorrectionRow {
 }
 
 export interface ProductLabelValues {
+  epa_registration: string | null;
   rei_hours: number | null;
   phi_days: number | null;
 }
@@ -24,7 +27,8 @@ const LABEL_FIELDS: LabelField[] = ['rei_hours', 'phi_days'];
 
 export function findLabelCorrections(
   rows: LabelCorrectionRow[],
-  labelsById: Map<string, ProductLabelValues>,
+  labelsById: ReadonlyMap<string, ProductLabelValues>,
+  keptEpaById: ReadonlyMap<string, string | null>,
 ): LabelCorrection[] {
   const corrections: LabelCorrection[] = [];
 
@@ -32,6 +36,8 @@ export function findLabelCorrections(
     if (!row.product_id) return;
     const product = labelsById.get(row.product_id);
     if (!product) return;
+    const keptEpa = keptEpaById.get(row.product_id);
+    if (keptEpa !== undefined && normalizeEpaRegistration(keptEpa) !== normalizeEpaRegistration(product.epa_registration)) return;
 
     for (const field of LABEL_FIELDS) {
       const productValue = product[field];

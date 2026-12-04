@@ -64,16 +64,22 @@ const PRODUCT_LABEL_ROWS = [
 ];
 
 /**
- * Wire mockFrom to answer the three reads the fetch makes:
+ * Wire mockFrom to answer the report's label and job reads:
  *  - jobs:     .select(...).eq('id', jobId).maybeSingle()  -> { data: jobRow }
  *  - products: .select(...).in('id', pids)                 -> { data: labelRows }
  *  - profile_public_view: only hit when applicator_id is set (not in these tests)
  *  - job_product_epa: .select(...).eq('job_id').in('product_id') -> { data: keptRows } (KI-195)
+ *  - product_label_value_history: ordered changes after known kept EPA rows
  */
-function wireSupabase(jobRow: unknown, labelRows: unknown, keptRows: unknown = []) {
+function wireSupabase(jobRow: unknown, labelRows: unknown, keptRows: unknown = [], historyRows: unknown[] = []) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'job_product_epa') {
       return { select: () => ({ eq: () => ({ in: () => Promise.resolve({ data: keptRows, error: null }) }) }) };
+    }
+    if (table === 'product_label_value_history') {
+      return { select: () => ({ or: () => ({ order: () => ({
+        order: async () => ({ data: historyRows, count: historyRows.length, error: null }),
+      }) }) }) };
     }
     if (table === 'jobs') {
       return {
@@ -180,33 +186,51 @@ describe('fetchChemicalApplicationReportData — billed-customer resolution', ()
 
 describe('fetchChemicalApplicationReportData — the EPA number the job kept (KI-195)', () => {
   const resolved = { complete: true, customers: [{ customer_name: 'Parity Test Farm', account_number: 'PTF-11' }] };
+  const keptAt = '2027-04-17T09:00:00+00:00';
+  const kept = { product_id: 'p1', epa_registration: '999-1', not_recorded: false, recorded_at: keptAt };
   const epaOf = async () => (await fetchChemicalApplicationReportData('job-1'))!.products[0].epa_registration;
 
   it('prints the kept number, not a corrected catalog number', async () => {
-    wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, [{ product_id: 'p1', epa_registration: '999-1', not_recorded: false }]);
+    wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, [kept]);
     mockResolveBilledCustomers.mockResolvedValue(resolved);
     expect(await epaOf()).toBe('999-1');
   });
 
   it('prints a dash for a product kept with no number, and Not recorded for a backfilled job', async () => {
     mockResolveBilledCustomers.mockResolvedValue(resolved);
-    wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, [{ product_id: 'p1', epa_registration: null, not_recorded: false }]);
+    wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, [{ ...kept, epa_registration: null }]);
     expect(await epaOf()).toBe('—');
-    wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, [{ product_id: 'p1', epa_registration: null, not_recorded: true }]);
+    wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, [{ ...kept, epa_registration: null, not_recorded: true }]);
     expect(await epaOf()).toBe('Not recorded');
   });
 
   it('the batch summaries (keptEpa: false) never read the kept numbers and keep the catalog number', async () => {
-    wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, [{ product_id: 'p1', epa_registration: '999-1', not_recorded: false }]);
+    wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, [kept]);
     mockResolveBilledCustomers.mockResolvedValue(resolved);
     const data = await fetchChemicalApplicationReportData('job-1', { keptEpa: false });
     expect(data!.products[0].epa_registration).toBe('123-45');
     expect(mockFrom.mock.calls.map((c) => c[0])).not.toContain('job_product_epa');
+    expect(mockFrom).not.toHaveBeenCalledWith('product_label_value_history');
   });
 
   it('prints the catalog number when the job kept none (not yet sprayed)', async () => {
     wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, []);
     mockResolveBilledCustomers.mockResolvedValue(resolved);
     expect(await epaOf()).toBe('123-45');
+    expect(mockFrom).not.toHaveBeenCalledWith('product_label_value_history');
+  });
+
+  it('uses each line override before matching history in the chemical report and applicator field sheet', async () => {
+    const row = { ...JOB_ROW, job_chemicals: [
+      JOB_ROW.job_chemicals[0],
+      { ...JOB_ROW.job_chemicals[0], rei_hours: 0, phi_days: 3, sort_order: 1 },
+      { ...JOB_ROW.job_chemicals[0], rei_hours: 8, sort_order: 2 },
+    ] };
+    wireSupabase(row, PRODUCT_LABEL_ROWS, [kept], [{ product_id: 'p1', epa_registration: '999-1', rei_hours: 24, phi_days: 7 }]);
+    mockResolveBilledCustomers.mockResolvedValue(resolved);
+    for (const fetch of [fetchChemicalApplicationReportData, fetchApplicatorSheetData]) {
+      const sheet = await fetch('job-1');
+      expect(sheet!.products.map((p) => [p.rei_hours, p.phi_days])).toEqual([[24, 7], [0, 3], [8, 7]]);
+    }
   });
 });

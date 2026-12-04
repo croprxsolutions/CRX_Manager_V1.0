@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,17 +15,26 @@ type Row = typeof row;
 // Stands in for JobDetail, which holds the dismissal while the Chemicals tab mounts and unmounts.
 function Notice({ mounted = true, ...props }: { rows: Row[]; canEdit: boolean; onApply: (next: Row[]) => void; mounted?: boolean }) {
   const [dismissed, setDismissed] = useState<string | null>(null);
-  return mounted ? <JobLabelCorrectionsNotice {...props} dismissedSignature={dismissed} onDismiss={setDismissed} /> : null;
+  return mounted ? <JobLabelCorrectionsNotice {...props} jobId="job-1" dismissedSignature={dismissed} onDismiss={setDismissed} /> : null;
+}
+
+function mockLabelQueries(products: { select: unknown; in: unknown }, keptEpa: string | null = null) {
+  const data = keptEpa === null ? [] : [{ product_id: row.product_id, epa_registration: keptEpa }];
+  const kept = { select: vi.fn(), eq: vi.fn(), in: vi.fn().mockResolvedValue({ data, count: data.length, error: null }) };
+  kept.select.mockReturnValue(kept);
+  kept.eq.mockReturnValue(kept);
+  mocks.from.mockImplementation((table: string) => table === 'products' ? products : kept);
+  return kept;
 }
 
 function returnLabels(rei_hours: number, error: { message: string } | null = null) {
   const query = { select: vi.fn(), in: vi.fn() };
   query.select.mockReturnValue(query);
   query.in.mockResolvedValue({
-    data: error ? null : [{ id: 'product-1', rei_hours, phi_days: 30 }],
+    data: error ? null : [{ id: 'product-1', epa_registration: '524-475', rei_hours, phi_days: 30 }],
     error,
   });
-  mocks.from.mockReturnValue(query);
+  mockLabelQueries(query);
   return query;
 }
 
@@ -43,8 +52,18 @@ describe('JobLabelCorrectionsNotice', () => {
     expect(screen.getByRole('button', { name: 'Update to current label' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Keep job values' })).toBeInTheDocument();
     expect(mocks.from).toHaveBeenCalledWith('products');
-    expect(query.select).toHaveBeenCalledWith('id, rei_hours, phi_days');
+    expect(query.select).toHaveBeenCalledWith('id, epa_registration, rei_hours, phi_days');
     expect(query.in).toHaveBeenCalledWith('id', ['product-1']);
+  });
+
+  it('suppresses the update when the saved job kept a different EPA', async () => {
+    const kept = mockLabelQueries(returnLabels(24), '100-497-37686');
+    await act(async () => { render(<Notice rows={[row]} canEdit onApply={vi.fn()} />); });
+
+    expect(kept.eq).toHaveBeenCalledWith('job_id', 'job-1');
+    expect(kept.eq).toHaveBeenCalledWith('not_recorded', false);
+    expect(kept.in).toHaveBeenCalledWith('product_id', ['product-1']);
+    expect(screen.queryByRole('button', { name: 'Update to current label' })).not.toBeInTheDocument();
   });
 
   it('updates only the form row and asks the user to save', async () => {
@@ -67,7 +86,7 @@ describe('JobLabelCorrectionsNotice', () => {
 
     view.rerender(<Notice rows={[{ ...row, rei_hours: '10' }]} canEdit onApply={onApply} />);
     expect(screen.getByText('Atrazine 4L — REI: 10 hr → 24 hr')).toBeInTheDocument();
-    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.from).toHaveBeenCalledTimes(2);
   });
 
   it('Keep job values survives leaving and returning to the Chemicals tab', async () => {
@@ -77,7 +96,7 @@ describe('JobLabelCorrectionsNotice', () => {
 
     view.rerender(<Notice rows={[row]} canEdit onApply={vi.fn()} mounted={false} />);
     view.rerender(<Notice rows={[row]} canEdit onApply={vi.fn()} />);
-    await waitFor(() => expect(mocks.from).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.from).toHaveBeenCalledTimes(4));
     expect(screen.queryByRole('heading', { name: "Some lines differ from the product's current label" })).not.toBeInTheDocument();
   });
 
@@ -85,10 +104,10 @@ describe('JobLabelCorrectionsNotice', () => {
     const query = { select: vi.fn(), in: vi.fn() };
     query.select.mockReturnValue(query);
     query.in.mockImplementation(async (_col: string, ids: string[]) => ({
-      data: ids.map((id) => ({ id, rei_hours: 24, phi_days: 30 })),
+      data: ids.map((id) => ({ id, epa_registration: '524-475', rei_hours: 24, phi_days: 30 })),
       error: null,
     }));
-    mocks.from.mockReturnValue(query);
+    mockLabelQueries(query);
     const view = render(<Notice rows={[row]} canEdit onApply={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Keep job values' }));
 
@@ -99,7 +118,7 @@ describe('JobLabelCorrectionsNotice', () => {
   it('blank job value shows nothing', async () => {
     returnLabels(12);
     const view = render(<Notice rows={[{ ...row, phi_days: ' ' }]} canEdit onApply={vi.fn()} />);
-    await waitFor(() => expect(mocks.from).toHaveBeenCalledOnce());
+    await waitFor(() => expect(mocks.from).toHaveBeenCalledWith('job_product_epa'));
     expect(view.container).toBeEmptyDOMElement();
   });
 
@@ -116,11 +135,11 @@ describe('JobLabelCorrectionsNotice', () => {
     await screen.findByRole('heading', { name: "Some lines differ from the product's current label" });
 
     view.rerender(<Notice rows={[{ ...row, rei_hours: '10' }]} canEdit onApply={onApply} />);
-    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.from).toHaveBeenCalledTimes(2);
 
     view.rerender(<Notice rows={[{ ...row, product_id: 'product-2' }]} canEdit onApply={onApply} />);
     await waitFor(() => expect(query.in).toHaveBeenCalledWith('id', ['product-2']));
-    expect(mocks.from).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(mocks.from).toHaveBeenCalledTimes(4));
   });
 
   it('does not query or render when the job cannot be edited', () => {

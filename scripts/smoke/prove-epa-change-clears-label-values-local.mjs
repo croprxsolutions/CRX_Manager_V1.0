@@ -43,6 +43,7 @@ assert.equal(candidates.length, 1, 'Expected one EPA label-values candidate migr
 const [candidate] = candidates;
 const A = '524-475';
 const B = '100-497-37686';
+const legacyA = '524 - 475';
 const parent = id('e208');
 const message = /save the new EPA number first, then review a fresh draft from that label/;
 const stored = { rei_hours: 12, phi_days: 7, max_label_rate: 2, max_label_rate_unit: 'pt',
@@ -97,7 +98,7 @@ const commit = (draft, key, decision = 'accepted', edited = '', forceOverwrite =
   p_draft_id => '${draft}', p_decision => '${decision}', p_force_overwrite => ${forceOverwrite},
   p_idempotency_key => ${literal(key)}${edited});`;
 
-function checkReportHistory(product) {
+function checkReportHistory(product, blankProduct) {
   const customer = id('e209');
   const completed = id('e210');
   const scheduled = id('e211');
@@ -112,29 +113,85 @@ function checkReportHistory(product) {
     VALUES ('${completed}', '${product}', 0, 'Gal', 0, true, 0, NULL, NULL),
            ('${completed}', '${product}', 0, 'Gal', 0, true, 1, 0, 3),
            ('${completed}', '${product}', 0, 'Gal', 0, true, 2, 8, NULL),
+           ('${completed}', '${blankProduct}', 0, 'Gal', 0, true, 3, NULL, NULL),
            ('${scheduled}', '${product}', 0, 'Gal', 0, true, 0, NULL, NULL);
     COMMIT;`);
   assert.equal(scalar(`SELECT count(*) FROM public.job_epa_sprayed WHERE job_id = '${completed}';`), '1');
   assert.equal(scalar(`SELECT count(*) FROM public.job_epa_sprayed WHERE job_id = '${scheduled}';`), '0');
+  assert.equal(admin(`SELECT epa_registration FROM public.job_product_epa
+    WHERE job_id = '${completed}' AND product_id = '${product}' AND NOT not_recorded;`), legacyA);
+  assert.equal(admin(`SELECT count(*) FROM public.job_product_epa WHERE job_id = '${scheduled}';`), '0');
 
-  const lines = (job) => JSON.parse(admin(`SELECT jsonb_agg(
+  // Mirror the report's one first change per kept product, then apply line overrides independently.
+  const epaKey = (column) => `NULLIF(upper(regexp_replace(COALESCE(${column}, ''), '\\s', '', 'g')), '')`;
+  const lines = (job, pid = product) => JSON.parse(admin(`SELECT jsonb_agg(
       jsonb_build_object('overrideRei', c.rei_hours, 'overridePhi', c.phi_days,
-                         'labelRei', p.rei_hours, 'labelPhi', p.phi_days) ORDER BY c.sort_order)
+                         'labelRei', CASE WHEN h.id IS NOT NULL THEN h.rei_hours ELSE p.rei_hours END,
+                         'labelPhi', CASE WHEN h.id IS NOT NULL THEN h.phi_days ELSE p.phi_days END,
+                         'signalWord', CASE WHEN h.id IS NOT NULL THEN h.signal_word ELSE p.signal_word END) ORDER BY c.sort_order)
     FROM public.job_chemicals c JOIN public.products p ON p.id = c.product_id
-    WHERE c.job_id = '${job}' AND c.product_id = '${product}';`));
-  // Use the Chemical Application Report's per-field fallback for the signed-in office reader.
+    LEFT JOIN public.job_product_epa k ON k.job_id = c.job_id AND k.product_id = c.product_id AND NOT k.not_recorded
+    LEFT JOIN LATERAL (
+      SELECT id, epa_registration, rei_hours, phi_days, signal_word FROM public.product_label_value_history
+      WHERE product_id = k.product_id AND recorded_at > k.recorded_at ORDER BY recorded_at, id LIMIT 1
+    ) h ON ${epaKey('h.epa_registration')} IS NOT DISTINCT FROM ${epaKey('k.epa_registration')}
+    WHERE c.job_id = '${job}' AND c.product_id = '${pid}';`));
   const report = (rows) => rows.map((c) => [c.overrideRei ?? c.labelRei ?? null, c.overridePhi ?? c.labelPhi ?? null]);
   const overrides = (rows) => rows.map((c) => [c.overrideRei, c.overridePhi]);
+  const historyRows = (uid) => as(uid, `SELECT COALESCE(jsonb_agg(jsonb_build_array(epa_registration, rei_hours, phi_days)
+    ORDER BY recorded_at, id), '[]'::jsonb) FROM public.product_label_value_history WHERE product_id = '${product}';`);
+  const proofSql = `SELECT public.get_job_proof_data('${completed}', '${customer}');`;
+  const proofValues = () => JSON.parse(admin(proofSql)).products.map((p) => [p.rei_hours, p.phi_days, p.signal_word]);
   const before = lines(completed);
   assert.deepEqual(overrides(before), [[null, null], [0, 3], [8, null]]);
   assert.deepEqual(report(before), [[12, 7], [0, 3], [8, 7]]);
 
+  update(product, `epa_registration = '${A}'`);
+  checkProduct(product, A, stored);
+  const spellingHistory = historyRows(USERS.admin);
+  assert.equal(spellingHistory.status, 0, output(spellingHistory));
+  assert.deepEqual(JSON.parse(lastLine(spellingHistory)), []);
+
   update(product, `epa_registration = '${B}'`);
   checkProduct(product, B, empty);
-  const completedAfter = lines(completed);
-  assert.deepEqual({ report: report(completedAfter), completed: overrides(completedAfter), scheduled: overrides(lines(scheduled)) },
-    { report: report(before), completed: [[12, 7], [0, 3], [8, 7]], scheduled: [[null, null]] },
-    'EPA correction must preserve the completed report, keep overrides and leave unsprayed lines alone');
+  assert.deepEqual(report(lines(completed)), report(before), 'legacy spelling still matches the first real change');
+  assert.deepEqual(report(lines(scheduled)), [[null, null]]);
+  assert.deepEqual(overrides(lines(scheduled)), [[null, null]]);
+
+  update(product, "rei_hours = 24, phi_days = 14, signal_word = 'Warning'");
+  update(blankProduct, `epa_registration = '${B}'`);
+  update(blankProduct, "rei_hours = 24, phi_days = 14, signal_word = 'Warning'");
+  assert.deepEqual(report(lines(completed, blankProduct)), [[null, null]], 'blank A intervals stay blank after B is filled');
+  assert.equal(lines(completed, blankProduct)[0].signalWord, 'Caution');
+  const expectedProof = [[12, 7, 'Caution'], [0, 3, 'Caution'], [8, 7, 'Caution'], [null, null, 'Caution']];
+  assert.deepEqual(proofValues(), expectedProof);
+  refused(USERS.applicator, proofSql, /INSUFFICIENT_ROLE/);
+  refused(USERS.rep, `SELECT * FROM public._job_product_label_at_spray('${completed}', '${product}');`, /permission denied for function/);
+  update(blankProduct, "epa_registration = '1-2', rei_hours = 48, phi_days = 21, signal_word = 'Danger'");
+  assert.deepEqual(proofValues(), expectedProof, 'the first change remains authoritative after B changes again');
+  update(product, `epa_registration = '${A}'`);
+  update(product, 'rei_hours = 48, phi_days = 21');
+  assert.deepEqual(report(lines(completed)), report(before), 'A -> B -> A uses the first A intervals');
+  assert.deepEqual(report(lines(scheduled)), [[48, 21]], 'unsprayed report uses the current product');
+  update(product, `epa_registration = '${B}'`);
+  assert.deepEqual(report(lines(completed)), report(before), 'a later matching A row cannot replace the first A row');
+  assert.deepEqual(overrides(lines(completed)), overrides(before));
+
+  const repHistory = historyRows(USERS.rep);
+  assert.equal(repHistory.status, 0, output(repHistory));
+  assert.deepEqual(JSON.parse(lastLine(repHistory)), [[A, 12, 7], [B, 24, 14], [A, 48, 21]]);
+  const insert = `INSERT INTO public.product_label_value_history (product_id, rei_hours) VALUES ('${product}', 99);`;
+  const denied = /permission denied for table product_label_value_history/i;
+  refused(USERS.rep, insert, denied);
+  refused(USERS.rep, `UPDATE public.product_label_value_history SET rei_hours = 99 WHERE product_id = '${product}';`, denied);
+  refused(USERS.rep, `DELETE FROM public.product_label_value_history WHERE product_id = '${product}';`, denied);
+  refused(USERS.admin, insert, denied);
+  assert.equal(lastLine(historyRows(USERS.rep)), lastLine(repHistory));
+  psql(`BEGIN; ${claims(USERS.admin)} UPDATE public.profiles SET is_active = false WHERE id = '${USERS.rep}'; COMMIT;`);
+  const inactiveHistory = historyRows(USERS.rep);
+  assert.equal(inactiveHistory.status, 0, output(inactiveHistory));
+  assert.deepEqual(JSON.parse(lastLine(inactiveHistory)), []);
+  refused(USERS.rep, proofSql, /INSUFFICIENT_ROLE/);
 }
 
 function checkLabelHistory(product, before, expected) {
@@ -178,13 +235,13 @@ try {
   const productIds = JSON.parse(admin(`WITH inserted AS (INSERT INTO public.products (
       product_name, sku, product_form, inventory_unit, category, epa_registration,
       is_active, rei_hours, phi_days, max_label_rate, max_label_rate_unit, rei_not_applicable, phi_not_applicable, signal_word
-    ) VALUES ${[A, A, A, A, A, A, B, A, A].map((epa, index) => {
-      const intervals = index === 1 ? "NULL, NULL, 2, 'pt', true, true" : "12, 7, 2, 'pt', false, false";
+    ) VALUES ${[A, A, A, A, A, A, B, A, A, A].map((epa, index) => {
+      const intervals = index === 1 || index === 9 ? "NULL, NULL, 2, 'pt', true, true" : "12, 7, 2, 'pt', false, false";
       return `('[EPA PROOF] Product ${index}', 'EPA-PROOF-${index}', 'liquid', 'Gal', 'Herbicide',
         '${epa}', true, ${intervals}, 'Caution')`;
     }).join(', ')} RETURNING id, sku) SELECT jsonb_agg(id ORDER BY sku) FROM inserted;`));
-  assert.equal(productIds.length, 9);
-  const [direct, flags, spelling, setup, draftProduct, changedSize, sameSize, detail, history] = productIds;
+  assert.equal(productIds.length, 10);
+  const [direct, flags, spelling, setup, draftProduct, changedSize, sameSize, detail, history, blankHistory] = productIds;
   const storedFlags = { ...stored, rei_hours: null, phi_days: null, rei_not_applicable: true, phi_not_applicable: true };
   checkProduct(direct, A, stored);
   checkProduct(flags, A, storedFlags);
@@ -208,6 +265,9 @@ try {
 
   update(flags, `epa_registration = '${B}', rei_hours = 99, signal_word = 'Warning'`);
   checkProduct(flags, B, { ...empty, rei_hours: 99, signal_word: 'Warning' });
+  assert.deepEqual(JSON.parse(admin(`SELECT jsonb_agg(jsonb_build_array(epa_registration, rei_hours, phi_days,
+    rei_not_applicable, phi_not_applicable, signal_word)) FROM public.product_label_value_history WHERE product_id = '${flags}';`)),
+  [[A, null, null, true, true, 'Caution']]);
   update(detail, `epa_registration = '${B}', rei_hours = 24`);
   checkProduct(detail, B, { ...empty, rei_hours: 24 });
   update(detail, `epa_registration = '${A}', phi_not_applicable = true, max_label_rate = 3, max_label_rate_unit = 'qt'`);
@@ -222,9 +282,10 @@ try {
 
   // Seed legacy formatting. The actual spelling correction is a normal admin save.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.products SET epa_registration = ' 524 - 475 ' WHERE id = '${spelling}'; COMMIT;`);
+    UPDATE public.products SET epa_registration = ' ${legacyA} ' WHERE id IN ('${spelling}', '${history}'); COMMIT;`);
   update(spelling, `epa_registration = '${A}'`);
   checkProduct(spelling, A, stored);
+  assert.equal(admin(`SELECT count(*) FROM public.product_label_value_history WHERE product_id = '${spelling}';`), '0');
   update(spelling, 'epa_registration = NULL');
   checkProduct(spelling, null, empty);
   console.log('[EPA] Admin direct edits, sales-rep denial, insert, coverage and product history passed.');
@@ -336,8 +397,8 @@ try {
   checkProduct(draftProduct, B, empty);
   console.log('[EPA] Label Review stale, mixed, skipped, EPA-only, first EPA, fresh, same-EPA, unidentified, empty, replay and admin history cases passed.');
 
-  checkReportHistory(history);
-  console.log('[EPA] Completed report intervals, entered overrides and unsprayed lines passed.');
+  checkReportHistory(history, blankHistory);
+  console.log('[EPA] Completed report and customer proof across EPA corrections, blank intervals, overrides, unsprayed reports, spelling changes and history grants passed.');
 } finally {
   removeContainer();
 }

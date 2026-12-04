@@ -1,7 +1,8 @@
 -- #2952 part 2: clear prior-label values when a product changes EPA identity.
 -- Written 2026-12-04. STATUS: NOT APPLIED (local candidate). See its migration record for apply status.
 -- Order: after Product Detail #3074 and #2952 part 1 are deployed.
--- Rollback: re-emit the three predecessor bodies referenced below in a reviewed migration.
+-- Rollback: re-emit the four predecessor bodies referenced below in a reviewed migration.
+-- Keep product_label_value_history and its read access for existing report readers.
 -- Values cleared by later product edits are not restored by rolling back the functions.
 
 SET LOCAL lock_timeout = '5s';
@@ -18,30 +19,86 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.epa_label_values_tx) IS DISTINCT FROM pg_current_xact_id() THEN
     RAISE EXCEPTION 'EPA_LABEL_VALUES_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
+  IF to_regprocedure('public._epa_norm(text)') IS NULL
+     OR to_regprocedure('public._normalize_epa_registration(text)') IS NULL
+     OR to_regclass('public.job_product_epa') IS NULL THEN
+    RAISE EXCEPTION 'EPA_LABEL_VALUES_PREFLIGHT: KI-195 kept EPA history is required';
+  END IF;
 
   -- The trigger is from 20270303130000. The label and workbook bodies were renamed in
   -- 20261114200000 and 20261107130000, respectively, with their original bodies intact.
   FOR v_expected IN SELECT * FROM (VALUES
     ('public.clear_product_interval_not_applicable()', '7158794eb32704271257d42cd61b28d6'),
     ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', 'dee9e34de43295efc9b7aa1bf6a8d809'),
-    ('public._apply_product_setup_update(jsonb,uuid,text)', '9c1385aa3c9ce2c40f48415195db79b5')
+    ('public._apply_product_setup_update(jsonb,uuid,text)', '9c1385aa3c9ce2c40f48415195db79b5'),
+    ('public.get_job_proof_data(uuid,uuid)', '4cd0d1e134bef72ed51db34577629c2a') -- 20270225193000
   ) AS expected(signature, body_md5) LOOP
     IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
          WHERE oid = to_regprocedure(v_expected.signature)) IS DISTINCT FROM v_expected.body_md5 THEN
       RAISE EXCEPTION 'EPA_LABEL_VALUES_PREFLIGHT: predecessor body changed for %', v_expected.signature;
     END IF;
   END LOOP;
+  IF (SELECT count(*) FROM pg_proc
+       WHERE pronamespace = 'public'::regnamespace AND proname = 'get_job_proof_data') <> 1
+     OR NOT EXISTS (
+       SELECT 1 FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure
+         AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 's'
+         AND p.proconfig = ARRAY['search_path=public, extensions, pg_temp']
+     ) THEN
+    RAISE EXCEPTION 'EPA_LABEL_VALUES_PREFLIGHT: get_job_proof_data attributes changed';
+  END IF;
 END;
 $preflight$;
 
+CREATE TABLE public.product_label_value_history (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id uuid NOT NULL, -- No foreign key: deleting a product must preserve its label history.
+  epa_registration text,
+  rei_hours integer,
+  phi_days integer,
+  rei_not_applicable boolean NOT NULL DEFAULT false,
+  phi_not_applicable boolean NOT NULL DEFAULT false,
+  signal_word text,
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX product_label_value_history_product_recorded_idx
+  ON public.product_label_value_history (product_id, recorded_at);
+COMMENT ON TABLE public.product_label_value_history IS
+  'Insert-only prior label values captured when a product changes EPA identity, for reprinting sprayed jobs.';
+ALTER TABLE public.product_label_value_history ENABLE ROW LEVEL SECURITY;
+-- These are public product label values, with no job, customer or pricing data.
+CREATE POLICY product_label_value_history_select ON public.product_label_value_history
+  FOR SELECT TO authenticated USING ((SELECT public.is_active_profile()));
+
+-- Strip inherited default grants, including grants to reporting roles, as in KI-195.
+DO $strip_grants$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN SELECT DISTINCT c.relname, CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(g.rolname) END AS who
+             FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+             LEFT JOIN pg_roles g ON g.oid = a.grantee
+            WHERE c.oid = 'public.product_label_value_history'::regclass
+              AND a.grantee <> c.relowner LOOP
+    EXECUTE format('REVOKE ALL ON public.%I FROM %s', r.relname, r.who);
+  END LOOP;
+END
+$strip_grants$;
+GRANT SELECT ON public.product_label_value_history TO authenticated;
+
 -- CREATE OR REPLACE retains each function owner and EXECUTE grants.
 
+-- The trigger owner can append history while product updates remain subject to the caller's permissions.
 CREATE OR REPLACE FUNCTION public.clear_product_interval_not_applicable() RETURNS trigger
-LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $function$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
 BEGIN
-  -- Same spelling rule as _normalize_epa_registration, inlined: this runs as the saving user, who may not call it.
+  -- Preserve the existing product identity comparison. Store the EPA spelling that KI-195 keeps on jobs.
   IF TG_OP = 'UPDATE' AND NULLIF(upper(regexp_replace(COALESCE(NEW.epa_registration, ''), '\s', '', 'g')), '')
        IS DISTINCT FROM NULLIF(upper(regexp_replace(COALESCE(OLD.epa_registration, ''), '\s', '', 'g')), '') THEN
+    INSERT INTO public.product_label_value_history
+      (product_id, epa_registration, rei_hours, phi_days, rei_not_applicable, phi_not_applicable, signal_word)
+    VALUES (OLD.id, public._epa_norm(OLD.epa_registration), OLD.rei_hours, OLD.phi_days,
+            OLD.rei_not_applicable, OLD.phi_not_applicable, OLD.signal_word);
     IF NEW.rei_hours IS NOT DISTINCT FROM OLD.rei_hours THEN NEW.rei_hours := NULL; END IF;
     IF NEW.phi_days IS NOT DISTINCT FROM OLD.phi_days THEN NEW.phi_days := NULL; END IF;
     IF NEW.max_label_rate IS NOT DISTINCT FROM OLD.max_label_rate THEN NEW.max_label_rate := NULL; END IF;
@@ -500,12 +557,214 @@ BEGIN
 END;
 $function$;
 
+-- The proof RPC has already checked the active office role and job before this private read.
+-- It calls as postgres, so the helper needs no SECURITY DEFINER of its own.
+CREATE FUNCTION public._job_product_label_at_spray(p_job_id uuid, p_product_id uuid)
+RETURNS TABLE (history_id uuid, rei_hours integer, phi_days integer, signal_word text)
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS $function$
+  SELECT h.id, h.rei_hours, h.phi_days, h.signal_word
+  FROM public.job_product_epa k
+  JOIN LATERAL (
+    SELECT history.id, history.epa_registration, history.rei_hours, history.phi_days, history.signal_word
+    FROM public.product_label_value_history history
+    WHERE history.product_id = k.product_id AND history.recorded_at > k.recorded_at
+    ORDER BY history.recorded_at, history.id
+    LIMIT 1
+  ) h ON public._normalize_epa_registration(h.epa_registration)
+         IS NOT DISTINCT FROM public._normalize_epa_registration(k.epa_registration)
+  WHERE k.job_id = p_job_id AND k.product_id = p_product_id AND NOT k.not_recorded;
+$function$;
+ALTER FUNCTION public._job_product_label_at_spray(uuid, uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._job_product_label_at_spray(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+
+CREATE OR REPLACE FUNCTION public.get_job_proof_data(
+  p_job_id      uuid,
+  p_customer_id uuid DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions, pg_temp
+AS $$
+DECLARE
+  v_actor               uuid;
+  v_role                text;
+  v_primary_customer_id uuid;
+  v_job                 record;
+  v_season              int;
+  v_fields              jsonb := '[]'::jsonb;
+  v_products            jsonb := '[]'::jsonb;
+  v_weather             jsonb := NULL;
+  v_result              jsonb;
+BEGIN
+  -- Role gate (office sending tool — admin/sales_rep). First executable statement.
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  SELECT role INTO v_role FROM profiles WHERE id = v_actor AND is_active = true;
+  IF v_role IS NULL OR v_role NOT IN ('admin', 'sales_rep') THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales_rep required';
+  END IF;
+
+  -- Job header + applicator display name. Validates the job exists.
+  SELECT j.id, j.job_number, j.status, j.job_date, j.season, j.customer_id, j.applicator_id,
+         pr.full_name AS applicator_name
+  INTO v_job
+  FROM jobs j
+  LEFT JOIN profiles pr ON pr.id = j.applicator_id
+  WHERE j.id = p_job_id AND j.deleted_at IS NULL;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'JOB_NOT_FOUND: job % does not exist', p_job_id;
+  END IF;
+  v_season := v_job.season;
+  v_primary_customer_id := v_job.customer_id;
+
+  -- ── Resolve each job field to its OWNING customer (same precedence as the recipient
+  -- resolver / get_job_billed_customers): explicit job_field_shares, else
+  -- field_billing_defaults, else the job's primary customer. One row per (field) with the
+  -- resolved customer_id, so we can filter to p_customer_id when scoping a recipient's proof.
+  -- ── Per-field APPLIED acres come from job_applied_record_fields (the real sprayed acres,
+  -- the §2/§5 source) joined via job_applied_records; fall back to the field's effective
+  -- acres (override > measured > total) only when no applied record treated that field.
+  SELECT COALESCE(jsonb_agg(fr ORDER BY (fr->>'sort_order')::int NULLS LAST, fr->>'field_name'), '[]'::jsonb)
+  INTO v_fields
+  FROM (
+    SELECT jsonb_build_object(
+      'field_id',         f.id,
+      'field_name',       f.field_name,
+      'county',           f.county,
+      'state',            f.state,
+      'acres',            CASE
+                            WHEN applied.applied_acres IS NOT NULL
+                              THEN GREATEST(applied.applied_acres, 0)
+                            ELSE GREATEST(COALESCE(f.override_acres, f.measured_acres, f.total_acres, 0), 0)
+                          END,
+      'acres_source',     CASE
+                            WHEN applied.applied_acres IS NOT NULL THEN 'applied'
+                            WHEN f.override_acres IS NOT NULL THEN 'override'
+                            WHEN f.measured_acres IS NOT NULL THEN 'measured'
+                            WHEN f.total_acres   IS NOT NULL THEN 'total'
+                            ELSE NULL END,
+      'centroid_geojson', ST_AsGeoJSON(f.centroid)::text,
+      'boundary_geojson', ST_AsGeoJSON(COALESCE(f.boundary_geom, f.boundary::geometry))::text,
+      'harvest_date',     (
+                            SELECT to_char(fch.harvest_date, 'YYYY-MM-DD')
+                            FROM field_crop_history fch
+                            WHERE fch.field_id = f.id
+                              AND (v_season IS NULL OR fch.season = v_season)
+                              AND fch.harvest_date IS NOT NULL
+                            ORDER BY fch.season DESC NULLS LAST, fch.harvest_date DESC
+                            LIMIT 1
+                          ),
+      'sort_order',       jf.sort_order
+    ) AS fr
+    FROM job_fields jf
+    JOIN fields f ON f.id = jf.field_id
+    -- the real sprayed acres for this field on this job (NULL when none recorded)
+    LEFT JOIN LATERAL (
+      SELECT SUM(rf.applied_acres) AS applied_acres
+      FROM job_applied_records r
+      JOIN job_applied_record_fields rf
+        ON rf.application_record_id = r.id AND rf.field_id = f.id
+      WHERE r.job_id = p_job_id AND rf.applied_acres IS NOT NULL
+      HAVING SUM(rf.applied_acres) > 0
+    ) applied ON true
+    WHERE jf.job_id = p_job_id
+      -- Scope to a recipient (P1 leak fix), but a field SHARED across MULTIPLE customers must
+      -- appear for EACH of its billed customers (not collapse to one owner). Include field f for
+      -- p_customer_id when: whole-job preview (NULL); OR p_customer_id holds an explicit share of f;
+      -- OR f has NO explicit shares and p_customer_id is f's billing-default; OR f has neither and
+      -- p_customer_id is the job's primary customer. A customer with NO claim to f never sees it.
+      AND (
+        p_customer_id IS NULL
+        OR EXISTS (
+             SELECT 1 FROM job_field_shares jfs
+             WHERE jfs.job_id = p_job_id AND jfs.field_id = f.id AND jfs.customer_id = p_customer_id
+           )
+        OR (
+          NOT EXISTS (SELECT 1 FROM job_field_shares jfs2 WHERE jfs2.job_id = p_job_id AND jfs2.field_id = f.id)
+          AND (
+            EXISTS (SELECT 1 FROM field_billing_defaults fbd WHERE fbd.field_id = f.id AND fbd.customer_id = p_customer_id)
+            OR (
+              NOT EXISTS (SELECT 1 FROM field_billing_defaults fbd2 WHERE fbd2.field_id = f.id)
+              AND p_customer_id = v_primary_customer_id
+            )
+          )
+        )
+      )
+  ) s;
+
+  -- ── Products applied (job-wide — the same tank mix went on every field). REI/PHI prefer
+  -- job-line values, then the sprayed label if found, then the current product. A history row
+  -- can hold blank intervals. The EPA number continues to come from KI-195.
+  SELECT COALESCE(jsonb_agg(pr ORDER BY (pr->>'sort_order')::int NULLS LAST, pr->>'product_name'), '[]'::jsonb)
+  INTO v_products
+  FROM (
+    SELECT jsonb_build_object(
+      'product_name',     p.product_name,
+      'rate_per_acre',    jc.rate_per_acre,
+      'rate_unit',        jc.rate_unit,
+      'rei_hours',        COALESCE(jc.rei_hours, CASE WHEN h.history_id IS NOT NULL THEN h.rei_hours ELSE p.rei_hours END),
+      'phi_days',         COALESCE(jc.phi_days, CASE WHEN h.history_id IS NOT NULL THEN h.phi_days ELSE p.phi_days END),
+      'signal_word',      CASE WHEN h.history_id IS NOT NULL THEN h.signal_word ELSE p.signal_word END,
+      -- KI-195: the number the job kept for this product (NULL kept too), else the catalog's.
+      'epa_registration', CASE WHEN k.job_id IS NULL THEN _epa_norm(p.epa_registration) ELSE k.epa_registration END,
+      'epa_kept',         k.job_id IS NOT NULL,
+      'epa_not_recorded', COALESCE(k.not_recorded, false),
+      'sort_order',       jc.sort_order
+    ) AS pr
+    FROM job_chemicals jc
+    JOIN products p ON p.id = jc.product_id
+    LEFT JOIN job_product_epa k ON k.job_id = jc.job_id AND k.product_id = jc.product_id
+    LEFT JOIN LATERAL public._job_product_label_at_spray(jc.job_id, jc.product_id) h ON true
+    WHERE jc.job_id = p_job_id
+  ) s;
+
+  -- ── Weather at application (job-wide). Graceful NULL when not captured. Unchanged.
+  SELECT jsonb_build_object(
+           'temperature',    ja.temperature,
+           'wind_speed',     ja.wind_speed,
+           'wind_direction', ja.wind_direction,
+           'humidity',       ja.humidity,
+           'actual_start',   ja.actual_start_time,
+           'actual_end',     ja.actual_end_time
+         )
+  INTO v_weather
+  FROM job_applied_info ja
+  WHERE ja.job_id = p_job_id
+    AND (ja.temperature IS NOT NULL
+         OR ja.wind_speed IS NOT NULL
+         OR ja.wind_direction IS NOT NULL
+         OR ja.humidity IS NOT NULL)
+  ORDER BY ja.updated_at DESC NULLS LAST, ja.created_at DESC
+  LIMIT 1;
+
+  v_result := jsonb_build_object(
+    'job_id',           v_job.id,
+    'job_number',       v_job.job_number,
+    'status',           v_job.status,
+    'application_date', to_char(v_job.job_date, 'YYYY-MM-DD'),
+    'applicator_name',  v_job.applicator_name,
+    'scoped_customer_id', p_customer_id,   -- echoes the scope (NULL = whole job)
+    'fields',           v_fields,
+    'products',         v_products,
+    'weather',          v_weather
+  );
+
+  RETURN v_result;
+END;
+$$;
+
+-- caller-analysis: get_job_proof_data :: grants unchanged from 20270225193000; its only callers (FieldApplicationInvoice.tsx preview and per-recipient send) run as authenticated admin/sales_rep and keep EXECUTE
+REVOKE EXECUTE ON FUNCTION public.get_job_proof_data(uuid, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_job_proof_data(uuid, uuid) TO authenticated, service_role;
+
 DO $postflight$
 DECLARE
   v_expected record;
 BEGIN
   FOR v_expected IN SELECT * FROM (VALUES
-    ('public.clear_product_interval_not_applicable()', '80d199b6e576b9cc79b0184463fac4b1', false, 'trigger'::regtype),
+    ('public.clear_product_interval_not_applicable()', 'a5f709929a6fee7c8ddef981ee709a4b', true, 'trigger'::regtype),
     ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', '0e9d89beddd80f98a9d83c7f07285c61', true, 'jsonb'::regtype),
     ('public._apply_product_setup_update(jsonb,uuid,text)', '4319d1b69317e6891eb09975e98a573f', true, 'jsonb'::regtype)
   ) AS expected(signature, body_md5, security_definer, result_type) LOOP
@@ -522,6 +781,36 @@ BEGIN
       RAISE EXCEPTION 'EPA_LABEL_VALUES_POSTFLIGHT: body or attributes changed for %', v_expected.signature;
     END IF;
   END LOOP;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_proc p WHERE p.oid = 'public._job_product_label_at_spray(uuid,uuid)'::regprocedure
+      AND md5(replace(p.prosrc, chr(13), '')) = '1228df6486fd3154db479e619564d343'
+      AND p.proowner = 'postgres'::regrole AND NOT p.prosecdef AND p.provolatile = 's' AND p.proretset
+      AND p.proconfig = ARRAY['search_path=public, pg_temp']
+      AND p.proacl = ARRAY['postgres=X/postgres']::aclitem[]
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure
+      AND md5(replace(p.prosrc, chr(13), '')) = '5f5312715ba37d961b5d516b1b4f3a5f'
+      AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 's' AND p.prorettype = 'jsonb'::regtype
+      AND p.proconfig = ARRAY['search_path=public, extensions, pg_temp']
+  ) OR has_function_privilege('anon', 'public.get_job_proof_data(uuid,uuid)', 'EXECUTE')
+    OR NOT has_function_privilege('authenticated', 'public.get_job_proof_data(uuid,uuid)', 'EXECUTE')
+    OR NOT has_function_privilege('service_role', 'public.get_job_proof_data(uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'EPA_LABEL_VALUES_POSTFLIGHT: proof or private history reader body, attributes or grants changed';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_class c
+     WHERE c.oid = 'public.product_label_value_history'::regclass
+       AND c.relowner = 'postgres'::regrole AND c.relrowsecurity
+  ) OR EXISTS (
+    SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+     WHERE c.oid = 'public.product_label_value_history'::regclass
+       AND a.grantee <> c.relowner
+       AND NOT (a.grantee = 'authenticated'::regrole AND a.privilege_type = 'SELECT' AND NOT a.is_grantable)
+  ) OR NOT has_table_privilege('authenticated', 'public.product_label_value_history', 'SELECT') THEN
+    RAISE EXCEPTION 'EPA_LABEL_VALUES_POSTFLIGHT: history must have RLS and only the authenticated read grant';
+  END IF;
 
   IF NOT EXISTS (
     SELECT 1 FROM pg_trigger t

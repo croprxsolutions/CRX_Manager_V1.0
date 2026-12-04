@@ -3022,6 +3022,10 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _sync_product_vendor_copy:
     "private product-copy synchronizer called by sync_product_vendor_from_links trigger; live catalog denies EXECUTE to anon, authenticated, and service_role",
 
+  // 20270417095000 (#2952 part 2, local candidate): trigger function, never an RPC.
+  clear_product_interval_not_applicable:
+    'BEFORE INSERT OR UPDATE row trigger on products: on a real EPA-number change it records the old label values in product_label_value_history inside the writer\'s own transaction, then clears them; a replayed writer whose EPA no longer changes records nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+
   // 20270323130000 (week 4 item 5, local candidate): trigger function, never an RPC.
   _quote_rollover_rep_20270125:
     'BEFORE INSERT row trigger on quotes: when rollover_quote_to_season\'s transaction-local marker names a source quote, records the new quote in quote_rollover_sources and fills a blank or inactive rep from the source; a retried rollover inserts a new quote, so nothing is written twice for one quote; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',

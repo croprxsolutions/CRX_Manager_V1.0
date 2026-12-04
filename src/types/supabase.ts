@@ -10305,6 +10305,42 @@ export type Database = {
           },
         ]
       }
+      product_label_value_history: {
+        Row: {
+          epa_registration: string | null
+          id: string
+          phi_days: number | null
+          phi_not_applicable: boolean
+          product_id: string
+          recorded_at: string
+          rei_hours: number | null
+          rei_not_applicable: boolean
+          signal_word: string | null
+        }
+        Insert: {
+          epa_registration?: string | null
+          id?: string
+          phi_days?: number | null
+          phi_not_applicable?: boolean
+          product_id: string
+          recorded_at?: string
+          rei_hours?: number | null
+          rei_not_applicable?: boolean
+          signal_word?: string | null
+        }
+        Update: {
+          epa_registration?: string | null
+          id?: string
+          phi_days?: number | null
+          phi_not_applicable?: boolean
+          product_id?: string
+          recorded_at?: string
+          rei_hours?: number | null
+          rei_not_applicable?: boolean
+          signal_word?: string | null
+        }
+        Relationships: []
+      }
       product_parent_brand_events: {
         Row: {
           after_values: Json

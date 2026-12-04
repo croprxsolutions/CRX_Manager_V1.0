@@ -12,6 +12,7 @@ import Button from '../ui/Button';
 import { useToast } from '../ui/Toast';
 
 interface Props<T extends LabelCorrectionRow> {
+  jobId: string;
   rows: T[];
   canEdit: boolean;
   onApply: (next: T[]) => void;
@@ -20,52 +21,57 @@ interface Props<T extends LabelCorrectionRow> {
   onDismiss: (signature: string) => void;
 }
 
-function EditableNotice<T extends LabelCorrectionRow>({ rows, onApply, dismissedSignature, onDismiss }: Omit<Props<T>, 'canEdit'>) {
+function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, dismissedSignature, onDismiss }: Omit<Props<T>, 'canEdit'>) {
   const { toast } = useToast();
   const idsKey = [...new Set(rows.map((row) => row.product_id).filter(Boolean))].sort().join(',');
+  const lookupKey = `${jobId}:${idsKey}`;
   const [loadedLabels, setLoadedLabels] = useState<{
-    idsKey: string;
+    lookupKey: string;
     values: Map<string, ProductLabelValues>;
+    keptEpa: Map<string, string | null>;
   } | null>(null);
-  const [failedIdsKey, setFailedIdsKey] = useState<string | null>(null);
+  const [failedLookupKey, setFailedLookupKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!idsKey) return;
     let cancelled = false;
 
     void (async () => {
+      const ids = idsKey.split(',');
       const { data, error } = await supabase.from('products')
-        .select('id, rei_hours, phi_days')
-        .in('id', idsKey.split(','));
+        .select('id, epa_registration, rei_hours, phi_days')
+        .in('id', ids);
       if (cancelled) return;
-      if (error) {
-        Sentry.captureException(error, { extra: { context: 'job_label_corrections_lookup' } });
-        setLoadedLabels(null);
-        setFailedIdsKey(idsKey);
-        return;
+      if (error) throw error;
+      const kept = await supabase.from('job_product_epa')
+        .select('product_id, epa_registration', { count: 'exact' })
+        .eq('job_id', jobId)
+        .eq('not_recorded', false)
+        .in('product_id', ids);
+      if (cancelled) return;
+      if (kept.error || !kept.data || kept.count !== kept.data.length) {
+        throw kept.error ?? new Error('Could not load the complete EPA numbers kept on this job');
       }
-      setFailedIdsKey(null);
+      setFailedLookupKey(null);
       setLoadedLabels({
-        idsKey,
-        values: new Map((data ?? []).map((product) => [product.id, {
-          rei_hours: product.rei_hours,
-          phi_days: product.phi_days,
-        }])),
+        lookupKey,
+        values: new Map((data ?? []).map((product) => [product.id, product])),
+        keptEpa: new Map(kept.data.map((row) => [row.product_id, row.epa_registration])),
       });
     })().catch((error: unknown) => {
       if (cancelled) return;
       Sentry.captureException(error, { extra: { context: 'job_label_corrections_lookup' } });
       setLoadedLabels(null);
-      setFailedIdsKey(idsKey);
+      setFailedLookupKey(lookupKey);
     });
 
     return () => { cancelled = true; };
-  }, [idsKey]);
+  }, [idsKey, jobId, lookupKey]);
 
-  const corrections = loadedLabels?.idsKey === idsKey
-    ? findLabelCorrections(rows, loadedLabels.values)
+  const corrections = loadedLabels?.lookupKey === lookupKey
+    ? findLabelCorrections(rows, loadedLabels.values, loadedLabels.keptEpa)
     : [];
-  if (failedIdsKey === idsKey && idsKey) {
+  if (failedLookupKey === lookupKey && idsKey) {
     return <p className="mb-4 text-xs text-secondary">Could not check this job's lines against the product label.</p>;
   }
   const signature = corrections.map(({ rowIndex, field, jobValue, productValue }) =>
@@ -107,6 +113,7 @@ export default function JobLabelCorrectionsNotice<T extends LabelCorrectionRow>(
   if (!props.canEdit) return null;
   return (
     <EditableNotice
+      jobId={props.jobId}
       rows={props.rows}
       onApply={props.onApply}
       dismissedSignature={props.dismissedSignature}

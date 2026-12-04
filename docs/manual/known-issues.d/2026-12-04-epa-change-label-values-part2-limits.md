@@ -5,7 +5,10 @@
 - The previews do not list the label values the save will clear.
 - Staff must re-enter values from the correct label. The database cannot verify their source.
 - Coverage counts any non-null maximum label rate, even if its unit is missing.
-- Reprinted chemical reports fall back to the product’s current REI and PHI, which may be blank after a correction.
+- The Chemical Application Report, printed field sheet, WPS notice and customer spray proof use the sprayed label when matching history is available. The WPS notice and customer proof also take the signal word from that history. Explicit job-line REI and PHI take precedence.
+- Products corrected before this migration have no history for those corrections. A reprint falls back to the current product label when it has no matching first correction after the job kept its EPA, including where a kept EPA was never recorded.
+- A concurrent EPA correction can write its history row before the job records its kept EPA. The job’s `FOR KEY SHARE` lock permits non-key EPA updates. In that overlap, the lookup can miss the correction and fall back to the current product label.
+- Crew job cards in Field View show live product REI and PHI for in-progress work. The Field Application Invoice PHI warning also reads current product PHI. The optional Applicator Safety Sheet uses its approved current-label source.
 - Products corrected before this change keep their existing values. The review list for those products is a follow-up.
 - Browser tabs already open during cutover can still show the old EPA number and label values until refreshed.
 

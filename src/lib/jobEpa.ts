@@ -3,6 +3,7 @@
  * had (`job_product_epa`, migration 20261204120000); only a product with no kept row reads the catalog, as before.
  */
 import { supabase } from './db';
+import { normalizeEpaRegistration } from './epaRegistrationStatus';
 
 const EPA_NOT_RECORDED = 'Not recorded';
 // Mason 2026-11-24: a product kept with no number (most adjuvants/fertilizers) prints a dash, as before the spray.
@@ -26,11 +27,17 @@ async function assertJobVisible(jobId: string, office: boolean): Promise<void> {
   if (error || !job) throw (error ?? new Error('This job can no longer be opened, so its EPA numbers cannot be printed'));
 }
 
-/**
- * Replace each product's catalog `epa_registration` in `labels` (keyed by product id) with the job's print text.
- * Throws when the kept numbers cannot be read: a compliance printout must never fall back to the catalog.
- */
-export async function applyKeptEpa<T extends { epa_registration: string | null }>(
+interface ProductLabel {
+  epa_registration: string | null;
+  rei_hours: number | null;
+  phi_days: number | null;
+  signal_word?: string | null;
+  rei_not_applicable?: boolean;
+  phi_not_applicable?: boolean;
+}
+
+/** Apply the kept EPA number and any matching prior label. A failed read aborts the print. */
+export async function applyKeptEpa<T extends ProductLabel>(
   jobId: string,
   labels: Map<string, T>,
   office = true,
@@ -42,13 +49,41 @@ export async function applyKeptEpa<T extends { epa_registration: string | null }
   // Only the printed products: at most one row each, so the answer is never cut short.
   const { data, error } = await supabase
     .from('job_product_epa')
-    .select('product_id, epa_registration, not_recorded')
+    .select('product_id, epa_registration, not_recorded, recorded_at')
     .eq('job_id', jobId)
     .in('product_id', [...labels.keys()]);
   if (error || !data) throw (error ?? new Error('Could not load the EPA numbers kept on this job'));
-  await assertJobVisible(jobId, office);
   const kept = new Map(data.map((r) => [r.product_id, r]));
+  const eligible = data.filter((row) => !row.not_recorded);
+  const firstChange = new Map<string, Required<ProductLabel>>();
+  if (eligible.length > 0) {
+    // Compare each timestamp in PostgreSQL to retain its sub-millisecond precision.
+    const afterKept = eligible.map((row) => `and(product_id.eq.${row.product_id},recorded_at.gt."${row.recorded_at}")`);
+    const history = await supabase.from('product_label_value_history')
+      .select('product_id, epa_registration, rei_hours, phi_days, signal_word, rei_not_applicable, phi_not_applicable', { count: 'exact' })
+      .or(afterKept.join(','))
+      .order('recorded_at')
+      .order('id');
+    if (history.error || !history.data || history.count !== history.data.length) {
+      throw (history.error ?? new Error('Could not load the complete product label history for this job'));
+    }
+    for (const previous of history.data) {
+      if (!firstChange.has(previous.product_id)) firstChange.set(previous.product_id, previous);
+    }
+  }
+  await assertJobVisible(jobId, office);
   labels.forEach((label, productId) => {
-    label.epa_registration = jobEpaText(kept.get(productId), label.epa_registration);
+    const saved = kept.get(productId);
+    const previous = firstChange.get(productId);
+    // Match the first change, even if a later change happens to match the kept EPA again.
+    if (saved && !saved.not_recorded && previous &&
+        normalizeEpaRegistration(previous.epa_registration) === normalizeEpaRegistration(saved.epa_registration)) {
+      label.rei_hours = previous.rei_hours;
+      label.phi_days = previous.phi_days;
+      if ('signal_word' in label) label.signal_word = previous.signal_word;
+      if ('rei_not_applicable' in label) label.rei_not_applicable = previous.rei_not_applicable;
+      if ('phi_not_applicable' in label) label.phi_not_applicable = previous.phi_not_applicable;
+    }
+    label.epa_registration = jobEpaText(saved, label.epa_registration);
   });
 }

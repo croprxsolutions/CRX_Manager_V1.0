@@ -1,16 +1,30 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The two reads applyKeptEpa makes: the job (still visible?) and its kept rows for the printed products.
 const db = vi.hoisted(() => ({
   job: { data: { id: 'job-1' } as unknown, error: null as unknown },
   kept: { data: [] as unknown[] | null, error: null as unknown },
   keptFilter: [] as unknown[],
   afterKept: () => {},
+  history: { data: [] as unknown[] | null, count: 0, error: null as unknown },
+  historyFilter: vi.fn(),
+  historyOrder: vi.fn(),
 }));
 vi.mock('./db', () => ({
   supabase: {
     from: (table: string) => {
       if (table === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => db.job }) }) };
+      if (table === 'product_label_value_history') {
+        return { select: () => ({ or: (filter: string) => {
+          db.historyFilter(filter);
+          return { order: (first: string) => {
+            db.historyOrder(first);
+            return { order: async (second: string) => {
+              db.historyOrder(second);
+              return db.history;
+            } };
+          } };
+        } }) };
+      }
       return {
         select: () => ({
           eq: () => ({
@@ -28,15 +42,39 @@ vi.mock('./db', () => ({
 }));
 
 import { applyKeptEpa, jobEpaText } from './jobEpa';
+import { normalizeEpaRegistration } from './epaRegistrationStatus';
 import { buildProofDraft, renderProofHtml, renderProofText, type JobProofData, type ProofProduct } from './proofNotification';
 
-const labels = () =>
-  new Map([
-    ['p-corrected', { epa_registration: '100-9' as string | null }],
-    ['p-none', { epa_registration: '200-2' as string | null }],
-    ['p-old', { epa_registration: '300-9' as string | null }],
-    ['p-open', { epa_registration: '400-4' as string | null }],
-  ]);
+const label = (epa_registration: string | null, rei_hours: number | null = 48, phi_days: number | null = 21) => ({
+  epa_registration, rei_hours, phi_days,
+});
+const labels = () => new Map([
+  ['p-corrected', label('100-9')],
+  ['p-none', label('200-2')],
+  ['p-old', label('300-9')],
+  ['p-open', label('400-4')],
+]);
+const keptAt = '2027-04-17T09:00:00.123456+00:00';
+const historyRow = (epa: string | null, rei: number | null, phi: number | null, id = 'p-corrected') => ({
+  product_id: id, ...label(epa, rei, phi), signal_word: null as string | null,
+  rei_not_applicable: false, phi_not_applicable: false,
+});
+const setHistory = (...data: ReturnType<typeof historyRow>[]) => {
+  db.history = { data, count: data.length, error: null };
+};
+
+describe('EPA identity key used by the label-clear trigger', () => {
+  it.each([
+    ['524 - 475', '524-475'],
+    ['\t524 - 475\r\n', '524-475'],
+    [' ab-Cd ', 'AB-CD'],
+    ['524–475', '524–475'],
+    [' \t\r\n', null],
+    [null, null],
+  ])('normalizes %j to %j like SQL', (input, expected) => {
+    expect(normalizeEpaRegistration(input)).toBe(expected);
+  });
+});
 
 describe('jobEpaText', () => {
   it('kept number, kept with no number, not recorded, else the catalog', () => {
@@ -53,21 +91,75 @@ describe('jobEpaText', () => {
 describe('applyKeptEpa', () => {
   beforeEach(() => {
     db.job = { data: { id: 'job-1' }, error: null };
+    db.historyFilter.mockClear();
+    db.historyOrder.mockClear();
+    setHistory();
     db.kept = {
       data: [
-        { product_id: 'p-corrected', epa_registration: '100-1', not_recorded: false },
-        { product_id: 'p-none', epa_registration: null, not_recorded: false },
-        { product_id: 'p-old', epa_registration: null, not_recorded: true },
+        { product_id: 'p-corrected', epa_registration: '100-1', not_recorded: false, recorded_at: keptAt },
+        { product_id: 'p-none', epa_registration: null, not_recorded: false, recorded_at: keptAt },
+        { product_id: 'p-old', epa_registration: null, not_recorded: true, recorded_at: keptAt },
       ],
       error: null,
     };
   });
 
-  it('replaces the catalog number with the kept one and asks only for the printed products', async () => {
+  it('uses catalog intervals when there is no history, and looks up only printed products with known kept EPAs', async () => {
     const m = labels();
     await applyKeptEpa('job-1', m);
     expect([...m.values()].map((l) => l.epa_registration)).toEqual(['100-1', '—', 'Not recorded', '400-4']);
+    expect(m.get('p-corrected')).toEqual(label('100-1'));
     expect(db.keptFilter).toEqual(['p-corrected', 'p-none', 'p-old', 'p-open']);
+    expect(db.historyFilter).toHaveBeenCalledExactlyOnceWith(
+      `and(product_id.eq.p-corrected,recorded_at.gt."${keptAt}"),and(product_id.eq.p-none,recorded_at.gt."${keptAt}")`,
+    );
+    expect(db.historyOrder.mock.calls).toEqual([['recorded_at'], ['id']]);
+  });
+
+  it('uses both historical interval fields when the first change matches the kept EPA, including a null EPA or interval', async () => {
+    setHistory(historyRow('100-1', 12, null), historyRow(null, 9, 2, 'p-none'));
+    const m = labels();
+    await applyKeptEpa('job-1', m);
+    expect(m.get('p-corrected')).toEqual(label('100-1', 12, null));
+    expect(m.get('p-none')).toEqual(label('—', 9, 2));
+    expect(m.get('p-old')).toEqual(label('Not recorded'));
+    expect(m.get('p-open')).toEqual(label('400-4'));
+  });
+
+  it('uses the first A history when an EPA changes A to B to A and A changes again', async () => {
+    setHistory(historyRow('100-1', 12, 7), historyRow('100-9', 24, 14), historyRow('100-1', 48, 21));
+    const m = labels();
+    m.set('p-corrected', label('100-1'));
+    await applyKeptEpa('job-1', m);
+    expect(m.get('p-corrected')).toEqual(label('100-1', 12, 7));
+  });
+
+  it('keeps blank intervals, the sprayed signal word and flags after a spelling fix and a real change', async () => {
+    db.kept.data = [{ product_id: 'p-corrected', epa_registration: '100 - 1', not_recorded: false, recorded_at: keptAt }];
+    setHistory({ ...historyRow('100-1', null, null), signal_word: 'Caution', rei_not_applicable: true });
+    const m = new Map([['p-corrected', {
+      ...label('100-9'), signal_word: 'Danger', rei_not_applicable: false, phi_not_applicable: true,
+    }]]);
+    await applyKeptEpa('job-1', m);
+    expect(m.get('p-corrected')).toEqual({
+      ...label('100 - 1', null, null), signal_word: 'Caution', rei_not_applicable: true, phi_not_applicable: false,
+    });
+  });
+
+  it('uses the catalog intervals if the earliest history EPA differs, even if a later row matches', async () => {
+    setHistory(historyRow('100-3', 6, 2), historyRow('100-1', 12, 7));
+    const m = labels();
+    await applyKeptEpa('job-1', m);
+    expect(m.get('p-corrected')).toEqual(label('100-1'));
+  });
+
+  it('aborts before changing labels when the history lookup fails or is cut short', async () => {
+    const m = labels();
+    db.history = { data: null, count: 0, error: { message: 'history denied' } };
+    await expect(applyKeptEpa('job-1', m)).rejects.toEqual({ message: 'history denied' });
+    db.history = { data: [historyRow('100-1', 12, 7)], count: 2, error: null };
+    await expect(applyKeptEpa('job-1', m)).rejects.toThrow(/complete product label history/);
+    expect(m).toEqual(labels());
   });
 
   it('aborts when the job stops being visible during the kept read (the read may have come back empty)', async () => {

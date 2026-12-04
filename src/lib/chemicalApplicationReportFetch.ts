@@ -168,7 +168,7 @@ export async function fetchChemicalApplicationReportData(
     const missingLabel = pids.filter((pid) => !labelById.has(pid));
     if (missingLabel.length > 0) throw new Error('Some products on this job have no label data on file — the chemical report cannot be completed.');
 
-    // KI-195: a sprayed job prints the EPA number it kept, never the catalog's later one.
+    // A sprayed job prints the EPA number it kept and reads prior-label intervals when available.
     if (keptEpa) await applyKeptEpa(jobId, labelById, office);
   }
 

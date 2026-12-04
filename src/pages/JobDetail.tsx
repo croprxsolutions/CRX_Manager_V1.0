@@ -1342,7 +1342,7 @@ export default function JobDetail() {
           setPrintingWps(false);
           return;
         }
-        // KI-195: a sprayed job prints the EPA number it kept (a failed read lands in the catch below).
+        // Use the kept EPA and prior label for sprayed jobs. A failed read stops the print.
         if (!isNew && id) await applyKeptEpa(id, labelById, isEditable);
       }
       await generateWpsNoticePdf({
@@ -1370,8 +1370,8 @@ export default function JobDetail() {
               product_name: p?.product_name || c.product_name || 'Product',
               epa_registration: p?.epa_registration || null,
               signal_word: p?.signal_word || null,
-              rei_hours: p?.rei_hours ?? null,
-              phi_days: p?.phi_days ?? null,
+              rei_hours: c.rei_hours !== '' ? parseFloat(c.rei_hours) : (p?.rei_hours ?? null),
+              phi_days: c.phi_days !== '' ? parseFloat(c.phi_days) : (p?.phi_days ?? null),
               rate_per_acre: parseFloat(c.rate_per_acre) || null,
               rate_unit: c.rate_unit || null,
             };
@@ -1421,7 +1421,7 @@ export default function JobDetail() {
       // abort (return null → caller toasts) so a compliance printout is never built
       // with missing label data (Codex P2; mirrors the WPS-notice path).
       if (pids.some((pid) => !labelById.has(pid))) return null;
-      // KI-195: the EPA number the job kept; a failed read throws to the caller's catch (no PDF).
+      // Use the kept EPA and prior-label intervals for sprayed jobs. A failed read stops the print.
       if (!isNew && id) await applyKeptEpa(id, labelById, isEditable);
     }
 
@@ -5302,13 +5302,14 @@ export default function JobDetail() {
           )}
         >
           <div className="p-4 sm:p-5">
-          <JobLabelCorrectionsNotice
+          {id && !isNew && <JobLabelCorrectionsNotice
+            jobId={id}
             rows={chemRows}
-            canEdit={canEdit && !isNew}
+            canEdit={canEdit}
             onApply={setChemRows}
             dismissedSignature={labelDismissal}
             onDismiss={setLabelDismissal}
-          />
+          />}
           {chemRows.length === 0 ? (
             <p className="text-sm text-secondary text-center py-4">No chemicals added.</p>
           ) : (

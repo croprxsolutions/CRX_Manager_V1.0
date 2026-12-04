@@ -18,11 +18,14 @@ describe('EPA changes clear the prior label values', () => {
   const trigger = 'clear_product_interval_not_applicable';
   const label = '_commit_label_draft_replay_impl_20261015';
   const setup = '_apply_product_setup_update';
+  const proof = 'get_job_proof_data';
+  const helper = '_job_product_label_at_spray';
 
   it.each([
-    [trigger, '20270303130000_product_interval_not_applicable', trigger, '7158794eb32704271257d42cd61b28d6', '80d199b6e576b9cc79b0184463fac4b1'],
+    [trigger, '20270303130000_product_interval_not_applicable', trigger, '7158794eb32704271257d42cd61b28d6', 'a5f709929a6fee7c8ddef981ee709a4b'],
     [label, '20260629210000_product_label_drafts', 'commit_label_draft', 'dee9e34de43295efc9b7aa1bf6a8d809', '0e9d89beddd80f98a9d83c7f07285c61'],
     [setup, '20261107080000_product_setup_workbook', 'apply_product_setup', '9c1385aa3c9ce2c40f48415195db79b5', '4319d1b69317e6891eb09975e98a573f'],
+    [proof, '20270225193000_job_proof_kept_epa', proof, '4cd0d1e134bef72ed51db34577629c2a', '5f5312715ba37d961b5d516b1b4f3a5f'],
   ])('pins the exact predecessor and new body for %s', (name, originalFile, originalName, predecessor, current) => {
     const md5 = (source: string) => createHash('md5').update(source).digest('hex');
     expect(md5(body(readMigration(originalFile), originalName))).toBe(predecessor);
@@ -35,17 +38,45 @@ describe('EPA changes clear the prior label values', () => {
       expect(readFileSync('scripts/smoke/smoke-product_setup_workbook.sql', 'utf8'))
         .toContain(`('public._apply_product_setup_update(jsonb,uuid,text)', '${current}')`);
     }
+    if (name === trigger) {
+      expect(readFileSync('scripts/smoke/smoke-product_setup_workbook.sql', 'utf8'))
+        .toContain(`('public.clear_product_interval_not_applicable()', '${current}')`);
+    }
   });
 
   it('keeps the enabled product trigger and owner-only grants and requires a transaction', () => {
-    expect(migration.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(3);
+    expect(migration.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(4);
     expect(migration).toContain('EPA_LABEL_VALUES_NOT_IN_TRANSACTION');
     expect(migration).toContain("p.proowner = 'postgres'::regrole AND p.prosecdef = v_expected.security_definer");
     expect(migration).toContain("p.proconfig = ARRAY['search_path=public, pg_temp']");
     expect(migration).toContain("p.proacl = ARRAY['postgres=X/postgres']::aclitem[]");
     expect(migration).toContain("t.tgfoid = 'public.clear_product_interval_not_applicable()'::regprocedure");
     expect(migration).toContain("t.tgenabled = 'O'");
+    expect(migration).toContain(`FUNCTION public.${trigger}() RETURNS trigger\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp`);
     expect(migration).not.toMatch(/CREATE TRIGGER|DROP TRIGGER|CREATE OR REPLACE FUNCTION public\.(?:commit_label_draft|apply_product_setup)\(/);
+  });
+
+  it('creates an insert-only product history readable by authenticated active profiles', () => {
+    const table = migration.match(/CREATE TABLE public\.product_label_value_history \([\s\S]*?\);/)?.[0];
+    expect(table).toContain('id uuid PRIMARY KEY DEFAULT gen_random_uuid()');
+    expect(table).toContain('product_id uuid NOT NULL');
+    expect(table).toContain('epa_registration text');
+    expect(table).toContain('rei_hours integer');
+    expect(table).toContain('phi_days integer');
+    expect(table).toContain('rei_not_applicable boolean NOT NULL DEFAULT false');
+    expect(table).toContain('phi_not_applicable boolean NOT NULL DEFAULT false');
+    expect(table).toContain('signal_word text');
+    expect(table).toContain('recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()');
+    expect(table).not.toMatch(/REFERENCES|FOREIGN KEY/);
+    expect(migration).toContain('ON public.product_label_value_history (product_id, recorded_at)');
+    expect(migration).toContain('ALTER TABLE public.product_label_value_history ENABLE ROW LEVEL SECURITY;');
+    expect(migration.match(/CREATE POLICY [^;]* ON public\.product_label_value_history[^;]*;/g))
+      .toEqual(['CREATE POLICY product_label_value_history_select ON public.product_label_value_history\n  FOR SELECT TO authenticated USING ((SELECT public.is_active_profile()));']);
+    expect(migration).toContain("WHERE c.oid = 'public.product_label_value_history'::regclass\n              AND a.grantee <> c.relowner LOOP");
+    expect(migration).toContain("EXECUTE format('REVOKE ALL ON public.%I FROM %s', r.relname, r.who);");
+    expect(migration.match(/GRANT [^;]* ON public\.product_label_value_history[^;]*;/g))
+      .toEqual(['GRANT SELECT ON public.product_label_value_history TO authenticated;']);
+    expect(migration).not.toMatch(/(?:INSERT INTO|UPDATE|DELETE FROM) (?:public\.)?job_\w+/i);
   });
 
   it('clears only unchanged label values on a normalized EPA change', () => {
@@ -62,6 +93,49 @@ describe('EPA changes clear the prior label values', () => {
     }
     expect(source).toContain('IF NEW.rei_hours IS NOT NULL THEN NEW.rei_not_applicable := false; END IF;');
     expect(source).toContain('IF NEW.phi_days IS NOT NULL THEN NEW.phi_not_applicable := false; END IF;');
+  });
+
+  it('always captures the old label inside the real EPA change before clearing values', () => {
+    const source = body(migration, trigger);
+    expect(source).toContain(`IS DISTINCT FROM NULLIF(upper(regexp_replace(COALESCE(OLD.epa_registration, ''), '\\s', '', 'g')), '') THEN
+    INSERT INTO public.product_label_value_history
+      (product_id, epa_registration, rei_hours, phi_days, rei_not_applicable, phi_not_applicable, signal_word)
+    VALUES (OLD.id, public._epa_norm(OLD.epa_registration), OLD.rei_hours, OLD.phi_days,
+            OLD.rei_not_applicable, OLD.phi_not_applicable, OLD.signal_word);
+    IF NEW.rei_hours`);
+    expect(migration.match(/INSERT INTO public\.product_label_value_history/g)).toHaveLength(1);
+  });
+
+  it('checks EPA identity after choosing the first later row in a private, pinned lookup', () => {
+    const source = body(migration, helper);
+    const md5 = createHash('md5').update(source).digest('hex');
+    expect(md5).toBe('1228df6486fd3154db479e619564d343');
+    expect(migration.split('DO $postflight$')[1]).toContain(md5);
+    expect(migration).toContain('LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp');
+    expect(migration).toContain(`REVOKE ALL ON FUNCTION public.${helper}(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;`);
+    expect(source).toContain(`WHERE history.product_id = k.product_id AND history.recorded_at > k.recorded_at
+    ORDER BY history.recorded_at, history.id
+    LIMIT 1
+  ) h ON public._normalize_epa_registration(h.epa_registration)
+         IS NOT DISTINCT FROM public._normalize_epa_registration(k.epa_registration)
+  WHERE k.job_id = p_job_id AND k.product_id = p_product_id AND NOT k.not_recorded;`);
+  });
+
+  it('changes only the proof RPC products block and preserves its signature, role gate and grants', () => {
+    const original = readMigration('20270225193000_job_proof_kept_epa');
+    const outsideProducts = (source: string) => source.replace(/^ {2}-- ── Products applied[\s\S]*?(?=^ {2}-- ── Weather at application)/m, '');
+    const source = body(migration, proof);
+    expect(outsideProducts(source)).toBe(outsideProducts(body(original, proof)));
+    const header = (sql: string) => sql.split(`CREATE OR REPLACE FUNCTION public.${proof}(`)[1].split('AS $$')[0];
+    expect(header(migration)).toBe(header(original));
+    const grants = (sql: string) => sql.match(/(?:GRANT|REVOKE) EXECUTE ON FUNCTION public\.get_job_proof_data[^;]+;/g);
+    expect(grants(migration)).toEqual(grants(original));
+    expect(grants(migration)).toHaveLength(2);
+    expect(source).toContain(`LEFT JOIN LATERAL public.${helper}(jc.job_id, jc.product_id) h ON true`);
+    for (const field of ['rei_hours', 'phi_days']) {
+      expect(source).toContain(`COALESCE(jc.${field}, CASE WHEN h.history_id IS NOT NULL THEN h.${field} ELSE p.${field} END)`);
+    }
+    expect(source).toContain('CASE WHEN h.history_id IS NOT NULL THEN h.signal_word ELSE p.signal_word END');
   });
 
   it('identifies the existing trigger dependencies that block the report history copy', () => {

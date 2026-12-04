@@ -40,6 +40,7 @@ import type { TeamNote, Profile, NoteType, NotePriority, ExtendedTeamNote, Linke
 import { useSearchParams } from 'react-router-dom';
 import { toSentryError } from '../lib/sentryError';
 import { createTeamNote, updateTeamNote } from '../components/team/saveTeamNote';
+import { normalizeTeamNoteLinkId } from '../components/team/normalizeTeamNoteLinkId';
 
 const priorityVariant: Record<NotePriority, 'default' | 'info' | 'warning' | 'error'> = {
   low: 'default',
@@ -446,6 +447,12 @@ export default function TeamBoard() {
   const handleSave = async () => {
     if (!title.trim()) return;
 
+    const normalizedLinkId = normalizeTeamNoteLinkId(linkedEntityId);
+    if (linkedEntityId.trim() && !normalizedLinkId) {
+      toast('error', 'That Entity ID is not a valid record ID. Paste the full ID and save again.');
+      return;
+    }
+
     // Guard: Ensure profile is loaded before creating/updating notes
     if (!profile) {
       toast('error', 'Please wait for profile to load');
@@ -463,8 +470,7 @@ export default function TeamBoard() {
         assigned_to: assignedTo || null,
         due_date: dueDate || null,
         linked_entity_type: (linkedEntityType || null) as LinkedEntityType | null,
-        // PostgreSQL stores UUIDs lowercase; match it so a retry's re-read compares like with like.
-        linked_entity_id: linkedEntityId.toLowerCase() || null,
+        linked_entity_id: normalizedLinkId,
       };
       if (editingNote) {
         const outcome = await updateTeamNote(editingNote, fields);
@@ -474,9 +480,7 @@ export default function TeamBoard() {
           return;
         }
         if (outcome === 'gone') {
-          toast('error', 'This task was deleted by someone else. Refreshing the board.');
-          setModalOpen(false);
-          resetForm();
+          toast('error', 'This task was deleted by someone else. Your edits are still here to copy. You can close this form. Refreshing the board.');
           fetchNotes();
           return;
         }

@@ -137,14 +137,15 @@ CREATE OR REPLACE FUNCTION public.guard_customer_finance_charge_nonnegative()
 AS $function$
 DECLARE
   v_all boolean := TG_OP = 'INSERT'
-    OR (NEW.finance_charge_enabled IS TRUE AND OLD.finance_charge_enabled IS NOT TRUE);
+    OR (NEW.finance_charge_enabled IS DISTINCT FROM false AND OLD.finance_charge_enabled IS NOT DISTINCT FROM false);
 BEGIN
+  -- The finance-charge run treats a NULL enabled flag as on, so leaving false counts as turning on.
   -- numeric NaN sorts above Infinity, so one comparison refuses both.
   IF (NEW.finance_charge_grace_days < 0
       AND (v_all OR NEW.finance_charge_grace_days IS DISTINCT FROM OLD.finance_charge_grace_days))
      OR ((NEW.finance_charge_rate < 0 OR NEW.finance_charge_rate >= 'Infinity'::numeric)
       AND (v_all OR NEW.finance_charge_rate IS DISTINCT FROM OLD.finance_charge_rate)) THEN
-    RAISE EXCEPTION 'FINANCE_CHARGE_NEGATIVE: finance-charge grace days and rate cannot be negative'
+    RAISE EXCEPTION 'FINANCE_CHARGE_NEGATIVE: finance-charge grace days cannot be negative, and the rate must be zero or a positive number'
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
@@ -562,7 +563,7 @@ BEGIN
     SELECT 1 FROM pg_proc p JOIN pg_trigger t ON t.tgfoid = p.oid
      WHERE p.oid = 'public.guard_customer_finance_charge_nonnegative()'::regprocedure
        AND NOT p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp']
-       AND md5(replace(p.prosrc, chr(13), '')) = 'f057b93b7320c9e972e130dcdf0c1cc6'
+       AND md5(replace(p.prosrc, chr(13), '')) = 'a24c505c7eafb6ee0c850e325eed9495'
        AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
        AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
        AND t.tgrelid = 'public.customers'::regclass

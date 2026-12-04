@@ -33,8 +33,8 @@ describe('sanitizeError', () => {
       .toBe('You do not have access to Customers. Ask an administrator if you need access');
     expect(sanitizeError({ code: '42501', message: 'new row violates row-level security policy for table "customer_contacts"' }))
       .toBe('You do not have permission to save these customer changes');
-    expect(sanitizeError({ code: '23514', message: 'FINANCE_CHARGE_NEGATIVE: finance-charge grace days and rate cannot be negative' }))
-      .toBe('Nothing was saved. Finance-charge grace days and rate cannot be negative');
+    expect(sanitizeError({ code: '23514', message: 'FINANCE_CHARGE_NEGATIVE: finance-charge grace days cannot be negative, and the rate must be zero or a positive number' }))
+      .toBe('Nothing was saved. Finance-charge grace days cannot be negative, and the rate must be zero or a positive number');
     // An UPDATE whose new row fails the USING clause names it before the table.
     expect(sanitizeError({ code: '42501', message: 'new row violates row-level security policy (USING expression) for table "customers"' }))
       .toBe('You do not have permission to save these customer changes');

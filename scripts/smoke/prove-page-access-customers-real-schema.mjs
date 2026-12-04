@@ -233,6 +233,8 @@ try {
   // Turning finance charges on cannot put a legacy negative value back into use.
   refused(office, save(office, { edit: true, patch: { finance_charge_grace_days: -3, finance_charge_enabled: true } }), negativeFinance);
   refused(office, changeFarm('finance_charge_enabled = true'), negativeFinance);
+  // The finance-charge run treats NULL as on.
+  refused(office, changeFarm('finance_charge_enabled = NULL'), negativeFinance);
   saved(office, { edit: true, patch: { finance_charge_grace_days: 0 } }, { keep: true });
   refused(office, changeFarm('prepay_balance_cents = 12345'), /^PREPAY_BALANCE_SERVER_ONLY:/);
   assert.deepEqual(probe(office, recordPrepay), { value: '12345' });

@@ -145,7 +145,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^CREDIT_LIMIT_ADMIN_ONLY\b/i,
    "Only an admin can set or change a customer's credit limit"],
   [/^FINANCE_CHARGE_NEGATIVE\b/,
-   'Nothing was saved. Finance-charge grace days and rate cannot be negative'],
+   'Nothing was saved. Finance-charge grace days cannot be negative, and the rate must be zero or a positive number'],
   [/^QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE\b/i,
    "A booking's tier and planned flag change only by saving the quote"],
   [/^SALESMAN_SCOPE_DENIED\b/i,

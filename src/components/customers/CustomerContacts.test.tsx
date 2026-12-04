@@ -491,6 +491,22 @@ describe('CustomerContacts Add retry protection', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
+  it('lets the next Add save after a successful save whose list refresh never resolves', async () => {
+    mocks.insertQueue.push({ commit: true });
+    await openAddContact();
+    mocks.hangListReads = true;
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact added'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    mocks.insertQueue.push({ commit: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Contact' }));
+    const dialog = within(screen.getByRole('dialog', { name: /^Add\s*Contact$/ }));
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Name' }), { target: { value: 'Second Contact' } });
+    saveContact();
+    await waitFor(() => expect(mocks.insert).toHaveBeenCalledTimes(2));
+  });
+
   it('shows a denied insert without running recovery or claiming the contact was added', async () => {
     mocks.insertQueue.push({ result: {
       data: null,

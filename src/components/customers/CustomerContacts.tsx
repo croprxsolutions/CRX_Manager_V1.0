@@ -317,7 +317,8 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       toast('success', adding ? 'Contact added' : 'Contact updated');
       pendingAddId.current = null;
       setOpen(false);
-      await loadContacts();
+      // Not awaited: a hung list refresh must not keep the save guard held for the next form.
+      void loadContacts();
     } catch (error: unknown) {
       Sentry.captureException(toSentryError(error), { extra: { context: 'CustomerContacts.save' } });
       // Prefer the Postgres unique-violation code; keep the constraint-name

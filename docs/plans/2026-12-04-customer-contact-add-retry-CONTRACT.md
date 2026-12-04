@@ -62,3 +62,9 @@ None. Finding 10 was settled without choosing between the two users' values: not
 - Added coverage for Cancel after a lost reply with a never-ending list refresh, a new Add id after Cancel, the 42501 refusal, plain-object primary conflicts on Edit and promotion, no Edit recovery on non-primary 23505, expired forms, validation retry, and disabled Save/Cancel plus Escape while saving.
 - The local smoke proof checks the reported id constraint and excludes both primary constraints, rejects hosted JWTs with a `ref` claim, marks skipped role probes partial with a failing exit code, and counts every contact for the disposable customer.
 - Recorded the remaining #2973 activity-history and lost-promotion-wording follow-ups in the known-issues note; the changelog describes the local proof lane without stating a run status.
+
+## Terra round settlement
+
+- MED (hung refresh after a successful save kept the save guard held): fixed. The post-success list refresh is no longer awaited; a test with a never-resolving refresh proves the next Add saves, and fails if the await is restored.
+- MED (recovered "differs" path logs only `contact_updated`) and MED (insert, failed promotion, Cancel leaves no `contact_added`): deferred, pre-existing #2973 activity-history gaps, already named in `docs/manual/known-issues.d/2026-12-04-customer-contact-add-retry-followups.md`.
+- LOW (proof labels roles without checking them): fixed. The proof now reads each account's `profiles.role` and fails on a mismatch.

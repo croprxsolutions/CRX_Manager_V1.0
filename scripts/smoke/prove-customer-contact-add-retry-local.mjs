@@ -56,6 +56,14 @@ async function signIn(email, password, label) {
   return client;
 }
 
+// The probes only prove role behavior if each account really holds the role it is labelled with.
+async function assertRole(client, expected, label) {
+  const { data: { user } } = await client.auth.getUser();
+  const { data, error } = await client.from('profiles').select('role').eq('id', user?.id ?? '').single();
+  if (error) throw new Error(`${label} role read failed: ${error.message}`);
+  assert.equal(data.role, expected, `${label} account has role ${data.role}, expected ${expected}`);
+}
+
 function exactError(error) {
   return { code: error.code, message: error.message, details: error.details };
 }
@@ -103,6 +111,7 @@ async function probeDuplicateRetry(client, label) {
 
 async function probeOfficeRefusal(email, password) {
   const office = await signIn(email, password, 'Office');
+  await assertRole(office, 'office', 'Office');
   const id = randomUUID();
   attemptedContactIds.add(id);
   const result = await office.from('customer_contacts').insert({
@@ -170,6 +179,7 @@ async function cleanup() {
 
 try {
   admin = await signIn(adminEmail, adminPassword, 'Admin');
+  await assertRole(admin, 'admin', 'Admin');
   const customer = await admin.from('customers').insert({
     id: customerId,
     farm_name: `Local contact retry proof ${customerId.slice(0, 8)}`,
@@ -183,6 +193,7 @@ try {
   const repPassword = process.env.LOCAL_REP_PASSWORD;
   if (repEmail && repPassword) {
     const rep = await signIn(repEmail, repPassword, 'Sales rep');
+    await assertRole(rep, 'sales_rep', 'Sales rep');
     await probeDuplicateRetry(rep, 'Sales rep');
   } else {
     missingRoles.push('sales rep');

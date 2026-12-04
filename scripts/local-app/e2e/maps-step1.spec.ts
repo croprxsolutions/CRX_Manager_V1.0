@@ -625,9 +625,14 @@ ${error.stack ?? ''}`)}`);
     await editToggle.getByRole('button', { name: 'USDA aerial', exact: true }).click();
     await editToggle.getByRole('button', { name: 'Roads', exact: true }).click();
     await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('© Mapbox');
+    // Roads tiles are cached from the earlier switch at this view, so zoom to request fresh tiles.
+    await page.locator('.maplibregl-ctrl-zoom-in').click();
     await expectMapboxPictureFrom(tilesBeforeRoads, 'streets-v12');
+    expect(mapboxTilePaths.slice(tilesBeforeRoads).some((path) => path.includes('/satellite-streets-v12/'))).toBe(false);
     await expect(page.locator('.maplibregl-ctrl-attrib .crx-mapbox-logo')).toBeVisible();
     await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('© Maxar');
+    await page.locator('.maplibregl-ctrl-zoom-out').click();
+    await page.waitForTimeout(350);
   }
   await expect.poll(async () => page.getByText(/Part 1 of 2/).textContent(), { message: consoleErrors.join(' | ') }).not.toBe(firstPartAcresBeforeEdit);
   await screenshot(page, fakeToken ? 'field-setup-corner-edit-roads' : 'field-setup-corner-edit-usda');

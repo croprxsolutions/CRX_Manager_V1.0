@@ -1,4 +1,4 @@
--- 20270416050000: batch-path work entries, field review, legal records and price snapshots.
+-- 20270416190000: batch-path work entries, field review, legal records and price snapshots.
 -- Contract: docs/plans/2026-11-29-field-work-entries-CONTRACT.md (including Re-check settlements v3).
 -- ROLLBACK: stop creating batch-path jobs by leaving field_batch_stock_enabled off. Existing batch
 -- jobs must finish through these RPCs; removing this migration would lose the only safe close path.
@@ -916,9 +916,12 @@ BEGIN
     SELECT r.* INTO v_existing FROM public.job_applied_records r WHERE r.id = p_record_id AND r.job_id = p_job_id FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
     IF v_existing.entry_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed on another device. Reload it.'; END IF;
-    IF NOT public._field_work_is_office(v_actor) AND v_existing.created_by IS DISTINCT FROM v_actor
-       AND v_existing.applicator_id IS DISTINCT FROM v_actor THEN
-      RAISE EXCEPTION 'FIELD_PASS_EDITOR: Only the office, entry creator, or named applicator can edit this pass.';
+    -- Sol r8 HIGH 3 (Mason "Yes, same rule"): other office users edit only as an admin or the job's creator, like removal.
+    IF v_existing.created_by IS DISTINCT FROM v_actor AND v_existing.applicator_id IS DISTINCT FROM v_actor
+       AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin')
+       AND NOT (public._field_work_is_office(v_actor)
+                AND EXISTS(SELECT 1 FROM public.jobs j WHERE j.id=p_job_id AND j.created_by=v_actor)) THEN
+      RAISE EXCEPTION 'FIELD_PASS_EDITOR: Only an admin, the job''s creator, whoever entered this pass or its named applicator can edit it.';
     END IF;
     SELECT f.field_id,r.spray_date,f.applied_acres,f.extra_added_under_customer_id
       INTO v_current_field,v_current_date,v_current_acres,v_added_under
@@ -1323,6 +1326,46 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_effective_revision(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Sol r8 HIGH 2: a carried share is a share of the whole source tank (fresh plus its own carried-in gallons);
+-- 2.1 divided by fresh gallons only, so mix carried through successive tanks was overcounted.
+CREATE OR REPLACE FUNCTION public._field_load_carried_mix(p_source_load_id uuid, p_carried_gallons numeric)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+  WITH RECURSIVE chain(load_id, scale, depth) AS (
+    SELECT l.id, p_carried_gallons / NULLIF(l.finished_gallons + l.carried_in_gallons, 0), 0
+      FROM public.field_loads l WHERE l.id = p_source_load_id
+    UNION ALL
+    SELECT source.id, chain.scale * current_load.carried_in_gallons / NULLIF(source.finished_gallons + source.carried_in_gallons, 0), chain.depth + 1
+      FROM chain
+      JOIN public.field_loads current_load ON current_load.id = chain.load_id
+      JOIN public.field_loads source ON source.id = current_load.carried_in_from_load_id
+     WHERE current_load.carried_in_gallons > 0 AND chain.depth < 100
+  ), mix AS (
+    SELECT i.product_id, i.product_name, i.stock_unit, i.rate_per_acre, i.rate_unit,
+           i.source_customer_supplied, i.source_vendor_id, i.source_vendor_name, i.stock_location,
+           sum(i.stock_amount * chain.scale) AS amount
+      FROM chain
+      JOIN public.field_loads l ON l.id = chain.load_id
+      JOIN public.field_load_inputs i ON i.revision_id = l.current_revision_id
+     WHERE i.stock_amount IS NOT NULL
+     GROUP BY i.product_id, i.product_name, i.stock_unit, i.rate_per_acre, i.rate_unit,
+              i.source_customer_supplied, i.source_vendor_id, i.source_vendor_name, i.stock_location
+  )
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'product_id', mix.product_id, 'product_name', mix.product_name, 'amount', mix.amount,
+    'unit', mix.stock_unit, 'rate_per_acre', mix.rate_per_acre, 'rate_unit', mix.rate_unit,
+    'source_vendor_id', mix.source_vendor_id, 'source_vendor_name', mix.source_vendor_name,
+    'source_label', CASE WHEN mix.source_customer_supplied THEN '(customer)' ELSE mix.source_vendor_name END,
+    'customer_supplied', mix.source_customer_supplied, 'warehouse', mix.stock_location)
+    ORDER BY mix.product_name, mix.product_id, mix.stock_location), '[]'::jsonb)
+    FROM mix
+$function$;
+REVOKE ALL ON FUNCTION public._field_load_carried_mix(uuid,numeric) FROM PUBLIC, anon, authenticated, service_role;
+
 -- Codex App P2: _field_load_carried_mix (2.1) skips inputs with no stock-unit conversion, so carried chemical
 -- from such an input cannot be filed; close refuses while any load in the carried chain has one.
 CREATE FUNCTION public._field_work_carried_unconverted(p_source_load_id uuid)
@@ -1475,6 +1518,11 @@ BEGIN
           AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
           AND public._field_work_carried_unconverted(l.carried_in_from_load_id)) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_CARRIED_UNIT: A pass sprayed carried-in mix holding a product with no stock-unit conversion. Correct that load first.';
+  END IF;
+  -- Sol r8 HIGH 4 (Mason "Block close until filing undone"): a filed blend ticket is already a legal record for this job.
+  IF EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
+        WHERE ar.source_type='blend_ticket' AND bt.job_id=p_job_id) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_TICKET_FILED: This job''s blend ticket is already filed as a spray record. Undo that filing before closing.';
   END IF;
   IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id
       WHERE lj.job_id=p_job_id AND (l.leftover_disposition IS NULL OR l.leftover_recorded_revision_id IS DISTINCT FROM l.current_revision_id)) THEN
@@ -1768,6 +1816,9 @@ BEGIN
           AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
           AND public._field_work_carried_unconverted(l.carried_in_from_load_id))
         THEN 'Carried-in mix holds a product with no stock-unit conversion: correct that load first.' END),
+      (CASE WHEN EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
+          WHERE ar.source_type='blend_ticket' AND bt.job_id=v_job.id)
+        THEN 'The blend ticket is already filed as a spray record: undo that filing before closing.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
           AND (f.field_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.record_field_id=f.id)))

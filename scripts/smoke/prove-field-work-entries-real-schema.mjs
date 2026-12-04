@@ -16,7 +16,7 @@ import {
 } from './undo-paths/harness.mjs';
 
 const BASE = '20270413210000_field_loads_and_stock.sql';
-const CANDIDATE = '20270416050000_field_work_entries.sql';
+const CANDIDATE = '20270416190000_field_work_entries.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';
 const LOG_PATH = path.join(PROOF_DIR, 'full.log');
@@ -534,6 +534,8 @@ async function prove() {
   const nullDecision = refuseRpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,NULL,'no decision',1,'fw22-review-null-decision')`, 'FIELD_WORK_REVIEW_INVALID');
   // Sol r7 finding 1 (Mason "fix it"): a rep who neither created the job nor entered the pass cannot remove it (rolled back).
   const repRemove = rpc(USERS.rep, `public.review_field_work_pass('${d1.result.record_id}'::uuid,'removed','other rep pass',1,'fw22-review-rep-remove')`);
+  // Sol r8 HIGH 3 (Mason "Yes, same rule"): the same rep cannot zero that pass through the editor either (rolled back).
+  const repEdit = rpc(USERS.rep, savePass(X.duplicate, d1.payload, 'fw22-rep-edit', d1.result.record_id, 1));
   const remove = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'removed','duplicate paper ticket',1,'fw22-review-remove')`, { commit: true });
   const removedTotal = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.duplicate}';`);
   const cleared = rpc(USERS.admin, `public.review_field_work_pass('${d2.result.record_id}'::uuid,'clear',NULL,2,'fw22-review-clear')`, { commit: true });
@@ -548,8 +550,8 @@ async function prove() {
   const historyGuardDelete = attempt(USERS.admin, `DELETE FROM public.job_applied_record_reviews WHERE application_record_id='${d2.result.record_id}';`);
   caseResult(6, 'S27 duplicate remove, clear, keep and append-only history',
     'a rep who neither created the job nor entered the pass cannot remove it; NULL review version refuses with FIELD_PASS_CHANGED and leaves version 1 undecided; phone+paper=98 duplicate flagged; remove=49; clear=98; kept=98 duplicate flag clears; 3 append-only events',
-    `null_review=${nullReview}; after_null=${stateAfterNullReview}; flag=${duplicateFlag}; remove=${remove.startsWith('ok|')}; after_remove=${removedTotal}; clear=${cleared.startsWith('ok|')}; after_clear=${clearedTotal}; kept=${keptState}; duplicate_after_keep=${duplicateAfterKeep}; history=${history}; edit=${historyEdit}; delete=${historyDelete}; owner_edit=${historyGuardEdit}; owner_delete=${historyGuardDelete}; null_decision=${nullDecision}; rep_remove=${repRemove}`,
-    repRemove.includes('FIELD_WORK_REMOVE_ROLE') && nullDecision.includes('FIELD_WORK_REVIEW_INVALID') && nullReview.includes('FIELD_PASS_CHANGED') && stateAfterNullReview === '1:null'
+    `null_review=${nullReview}; after_null=${stateAfterNullReview}; flag=${duplicateFlag}; remove=${remove.startsWith('ok|')}; after_remove=${removedTotal}; clear=${cleared.startsWith('ok|')}; after_clear=${clearedTotal}; kept=${keptState}; duplicate_after_keep=${duplicateAfterKeep}; history=${history}; edit=${historyEdit}; delete=${historyDelete}; owner_edit=${historyGuardEdit}; owner_delete=${historyGuardDelete}; null_decision=${nullDecision}; rep_remove=${repRemove}; rep_edit=${repEdit}`,
+    repRemove.includes('FIELD_WORK_REMOVE_ROLE') && repEdit.includes('FIELD_PASS_EDITOR') && nullDecision.includes('FIELD_WORK_REVIEW_INVALID') && nullReview.includes('FIELD_PASS_CHANGED') && stateAfterNullReview === '1:null'
       && duplicateFlag === 'true' && removedTotal === '49' && clearedTotal === '98' && keptState === '98:kept:4'
       && duplicateAfterKeep === 'false' && history === '3'
       && historyEdit.includes('permission denied for table job_applied_record_reviews')
@@ -761,6 +763,17 @@ async function prove() {
   const carriedUnconverted = attempt(USERS.admin, `UPDATE public.field_load_inputs SET stock_amount=NULL,conversion_missing=true WHERE load_id='${X.loadExtras}';
     UPDATE public.field_loads SET carried_in_from_load_id='${X.loadExtras}',carried_in_gallons=5 WHERE id='${X.loadClean}';
     v:=public.close_field_job('${X.clean}'::uuid,'fw22-carried-unconverted')::text;`);
+  // Sol r8 HIGH 2: carrying a whole tank forward moves exactly its fresh chemical plus what it carried in, even through two tanks (rolled back).
+  const carryChain = attempt(USERS.admin, `UPDATE public.field_loads SET carried_in_from_load_id='${X.loadA}',carried_in_gallons=10 WHERE id='${X.loadExtras}';
+    v:=(SELECT round(sum((e->>'amount')::numeric),6) FROM public.field_loads l,
+          jsonb_array_elements(public._field_load_carried_mix(l.id,l.finished_gallons+l.carried_in_gallons)) e WHERE l.id='${X.loadExtras}')
+      ||':'||(SELECT round((SELECT sum(i.stock_amount) FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id WHERE l.id='${X.loadExtras}')
+        +(SELECT COALESCE(sum((e->>'amount')::numeric),0) FROM jsonb_array_elements(public._field_load_carried_mix('${X.loadA}',10)) e),6));`);
+  // Sol r8 HIGH 4 (Mason "Block close until filing undone"): a filed blend ticket blocks close (rolled back).
+  const ticketClose = attempt(USERS.admin, `INSERT INTO public.blend_tickets(id,ticket_number,uploaded_by,job_id) VALUES ('${u('9f3')}','FW22-BT-CLOSE','${USERS.admin}','${X.clean}');
+    INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,application_date)
+      VALUES ('FW22-AR-CLOSE','blend_ticket','${u('9f3')}','${X.customer}',current_date);
+    v:=public.close_field_job('${X.clean}'::uuid,'fw22-ticket-close')::text;`);
   // Codex App P2: 2.1's filed-blend-ticket guard survives the 2.2 trigger rewrite (a batch job with no load or pass; rolled back on disconnect).
   const filedTicketCancel = scalar(`BEGIN; SET LOCAL session_replication_role=replica;
     INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,created_by,season,stock_path)
@@ -820,7 +833,7 @@ async function prove() {
   const proofAtClose = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.clean}'::uuid,'${X.customer}'::uuid)`), 'customer batch proof');
   caseResult(9, 'close blockers and clean legal close',
     'missing field and positive acres without segments block; the open work reader returns the pass weather and crew; clean close stores crew and weather (start/end plus the flat keys the logbook reads) on its legal row and the closed spray reader returns both; a 1 gal load over 10 acres prints 0.4 qt/ac against a qt/ac recipe and 0.1 gal/ac when the recipe unit cannot convert; a catalog EPA change after the job kept EPA-X still writes EPA-X; a later job carrier-rate edit leaves the filed 0.1 gal/ac; 5 gal carried in from a tank with 1 gal of X files 1 gal of X in total; proof records 10 acres',
-    `mixed_dose=${mixedDose}; filed_ticket_cancel=${filedTicketCancel}; carried_unconverted=${carriedUnconverted}; no_dose=${noDose}; carried_no_rate=${carriedNoRate}; resave_fill=${resaveFill}; null_carrier=${nullCarrier}; work_reader_weather=${JSON.stringify(cleanWorkPass?.start_weather)}; work_reader_crew=${JSON.stringify(cleanWorkPass?.crew_member_ids)}; missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; qt_rate=${JSON.stringify(qtRate)}; lb_rate=${JSON.stringify(lbRate)}; kept_epa=${keptEpa}; carrier_edit=${JSON.stringify(carrierEdit)}; carried_sum=${carriedSum}; applicator_snapshot=${applicatorSnapshot}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
+    `carry_chain=${carryChain}; ticket_close=${ticketClose}; mixed_dose=${mixedDose}; filed_ticket_cancel=${filedTicketCancel}; carried_unconverted=${carriedUnconverted}; no_dose=${noDose}; carried_no_rate=${carriedNoRate}; resave_fill=${resaveFill}; null_carrier=${nullCarrier}; work_reader_weather=${JSON.stringify(cleanWorkPass?.start_weather)}; work_reader_crew=${JSON.stringify(cleanWorkPass?.crew_member_ids)}; missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; qt_rate=${JSON.stringify(qtRate)}; lb_rate=${JSON.stringify(lbRate)}; kept_epa=${keptEpa}; carrier_edit=${JSON.stringify(carrierEdit)}; carried_sum=${carriedSum}; applicator_snapshot=${applicatorSnapshot}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
     noPass.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && segmentBlock.includes('FIELD_JOB_CLOSE_SEGMENTS_REQUIRED')
       && missingPassField.includes('FIELD_PASS_FIELD_REQUIRED') && leftoverBlock.includes('FIELD_JOB_CLOSE_LEFTOVER_REQUIRED')
       && noSegmentPass.raw.startsWith('ok|') && cleanClose.startsWith('ok|') && cleanRecordData.startsWith(`1:EPA-X:${cleanPass.result.record_id}`)
@@ -830,7 +843,7 @@ async function prove() {
       && keptEpa === 'ok|EPA-X:EPA-X'
       && near(carrierEdit?.rate_per_acre, 0.1) && near(carrierEdit?.quantity, 1)
       && nullCarrierParts.length === 2 && near(nullCarrierParts[0], nullCarrierParts[1]) && !near(nullCarrierParts[0], 0.2)
-      && /^ok|1(.0+)?$/.test(resaveFill) && mixedDose === 'ok|1:NULL' && filedTicketCancel === 'JOB_HAS_FILED_BLEND_TICKET|JOB_HAS_FILED_BLEND_TICKET' && carriedUnconverted.includes('FIELD_JOB_CLOSE_CARRIED_UNIT') && noDose.includes('FIELD_JOB_CLOSE_DOSE_REQUIRED') && carriedNoRate.includes('FIELD_JOB_CLOSE_CARRIER_RATE_REQUIRED') && carriedSum === 'ok|1.000000' && applicatorSnapshot === 'true'
+      && /^ok|1(.0+)?$/.test(resaveFill) && carryChain.startsWith('ok|') && new Set(carryChain.slice(3).split(':')).size === 1 && ticketClose.includes('FIELD_JOB_CLOSE_TICKET_FILED') && mixedDose === 'ok|1:NULL' && filedTicketCancel === 'JOB_HAS_FILED_BLEND_TICKET|JOB_HAS_FILED_BLEND_TICKET' && carriedUnconverted.includes('FIELD_JOB_CLOSE_CARRIED_UNIT') && noDose.includes('FIELD_JOB_CLOSE_DOSE_REQUIRED') && carriedNoRate.includes('FIELD_JOB_CLOSE_CARRIER_RATE_REQUIRED') && carriedSum === 'ok|1.000000' && applicatorSnapshot === 'true'
       && closedSpray?.crew_members?.some((crew) => crew.member_name === '[UNDO] Work Crew Member')
       && closedSpray?.weather_conditions?.start?.temperature_f === 68
       && proofAtClose.fields.some((f) => f.field_id === X.fieldClean && f.acres === 10)

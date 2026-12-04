@@ -1247,13 +1247,30 @@ export default function InventoryPage() {
   const BULK_EDITABLE_INVENTORY_FIELDS = new Set(['reorder_point', 'min_stock_level']);
 
   const handleBulkSave = async (changes: Map<string, Record<string, unknown>>) => {
+    const virtualChanges = [...changes.entries()].filter(([id, fields]) =>
+      id.startsWith('virtual-') && Object.keys(fields).length > 0,
+    );
+    if (virtualChanges.length > 0) {
+      const productNames = virtualChanges.map(([id]) => {
+        const productId = id.slice('virtual-'.length);
+        return inventory.find((row) => row.id === id)?.product_name?.trim()
+          || inventory.find((row) => row.product_id === productId)?.product_name?.trim()
+          || null;
+      });
+      const namedProducts = productNames.filter((name): name is string => name !== null);
+      const unnamedCount = productNames.length - namedProducts.length;
+      const unnamedProducts = unnamedCount > 0
+        ? [`${unnamedCount} other product${unnamedCount === 1 ? '' : 's'}`]
+        : [];
+      const affectedProducts = [...namedProducts, ...unnamedProducts].join(', ');
+      const message = `Cannot save threshold changes for ${affectedProducts}. Refresh Inventory and use Add Inventory first for products without a stock record.`;
+      toast('error', message);
+      // Keep this controlled message intact instead of sending product names through sanitizeError.
+      throw new Error(message);
+    }
+
     try {
       for (const [inventoryId, fields] of changes) {
-        // Skip virtual rows (they don't have real DB records)
-        if (inventoryId.startsWith('virtual-')) {
-          continue;
-        }
-
         const unsafeFields = Object.keys(fields).filter((field) => !BULK_EDITABLE_INVENTORY_FIELDS.has(field));
         if (unsafeFields.length > 0) {
           throw new Error(`Inventory inline edit cannot update: ${unsafeFields.join(', ')}`);
@@ -1267,10 +1284,10 @@ export default function InventoryPage() {
         checkMutationResult(result, 'Update inventory item');
       }
 
-      const realChanges = [...changes.keys()].filter((k) => !k.startsWith('virtual-')).length;
-      toast('success', `Updated ${realChanges} inventory item(s)`);
+      const updatedCount = changes.size;
+      toast('success', `Updated ${updatedCount} inventory item(s)`);
       if (profile) {
-        logActivity({ event: 'inventory_bulk_updated', description: `${realChanges} inventory item(s) updated via inline edit`, performedBy: profile.id, entityType: 'inventory' });
+        logActivity({ event: 'inventory_bulk_updated', description: `${updatedCount} inventory item(s) updated via inline edit`, performedBy: profile.id, entityType: 'inventory' });
       }
       fetchInventory();
     } catch (err: unknown) {
@@ -1278,6 +1295,42 @@ export default function InventoryPage() {
       throw err;
     }
   };
+
+  const virtualThresholdHint = (
+    <span className="text-xs text-secondary">No stock record yet. Use Add Inventory first.</span>
+  );
+  const renderThresholdEditor = (
+    row: InventoryRow,
+    field: 'reorder_point' | 'min_stock_level',
+    label: string,
+    getCellValue: (colKey: string) => unknown,
+    setCellValue: (colKey: string, value: unknown) => void,
+  ) => {
+    if (row.id.startsWith('virtual-')) return virtualThresholdHint;
+    const value = getCellValue(field);
+    return (
+      <input
+        type="number"
+        aria-label={`${label} for ${row.product_name}`}
+        value={value != null ? String(value) : ''}
+        min={0}
+        step="1"
+        onChange={(event) => {
+          const raw = event.target.value;
+          setCellValue(field, raw === '' ? null : parseFloat(raw));
+        }}
+        className="w-full px-2 py-1 text-sm text-right font-mono border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green/30"
+      />
+    );
+  };
+
+  const renderThresholdValue = (row: InventoryRow, value: number, lowStock = false) => row.id.startsWith('virtual-')
+    ? virtualThresholdHint
+    : (
+        <span className={`font-mono text-sm ${lowStock ? 'text-red-600 font-semibold' : ''}`}>
+          {value || '-'}
+        </span>
+      );
 
   const columns: EditableColumn<InventoryRow>[] = [
     ...(isAdmin ? [{
@@ -1405,26 +1458,18 @@ export default function InventoryPage() {
       header: 'Reorder Pt',
       sortable: true,
       editable: isAdmin,
-      editType: 'number',
-      editMin: 0,
-      editStep: '1',
-      render: (row) => (
-        <span className={`font-mono text-sm ${row.is_low_stock ? 'text-red-600 font-semibold' : ''}`}>
-          {row.reorder_point || '-'}
-        </span>
-      ),
+      editRender: (row, getCellValue, setCellValue) =>
+        renderThresholdEditor(row, 'reorder_point', 'Reorder point', getCellValue, setCellValue),
+      render: (row) => renderThresholdValue(row, row.reorder_point, row.is_low_stock),
     },
     {
       key: 'min_stock_level',
       header: 'Min Stock',
       sortable: true,
       editable: isAdmin,
-      editType: 'number',
-      editMin: 0,
-      editStep: '1',
-      render: (row) => (
-        <span className="font-mono text-sm">{row.min_stock_level || '-'}</span>
-      ),
+      editRender: (row, getCellValue, setCellValue) =>
+        renderThresholdEditor(row, 'min_stock_level', 'Minimum stock level', getCellValue, setCellValue),
+      render: (row) => renderThresholdValue(row, row.min_stock_level),
     },
     ...(isAdmin
       ? [

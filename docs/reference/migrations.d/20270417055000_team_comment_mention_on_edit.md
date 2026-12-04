@@ -1,8 +1,8 @@
-**LOCAL CANDIDATE — NOT APPLIED.** Team Board #2961. SQL SHA-256 `ec479743c8fe4f70ee633cfc3c3e1c46d626d9567cabdc24470ba7af2a4861d2` for `20270417055000_team_comment_mention_on_edit.sql`.
+**LOCAL CANDIDATE — NOT APPLIED.** Team Board #2961. SQL SHA-256 `9373c12a744cd3d27662f0a046b484dc299fb6a7798378a1fc73138eb4f29842` for `20270417055000_team_comment_mention_on_edit.sql`.
 
 ## Behavior contract
 
-The existing Team Board post and edit paths in `CommentsSection.tsx` send profile IDs with the comment. The author or an admin can edit under the existing row policies. The database trigger `notify_on_comment_mention` now runs after a post or an update that includes `mentions` and sends the usual alert once per newly mentioned profile. An edit uses the editor's name, or the author's name for a server write without a signed-in user, and records that person as the alert's sender (`notifications.created_by`).
+The existing Team Board post and edit paths in `CommentsSection.tsx` send profile IDs with the comment. The author or an admin can edit under the existing row policies. The database trigger `notify_on_comment_mention` now runs after a post or an update that includes `mentions` and sends the usual alert once per newly mentioned profile. A post or edit uses the signed-in user's name, or the author's name for a server write without a signed-in user, and records that person as the alert's sender (`notifications.created_by`).
 
 An edit that keeps or removes existing mentions sends no repeat alerts. Deleted comments send none, including when one is restored in the same write. Removing someone and adding them back in a later edit alerts them again (accepted limit: the trigger compares with the previous list only). Null, malformed, and missing IDs are ignored instead of failing the save. The comment and its alerts save together. The screen no longer saves an empty mention list when the team list has not loaded, so a later edit cannot re-alert everyone.
 

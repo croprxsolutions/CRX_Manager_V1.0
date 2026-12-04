@@ -78,7 +78,9 @@ try {
   // AFTER (green).
   post(id('d2'), DRIVER, DRIVER);
   assert.deepEqual(all(), { admin: 0, rep: 0, driver: 1, applicator: 0 });
-  console.log('[after] a new comment notifies its mention once, even with the id repeated');
+  assert.equal(scalar(`SELECT created_by FROM public.notifications WHERE user_id = '${DRIVER}' AND related_entity_id = '${NOTE}';`), REP,
+    'a new comment names its signed-in poster as sender');
+  console.log('[after] a new comment notifies its mention once, even with the id repeated, sent by the poster');
 
   edit(REP, id('d2'), DRIVER, APPLICATOR);
   assert.deepEqual(all(), { admin: 0, rep: 0, driver: 1, applicator: 1 });

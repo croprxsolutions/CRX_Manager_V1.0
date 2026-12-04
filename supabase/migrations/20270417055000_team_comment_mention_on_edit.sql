@@ -7,7 +7,7 @@
 -- BEHAVIOR: a new comment notifies its mentions as before (a repeated id now notifies once). An edit notifies only
 --   added people; people already mentioned, removed mentions, and edits of a deleted comment (including one
 --   restored in the same write) notify nobody. Removing someone and adding them back in a later edit notifies again.
---   Null, invalid and missing profile IDs are ignored. An edit names the editor, falling back to the author
+--   Null, invalid and missing profile IDs are ignored. Alerts name the signed-in user who posted or edited, falling back to the author
 --   for server writes without a signed-in user, and records that person as the notification's sender.
 -- This migration changes the mention trigger and its function, without rewriting existing rows.
 -- ROLLBACK: a reviewed corrective migration may restore the AFTER INSERT-only trigger and the 20260206201328
@@ -41,7 +41,8 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_old_mentions text[] := '{}';
-  v_actor uuid := NEW.created_by;
+  -- The signed-in user is the sender on every path; the author stands in only for server writes.
+  v_actor uuid := coalesce(auth.uid(), NEW.created_by);
   v_actor_name text;
   v_note_title text;
 BEGIN
@@ -55,7 +56,6 @@ BEGIN
     END IF;
 
     v_old_mentions := OLD.mentions;
-    v_actor := coalesce(auth.uid(), NEW.created_by);
   END IF;
 
   SELECT full_name INTO v_actor_name FROM public.profiles WHERE id = v_actor;

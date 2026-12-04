@@ -424,12 +424,14 @@ AS $function$
 DECLARE v_job record; v_customer_tier integer; v_capture_date date;
 BEGIN
   -- Every linked job whose own recipe lacks this product gets a load-add snapshot, even when another job originated it.
+  -- Once a job's first-spray capture ran, a recipe product still missing a snapshot (added to the recipe later) gets one too (Codex App P2).
   SELECT (l.confirmed_at AT TIME ZONE 'America/Chicago')::date INTO v_capture_date
     FROM public.field_loads l WHERE l.id = NEW.load_id;
-  FOR v_job IN SELECT j.id, j.customer_id FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
+  FOR v_job IN SELECT j.id, j.customer_id, j.field_price_captured_on FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
     WHERE lj.load_id = NEW.load_id AND j.stock_path = 'batch' ORDER BY j.id
   LOOP
-    IF EXISTS (SELECT 1 FROM public.job_chemicals jc WHERE jc.job_id = v_job.id AND jc.product_id = NEW.product_id) THEN CONTINUE; END IF;
+    IF v_job.field_price_captured_on IS NULL
+       AND EXISTS (SELECT 1 FROM public.job_chemicals jc WHERE jc.job_id = v_job.id AND jc.product_id = NEW.product_id) THEN CONTINUE; END IF;
     SELECT c.assigned_tier INTO v_customer_tier FROM public.customers c WHERE c.id = v_job.customer_id;
     v_customer_tier := coalesce(v_customer_tier, 1);
     INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
@@ -1101,7 +1103,6 @@ BEGIN
       CROSS JOIN LATERAL (SELECT COALESCE((SELECT cu.assigned_tier FROM public.jobs j JOIN public.customers cu ON cu.id=j.customer_id
                                             WHERE j.id=p_job_id),1) AS tier) t
      WHERE f.application_record_id=v_record_id AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
-       AND NOT EXISTS(SELECT 1 FROM public.job_chemicals jc WHERE jc.job_id=p_job_id AND jc.product_id=p.id)
      ORDER BY p.id,l.confirmed_at
     ON CONFLICT (job_id, product_id) DO NOTHING;
   END IF;

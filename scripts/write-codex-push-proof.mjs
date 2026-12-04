@@ -101,6 +101,7 @@ import {
   SOL_FINDING_TOKEN,
   solAcceptFileName,
 } from "../.claude/hooks/sol-accept-lib.mjs";
+import { appendCodexUsage, codexUsageRecord } from "./lib/codex-usage-log.mjs";
 
 const SCRIPT_DIR = path.resolve(fileURLToPath(new URL(".", import.meta.url)));
 const FALLBACK_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -671,8 +672,16 @@ export function runCodexWithSandboxFallback({
   spawn = spawnSync,
   resolveFallback = () => fallbackCodexExecutable({ platform }),
   notify = (message) => process.stderr.write(`${message}\n`),
+  usage = null,
+  logUsage = (record) => appendCodexUsage(record),
 }) {
+  // Logged after each result is fixed; `usage` ({ role, target, rerunReason }) opts a caller in.
+  const log = (result, rerunReason) => {
+    if (!usage) return;
+    try { logUsage(codexUsageRecord({ usage, args, result, rerunReason })); } catch { /* never affects the review */ }
+  };
   const primary = spawn(primaryBin, args, spawnOptions);
+  log(primary);
   if (!isCodexSandboxStartupFailure(primary)) {
     return { result: primary, codexBin: primaryBin, fallbackUsed: false, primaryResult: null };
   }
@@ -694,6 +703,7 @@ export function runCodexWithSandboxFallback({
     `re-running the same review once with the installed Codex at ${fallbackBin}.`,
   );
   const fallback = spawn(fallbackBin, args, spawnOptions);
+  log(fallback, "sandbox startup failed on the first Codex; same review re-run on the installed fallback");
   return { result: fallback, codexBin: fallbackBin, fallbackUsed: true, primaryResult: primary };
 }
 
@@ -967,16 +977,36 @@ export function codexPushProofPath(root, headSha) {
   return path.join(root, ".claude", "session-state", `codex-review-${headSha}.json`);
 }
 
-function writeCodexPushProof({ root, headSha, baseSha, verdict, appliedHistory = [], reviewRef, releaseRules }) {
-  const proofPath = codexPushProofPath(root, headSha);
-  mkdirSync(path.dirname(proofPath), { recursive: true });
+// Every place this head's proof is kept: this checkout, plus the main checkout when this is a linked worktree.
+// The main checkout's session-state is searched by every gate already (proofSearchDirs lists it first) and no
+// session archive deletes it, so the copy outlives the worktree (2026-12-03: four clean Sols lost to archiving).
+// The copy is the same bytes, so every gate validates it exactly as the original.
+export function proofCopyPaths(root, headSha) {
+  const primary = /^worktree\s+(.+)$/m.exec(runGit(["worktree", "list", "--porcelain"], { cwd: root }))?.[1].trim();
+  const key = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  return [codexPushProofPath(root, headSha), ...(primary && key(primary) !== key(root) ? [codexPushProofPath(primary, headSha)] : [])];
+}
+
+// Writes the proof to every place above; the copy is best effort, as this checkout's proof is already written.
+export function writeProofFile(root, headSha, proof) {
   // Node write → clean UTF-8, no BOM (a BOM breaks the guard's JSON.parse).
-  writeFileSync(
-    proofPath,
-    `${JSON.stringify(buildCodexPushProof({ headSha, baseSha, verdict, appliedHistory, reviewRef, releaseRules }), null, 2)}\n`,
-    "utf8",
-  );
+  const body = `${JSON.stringify(proof, null, 2)}\n`;
+  const [proofPath, ...copies] = proofCopyPaths(root, headSha);
+  mkdirSync(path.dirname(proofPath), { recursive: true });
+  writeFileSync(proofPath, body, "utf8");
+  for (const copy of copies) {
+    try {
+      mkdirSync(path.dirname(copy), { recursive: true });
+      writeFileSync(copy, body, "utf8");
+    } catch (error) {
+      process.stderr.write(`WARNING: no copy of the proof was kept in the main checkout (${copy}): ${error.message}. Archiving this worktree before the merge would lose the proof.\n`);
+    }
+  }
   return proofPath;
+}
+
+function writeCodexPushProof({ root, headSha, baseSha, verdict, appliedHistory = [], reviewRef, releaseRules }) {
+  return writeProofFile(root, headSha, buildCodexPushProof({ headSha, baseSha, verdict, appliedHistory, reviewRef, releaseRules }));
 }
 
 // ── applied history (Mason, 2026-11-08) ─────────────────────────────────────
@@ -1066,13 +1096,13 @@ export function findAppliedHistory(root, baseSha, headSha, { target, readLedger 
   });
 }
 
-function clearCodexPushProof({ root, headSha }) {
+export function clearCodexPushProof({ root, headSha }) {
   // Only remove the proof for THIS head, never other shas' proofs and never the
   // differently-shaped migration proofs (codex-review-mig-<name>.json); a 40-hex
   // git sha can't collide with those.
   if (!headSha) return;
-  const proofPath = codexPushProofPath(root, headSha);
-  if (existsSync(proofPath)) unlinkSync(proofPath);
+  // The main checkout's copy too, or an earlier clean run would outlive this one.
+  for (const proofPath of proofCopyPaths(root, headSha)) if (existsSync(proofPath)) unlinkSync(proofPath);
   // An earlier run's findings never outlive a later run on the same head.
   rmSync(path.join(root, ".claude", "session-state", blockersRecordName(headSha)), { force: true });
 }
@@ -2566,12 +2596,10 @@ function runCarryForward(root, options) {
       process.stderr.write(`Carry-forward refused at write time: ${writeProblem}. No proof written — run the full review.\n`);
       return 1;
     }
-    const proofPath = codexPushProofPath(root, facts.headSha);
-    mkdirSync(path.dirname(proofPath), { recursive: true });
     const proof = buildCarryForwardProof({
       headSha: facts.headSha, baseSha: facts.baseSha, source: facts.source, mode: plan.mode, overlap: plan.overlap,
     });
-    writeFileSync(proofPath, `${JSON.stringify(proof, null, 2)}\n`, "utf8");
+    const proofPath = writeProofFile(root, facts.headSha, proof);
     process.stdout.write(`Carried Sol proof written to ${proofPath} (mode: ${plan.mode}).\n`);
     askTahaAfterCleanSol(root, facts.headSha);
     return 0;
@@ -2675,6 +2703,7 @@ function runFocusedSolCheck(root, options, { baseRef, baseSha, headSha, prompt, 
       },
       spawn: spawnSync,
       resolveFallback: () => fallbackCodexExecutable(),
+      usage: { role: "sol-focused", target: headSha },
     });
   } catch (error) {
     process.stderr.write(`Could not build or run the ${label}: ${error.message}\n`);
@@ -2925,13 +2954,11 @@ function mintSingleCommitCarry(root, options, facts, mode, carryExtra = {}) {
     process.stderr.write(`Carry refused at write time: ${writeProblem}. No proof written — run the full review.\n`);
     return 1;
   }
-  const proofPath = codexPushProofPath(root, facts.headSha);
-  mkdirSync(path.dirname(proofPath), { recursive: true });
   const proof = buildCarryForwardProof({
     headSha: facts.headSha, baseSha: facts.source.base_sha, source: facts.source, mode,
   });
   Object.assign(proof.carry, carryExtra);
-  writeFileSync(proofPath, `${JSON.stringify(proof, null, 2)}\n`, "utf8");
+  const proofPath = writeProofFile(root, facts.headSha, proof);
   process.stdout.write(`Carried Sol proof written to ${proofPath} (mode: ${mode}).\n`);
   askTahaAfterCleanSol(root, facts.headSha);
   return 0;
@@ -3422,9 +3449,7 @@ function runCarryOwnerAccepted(root, options) {
     accepted_at: a.approvedAt,
     ref: a.payload.nonce,
   }));
-  const proofPath = codexPushProofPath(root, headSha);
-  mkdirSync(path.dirname(proofPath), { recursive: true });
-  writeFileSync(proofPath, `${JSON.stringify(proof, null, 2)}\n`, "utf8");
+  const proofPath = writeProofFile(root, headSha, proof);
   process.stdout.write(`Carried Sol proof written to ${proofPath} (mode: ${proof.carry.mode}).\n`);
   return 0;
 }
@@ -3617,6 +3642,7 @@ export function run(argv = process.argv.slice(2)) {
       },
       spawn: spawnSync,
       resolveFallback: () => fallbackCodexExecutable(),
+      usage: { role: "sol", target: headBefore },
     });
     result = codexRun.result;
   } catch (error) {

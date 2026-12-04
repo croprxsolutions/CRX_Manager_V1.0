@@ -107,7 +107,13 @@ describe('hasPageAccess', () => {
   it('denies sales_rep access to admin-only pages', () => {
     expect(hasPageAccess('sales_rep', [], 'ar-aging')).toBe(false);
     expect(hasPageAccess('sales_rep', [], 'vehicles')).toBe(false);
-    expect(hasPageAccess('sales_rep', [], 'rebates')).toBe(false);
+  });
+
+  it('allows rebates for sales reps subject to the deny list and refuses field roles', () => {
+    expect(hasPageAccess('sales_rep', [], 'rebates')).toBe(true);
+    expect(hasPageAccess('sales_rep', ['rebates'], 'rebates')).toBe(false);
+    expect(hasPageAccess('driver', [], 'rebates')).toBe(false);
+    expect(hasPageAccess('applicator', [], 'rebates')).toBe(false);
   });
 
   it('denies driver access to most pages', () => {
@@ -160,7 +166,7 @@ describe('getPagesForRole', () => {
     const keys = pages.map((p) => p.key);
     expect(keys).not.toContain('vehicles');
     expect(keys).not.toContain('ar-aging');
-    expect(keys).not.toContain('rebates');
+    expect(keys).toContain('rebates');
   });
 
   it('driver gets very few pages', () => {
@@ -306,11 +312,11 @@ describe('PAGE_PERMISSIONS data integrity', () => {
 // ── M8: the office role (billing staff) ────────────────────────────────
 
 describe('office role (M8)', () => {
-  it('opens exactly the billing pages: sales entry, deliveries, invoices, customers, payments, prepays and A/R', () => {
+  it('opens exactly the billing pages, plus Products to view and split stock (Mason, 2026-12-01)', () => {
     const officePages = PAGE_PERMISSIONS.filter((p) => p.roles.includes('office')).map((p) => p.key).sort();
     expect(officePages).toEqual([
       'accounts-receivable', 'ar-aging', 'customer-transactions', 'customers', 'deliveries', 'getting-started', 'invoices', 'orders',
-      'payment-history', 'payments', 'prepay',
+      'payment-history', 'payments', 'prepay', 'products',
     ]);
   });
 

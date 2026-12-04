@@ -166,8 +166,11 @@ export interface InventoryTransactionRow {
     | 'released'
     | 'prebook_reconciliation'
     | 'tote_fill_out'
-    | 'tote_fill_in';
+    | 'tote_fill_in'
+    | 'field_load';
   quantity: number; // signed: positive = add, negative = subtract (for adjustments)
+  from_location?: string | null;
+  to_location?: string | null;
 }
 
 // How each type moves quantity_available. Types that only move quantity_prebooked
@@ -178,6 +181,7 @@ const LEDGER_DIRECTION: Partial<Record<InventoryTransactionRow['transaction_type
   void_delivery_reversal: 'add',
   delivered: 'subtract',
   job_applied: 'subtract',
+  field_load: 'subtract',
   // Signed: positive = add, negative = subtract.
   adjusted: 'signed',
   transferred: 'signed',
@@ -190,6 +194,11 @@ const LEDGER_DIRECTION: Partial<Record<InventoryTransactionRow['transaction_type
 };
 
 function ledgerDelta(tx: InventoryTransactionRow): number {
+  if (tx.transaction_type === 'field_load') {
+    if (tx.to_location) return Math.abs(tx.quantity);
+    if (tx.from_location) return -Math.abs(tx.quantity);
+    return 0;
+  }
   const direction = LEDGER_DIRECTION[tx.transaction_type];
   if (direction === 'add') return Math.abs(tx.quantity);
   if (direction === 'subtract') return -Math.abs(tx.quantity);
@@ -777,7 +786,7 @@ export async function runReconciliationChecks(): Promise<ReconciliationReport> {
         .range(from, to)),
       fetchAllRows((from, to) => supabase
         .from('inventory_transactions')
-        .select('id, product_id, transaction_type, quantity', { count: 'exact' })
+        .select('id, product_id, transaction_type, quantity, from_location, to_location', { count: 'exact' })
         .order('id')
         .range(from, to)),
     ]);

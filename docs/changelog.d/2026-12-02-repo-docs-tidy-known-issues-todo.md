@@ -1,0 +1,7 @@
+## 2026-12-02 - repo docs tidy: known issues, to-do list, current state, finished docs
+
+- `docs/manual/KNOWN_ISSUES.md`: 17 entries and 9 table rows whose fix PR is in `main` (and migration recorded APPLIED LIVE, where one exists) moved to the closed list in `archive/KNOWN_ISSUES-history-2026-10.md`. KI-190 stays open as PARTIAL (#2764 is staging-only). Staging-only fixes are labelled "fixed on staging, not released". Summary counts marked "recount pending".
+- `docs/manual/TO_DO_LIST.md`: refreshed against `origin/staging` `b699e3e6c`; about 36 rows updated with PRs and live/staging state; rows 2.16, 7.7 and 10.10 removed, their wording kept in `docs/audits/2026-12-02-to-do-completed-items.md`.
+- `docs/manual/CURRENT_STATE.md` trimmed from 637 to about 340 lines (history kept in git and `docs/reference/migration-history.md`); README, TESTING, DEPLOYMENT, CONTRIBUTING and SERVICES_AND_ACCOUNTS no longer say staging does not exist and describe the staging-first flow.
+- 10 finished docs removed; list, reasons and restore commands in `docs/audits/2026-12-02-removed-finished-docs.md`. Broken links fixed in plans and loops.
+- No policy text changed. Review: Codex `gpt-6-luna` xhigh read-only review of every closure and proposed removal; all 7 findings fixed, its rejected removals kept. Live state taken from migration records only; the live database was not re-queried, so the "Last verified" stamps are unchanged.

@@ -1,6 +1,6 @@
 ## 2026-12-01 — Payment History and Month-End counted returned checks differently (X3/X7)
 
-**Severity:** MED. **Area:** money/reporting. **Status:** FIXED ON BRANCH (`taha/x3x7-returned-checks`, migration `20270412120000`).
+**Severity:** MED. **Area:** money/reporting. **Status:** FIXED ON STAGING (PR #2817 `31f8ffd89`, migration `20270412120000`; re-checked 2026-12-02: not in `origin/main`, migration record still "local candidate, not applied").
 **Owner:** Taha. **Tracked:** X3 / X7 (week 6 #10).
 
 Payment History dropped a returned check from the month it was paid and never took it off the month it bounced, so a

@@ -12,6 +12,7 @@ import { toSentryError } from '../../lib/sentryError';
 
 export default function NotificationsPanel() {
   const { profile } = useAuth();
+  const canDeleteNotifications = profile?.role === 'admin';
   const { toast } = useToast();
   const navigate = useNavigate();
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -149,6 +150,7 @@ export default function NotificationsPanel() {
   };
 
   const deleteNotification = async (notificationId: string) => {
+    if (!canDeleteNotifications) return;
     try {
       const result = await supabase
         .from('notifications')
@@ -324,14 +326,17 @@ export default function NotificationsPanel() {
                           <Check className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => void deleteNotification(notification.id)}
-                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-secondary hover:text-red-500 md:min-h-8 md:min-w-8"
-                        title="Delete"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canDeleteNotifications && (
+                        <button
+                          type="button"
+                          onClick={() => void deleteNotification(notification.id)}
+                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-secondary hover:text-red-500 md:min-h-8 md:min-w-8"
+                          aria-label="Delete"
+                          title="Delete"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}

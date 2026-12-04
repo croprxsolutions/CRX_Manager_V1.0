@@ -66,7 +66,6 @@ test('Location dispatch saves notices once without a browser notification write'
   await page.getByRole('button', { name: /sign in/i }).click();
   await expect(page).not.toHaveURL(/login/);
   await page.goto('/dispatch');
-  await page.getByRole('dialog', { name: /what's new/i }).getByRole('button', { name: 'Got it' }).click();
   await page.getByRole('button', { name: 'Dispatch Jobs', exact: true }).click();
   await page.getByRole('button', { name: /start dispatch/i }).click();
   await page.getByRole('checkbox', { name: new RegExp(fieldName) }).check();

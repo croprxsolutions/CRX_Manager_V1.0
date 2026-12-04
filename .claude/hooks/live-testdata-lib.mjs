@@ -977,7 +977,7 @@ export const KNOWN_SWEEP_PREDICATES = new Map([
   ["09b24ce34cc1c13ad3939a4270a5dbef647ef0aef80cbba8861fd625edd6d0ce", "secdef-searchpath.sql"],
   ["6b8c4da26da112e6b536bf1d2b9424f7552c10438c1b37680355027167b638c4", "section9-po-ap-controls.sql"],
   ["f0bd806a01f9114345eb47a0e1523e54a9e5ef7d2e8b40dfbd47f278bfe4503b", "status-literals.sql"],
-  ["d6815f955e001b0258be4c73814af80639e3d30bb71b653f8cd339b1a2815179", "stock-matches-history.sql"],
+  ["4a93dd83a6a6b2993790854123ff17acad6ef6b9b29e12e1a6273d2a3e2e68a2", "stock-matches-history.sql"],
   ["dbaa1cfe6d3d81ca66c8f44ac9085d8b9c47e507733cd708c4de2ead823b53c1", "ungated-secdef-mutators.sql"],
 ]);
 // <<< END GENERATED PREDICATE FINGERPRINTS
@@ -1449,15 +1449,24 @@ function maskQuotes(code) {
 }
 
 // Only what sits at parenthesis depth 0; anything nested (and the parens) becomes spaces.
+// Built from whole runs (one slice or one run of spaces each), not one character
+// at a time: findWrites calls this on long unterminated write floods, where
+// per-character concatenation spent seconds in garbage collection.
 function topLevel(s) {
-  let depth = 0, out = "";
+  const parts = [];
+  let depth = 0, runStart = 0, runKeep = true;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     if (ch === "(") depth++;
-    out += depth === 0 && ch !== ")" && ch !== "(" ? ch : " ";
+    const keep = depth === 0 && ch !== ")" && ch !== "(";
+    if (keep !== runKeep) {
+      parts.push(runKeep ? s.slice(runStart, i) : " ".repeat(i - runStart));
+      runStart = i; runKeep = keep;
+    }
     if (ch === ")") depth--;
   }
-  return out;
+  parts.push(runKeep ? s.slice(runStart) : " ".repeat(s.length - runStart));
+  return parts.join("");
 }
 
 // Where the write starting at `start` ends: its `;`, or the `)` closing the CTE it sits in.

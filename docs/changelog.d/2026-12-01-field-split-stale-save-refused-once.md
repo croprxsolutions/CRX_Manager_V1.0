@@ -1,0 +1,7 @@
+## 2026-12-01 - Field Setup: a stale who-pays save is refused once, then confirmed (known issue 2026-11-25)
+
+- Migration `20270413170000_field_split_refuses_stale_save_once.sql` (contract: `docs/plans/2026-12-01-field-split-stale-save-CONTRACT.md`; decision: `docs/manual/decision-log.d/2026-12-01-field-split-stale-save-refused-once.md`). `set_field_billing_split` takes a new optional `p_seen` (the newest split version and the notes the screen showed). Under the field's row lock it refuses a split save when a newer version exists, and a note save when someone else changed that note, so two people saving at once no longer overwrite each other silently. Field Setup shows what changed and "Save mine anyway" saves from the newer state. No `p_seen` (an old tab, a new field, the import) means no check.
+- Field Setup: a failed read before saving no longer skips the warning (the database check catches it); after a failed save shows the saved state moved, earlier unconfirmed retry keys are dropped so an A-B-A-B note edit writes again instead of replaying an old result; with browser storage full a retry keeps its key.
+- Known-issues file `2026-11-25-field-setup-2558-followups.md` trimmed to the two items not done: one call for `save_field` plus `set_field_billing_split`, and the printed-PDF applicator-directions link check.
+- Proof: `node scripts/smoke/prove-field-split-stale-save-real-schema.mjs` (`FIELD_SPLIT_STALE_SAVE_PROOF_PASS`, local Docker).
+- Not verified: the staging database (applied by the staging DB job after merge); the live app.

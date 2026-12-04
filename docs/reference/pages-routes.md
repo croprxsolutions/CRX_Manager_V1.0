@@ -68,7 +68,7 @@
 | `/crop-programs` | CropPrograms | Seasonal crop program management |
 | `/compliance` | Compliance | Applicator license tracking, RUP product list, RUP Sales Register (auto-generated from invoices, filterable, CSV export; the register tab is admin-only, the rest is admin and sales rep) |
 | `/lot-trace` | LotTrace | **B1 Lot Capture & Trace** — recall/compliance lookup: enter a lot number → every application that used it (product, field(s), date, customer, applicator, record #, invoice, source). Admin/sales. The `get_lot_application_trace` RPC is live (B1 migration `20260622170000`, applied 2026-06-23). |
-| `/rebates` | Rebates | Admin-only. Manufacturer rebate programs and claim management |
+| `/rebates` | Rebates | Admin and sales rep. View manufacturer rebate programs and claims. Sales reps can create pending claims. Admins manage programs and claim status. |
 | `/team-board` | TeamBoard | Team communication hub: notes/todos/announcements with entity linking (delivery, order, customer, job, PO, quote), today's deliveries bulletin (role-aware), yesterday's recap, photo attachments, comments, activity log, search/filter, real-time. Sub-components live in `src/components/team/`. All authenticated roles |
 | `/notifications` | Notifications | User notification center. All authenticated roles |
 | `/settings` | SettingsPage | Admin only: company settings, user management |

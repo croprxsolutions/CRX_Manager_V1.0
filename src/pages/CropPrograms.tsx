@@ -98,6 +98,8 @@ export default function CropPrograms() {
   // Only the newest read may change the list or its error state: saving rewrites the whole
   // list, so a slow older read must never replace a newer one.
   const loadSeqRef = useRef(0);
+  // The setting's updated_at as last loaded or saved by this tab; a save only wins if it still matches.
+  const loadedStampRef = useRef<string | null>(null);
   const fetchPrograms = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     const { data, error } = await supabase
@@ -106,6 +108,7 @@ export default function CropPrograms() {
       .eq('setting_key', 'crop_programs')
       .maybeSingle();
     if (seq !== loadSeqRef.current) return;
+    if (!error) loadedStampRef.current = data?.updated_at ?? null;
 
     if (error) {
       Sentry.captureException(error);
@@ -151,22 +154,24 @@ export default function CropPrograms() {
     savingRef.current = true;
     setSaving(true);
     try {
-      const { data: existing, error } = await supabase
-        .from('app_settings')
-        .select('id')
-        .eq('setting_key', 'crop_programs')
-        .maybeSingle();
-      if (error) throw error;
-
       const value = JSON.stringify(updated);
+      const stamp = loadedStampRef.current;
 
-      if (existing) {
+      if (stamp) {
+        // Always differs from the loaded stamp, so a same-millisecond save still moves it.
+        const nextStamp = new Date(Math.max(Date.now(), Date.parse(stamp) + 1)).toISOString();
+        // Only replace the list this tab loaded; 0 rows means another admin saved since.
         const updateResult = await supabase
           .from('app_settings')
-          .update({ setting_value: value, updated_by: profile?.id, updated_at: new Date().toISOString() })
-          .eq('id', existing.id)
+          .update({ setting_value: value, updated_by: profile?.id, updated_at: nextStamp })
+          .eq('setting_key', 'crop_programs')
+          .eq('updated_at', stamp)
           .select();
+        if (!updateResult.error && updateResult.data?.length === 0) {
+          throw new Error('Crop programs were changed by someone else. Reload the page, then redo your change.');
+        }
         checkMutationResult(updateResult, 'Update crop programs setting');
+        loadedStampRef.current = updateResult.data?.[0]?.updated_at ?? null;
       } else {
         const insertResult = await supabase.from('app_settings').insert({
           setting_key: 'crop_programs',
@@ -174,6 +179,7 @@ export default function CropPrograms() {
           updated_by: profile?.id,
         }).select();
         checkMutationResult(insertResult, 'Create crop programs setting');
+        loadedStampRef.current = insertResult.data?.[0]?.updated_at ?? null;
       }
       setPrograms(updated);
     } finally {
@@ -198,7 +204,7 @@ export default function CropPrograms() {
     setFormDesc(prog.description);
     setFormCrop(prog.crop_type);
     setFormSeason(prog.season);
-    setFormItems([...prog.items]);
+    setFormItems(prog.items.map((item) => ({ ...item })));
     setModalOpen(true);
   };
 
@@ -240,9 +246,7 @@ export default function CropPrograms() {
   };
 
   const updateItem = (idx: number, field: keyof ProgramItem, value: string | number) => {
-    const updated = [...formItems];
-    (updated[idx] as unknown as Record<string, string | number>)[field] = value;
-    setFormItems(updated);
+    setFormItems(formItems.map((item, i) => (i === idx ? { ...item, [field]: value } : item)));
   };
 
   const selectItemProduct = (idx: number, prod: ProductSearchResult | null) => {
@@ -500,8 +504,22 @@ export default function CropPrograms() {
       </Modal>
 
       {/* Create/Edit Modal */}
-      <Modal open={isAdmin && modalOpen} onClose={() => { if (!writeBusy) setModalOpen(false); }} title={editingProgram ? 'Edit Program' : 'New Crop Program'} maxWidth="lg">
-        <fieldset disabled={writeBusy} className="space-y-4 max-h-[70vh] overflow-y-auto">
+      <Modal
+        open={isAdmin && modalOpen}
+        onClose={() => setModalOpen(false)}
+        closeDisabled={writeBusy}
+        title={editingProgram ? 'Edit Program' : 'New Crop Program'}
+        maxWidth="lg"
+        footer={
+          <div className="phone-touch flex justify-end gap-3">
+            <Button variant="ghost" onClick={() => setModalOpen(false)} disabled={writeBusy}>Cancel</Button>
+            <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={writeBusy}>
+              {editingProgram ? 'Save Changes' : 'Create Program'}
+            </Button>
+          </div>
+        }
+      >
+        <fieldset disabled={writeBusy} className="phone-touch space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input label="Program Name" value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="e.g. 2026 Corn Program" />
             <Input label="Description" value={formDesc} onChange={(e) => setFormDesc(e.target.value)} placeholder="Optional description" />
@@ -510,6 +528,7 @@ export default function CropPrograms() {
             <div>
               <label className="block text-sm font-medium text-secondary mb-1">Crop Type</label>
               <select
+                aria-label="Crop Type"
                 value={formCrop}
                 onChange={(e) => setFormCrop(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
@@ -520,6 +539,7 @@ export default function CropPrograms() {
             <div>
               <label className="block text-sm font-medium text-secondary mb-1">Season</label>
               <select
+                aria-label="Season"
                 value={formSeason}
                 onChange={(e) => setFormSeason(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
@@ -547,6 +567,7 @@ export default function CropPrograms() {
                     <div className="col-span-2 sm:col-span-3">
                       <label className="block text-xs font-medium text-secondary mb-1">Section</label>
                       <select
+                        aria-label={`Section for item ${idx + 1}`}
                         value={item.section_name}
                         onChange={(e) => updateItem(idx, 'section_name', e.target.value)}
                         className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg"
@@ -566,6 +587,7 @@ export default function CropPrograms() {
                     <div className="col-span-1 sm:col-span-2">
                       <label className="block text-xs font-medium text-secondary mb-1">Rate</label>
                       <input
+                        aria-label={`Rate for item ${idx + 1}`}
                         type="number"
                         value={item.rate || ''}
                         onChange={(e) => updateItem(idx, 'rate', parseFloat(e.target.value) || 0)}
@@ -576,6 +598,7 @@ export default function CropPrograms() {
                     <div className="col-span-1 sm:col-span-2">
                       <label className="block text-xs font-medium text-secondary mb-1">Unit <span className="text-gray-400 font-normal">(per acre)</span></label>
                       <select
+                        aria-label={`Unit per acre for item ${idx + 1}`}
                         value={item.rate_unit || ''}
                         onChange={(e) => updateItem(idx, 'rate_unit', e.target.value)}
                         className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg"
@@ -594,7 +617,7 @@ export default function CropPrograms() {
                       <button
                         onClick={() => removeItem(idx)}
                         className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                        aria-label="Remove item"
+                        aria-label={`Remove item ${idx + 1}`}
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -606,12 +629,6 @@ export default function CropPrograms() {
           </div>
         </fieldset>
 
-        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-gray-100">
-          <Button variant="ghost" onClick={() => setModalOpen(false)} disabled={writeBusy}>Cancel</Button>
-          <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={writeBusy}>
-            {editingProgram ? 'Save Changes' : 'Create Program'}
-          </Button>
-        </div>
       </Modal>
     </div>
   );

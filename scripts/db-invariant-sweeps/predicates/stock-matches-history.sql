@@ -7,7 +7,8 @@
 --   its stock rows (0 when it has none left) equals the signed sum of its inventory_transactions. Same rules as
 --   the browser check (src/lib/reconciliation.ts checkInventoryLedger):
 --     add:      received, cancelled_delivery_reversal, void_delivery_reversal
---     subtract: delivered, job_applied
+--     subtract: delivered, job_applied, and field_load draws (`from_location`)
+--     add: field_load credits (`to_location`)
 --     signed:   adjusted, transferred, returned, tote_fill_out, tote_fill_in
 --     ignored:  booked, prebooked, released, prebook_reconciliation (prebook only) and
 --               unknown types, plus the five historical prebook-only `adjusted` rows.
@@ -38,6 +39,10 @@ WITH tx AS (
                  THEN abs(t.quantity)
                WHEN t.transaction_type IN ('delivered', 'job_applied')
                  THEN -abs(t.quantity)
+               WHEN t.transaction_type = 'field_load' AND t.from_location IS NOT NULL
+                 THEN -abs(t.quantity)
+               WHEN t.transaction_type = 'field_load' AND t.to_location IS NOT NULL
+                 THEN abs(t.quantity)
                WHEN t.transaction_type IN ('adjusted', 'transferred', 'returned', 'tote_fill_out', 'tote_fill_in')
                  THEN t.quantity
                ELSE 0

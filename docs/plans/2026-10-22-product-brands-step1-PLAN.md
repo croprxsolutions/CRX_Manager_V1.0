@@ -1,5 +1,7 @@
 # Generic products and real brands, step 1: record which brand shipped
 
+**Status (2026-12-02):** BUILT — step 1 `20261022086500_product_brands` is live in the ledger (PR #1050, fix-forward #1072, released). The brand-at-delivery part (PR B) is in `docs/plans/2026-11-08-product-BRAND-PRB-BUILD-SHEET.md`. The text below is the original plan.
+
 **Status: PLAN, 2026-10-22. NOT STARTED.** Mason asked for this plan in chat on 2026-10-22: "Refresh the
 August brand design against today's code, write the step 1 build plan (brand list with EPA numbers, pick
 the brand at delivery, print it on paperwork), and add it to the To-Do list. Go with your recommendations on

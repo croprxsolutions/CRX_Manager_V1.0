@@ -398,6 +398,7 @@ export default function SettingsPage() {
   const [editDeniedPages, setEditDeniedPages] = useState<string[]>([]);
   const [savingUser, setSavingUser] = useState(false);
   const [editConfirmOpen, setEditConfirmOpen] = useState(false);
+  const [editConflict, setEditConflict] = useState('');
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [passwordTarget, setPasswordTarget] = useState<Profile | null>(null);
   const [adminSetPassword, setAdminSetPassword] = useState('');
@@ -821,6 +822,7 @@ export default function SettingsPage() {
   };
 
   const openEditModal = (user: Profile) => {
+    setEditConflict('');
     setEditingUser(user);
     setEditName(user.full_name);
     setEditRole(user.role);
@@ -841,13 +843,17 @@ export default function SettingsPage() {
     }
   }, []);
 
-  const editChanged = editingUser !== null && (
-    editName !== editingUser.full_name
-    || editRole !== editingUser.role
-    || editPhone !== (editingUser.phone || '')
-    || editIsActive !== editingUser.is_active
-    || [...editDeniedPages].sort().join('|') !== [...(editingUser.denied_pages || [])].sort().join('|')
-  );
+  const originalDeniedPages = [...(editingUser?.denied_pages || [])].sort();
+  const changedDeniedPages = [...editDeniedPages].sort();
+  const editChanges = editingUser ? {
+    ...(editRole !== editingUser.role && { new_role: editRole }),
+    ...(editName !== editingUser.full_name && { new_full_name: editName }),
+    ...(editPhone.trim() !== (editingUser.phone || '').trim() && { new_phone: editPhone.trim() }),
+    ...(editIsActive !== editingUser.is_active && { new_is_active: editIsActive }),
+    ...((editRole !== editingUser.role || JSON.stringify(changedDeniedPages) !== JSON.stringify(originalDeniedPages))
+      && { new_denied_pages: editRole === 'admin' ? [] : changedDeniedPages }),
+  } : {};
+  const editChanged = Object.keys(editChanges).length > 0;
 
   // Changes that take access away or hand it out are confirmed before they are saved.
   const pagesGranted = editingUser && editRole !== 'admin'
@@ -881,19 +887,19 @@ export default function SettingsPage() {
   };
 
   const executeEditUser = async () => {
-    if (!editingUser) return;
+    if (!editingUser || !editingUser.updated_at || !editChanged || editConflict || savingUser) return;
     setEditConfirmOpen(false);
     setSavingUser(true);
     try {
-      const idemKey = adminUpdateIdem.getKey();
-      const { data, error } = await supabase.rpc('admin_update_profile', {
+      const request = {
         target_user_id: editingUser.id,
-        new_role: editRole,
-        new_full_name: editName,
-        new_phone: editPhone || undefined,
-        new_is_active: editIsActive,
-        new_denied_pages: editRole === 'admin' ? [] : editDeniedPages,
-        p_idempotency_key: idemKey,
+        p_expected_updated_at: editingUser.updated_at,
+        ...editChanges,
+      };
+      const intent = JSON.stringify(request);
+      const { data, error } = await supabase.rpc('admin_update_profile', {
+        ...request,
+        p_idempotency_key: adminUpdateIdem.getKeyFor(intent),
       });
       if (error) {
         // trg_guard_last_active_admin refuses to deactivate the last active admin,
@@ -902,11 +908,14 @@ export default function SettingsPage() {
           ? 'You cannot remove or deactivate the only active admin. Make someone else an active admin first.'
           : sanitizeError(error));
       } else {
-        const updateResult = assertRpcResult<{ error?: string }>(data, 'admin_update_profile');
-        if (updateResult?.error) {
-          toast('error', updateResult.error);
+        const updateResult = assertRpcResult<{ code?: string; error?: string; success?: boolean }>(data, 'admin_update_profile');
+        if (updateResult.code === 'PROFILE_CHANGED_SINCE_LOADED' && updateResult.error) {
+          setEditConflict(updateResult.error);
+          void fetchUsers();
+        } else if (updateResult.error || updateResult.success !== true) {
+          toast('error', updateResult.error || 'Failed to update user');
         } else {
-          adminUpdateIdem.resetKey();
+          adminUpdateIdem.resetKeyFor(intent);
           toast('success', 'User updated successfully');
           if (profile) logActivity({ event: 'user_updated', description: `User ${editName} updated (role: ${editRole}, active: ${editIsActive})`, performedBy: profile.id });
           setEditModalOpen(false);
@@ -1559,14 +1568,15 @@ export default function SettingsPage() {
         </div>
       </Modal>
 
-      <Modal open={editModalOpen} onClose={() => setEditModalOpen(false)} title="Edit" accent="User" size="large">
-        <div className="space-y-4">
+      <Modal open={editModalOpen} onClose={() => { if (!savingUser) setEditModalOpen(false); }} closeDisabled={savingUser} title="Edit" accent="User" size="large">
+        <fieldset disabled={savingUser} className="m-0 min-w-0 space-y-4 border-0 p-0">
           {editingUser && (
             <p className="text-sm text-secondary">
               {editingUser.email}
               {editingUser.id === profile?.id && <span className="font-semibold text-nav-dark"> (you)</span>}
             </p>
           )}
+          {editConflict && <p role="alert" className="text-sm text-red-700">{editConflict}</p>}
           <Input label="Full Name" value={editName} onChange={(e) => setEditName(e.target.value)} autoComplete="off" />
           <div>
             <label htmlFor="edit-user-role" className="block text-sm font-medium text-secondary mb-1">Role</label>
@@ -1616,11 +1626,11 @@ export default function SettingsPage() {
               )}
             </div>
             <div className="flex gap-2">
-              <Button variant="secondary" onClick={() => setEditModalOpen(false)}>Cancel</Button>
-              <Button onClick={handleEditUser} loading={savingUser} disabled={!editChanged}>Save Changes</Button>
+              <Button variant="secondary" onClick={() => setEditModalOpen(false)} disabled={savingUser}>Cancel</Button>
+              <Button onClick={handleEditUser} loading={savingUser} disabled={!editChanged || !!editConflict || !editingUser?.updated_at}>Save Changes</Button>
             </div>
           </div>
-        </div>
+        </fieldset>
       </Modal>
 
       <ConfirmModal

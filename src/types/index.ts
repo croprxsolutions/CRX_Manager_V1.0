@@ -3848,6 +3848,8 @@ export interface Vehicle {
   registration: string | null;
   status: VehicleStatus;
   notes: string | null;
+  /** The rig's normal finished gallons per acre; prefills a new job's carrier_rate_gpa (20270416110000). */
+  default_carrier_gpa: number | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -3871,6 +3873,10 @@ export interface ApplicationService {
   default_rate_per_acre_cents: number;
   is_active: boolean;
   sort_order: number;
+  /** Whether CRX bills the customer for this service; written only by admin_save_application_service. */
+  bills_customer: boolean;
+  /** Outside company (vendor) for a custom applicator service. */
+  outside_vendor_id: string | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -4116,6 +4122,9 @@ export interface Job {
   commission_split: CommissionSplit | null;
   /** Phase 4 (2026-04-30): drives per-acre service fee on transfer_job_to_invoice. */
   application_service_id: string | null;
+  /** Copied from the service when it was picked (20270416110000); NULL with no service. */
+  application_service_bills_customer: boolean | null;
+  application_service_vendor_id: string | null;
   // Field-app parity #1 (2026-06-24): ChemMan scheduling + memo fields.
   call_date: string | null;
   date_proposed: string | null;

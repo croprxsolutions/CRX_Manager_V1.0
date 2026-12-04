@@ -15,3 +15,5 @@ Codex GitHub App fixes (2026-12-03): the closed-job legal record prints each pro
 Sol round 7 fixes (2026-12-03): the closed-job legal record keeps each pass's carrier rate as it was when sprayed, includes chemical carried over from the previous tank, leaves out a product corrected to zero, and stores the applicator name and license like the existing writer.
 
 Sol round 7 finding 1 (Mason, 2026-12-03): only an admin, the job's creator or whoever entered a work pass can remove it in review; any office user can still keep it or undo a removal.
+
+Codex App fix (2026-12-03): a job cannot close while a pass that sprayed carried-over mix has no carrier rate; set the job rate and re-save the pass, so the legal record never leaves that chemical out.

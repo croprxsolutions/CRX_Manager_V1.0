@@ -1,6 +1,6 @@
 ## 2026-12-01 - A draft invoice price change shows the booked price, needs a reason and is logged (decisions 8 + 15)
 
-- Migration `20270413160000_draft_price_change_needs_reason.sql` (local candidate, not applied) and the invoice screen.
+- Migration `20270416180000_draft_price_change_needs_reason.sql` (local candidate, not applied) and the invoice screen.
 - Gap: a draft invoice price could change with no booked price shown, no reason and no record. The save also dropped a repriced line's order line before the below-cost check, so a rep's raise from the booked $40.00 to $41.00, or a cut to $39.00, asked for an admin because it was judged against today's $41.47 catalog cost, while the line kept its $36.47 booked cost.
 - Fix (Mason, 22 Nov, decision 8: "the screen shows the booked/order price beside it and requires a short reason when they differ; who, old, new and why are logged. Below-cost still needs an admin"; 23 Nov, decision 15: "A logged reason is enough, up or down"; Taha's answers 1 Dec):
   - Screen: each order-linked line on a draft shows "Booked at $40.00" (or "Ordered at $15.00" when the sale had no booking) under its price. When the price is changed to something else and the box is left, a reason box appears under the line; Save waits until it is filled. A price put back to the booked price needs no reason. A product with an order line on the draft cannot be added as another line on it: change its price or quantity on its own line (Option A, decided by Taha 1 Dec; Mason told in the 2 Dec note).

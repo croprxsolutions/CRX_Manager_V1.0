@@ -1,7 +1,7 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: a draft invoice price change needs a reason, is logged, and is judged on the kept cost
 -- ----------------------------------------------------------------------------
--- Migration 20270413160000_draft_price_change_needs_reason (decisions 8 + 15; Mason, 2026-11-22: "the screen shows
+-- Migration 20270416180000_draft_price_change_needs_reason (decisions 8 + 15; Mason, 2026-11-22: "the screen shows
 -- the booked/order price beside it and requires a short reason when they differ; who, old, new and why are logged.
 -- Below-cost still needs an admin"; 2026-11-23: "A logged reason is enough, up or down").
 -- A rep books Herbicide (cost $36.47) 10 gal at $40.00 and Adjuvant (cost $5.00) 20 gal at $8.00; an admin converts

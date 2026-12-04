@@ -370,12 +370,16 @@ for (const command of [
   "gh -R o/r pr ${v} 999999",
   "gh $p merge 999999",
   "bash -c 'gh pr $v 999999'",
+  // Luna, #3030 r1: behind any wrapper too.
+  'sub=merge; env -- gh pr "$sub" 999999',
+  "timeout 30 gh pr $v 999999",
+  "sudo -u root gh pr $v 999999",
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   ok(r.decision?.permissionDecision === "deny" && /not a plain word/.test(r.decision.permissionDecisionReason),
     `a non-literal gh pr subcommand is refused: ${command} -> ${r.decision?.permissionDecisionReason}`);
 }
-for (const command of ["gh pr view $N --json state", 'gh pr list --search "$q"', "gh -R o/r pr view 5", 'gh pr comment 5 --body "$x"']) {
+for (const command of ["gh pr view $N --json state", 'gh pr list --search "$q"', "gh -R o/r pr view 5", 'gh pr comment 5 --body "$x"', "grep -rn gh $dir"]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   ok(r.decision === null, `a literal gh pr subcommand with an expanded argument still passes: ${command} -> ${r.decision?.permissionDecisionReason}`);
 }

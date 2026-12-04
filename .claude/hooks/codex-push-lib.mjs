@@ -2235,24 +2235,24 @@ export function ghSubcommandNotLiteral(command) {
   const text = String(command || "");
   if (!ghBinaryMentioned(text)) return false;
   const words = splitShellArgv(text);
-  // Only a gh in command position (after env assignments or a launcher word), so
-  // `grep gh $f` is not read as a gh command.
-  const ghIndex = words.findIndex((word) => /(?:^|[\\/])gh(?:\.[^\s'".\\/]*)?$/i.test(word));
-  if (ghIndex === -1) return false;
-  const prefixOk = (word) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word) ||
-    /^(?:&|env|command|exec|time|nohup|sudo)$/i.test(word);
-  if (!words.slice(0, ghIndex).every(prefixOk)) return false;
-  const picked = [];
-  for (let index = ghIndex + 1; index < words.length && picked.length < 2; index += 1) {
-    const word = words[index];
-    if (word.startsWith("-")) {
-      if (word === "-R" || /^--(?:repo|hostname)$/i.test(word)) index += 1;
-      continue;
+  // Every gh word counts, behind any wrapper (`env -- gh`, `timeout 30 gh`), except
+  // in a plain reader's text, so `grep gh $f` is not read as a gh command.
+  const program = words.find((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) || "";
+  if (/^(?:grep|egrep|fgrep|rg|echo|printf|cat|ls|head|tail|wc|findstr|select-string|write-output|write-host)$/i.test(program)) return false;
+  return words.some((word, ghIndex) => {
+    if (!/(?:^|[\\/])gh(?:\.[^\s'".\\/]*)?$/i.test(word)) return false;
+    const picked = [];
+    for (let index = ghIndex + 1; index < words.length && picked.length < 2; index += 1) {
+      const next = words[index];
+      if (next.startsWith("-")) {
+        if (next === "-R" || /^--(?:repo|hostname)$/i.test(next)) index += 1;
+        continue;
+      }
+      picked.push(next);
+      if (next.toLowerCase() !== "pr") break;
     }
-    picked.push(word);
-    if (word.toLowerCase() !== "pr") break;
-  }
-  return picked.some((word) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(word));
+    return picked.some((next) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(next));
+  });
 }
 
 // `gh pr merge` with global flags possibly between words (`gh -R o/r pr merge`).

@@ -505,9 +505,9 @@ describe('InventoryPage Product identity writers', () => {
     const reorderInput = realRow.getByRole('spinbutton', { name: 'Reorder point for Real Product' });
     const minimumInput = realRow.getByRole('spinbutton', { name: 'Minimum stock level for Real Product' });
     expect(reorderInput).toHaveAttribute('min', '0');
-    expect(reorderInput).toHaveAttribute('step', '1');
+    expect(reorderInput).toHaveAttribute('step', 'any');
     expect(minimumInput).toHaveAttribute('min', '0');
-    expect(minimumInput).toHaveAttribute('step', '1');
+    expect(minimumInput).toHaveAttribute('step', 'any');
   });
 
   it('refuses the whole stale virtual-row batch before updating and keeps the real edit open', async () => {
@@ -552,16 +552,15 @@ describe('InventoryPage Product identity writers', () => {
     const realRow = inventoryTableRow(table, 'Real Product');
     const reorderInput = realRow.getByRole('spinbutton', { name: 'Reorder point for Real Product' });
     const minimumInput = realRow.getByRole('spinbutton', { name: 'Minimum stock level for Real Product' });
-    fireEvent.change(reorderInput, { target: { value: '6' } });
-    // Fractional and negative entries fail the whole-number, non-negative input rules and are ignored.
-    fireEvent.change(reorderInput, { target: { value: '1.5' } });
+    // Thresholds are numeric (a 2.5-gallon reorder point is valid); a negative entry is ignored.
+    fireEvent.change(reorderInput, { target: { value: '2.5' } });
     fireEvent.change(reorderInput, { target: { value: '-2' } });
     fireEvent.change(minimumInput, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: /^Save/ }));
 
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({
-      reorder_point: 6,
+      reorder_point: 2.5,
       min_stock_level: 0,
     }));
     expect(mocks.updateEq).toHaveBeenCalledWith('id', 'inventory-real');

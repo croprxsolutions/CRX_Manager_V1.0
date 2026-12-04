@@ -10,7 +10,7 @@ Expected code and proof files: `src/pages/InventoryPage.tsx`, `src/pages/Invento
 
 ## State and failure
 
-- A half-typed, fractional or negative number in a threshold cell is ignored, not staged; only an emptied cell stages 0. The table's existing save lock (a disabled fieldset) also covers these custom inputs.
+- Both thresholds are numeric, so decimals (a 2.5-gallon reorder point) save as typed. A half-typed or negative number is ignored, not staged; only an emptied cell stages 0. The table's existing save lock (a disabled fieldset) also covers these custom inputs.
 - Before any update, reject the entire submitted batch if any changed row id starts with `virtual-`. Show one fixed, page-composed error toast ("Nothing was saved. Some changes are for products with no stock record yet. Cancel, then set thresholds after the purchase order is received.") and throw before the existing sanitized-error path, so the message stays intact and the table retains edit mode and dirty values.
 - A refused batch performs zero writes, including when real-row edits precede a virtual-row edit in the submitted map.
 - With only real rows, keep the current update fields and error checks. After every `.update(...).select()` succeeds, use the submitted row count in both the success toast and activity log. The virtual-row preflight leaves only real IDs; each update filters by the inventory primary key, and `checkMutationResult` refuses errors and empty results.

@@ -25,7 +25,7 @@ Known issue `docs/manual/known-issues.d/2026-12-03-team-board-edit-version-gaps.
      A read error throws (existing error toast; form stays open).
   - The guarantee covers the Team Board edit form, from the moment the trigger is installed. Other writers keep their own checks; the trigger only makes their writes visible to open forms.
 - **Screen:** `'conflict'` shows "This task changed since you opened this form, so this save wrote nothing. Your edits are still here: copy them, close the form, and reopen the task to see the latest." and keeps the form open; `'gone'` says the task was deleted, closes the form and reloads; `'saved'` as today. A first attempt whose reply is lost shows the existing error toast with the form still open; pressing Save again runs step 2 and reports `'saved'`.
-- **Files:** new migration `supabase/migrations/20270416100000_team_note_updated_at_owned_by_db.sql`; `saveTeamNote.ts`; `TeamBoard.tsx` (outcome handling); `TeamBoard.test.tsx`; migration record, changelog, local proof script; the known-issue file deleted.
+- **Files:** new migration `supabase/migrations/20270416130000_team_note_updated_at_owned_by_db.sql`; `saveTeamNote.ts`; `TeamBoard.tsx` (outcome handling); `TeamBoard.test.tsx`; migration record, changelog, local proof script; the known-issue file deleted.
 
 ## State and failure
 

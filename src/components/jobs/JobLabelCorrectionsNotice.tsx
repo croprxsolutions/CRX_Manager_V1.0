@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { supabase } from '../../lib/db';
+import { fetchFirstLabelChanges } from '../../lib/jobEpa';
 import { Sentry } from '../../lib/sentry';
 import {
   applyLabelCorrections,
   findLabelCorrections,
+  type KeptLabel,
   type LabelCorrectionRow,
   type ProductLabelValues,
 } from '../../lib/jobLabelCorrections';
@@ -28,7 +30,7 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
   const [loadedLabels, setLoadedLabels] = useState<{
     lookupKey: string;
     values: Map<string, ProductLabelValues>;
-    keptEpa: Map<string, string | null>;
+    keptLabels: Map<string, KeptLabel>;
   } | null>(null);
   const [failedLookupKey, setFailedLookupKey] = useState<string | null>(null);
 
@@ -44,7 +46,7 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
       if (cancelled) return;
       if (error) throw error;
       const kept = await supabase.from('job_product_epa')
-        .select('product_id, epa_registration', { count: 'exact' })
+        .select('product_id, epa_registration, recorded_at', { count: 'exact' })
         .eq('job_id', jobId)
         .eq('not_recorded', false)
         .in('product_id', ids);
@@ -52,11 +54,16 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
       if (kept.error || !kept.data || kept.count !== kept.data.length) {
         throw kept.error ?? new Error('Could not load the complete EPA numbers kept on this job');
       }
+      const changes = await fetchFirstLabelChanges(kept.data);
+      if (cancelled) return;
       setFailedLookupKey(null);
       setLoadedLabels({
         lookupKey,
         values: new Map((data ?? []).map((product) => [product.id, product])),
-        keptEpa: new Map(kept.data.map((row) => [row.product_id, row.epa_registration])),
+        keptLabels: new Map(kept.data.map((row) => [row.product_id, {
+          epa_registration: row.epa_registration,
+          labelChanged: changes.has(row.product_id),
+        }])),
       });
     })().catch((error: unknown) => {
       if (cancelled) return;
@@ -69,7 +76,7 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
   }, [idsKey, jobId, lookupKey]);
 
   const corrections = loadedLabels?.lookupKey === lookupKey
-    ? findLabelCorrections(rows, loadedLabels.values, loadedLabels.keptEpa)
+    ? findLabelCorrections(rows, loadedLabels.values, loadedLabels.keptLabels)
     : [];
   if (failedLookupKey === lookupKey && idsKey) {
     return <p className="mb-4 text-xs text-secondary">Could not check this job's lines against the product label.</p>;

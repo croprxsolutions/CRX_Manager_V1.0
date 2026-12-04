@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyLabelCorrections, findLabelCorrections, type LabelCorrectionRow, type ProductLabelValues } from './jobLabelCorrections';
+import { applyLabelCorrections, findLabelCorrections, type KeptLabel, type LabelCorrectionRow, type ProductLabelValues } from './jobLabelCorrections';
 
 const row: LabelCorrectionRow = {
   product_id: 'product-1', product_name: 'Atrazine 4L', rei_hours: '12', phi_days: '30',
@@ -9,7 +9,7 @@ function labels(rei_hours: number | null, phi_days: number | null) {
   return new Map<string, ProductLabelValues>([['product-1', { rei_hours, phi_days, epa_registration: '524-475' }]]);
 }
 
-const noKeptEpa = new Map<string, string | null>();
+const noKeptEpa = new Map<string, KeptLabel>();
 
 describe('findLabelCorrections', () => {
   it('offers nothing when both values match', () => {
@@ -25,11 +25,17 @@ describe('findLabelCorrections', () => {
   it('skips a different kept EPA, including a kept blank, and accepts a spelling-only match', () => {
     const current = labels(24, 45);
     for (const kept of ['100-497-37686', null]) {
-      expect(findLabelCorrections([row], current, new Map([[row.product_id, kept]]))).toEqual([]);
+      expect(findLabelCorrections([row], current, new Map([[row.product_id, { epa_registration: kept, labelChanged: false }]]))).toEqual([]);
     }
-    expect(findLabelCorrections([row], current, new Map([[row.product_id, '524 - 475']]))).toMatchObject([
+    const spelling = new Map([[row.product_id, { epa_registration: '524 - 475', labelChanged: false }]]);
+    expect(findLabelCorrections([row], current, spelling)).toMatchObject([
       { field: 'rei_hours', productValue: 24 }, { field: 'phi_days', productValue: 45 },
     ]);
+  });
+
+  it('offers nothing after a label change even when the kept and current EPA numbers match', () => {
+    const kept = new Map([[row.product_id, { epa_registration: '524-475', labelChanged: true }]]);
+    expect(findLabelCorrections([row], labels(48, 45), kept)).toEqual([]);
   });
 
   it('orders both corrections by row then REI before PHI', () => {

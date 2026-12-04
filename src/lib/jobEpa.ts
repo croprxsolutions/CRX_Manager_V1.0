@@ -36,6 +36,24 @@ interface ProductLabel {
   phi_not_applicable?: boolean;
 }
 
+/** Earliest correction after each kept EPA. A failed read must not look like empty history. */
+export async function fetchFirstLabelChanges(keptRows: { product_id: string; recorded_at: string }[]) {
+  const firstChanges = new Map<string, Required<ProductLabel>>();
+  await Promise.all(keptRows.map(async ({ product_id, recorded_at }) => {
+    // Compare in PostgreSQL to retain the kept timestamp's sub-millisecond precision.
+    const { data, error } = await supabase.from('product_label_value_history')
+      .select('epa_registration, rei_hours, phi_days, signal_word, rei_not_applicable, phi_not_applicable')
+      .eq('product_id', product_id)
+      .gt('recorded_at', recorded_at)
+      .order('recorded_at')
+      .order('id')
+      .limit(1);
+    if (error || !data) throw (error ?? new Error('Could not load the product label history for this job'));
+    if (data[0]) firstChanges.set(product_id, data[0]);
+  }));
+  return firstChanges;
+}
+
 /** Apply the kept EPA number and any matching prior label. A failed read aborts the print. */
 export async function applyKeptEpa<T extends ProductLabel>(
   jobId: string,
@@ -54,23 +72,7 @@ export async function applyKeptEpa<T extends ProductLabel>(
     .in('product_id', [...labels.keys()]);
   if (error || !data) throw (error ?? new Error('Could not load the EPA numbers kept on this job'));
   const kept = new Map(data.map((r) => [r.product_id, r]));
-  const eligible = data.filter((row) => !row.not_recorded);
-  const firstChange = new Map<string, Required<ProductLabel>>();
-  if (eligible.length > 0) {
-    // Compare each timestamp in PostgreSQL to retain its sub-millisecond precision.
-    const afterKept = eligible.map((row) => `and(product_id.eq.${row.product_id},recorded_at.gt."${row.recorded_at}")`);
-    const history = await supabase.from('product_label_value_history')
-      .select('product_id, epa_registration, rei_hours, phi_days, signal_word, rei_not_applicable, phi_not_applicable', { count: 'exact' })
-      .or(afterKept.join(','))
-      .order('recorded_at')
-      .order('id');
-    if (history.error || !history.data || history.count !== history.data.length) {
-      throw (history.error ?? new Error('Could not load the complete product label history for this job'));
-    }
-    for (const previous of history.data) {
-      if (!firstChange.has(previous.product_id)) firstChange.set(previous.product_id, previous);
-    }
-  }
+  const firstChange = await fetchFirstLabelChanges(data.filter((row) => !row.not_recorded));
   await assertJobVisible(jobId, office);
   labels.forEach((label, productId) => {
     const saved = kept.get(productId);

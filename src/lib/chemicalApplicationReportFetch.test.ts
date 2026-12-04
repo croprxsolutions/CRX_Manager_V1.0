@@ -69,7 +69,7 @@ const PRODUCT_LABEL_ROWS = [
  *  - products: .select(...).in('id', pids)                 -> { data: labelRows }
  *  - profile_public_view: only hit when applicator_id is set (not in these tests)
  *  - job_product_epa: .select(...).eq('job_id').in('product_id') -> { data: keptRows } (KI-195)
- *  - product_label_value_history: ordered changes after known kept EPA rows
+ *  - product_label_value_history: earliest change after each known kept EPA row
  */
 function wireSupabase(jobRow: unknown, labelRows: unknown, keptRows: unknown = [], historyRows: unknown[] = []) {
   mockFrom.mockImplementation((table: string) => {
@@ -77,9 +77,13 @@ function wireSupabase(jobRow: unknown, labelRows: unknown, keptRows: unknown = [
       return { select: () => ({ eq: () => ({ in: () => Promise.resolve({ data: keptRows, error: null }) }) }) };
     }
     if (table === 'product_label_value_history') {
-      return { select: () => ({ or: () => ({ order: () => ({
-        order: async () => ({ data: historyRows, count: historyRows.length, error: null }),
-      }) }) }) };
+      const query = {
+        eq: () => query,
+        gt: () => query,
+        order: () => query,
+        limit: async (size: number) => ({ data: historyRows.slice(0, size), error: null }),
+      };
+      return { select: () => query };
     }
     if (table === 'jobs') {
       return {

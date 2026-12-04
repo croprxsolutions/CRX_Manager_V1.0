@@ -5,24 +5,34 @@ const db = vi.hoisted(() => ({
   kept: { data: [] as unknown[] | null, error: null as unknown },
   keptFilter: [] as unknown[],
   afterKept: () => {},
-  history: { data: [] as unknown[] | null, count: 0, error: null as unknown },
-  historyFilter: vi.fn(),
-  historyOrder: vi.fn(),
+  history: { data: [] as { product_id: string }[] | null, error: null as unknown },
+  historyProduct: vi.fn(),
+  historyAfter: vi.fn(),
+  historyLimit: vi.fn(),
 }));
 vi.mock('./db', () => ({
   supabase: {
     from: (table: string) => {
       if (table === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => db.job }) }) };
       if (table === 'product_label_value_history') {
-        return { select: () => ({ or: (filter: string) => {
-          db.historyFilter(filter);
-          return { order: (first: string) => {
-            db.historyOrder(first);
-            return { order: async (second: string) => {
-              db.historyOrder(second);
-              return db.history;
-            } };
-          } };
+        return { select: () => ({ eq: (column: string, productId: string) => {
+          db.historyProduct(column, productId);
+          const ordering: string[] = [];
+          const query = {
+            gt: (column: string, time: string) => {
+              db.historyAfter(column, time);
+              return query;
+            },
+            order: (column: string) => {
+              ordering.push(column);
+              return query;
+            },
+            limit: async (size: number) => {
+              db.historyLimit(productId, ordering, size);
+              return { ...db.history, data: db.history.data?.filter((row) => row.product_id === productId).slice(0, size) ?? null };
+            },
+          };
+          return query;
         } }) };
       }
       return {
@@ -60,7 +70,7 @@ const historyRow = (epa: string | null, rei: number | null, phi: number | null, 
   rei_not_applicable: false, phi_not_applicable: false,
 });
 const setHistory = (...data: ReturnType<typeof historyRow>[]) => {
-  db.history = { data, count: data.length, error: null };
+  db.history = { data, error: null };
 };
 
 describe('EPA identity key used by the label-clear trigger', () => {
@@ -91,8 +101,9 @@ describe('jobEpaText', () => {
 describe('applyKeptEpa', () => {
   beforeEach(() => {
     db.job = { data: { id: 'job-1' }, error: null };
-    db.historyFilter.mockClear();
-    db.historyOrder.mockClear();
+    db.historyProduct.mockClear();
+    db.historyAfter.mockClear();
+    db.historyLimit.mockClear();
     setHistory();
     db.kept = {
       data: [
@@ -110,10 +121,11 @@ describe('applyKeptEpa', () => {
     expect([...m.values()].map((l) => l.epa_registration)).toEqual(['100-1', '—', 'Not recorded', '400-4']);
     expect(m.get('p-corrected')).toEqual(label('100-1'));
     expect(db.keptFilter).toEqual(['p-corrected', 'p-none', 'p-old', 'p-open']);
-    expect(db.historyFilter).toHaveBeenCalledExactlyOnceWith(
-      `and(product_id.eq.p-corrected,recorded_at.gt."${keptAt}"),and(product_id.eq.p-none,recorded_at.gt."${keptAt}")`,
-    );
-    expect(db.historyOrder.mock.calls).toEqual([['recorded_at'], ['id']]);
+    expect(db.historyProduct.mock.calls).toEqual([['product_id', 'p-corrected'], ['product_id', 'p-none']]);
+    expect(db.historyAfter.mock.calls).toEqual([['recorded_at', keptAt], ['recorded_at', keptAt]]);
+    expect(db.historyLimit.mock.calls).toEqual([
+      ['p-corrected', ['recorded_at', 'id'], 1], ['p-none', ['recorded_at', 'id'], 1],
+    ]);
   });
 
   it('uses both historical interval fields when the first change matches the kept EPA, including a null EPA or interval', async () => {
@@ -153,12 +165,12 @@ describe('applyKeptEpa', () => {
     expect(m.get('p-corrected')).toEqual(label('100-1'));
   });
 
-  it('aborts before changing labels when the history lookup fails or is cut short', async () => {
+  it('aborts before changing labels when the history lookup fails or returns no data', async () => {
     const m = labels();
-    db.history = { data: null, count: 0, error: { message: 'history denied' } };
+    db.history = { data: null, error: { message: 'history denied' } };
     await expect(applyKeptEpa('job-1', m)).rejects.toEqual({ message: 'history denied' });
-    db.history = { data: [historyRow('100-1', 12, 7)], count: 2, error: null };
-    await expect(applyKeptEpa('job-1', m)).rejects.toThrow(/complete product label history/);
+    db.history = { data: null, error: null };
+    await expect(applyKeptEpa('job-1', m)).rejects.toThrow(/product label history/);
     expect(m).toEqual(labels());
   });
 

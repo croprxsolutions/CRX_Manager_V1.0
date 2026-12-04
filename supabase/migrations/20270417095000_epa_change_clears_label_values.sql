@@ -101,8 +101,11 @@ BEGIN
             OLD.rei_not_applicable, OLD.phi_not_applicable, OLD.signal_word);
     IF NEW.rei_hours IS NOT DISTINCT FROM OLD.rei_hours THEN NEW.rei_hours := NULL; END IF;
     IF NEW.phi_days IS NOT DISTINCT FROM OLD.phi_days THEN NEW.phi_days := NULL; END IF;
-    IF NEW.max_label_rate IS NOT DISTINCT FROM OLD.max_label_rate THEN NEW.max_label_rate := NULL; END IF;
-    IF NEW.max_label_rate_unit IS NOT DISTINCT FROM OLD.max_label_rate_unit THEN NEW.max_label_rate_unit := NULL; END IF;
+    IF NEW.max_label_rate IS NOT DISTINCT FROM OLD.max_label_rate
+       AND NEW.max_label_rate_unit IS NOT DISTINCT FROM OLD.max_label_rate_unit THEN
+      NEW.max_label_rate := NULL;
+      NEW.max_label_rate_unit := NULL;
+    END IF;
     IF NEW.rei_not_applicable IS NOT DISTINCT FROM OLD.rei_not_applicable THEN NEW.rei_not_applicable := false; END IF;
     IF NEW.phi_not_applicable IS NOT DISTINCT FROM OLD.phi_not_applicable THEN NEW.phi_not_applicable := false; END IF;
     IF NEW.signal_word IS NOT DISTINCT FROM OLD.signal_word THEN
@@ -146,6 +149,7 @@ DECLARE
   v_new_mlru text;
   v_current_epa text;
   v_label_epa text;
+  v_proposes_epa_change boolean;
   v_changes_epa boolean;
   v_has_values boolean;
   v_skipped  text[] := '{}';
@@ -234,6 +238,20 @@ BEGIN
     v_has_values := v_new_sw IS NOT NULL OR v_new_rei IS NOT NULL OR v_new_phi IS NOT NULL
       OR v_new_epa IS NOT NULL OR v_new_mlr IS NOT NULL OR v_new_mlru IS NOT NULL;
 
+    -- An empty accept/edit must leave the draft pending.
+    IF NOT v_has_values THEN
+      RAISE EXCEPTION 'NO_VALUES_TO_APPLY: % decision has no values to write — enter values before accepting', p_decision;
+    END IF;
+
+    -- A skipped EPA field still identifies the label its proposed values came from.
+    v_current_epa := public._normalize_epa_registration(v_product.epa_registration);
+    v_proposes_epa_change := v_new_epa IS NOT NULL
+      AND public._normalize_epa_registration(v_new_epa) IS DISTINCT FROM v_current_epa;
+    IF v_proposes_epa_change AND (v_new_sw IS NOT NULL OR v_new_rei IS NOT NULL OR v_new_phi IS NOT NULL
+                                 OR v_new_mlr IS NOT NULL OR v_new_mlru IS NOT NULL) THEN
+      RAISE EXCEPTION 'save the new EPA number first, then review a fresh draft from that label';
+    END IF;
+
     -- No-overwrite guard: if product field is non-empty and p_force_overwrite=false → skip that field
     -- signal_word
     IF v_new_sw IS NOT NULL THEN
@@ -289,16 +307,7 @@ BEGIN
       END IF;
     END IF;
 
-    -- Empty-decision guard: an accept/edit with NO resolved values is a no-op that
-    -- would mark the draft 'decided' while writing nothing. Reject it so a value-less
-    -- draft (e.g. a fresh "New Draft" or a needs_manual row) can't leave the queue
-    -- without the admin actually entering values first.
-    IF NOT v_has_values THEN
-      RAISE EXCEPTION 'NO_VALUES_TO_APPLY: % decision has no values to write — enter values before accepting', p_decision;
-    END IF;
-
     -- The private snapshot anchors label identity even if an edited review omits or overrides EPA.
-    v_current_epa := public._normalize_epa_registration(v_product.epa_registration);
     SELECT COALESCE(public._normalize_epa_registration(t.epa_registration),
                     public._normalize_epa_registration(t.product_epa_registration))
       INTO v_label_epa
@@ -306,13 +315,9 @@ BEGIN
     IF NOT FOUND THEN
       v_label_epa := public._normalize_epa_registration(v_draft.epa_registration);
     END IF;
-    v_changes_epa := 'epa_registration' = ANY(v_applied)
-      AND (public._normalize_epa_registration(v_new_epa) IS DISTINCT FROM v_current_epa);
-    -- A skipped label value would still be cleared by the EPA change. On a product with no
-    -- EPA, a manual draft can set its first number if the edit carries only the EPA.
-    IF (v_changes_epa AND (v_applied || v_skipped) && ARRAY['signal_word', 'rei_hours', 'phi_days',
-                                                          'max_label_rate', 'max_label_rate_unit'])
-       OR (v_label_epa IS NULL AND NOT (v_current_epa IS NULL AND v_changes_epa))
+    -- The snapshot exception requires actually applying the proposed EPA.
+    v_changes_epa := v_proposes_epa_change AND 'epa_registration' = ANY(v_applied);
+    IF (v_label_epa IS NULL AND NOT (v_current_epa IS NULL AND v_changes_epa))
        OR (v_label_epa IS NOT NULL AND v_label_epa IS DISTINCT FROM v_current_epa
            AND NOT (v_changes_epa AND public._normalize_epa_registration(v_new_epa) IS NOT DISTINCT FROM v_label_epa)) THEN
       RAISE EXCEPTION 'save the new EPA number first, then review a fresh draft from that label';
@@ -764,8 +769,8 @@ DECLARE
   v_expected record;
 BEGIN
   FOR v_expected IN SELECT * FROM (VALUES
-    ('public.clear_product_interval_not_applicable()', 'a5f709929a6fee7c8ddef981ee709a4b', true, 'trigger'::regtype),
-    ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', '0e9d89beddd80f98a9d83c7f07285c61', true, 'jsonb'::regtype),
+    ('public.clear_product_interval_not_applicable()', 'f03469a5a247c034ba221a5e1bfcb818', true, 'trigger'::regtype),
+    ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', '04d204fa04c64b2d45c0385d0ed01e42', true, 'jsonb'::regtype),
     ('public._apply_product_setup_update(jsonb,uuid,text)', '4319d1b69317e6891eb09975e98a573f', true, 'jsonb'::regtype)
   ) AS expected(signature, body_md5, security_definer, result_type) LOOP
     IF NOT EXISTS (

@@ -22,8 +22,8 @@ describe('EPA changes clear the prior label values', () => {
   const helper = '_job_product_label_at_spray';
 
   it.each([
-    [trigger, '20270303130000_product_interval_not_applicable', trigger, '7158794eb32704271257d42cd61b28d6', 'a5f709929a6fee7c8ddef981ee709a4b'],
-    [label, '20260629210000_product_label_drafts', 'commit_label_draft', 'dee9e34de43295efc9b7aa1bf6a8d809', '0e9d89beddd80f98a9d83c7f07285c61'],
+    [trigger, '20270303130000_product_interval_not_applicable', trigger, '7158794eb32704271257d42cd61b28d6', 'f03469a5a247c034ba221a5e1bfcb818'],
+    [label, '20260629210000_product_label_drafts', 'commit_label_draft', 'dee9e34de43295efc9b7aa1bf6a8d809', '04d204fa04c64b2d45c0385d0ed01e42'],
     [setup, '20261107080000_product_setup_workbook', 'apply_product_setup', '9c1385aa3c9ce2c40f48415195db79b5', '4319d1b69317e6891eb09975e98a573f'],
     [proof, '20270225193000_job_proof_kept_epa', proof, '4cd0d1e134bef72ed51db34577629c2a', '5f5312715ba37d961b5d516b1b4f3a5f'],
   ])('pins the exact predecessor and new body for %s', (name, originalFile, originalName, predecessor, current) => {
@@ -85,7 +85,7 @@ describe('EPA changes clear the prior label values', () => {
     expect(change).toContain(`IF TG_OP = 'UPDATE' AND NULLIF(upper(regexp_replace(COALESCE(NEW.epa_registration, ''), '\\s', '', 'g')), '')
        IS DISTINCT FROM NULLIF(upper(regexp_replace(COALESCE(OLD.epa_registration, ''), '\\s', '', 'g')), '') THEN`);
     expect(change.endsWith('\n  END IF;\n')).toBe(true);
-    for (const field of ['rei_hours', 'phi_days', 'max_label_rate', 'max_label_rate_unit', 'signal_word']) {
+    for (const field of ['rei_hours', 'phi_days', 'signal_word']) {
       expect(change).toMatch(new RegExp(`IF NEW\\.${field} IS NOT DISTINCT FROM OLD\\.${field} THEN\\s+NEW\\.${field} := NULL;\\s+END IF;`));
     }
     for (const field of ['rei_not_applicable', 'phi_not_applicable']) {
@@ -93,6 +93,16 @@ describe('EPA changes clear the prior label values', () => {
     }
     expect(source).toContain('IF NEW.rei_hours IS NOT NULL THEN NEW.rei_not_applicable := false; END IF;');
     expect(source).toContain('IF NEW.phi_days IS NOT NULL THEN NEW.phi_not_applicable := false; END IF;');
+  });
+
+  it('clears the maximum rate and unit together only when both are unchanged', () => {
+    const source = body(migration, trigger);
+    expect(source).toContain(`IF NEW.max_label_rate IS NOT DISTINCT FROM OLD.max_label_rate
+       AND NEW.max_label_rate_unit IS NOT DISTINCT FROM OLD.max_label_rate_unit THEN
+      NEW.max_label_rate := NULL;
+      NEW.max_label_rate_unit := NULL;
+    END IF;`);
+    expect(source.match(/NEW\.max_label_rate(?:_unit)? := NULL;/g)).toHaveLength(2);
   });
 
   it('always captures the old label inside the real EPA change before clearing values', () => {
@@ -149,7 +159,23 @@ describe('EPA changes clear the prior label values', () => {
     expect(body(holds, '_trg_sync_job_holds')).toContain('PERFORM _sync_job_holds(r.job_id, auth.uid());');
   });
 
-  it('permits a first EPA alone, checks the private draft identity and refuses mixed label edits even when skipped', () => {
+  it('refuses a proposed EPA change with label values before apply-empty skips can replace either', () => {
+    const source = body(migration, label);
+    const emptyGuard = source.indexOf("IF NOT v_has_values THEN\n      RAISE EXCEPTION 'NO_VALUES_TO_APPLY:");
+    const earlyGuard = `v_current_epa := public._normalize_epa_registration(v_product.epa_registration);
+    v_proposes_epa_change := v_new_epa IS NOT NULL
+      AND public._normalize_epa_registration(v_new_epa) IS DISTINCT FROM v_current_epa;
+    IF v_proposes_epa_change AND (v_new_sw IS NOT NULL OR v_new_rei IS NOT NULL OR v_new_phi IS NOT NULL
+                                 OR v_new_mlr IS NOT NULL OR v_new_mlru IS NOT NULL) THEN
+      RAISE EXCEPTION '${refusal}';
+    END IF;`;
+    expect(source).toContain(earlyGuard);
+    expect(emptyGuard).toBeGreaterThan(source.indexOf('FOR UPDATE'));
+    expect(source.indexOf(earlyGuard)).toBeGreaterThan(emptyGuard);
+    expect(source.indexOf(earlyGuard)).toBeLessThan(source.indexOf('-- No-overwrite guard'));
+  });
+
+  it('checks the private label identity and permits a first EPA alone when the proposed number is applied', () => {
     const source = body(migration, label);
     expect(source).toContain(`SELECT COALESCE(public._normalize_epa_registration(t.epa_registration),
                     public._normalize_epa_registration(t.product_epa_registration))
@@ -158,18 +184,13 @@ describe('EPA changes clear the prior label values', () => {
     IF NOT FOUND THEN
       v_label_epa := public._normalize_epa_registration(v_draft.epa_registration);
     END IF;`);
-    expect(source).toContain(`v_changes_epa := 'epa_registration' = ANY(v_applied)
-      AND (public._normalize_epa_registration(v_new_epa) IS DISTINCT FROM v_current_epa);`);
-    expect(source).toContain(`IF (v_changes_epa AND (v_applied || v_skipped) && ARRAY['signal_word', 'rei_hours', 'phi_days',
-                                                          'max_label_rate', 'max_label_rate_unit'])
-       OR (v_label_epa IS NULL AND NOT (v_current_epa IS NULL AND v_changes_epa))
+    expect(source).toContain(`v_changes_epa := v_proposes_epa_change AND 'epa_registration' = ANY(v_applied);
+    IF (v_label_epa IS NULL AND NOT (v_current_epa IS NULL AND v_changes_epa))
        OR (v_label_epa IS NOT NULL AND v_label_epa IS DISTINCT FROM v_current_epa
            AND NOT (v_changes_epa AND public._normalize_epa_registration(v_new_epa) IS NOT DISTINCT FROM v_label_epa)) THEN`);
-    const emptyGuard = source.indexOf("IF NOT v_has_values THEN\n      RAISE EXCEPTION 'NO_VALUES_TO_APPLY:");
-    const identityGuard = source.indexOf('IF (v_changes_epa AND (v_applied || v_skipped)');
-    const guard = source.indexOf(`RAISE EXCEPTION '${refusal}'`);
-    expect(emptyGuard).toBeGreaterThan(source.indexOf('FOR UPDATE'));
-    expect(identityGuard).toBeGreaterThan(emptyGuard);
+    const identityGuard = source.indexOf('IF (v_label_epa IS NULL');
+    const guard = source.indexOf(`RAISE EXCEPTION '${refusal}'`, identityGuard);
+    expect(identityGuard).toBeGreaterThan(source.indexOf('-- No-overwrite guard'));
     expect(guard).toBeGreaterThan(identityGuard);
     expect(guard).toBeLessThan(source.indexOf('UPDATE products'));
     expect(guard).toBeLessThan(source.indexOf('UPDATE product_label_drafts'));

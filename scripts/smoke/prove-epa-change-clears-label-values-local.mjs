@@ -272,6 +272,12 @@ try {
   checkProduct(detail, B, { ...empty, rei_hours: 24 });
   update(detail, `epa_registration = '${A}', phi_not_applicable = true, max_label_rate = 3, max_label_rate_unit = 'qt'`);
   checkProduct(detail, A, { ...empty, phi_not_applicable: true, max_label_rate: 3, max_label_rate_unit: 'qt' });
+  update(detail, `epa_registration = '${B}', max_label_rate = 4`);
+  checkProduct(detail, B, { ...empty, max_label_rate: 4, max_label_rate_unit: 'qt' });
+  update(detail, `epa_registration = '${A}', max_label_rate_unit = 'pt'`);
+  checkProduct(detail, A, { ...empty, max_label_rate: 4, max_label_rate_unit: 'pt' });
+  update(detail, `epa_registration = '${B}'`);
+  checkProduct(detail, B, empty);
   const historyClears = JSON.parse(scalar(`SELECT jsonb_object_agg(field_name, old_value)
     FROM public.product_change_history
     WHERE product_id = '${direct}' AND change_type = 'updated' AND changed_by = '${USERS.admin}' AND new_value IS NULL;`));
@@ -328,7 +334,7 @@ try {
   assert.equal(JSON.parse(admin(setupSame)).changed_count, 1);
   checkProduct(setup, B, { ...empty, rei_hours: 24 });
   update(setup, "max_label_rate = 2, max_label_rate_unit = 'pt'");
-  const setupBlank = workbook([rowFor(setup, { epa_registration: A, rei_hours: null, max_label_rate_unit: null })],
+  const setupBlank = workbook([rowFor(setup, { epa_registration: A, rei_hours: null, max_label_rate: null, max_label_rate_unit: null })],
     'epa-proof-workbook-blank');
   assert.equal(JSON.parse(admin(setupBlank)).changed_count, 1);
   checkProduct(setup, A, empty);
@@ -343,6 +349,12 @@ try {
     commit(stale, 'epa-proof-edited-stale', 'edited', `, p_epa_registration => '${B}', p_rei_hours => 24`));
 
   update(draftProduct, `epa_registration = '${A}'`);
+  checkProduct(draftProduct, A, empty);
+  const manualDifferentEpa = createDraft(draftProduct, null, null, 'epa-proof-create-manual-different-epa');
+  assert.equal(scalar(`SELECT product_epa_registration FROM public.label_draft_targets WHERE draft_id = '${manualDifferentEpa}';`), A);
+  const skippedEpaKey = 'epa-proof-manual-skipped-epa';
+  checkDraftRefusal(draftProduct, manualDifferentEpa, skippedEpaKey,
+    commit(manualDifferentEpa, skippedEpaKey, 'edited', `, p_epa_registration => '${B}', p_rei_hours => 12`, false));
   update(draftProduct, "rei_hours = 12, phi_days = 7, max_label_rate = 2, max_label_rate_unit = 'pt', signal_word = 'Caution'");
   const mixed = createDraft(draftProduct, B, 24, 'epa-proof-create-mixed');
   checkDraftRefusal(draftProduct, mixed, 'epa-proof-mixed');

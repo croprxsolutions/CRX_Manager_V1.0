@@ -1370,8 +1370,9 @@ export default function JobDetail() {
               product_name: p?.product_name || c.product_name || 'Product',
               epa_registration: p?.epa_registration || null,
               signal_word: p?.signal_word || null,
-              rei_hours: c.rei_hours !== '' ? parseFloat(c.rei_hours) : (p?.rei_hours ?? null),
-              phi_days: c.phi_days !== '' ? parseFloat(c.phi_days) : (p?.phi_days ?? null),
+              // Only a whole-number line value overrides the label; anything else falls back.
+              rei_hours: /^\d+$/.test(c.rei_hours.trim()) ? Number(c.rei_hours.trim()) : (p?.rei_hours ?? null),
+              phi_days: /^\d+$/.test(c.phi_days.trim()) ? Number(c.phi_days.trim()) : (p?.phi_days ?? null),
               rate_per_acre: parseFloat(c.rate_per_acre) || null,
               rate_unit: c.rate_unit || null,
             };

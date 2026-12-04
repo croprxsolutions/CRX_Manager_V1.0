@@ -1468,6 +1468,11 @@ BEGIN
      ORDER BY r.start_at,r.id
   LOOP
     IF public._field_work_pass_products(v_record.id) IS NULL THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_PRODUCTS: Product details could not be built for a pass.'; END IF;
+    -- Codex App P2: never file a product with no computable dose (no carrier rate and no recipe rate).
+    IF EXISTS(SELECT 1 FROM jsonb_array_elements(public._field_work_pass_products(v_record.id)) e
+        WHERE jsonb_typeof(e->'quantity') IS DISTINCT FROM 'number' OR jsonb_typeof(e->'rate_per_acre') IS DISTINCT FROM 'number') THEN
+      RAISE EXCEPTION 'FIELD_JOB_CLOSE_DOSE_REQUIRED: A product on a pass has no rate. Set the job carrier rate and re-save the pass, or correct the load.';
+    END IF;
     v_record_number:=public.next_application_record_number();
     INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,applicator_id,field_id,
       application_date,application_time,product_data,total_acres,total_volume,total_volume_unit,vehicle_id,
@@ -1714,6 +1719,10 @@ BEGIN
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0 AND COALESCE(r.carrier_rate_gpa,0)<=0
           AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0)
         THEN 'A pass with carried-in mix needs a carrier rate: set the job rate, then re-save the pass.' END),
+      (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed'
+          AND r.applied_acres>0 AND EXISTS(SELECT 1 FROM jsonb_array_elements(public._field_work_pass_products(r.id)) e
+        WHERE jsonb_typeof(e->'quantity') IS DISTINCT FROM 'number' OR jsonb_typeof(e->'rate_per_acre') IS DISTINCT FROM 'number'))
+        THEN 'A product on a pass has no rate: set the job carrier rate and re-save the pass, or correct the load.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
           AND (f.field_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.record_field_id=f.id)))

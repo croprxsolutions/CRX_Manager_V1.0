@@ -201,8 +201,24 @@ try {
   ]) {
     refused(office, save(office, { edit: true, patch }), error);
     refused(office, changeFarm(sqlChange), error);
-    if (!('assigned_sales_rep' in patch)) refused(office, save(office, { patch }), error);
+    // An Office create ignores a sent tier and stores the Settings Default Tier (checked below).
+    if (!('assigned_sales_rep' in patch) && !('assigned_tier' in patch)) refused(office, save(office, { patch }), error);
   }
+  // Office cannot read Settings, so its screens send tier 1; the create stores the configured default.
+  const defaultTier2 = `INSERT INTO public.app_settings (setting_key, setting_value) VALUES ('default_tier', '2')
+    ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;`;
+  // Two statements: a row inserted by save_customer is not visible to the statement that called it.
+  const storedTier = (sql) => `SELECT set_config('proof.created', (${sql.slice('SELECT '.length, -1)})->>'customer_id', true);
+    SELECT assigned_tier FROM public.customers WHERE id = current_setting('proof.created')::uuid;`;
+  assert.deepEqual(probe(office, storedTier(save(office, { patch: { assigned_tier: 1 } })), { setup: defaultTier2 }), { value: '2' });
+  assert.deepEqual(probe(office, storedTier(save(office, { patch: { assigned_tier: 3 } })), { setup: defaultTier2 }), { value: '2' });
+  assert.deepEqual(probe(office, storedTier(save(office))), { value: '1' });
+  // A negative grace period or rate would make the finance-charge run bill current invoices.
+  const negativeFinance = /^FINANCE_CHARGE_NEGATIVE:/;
+  refused(office, save(office, { edit: true, patch: { finance_charge_grace_days: -10 } }), negativeFinance);
+  refused(office, save(office, { patch: { finance_charge_rate: -1 } }), negativeFinance);
+  refused(admin, save(admin, { edit: true, patch: { finance_charge_grace_days: -1 } }), negativeFinance);
+  saved(office, { edit: true, patch: { finance_charge_grace_days: 0, finance_charge_rate: 1.5 } });
   refused(office, changeFarm('prepay_balance_cents = 12345'), /^PREPAY_BALANCE_SERVER_ONLY:/);
   assert.deepEqual(probe(office, recordPrepay), { value: '12345' });
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -211,7 +227,7 @@ try {
     COMMIT;`, { user: 'supabase_admin' });
   refused(office, changeFarm('is_active = false'), /^CUSTOMER_HAS_OPEN_INVOICES:/);
   refused(office, save(office, { edit: true, patch: { is_active: false } }), /^CUSTOMER_HAS_OPEN_INVOICES:/);
-  console.log('[after] Allowed Office writes and contact mirrors, unassigned creates, admin-only field refusals and prepay passed');
+  console.log('[after] Allowed Office writes and contact mirrors, unassigned creates on the Settings Default Tier, admin-only field refusals, negative finance-charge refusals and prepay passed');
 
   const retry = { key: 'page-access-customers-proof' };
   const receipt = saved(rep, retry, { keep: true });

@@ -10,7 +10,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_DELETED\b/, 'The selected order was deleted. Choose another order'],
   [/^REBATE_CLAIM_LINKS_CHANGED_RETRY\b/, 'Nothing was saved. Refresh Rebates and select the claim details again'],
   [/^CLAIM_AMOUNT_INVALID\b/, 'Claim amount must be more than $0.00'],
-  [/^PAGE_ACCESS_DENIED: customers$/, 'Nothing was saved. You do not have access to Customers. Ask an administrator if you need access'],
+  [/^PAGE_ACCESS_DENIED: customers$/, 'You do not have access to Customers. Ask an administrator if you need access'],
   // _require_page_access raises 'PAGE_ACCESS_DENIED: <page>' (one or more page keys).
   [/^PAGE_ACCESS_DENIED(?::\s*[a-z, -]+)?$/, 'You do not have access to this page. Ask an administrator if you need access'],
   [/^PRODUCT_WEIGHT_REVIEW_NOT_OPEN\b/, 'Nothing was saved. Weight review changed. Check the current Weight card before trying again'],
@@ -144,6 +144,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    "Only an admin can set or change a customer's price tier"],
   [/^CREDIT_LIMIT_ADMIN_ONLY\b/i,
    "Only an admin can set or change a customer's credit limit"],
+  [/^FINANCE_CHARGE_NEGATIVE\b/,
+   'Nothing was saved. Finance-charge grace days and rate cannot be negative'],
   [/^QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE\b/i,
    "A booking's tier and planned flag change only by saving the quote"],
   [/^SALESMAN_SCOPE_DENIED\b/i,

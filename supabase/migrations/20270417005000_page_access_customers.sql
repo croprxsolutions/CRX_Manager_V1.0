@@ -326,6 +326,14 @@ BEGIN
     PERFORM public.validate_commission_split_json(p_customer_payload->'default_commission_split');
   END IF;
 
+  -- The finance-charge run treats grace days as an offset from the due date: a negative value
+  -- would charge invoices that are still current. No caller may store a negative grace or rate.
+  IF COALESCE((p_customer_payload->>'finance_charge_grace_days')::integer, 0) < 0
+     OR COALESCE((p_customer_payload->>'finance_charge_rate')::numeric, 0) < 0 THEN
+    RAISE EXCEPTION 'FINANCE_CHARGE_NEGATIVE: finance-charge grace days and rate cannot be negative'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
   IF v_is_new THEN
     INSERT INTO customers (
       farm_name, contact_name, phone, email, billing_address,
@@ -341,7 +349,12 @@ BEGIN
       NULLIF(p_customer_payload->>'phone', ''),
       NULLIF(p_customer_payload->>'email', ''),
       NULLIF(p_customer_payload->>'billing_address', ''),
-      COALESCE((p_customer_payload->>'assigned_tier')::integer, 1),
+      -- Office cannot read Settings (settings_select), so its screens fall back to tier 1.
+      -- Store the Settings Default Tier the guard expects, read the same way (2 or 3, else 1).
+      CASE WHEN v_actor_role = 'office'
+        THEN COALESCE((SELECT CASE WHEN s.setting_value IN ('2', '3') THEN s.setting_value::integer ELSE 1 END
+                         FROM public.app_settings s WHERE s.setting_key = 'default_tier'), 1)
+        ELSE COALESCE((p_customer_payload->>'assigned_tier')::integer, 1) END,
       CASE WHEN v_actor_role = 'office' THEN NULL ELSE (p_customer_payload->>'assigned_sales_rep')::uuid END,
       (p_customer_payload->>'total_acres')::numeric,
       (p_customer_payload->>'corn_acres')::numeric,
@@ -492,7 +505,7 @@ BEGIN
      IS DISTINCT FROM 'c9c220391c5ec19b9fe1fd31de86dd42'
     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
         WHERE p.oid = 'public.save_customer(uuid,jsonb,jsonb,uuid,text)'::regprocedure)
-       IS DISTINCT FROM '154a6a3786138a85b80b863894e0f3f9'
+       IS DISTINCT FROM '9d08dee5ebbfbcbf73ce8ff888e488c3'
     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
         WHERE p.oid = 'public.guard_customer_rep_edit_20261013()'::regprocedure)
        IS DISTINCT FROM 'e5c1cd5397ea19c81e619bc2922070d9' THEN

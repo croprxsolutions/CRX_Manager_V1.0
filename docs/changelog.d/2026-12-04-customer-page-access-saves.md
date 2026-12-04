@@ -2,9 +2,11 @@
 
 #2976: the database checks Settings > Page Access on customer creation and edits. Active admins can still save. Active sales reps and Office staff need Customers enabled, including when retrying an earlier save. Sales reps still self-assign on create.
 
-#2971: Office can add and edit customers and manage contacts from the existing screens. New Office customers start unassigned. Only an admin can set the sales rep, change the default commission split, price tier or credit limit. Direct prepay edits are refused for Office. The approved payment and prepay functions retain their authorization.
+#2971: Office can add and edit customers and manage contacts from the existing screens. New Office customers start unassigned, on the Settings Default Tier. Only an admin can set the sales rep, change the default commission split, price tier or credit limit. Direct prepay edits are refused for Office. The approved payment and prepay functions retain their authorization.
 
 Customer updates and contact and address writes check Customers access. Address policies provide backup protection because the app writes addresses through `save_customer`. Contact promotion and sync use the same caller permissions. Reads, cost access, other page gates and delete policies retain their existing rules.
+
+`save_customer` now refuses a negative finance-charge grace period or rate for every role, so the monthly finance-charge run cannot bill current invoices.
 
 The shared error formatter explains Customers access refusals and tells Office staff to ask an admin for a sales rep assignment.
 

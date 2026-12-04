@@ -19,6 +19,9 @@
  *                      it is the rep's step); a replay makes nothing twice. Only an open source carries
  *                      levels and dates: a finished (accepted, fully drawn) Firm booking is renewed in full
  *                      but blank, so it holds 0 once sent (Taha, 2026-12-04).
+ *   one successor      (Sol round 5 HIGH) a second rollover of an open booking whose rolled-over booking is
+ *                      still open is refused (ROLLOVER_ALREADY_ROLLED, naming it); once that one is deleted,
+ *                      the booking rolls over again.
  *   apply              refused in autocommit; a second apply refused.
  *   rollback           the old body comes back (blank levels again); then the candidate re-applies.
  *
@@ -101,6 +104,19 @@ function book(tag, sections) {
 function rollover(q, season, k = key('roll'), uid = REP) {
   return must(rpc(uid, `public.rollover_quote_to_season('${q}', ${season}, '${uid}', '${k}')`), 'rollover');
 }
+/** One open successor (Sol round 5 HIGH): the same remainder is never copied, and held, twice. */
+function twice(tag) {
+  const src = book(`${tag}-twice`, [{ name: 'A', conf: 'firm', needed: '2027-03-15', qty: 100 }]);
+  const first = rollover(src, 2028);
+  const again = rpc(REP, `public.rollover_quote_to_season('${src}', 2028, '${REP}', '${key('roll')}')`);
+  assert.ok(!again.ok && /ROLLOVER_ALREADY_ROLLED/.test(again.out) && again.out.includes(first.quote_number),
+    `a second rollover of the same open booking must be refused, naming the first:\n${again.out}`);
+  assert.equal(scalar(`SELECT count(*) FROM public.quote_rollover_sources WHERE source_quote_id = '${src}';`), '1');
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${first.quote_id}';`);
+  const second = rollover(src, 2028);
+  assert.notEqual(second.quote_id, first.quote_id, 'once the first is deleted, the booking rolls over again');
+}
+
 /** name=level|need date|tag|qty for each section, in order. */
 const sections = (q) => scalar(`SELECT string_agg(s.section_name || '=' || COALESCE(s.confidence, '') || '|'
     || COALESCE(s.needed_by_date::text, '') || '|' || s.confidence_set_at_switch_on || '|'
@@ -194,6 +210,7 @@ try {
   assert.equal(after.doneSections, 'A=||false|100', 'a finished Firm booking renews in full, blank, with no need date');
   assert.equal(after.doneHolds, '', 'so once sent it holds nothing (no double hold)');
   assert.equal(after.doneLog, '', 'and logs no level');
+  twice('after');
   console.log('[rollover] AFTER: levels, tag and need dates (moved to the target season) carried; logged; a sent Firm rollover holds; a finished booking renews in full but blank (holds 0); replay safe');
 
   // ---- Rollback, then re-apply.
@@ -208,6 +225,7 @@ try {
   const reapply = applyText('reapply.sql', text);
   assert.equal(reapply.status, 0, reapply.output);
   assert.equal(implMd5(), newMd5);
+  twice('reapply');
   assert.equal(story('reapply').sections, 'A=firm|2028-03-15|true|100,B=maybe|2028-05-01|false|50,C=|2029-02-28|false|30');
   console.log('[rollover] rollback restores the old body (a second one refused); the candidate re-applies');
 

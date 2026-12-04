@@ -185,7 +185,8 @@ vi.mock('../lib/db', async () => {
       CUSTOMER_STALE_WRITE: 'CUSTOMER_STALE_WRITE', COMMISSION_SPLIT_CONFLICT: 'COMMISSION_SPLIT_CONFLICT',
       IDEMPOTENCY_PAYLOAD_CONFLICT: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
       QUOTE_VERSION_LEGACY_UNTRUSTED: 'QUOTE_VERSION_LEGACY_UNTRUSTED',
-      QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED',
+      QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED', ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
+      BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN',
     },
     rpcCodeDetail: (error: { message?: string }, code: string) => (
       hasRpcCode(error, code) ? (error.message ?? '').slice(code.length + 1).trim() : null
@@ -2559,6 +2560,19 @@ describe('QuoteBuilder', () => {
       await screen.findByText(/This section is just a quote and won't reserve or buy stock/);
       fireEvent.click(screen.getAllByRole('button', { name: 'Mark as presented' }).at(-1)!);
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: fixture.quote.id })));
+    });
+
+    it('says which booking it was already rolled over to when Roll over is refused (20270416200000)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
+        ? { data: null, error: { message: 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to Q-2028-0001. Open that booking, or delete it before rolling over again.', code: 'P0001' } }
+        : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+        'This booking was already rolled over to Q-2028-0001. Open that booking, or delete it before rolling over again.'));
+      expect(mockToast).not.toHaveBeenCalledWith('error', 'Failed to roll over quote');
     });
 
     it('labels held stock as the booking’s (holds are per booking and product, not per section)', async () => {

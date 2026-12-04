@@ -1918,14 +1918,18 @@ export function firstAcceptedProof(proofs, headSha, accept) {
 // the proofs already loaded; it never accepts anything — the merge gate does.
 // Only proofs of this PR's head or own commits are described: other PRs' proofs
 // say nothing about this one.
-export function solProofMissReason(proofs, { headSha, prCommits = new Set(), nowMs = Date.now() }) {
+export function solProofMissReason(proofs, { headSha, prCommits = new Set(), nowMs = Date.now(), baseRef = null }) {
   const head = String(headSha || "").toLowerCase();
   // Proof fields are read only as plain strings, so a malformed proof cannot throw here.
   const shaOf = (d) => (typeof d?.head_sha === "string" ? d.head_sha.toLowerCase() : "");
   const short = (sha) => sha.slice(0, 12);
+  // #3031: a proof that names its base branch speaks only for a PR into that branch
+  // (the same rule as proofValidForMerge), so another PR on the same head is not described.
+  const ref = baseRef === null ? null : `origin/${String(baseRef).trim().toLowerCase()}`;
   const mine = (Array.isArray(proofs) ? proofs : []).filter((d) => {
     const sha = shaOf(d);
-    return sha && (d.model === "gpt-6.2-sol" || carriedSolProof(d)) && (sha === head || prCommits.has(sha));
+    return sha && (d.model === "gpt-6.2-sol" || carriedSolProof(d)) && (sha === head || prCommits.has(sha)) &&
+      (ref === null || !("review_ref" in d) || d.review_ref === ref);
   });
   if (!mine.length) {
     return "MISSING: no Sol review was found for this head or any earlier commit of this pull request " +
@@ -2217,6 +2221,38 @@ function ghMergeShortCluster(word) {
     return { letter, value: word.slice(index + 1).replace(/^=/, ""), attached: index + 1 < word.length };
   }
   return null;
+}
+
+// #3030: the words that pick WHAT gh does — its command and, after `pr`, the
+// subcommand — must be plain words. One the shell builds at run time (a variable,
+// an ANSI-C quote, a substitution, a glob) can become `merge` after every parser
+// here has looked, so both merge guards refuse it, nested or not. Arguments after
+// the subcommand may still expand (`gh pr view $N`).
+export const GH_NON_LITERAL_SUBCOMMAND_REASON =
+  "this gh command's subcommand is not a plain word (the shell would build it at run time), so the guard " +
+  "cannot tell what it does. Spell the gh subcommand out, e.g. `gh pr view 5`.";
+export function ghSubcommandNotLiteral(command) {
+  const text = String(command || "");
+  if (!ghBinaryMentioned(text)) return false;
+  const words = splitShellArgv(text);
+  // Only a gh in command position (after env assignments or a launcher word), so
+  // `grep gh $f` is not read as a gh command.
+  const ghIndex = words.findIndex((word) => /(?:^|[\\/])gh(?:\.[^\s'".\\/]*)?$/i.test(word));
+  if (ghIndex === -1) return false;
+  const prefixOk = (word) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word) ||
+    /^(?:&|env|command|exec|time|nohup|sudo)$/i.test(word);
+  if (!words.slice(0, ghIndex).every(prefixOk)) return false;
+  const picked = [];
+  for (let index = ghIndex + 1; index < words.length && picked.length < 2; index += 1) {
+    const word = words[index];
+    if (word.startsWith("-")) {
+      if (word === "-R" || /^--(?:repo|hostname)$/i.test(word)) index += 1;
+      continue;
+    }
+    picked.push(word);
+    if (word.toLowerCase() !== "pr") break;
+  }
+  return picked.some((word) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(word));
 }
 
 // `gh pr merge` with global flags possibly between words (`gh -R o/r pr merge`).

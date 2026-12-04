@@ -2702,6 +2702,16 @@ assert.equal(pushDestinationToken("git push"), null);
   assert.match(why([at(head, { timestamp: "1970-01-01T00:00:00.000Z" })]), /^EXPIRED/, "the epoch is a readable (old) time");
   assert.match(why([at(head, { verdict: " " })]), /^REVIEW INCOMPLETE/, "a blank verdict is not findings");
   assert.match(why([at(head, { verdict: "???" })]), /^REVIEW INCOMPLETE/, "an unknown verdict is not findings");
+  // #3031: two PRs share this head; only the proof for THIS PR's base speaks for it.
+  {
+    const forBase = (ref) => solProofMissReason(
+      [at(head, { review_ref: "origin/main", verdict: "blockers" }), at(head, { review_ref: "origin/staging", timestamp: new Date(now - 120_000).toISOString() })],
+      { headSha: head, prCommits: new Set([head]), nowMs: now, baseRef: ref });
+    assert.match(forBase("staging"), /^NOT ACCEPTED/, "the other base's newer failed review does not speak for a staging PR");
+    assert.match(forBase("main"), /^REVIEW FAILED/, "the main PR still gets its own failed review");
+    assert.match(solProofMissReason([at(head, { review_ref: "origin/main" })], { headSha: head, nowMs: now, baseRef: "staging" }), /^MISSING/,
+      "a proof for another base is not described as this PR's");
+  }
   assert.match(why([at(head, { verdict: "blockers", timestamp: new Date(now + 86_400_000).toISOString() }), at(head)]), /^NOT ACCEPTED/, "a future-dated review does not speak for the head");
   const tie = new Date(now - 60_000).toISOString();
   assert.match(why([at(head, { timestamp: tie }), at(head, { verdict: "blockers", timestamp: tie })]), /^REVIEW FAILED/, "a tie favours the failed review");

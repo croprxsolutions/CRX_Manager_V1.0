@@ -22,6 +22,8 @@ import {
   splitCommandSegments,
   mergeNearNestedCommand,
   MERGE_NEAR_NESTED_REASON,
+  GH_NON_LITERAL_SUBCOMMAND_REASON,
+  ghSubcommandNotLiteral,
   ghMergeRequest,
   gitPushCwd,
   isGitPush,
@@ -1473,6 +1475,7 @@ export function evaluateProductionAction({
   // mergeRequestKey for why selector+repo would erase an `--admin` reading.
   const gatedRequests = new Set();
   for (const segment of commandSegments) {
+    if (ghSubcommandNotLiteral(segment)) return denied(`CODEX PRODUCTION GATE: ${GH_NON_LITERAL_SUBCOMMAND_REASON}`);
     const ghRequest = ghMergeRequest(segment) || ghApiMergeRequest(segment);
     // ── raw merge transports (Codex proof on PR #541, 2026-09-01) ───────────
     // Every gh-shaped route below requires the `gh` binary in the command text.

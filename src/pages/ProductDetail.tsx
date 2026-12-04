@@ -35,7 +35,7 @@ import {
   addProductSize, createProductWithParent, getParentOfProduct, newSizeFields, SIZE_ROLE_LABELS,
   type ProductParent, type ProductSizeRole,
 } from '../lib/productParents';
-import { loadProductRateLock, PRODUCT_RATE_KEYS, rateLockSummary } from '../lib/productRateLock';
+import { loadProductRateLock, rateLockSummary } from '../lib/productRateLock';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
@@ -81,30 +81,15 @@ import {
 } from '../lib/productCostBasis';
 import { PRODUCT_COLUMNS, withAdminCost } from '../lib/costFields';
 import {
-  duplicateProductDraft, matchReadIntervals, duplicateProductSource, listProductCategories, missingProductSetup, nearMatchNames, normalizedProductSetup,
-  productSetupValidationMessage, visibleProductCategories, type DuplicateProductSource,
+  duplicateProductDraft, duplicateProductSource, listProductCategories, matchReadProductSetup, missingProductSetup,
+  nearMatchNames, normalizedProductSetup, normalizedProductSetupDiff, productSetupValidationMessage,
+  visibleProductCategories, type DuplicateProductSource,
 } from '../lib/productSetup';
 import { listProductCropOptions, listProductUseTimingOptions } from '../lib/productUseTimings';
 import UseTimingPicker from '../components/products/UseTimingPicker';
 import UseTimingChoicesModal from '../components/products/UseTimingChoicesModal';
 import { quoteLineChange } from '../lib/quoteNotes';
 import type { CropOption, ProductCategory, UseTimingOption } from '../types';
-
-const PRODUCT_NONPRICING_FIELDS = [
-  'product_name', 'sku', 'category', 'vendor', 'manufacturer',
-  'container_size', 'unit_size', 'suggested_rate', 'rate_per_acre', 'rate_unit',
-  'notes', 'epa_registration', 'product_form', 'inventory_unit',
-  'container_unit', 'container_type', 'is_rup', 'signal_word', 'internal_notes',
-  'quoting_notes',
-  'rei_hours', 'phi_days', 'rei_not_applicable', 'phi_not_applicable', 'max_label_rate', 'max_label_rate_unit', 'use_timings',
-] as const satisfies ReadonlyArray<keyof Product>;
-
-// Other screens write these (commit_label_draft writes the six label fields).
-const PRODUCT_FIELDS_WRITTEN_ELSEWHERE = [
-  'vendor', 'signal_word', 'rei_hours', 'phi_days', 'epa_registration', 'max_label_rate', 'max_label_rate_unit',
-  // A real label number written elsewhere clears these in the database, so an open page must not re-send them.
-  'rei_not_applicable', 'phi_not_applicable',
-] as const satisfies ReadonlyArray<(typeof PRODUCT_NONPRICING_FIELDS)[number]>;
 
 const PRODUCT_PRICING_FIELDS = [
   'current_cost', 'tier1_margin', 'tier2_margin', 'tier3_margin',
@@ -115,9 +100,6 @@ type ProductPricingMoneyField = 'tier1_price' | 'tier2_price' | 'tier3_price';
 type ProductPricingMoneyDrafts = Partial<Record<ProductPricingMoneyField, string>>;
 type ProductPricingMarginField = 'tier1_margin' | 'tier2_margin' | 'tier3_margin';
 type ProductPricingMarginDrafts = Partial<Record<ProductPricingMarginField, string>>;
-
-// PAR-1: a grouped size's parent owns these; the page never sends them for one.
-const PARENT_OWNED_FIELDS = ['category', 'use_timings', 'epa_registration', ...PRODUCT_RATE_KEYS] as const;
 
 /** The "label gives no interval" tick under REI or PHI. Ticking clears the number: never a fake 0. */
 function IntervalNotApplicable({ label, checked, disabled, epaPending, onChange }: {
@@ -140,27 +122,31 @@ function IntervalNotApplicable({ label, checked, disabled, epaPending, onChange 
   );
 }
 
-function nonpricingProductPayload(product: Partial<Product>, persisted?: Product, parentOwned = false): Record<string, unknown> {
-  const payload: Record<string, unknown> = Object.fromEntries([
-    ...PRODUCT_NONPRICING_FIELDS.map((field) => [field, product[field]] as const),
-    ['updated_at', new Date().toISOString()],
-  ]);
-  if (parentOwned) for (const field of PARENT_OWNED_FIELDS) delete payload[field];
-  // RT-4b: the app may not write rate columns directly; rates change only through the rate functions.
-  for (const field of PRODUCT_RATE_KEYS) delete payload[field];
-  // Send these only when edited here, so a page left open never re-saves an old value over one
-  // changed elsewhere: the vendor by WP-PM-15 (preferred vendor's copy), the rest by Label Review's commit.
-  if (persisted) {
-    for (const field of PRODUCT_FIELDS_WRITTEN_ELSEWHERE) {
-      if (payload[field] === (persisted[field] ?? null)) delete payload[field];
-    }
-    // A new EPA number clears the ticks in the database (a new label needs a fresh review), so none ride along.
-    if ('epa_registration' in payload) {
-      delete payload.rei_not_applicable;
-      delete payload.phi_not_applicable;
-    }
+function nonpricingProductPayload(product: Partial<Product>, persisted: Product, parentOwned = false): Record<string, unknown> {
+  const diff = normalizedProductSetupDiff(product, persisted, parentOwned);
+  if (Object.keys(diff).length === 0) return {};
+  const payload: Record<string, unknown> = { ...diff };
+  // A new EPA number clears the ticks in the database (a new label needs a fresh review), so none ride along.
+  if ('epa_registration' in diff) {
+    delete payload.rei_not_applicable;
+    delete payload.phi_not_applicable;
   }
-  return payload;
+  return { ...payload, updated_at: new Date().toISOString() };
+}
+
+async function updateNonpricingProductDetails(payload: Record<string, unknown>, persisted: Product): Promise<boolean> {
+  if (Object.keys(payload).length === 0) return false;
+  const query = supabaseUntyped
+    .from('products')
+    .update(payload)
+    .eq('id', persisted.id)
+    .eq('pricing_version', persisted.pricing_version);
+  const result = await matchReadProductSetup(query, payload, persisted).select('id');
+  if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
+    throw new Error('Product details changed after this page loaded. Reload before saving.');
+  }
+  checkMutationResult(result, 'Update product details');
+  return true;
 }
 
 function pricingMoneyInput(
@@ -187,11 +173,12 @@ function vendorLockReason(loading: boolean, unsaved: boolean): string | null {
   return unsaved ? 'Save or discard your Product changes before changing vendors.' : null;
 }
 
-function productDetailsChanged(product: Partial<Product>, persisted: Product | null): boolean {
+function productDetailsChanged(
+  product: Partial<Product>, persisted: Product | null, reiDraft: string, phiDraft: string, parentOwned: boolean,
+): boolean {
   if (!persisted) return false;
-  return PRODUCT_NONPRICING_FIELDS.some((field) => field === 'use_timings'
-    ? [...(product.use_timings ?? [])].sort().join('\u0000') !== [...(persisted.use_timings ?? [])].sort().join('\u0000')
-    : product[field] !== persisted[field]);
+  const normalized = normalizedProductSetup(product, reiDraft, phiDraft, persisted);
+  return Object.keys(normalizedProductSetupDiff(normalized, persisted, parentOwned)).length > 0;
 }
 
 function pricingPreviewRow(
@@ -688,21 +675,14 @@ export default function ProductDetail() {
     if (!persistedProduct || persistedProduct.id !== id || !Number.isInteger(persistedProduct.pricing_version)) {
       throw new Error('Reload this Product before saving details.');
     }
-    const payload = nonpricingProductPayload(normalizedProductSetup(product, reiDraft, phiDraft, persistedProduct), persistedProduct, parentOwned);
-    const query = supabaseUntyped
-      .from('products')
-      .update(payload)
-      .eq('id', id!)
-      .eq('pricing_version', persistedProduct.pricing_version);
-    const result = await matchReadIntervals(query, payload, persistedProduct).select('id');
-    if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
-      throw new Error('Product details changed after this page loaded. Reload before saving.');
-    }
-    checkMutationResult(result, 'Update product details');
+    const normalized = normalizedProductSetup(product, reiDraft, phiDraft, persistedProduct);
+    const payload = nonpricingProductPayload(normalized, persistedProduct, parentOwned);
+    const detailsSaved = await updateNonpricingProductDetails(payload, persistedProduct);
     setPersistedLabelFields({
       signalWord: product.signal_word ?? null,
       epaRegistration: product.epa_registration?.trim() || null,
     });
+    return detailsSaved;
   };
 
   // The preview row for this page's pricing change; throws the first thing that blocks a review.
@@ -711,7 +691,7 @@ export default function ProductDetail() {
       throw new Error('Reload this Product before making another change.');
     }
     if (!profile || !persistedProduct) throw new Error('Reload this Product before changing pricing.');
-    if (productDetailsChanged(product, persistedProduct)) {
+    if (productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned)) {
       throw new Error('Save or discard the unsaved Product details before reviewing a pricing change.');
     }
     if (pricingMode !== 'margin_driven' && pricingMode !== 'price_driven') {
@@ -808,7 +788,7 @@ export default function ProductDetail() {
     if (costBasisWorkspace.product.pricing_version !== persistedProduct.pricing_version) {
       throw new Error('Product pricing changed while this cost-basis workspace loaded. Reload before selecting a cost basis.');
     }
-    if (isDirty || productDetailsChanged(product, persistedProduct)
+    if (isDirty || productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned)
         || pricingChanged(product, persistedProduct, pricingMoneyDrafts)) {
       throw new Error('Save or discard unsaved Product changes before selecting a cost basis.');
     }
@@ -899,7 +879,7 @@ export default function ProductDetail() {
     }
 
     const hasPricingChanges = !isNew && pricingChanged(product, persistedProduct, pricingMoneyDrafts);
-    const hasProductDetailChanges = !isNew && productDetailsChanged(product, persistedProduct);
+    const hasProductDetailChanges = !isNew && productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned);
     if (hasPricingChanges && hasProductDetailChanges) {
       toast('error', 'Fix and save the product details first, then change the price.');
       revealPhoneSection('information');
@@ -1002,7 +982,15 @@ export default function ProductDetail() {
         return;
       }
 
-      await saveExistingProductDetails();
+      const detailsSaved = await saveExistingProductDetails();
+      if (!detailsSaved && persistedProduct) {
+        setProduct(persistedProduct);
+        setReiDraft(persistedProduct.rei_hours == null ? '' : String(persistedProduct.rei_hours));
+        setPhiDraft(persistedProduct.phi_days == null ? '' : String(persistedProduct.phi_days));
+        setIsDirty(false);
+        toast('info', 'No changes to save.');
+        return;
+      }
       await fetchProduct();
       setPriceHistoryReloadToken((current) => current + 1);
       setIsDirty(false);
@@ -2237,7 +2225,8 @@ export default function ProductDetail() {
                 onVendorSaving={setVendorSaving}
                 // The margin floor card keeps its own draft across a product re-read, so it does not count here.
                 lockedReason={vendorLockReason(saving || productReading, isDirty
-                  || productDetailsChanged(product, persistedProduct) || pricingChanged(product, persistedProduct, pricingMoneyDrafts))}
+                  || productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned)
+                  || pricingChanged(product, persistedProduct, pricingMoneyDrafts))}
               />
             </PhoneSection>
           )}

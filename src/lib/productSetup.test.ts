@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Product } from '../types';
 import { hasRpcCode, RpcErrorCodes } from './db';
 import {
-  matchReadIntervals,
+  matchReadIntervals, matchReadProductSetup, normalizedProductSetupDiff,
   epaCoveredProductIds, isSetupIncomplete, missingProductSetup, nearMatchNames, normalizedProductSetup, productSetupValidationMessage, visibleProductCategories,
 } from './productSetup';
 
@@ -163,5 +163,65 @@ describe('matchReadIntervals', () => {
     const { q, calls } = recorder();
     matchReadIntervals(q, { phi_not_applicable: false }, { ...read, phi_days: null, phi_not_applicable: true });
     expect(calls).toEqual(['phi_days is null', 'phi_not_applicable = true', 'epa_registration = 100-1234']);
+  });
+});
+
+describe('Product Detail normalized diff and stale match', () => {
+  const loaded = {
+    id: 'product-1', product_name: 'Product', sku: 'OLD', category: 'Herbicide', vendor: 'Vendor', manufacturer: 'Maker',
+    container_size: 2, unit_size: '2 gal', epa_registration: '524-475', is_rup: false, signal_word: 'Caution',
+    rei_hours: 12, phi_days: 0, rei_not_applicable: false, phi_not_applicable: false, product_form: 'liquid',
+    inventory_unit: 'Gal', container_unit: 'Gal', container_type: 'Jug', suggested_rate: '1 oz', rate_per_acre: 1,
+    rate_unit: 'fl oz/acre', notes: null, internal_notes: null, quoting_notes: null, max_label_rate: 2,
+    max_label_rate_unit: 'oz/acre', use_timings: ['pre_emerge_corn', 'post_emergence'], pricing_version: 4,
+  } satisfies Partial<Product> as Product;
+
+  function recorder() {
+    const calls: Array<[string, string, unknown]> = [];
+    const q = {
+      is(column: string, value: null) { calls.push(['is', column, value]); return q; },
+      eq(column: string, value: unknown) { calls.push(['eq', column, value]); return q; },
+      contains(column: string, value: unknown) { calls.push(['contains', column, value]); return q; },
+      containedBy(column: string, value: unknown) { calls.push(['containedBy', column, value]); return q; },
+    };
+    return { q, calls };
+  }
+
+  it('includes only changed detail values, treating blank text and timing order as unchanged', () => {
+    const diff = normalizedProductSetupDiff({
+      ...loaded, sku: 'NEW', manufacturer: 'Maker', notes: '', internal_notes: '', container_size: 3,
+      use_timings: [...loaded.use_timings].reverse(), rate_per_acre: 9, suggested_rate: '9 oz', rate_unit: 'qt/acre',
+    }, loaded);
+    expect(diff).toEqual({ sku: 'NEW', container_size: 3 });
+  });
+
+  it('ignores null and empty optional text and excludes parent-owned fields and rates for a grouped size', () => {
+    const ungrouped = { ...loaded, sku: null, manufacturer: null, category: null, epa_registration: null, notes: null } as Product;
+    expect(normalizedProductSetupDiff({
+      ...ungrouped, sku: '', manufacturer: '', notes: '', category: 'Fungicide',
+      epa_registration: '100-1234', use_timings: ['pre_emerge'], rate_per_acre: 8, rate_unit: 'qt/acre',
+      suggested_rate: '8 qt', container_size: 4,
+    }, ungrouped, true)).toEqual({ container_size: 4 });
+  });
+
+  it('matches changed identity fields null-safely, set-matches timings and checks the loaded EPA only once', () => {
+    const read = { ...loaded, sku: null, manufacturer: null, signal_word: null, epa_registration: null } as Product;
+    const { q, calls } = recorder();
+    matchReadProductSetup(q, {
+      sku: 'NEW', manufacturer: 'Maker', signal_word: 'Danger', is_rup: true,
+      use_timings: ['post_emergence'], rei_hours: 24,
+    }, read);
+    expect(calls).toEqual([
+      ['is', 'sku', null], ['is', 'manufacturer', null], ['is', 'signal_word', null], ['eq', 'is_rup', false],
+      ['contains', 'use_timings', ['pre_emerge_corn', 'post_emergence']],
+      ['containedBy', 'use_timings', ['pre_emerge_corn', 'post_emergence']],
+      ['eq', 'rei_hours', 12], ['eq', 'rei_not_applicable', false], ['is', 'epa_registration', null],
+    ]);
+  });
+
+  it('does not match long notes or unbounded container size', () => {
+    const { q, calls } = recorder();
+    matchReadProductSetup(q, { notes: 'new note', container_size: 3 }, loaded);
+    expect(calls).toEqual([]);
   });
 });

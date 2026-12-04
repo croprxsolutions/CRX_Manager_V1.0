@@ -2,6 +2,57 @@ import type { Product, ProductCategory } from '../types';
 import { supabaseUntyped } from './db';
 import { EPA_REGISTRATION_PATTERN } from './productBrands';
 import { calculateSimilarity } from './productIdentityResolver';
+import { PRODUCT_RATE_KEYS } from './productRateLock';
+
+const PRODUCT_DETAIL_FIELDS = [
+  'product_name', 'sku', 'category', 'vendor', 'manufacturer',
+  'container_size', 'unit_size', 'suggested_rate', 'rate_per_acre', 'rate_unit',
+  'notes', 'epa_registration', 'product_form', 'inventory_unit',
+  'container_unit', 'container_type', 'is_rup', 'signal_word', 'internal_notes',
+  'quoting_notes', 'rei_hours', 'phi_days', 'rei_not_applicable', 'phi_not_applicable',
+  'max_label_rate', 'max_label_rate_unit', 'use_timings',
+] as const satisfies ReadonlyArray<keyof Product>;
+
+type ProductDetailField = (typeof PRODUCT_DETAIL_FIELDS)[number];
+
+const PRODUCT_DETAIL_TEXT_FIELDS = new Set<ProductDetailField>([
+  'product_name', 'sku', 'category', 'vendor', 'manufacturer', 'unit_size', 'notes',
+  'epa_registration', 'product_form', 'inventory_unit', 'container_unit', 'container_type',
+  'signal_word', 'internal_notes', 'quoting_notes', 'max_label_rate_unit',
+]);
+
+const PRODUCT_PARENT_OWNED_DETAIL_FIELDS = new Set<ProductDetailField>([
+  'category', 'use_timings', 'epa_registration',
+]);
+
+/** Only the normalized, non-pricing detail fields that changed since this page loaded. */
+export function normalizedProductSetupDiff(
+  draft: Partial<Product>, loaded: Product, parentOwned = false,
+): Partial<Product> {
+  const diff: Partial<Product> = {};
+  for (const field of PRODUCT_DETAIL_FIELDS) {
+    if (PRODUCT_RATE_KEYS.includes(field as (typeof PRODUCT_RATE_KEYS)[number])
+      || (parentOwned && PRODUCT_PARENT_OWNED_DETAIL_FIELDS.has(field))
+      || !(field in draft)) continue;
+
+    if (field === 'use_timings') {
+      const current = new Set(draft.use_timings ?? []);
+      const previous = new Set(loaded.use_timings ?? []);
+      if (current.size !== previous.size || [...current].some((timing) => !previous.has(timing))) {
+        Object.assign(diff, { use_timings: [...(draft.use_timings ?? [])] });
+      }
+      continue;
+    }
+
+    const current = draft[field];
+    const previous = loaded[field];
+    const same = PRODUCT_DETAIL_TEXT_FIELDS.has(field)
+      ? (current === '' || current == null ? null : current) === (previous === '' || previous == null ? null : previous)
+      : current === previous;
+    if (!same) Object.assign(diff, { [field]: current });
+  }
+  return diff;
+}
 
 export async function listProductCategories(): Promise<ProductCategory[]> {
   const { data, error } = await supabaseUntyped
@@ -197,6 +248,19 @@ export function epaCoveredProductIds(
 
 export type IntervalFilterable<Q> = { is(column: string, value: null): Q; eq(column: string, value: unknown): Q };
 
+type ProductSetupFilterable<Q> = IntervalFilterable<Q> & {
+  contains(column: string, value: unknown): Q;
+  containedBy(column: string, value: unknown): Q;
+};
+
+const PRODUCT_DETAIL_IDENTITY_FIELDS = [
+  'product_name', 'sku', 'manufacturer', 'category', 'vendor', 'container_type', 'signal_word', 'is_rup',
+] as const satisfies ReadonlyArray<keyof Product>;
+
+function matchReadValue<Q extends IntervalFilterable<Q>>(query: Q, field: string, value: unknown): Q {
+  return value == null ? query.is(field, null) : query.eq(field, value);
+}
+
 // REI/PHI do not move pricing_version, so an edited pair saves only over the pair this page read.
 export function matchReadIntervals<Q extends IntervalFilterable<Q>>(query: Q, payload: object, read: Product): Q {
   let filtered = query;
@@ -211,6 +275,29 @@ export function matchReadIntervals<Q extends IntervalFilterable<Q>>(query: Q, pa
   // REI/PHI belong to the label the page showed, so a new EPA number saved meanwhile refuses them.
   if (touched) {
     filtered = read.epa_registration == null ? filtered.is('epa_registration', null) : filtered.eq('epa_registration', read.epa_registration);
+  }
+  return filtered;
+}
+
+/** Add the loaded-value guards for short identity and label fields sent by Product Detail. */
+export function matchReadProductSetup<Q extends ProductSetupFilterable<Q>>(
+  query: Q, payload: object, read: Product,
+): Q {
+  let filtered = query;
+  for (const field of PRODUCT_DETAIL_IDENTITY_FIELDS) {
+    if (field in payload) filtered = matchReadValue(filtered, field, read[field]);
+  }
+  if ('use_timings' in payload) {
+    const timings = read.use_timings ?? [];
+    filtered = filtered.contains('use_timings', timings).containedBy('use_timings', timings);
+  }
+
+  const intervalChanged = ['rei_hours', 'rei_not_applicable', 'phi_days', 'phi_not_applicable']
+    .some((field) => field in payload);
+  filtered = matchReadIntervals(filtered, payload, read);
+  // Interval matching already pins the EPA number. Keep this check single when a label edit also changes REI/PHI.
+  if (!intervalChanged && ('signal_word' in payload || 'is_rup' in payload)) {
+    filtered = matchReadValue(filtered, 'epa_registration', read.epa_registration);
   }
   return filtered;
 }

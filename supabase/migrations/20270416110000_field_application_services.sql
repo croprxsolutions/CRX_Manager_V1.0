@@ -67,7 +67,7 @@ GRANT SELECT (bills_customer, outside_vendor_id), REFERENCES (bills_customer, ou
 
 ALTER TABLE public.vehicles
   ADD COLUMN default_carrier_gpa numeric
-    CONSTRAINT vehicles_default_carrier_gpa_positive CHECK (default_carrier_gpa IS NULL OR default_carrier_gpa > 0);
+    CONSTRAINT vehicles_default_carrier_gpa_positive CHECK (default_carrier_gpa IS NULL OR (default_carrier_gpa > 0 AND default_carrier_gpa <> 'NaN'::numeric));
 COMMENT ON COLUMN public.vehicles.default_carrier_gpa IS
   'The rig''s normal finished gallons per acre (water plus product). Prefills a new job''s carrier_rate_gpa; the job keeps its own value.';
 
@@ -450,8 +450,8 @@ BEGIN
     SELECT ld.id AS load_id, ld.load_date, ld.confirmed_at, ld.vehicle_id, ld.vehicle_name,
            i.product_id, i.product_name, i.input_unit AS unit, sum(i.input_amount) AS amount,
            i.source_customer_supplied AS customer_supplied, i.source_vendor_id,
-           CASE WHEN i.source_vendor_id IS NULL THEN 'CRX stock'
-                WHEN i.source_customer_supplied THEN '(customer)'
+           CASE WHEN i.source_customer_supplied THEN '(customer)'
+                WHEN i.source_vendor_id IS NULL THEN 'CRX stock'
                 ELSE i.source_vendor_name END AS sourced_from
       FROM load ld
       JOIN public.field_load_inputs i ON i.revision_id = ld.current_revision_id

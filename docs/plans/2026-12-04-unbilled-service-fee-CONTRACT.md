@@ -51,7 +51,7 @@ No new switch or screen is needed.
   - The split editor already refuses an empty set.
 - **Timing:**
   - The job's copy is fixed when the job's service is set.
-  - Catalog reads happen inside the writer's transaction. A switch flipped mid-save takes effect on the next save.
+  - Catalog reads happen inside the writer's transaction (read committed), so a switch flipped while a jobless save is running may already apply to that save or only to the next one; either way the invoice matches the switch as it stood at a moment during the save, and the preview and a re-save show the current answer. Jobs are unaffected: they read their own copy.
   - Retries use each writer's existing idempotency; a replay returns the first result.
 - **Rollout:** the screen flag `APPLICATION_SERVICE_BILLING_DB_READY` stays off until 2.3 and this migration are both live, so no screen can set a service off before the writers honour it. Rollback is a forward migration re-emitting the prior bodies, pinned by md5.
 
@@ -111,3 +111,4 @@ None block the build. One item is reported to Mason as a follow-up question, not
 - The fuel surcharge is intentionally unchanged (an open business follow-up).
 - `create_order_from_blend_ticket`, `save_invoice` and `compute_application_service_fee` are intentionally unchanged (no automatic fee, or decided by the caller).
 - The service screen already has the "CRX bills" switch and outside-company picker (`src/components/application-services/ApplicationServiceBillingFields.tsx`, wired in `ApplicationServiceDetail.tsx`), hidden by `APPLICATION_SERVICE_BILLING_DB_READY = false` until 2.3 and this migration are live (§2 Rollout). Not a missing screen.
+- Luna r2 LOW: `docs/app-workflow-map.html` keeps its date when its generated content is unchanged (`npm run generate-map` reports "unchanged (date kept)"); not stale.

@@ -2,9 +2,10 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest';
 import IntegrityCleanupPanel from '../components/integrity/IntegrityCleanupPanel';
 
-const { rpc, toast } = vi.hoisted(() => ({
-  rpc: vi.fn(async () => ({ data: { success: true }, error: null })),
+const { rpc, toast, stock } = vi.hoisted(() => ({
+  rpc: vi.fn(async (): Promise<{ data: unknown; error: unknown }> => ({ data: { success: true }, error: null })),
   toast: vi.fn(),
+  stock: { moved: 0 },
 }));
 
 vi.mock('../lib/db', () => {
@@ -25,7 +26,7 @@ vi.mock('../lib/db', () => {
       or: (filter: string) => {
         if (filter.startsWith('quantity_available.lt.0')) {
           data = products.map((product, index) => ({
-            id: `inventory-${index}`, product, location: 'Main Warehouse', quantity_available: -10 - index,
+            id: `inventory-${index}`, product, location: 'Main Warehouse', quantity_available: -10 - index + stock.moved,
             quantity_prebooked: 0, quantity_on_order: 0,
           }));
         }
@@ -36,7 +37,10 @@ vi.mock('../lib/db', () => {
     };
     return builder;
   }
-  return { supabase: { from: query, rpc }, supabaseUntyped: { from: query }, assertRpcResult: vi.fn() };
+  return {
+    supabase: { from: query, rpc }, supabaseUntyped: { from: query }, assertRpcResult: vi.fn(),
+    sanitizeError: (err: { message?: string }) => err?.message ?? String(err), toSentryError: (err: unknown) => err,
+  };
 });
 
 vi.mock('../contexts/AuthContext', () => ({
@@ -67,5 +71,24 @@ describe('Inventory Cleanup reconciliation (#2957)', () => {
       p_inventory_id: 'inventory-0', p_expected_quantity: -10, p_new_quantity: 0,
       p_reason: 'Physical count', p_performed_by: 'admin-1', p_idempotency_key: expect.any(String),
     }));
+  });
+
+  it('reloads the list after the server refuses a stale balance, so the row shows the new one', async () => {
+    rpc.mockClear();
+    stock.moved = 0;
+    render(<IntegrityCleanupPanel />);
+    const each = within(await screen.findByRole('row', { name: /Each product/ }));
+    expect(each.getByRole('cell', { name: '-10' })).toBeTruthy();
+
+    stock.moved = 4; // a coworker recorded 4 more units after the screen loaded
+    const message = 'Stock changed since you opened this (now -6). Review the new balance and try again.';
+    rpc.mockResolvedValueOnce({ data: null, error: { message, code: 'P0001' } });
+    fireEvent.change(each.getByRole('textbox'), { target: { value: 'Physical count' } });
+    fireEvent.change(each.getByRole('spinbutton'), { target: { value: '0' } });
+    fireEvent.click(each.getByRole('button', { name: 'Reconcile' }));
+
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', message));
+    const reloaded = within(await screen.findByRole('row', { name: /Each product/ }));
+    await waitFor(() => expect(reloaded.getByRole('cell', { name: '-6' })).toBeTruthy());
   });
 });

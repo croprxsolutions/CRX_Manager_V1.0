@@ -37,6 +37,6 @@ describe('reconcile negative inventory migration (#2957)', () => {
     expect(wrapper).toContain("public.check_idempotency_intent(p_idempotency_key, 'reconcile_negative_inventory'");
     expect(wrapper).toContain("public._bind_replay_receipt_20261015(p_idempotency_key, 'reconcile_negative_inventory'");
     expect(wrapper).toContain('IDEMPOTENCY_KEY_REQUIRED');
-    expect(impl).toMatch(/RETURN v_existing;[\s\S]+FOR UPDATE;[\s\S]+p_expected_quantity IS NULL[\s\S]+quantity_available IS DISTINCT FROM p_expected_quantity[\s\S]+Stock changed since you opened this \(now %\)\. Review the new balance and try again\.[\s\S]+PERFORM public\._assert_whole_item_quantity\(v_inv\.product_id, p_new_quantity,[\s\S]+UPDATE public\.inventory[\s\S]+INSERT INTO public\.inventory_transactions/);
+    expect(impl).toMatch(/RETURN v_existing;[\s\S]+FOR UPDATE;[\s\S]+p_expected_quantity IS NULL[\s\S]+quantity_available::float8 IS DISTINCT FROM p_expected_quantity::float8[\s\S]+Stock changed since you opened this \(now %\)\. Review the new balance and try again\.[\s\S]+PERFORM public\._assert_whole_item_quantity\(v_inv\.product_id, p_new_quantity\);[\s\S]+UPDATE public\.inventory[\s\S]+INSERT INTO public\.inventory_transactions/);
   });
 });

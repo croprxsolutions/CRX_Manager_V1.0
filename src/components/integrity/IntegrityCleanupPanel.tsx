@@ -144,7 +144,9 @@ export default function IntegrityCleanupPanel() {
   const { profile } = useAuth();
   const { toast } = useToast();
   const reconcileIdem = useIdempotencyKey('reconcile_negative_inventory', profile?.id || '');
-  // Keep an unconfirmed reconciliation tied to the original request until its outcome is known.
+  // reconcile_negative_inventory writes an ABSOLUTE quantity_available and replays on
+  // the key alone, so a lost response plus an edited quantity is a silent overwrite of
+  // every stock movement since the first commit. Same guard as the Inventory page.
   const reconcileUnresolved = useUnresolvedIntent();
 
   const [loading, setLoading] = useState(true);
@@ -566,6 +568,10 @@ export default function IntegrityCleanupPanel() {
       reconcileUnresolved.markIfUncertain(scope, err);
       // Same non-throwing-Supabase shape as handleBackfillInvoice above.
       toast('error', sanitizeError(err));
+      // The server refused a stale balance (#2957): reload so the row shows the new one.
+      if (String((err as { message?: unknown } | null)?.message ?? '').startsWith('Stock changed since you opened this')) {
+        fetchAll().catch((refreshErr) => Sentry.captureException(toSentryError(refreshErr)));
+      }
     } finally {
       reconcileInFlightRef.current.delete(scope);
       setReconcileInputs((prev) => ({ ...prev, [row.id]: { ...prev[row.id], busy: false } }));

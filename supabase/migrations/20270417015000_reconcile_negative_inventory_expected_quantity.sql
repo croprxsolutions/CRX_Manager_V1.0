@@ -81,10 +81,12 @@ BEGIN
     RAISE EXCEPTION 'Inventory row not found: %', p_inventory_id;
   END IF;
 
-  IF p_expected_quantity IS NULL THEN
+  IF p_expected_quantity IS NULL OR p_expected_quantity IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric) THEN
     RAISE EXCEPTION 'Reload Inventory Cleanup to see the current stock balance, then try again.';
   END IF;
-  IF v_inv.quantity_available IS DISTINCT FROM p_expected_quantity THEN
+  -- The screen holds the balance as a JavaScript double, so compare at double precision:
+  -- a stored value with more digits than a double keeps must still match what was shown.
+  IF v_inv.quantity_available::float8 IS DISTINCT FROM p_expected_quantity::float8 THEN
     RAISE EXCEPTION 'Stock changed since you opened this (now %). Review the new balance and try again.',
       trim_scale(v_inv.quantity_available);
   END IF;
@@ -94,7 +96,7 @@ BEGIN
       COALESCE(v_inv.quantity_available, 0);
   END IF;
 
-  PERFORM public._assert_whole_item_quantity(v_inv.product_id, p_new_quantity, 'Enter a whole counted quantity.');
+  PERFORM public._assert_whole_item_quantity(v_inv.product_id, p_new_quantity);
   v_delta := p_new_quantity - v_inv.quantity_available;
 
   UPDATE public.inventory
@@ -161,7 +163,7 @@ BEGIN
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor,
     'inventory_id', p_inventory_id,
-    'new_quantity', p_new_quantity,
+    'new_quantity', trim_scale(p_new_quantity),
     'expected_quantity', trim_scale(p_expected_quantity),
     'reason', p_reason
   ));
@@ -202,8 +204,8 @@ BEGIN
        OR v_fn.prorettype <> 'jsonb'::regtype
        OR v_fn.pronargdefaults <> 2
        OR v_fn.proargnames[3] IS DISTINCT FROM 'p_expected_quantity'
-       OR md5(replace(v_fn.prosrc, chr(13), '')) IS DISTINCT FROM CASE WHEN v_fn.is_wrapper
-         THEN '75dc18cbfec8c9bd35d5a3e88a1b304e' ELSE 'fc0bedf72829658be59d5276a091ca12' END
+       OR md5(replace(v_fn.prosrc, chr(13), '')) IS DISTINCT FROM (CASE WHEN v_fn.is_wrapper
+         THEN '0af4312cb35a18a75457f699301798cb' ELSE 'f407fccea638e07b9036ef5c82c0eca5' END)
        OR has_function_privilege('authenticated', v_fn.oid, 'EXECUTE') IS DISTINCT FROM v_fn.is_wrapper
        OR has_function_privilege('anon', v_fn.oid, 'EXECUTE')
        OR has_function_privilege('service_role', v_fn.oid, 'EXECUTE')
@@ -222,3 +224,5 @@ BEGIN
   RAISE NOTICE 'POSTFLIGHT_OK: reconciliation requires the displayed balance and enforces whole-item quantities';
 END;
 $postflight$;
+
+NOTIFY pgrst, 'reload schema';

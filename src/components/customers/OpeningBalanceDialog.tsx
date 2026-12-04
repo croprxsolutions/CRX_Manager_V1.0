@@ -36,6 +36,8 @@ interface Props {
   farmName: string;
   /** The customer's opening balances already recorded (the "Already has" warning). */
   existing: OpeningBalance[];
+  /** The list above has been read: saving waits for it, so the duplicate checks see every earlier entry. */
+  existingReady: boolean;
 }
 
 const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
@@ -57,7 +59,7 @@ function fixLine(errors: OpeningErrors, kind: OpeningKind): string {
   return `${keys.length} field${keys.length === 1 ? ' needs' : 's need'} a fix: ${names.join(', ')}.`;
 }
 
-export default function OpeningBalanceDialog({ open, onClose, onRecorded, customerId, farmName, existing }: Props) {
+export default function OpeningBalanceDialog({ open, onClose, onRecorded, customerId, farmName, existing, existingReady }: Props) {
   const { profile } = useAuth();
   const { toast } = useToast();
   const today = todayInBusinessTz();
@@ -100,7 +102,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
 
   const record = async () => {
     setTried(true);
-    if (errorCount || amountCents === null || !asOf || (identical.length > 0 && !secondOk)) return;
+    if (!existingReady || errorCount || amountCents === null || !asOf || (identical.length > 0 && !secondOk)) return;
     setRefused(null);
     const sentKey = openingRetryKey({ actorId: profile?.id || '', customerId, kind, amountCents, asOf, due: dueSent, note: note.trim(), copy: secondOk ? identical.length : 0 });
     const result = await runCriticalAction({
@@ -147,7 +149,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
             <span role="alert" className="text-center text-[13px] text-red-600 max-md:order-last md:mr-auto md:text-left">{fixLine(errors, kind)}</span>
           )}
           <Button variant="ghost" onClick={close} disabled={saving} className="max-md:order-first max-md:min-h-11">Cancel</Button>
-          <Button onClick={record} loading={saving} className="max-md:min-h-11">
+          <Button onClick={record} loading={saving} disabled={!existingReady} className="max-md:min-h-11">
             {saving ? 'Recording…' : latest ? 'Add another opening balance' : 'Record opening balance'}
           </Button>
         </div>

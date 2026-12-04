@@ -11,11 +11,14 @@ export function useOpeningBalances(customerId: string | undefined, active: boole
   useEffect(() => {
     if (!customerId || !active) return;
     let live = true;
+    if (tick > 0) setLoaded(null);
     // A failed read (or a rep not on the customer's split) only leaves the lines out; the balance comes from aging.
     loadOpeningBalances(customerId).then((items) => { if (live) setLoaded({ customerId, items }); })
       .catch((err) => Sentry.captureException(toSentryError(err), { extra: { context: 'm14_opening_balances' } }));
     return () => { live = false; };
   }, [customerId, active, tick]);
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  return { items: loaded && loaded.customerId === customerId ? loaded.items : [], reload };
+  const ready = !!loaded && loaded.customerId === customerId;
+  // ready: this customer's list has been read (the dialog waits for it, so its "already recorded" checks are complete).
+  return { items: ready ? loaded.items : [], ready, reload };
 }

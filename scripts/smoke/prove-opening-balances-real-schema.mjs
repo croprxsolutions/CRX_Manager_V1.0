@@ -256,7 +256,8 @@ const CASES = [
       t := (SELECT this_season_cents::text FROM public.get_rep_customer_purchase_flags(NULL) WHERE customer_id = '${C.c3}');
       t2 := (public.get_customer_prep_card('${C.c3}') -> 'last_invoice')::text;
       r3 := public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'financial';
-      f0 := public.get_call_list_prepay_prospects(NULL, 0)::text;`)}
+      f0 := public.get_call_list_prepay_prospects(NULL, 0)::text;
+      f1 := (public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'product_usage')::text;`)}
     ${ob(C.c3, 'owed', 50000, TODAY)}
     ${asUser(`v := concat_ws('|', (public.get_customer_purchase_summary('${C.c3}', NULL) - 'top_products') = r2,
       (SELECT this_season_cents::text FROM public.get_rep_customer_purchase_flags(NULL) WHERE customer_id = '${C.c3}') IS NOT DISTINCT FROM t,
@@ -264,8 +265,9 @@ const CASES = [
       (public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'financial' -> 'total_invoiced_cents') = r3 -> 'total_invoiced_cents',
       (public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'financial' -> 'invoice_count') = r3 -> 'invoice_count',
       (public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'financial' ->> 'outstanding_balance_cents')::bigint - (r3 ->> 'outstanding_balance_cents')::bigint,
-      public.get_call_list_prepay_prospects(NULL, 0)::text = f0);`)}`,
-    'true|true|true|true|true|50000|true'],
+      public.get_call_list_prepay_prospects(NULL, 0)::text = f0,
+      (public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'product_usage')::text = f1);`)}`,
+    'true|true|true|true|true|50000|true|true'],
   ['19 the Financials line read: rep own customer only, Office any, names for admins only, driver refused', ADMIN, `
     ${ob(C.c5, 'owed', 30000, NOV)} ${ob(C.c5, 'credit', 1500, NOV)}
     ${asUser(`f2 := (SELECT count(*) || ':' || count(entered_by_name) FROM public.get_customer_opening_balances('${C.c5}'));`)}

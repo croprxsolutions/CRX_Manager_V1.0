@@ -20539,11 +20539,11 @@ export type Database = {
         Returns: {
           amount_cents: number
           as_of: string
-          entered_by_name: string
-          invoice_id: string
-          invoice_number: string
+          entered_by_name: string | null
+          invoice_id: string | null
+          invoice_number: string | null
           kind: string
-          prepay_credit_id: string
+          prepay_credit_id: string | null
         }[]
       }
       get_customer_prep_card: { Args: { p_customer_id: string }; Returns: Json }

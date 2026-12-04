@@ -1136,6 +1136,7 @@ BEGIN
     LEFT JOIN public.products p ON p.id = ii.product_id
     WHERE i.customer_id = p_customer_id AND i.season = p_season
       AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL
+      AND i.invoice_type <> 'opening_balance'
     GROUP BY COALESCE(p.category, 'Uncategorized'), COALESCE(p.product_name, ii.description),
       COALESCE(public._epa_norm(ii.epa_registration), public._epa_norm(p.epa_registration)), ii.is_application_fee
   ) t;
@@ -1220,7 +1221,7 @@ BEGIN
       ('get_rep_customer_purchase_flags', 'ebbb1aa6c4480bcfcf02f57dc65058aa'),
       ('get_call_list_prepay_prospects', '0d8bc694b00c8002f33873987dd3df2a'),
       ('get_customer_prep_card', '8aa2dd657b556be915c28ea5784983d9'),
-      ('get_customer_year_end_summary', '23560eef6500581f4fa2241559a68152')) AS f(name, md5)
+      ('get_customer_year_end_summary', '6231178fa913a9b5a63edc4ed1be6e05')) AS f(name, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = f.name) IS DISTINCT FROM f.md5;
   IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_POSTFLIGHT: purchase read not the expected body: %', v_bad; END IF;
   IF (SELECT array_agg(g.who ORDER BY g.who) FROM (

@@ -149,9 +149,11 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
 
     while ((match = mentionPattern.exec(text)) !== null) {
       const mentionedName = match[1].toLowerCase();
-      const mentionedProfile = profiles.find(p =>
-        p.full_name.toLowerCase().replace(/\s+/g, '').includes(mentionedName)
-      );
+      const compact = (p: Profile) => p.full_name.toLowerCase().replace(/\s+/g, '');
+      // Prefer an exact name, then a name that starts with it, so @morgan does not alert Alex Morgan over Morgan Reed.
+      const mentionedProfile = profiles.find(p => compact(p) === mentionedName)
+        ?? profiles.find(p => compact(p).startsWith(mentionedName))
+        ?? profiles.find(p => compact(p).includes(mentionedName));
       if (mentionedProfile) {
         mentions.push(mentionedProfile.id);
       }
@@ -201,12 +203,14 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   const handleEditComment = async (commentId: string) => {
     if (!editContent.trim()) return;
 
+    // Without the team list every @name resolves to nobody: saving would drop new mentions or wipe
+    // the saved ones and re-alert everyone on the next edit (#2961), so wait for the list.
+    if (profiles.length === 0 && /@\w/.test(editContent)) {
+      toast('error', 'The team list is still loading. Your edit is still here; save again in a moment.');
+      return;
+    }
     setSending(true);
-    // Without the team list every @name would resolve to nobody, wiping the saved mentions and
-    // re-notifying everyone on the next edit (#2961), so keep the saved list until it loads.
-    const changes = profiles.length > 0
-      ? { content: editContent.trim(), mentions: extractMentions(editContent) }
-      : { content: editContent.trim() };
+    const changes = { content: editContent.trim(), mentions: extractMentions(editContent) };
 
     try {
       const result = await supabase

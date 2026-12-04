@@ -10,6 +10,7 @@ let commentsData: unknown[] = [];
 let profilesData: unknown[] = [];
 let commentsError: Error | null = null;
 const insertReply = vi.fn();
+const toastMock = vi.fn();
 
 function makeBuilder(resolveWith: () => { data: unknown[] | null; error: Error | null }) {
   const b: Record<string, unknown> = {};
@@ -64,7 +65,7 @@ vi.mock('../../contexts/AuthContext', () => ({
 }));
 
 vi.mock('../ui/Toast', () => ({
-  useToast: () => ({ toast: vi.fn() }),
+  useToast: () => ({ toast: toastMock }),
 }));
 
 vi.mock('../../hooks/useRealtimeSubscription', () => ({
@@ -242,11 +243,15 @@ describe('CommentsSection', () => {
     const own = { id: 'c1', note_id: 'note-1', parent_id: null, created_by: 'user-1', content: 'Hi', mentions: ['user-2'],
       created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', deleted_at: null };
 
-    async function editTo(text: string) {
+    async function startEdit(text: string) {
       render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
       fireEvent.click(await screen.findByTitle('Edit'));
       fireEvent.change(screen.getByPlaceholderText('Edit your comment...'), { target: { value: text } });
       fireEvent.click(screen.getByText('Save'));
+    }
+
+    async function editTo(text: string) {
+      await startEdit(text);
       await waitFor(() => expect(sentUpdate()).toBeDefined());
     }
 
@@ -257,11 +262,29 @@ describe('CommentsSection', () => {
       expect(sentUpdate()).toEqual({ content: 'Hi @jane and @bob', mentions: ['user-2', 'user-3'] });
     });
 
-    it('leaves the saved mentions alone while the team list has not loaded', async () => {
+    it('prefers an exact or starting name match over a name that only contains it', async () => {
+      commentsData = [own];
+      profilesData = [{ id: 'user-4', full_name: 'Alex Morgan' }, { id: 'user-5', full_name: 'Morgan Reed' },
+        { id: 'user-6', full_name: 'Sam' }, { id: 'user-7', full_name: 'Samantha Lee' }];
+      await editTo('Ping @morgan and @samantha and @sam');
+      expect(sentUpdate()).toEqual({ content: 'Ping @morgan and @samantha and @sam', mentions: ['user-5', 'user-7', 'user-6'] });
+    });
+
+    it('refuses to save an @name while the team list has not loaded, keeping the draft', async () => {
       commentsData = [own];
       profilesData = [];
-      await editTo('Hi @jane again');
-      expect(sentUpdate()).toEqual({ content: 'Hi @jane again' });
+      toastMock.mockClear();
+      await startEdit('Hi @jane again');
+      await waitFor(() => expect(toastMock).toHaveBeenCalledWith('error', expect.stringMatching(/team list is still loading/)));
+      expect(sentUpdate()).toBeUndefined();
+      expect(screen.getByPlaceholderText('Edit your comment...')).toHaveValue('Hi @jane again');
+    });
+
+    it('saves a text-only edit with no @name even before the team list loads', async () => {
+      commentsData = [{ ...own, mentions: [] }];
+      profilesData = [];
+      await editTo('Plain words');
+      expect(sentUpdate()).toEqual({ content: 'Plain words', mentions: [] });
     });
   });
 

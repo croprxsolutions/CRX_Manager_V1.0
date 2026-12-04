@@ -1630,6 +1630,10 @@ BEGIN
        WHERE r.job_id=OLD.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0) THEN
       RAISE EXCEPTION 'JOB_HAS_FIELD_WORK: This job has active sprayed acres; it cannot be deleted.';
     END IF;
+    IF OLD.stock_path='batch' AND EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
+       WHERE ar.source_type='blend_ticket' AND bt.job_id=OLD.id) THEN
+      RAISE EXCEPTION 'JOB_HAS_FILED_BLEND_TICKET: this batch job has a filed blend ticket; enter its load, or undo the filing, before cancelling or deleting it';
+    END IF;
     RETURN OLD;
   END IF;
   IF ((NEW.status='cancelled' AND OLD.status IS DISTINCT FROM 'cancelled') OR (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)) THEN
@@ -1639,6 +1643,11 @@ BEGIN
     IF OLD.stock_path='batch' AND EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
        WHERE r.job_id=OLD.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0) THEN
       RAISE EXCEPTION 'JOB_HAS_FIELD_WORK: This job has active sprayed acres; it cannot be cancelled or deleted.';
+    END IF;
+    -- 2.1 Sol r9 HIGH kept (Codex App P2): a filed blend ticket is recorded work; Undo Filing removes the record first.
+    IF OLD.stock_path='batch' AND EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
+       WHERE ar.source_type='blend_ticket' AND bt.job_id=OLD.id) THEN
+      RAISE EXCEPTION 'JOB_HAS_FILED_BLEND_TICKET: this batch job has a filed blend ticket; enter its load, or undo the filing, before cancelling or deleting it';
     END IF;
   END IF;
   RETURN NEW;

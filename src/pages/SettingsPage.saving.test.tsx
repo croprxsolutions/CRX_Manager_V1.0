@@ -49,16 +49,14 @@ const USERS = [
 function chain(data: unknown) {
   const self: Record<string, unknown> = {};
   for (const m of ['select', 'neq', 'order']) self[m] = () => self;
+  self.eq = (column: string, value: unknown) =>
+    chain(Array.isArray(data) ? data.filter((row: Record<string, unknown>) => row[column] === value) : data);
   self.update = (row: { setting_value: string; updated_at: string }) => {
     const mutation: Record<string, unknown> = {};
     let settingKey = '';
     mutation.eq = (column: string, value: string) => {
       mockEq(column, value);
       if (column === 'setting_key') settingKey = value;
-      return mutation;
-    };
-    mutation.is = (column: string, value: null) => {
-      mockEq(`is:${column}`, value);
       return mutation;
     };
     mutation.select = () => Promise.resolve(mockUpdate(row, settingKey));
@@ -90,6 +88,7 @@ const pinnedSave = () => document.querySelector<HTMLButtonElement>('[data-pinned
 describe('SettingsPage — per-part Save', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCheck.mockReset();
     mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : []));
     mockRpc.mockResolvedValue({ data: {}, error: null });
     mockUpdate.mockImplementation((row: { setting_value: string }, settingKey: string) => ({
@@ -154,15 +153,18 @@ describe('SettingsPage — per-part Save', () => {
   });
 
   it('keeps a conflicting company field dirty and marks other saved fields clean', async () => {
-    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
+    const rows = [
       { setting_key: 'company_phone', setting_value: '555-0100' },
       { setting_key: 'company_email', setting_value: 'office@example.test' },
-    ]));
+    ];
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : rows));
     mockUpdate.mockImplementation((row: { setting_value: string }, settingKey: string) => ({
       data: settingKey === 'company_phone' ? [] : [{ ...row, setting_key: settingKey }],
       error: null,
     }));
     await renderPage();
+    // Another admin changed the phone after this screen loaded.
+    rows[0] = { setting_key: 'company_phone', setting_value: '555-0199' };
 
     fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
     fireEvent.change(screen.getByLabelText('Company email'), { target: { value: 'new@example.test' } });
@@ -170,7 +172,7 @@ describe('SettingsPage — per-part Save', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
       'error',
-      'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.',
+      'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again. Your other changes were saved.',
     ));
     expect(screen.getByLabelText('Company phone')).toHaveValue('555-0111');
     expect(screen.getByLabelText('Company email')).toHaveValue('new@example.test');
@@ -181,21 +183,41 @@ describe('SettingsPage — per-part Save', () => {
     expect(mockToast).toHaveBeenCalledTimes(1);
   });
 
-  it('matches a stored empty (null) company value with IS NULL', async () => {
+  it('reports a refused update (row unchanged) as an error, not a conflict', async () => {
     mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
-      { setting_key: 'company_email', setting_value: null },
+      { setting_key: 'company_phone', setting_value: '555-0100' },
     ]));
+    mockUpdate.mockImplementation(() => ({ data: [], error: null }));
+    mockCheck.mockImplementation((result: { data: unknown }, operation: string) => {
+      if (Array.isArray(result.data) && result.data.length === 0) throw new Error(`${operation} failed: no rows were affected. You may not have permission.`);
+    });
     await renderPage();
 
-    fireEvent.change(screen.getByLabelText('Company email'), { target: { value: 'new@example.test' } });
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
     fireEvent.click(saveButton('Save company details'));
 
-    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
-    expect(mockEq.mock.calls).toEqual([
-      ['setting_key', 'company_email'],
-      ['is:setting_value', null],
-    ]);
-    expect(mockInsert).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'error',
+      'Save setting: company_phone failed: no rows were affected. You may not have permission.',
+    ));
+    expect(saveButton('Save company details')).toBeEnabled();
+  });
+
+  it('treats an insert that hits an existing key as a conflict', async () => {
+    mockInsert.mockImplementation(() => ({ data: null, error: { code: '23505', message: 'duplicate key' } }));
+    mockCheck.mockImplementation((result: { error: unknown }) => {
+      if (result.error) throw result.error;
+    });
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Address'), { target: { value: '42 Farm Road' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'error',
+      'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.',
+    ));
+    expect(saveButton('Save company details')).toBeEnabled();
   });
 
   it('inserts a company setting that was absent when loaded', async () => {

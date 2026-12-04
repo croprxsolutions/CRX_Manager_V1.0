@@ -1446,6 +1446,21 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_carried_unconverted(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Sol r11 HIGH 1 (Mason "Block now"): the dose builder cannot yet split a mid-tank addition from the tank sprayed before it,
+-- so a load with an 'add' revision, itself or anywhere in its carried-in chain, blocks close until that is supported.
+CREATE FUNCTION public._field_work_load_has_add(p_load_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  WITH RECURSIVE chain(load_id, depth) AS (
+    SELECT p_load_id, 0
+    UNION ALL
+    SELECT l.carried_in_from_load_id, chain.depth+1 FROM chain JOIN public.field_loads l ON l.id=chain.load_id
+     WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND chain.depth<100
+  )
+  SELECT EXISTS(SELECT 1 FROM chain JOIN public.field_load_revisions r ON r.load_id=chain.load_id WHERE r.kind='add')
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_load_has_add(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public._field_work_pass_products(p_record_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1463,7 +1478,9 @@ AS $function$
            -- cannot convert leaves the dose NULL (close refuses), never the bare number (pre-approval review H2).
            COALESCE(i.input_amount /
                   NULLIF((l.finished_gallons+l.carried_in_gallons)/NULLIF(pa.carrier_rate_gpa,0),0),
-             public._field_load_convert_to_stock(i.rate_per_acre,i.rate_unit,i.input_unit,p.product_form::text)) AS input_rate,
+             -- Sol r11 HIGH 2 (Mason "Block now"): a substitute's line keeps the replaced product's recipe rate, so it has no fallback.
+             CASE WHEN i.substitute_for IS NULL
+               THEN public._field_load_convert_to_stock(i.rate_per_acre,i.rate_unit,i.input_unit,p.product_form::text) END) AS input_rate,
            i.stock_amount
       FROM pass pa JOIN public.job_applied_record_fields f ON f.application_record_id=pa.id
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
@@ -1600,6 +1617,12 @@ BEGIN
           AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
           AND public._field_work_carried_unconverted(l.carried_in_from_load_id)) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_CARRIED_UNIT: A pass sprayed carried-in mix holding a product with no stock-unit conversion. Correct that load first.';
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+        WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+          AND public._field_work_load_has_add(s.load_id)) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_MID_TANK_ADD: A pass sprayed a load that had product added mid-tank. Closing such a job is not supported yet.';
   END IF;
   -- Sol r8 HIGH 4 (Mason "Block close until filing undone"): a filed blend ticket is already a legal record for this job.
   IF EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
@@ -1903,6 +1926,11 @@ BEGIN
           AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
           AND public._field_work_carried_unconverted(l.carried_in_from_load_id))
         THEN 'Carried-in mix holds a product with no stock-unit conversion: correct that load first.' END),
+      (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+        WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+          AND public._field_work_load_has_add(s.load_id))
+        THEN 'A pass sprayed a load that had product added mid-tank: closing such a job is not supported yet.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
           WHERE ar.source_type='blend_ticket' AND bt.job_id=v_job.id)
         THEN 'The blend ticket is already filed as a spray record: undo that filing before closing.' END),

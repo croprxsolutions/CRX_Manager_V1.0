@@ -827,6 +827,17 @@ async function prove() {
     DO $$BEGIN UPDATE public.jobs SET deleted_at=now() WHERE id='${u('9f1')}'; INSERT INTO fw22_filed VALUES ('NOT REFUSED');
       EXCEPTION WHEN OTHERS THEN INSERT INTO fw22_filed VALUES (SQLERRM); END$$;
     SELECT string_agg(left(v,26),'|') FROM fw22_filed;`);
+  // Sol r11 HIGH 1 (Mason "Block now"): a load with a mid-tank addition blocks close (rolled back).
+  const midTankAdd = attempt(USERS.admin, `INSERT INTO public.field_load_revisions(load_id,revision_number,kind,performed_by)
+      SELECT '${X.loadClean}',max(revision_number)+1,'add','${USERS.admin}' FROM public.field_load_revisions WHERE load_id='${X.loadClean}';
+    v:=(public.close_field_job('${X.clean}'::uuid,'fw22-mid-tank-close'))::text;`);
+  assert.ok(midTankAdd.includes('FIELD_JOB_CLOSE_MID_TANK_ADD'), `mid_tank_add=${midTankAdd.slice(0, 300)}`);
+  // Sol r11 HIGH 2 (Mason "Block now"): a substitute line with no carrier rate has no dose, so close refuses it (rolled back).
+  const substituteFallback = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
+    UPDATE public.field_load_inputs SET substitute_for='${X.linePrice}' WHERE load_id='${X.loadClean}' AND product_id='${X.productX}';
+    v:=(SELECT COALESCE(round(sum((e->>'quantity')::numeric),6)::text,'NULL') FROM jsonb_array_elements(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)) e WHERE e->>'product_id'='${X.productX}');`);
+  assert.equal(substituteFallback, 'ok|NULL', `substitute_fallback=${substituteFallback.slice(0, 300)}`);
   // Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, not the job's customer (rolled back).
   const extraPayerRecord = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_record_fields SET extra_field=true,extra_added_under_customer_id='${X.otherCustomer}'

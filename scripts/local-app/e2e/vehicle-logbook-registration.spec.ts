@@ -37,8 +37,6 @@ test('authorized logbooks keep aircraft registration', async ({ page }) => {
         VALUES ('${record}', 'INVENTED-REPORT-${tag}', 'job', '${source}', '${customer}', '${actor}', current_date - 1, '${aircraft}');
       COMMIT;`);
 
-    await page.addLocatorHandler(page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),
-      async dialog => { await dialog.getByRole('button', { name: /close|got it/i }).first().click(); });
     await page.goto('/login');
     await page.locator('#email').fill(email);
     await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);

@@ -6713,8 +6713,9 @@ export default function QuoteBuilder() {
             <p className="text-sm text-secondary">
               Creates a new draft quote with the same products and program structure,
               but with updated pricing from current product prices.
-              Each section keeps its level (Firm, Maybe or Just quoting), and its need date
-              moves to the target season. Firm holds stock once the new quote is sent.
+              An open booking's sections keep their level (Firm, Maybe or Just quoting), and their
+              need dates move to the target season; Firm holds stock once the new quote is sent.
+              A finished booking starts as Just quoting with no need dates.
             </p>
             <div>
               <label className="block text-sm font-medium mb-1">Target season</label>

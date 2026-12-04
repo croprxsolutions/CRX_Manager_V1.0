@@ -838,8 +838,13 @@ function FieldSetupPage() {
       }
     }
     try {
-      const fieldPayload = fieldPayloadOf(field);
-      const detailsChanged = isNew || JSON.stringify(fieldPayload) !== JSON.stringify(fieldPayloadOf(loadedFieldRef.current ?? {}));
+      const fullPayload = fieldPayloadOf(field);
+      const loadedPayload: Record<string, unknown> = fieldPayloadOf(loadedFieldRef.current ?? {});
+      const changedColumns = Object.keys(fullPayload).filter((k) => JSON.stringify(fullPayload[k as keyof typeof fullPayload]) !== JSON.stringify(loadedPayload[k]));
+      // #2930: an edit names the details this user changed; save_field keeps the saved value of the rest, so an
+      // older tab cannot undo another user's change (e.g. of owner). The full payload stays for a database without it.
+      const fieldPayload = isNew ? fullPayload : { ...fullPayload, changed_columns: changedColumns };
+      const detailsChanged = isNew || changedColumns.length > 0;
 
       // The split and notes are saved by set_field_billing_split below: save_field gets none (null = field details
       // only, leave the split and notes alone). Never '[]' on an existing field: that clears the split to the owner.

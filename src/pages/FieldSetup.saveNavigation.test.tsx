@@ -349,7 +349,7 @@ describe('FieldSetup — an attribute-only save after a boundary save (KI-31)', 
     fireEvent.change(screen.getByDisplayValue('Select crop...'), { target: { value: 'corn' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
     await waitFor(() => expect(saveFieldCalls()).toHaveLength(1));
-    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ crop_type: 'corn', total_acres: 40 });
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ crop_type: 'corn', total_acres: 40, changed_columns: ['crop_type'] });
     expect(mockRpc.mock.calls.filter(([name]) => name === 'set_field_boundary')).toHaveLength(1);
     expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument();
   });
@@ -378,7 +378,7 @@ describe('FieldSetup — an attribute-only save after a boundary save (KI-31)', 
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
-    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ field_name: renamedRow.field_name });
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ field_name: renamedRow.field_name, customer_id: 'customer-1', changed_columns: ['field_name'] });
     await expect(getCachedFieldsGeojson()).resolves.toEqual([renamedRow]);
   });
 

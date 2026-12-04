@@ -486,10 +486,12 @@ describe('InventoryPage Product identity writers', () => {
     renderInventoryAt('/inventory');
 
     const table = await screen.findByRole('table');
+    // Outside edit mode every reader still sees '-' and no hint.
+    expect(inventoryTableRow(table, 'Virtual Product').queryByText('No stock record yet. Use Add Inventory first.')).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
 
     const virtualRow = inventoryTableRow(table, 'Virtual Product');
-    expect(virtualRow.getAllByText('No stock record yet. Use Add Inventory first.')).toHaveLength(2);
+    expect(virtualRow.getAllByText('No stock record yet. Use Add Inventory first.')).toHaveLength(1);
     expect(virtualRow.queryByRole('spinbutton')).not.toBeInTheDocument();
 
     const realRow = inventoryTableRow(table, 'Real Product');
@@ -519,9 +521,8 @@ describe('InventoryPage Product identity writers', () => {
 
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
       'error',
-      expect.stringContaining('Current Product'),
+      'Nothing was saved. Some changes are for products without a stock record. Cancel, then use Add Inventory first.',
     ));
-    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('1 other product'));
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.logActivity).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
@@ -534,6 +535,7 @@ describe('InventoryPage Product identity writers', () => {
       inventory_id: 'inventory-real',
       product_id: 'product-real',
       product_name: 'Real Product',
+      min_stock_level: 4,
     })];
     mocks.inventoryUpdateData = [{ id: 'inventory-real' }];
     renderInventoryAt('/inventory');
@@ -550,7 +552,7 @@ describe('InventoryPage Product identity writers', () => {
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({
       reorder_point: 6,
-      min_stock_level: null,
+      min_stock_level: 0,
     }));
     expect(mocks.toast).toHaveBeenCalledWith('success', 'Updated 1 inventory item(s)');
     expect(mocks.logActivity).toHaveBeenCalledWith(expect.objectContaining({

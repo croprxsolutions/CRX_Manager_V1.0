@@ -1247,25 +1247,10 @@ export default function InventoryPage() {
   const BULK_EDITABLE_INVENTORY_FIELDS = new Set(['reorder_point', 'min_stock_level']);
 
   const handleBulkSave = async (changes: Map<string, Record<string, unknown>>) => {
-    const virtualChanges = [...changes.entries()].filter(([id, fields]) =>
-      id.startsWith('virtual-') && Object.keys(fields).length > 0,
-    );
-    if (virtualChanges.length > 0) {
-      const productNames = virtualChanges.map(([id]) => {
-        const productId = id.slice('virtual-'.length);
-        return inventory.find((row) => row.id === id)?.product_name?.trim()
-          || inventory.find((row) => row.product_id === productId)?.product_name?.trim()
-          || null;
-      });
-      const namedProducts = productNames.filter((name): name is string => name !== null);
-      const unnamedCount = productNames.length - namedProducts.length;
-      const unnamedProducts = unnamedCount > 0
-        ? [`${unnamedCount} other product${unnamedCount === 1 ? '' : 's'}`]
-        : [];
-      const affectedProducts = [...namedProducts, ...unnamedProducts].join(', ');
-      const message = `Cannot save threshold changes for ${affectedProducts}. Refresh Inventory and use Add Inventory first for products without a stock record.`;
+    // #2955: rows without a stock record have nothing to update; refuse the whole batch before any write.
+    if ([...changes.keys()].some((id) => id.startsWith('virtual-'))) {
+      const message = 'Nothing was saved. Some changes are for products without a stock record. Cancel, then use Add Inventory first.';
       toast('error', message);
-      // Keep this controlled message intact instead of sending product names through sanitizeError.
       throw new Error(message);
     }
 
@@ -1296,9 +1281,6 @@ export default function InventoryPage() {
     }
   };
 
-  const virtualThresholdHint = (
-    <span className="text-xs text-secondary">No stock record yet. Use Add Inventory first.</span>
-  );
   const renderThresholdEditor = (
     row: InventoryRow,
     field: 'reorder_point' | 'min_stock_level',
@@ -1306,7 +1288,12 @@ export default function InventoryPage() {
     getCellValue: (colKey: string) => unknown,
     setCellValue: (colKey: string, value: unknown) => void,
   ) => {
-    if (row.id.startsWith('virtual-')) return virtualThresholdHint;
+    if (row.id.startsWith('virtual-')) {
+      // One hint per row: the reorder cell explains, the minimum cell stays empty.
+      return field === 'reorder_point'
+        ? <span className="text-xs text-secondary">No stock record yet. Use Add Inventory first.</span>
+        : null;
+    }
     const value = getCellValue(field);
     return (
       <input
@@ -1317,20 +1304,13 @@ export default function InventoryPage() {
         step="1"
         onChange={(event) => {
           const raw = event.target.value;
-          setCellValue(field, raw === '' ? null : parseFloat(raw));
+          // Both columns are NOT NULL DEFAULT 0; a cleared cell means 0, which the list shows as '-'.
+          setCellValue(field, raw === '' ? 0 : parseFloat(raw));
         }}
-        className="w-full px-2 py-1 text-sm text-right font-mono border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green/30"
+        className="w-full px-2 py-1 text-sm text-right font-mono border border-gray-200 rounded focus:outline-none focus:ring-2 focus:ring-crx-green"
       />
     );
   };
-
-  const renderThresholdValue = (row: InventoryRow, value: number, lowStock = false) => row.id.startsWith('virtual-')
-    ? virtualThresholdHint
-    : (
-        <span className={`font-mono text-sm ${lowStock ? 'text-red-600 font-semibold' : ''}`}>
-          {value || '-'}
-        </span>
-      );
 
   const columns: EditableColumn<InventoryRow>[] = [
     ...(isAdmin ? [{
@@ -1460,7 +1440,11 @@ export default function InventoryPage() {
       editable: isAdmin,
       editRender: (row, getCellValue, setCellValue) =>
         renderThresholdEditor(row, 'reorder_point', 'Reorder point', getCellValue, setCellValue),
-      render: (row) => renderThresholdValue(row, row.reorder_point, row.is_low_stock),
+      render: (row) => (
+        <span className={`font-mono text-sm ${row.is_low_stock ? 'text-red-600 font-semibold' : ''}`}>
+          {row.reorder_point || '-'}
+        </span>
+      ),
     },
     {
       key: 'min_stock_level',
@@ -1469,7 +1453,9 @@ export default function InventoryPage() {
       editable: isAdmin,
       editRender: (row, getCellValue, setCellValue) =>
         renderThresholdEditor(row, 'min_stock_level', 'Minimum stock level', getCellValue, setCellValue),
-      render: (row) => renderThresholdValue(row, row.min_stock_level),
+      render: (row) => (
+        <span className="font-mono text-sm">{row.min_stock_level || '-'}</span>
+      ),
     },
     ...(isAdmin
       ? [

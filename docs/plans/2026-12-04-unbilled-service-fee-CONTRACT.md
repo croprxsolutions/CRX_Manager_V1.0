@@ -112,3 +112,11 @@ None block the build. One item is reported to Mason as a follow-up question, not
 - `create_order_from_blend_ticket`, `save_invoice` and `compute_application_service_fee` are intentionally unchanged (no automatic fee, or decided by the caller).
 - The service screen already has the "CRX bills" switch and outside-company picker (`src/components/application-services/ApplicationServiceBillingFields.tsx`, wired in `ApplicationServiceDetail.tsx`), hidden by `APPLICATION_SERVICE_BILLING_DB_READY = false` until 2.3 and this migration are live (§2 Rollout). Not a missing screen.
 - Luna r2 LOW: `docs/app-workflow-map.html` keeps its date when its generated content is unchanged (`npm run generate-map` reports "unchanged (date kept)"); not stale.
+
+## Status: PARKED (Mason, 2026-12-04: "Yes, park it")
+
+Parked until after 2026-12-15, then goes through Taha's review: the change re-emits invoice writers in Taha's lane (`transfer_job_to_invoice` path, chemical/blend invoices). No further rounds, fixes or PR until then.
+
+- Early advisory Sol (`gpt-6.2-sol` high via `luna-review.mjs --sol`, head `176c54f69` vs `origin/staging` `64bc6e159`): FINDINGS 24 (1 BLOCKER, 2 HIGH, 11 MED, 10 LOW). Fee-branch items still open when work resumes: the Settled-for-Luna wording (BLOCKER), one billing-flag read per save instead of per payer (HIGH), preview vs save job lookup for a new payer, zero-line drafts, fuel surcharge on the reduced subtotal, rollback leaving off-flags in place, missing grant check in the postflight, proof checking amounts but not fee rows or costs, contract case-wording and changelog wording. The 2.3 findings in that run were fixed on the 2.3 branch (`8d5f7fe5f`).
+- Open Mason question for the later work: should the fuel surcharge still apply when CRX does not bill the service?
+- When resumed: merge staging (with 2.3), restamp, regenerate the md5 pins and the migrations.d sha, re-prove, Luna, then gate Sol.

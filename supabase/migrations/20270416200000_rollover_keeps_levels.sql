@@ -26,10 +26,10 @@
 --      booking (accepted, closed, expired, ...) is still renewed in full, as the 2026-06-10 open-only draw
 --      rule (20260610191456) keeps it, but starts blank like Duplicate, so stock it already delivered is
 --      never held again (Sol HIGH, Taha 2026-12-04).
---   6. One open successor (Sol round 5 HIGH, 2026-12-04): an open booking that was already rolled over into a
---      booking that is still open (draft, sent or revised; quote_rollover_sources) is refused with
---      ROLLOVER_ALREADY_ROLLED, naming that booking, so one remainder is never copied and held twice.
---   Every other line is the staging body, byte for byte (pre md5 eb9b65e556f3054d0751f3a7c08dce3f, post md5 8ff3220edf238e10ea866389cfd5eef9).
+--   6. One successor (Sol rounds 5 and 6 HIGH; Taha 2026-12-04): a booking that already has a successor in
+--      quote_rollover_sources that is not deleted, whatever its status, is refused with ROLLOVER_ALREADY_ROLLED,
+--      naming that booking, so one remainder is never copied and held twice. Deleting the successor allows it.
+--   Every other line is the staging body, byte for byte (pre md5 eb9b65e556f3054d0751f3a7c08dce3f, post md5 4c5a52c759756d300b4f1ee3fdfcea90).
 --
 -- HOLDS: none change here. The new booking is a draft, so it holds nothing until it is sent (C2); on
 --   Send the status trigger syncs its Firm remainder as a hold expiring 14 days after the moved need date.
@@ -156,20 +156,18 @@ BEGIN
   SELECT * INTO v_old_quote FROM quotes WHERE id = p_quote_id AND deleted_at IS NULL FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Quote not found: %', p_quote_id; END IF;
 
-  -- ONE OPEN SUCCESSOR (Sol round 5 HIGH, 2026-12-04): an open booking already rolled over into a booking
-  -- that is still open (draft, sent or revised) is not rolled over again, so its remainder is never
-  -- copied, and held, twice. The source row lock above serializes two rollovers of the same booking.
-  IF v_old_quote.status IN ('draft', 'sent', 'revised') THEN
-    SELECT q.quote_number INTO v_successor
-      FROM quote_rollover_sources r
-      JOIN quotes q ON q.id = r.quote_id
-     WHERE r.source_quote_id = p_quote_id AND q.deleted_at IS NULL AND q.status IN ('draft', 'sent', 'revised')
-     ORDER BY r.created_at, q.quote_number
-     LIMIT 1;
-    IF FOUND THEN
-      RAISE EXCEPTION 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to %. Open that booking, or delete it before rolling over again.', v_successor
-        USING ERRCODE = 'P0001';
-    END IF;
+  -- ONE SUCCESSOR (Sol rounds 5 and 6 HIGH; Taha 2026-12-04): a booking that was already rolled over is not
+  -- rolled over again while that successor exists (not deleted), whatever either booking's status, so one
+  -- remainder is never copied, and held, twice. The source row lock above serializes two rollovers.
+  SELECT q.quote_number INTO v_successor
+    FROM quote_rollover_sources r
+    JOIN quotes q ON q.id = r.quote_id
+   WHERE r.source_quote_id = p_quote_id AND q.deleted_at IS NULL
+   ORDER BY r.created_at, q.quote_number
+   LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to %. Open that booking, or delete it before rolling over again.', v_successor
+      USING ERRCODE = 'P0001';
   END IF;
 
   -- A5 draw-awareness, GATED to OPEN bookings. LAYER2: "draws" now means BOTH order
@@ -356,7 +354,7 @@ BEGIN
      OR NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = '8ff3220edf238e10ea866389cfd5eef9'
+          AND md5(replace(p.prosrc, chr(13), '')) = '4c5a52c759756d300b4f1ee3fdfcea90'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 'v'
           AND p.prorettype = 'jsonb'::regtype
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

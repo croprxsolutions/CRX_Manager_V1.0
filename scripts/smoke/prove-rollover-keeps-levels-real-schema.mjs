@@ -19,9 +19,10 @@
  *                      it is the rep's step); a replay makes nothing twice. Only an open source carries
  *                      levels and dates: a finished (accepted, fully drawn) Firm booking is renewed in full
  *                      but blank, so it holds 0 once sent (Taha, 2026-12-04).
- *   one successor      (Sol round 5 HIGH) a second rollover of an open booking whose rolled-over booking is
- *                      still open is refused (ROLLOVER_ALREADY_ROLLED, naming it); once that one is deleted,
- *                      the booking rolls over again.
+ *   one successor      (Sol rounds 5 and 6 HIGH) a second rollover of a booking whose rolled-over booking
+ *                      exists is refused (ROLLOVER_ALREADY_ROLLED, naming it), also when that successor was
+ *                      accepted and fully drawn, and when it was itself rolled over and then closed; once the
+ *                      successor is deleted, the booking rolls over again.
  *   apply              refused in autocommit; a second apply refused.
  *   rollback           the old body comes back (blank levels again); then the candidate re-applies.
  *
@@ -112,6 +113,22 @@ function twice(tag) {
   assert.ok(!again.ok && /ROLLOVER_ALREADY_ROLLED/.test(again.out) && again.out.includes(first.quote_number),
     `a second rollover of the same open booking must be refused, naming the first:\n${again.out}`);
   assert.equal(scalar(`SELECT count(*) FROM public.quote_rollover_sources WHERE source_quote_id = '${src}';`), '1');
+  const refusedAgain = (what) => {
+    const r = rpc(REP, `public.rollover_quote_to_season('${src}', 2028, '${REP}', '${key('roll')}')`);
+    assert.ok(!r.ok && /ROLLOVER_ALREADY_ROLLED/.test(r.out), `${what}: a second rollover must be refused:\n${r.out}`);
+  };
+  const setStatus = (q, s) => psql(`SET session_replication_role = replica; UPDATE public.quotes SET status = '${s}' WHERE id = '${q}';
+    RESET session_replication_role;`, { user: 'supabase_admin' });
+  // (Sol round 6 HIGH 1) The successor is sent, fully drawn and accepted: still refused.
+  send(first.quote_id);
+  psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${first.quote_id}', '${product}', 100);`);
+  setStatus(first.quote_id, 'accepted');
+  refusedAgain('an accepted, fully drawn successor');
+  // (Sol round 6 HIGH 2) A -> B -> C, then B closed: A is still refused (B exists).
+  const c = rollover(first.quote_id, 2029);
+  setStatus(first.quote_id, 'closed_short');
+  refusedAgain('a successor rolled over again and closed');
+  assert.ok(c.quote_id);
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${first.quote_id}';`);
   const second = rollover(src, 2028);
   assert.notEqual(second.quote_id, first.quote_id, 'once the first is deleted, the booking rolls over again');

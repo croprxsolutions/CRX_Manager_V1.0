@@ -294,46 +294,93 @@ describe('Team Board office workflow', () => {
 
   describe('editing a task', () => {
     const opened = task('Fix gate', { updated_at: '2026-10-19T15:00:00.123+00:00', due_date: null, content: null });
-    function mockEdit(updateReply: { data: unknown[]; error: null }) {
+    function mockEdit(updateReply: { data: unknown[]; error: null }, current: unknown = opened, readError: Error | null = null) {
       const eqs: unknown[][] = [];
+      const filters: unknown[][] = [];
       const update = vi.fn();
       db.from.mockImplementation((table: string) => {
         const chain = {
-          select: vi.fn(() => chain), is: vi.fn(() => chain), neq: vi.fn(() => chain), order: vi.fn(() => chain),
+          select: vi.fn(() => chain), is: vi.fn((...args: unknown[]) => { if (update.mock.calls.length) filters.push(args); return chain; }), neq: vi.fn(() => chain), order: vi.fn(() => chain),
           in: vi.fn(() => chain), range: vi.fn(() => chain),
           eq: vi.fn((...args: unknown[]) => { eqs.push(args); return chain; }),
           update: vi.fn((fields: unknown) => { update(fields); return chain; }),
+          maybeSingle: vi.fn().mockResolvedValue({ data: current, error: readError }),
           then: (resolve: (reply: unknown) => void) => Promise.resolve(
             table === 'team_notes' && update.mock.calls.length ? updateReply
               : table === 'team_notes' ? { data: [opened], error: null, count: 1 } : { data: [], error: null }).then(resolve),
         };
         return chain;
       });
-      return { eqs, update };
+      return { eqs, filters, update };
     }
-    async function editTitle() {
+    async function editTitle(change = true) {
       mount();
       await screen.findByRole('textbox', { name: 'Search notes' });
       fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
       const dialog = within(screen.getByRole('dialog'));
-      fireEvent.change(dialog.getByLabelText('Title'), { target: { value: 'Fix the gate' } });
+      if (change) fireEvent.change(dialog.getByLabelText('Title'), { target: { value: 'Fix the gate' } });
       fireEvent.click(dialog.getByRole('button', { name: /save|update/i }));
     }
 
     it('sends only the changed field and matches the version the form opened with (#2958)', async () => {
-      const { eqs, update } = mockEdit({ data: [{ id: 'Fix gate' }], error: null });
+      const { eqs, filters, update } = mockEdit({ data: [{ id: 'Fix gate' }], error: null });
       await editTitle();
       await vi.waitFor(() => expect(update).toHaveBeenCalled());
       expect(Object.keys(update.mock.calls[0][0]).sort()).toEqual(['title', 'updated_at']);
       expect(eqs).toContainEqual(['updated_at', '2026-10-19T15:00:00.123+00:00']);
+      expect(filters).toContainEqual(['deleted_at', null]);
+      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('success', 'Note updated'));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
     it('keeps the form open and saves nothing when the task changed meanwhile (#2958)', async () => {
-      mockEdit({ data: [], error: null });
+      mockEdit({ data: [], error: null }, { ...opened, title: 'Other edit', updated_at: '2026-10-20T00:00:00Z' });
       await editTitle();
-      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', expect.stringContaining('Someone else changed this task')));
+      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', 'This task changed since you opened this form, so this save wrote nothing. Your edits are still here: copy them, close the form, and reopen the task to see the latest.'));
       expect(screen.getByRole('dialog')).toBeInTheDocument();
       expect(within(screen.getByRole('dialog')).getByLabelText('Title')).toHaveValue('Fix the gate');
+    });
+
+    it('accepts a matching re-read after a lost reply', async () => {
+      mockEdit({ data: [], error: null }, { ...opened, title: 'Fix the gate' });
+      await editTitle();
+      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('success', 'Note updated'));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it.each([true, false])('closes a deleted task, changed form: %s', async change => {
+      mockEdit({ data: [], error: null }, { ...opened, deleted_at: '2026-10-21T00:00:00Z' });
+      await editTitle(change);
+      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', 'This task was deleted by someone else. Refreshing the board.'));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('keeps the draft when the re-read is empty', async () => {
+      mockEdit({ data: [], error: null }, null);
+      await editTitle();
+      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', expect.stringContaining('This task is no longer available to you')));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+
+    it('keeps the draft when the re-read fails', async () => {
+      mockEdit({ data: [], error: null }, null, new Error('Offline'));
+      await editTitle();
+      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', expect.any(String)));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+
+    it('compares the link id as part of the full draft', async () => {
+      mockEdit({ data: [], error: null }, { ...opened, title: 'Fix the gate', linked_entity_id: 'other', updated_at: '2026-10-20T00:00:00Z' });
+      await editTitle();
+      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', expect.stringContaining('This task changed since you opened')));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+
+    it('keeps the draft when the write is refused without a version change', async () => {
+      mockEdit({ data: [], error: null });
+      await editTitle();
+      await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', expect.stringContaining('You can no longer edit this task')));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
     });
   });
 });

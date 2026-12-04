@@ -22660,6 +22660,7 @@ export type Database = {
       set_application_record_lots: {
         Args: {
           p_application_record_id: string
+          p_expected_lots: Json
           p_idempotency_key?: string
           p_lots: Json
           p_performed_by: string

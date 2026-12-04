@@ -39,7 +39,7 @@ const {
   });
 
   const mockMaybeSingle = vi.fn().mockResolvedValue({ data: null, error: null });
-  const mockEq = vi.fn().mockReturnValue({ maybeSingle: mockMaybeSingle });
+  const mockEq = vi.fn().mockReturnValue({ abortSignal: () => ({ maybeSingle: mockMaybeSingle }) });
   const mockSelect = vi.fn().mockReturnValue({ eq: mockEq });
   const mockFrom = vi.fn().mockReturnValue({ select: mockSelect });
 
@@ -118,7 +118,7 @@ function AuthStatusProbe() {
 /** Helper to mock the full Supabase from().select().eq().maybeSingle() chain */
 function mockProfileQuery(result: { data: unknown; error: unknown }) {
   const mockMaybeSingleLocal = vi.fn().mockResolvedValue(result);
-  const mockEqLocal = vi.fn().mockReturnValue({ maybeSingle: mockMaybeSingleLocal });
+  const mockEqLocal = vi.fn().mockReturnValue({ abortSignal: () => ({ maybeSingle: mockMaybeSingleLocal }) });
   const mockSelectLocal = vi.fn().mockReturnValue({ eq: mockEqLocal });
   mockFrom.mockReturnValue({ select: mockSelectLocal });
   return { mockMaybeSingle: mockMaybeSingleLocal };
@@ -127,8 +127,61 @@ function mockProfileQuery(result: { data: unknown; error: unknown }) {
 // ── Tests ────────────────────────────────────────────────────────────────
 
 describe('AuthContext', () => {
+  it.each([true, false])('keeps the newest successful profile when newer read succeeds: %s', async (newerSucceeds) => {
+    const session = makeSession();
+    mockGetSession.mockResolvedValue({ data: { session }, error: null });
+    mockProfileQuery({ data: makeProfile(), error: null });
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let resolveOlder!: (value: { data: unknown; error: null }) => void;
+    const older = new Promise<{ data: unknown; error: null }>((resolve) => { resolveOlder = resolve; });
+    const query = vi.fn().mockReturnValueOnce(older).mockResolvedValueOnce(newerSucceeds
+      ? { data: makeProfile({ full_name: 'Newer' }), error: null }
+      : { data: null, error: { message: 'offline' } });
+    mockFrom.mockReturnValue({ select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: query }) }) }) });
+    act(() => triggerAuthChange('SIGNED_IN', session));
+    await act(async () => triggerAuthChange('SIGNED_IN', session));
+    await act(async () => resolveOlder({ data: makeProfile({ full_name: 'Older' }), error: null }));
+    expect(result.current.profile?.full_name).toBe(newerSucceeds ? 'Newer' : 'Older');
+  });
+  it('Try again reports failure without changing the screen, then applies a later success', async () => {
+    const session = makeSession();
+    mockGetSession.mockResolvedValue({ data: { session }, error: null });
+    mockProfileQuery({ data: makeProfile({ is_active: false }), error: null });
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.profile?.is_active).toBe(false));
+    vi.useFakeTimers();
+    mockProfileQuery({ data: null, error: { message: 'offline' } });
+    let ok: boolean | undefined;
+    await act(async () => {
+      const pending = result.current.reloadProfile().then((value) => { ok = value; });
+      await vi.advanceTimersByTimeAsync(3000);
+      await pending;
+    });
+    vi.useRealTimers();
+    expect(ok).toBe(false);
+    expect(result.current.profile?.is_active).toBe(false);
+    mockProfileQuery({ data: makeProfile(), error: null });
+    await act(async () => { ok = await result.current.reloadProfile(); });
+    expect(ok).toBe(true);
+    expect(result.current.profile?.is_active).toBe(true);
+  });
+  it('falls back to local sign out when remote sign out throws', async () => {
+    mockSignOut.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ error: null });
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await act(async () => { await result.current.signOut(); });
+    expect(mockSignOut).toHaveBeenNthCalledWith(2, { scope: 'local' });
+  });
+  it('falls back to local sign out when remote sign out reports an error', async () => {
+    mockSignOut.mockResolvedValueOnce({ error: { message: 'offline' } }).mockResolvedValueOnce({ error: null });
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await act(async () => { await result.current.signOut(); });
+    expect(mockSignOut).toHaveBeenNthCalledWith(2, { scope: 'local' });
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSignOut.mockReset().mockResolvedValue({ error: null });
     // Default: no session, no profile
     mockGetSession.mockResolvedValue({ data: { session: null }, error: null });
     mockProfileQuery({ data: null, error: null });
@@ -347,7 +400,7 @@ describe('AuthContext', () => {
       const profileFetchCount = mockFrom.mock.calls.length;
       const neverResolvingProfile = new Promise(() => {});
       const mockMaybeSinglePending = vi.fn().mockReturnValue(neverResolvingProfile);
-      const mockEqPending = vi.fn().mockReturnValue({ maybeSingle: mockMaybeSinglePending });
+      const mockEqPending = vi.fn().mockReturnValue({ abortSignal: () => ({ maybeSingle: mockMaybeSinglePending }) });
       const mockSelectPending = vi.fn().mockReturnValue({ eq: mockEqPending });
       mockFrom.mockReturnValue({ select: mockSelectPending });
 
@@ -430,7 +483,7 @@ describe('AuthContext', () => {
         resolveSecondProfile = resolve;
       });
       const mockMaybeSingleSecond = vi.fn().mockReturnValue(secondProfilePromise);
-      const mockEqSecond = vi.fn().mockReturnValue({ maybeSingle: mockMaybeSingleSecond });
+      const mockEqSecond = vi.fn().mockReturnValue({ abortSignal: () => ({ maybeSingle: mockMaybeSingleSecond }) });
       const mockSelectSecond = vi.fn().mockReturnValue({ eq: mockEqSecond });
       mockFrom.mockReturnValue({ select: mockSelectSecond });
 
@@ -708,7 +761,7 @@ describe('AuthContext', () => {
         }
         return Promise.resolve({ data: makeProfile(), error: null });
       });
-      const mockEqRetry = vi.fn().mockReturnValue({ maybeSingle: mockMaybeSingleRetry });
+      const mockEqRetry = vi.fn().mockReturnValue({ abortSignal: () => ({ maybeSingle: mockMaybeSingleRetry }) });
       const mockSelectRetry = vi.fn().mockReturnValue({ eq: mockEqRetry });
       mockFrom.mockReturnValue({ select: mockSelectRetry });
 
@@ -741,7 +794,7 @@ describe('AuthContext', () => {
         data: null,
         error: { message: 'DB error' },
       });
-      const mockEqFail = vi.fn().mockReturnValue({ maybeSingle: mockMaybeSingleFail });
+      const mockEqFail = vi.fn().mockReturnValue({ abortSignal: () => ({ maybeSingle: mockMaybeSingleFail }) });
       const mockSelectFail = vi.fn().mockReturnValue({ eq: mockEqFail });
       mockFrom.mockReturnValue({ select: mockSelectFail });
 

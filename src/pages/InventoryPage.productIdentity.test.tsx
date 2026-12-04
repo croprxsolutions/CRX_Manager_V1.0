@@ -553,6 +553,9 @@ describe('InventoryPage Product identity writers', () => {
     const reorderInput = realRow.getByRole('spinbutton', { name: 'Reorder point for Real Product' });
     const minimumInput = realRow.getByRole('spinbutton', { name: 'Minimum stock level for Real Product' });
     fireEvent.change(reorderInput, { target: { value: '6' } });
+    // Fractional and negative entries fail the whole-number, non-negative input rules and are ignored.
+    fireEvent.change(reorderInput, { target: { value: '1.5' } });
+    fireEvent.change(reorderInput, { target: { value: '-2' } });
     fireEvent.change(minimumInput, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: /^Save/ }));
 

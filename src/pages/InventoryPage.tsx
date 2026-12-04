@@ -1303,9 +1303,9 @@ export default function InventoryPage() {
         min={0}
         step="1"
         onChange={(event) => {
-          // A half-typed or invalid number reads as ''; only a truly empty field means 0.
-          if (event.target.validity.badInput) return;
           const raw = event.target.value;
+          // Ignore half-typed, fractional or negative input (it fails min/step); only an emptied field means 0.
+          if (event.target.validity.badInput || (raw !== '' && !event.target.validity.valid)) return;
           // Both columns are NOT NULL DEFAULT 0; a cleared cell means 0, which the list shows as '-'.
           setCellValue(field, raw === '' ? 0 : parseFloat(raw));
         }}

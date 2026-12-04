@@ -28,10 +28,6 @@ async function openEdit(page: Page, current: string) {
 test('#3037 lost reply then retry is saved once; a stale save after a pin is refused', async ({ page }) => {
   localSql(`${asAdmin()} INSERT INTO public.team_notes (id, title, note_type, priority, created_by)
     VALUES ('${noteId}', '${title}', 'todo', 'low', (SELECT id FROM public.profiles WHERE email = '${process.env.LOCAL_TEST_EMAIL}'));`);
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
-    async (dialog) => { await dialog.getByRole('button', { name: 'Close' }).click(); },
-  );
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);

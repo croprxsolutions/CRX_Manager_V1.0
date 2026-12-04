@@ -10,7 +10,11 @@
 --      refused by the below-cost check
 --   C  Sending the saved line twice is refused below cost (the invoiced cost is kept once)
 --   D  Lowering the line to 3 gal keeps its cost; raising it to 4 gal later is refused below cost
---   E  Repricing the line to $9.00 is accepted; lowering it back to $7.33 is refused below cost
+--   E  Repricing the line to $9.00 with a reason is accepted; putting it back to the booked $7.33 is accepted on the
+--      kept $6.00 cost (decisions 8 + 15, Taha 2026-12-01 Q1: a draft line is judged against its kept cost)
+--   F  At $9.00 again, P's cost rises to $10.00: a note-only re-save keeps $9.00 and $6.00; $9.50 with a reason is
+--      accepted on the kept cost; $5.50 (under the kept $6.00) is refused below cost
+--   Each price change sends the price the line had when the screen loaded and a reason, as the screen does (d8/15).
 --
 -- HOW TO RUN: execute this whole file as ONE statement (Supabase MCP execute_sql).
 -- It ALWAYS ends with RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK ...', so every fixture,
@@ -69,7 +73,7 @@ BEGIN
   v_q := (v_res->>'quote_id')::uuid;
   PERFORM create_quote_version(v_q, v_rep, 'presented', 'smk-rescost-v1-' || v_suffix, (v_res->>'row_version')::bigint);
   v_res := draw_down_quote(v_q, jsonb_build_array(jsonb_build_object('product_id', v_p, 'quantity', 5)),
-    v_rep, 'smk-rescost-draw-' || v_suffix, NULL);
+    v_rep, 'smk-rescost-draw-' || v_suffix, NULL, (SELECT row_version FROM quotes WHERE id = v_q));
   v_order := (v_res->>'order_id')::uuid;
 
   -- The admin delivers it in full.
@@ -127,6 +131,7 @@ BEGIN
   -- --------------------------------------------------------------------
   SELECT jsonb_agg(jsonb_build_object('id', it.id, 'order_item_id', it.order_item_id, 'product_id', it.product_id,
            'description', it.description, 'quantity', it.quantity, 'unit_price_cents', 500,
+           'loaded_price_cents', it.unit_price_cents, 'price_change_reason', 'Smoke: price match',
            'extended_cents', NULL, 'cost_cents', it.cost_cents, 'sort_order', it.sort_order,
            'unit_size', it.unit_size, 'notes', it.notes) ORDER BY it.sort_order)
     INTO v_items FROM invoice_items it WHERE it.invoice_id = v_inv2;
@@ -189,32 +194,40 @@ BEGIN
   END;
 
   -- --------------------------------------------------------------------
-  -- E: a line repriced to $9.00 (above today's $8.00 cost) is accepted; lowering it back to the
-  --    $7.33 order price, below today's cost, is refused below cost.
+  -- E: a line repriced to $9.00 with a reason is accepted; putting it back to the booked $7.33 is accepted on the kept
+  --    $6.00 cost (d8/15 Q1), still on its order line.
   -- --------------------------------------------------------------------
   BEGIN
-    PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || '{"quantity": 3, "unit_price_cents": 900}'),
-      'smk-rescost-up-' || v_suffix);
+    PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || jsonb_build_object('quantity', 3, 'unit_price_cents', 900,
+      'loaded_price_cents', (SELECT unit_price_cents FROM invoice_items WHERE invoice_id = v_inv2 LIMIT 1),
+      'price_change_reason', 'Smoke: volume price')), 'smk-rescost-up-' || v_suffix);
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (E) repricing to $9.00 was refused: ' || left(SQLERRM, 80) || ';';
   END;
   SELECT jsonb_build_object('id', it.id, 'order_item_id', it.order_item_id, 'product_id', it.product_id, 'description', it.description,
-           'quantity', it.quantity, 'unit_price_cents', 733, 'sort_order', it.sort_order,
+           'quantity', it.quantity, 'unit_price_cents', 733, 'loaded_price_cents', it.unit_price_cents, 'sort_order', it.sort_order,
            'unit_size', it.unit_size)
     INTO v_line FROM invoice_items it WHERE it.invoice_id = v_inv2 LIMIT 1;
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line), 'smk-rescost-down-' || v_suffix);
-    v_fails := v_fails || ' (E) lowering $9.00 back to $7.33 under the $8.00 cost skipped the check;';
   EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM NOT LIKE 'BELOW_COST%' THEN
-      v_fails := v_fails || ' (E) refused with the wrong error: ' || left(SQLERRM, 80) || ';';
-    END IF;
+    v_fails := v_fails || ' (E) putting the booked $7.33 back on the kept $6.00 cost was refused: ' || left(SQLERRM, 80) || ';';
   END;
+  IF (SELECT unit_price_cents::text || '/' || cost_cents::text || '/' || (order_item_id IS NOT NULL)::text
+        FROM invoice_items WHERE invoice_id = v_inv2 LIMIT 1) IS DISTINCT FROM '733/600/true' THEN
+    v_fails := v_fails || ' (E) the line is not $7.33 on its order line at the kept $6.00;';
+  END IF;
 
   -- --------------------------------------------------------------------
-  -- F: the line kept at $9.00 (3 gal). P's cost then rises to $10.00, above $9.00. A note-only
-  --    re-save keeps the $9.00 line and its invoiced cost; repricing it to $9.50 is refused.
+  -- F: the line at $9.00 again; P's cost then rises to $10.00. A note-only re-save keeps $9.00 and its invoiced cost;
+  --    $9.50 with a reason is accepted on the kept $6.00; $5.50, under it, is refused.
   -- --------------------------------------------------------------------
+  BEGIN
+    PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || jsonb_build_object('unit_price_cents', 900, 'loaded_price_cents', 733,
+      'price_change_reason', 'Smoke: volume price again')), 'smk-rescost-up2-' || v_suffix);
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (F) setup: repricing to $9.00 again was refused: ' || left(SQLERRM, 80) || ';';
+  END;
   v_price_res := preview_product_pricing_changes('product_page', NULL,
     jsonb_build_array(
       jsonb_build_object('product_id', v_p, 'row_version', (SELECT pricing_version FROM products WHERE id = v_p),
@@ -229,7 +242,7 @@ BEGIN
            'unit_size', it.unit_size)
     INTO v_line FROM invoice_items it WHERE it.invoice_id = v_inv2 LIMIT 1;
   IF (v_line->>'unit_price_cents')::bigint IS DISTINCT FROM 900 THEN
-    v_fails := v_fails || ' (F) setup: the line is not at $9.00 after E;';
+    v_fails := v_fails || ' (F) setup: the line is not at $9.00;';
   END IF;
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line), 'smk-rescost-note2-' || v_suffix);
@@ -241,8 +254,15 @@ BEGIN
     v_fails := v_fails || ' (F) the note-only re-save changed the $9.00 line or its invoiced cost;';
   END IF;
   BEGIN
-    PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || '{"unit_price_cents": 950}'), 'smk-rescost-950-' || v_suffix);
-    v_fails := v_fails || ' (F) repricing to $9.50 under the $10.00 cost skipped the check;';
+    PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || jsonb_build_object('unit_price_cents', 950, 'loaded_price_cents', 900,
+      'price_change_reason', 'Smoke: small raise')), 'smk-rescost-950-' || v_suffix);
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (F) $9.50 above the kept $6.00 cost was refused: ' || left(SQLERRM, 80) || ';';
+  END;
+  BEGIN
+    PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || jsonb_build_object('unit_price_cents', 550, 'loaded_price_cents', 950,
+      'price_change_reason', 'Smoke: deep cut')), 'smk-rescost-550-' || v_suffix);
+    v_fails := v_fails || ' (F) $5.50 under the kept $6.00 cost skipped the check;';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'BELOW_COST%' THEN
       v_fails := v_fails || ' (F) refused with the wrong error: ' || left(SQLERRM, 80) || ';';
@@ -252,6 +272,6 @@ BEGIN
   IF v_fails <> '' THEN
     RAISE EXCEPTION 'SMOKE_FAIL invoice resave cost:%', v_fails;
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK invoice resave cost: after a cost rise above price, a note-only re-save kept $6.00 cost and $36.65; a $5.00 price, a line sent twice, a line raised from 3 to 4 gal and a $9.00 line lowered back to $7.33 were each still refused below cost; after a second rise to $10.00 a note-only re-save kept the $9.00 line, and $9.50 was refused';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK invoice resave cost: after a cost rise above price, a note-only re-save kept $6.00 cost and $36.65; a $5.00 price, a line sent twice and a line raised from 3 to 4 gal were each still refused below cost; $9.00 and back to the booked $7.33 saved on the kept $6.00; after a second rise to $10.00 a note-only re-save kept $9.00, $9.50 saved on the kept cost and $5.50 was refused';
 END
 $smoke$;

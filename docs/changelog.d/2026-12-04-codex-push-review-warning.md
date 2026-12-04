@@ -1,0 +1,3 @@
+## 2026-12-04 - Codex pushes warn when the two pre-push reviews have no record
+
+Codex's production guard now prints a `CODEX PUSH WARNING` on any push whose commit has no record of a whole-branch Luna xhigh round or a clean Opus 5.5 review (the Codex delivery policy in `.claude/commands/ship.md`). The push still goes through (Mason, 2026-12-03: "A warn"). `scripts/luna-review.mjs` and `scripts/run-claude-review.mjs` record each finished review by commit in the git folder (a `crx-review-receipts` folder, newest 400 receipts kept) through `.claude/hooks/review-receipt-lib.mjs`. A missing or unreadable record only warns. This closes the last open item in `known-issues.d/2026-11-24-codex-delivery-automation.md`.

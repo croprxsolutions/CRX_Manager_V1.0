@@ -25,10 +25,6 @@ test('the admin register reads and saves a vehicle through the supported screens
     }
   });
 
-  await page.addLocatorHandler(page.getByRole('dialog', { name: /what's new/i }), async dialog => {
-    await dialog.getByRole('button', { name: 'Got it' }).click();
-  });
-
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);

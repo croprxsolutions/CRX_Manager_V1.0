@@ -64,18 +64,23 @@ function savedValue(value: unknown): string {
 
 function recoveredEditMessage(contact: CustomerContact, details: ContactSaveDetails, draftIsPrimary: boolean): string {
   const differences: Array<[keyof ContactSaveDetails, string]> = [
-    ['name', 'Name'], ['role', 'Role'], ['phone_display', 'Phone'], ['phone_e164', 'Phone number'],
+    ['name', 'Name'], ['role', 'Role'], ['phone_display', 'Phone'],
     ['email', 'Email'], ['preferred_contact_method', 'Preferred contact method'],
     ['can_place_orders', 'Can place orders'], ['is_decision_maker', 'Decision maker'], ['is_billing_contact', 'Billing contact'],
   ];
-  const messages = differences
+  const detailMessages = differences
     .filter(([key]) => contact[key] !== details[key])
     .map(([key, label]) => `${label} is saved as ${savedValue(contact[key])}`);
+  if (contact.phone_display === details.phone_display && contact.phone_e164 !== details.phone_e164) {
+    detailMessages.push(`Phone is saved with a different dialing number (${savedValue(contact.phone_e164)})`);
+  }
+  const messages = [...detailMessages];
   if (!contact.is_active) messages.push('This contact is inactive; saving will not reactivate it');
   if (contact.is_primary && !draftIsPrimary) {
     messages.push('They are the primary contact: keep Primary checked to save other details, or promote someone else');
   }
-  return `Contact was already saved with different details. ${messages.join('. ')}. This contact is open for editing; press Save to apply your changes.`;
+  const header = detailMessages.length ? 'Contact was already saved with different details.' : 'This contact was already saved.';
+  return `${header} ${messages.join('. ')}. This contact is open for editing; press Save to apply your changes.`;
 }
 
 interface AddContactSaveContext {
@@ -126,7 +131,7 @@ async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddCo
       context.setSavedNewContactDraft(null);
       context.retirePendingId();
       context.toast('info', recoveredEditMessage(savedContact, details, draft.is_primary));
-      await context.loadContacts();
+      void context.loadContacts();
       return { handled: true, needsPromotion };
     }
     addedContact = savedContact;
@@ -137,7 +142,7 @@ async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddCo
       context.retirePendingId();
       await context.logAddedContact(savedContact.id, draft);
       context.toast('info', 'Contact saved as a regular contact. Press Save to make them primary, or Cancel to keep them as a regular contact.');
-      await context.loadContacts();
+      void context.loadContacts();
       return { handled: true, needsPromotion };
     }
   }
@@ -174,10 +179,8 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
   const loggedAddActivityId = useRef<string | null>(null);
   const saveInFlight = useRef(false);
 
-  // Same stale-response discipline as the later CRM components: a slow
-  // response for the previous customer must never render under this one.
+  // A newer list request supersedes any older response.
   const requestSeq = useRef(0);
-  const currentCustomerId = useRef(customerId);
 
   const loadContacts = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -196,15 +199,6 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
 
   useEffect(() => {
     requestSeq.current += 1;
-    if (currentCustomerId.current !== customerId) {
-      currentCustomerId.current = customerId;
-      pendingAddId.current = null;
-      loggedAddActivityId.current = null;
-      setOpen(false);
-      setEditing(null);
-      setSavedNewContactDraft(null);
-      setDraft(emptyDraft);
-    }
     setContacts([]);
     void loadContacts();
   }, [customerId, loadContacts]);
@@ -335,7 +329,7 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       toast('error', promoting
         ? `Contact saved, but making them primary failed: ${/[.!?]$/.test(reason) ? reason : `${reason}.`} Press Save to try again, or Cancel to keep them as a regular contact.`
         : reason);
-      if (adding) await loadContacts();
+      if (adding) void loadContacts();
     } finally {
       setSaving(false);
       saveInFlight.current = false;

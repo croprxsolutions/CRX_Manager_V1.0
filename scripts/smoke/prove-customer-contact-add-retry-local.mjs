@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 
-const requireRoles = process.argv.includes('--require-roles');
 const supabaseUrl = process.env.SUPABASE_URL;
 const anonKey = process.env.SUPABASE_ANON_KEY;
 if (!supabaseUrl || !anonKey) throw new Error('Set SUPABASE_URL and SUPABASE_ANON_KEY for the local proof.');
@@ -18,6 +17,21 @@ if (!['localhost', '127.0.0.1'].includes(localUrl.hostname.toLowerCase())) {
   throw new Error(`Refusing non-local Supabase host: ${localUrl.hostname}`);
 }
 
+const payloadSegment = anonKey.split('.')[1];
+if (!payloadSegment) throw new Error('SUPABASE_ANON_KEY must be a local JWT without a hosted project ref claim.');
+let anonKeyPayload;
+try {
+  anonKeyPayload = JSON.parse(Buffer.from(payloadSegment, 'base64url').toString('utf8'));
+} catch {
+  throw new Error('SUPABASE_ANON_KEY could not be decoded as a local JWT; refusing proof.');
+}
+if (!anonKeyPayload || typeof anonKeyPayload !== 'object' || Array.isArray(anonKeyPayload)) {
+  throw new Error('SUPABASE_ANON_KEY must have a valid local JWT payload.');
+}
+if (Object.prototype.hasOwnProperty.call(anonKeyPayload, 'ref')) {
+  throw new Error('Refusing a Supabase anon key with a hosted project ref claim.');
+}
+
 const adminEmail = process.env.LOCAL_TEST_EMAIL;
 const adminPassword = process.env.LOCAL_TEST_PASSWORD;
 if (!adminEmail || !adminPassword) throw new Error('Set LOCAL_TEST_EMAIL and LOCAL_TEST_PASSWORD for a seeded local admin.');
@@ -25,6 +39,7 @@ if (!adminEmail || !adminPassword) throw new Error('Set LOCAL_TEST_EMAIL and LOC
 const customerId = randomUUID();
 const attemptedContactIds = new Set();
 const missingRoles = [];
+let expectedSavedContactCount = 0;
 let admin = null;
 let failure = null;
 
@@ -59,12 +74,16 @@ async function probeDuplicateRetry(client, label) {
   assert.equal(first.error, null, `${label}: first client-id insert failed`);
   assert.equal(first.data?.id, id, `${label}: server did not preserve the client id`);
   assert.equal(first.data?.customer_id, customerId, `${label}: server changed the customer scope`);
+  expectedSavedContactCount += 1;
 
   const retry = await client.from('customer_contacts').insert(payload).select('id, customer_id').single();
   assert(retry.error, `${label}: duplicate insert unexpectedly succeeded`);
   const observed = exactError(retry.error);
   console.log(`${label} retry error the screen sees: ${JSON.stringify(observed)}`);
   assert.equal(observed.code, '23505', `${label}: retry was not refused as a unique violation`);
+  const constraintNames = [observed.message, observed.details].filter((value) => typeof value === 'string').join(' ');
+  assert.match(constraintNames, /customer_contacts_(?:pkey|customer_id_id_key)/, `${label}: retry did not name a contact id constraint`);
+  assert.doesNotMatch(constraintNames, /customer_contacts_one_primary_per_customer_idx|customer_contacts_customer_id_is_primary/, `${label}: retry named a primary-contact constraint`);
 
   const scoped = await client.from('customer_contacts').select('id, customer_id')
     .eq('id', id).eq('customer_id', customerId);
@@ -77,9 +96,9 @@ async function probeDuplicateRetry(client, label) {
   assert.deepEqual(otherCustomer.data, [], `${label}: another customer unexpectedly saw the contact`);
 
   const count = await client.from('customer_contacts').select('id', { count: 'exact' })
-    .eq('id', id).eq('customer_id', customerId);
+    .eq('customer_id', customerId);
   assert.equal(count.error, null, `${label}: row count read failed`);
-  assert.equal(count.count, 1, `${label}: expected exactly one saved contact`);
+  assert.equal(count.count, expectedSavedContactCount, `${label}: expected exactly one saved contact per successful probe`);
 }
 
 async function probeOfficeRefusal(email, password) {
@@ -191,8 +210,9 @@ try {
 if (failure) {
   console.error(`FAIL - ${failure instanceof Error ? failure.message : String(failure)}`);
   process.exitCode = 1;
-} else if (requireRoles && missingRoles.length) {
-  console.error(`FAIL - --require-roles needs credentials for: ${missingRoles.join(', ')}.`);
+} else if (missingRoles.length) {
+  console.log('CUSTOMER_CONTACT_ADD_RETRY_LOCAL_PARTIAL');
+  console.error(`Skipped role probes: ${missingRoles.join(', ')}.`);
   process.exitCode = 1;
 } else {
   console.log('CUSTOMER_CONTACT_ADD_RETRY_LOCAL_PASS');

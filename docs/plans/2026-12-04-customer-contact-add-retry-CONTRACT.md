@@ -38,7 +38,7 @@ Pressing Save again in the same open Add Contact form, after a Save whose reply 
 
 ## Proof cases
 
-Component tests in `src/components/customers/CustomerContacts.test.tsx` / `.guards.test.tsx`, with insert/select/update mocks that keep a server-side row list and honour the filters and the payload id:
+Component tests in `src/components/customers/CustomerContacts.test.tsx`, with insert/select/update mocks that keep a server-side row list and honour the filters and the payload id:
 - When Add is saved, the insert carries a client id; a second Save of the same open form reuses it; Add after Cancel uses a new id.
 - When the first insert commits but its reply is lost (rejects with a status-0 plain object), the second Save gets a plain-object 23505 naming `customer_contacts_pkey` (and, separately, `customer_contacts_customer_id_id_key`), reads the row, sends NO update, shows "Contact added", logs one `contact_added` with the contact id, and leaves exactly one row.
 - When between the two Saves the row's phone was changed by someone else (or it was deactivated, or the rep edited the form), the second Save writes nothing, switches to Edit with the typed values kept, and shows the "already saved … differ" message.
@@ -52,3 +52,13 @@ Real database (local walkthrough lane, `scripts/smoke/` proof script refusing no
 ## Open business decisions
 
 None. Finding 10 was settled without choosing between the two users' values: nothing is overwritten or discarded, and the rep decides by pressing Save on an explicit edit.
+
+## Review round 1 settlement
+
+- Failed Add refreshes and both handled recovery refreshes now start without awaiting the list read, so a hung refresh cannot keep Save, Cancel or Escape locked.
+- Parameterized recovery tests cover saved changes to `phone_display` plus `phone_e164`, `phone_e164` alone, email, preferred contact method, and all three contact-role flags; each switches to Edit without another write, RPC or activity log.
+- The recovered-difference message uses the already-saved heading when only Primary differs, and reports phone once: display changes take precedence; a dialing-number difference is shown only when the display matches.
+- Removed the customer-switch reset branch because `CustomerDetail` remounts this component with the customer id as its key; remounting also resets the in-flight guard.
+- Added coverage for Cancel after a lost reply with a never-ending list refresh, a new Add id after Cancel, the 42501 refusal, plain-object primary conflicts on Edit and promotion, no Edit recovery on non-primary 23505, expired forms, validation retry, and disabled Save/Cancel plus Escape while saving.
+- The local smoke proof checks the reported id constraint and excludes both primary constraints, rejects hosted JWTs with a `ref` claim, marks skipped role probes partial with a failing exit code, and counts every contact for the disposable customer.
+- Recorded the remaining #2973 activity-history and lost-promotion-wording follow-ups in the known-issues note; the changelog describes the local proof lane without stating a run status.

@@ -55,7 +55,8 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     const { data, error } = await supabase
       .from('profile_public_view')
       .select('id, full_name')
-      .eq('is_active', true);
+      .eq('is_active', true)
+      .order('full_name');
     if (error) {
       Sentry.captureException(new Error(`Failed to load profiles: ${error.message}`));
       return;
@@ -201,15 +202,16 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     if (!editContent.trim()) return;
 
     setSending(true);
-    const mentions = extractMentions(editContent);
+    // Without the team list every @name would resolve to nobody, wiping the saved mentions and
+    // re-notifying everyone on the next edit (#2961), so keep the saved list until it loads.
+    const changes = profiles.length > 0
+      ? { content: editContent.trim(), mentions: extractMentions(editContent) }
+      : { content: editContent.trim() };
 
     try {
       const result = await supabase
         .from('team_note_comments')
-        .update({
-          content: editContent.trim(),
-          mentions,
-        })
+        .update(changes)
         .eq('id', commentId)
         .select();
       checkMutationResult(result, 'Update comment');

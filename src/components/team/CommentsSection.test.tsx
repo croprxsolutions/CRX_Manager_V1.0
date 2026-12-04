@@ -36,6 +36,7 @@ vi.mock('../../lib/db', () => ({
       }
       // team_note_comments
       const builder = makeBuilder(() => {
+        if ((builder.update as ReturnType<typeof vi.fn>).mock.calls.length > 0) return { data: [{ id: 'saved' }], error: null };
         // The thread read filters on deleted_at = null; the placeholder read asks for deleted rows by id.
         const wantsLive = (builder.is as ReturnType<typeof vi.fn>).mock.calls.length > 0;
         const ids = (builder.in as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as string[] | undefined;
@@ -71,6 +72,13 @@ vi.mock('../../hooks/useRealtimeSubscription', () => ({
 }));
 
 import CommentsSection from './CommentsSection';
+import { supabase } from '../../lib/db';
+
+// The update payload the Save button sent, read from the comment builders the mock handed out.
+function sentUpdate() {
+  const builders = (supabase.from as ReturnType<typeof vi.fn>).mock.results.map((r) => r.value as { update: ReturnType<typeof vi.fn> });
+  return builders.find((b) => b.update.mock.calls.length > 0)?.update.mock.calls[0]?.[0];
+}
 
 describe('CommentsSection', () => {
   beforeEach(() => {
@@ -227,6 +235,33 @@ describe('CommentsSection', () => {
     render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
     await waitFor(() => {
       expect(screen.getByText('Comments (1)')).toBeInTheDocument();
+    });
+  });
+
+  describe('editing mentions (#2961)', () => {
+    const own = { id: 'c1', note_id: 'note-1', parent_id: null, created_by: 'user-1', content: 'Hi', mentions: ['user-2'],
+      created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', deleted_at: null };
+
+    async function editTo(text: string) {
+      render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+      fireEvent.click(await screen.findByTitle('Edit'));
+      fireEvent.change(screen.getByPlaceholderText('Edit your comment...'), { target: { value: text } });
+      fireEvent.click(screen.getByText('Save'));
+      await waitFor(() => expect(sentUpdate()).toBeDefined());
+    }
+
+    it('saves the mentions found in the edited text', async () => {
+      commentsData = [own];
+      profilesData = [{ id: 'user-2', full_name: 'Jane Doe' }, { id: 'user-3', full_name: 'Bob Smith' }];
+      await editTo('Hi @jane and @bob');
+      expect(sentUpdate()).toEqual({ content: 'Hi @jane and @bob', mentions: ['user-2', 'user-3'] });
+    });
+
+    it('leaves the saved mentions alone while the team list has not loaded', async () => {
+      commentsData = [own];
+      profilesData = [];
+      await editTo('Hi @jane again');
+      expect(sentUpdate()).toEqual({ content: 'Hi @jane again' });
     });
   });
 

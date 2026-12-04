@@ -328,6 +328,15 @@ eq(tahaOverrideCommand("taha override #2242 123456 unavailable: on a plane until
 eq(tahaOverrideCommand("taha override #2242 123456 unavailable:"), null, "unavailable needs a reason");
 eq(tahaOverrideCommand("taha override #2242 123456 unavailable: sick\nand more"), null, "the reason is one line");
 ok(tahaOverrideAttempt("taha override 123456"), "the old form is noticed and refused");
+// Mason, 2026-12-04: his phone (Remote Control) turns #N into a link; the link counts only when it is this repo's PR N.
+eq(tahaOverrideCommand("taha override [#3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063) 146372"), { pullRequest: 3063, code: "146372" }, "the phone's linked #N records");
+eq(tahaOverrideCommand("Taha override [#3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063/) 146372 unavailable: flying."), { pullRequest: 3063, code: "146372", tahaUnavailable: "flying" },
+  "linked #N with a trailing slash and a reason");
+eq(tahaOverrideCommand("taha override [#3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3064) 146372"), null, "a link to another PR number is refused");
+eq(tahaOverrideCommand("taha override [#3063](https://github.com/someone/CRX_Manager_V1.0/pull/3063) 146372"), null, "a link to another repo is refused");
+eq(tahaOverrideCommand("taha override [#3063](http://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063) 146372"), null, "a non-https link is refused");
+eq(tahaOverrideCommand("taha override [3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063) 146372"), null, "a link without the # is still refused");
+eq(tahaOverrideCommand("taha overide [#3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063) 146372"), null, "spelling is not loosened");
 ok(!tahaOverrideAttempt("hello"), "ordinary chat is not an attempt");
 
 // ── code → override, one PR (later pushes included, Mason 2026-11-25), 24 hours ──
@@ -608,6 +617,11 @@ ok(runHook(`ok taha override #2247 ${hookCode}`, repo).includes("NOT RECORDED"),
 ok(runHook("taha override #2247 000001", repo).includes("NOT RECORDED"), "a code the guard never issued is refused");
 ok(runHook(`taha override #2292 ${hookCode}`, repo).includes("not #2292"), "the wrong PR is refused");
 ok(runHook(`taha override #2247 ${hookCode}`, repo).includes("RECORDED — Mason let PR #2247"), "his code is recorded");
+{
+  const linkCode = issueTahaLaneCode({ dirs: [state], pullRequest: 2248, headSha: A });
+  ok(runHook(`taha override [#2248](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2292) ${linkCode}`, repo).includes("NOT RECORDED"), "a link to another PR is refused out loud");
+  ok(runHook(`taha override [#2248](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2248) ${linkCode}`, repo).includes("RECORDED — Mason let PR #2248"), "his phone's linked #N is recorded");
+}
 ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override file exists for the gates");
 
 // ── Mason's false-tag answers (2026-11-26) ──────────────────────────────────

@@ -7,6 +7,14 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "set_application_record_lots": {
+      "chain": "smoke-application-record-lots-stale-write.sql",
+      "container_only": true,
+      "container_prover": "prove-application-record-lots-stale-write-real-schema.mjs",
+      "area": ["regression", "idempotency"],
+      "description": "Two editors on one application record. Reproduces lost lot B before the migration, then proves stale and fresh saves, first save, exact replay, role checks, and receipt-link changes in disposable PostgreSQL.",
+      "covers": ["set_application_record_lots"]
+    },
     "get_load_out_snapshot": {
       "chain": "smoke-load-out-snapshot.sql",
       "area": ["inventory", "security"],
@@ -749,6 +757,14 @@
         "security"
       ]
     },
+    "reconcile_negative_inventory": {
+      "chain": "smoke-reconcile-negative-inventory.sql",
+      "container_only": true,
+      "container_prover": "prove-reconcile-negative-inventory-real-schema.mjs",
+      "description": "Inventory Cleanup refuses a stale on-hand balance and fractional Ea counts with no stock, ledger, or receipt changes. A matching balance saves, fractional gallons save, the identical retry replays, and the old five-argument signature is gone. The disposable prover reproduces both defects before migration.",
+      "covers": ["reconcile_negative_inventory"],
+      "area": ["inventory", "idempotency"]
+    },
     "stock_replay_binding_batch2": {
       "chain": "smoke-stock-replay-binding-batch2.sql",
       "container_only": true,
@@ -1473,6 +1489,19 @@
         "complete_cycle_count",
         "reverse_completed_cycle_count"
       ],
+      "area": [
+        "inventory"
+      ]
+    },
+    "retire_inventory_item": {
+      "chain": "smoke-retire-cycle-counted-stock-row.sql",
+      "description": "Issue #2954. Proves the original foreign-key refusal, retirement after completion or cancellation without losing count history, refusal while a count is open, reversal safety, and ordinary retirement and retry.",
+      "covers": [
+        "retire_inventory_item",
+        "reverse_completed_cycle_count"
+      ],
+      "container_only": true,
+      "container_prover": "prove-retire-cycle-counted-stock-row-real-schema.mjs",
       "area": [
         "inventory"
       ]

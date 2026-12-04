@@ -2988,6 +2988,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private load-add price-snapshot trigger called by load confirmation; API-role EXECUTE is revoked',
   _field_work_capture_prices:
     'private price-snapshot helper called within keyed work mutations; API-role EXECUTE is revoked',
+  bump_cycle_count_item_revision:
+    'BEFORE row trigger on cycle_count_items with API-role EXECUTE revoked; updates the revision in the count writer transaction. PostgreSQL refuses direct calls of a trigger function.',
   _order_create_set_rep_20270412:
     'private helper (local candidate 20270416020000): API-role EXECUTE is revoked; sets the new sale\'s rep only inside the keyed create_direct_order and create_rush_order, and only on their first (non-replayed) call',
   // 20270413210000 field-load helpers: private writes run only under keyed public load RPCs;
@@ -3130,6 +3132,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _invoice_brand_recopy_invoice: 'internal B-1b helper (20270106110000): called only by _invoice_brand_recopy and the backfill; rewrites only the derived brand snapshot on one open draft; every API-role EXECUTE is revoked',
   _sync_invoice_line_brand_captures: 'internal B-1b helper (20270106110000): called only by the _capture_invoice_line_rup trigger to keep one RUP capture per brand on a line; every API-role EXECUTE is revoked',
   _capture_invoice_line_rup: '#2341 re-emit (local candidate 20270303100000): AFTER INSERT OR UPDATE row trigger function on invoice_items; writes the line\'s RUP capture only for the line being written (the line\'s writer owns idempotency); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked. Prune once the candidate is in the generated snapshot',
+  _keep_dash_line_rup_yes: '#2457 (local candidate 20270416213000): AFTER INSERT OR UPDATE row trigger function on invoice_line_rup_captures; remembers a dash line\'s restricted-use Yes for its invoice and product (the capture\'s writer owns idempotency; the upsert is replay-safe); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked. Prune once the candidate is in the generated snapshot',
   // DM-2 private helpers: the keyed weight writers own replay protection and trigger functions are not callable.
   _write_parent_density: 'internal DM-2 helper (20261207100000): called only by the keyed weight writers after their own replay check; every API-role EXECUTE is revoked',
   _write_size_net_weight: 'internal DM-2 helper (20261207100000): called only by the keyed weight writers after their own replay check; every API-role EXECUTE is revoked',
@@ -3253,6 +3256,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   set_field_marker_write_metadata:
     'BEFORE INSERT/UPDATE trigger on field_obstacles; PostgreSQL rejects direct calls and API-role EXECUTE is revoked. Creates use the client marker primary key and a duplicate INSERT rolls back its counter increment.',
   settle_applied_record_acres: 'trigger-only derived-acre recomputation; direct client EXECUTE is revoked',
+  notify_mentioned_users_in_comment:
+    'AFTER INSERT/UPDATE OF mentions trigger on team_note_comments (20270417055000); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; an insert retry hits the primary key and an update notifies only ids not already in OLD.mentions. Prune once the candidate is in the generated snapshot.',
   // trg_recalc_order_totals was listed here only for the pre-apply window: the
   // inventory admits a discovered mutator whose defining migration is still
   // ahead of the registry high-water. 20260809230500 is live and the registry

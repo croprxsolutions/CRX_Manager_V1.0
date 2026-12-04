@@ -106,10 +106,6 @@ test.afterEach(() => {
 });
 
 async function signIn(page: Page, login: { id: string; email: string; password: string }, role: string) {
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),
-    async dialog => { await dialog.getByRole('button', { name: /close|got it/i }).first().click(); },
-  );
   try {
     await page.goto('/login');
     await page.locator('#email').fill(login.email);

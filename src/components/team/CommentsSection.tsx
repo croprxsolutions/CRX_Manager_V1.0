@@ -55,7 +55,8 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     const { data, error } = await supabase
       .from('profile_public_view')
       .select('id, full_name')
-      .eq('is_active', true);
+      .eq('is_active', true)
+      .order('full_name');
     if (error) {
       Sentry.captureException(new Error(`Failed to load profiles: ${error.message}`));
       return;
@@ -148,9 +149,11 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
 
     while ((match = mentionPattern.exec(text)) !== null) {
       const mentionedName = match[1].toLowerCase();
-      const mentionedProfile = profiles.find(p =>
-        p.full_name.toLowerCase().replace(/\s+/g, '').includes(mentionedName)
-      );
+      const compact = (p: Profile) => p.full_name.toLowerCase().replace(/\s+/g, '');
+      // Prefer an exact name, then a name that starts with it, so @morgan does not alert Alex Morgan over Morgan Reed.
+      const mentionedProfile = profiles.find(p => compact(p) === mentionedName)
+        ?? profiles.find(p => compact(p).startsWith(mentionedName))
+        ?? profiles.find(p => compact(p).includes(mentionedName));
       if (mentionedProfile) {
         mentions.push(mentionedProfile.id);
       }
@@ -200,16 +203,19 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   const handleEditComment = async (commentId: string) => {
     if (!editContent.trim()) return;
 
+    // Without the team list every @name resolves to nobody: saving would drop new mentions or wipe
+    // the saved ones and re-alert everyone on the next edit (#2961), so wait for the list.
+    if (profiles.length === 0 && /@\w/.test(editContent)) {
+      toast('error', 'The team list is still loading. Your edit is still here; save again in a moment.');
+      return;
+    }
     setSending(true);
-    const mentions = extractMentions(editContent);
+    const changes = { content: editContent.trim(), mentions: extractMentions(editContent) };
 
     try {
       const result = await supabase
         .from('team_note_comments')
-        .update({
-          content: editContent.trim(),
-          mentions,
-        })
+        .update(changes)
         .eq('id', commentId)
         .select();
       checkMutationResult(result, 'Update comment');

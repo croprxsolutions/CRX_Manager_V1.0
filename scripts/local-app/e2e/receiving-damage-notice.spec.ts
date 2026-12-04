@@ -57,9 +57,6 @@ test('Purchase Order Detail and Quick Receive send damage notices for saved item
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
-  await page.addLocatorHandler(page.getByRole('dialog', { name: /what's new/i }), async dialog => {
-    await dialog.getByRole('button', { name: 'Got it' }).click();
-  });
   await page.getByRole('button', { name: /sign in/i }).click();
   await expect(page).not.toHaveURL(/login/);
   await page.goto(`/purchase-orders/${detail.po}`);

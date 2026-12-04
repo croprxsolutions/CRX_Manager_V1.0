@@ -41,6 +41,8 @@ import {
   splitCommandSegments,
   mergeNearNestedCommand,
   MERGE_NEAR_NESTED_REASON,
+  GH_NON_LITERAL_SUBCOMMAND_REASON,
+  ghSubcommandNotLiteral,
   ghMergeRequest,
   mcpMergeRequest,
   mergeRequestKey,
@@ -191,6 +193,7 @@ function collectMergeRequests(scanned) {
   // `--admin` had been carried off into a segment containing no `gh` at all
   // (Codex sol, 2026-09-08, SEC-001).
   for (const segment of splitCommandSegments(scanned)) {
+    if (ghSubcommandNotLiteral(segment)) deny(`PR MERGE GATE: ${GH_NON_LITERAL_SUBCOMMAND_REASON}`);
     const approval = prApprovalProblem(segment);
     if (approval) deny(`PR MERGE GATE: ${approval}.`);
     // The mergePullRequest mutation is denied by NAME, whatever transport
@@ -750,7 +753,7 @@ function gateRequest(request) {
   deny(
     `PR MERGE GATE: this merge into ${base} needs a clean gpt-6.2-sol/high Codex proof because ${risk.reason} ` +
     `(docs/reference/sol-required-paths.md; Mason, 2026-10-30).\n` +
-    `Why none counts: ${solProofMissReason(proofs, { headSha, prCommits })}\n\n` +
+    `Why none counts: ${solProofMissReason(proofs, { headSha, prCommits, baseRef: base })}\n\n` +
     `"Review is queued/scheduled" is NOT reviewed. Before merging:\n` +
     `  1. Check out the PR branch (\`gh pr checkout ${request.selector || "<number>"}\`) if it isn't the current branch.\n` +
     `  2. \`git fetch origin\` and merge the PR's base into the branch if the head does not contain it (origin/staging for a PR into staging, never main; GitHub's base is ${baseSha.slice(0, 12)}...) — a feature branch is reviewed against origin/staging, a hotfix/ or release/ branch against origin/main.\n` +

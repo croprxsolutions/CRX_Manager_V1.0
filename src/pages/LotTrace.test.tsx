@@ -57,6 +57,41 @@ describe('LotTrace', () => {
     expect(screen.getByText('Joe Driver')).toBeInTheDocument();
   });
 
+  it('counts one application when multiple product rows share its record', async () => {
+    const secondProductRow = { ...ROW, product_id: 'p2', product_name: 'Herbicide B' };
+    mockTraceLot.mockResolvedValue([ROW, secondProductRow]);
+    render(<LotTrace />);
+
+    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
+    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
+
+    const summary = await screen.findByText(
+      (_text, element) => element?.tagName.toLowerCase() === 'p' && element.textContent?.includes('used lot') === true,
+    );
+    expect(summary).toHaveTextContent('1 application used lot LOT-9.');
+    expect(screen.getByRole('row', { name: /Herbicide A/ })).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: /Herbicide B/ })).toBeInTheDocument();
+  });
+
+  it('counts different application records separately', async () => {
+    const secondApplicationRow = {
+      ...ROW,
+      application_record_id: 'r2',
+      product_id: 'p2',
+      product_name: 'Herbicide B',
+    };
+    mockTraceLot.mockResolvedValue([ROW, secondApplicationRow]);
+    render(<LotTrace />);
+
+    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
+    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
+
+    const summary = await screen.findByText(
+      (_text, element) => element?.tagName.toLowerCase() === 'p' && element.textContent?.includes('used lot') === true,
+    );
+    expect(summary).toHaveTextContent('2 applications used lot LOT-9.');
+  });
+
   it('shows an empty state when no application used the lot', async () => {
     mockTraceLot.mockResolvedValue([]);
     render(<LotTrace />);

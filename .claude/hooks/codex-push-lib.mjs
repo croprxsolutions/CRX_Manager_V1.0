@@ -617,19 +617,8 @@ export function pushTargetsCurrentHead(cmd, currentBranch) {
 // (pr-claim-lib.mjs). Best effort, never used to ALLOW anything: no refspec means
 // the current branch, and `HEAD` as a destination means the current branch.
 export function pushDestinationBranches(cmd, currentBranch) {
-  const argsText = String(cmd || "").match(GIT_PUSH_RE)?.groups.args;
-  if (argsText == null) return [];
-  const tokens = splitShellArgs(argsText);
-  const positional = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (token === "--") { positional.push(...tokens.slice(i + 1)); break; }
-    if (!token.startsWith("-")) { positional.push(token); continue; }
-    const bare = fullPushOption(token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
-    if (!token.includes("=") && PUSH_OPTS_WITH_VALUE.has(bare)) i += 1;
-    else if (pushShortClusterTakesNextWord(token)) i += 1;
-  }
-  const refspecs = positional.slice(1);
+  const refspecs = pushRefspecs(cmd);
+  if (refspecs == null) return [];
   if (refspecs.length === 0) return currentBranch ? [String(currentBranch)] : [];
   return refspecs
     .map((refspec) => refspec.split(":").pop().replace(/^\+/, "").replace(/^refs\/heads\//i, ""))
@@ -637,6 +626,55 @@ export function pushDestinationBranches(cmd, currentBranch) {
     // shortcut: a wildcard refspec (or push.default=matching) is not expanded, so those
     // branches go unclaimed (fail open); expand via `git for-each-ref` if it is ever used.
     .filter((branch) => branch && !branch.includes("*"));
+}
+
+// The refspecs after the remote and the option words before them, or null when this is not a push.
+function pushArgs(cmd) {
+  const argsText = String(cmd || "").match(GIT_PUSH_RE)?.groups.args;
+  if (argsText == null) return null;
+  const tokens = splitShellArgs(argsText);
+  const positional = [];
+  const options = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token === "--") { positional.push(...tokens.slice(i + 1)); break; }
+    if (!token.startsWith("-")) { positional.push(token); continue; }
+    options.push(token);
+    const bare = fullPushOption(token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
+    if (!token.includes("=") && PUSH_OPTS_WITH_VALUE.has(bare)) i += 1;
+    else if (pushShortClusterTakesNextWord(token)) i += 1;
+  }
+  return { options, refspecs: positional.slice(1) };
+}
+
+function pushRefspecs(cmd) {
+  return pushArgs(cmd)?.refspecs ?? null;
+}
+
+// `--delete` (any unambiguous prefix git accepts) or a short `-d` before any value-taking `-o`.
+const isPushDeleteOption = (word) => (word.length > 4 && "--delete".startsWith(word)) || /^-[^-o]*d/.test(word);
+const isWholeSetOption = (word) => ["--all", "--branches", "--mirror", "--tags"]
+  .some((name) => word.length > 3 && name.startsWith(word));
+
+// The local refs this push sends, for the pre-push review warning. Best effort, never used to
+// ALLOW anything: no refspec means HEAD; a deletion (`:branch`, `--delete`) and a wildcard send no single commit.
+export function pushSourceRefs(cmd) {
+  const args = pushArgs(cmd);
+  if (args == null || args.options.some(isPushDeleteOption)) return [];
+  if (args.refspecs.length === 0) return ["HEAD"];
+  return args.refspecs
+    .map((refspec) => (refspec.includes(":") ? refspec.slice(0, refspec.indexOf(":")) : refspec).replace(/^\+/, ""))
+    .filter((source) => source && !source.includes("*"));
+}
+
+// True when the push can send commits pushSourceRefs does not name: `--all`/`--branches`/`--mirror`/`--tags`
+// a wildcard refspec, or no refspec under `push.default=matching` (the caller reads that from git config).
+// shortcut: a `remote.<name>.push` config refspec is not read; read it too if Codex pushes ever rely on one.
+export function pushSendsUnnamedRefs(cmd, { pushDefault = "" } = {}) {
+  const args = pushArgs(cmd);
+  if (args == null || args.options.some(isPushDeleteOption)) return false;
+  if (args.refspecs.length === 0 && pushDefault.trim() === "matching") return true;
+  return args.options.some(isWholeSetOption) || args.refspecs.some((refspec) => refspec.includes("*"));
 }
 
 function tokensPushCurrentHeadOnly(tokens, normalizedBranch) {
@@ -1880,14 +1918,18 @@ export function firstAcceptedProof(proofs, headSha, accept) {
 // the proofs already loaded; it never accepts anything — the merge gate does.
 // Only proofs of this PR's head or own commits are described: other PRs' proofs
 // say nothing about this one.
-export function solProofMissReason(proofs, { headSha, prCommits = new Set(), nowMs = Date.now() }) {
+export function solProofMissReason(proofs, { headSha, prCommits = new Set(), nowMs = Date.now(), baseRef = null }) {
   const head = String(headSha || "").toLowerCase();
   // Proof fields are read only as plain strings, so a malformed proof cannot throw here.
   const shaOf = (d) => (typeof d?.head_sha === "string" ? d.head_sha.toLowerCase() : "");
   const short = (sha) => sha.slice(0, 12);
+  // #3031: a proof that names its base branch speaks only for a PR into that branch
+  // (the same rule as proofValidForMerge), so another PR on the same head is not described.
+  const ref = baseRef === null ? null : `origin/${String(baseRef).trim().toLowerCase()}`;
   const mine = (Array.isArray(proofs) ? proofs : []).filter((d) => {
     const sha = shaOf(d);
-    return sha && (d.model === "gpt-6.2-sol" || carriedSolProof(d)) && (sha === head || prCommits.has(sha));
+    return sha && (d.model === "gpt-6.2-sol" || carriedSolProof(d)) && (sha === head || prCommits.has(sha)) &&
+      (ref === null || !("review_ref" in d) || d.review_ref === ref);
   });
   if (!mine.length) {
     return "MISSING: no Sol review was found for this head or any earlier commit of this pull request " +
@@ -2179,6 +2221,38 @@ function ghMergeShortCluster(word) {
     return { letter, value: word.slice(index + 1).replace(/^=/, ""), attached: index + 1 < word.length };
   }
   return null;
+}
+
+// #3030: the words that pick WHAT gh does — its command and, after `pr`, the
+// subcommand — must be plain words. One the shell builds at run time (a variable,
+// an ANSI-C quote, a substitution, a glob) can become `merge` after every parser
+// here has looked, so both merge guards refuse it, nested or not. Arguments after
+// the subcommand may still expand (`gh pr view $N`).
+export const GH_NON_LITERAL_SUBCOMMAND_REASON =
+  "this gh command's subcommand is not a plain word (the shell would build it at run time), so the guard " +
+  "cannot tell what it does. Spell the gh subcommand out, e.g. `gh pr view 5`.";
+export function ghSubcommandNotLiteral(command) {
+  const text = String(command || "");
+  if (!ghBinaryMentioned(text)) return false;
+  const words = splitShellArgv(text);
+  // Every gh word counts, behind any wrapper (`env -- gh`, `timeout 30 gh`), except
+  // in a plain reader's text, so `grep gh $f` is not read as a gh command.
+  const program = words.find((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) || "";
+  if (/^(?:grep|egrep|fgrep|rg|echo|printf|cat|ls|head|tail|wc|findstr|select-string|write-output|write-host)$/i.test(program)) return false;
+  return words.some((word, ghIndex) => {
+    if (!/(?:^|[\\/])gh(?:\.[^\s'".\\/]*)?$/i.test(word)) return false;
+    const picked = [];
+    for (let index = ghIndex + 1; index < words.length && picked.length < 2; index += 1) {
+      const next = words[index];
+      if (next.startsWith("-")) {
+        if (next === "-R" || /^--(?:repo|hostname)$/i.test(next)) index += 1;
+        continue;
+      }
+      picked.push(next);
+      if (next.toLowerCase() !== "pr") break;
+    }
+    return picked.some((next) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(next));
+  });
 }
 
 // `gh pr merge` with global flags possibly between words (`gh -R o/r pr merge`).

@@ -9,10 +9,6 @@ const tile = Buffer.from(
 const dispatchRead = /\/rest\/v1\/rpc\/get_dispatched_list(?:\?|$)/;
 
 async function signIn(page: Page, email: string, password: string) {
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),
-    async (dialog) => { await dialog.getByRole('button', { name: /close|got it/i }).first().click(); },
-  );
   await page.goto('/login');
   await page.locator('#email').fill(email);
   await page.locator('#password').fill(password);

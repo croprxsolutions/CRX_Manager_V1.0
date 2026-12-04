@@ -18063,6 +18063,7 @@ export type Database = {
       }
       _reconcile_negative_inventory_replay_impl_20261015: {
         Args: {
+          p_expected_quantity: number
           p_idempotency_key?: string
           p_inventory_id: string
           p_new_quantity: number
@@ -19125,6 +19126,7 @@ export type Database = {
           new_is_active?: boolean
           new_phone?: string
           new_role?: string
+          p_expected_updated_at?: string
           p_idempotency_key?: string
           target_user_id: string
         }
@@ -22058,6 +22060,7 @@ export type Database = {
       }
       reconcile_negative_inventory: {
         Args: {
+          p_expected_quantity: number
           p_idempotency_key?: string
           p_inventory_id: string
           p_new_quantity: number
@@ -22657,6 +22660,7 @@ export type Database = {
       set_application_record_lots: {
         Args: {
           p_application_record_id: string
+          p_expected_lots: Json
           p_idempotency_key?: string
           p_lots: Json
           p_performed_by: string

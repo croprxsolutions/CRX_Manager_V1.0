@@ -13,11 +13,16 @@ import { useUnresolvedIntent, UNRESOLVED_INTENT_MESSAGE } from '../../hooks/useU
 import { fetchSplitBillingOrderIds, SPLIT_BILLING_BLOCK_REASON } from '../../lib/deliverySplitBilling';
 import { fetchBilledOutsideCrxDeliveryIds } from '../../lib/deliveryExternalBilling';
 import { fetchAllRows } from '../../lib/pagedRead';
+import { isWholeItemUnit, wholeItemMessage } from '../../lib/units';
+import type { Tables } from '../../types/supabase';
+
+type NegativeInventoryProduct = Pick<Tables<'products'>, 'product_name' | 'inventory_unit' | 'unit_size'>;
 
 interface NegativeInvRow {
   id: string;
   product_id: string;
   product_name: string;
+  stock_unit: string;
   location: string | null;
   quantity_available: number;
   quantity_prebooked: number;
@@ -139,9 +144,7 @@ export default function IntegrityCleanupPanel() {
   const { profile } = useAuth();
   const { toast } = useToast();
   const reconcileIdem = useIdempotencyKey('reconcile_negative_inventory', profile?.id || '');
-  // reconcile_negative_inventory writes an ABSOLUTE quantity_available and replays on
-  // the key alone, so a lost response plus an edited quantity is a silent overwrite of
-  // every stock movement since the first commit. Same guard as the Inventory page.
+  // Keep an unconfirmed reconciliation tied to the original request until its outcome is known.
   const reconcileUnresolved = useUnresolvedIntent();
 
   const [loading, setLoading] = useState(true);
@@ -185,7 +188,7 @@ export default function IntegrityCleanupPanel() {
       const [negSettled, overSettled, unbilledSettled, manufacturedSettled, alertsSettled] = await Promise.allSettled([
         fetchAllRows((from, to) => supabase
           .from('inventory')
-          .select('id, product_id, location, quantity_available, quantity_prebooked, quantity_on_order, product:products(product_name)', { count: 'exact' })
+          .select('id, product_id, location, quantity_available, quantity_prebooked, quantity_on_order, product:products(product_name, inventory_unit, unit_size)', { count: 'exact' })
           .or('quantity_available.lt.0,quantity_prebooked.lt.0,quantity_on_order.lt.0')
           .order('id')
           .range(from, to)),
@@ -266,7 +269,7 @@ export default function IntegrityCleanupPanel() {
           quantity_available: number;
           quantity_prebooked: number;
           quantity_on_order: number;
-          product?: { product_name: string } | { product_name: string }[] | null;
+          product?: NegativeInventoryProduct | NegativeInventoryProduct[] | null;
         }>;
         setNegatives(
           rows.map((r) => {
@@ -279,6 +282,7 @@ export default function IntegrityCleanupPanel() {
               quantity_prebooked: r.quantity_prebooked,
               quantity_on_order: r.quantity_on_order,
               product_name: p?.product_name || 'Unknown',
+              stock_unit: p?.inventory_unit?.trim() || p?.unit_size?.trim() || '',
             };
           }),
         );
@@ -486,6 +490,11 @@ export default function IntegrityCleanupPanel() {
       toast('error', 'Enter a non-negative quantity');
       return;
     }
+    const quantityError = wholeItemMessage(row.product_name, row.stock_unit, newQuantity);
+    if (quantityError) {
+      toast('error', quantityError);
+      return;
+    }
     if (!input?.reason?.trim()) {
       toast('error', 'Reason is required');
       return;
@@ -499,7 +508,7 @@ export default function IntegrityCleanupPanel() {
     // p_new_quantity. Keying on the typed string would mint a fresh key for a
     // reformatted retry, bypass the saved receipt, and re-run the correction —
     // overwriting any legitimate stock movement that happened in between.
-    const scope = `reconcile:${row.id}:${newQuantity}:${input.reason.trim()}`;
+    const scope = `reconcile:${row.id}:${row.quantity_available}:${newQuantity}:${input.reason.trim()}`;
     // An edited correction while the previous one is unresolved is refused once per
     // distinct edit: it may already have been applied, and this RPC SETS the level
     // rather than adjusting it. A faithful retry of the same numbers is never
@@ -514,6 +523,7 @@ export default function IntegrityCleanupPanel() {
     try {
       const { data, error } = await supabase.rpc('reconcile_negative_inventory', {
         p_inventory_id: row.id,
+        p_expected_quantity: row.quantity_available,
         p_new_quantity: newQuantity,
         p_reason: input.reason.trim(),
         p_performed_by: profile.id,
@@ -788,7 +798,7 @@ export default function IntegrityCleanupPanel() {
                       <td className="px-3 py-2">
                         <input
                           type="number"
-                          step="any"
+                          step={isWholeItemUnit(row.stock_unit) ? 1 : 'any'}
                           min="0"
                           value={input.qty}
                           onChange={(e) =>

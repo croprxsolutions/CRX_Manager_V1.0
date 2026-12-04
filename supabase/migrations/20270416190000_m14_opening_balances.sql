@@ -94,9 +94,11 @@ BEGIN
   IF (OLD.invoice_type = 'opening_balance') IS DISTINCT FROM (NEW.invoice_type = 'opening_balance') THEN
     RAISE EXCEPTION 'OPENING_BALANCE_TYPE_LOCKED: an invoice cannot become, or stop being, an opening balance';
   END IF;
-  -- Posted (or later): never back to draft or unposted, and its amount is the one entered.
+  -- Posted (or later): never back to draft or unposted, and its amount is the one entered (void_invoice zeroes the
+  -- total in the same update that voids it).
   IF OLD.invoice_type = 'opening_balance' AND OLD.status NOT IN ('draft', 'unposted')
-     AND (NEW.status IN ('draft', 'unposted') OR NEW.total_amount_cents IS DISTINCT FROM OLD.total_amount_cents) THEN
+     AND (NEW.status IN ('draft', 'unposted')
+          OR (NEW.total_amount_cents IS DISTINCT FROM OLD.total_amount_cents AND NEW.status IS DISTINCT FROM 'voided')) THEN
     RAISE EXCEPTION 'OPENING_BALANCE_LOCKED: an opening balance can''t be unposted or edited. Too high? Write off the extra. Too low? Add the missing part as another opening balance.';
   END IF;
   RETURN NEW;

@@ -8,6 +8,7 @@ import { supabase } from './db';
 import { fetchAllRows } from './pagedRead';
 import { addDaysToDate, parseLocalDate } from './dateUtils';
 import { formatCents as fmt } from './money';
+import { fingerprintIntentPayload } from './idempotency';
 import { businessDay, isInClosedMonth, openWindowText, type ClosedPeriod } from './m9Reversals';
 
 const OPENING_BALANCE_TYPE = 'opening_balance';
@@ -29,6 +30,15 @@ const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US'
 const monthName = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'long' });
 /** Whole days from one date to another (b − a). */
 export const daysBetween = (a: string, b: string) => Math.round((parseLocalDate(b).getTime() - parseLocalDate(a).getTime()) / 86_400_000);
+
+/**
+ * The retry key is the entry itself (who, customer, kind, amount, dates, note): the same entry sent again, after a lost
+ * reply and even after closing the dialog or reloading, replays its receipt instead of recording it twice. The server
+ * binds the key to the actor and the exact values, so other values under it are refused, never recorded.
+ */
+export function openingRetryKey(r: { actorId: string; customerId: string; kind: OpeningKind; amountCents: number | null; asOf: string | null; due: string | null; note: string }): string {
+  return `record_opening_balance:${r.actorId}:${fingerprintIntentPayload([r.customerId, r.kind, r.amountCents, r.asOf, r.due, r.note])}`;
+}
 
 export type OpeningErrors = Partial<Record<'amount' | 'asOf', string>>;
 export function openingErrors(i: { amountCents: number | null; asOf: string | null; today: string; closed: ClosedPeriod[] }): OpeningErrors {

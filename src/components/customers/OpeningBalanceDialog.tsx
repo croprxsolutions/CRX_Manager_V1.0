@@ -13,7 +13,6 @@ import DatePicker from '../ui/DatePicker';
 import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../../lib/db';
-import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { CriticalActionHandledError, runCriticalAction } from '../../lib/criticalAction';
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { parseDollarsToCents } from '../../lib/parseCents';
@@ -23,7 +22,7 @@ import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import { loadClosedPeriods, openWindowText, type ClosedPeriod } from '../../lib/m9Reversals';
 import {
-  dueHelp, earlierInvoiceWarning, loadFirstInvoiceDay, openingErrors, previewText, type OpeningBalance, type OpeningErrors, type OpeningKind,
+  dueHelp, earlierInvoiceWarning, loadFirstInvoiceDay, openingErrors, openingRetryKey, previewText, type OpeningBalance, type OpeningErrors, type OpeningKind,
 } from '../../lib/openingBalances';
 import { Choice, Field } from '../prepay/RefundOrReturnParts';
 import { inputClass, textareaClass } from '../prepay/formClasses';
@@ -45,7 +44,7 @@ const monthName = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US
 const EXPECTED_REFUSAL = /INSUFFICIENT_ROLE|closed|INVALID_AMOUNT|AS_OF_IN_FUTURE|BAD_VALUE|CUSTOMER_NOT_FOUND/i;
 /** "Nothing was saved. …": the banner at the top of the dialog (design B5). */
 function refusalText(error: { message?: string }, asOf: string, expected: boolean): string {
-  if (!expected) return `This may or may not have saved (${sanitizeError(error)}). Press the button again to finish it; a changed amount or date is refused until you close this.`;
+  if (!expected) return `This may or may not have saved (${sanitizeError(error)}). Press the button again to finish it with these same details, or Cancel and check the customer's opening balances first.`;
   return /closed/i.test(error.message ?? '')
     ? `Nothing was saved. ${monthName(asOf)} was closed on Month-End while this was open. Reopen ${monthName(asOf)} there, or record it in the next open month.`
     : `Nothing was saved. ${sanitizeError(error)}`;
@@ -88,22 +87,18 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   const earlier = kind === 'owed' ? earlierInvoiceWarning(firstInvoiceDay, asOf, closed, today) : null;
   const latest = existing[0];
   const dueSent = kind === 'owed' && due && due !== asOf ? due : null;
-  // One key per exact entry: a double click or a resend after a lost reply replays it; any change is a new entry.
-  const intent = JSON.stringify([customerId, kind, amountCents, asOf, dueSent, note.trim()]);
-  const key = useIdempotencyKey('record_opening_balance', profile?.id || '', intent);
-  // A send whose outcome is unknown (no reply, or an unexpected error) may have saved: until the dialog closes, every
-  // resend uses that same key, so an edited resend is refused as changed details instead of recording twice.
-  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  // A send whose outcome is unknown may have saved: the form stays as sent (only Record again, or Cancel) until it closes.
+  const [uncertain, setUncertain] = useState(false);
 
-  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); setPendingKey(null); };
-  const close = () => { if (saving) return; reset(); onClose(); };
+  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); setUncertain(false); };
+  // Closing after an unknown outcome reloads the financials, so a save that did land shows before anyone enters it again.
+  const close = () => { if (saving) return; if (uncertain) onRecorded(); reset(); onClose(); };
 
   const record = async () => {
     setTried(true);
     if (errorCount || amountCents === null || !asOf) return;
     setRefused(null);
-    const sentKey = pendingKey ?? key.getKey();
-    setPendingKey(sentKey);
+    const sentKey = openingRetryKey({ actorId: profile?.id || '', customerId, kind, amountCents, asOf, due: dueSent, note: note.trim() });
     const result = await runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('record_opening_balance', {
@@ -113,9 +108,10 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
         if (error) {
           const expected = EXPECTED_REFUSAL.test(error.message ?? '');
           setRefused(refusalText(error, asOf, expected));
-          // A plain refusal saved nothing: the next try may use a fresh key.
-          if (expected) setPendingKey(null);
+          // A plain refusal saved nothing; anything else may have saved.
+          if (expected) setUncertain(false);
           else {
+            setUncertain(true);
             Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
           }
           throw new CriticalActionHandledError('refused');
@@ -127,7 +123,6 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
       sentryTag: 'record_opening_balance',
     });
     if (!result) return;
-    key.resetKey();
     toast('success', `Opening balance recorded${result.invoice_number ? ` · ${result.invoice_number}` : ''}`);
     onRecorded();
     reset();
@@ -168,7 +163,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
               {' '}Add another only for a missing amount. A wrong one is fixed on its invoice.</span>
           </p>
         )}
-        <fieldset disabled={saving} className="m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0">
+        <fieldset disabled={saving || uncertain} className="m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0">
         <OpeningFields kind={kind} setKind={setKind} amount={amount} setAmount={setAmount} asOf={asOf} setAsOf={setAsOf}
           due={due} setDue={setDue} dueSent={dueSent} note={note} setNote={setNote} err={err} closed={closed} today={today}
           earlier={earlier} preview={previewText(kind, farmName, amountCents)} />

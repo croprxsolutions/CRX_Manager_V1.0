@@ -73,6 +73,7 @@ import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub }
 import { literalReadOnlySearch } from "../../.claude/hooks/read-only-search-lib.mjs";
 import { claimOrRefuse, claimsFileFor } from "../../.claude/hooks/pr-claim-lib.mjs";
 import { ownerAcceptedForPr, usesCarriedSkip } from "../../.claude/hooks/sol-accept-lib.mjs";
+import { missingPrePushReviews, prePushReviewWarning, receiptFileFor } from "../../.claude/hooks/review-receipt-lib.mjs";
 
 // Sol HIGH finding (2026-08-14, write-scope review): with the Supabase connector
 // write-enabled, ANY mutating Supabase tool Codex can reach is a route to
@@ -131,7 +132,7 @@ const NODE_REPL_TOOL = /(?:^|__)node[_-]?repl(?:__|$)/i;
 // (#1948): imported at startup, and the claim decides whether a push or merge is refused.
 // `taha-lane-lib` joined 2026-11-22: imported at startup, and it decides whether a
 // merge in Taha's areas is refused without Taha's Approve on the head (no end date).
-const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|sol-accept-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib|taha-lane-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
+const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|sol-accept-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib|taha-lane-lib|review-receipt-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
 const PROTECTED_HARNESS_PATH_RE = new RegExp(String.raw`(?:^|[\\/])${PROTECTED_HARNESS_SOURCE}$`, "i");
 const PROTECTED_HARNESS_FRAGMENT_RE = new RegExp(`(?<![\\w.-])${PROTECTED_HARNESS_SOURCE}(?![\\w.-])`, "i");
 // The same set, spelled out, for the glob matcher below: a wildcard token has
@@ -158,6 +159,7 @@ export const PROTECTED_HARNESS_FILES = Object.freeze([
   ".claude/hooks/pr-claim-lib.mjs",
   ".claude/hooks/registry-freshness-lib.mjs",
   ".claude/hooks/taha-lane-lib.mjs",
+  ".claude/hooks/review-receipt-lib.mjs", // Codex pre-push review warning (2026-12-04)
   ".codex/hooks/production-action-guard.mjs",
   ".codex/hooks/codex-hook-adapter.mjs",
   "scripts/run-claude-review.mjs",
@@ -1597,6 +1599,8 @@ export function evaluateProductionAction({
       if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE", "push"));
       if (result.blocked) return result;
     }
+    // Warn only (Mason, 2026-12-03 "A warn"): unbudgeted, so it can never cost a hard gate its time.
+    process.stderr.write(prePushReviewNotice({ repoDir: pushRepoDir, runGit }));
   }
 
   const productionDeploy =
@@ -1630,6 +1634,19 @@ export function evaluateProductionAction({
     if (refusal) return denied(`CODEX PRODUCTION GATE: ${refusal}`);
   }
   return { blocked: false };
+}
+
+// The Codex delivery policy's two pre-push reviews (ship.md): "" when both left a receipt for HEAD,
+// else a warning. Never blocks; any failure to read the state is itself only a warning.
+// shortcut: checks HEAD, so a push of another ref is checked against HEAD; parse the refspec if that matters.
+export function prePushReviewNotice({ repoDir, runGit = defaultRunGit }) {
+  try {
+    const head = String(runGit(["rev-parse", "HEAD"], repoDir)).trim();
+    const commonDir = path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim());
+    return prePushReviewWarning(head, missingPrePushReviews({ file: receiptFileFor(commonDir), head }));
+  } catch (error) {
+    return "CODEX PUSH WARNING: could not check the pre-push review receipts (" + (error?.message || error) + "). The push goes through.\n";
+  }
 }
 
 function writeDenial(reason) {

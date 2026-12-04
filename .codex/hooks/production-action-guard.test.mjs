@@ -5,7 +5,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { PROTECTED_HARNESS_FILES, canonicalizeGuardPath, evaluateProductionAction as evaluateProductionActionRaw, isClearlyReadOnlySql, nativePatchEnvelope, parseNativePatch, realPathThroughLinks, repositoryWorktreeRoots, pullRequestChecksGreen } from "./production-action-guard.mjs";
+import { PROTECTED_HARNESS_FILES, canonicalizeGuardPath, evaluateProductionAction as evaluateProductionActionRaw, isClearlyReadOnlySql, nativePatchEnvelope, parseNativePatch, prePushReviewNotice, realPathThroughLinks, repositoryWorktreeRoots, pullRequestChecksGreen } from "./production-action-guard.mjs";
+import { missingPrePushReviews, receiptFileFor, recordReviewReceipt } from "../../.claude/hooks/review-receipt-lib.mjs";
 import { renderSweepQuery } from "../../.claude/hooks/live-testdata-lib.mjs";
 import { buildSweepQuery } from "../../scripts/db-invariant-sweeps/allowlist-match.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
@@ -1359,7 +1360,7 @@ try {
       `every listed protected file is protected by the regex too: ${file}`,
     );
   }
-  assert.equal(PROTECTED_HARNESS_FILES.length, 26, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
+  assert.equal(PROTECTED_HARNESS_FILES.length, 27, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
   // session-context-reminder writes the rules every later Codex session starts from,
   // so Codex may not edit it either.
   for (const file of [".claude/hooks/session-context-reminder.mjs", ".claude\\hooks\\session-context-reminder.mjs", ".claude/hooks/../hooks/session-context-reminder.mjs"]) {
@@ -4338,6 +4339,34 @@ try {
 
   console.log(`TRANSCRIPT DENY (no proof): exit=${deniedProcess.status} stdout=${deniedProcess.stdout}`);
   console.log(`TRANSCRIPT ALLOW (valid wrapper-shaped proof): exit=${allowedProcess.status} stdout=${JSON.stringify(allowedProcess.stdout)}`);
+  // Codex pre-push reviews: receipts per head; a missing one only WARNS (Mason, 2026-12-03 "A warn").
+  {
+    const dir = tempDir("review-receipts-");
+    tempRoots.push(dir);
+    const file = receiptFileFor(dir);
+    const head = "a".repeat(40);
+    const other = "b".repeat(40);
+    const fakeGit = (args) => (args[1] === "HEAD" ? `${head}\n` : `${dir}\n`);
+    assert.deepEqual(missingPrePushReviews({ file, head }), ["Luna xhigh", "Opus 5.5 (clean)"], "no receipts: both missing");
+    assert.match(prePushReviewNotice({ repoDir: dir, runGit: fakeGit }), /^CODEX PUSH WARNING: no record that Luna xhigh or Opus 5\.5 \(clean\) reviewed aaaaaaaaaaaa .*The push goes through/s);
+    recordReviewReceipt({ file, kind: "luna", head, verdict: "findings", model: "gpt-6-luna" });
+    assert.deepEqual(missingPrePushReviews({ file, head }), ["Opus 5.5 (clean)"], "Luna with findings still counts as run");
+    recordReviewReceipt({ file, kind: "opus", head: other, verdict: "clean", model: "claude-opus-5-5" });
+    assert.deepEqual(missingPrePushReviews({ file, head }), ["Opus 5.5 (clean)"], "a clean Opus on another head does not count");
+    recordReviewReceipt({ file, kind: "opus", head: head.toUpperCase(), verdict: "clean", model: "claude-opus-5-5" });
+    assert.deepEqual(missingPrePushReviews({ file, head }), [], "both receipts on the head");
+    assert.equal(prePushReviewNotice({ repoDir: dir, runGit: fakeGit }), "", "both reviews: no warning");
+    assert.throws(() => recordReviewReceipt({ file, kind: "sol", head, verdict: "clean" }), /unknown review kind/);
+    assert.throws(() => recordReviewReceipt({ file, kind: "luna", head: "abc", verdict: "clean" }), /40-character head/);
+    writeFileSync(file, "{not json");
+    assert.equal(missingPrePushReviews({ file, head }).length, 2, "a damaged file counts as missing");
+    recordReviewReceipt({ file, kind: "luna", head, verdict: "clean", model: "gpt-6-luna" });
+    assert.deepEqual(missingPrePushReviews({ file, head }), ["Opus 5.5 (clean)"], "a damaged file is replaced on the next write");
+    for (let i = 0; i < 205; i += 1) recordReviewReceipt({ file, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
+    assert.equal(Object.keys(JSON.parse(readFileSync(file, "utf8"))).length, 200, "only the newest 200 heads are kept");
+    const broken = prePushReviewNotice({ repoDir: dir, runGit: () => { throw new Error("git missing"); } });
+    assert.match(broken, /^CODEX PUSH WARNING: could not check .*git missing.*The push goes through\.\n$/s, "a failure only warns");
+  }
   console.log("OK - production action guard checks passed.");
 } finally {
   for (const root of tempRoots) rmSync(root, { recursive: true, force: true });

@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { receiptFileFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 
@@ -191,6 +192,17 @@ function writeClaudePushProof({ root = ROOT, headSha, baseSha, verdict }) {
     timestamp: new Date().toISOString(),
   }, null, 2)}\n`, "utf8");
   return proofPath;
+}
+
+// A clean Opus 5.5 review leaves a head receipt so Codex's push guard can warn when one is missing.
+function recordOpusReceipt(headSha, model) {
+  if (!String(model || "").startsWith("claude-opus-5-5")) return;
+  try {
+    const commonDir = path.resolve(ROOT, runGit(["rev-parse", "--git-common-dir"], ""));
+    recordReviewReceipt({ file: receiptFileFor(commonDir), kind: "opus", head: headSha, verdict: "clean", model });
+  } catch (error) {
+    process.stderr.write(`WARNING: review receipt not saved (${error.message}).\n`);
+  }
 }
 
 function clearClaudePushProof(root = ROOT) {
@@ -856,6 +868,7 @@ export function runClaudeReview(options) {
     if (!withholdReason) {
       const proofPath = writeClaudePushProof({ headSha, baseSha, verdict: proofVerdict });
       process.stdout.write(`Claude push proof written to ${proofPath}\n`);
+      if (proofVerdict === "clean") recordOpusReceipt(headSha, options.model);
     } else {
       clearClaudePushProof();
       process.stdout.write(`Claude push proof withheld: ${withholdReason}.\n`);
@@ -884,6 +897,7 @@ export function runClaudeReview(options) {
   if (options.scope === "base-staging") {
     const decision = baseStagingReviewDecision({ executionState, status: result.status, stdout: parsed.result, resolvedModels: parsed.resolvedModels, requestedModel: options.model });
     process.stdout.write(`Base-staging review decision: ${decision.label}\n`);
+    if (decision.clean) recordOpusReceipt(gitContext.headSha, options.model);
     return { status: decision.clean ? 0 : 1, output, archiveOutput, prompt, executionState };
   }
   return { status: 0, output, archiveOutput, prompt, executionState };

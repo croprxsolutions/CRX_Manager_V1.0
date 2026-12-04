@@ -694,12 +694,16 @@ export function issueTahaLaneCode({ dirs, pullRequest, headSha, kind = "merge", 
 
 // The WHOLE message must be the command, naming the PR Mason means (a phone may capitalise it or add a period).
 // An optional `unavailable: <reason>` (one line) records that Mason has said Taha is unavailable.
-const COMMAND_RE = /^\s*taha\s+override\s+#(\d{1,7})\s+(\d{6})(?:\s+unavailable:[ \t]*([^\s\u2028\u2029][^\r\n\u2028\u2029]{0,199}?))?\s*[.!]?\s*$/i;
+// Mason, 2026-12-04: his phone (Remote Control) sends #N as `[#N](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/N)`;
+// that link counts only when it points at this repo's PR with the same N.
+const COMMAND_RE = /^\s*taha\s+override\s+(?:#(\d{1,7})|\[#(\d{1,7})\]\(https:\/\/github\.com\/croprxsolutions\/CRX_Manager_V1\.0\/pull\/(\d{1,7})\/?\))\s+(\d{6})(?:\s+unavailable:[ \t]*([^\s\u2028\u2029][^\r\n\u2028\u2029]{0,199}?))?\s*[.!]?\s*$/i;
 /** { pullRequest, code } (plus `tahaUnavailable` when it says why Taha can't) when the whole message is the command, else null. */
 export const tahaOverrideCommand = (reply) => {
   const m = COMMAND_RE.exec(String(reply ?? ""));
-  if (!m || (m[3] && !/[\p{L}\p{N}]/u.test(m[3]))) return null; // a reason of punctuation alone says nothing (Sol, PR 1)
-  return m[3] ? { pullRequest: Number(m[1]), code: m[2], tahaUnavailable: m[3].trim() } : { pullRequest: Number(m[1]), code: m[2] };
+  if (!m || (m[2] && m[2] !== m[3])) return null; // a link must point at the PR it names
+  if (m[5] && !/[\p{L}\p{N}]/u.test(m[5])) return null; // a reason of punctuation alone says nothing (Sol, PR 1)
+  const pullRequest = Number(m[1] ?? m[2]);
+  return m[5] ? { pullRequest, code: m[4], tahaUnavailable: m[5].trim() } : { pullRequest, code: m[4] };
 };
 /** True when the message mentions the command but is not exactly it. */
 export const tahaOverrideAttempt = (reply) => !tahaOverrideCommand(reply) && /\btaha\s+override\b/i.test(String(reply ?? ""));

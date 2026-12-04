@@ -310,6 +310,20 @@ describe('CycleCounts completion race', () => {
     expect(completionCalls()).toEqual([['complete_cycle_count', expect.objectContaining({ p_expected_item_revision: 3 })]]);
   });
 
+  it('refuses a replayed older save instead of treating the re-entered value as saved', async () => {
+    countARevision = 6; // Another admin changed the line after this operator's lost-reply save (revision 5).
+    storedQuantity(0, 100);
+    render(<CycleCounts />);
+    await openCount('CC-1001', 'ALPHA PRODUCT', 0);
+
+    H.rpc.mockResolvedValueOnce({ data: { item_revision: 5, variance: 15 }, error: null }); // The old receipt replays.
+    await act(async () => { changeQuantity('ALPHA PRODUCT', '25'); });
+    expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('your entry was not saved'));
+
+    fireEvent.click(screen.getByRole('button', { name: /Complete & Apply Adjustments/ }));
+    expect(completionCalls()).toHaveLength(0);
+  });
+
   it('shows the refreshed quantity even if Complete is clicked before a saved draft blurs', async () => {
     render(<CycleCounts />);
     await openCount('CC-1001', 'ALPHA PRODUCT', 0);

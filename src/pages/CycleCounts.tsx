@@ -651,7 +651,13 @@ export default function CycleCounts() {
       const savedRevision = result.item_revision;
       let reviewedRevision = latestItemRevisionRef.current.get(item.cycle_count_id);
       if (reviewedRevision !== undefined && typeof savedRevision === 'number' && Number.isSafeInteger(savedRevision)) {
-        if (savedRevision < reviewedRevision) return true; // A replay predates the rows already shown.
+        if (savedRevision < reviewedRevision) {
+          // A replay of an older save predates the rows already shown: someone changed this line since,
+          // so the value just entered was NOT written. The key is reset, so re-entering really writes.
+          failedItemWritesRef.current.add(failedItemWriteKey(item.cycle_count_id, itemId));
+          toast('error', 'This line was changed somewhere else, so your entry was not saved. Re-enter the quantity.');
+          return false;
+        }
         // The single-row trigger bumps the locked count once. Keep gaps until
         // earlier local replies fill them or Complete refreshes the lines.
         const acknowledgedRevisions = acknowledgedItemRevisionsRef.current;
@@ -844,7 +850,7 @@ export default function CycleCounts() {
     // completion committed an inventory adjustment for 100 that the operator
     // never saw. The refresh above has put the real numbers on screen; require a
     // second, explicit click now that they are visible. The next click matches,
-    // because setActiveCount has advanced the reviewed baseline.
+    // because the stored revision (latestItemRevisionRef) has advanced.
     // Fail CLOSED when the reviewed baseline is missing, not open. item_revision
     // is optional on the type and the openDetail seed read can fail, and an
     // earlier version skipped the comparison in that case — which silently

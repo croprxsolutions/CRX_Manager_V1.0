@@ -399,8 +399,14 @@ BEGIN
                      WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
                      ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
          p_capture_date, p_source
-    FROM public.job_chemicals jc JOIN public.products p ON p.id = jc.product_id
-   WHERE jc.job_id = v_job.id
+    -- Codex App P2: the recipe plus every product actually on the job's loads, so a loaded product the office later
+    -- removed from the recipe still gets its price frozen.
+    FROM (SELECT jc.product_id FROM public.job_chemicals jc WHERE jc.job_id = v_job.id
+          UNION
+          SELECT i.product_id FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id = lj.load_id
+            JOIN public.field_load_inputs i ON i.revision_id = l.current_revision_id
+           WHERE lj.job_id = v_job.id AND i.input_amount > 0) src
+    JOIN public.products p ON p.id = src.product_id
   ON CONFLICT (job_id, product_id) DO NOTHING;
   IF v_job.application_service_id IS NOT NULL THEN
     INSERT INTO public.field_job_service_rate_snapshots(job_id, service_id, rate_per_acre_cents, basis, captured_on)

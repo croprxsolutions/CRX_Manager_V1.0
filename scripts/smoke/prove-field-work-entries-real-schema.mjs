@@ -838,6 +838,15 @@ async function prove() {
     UPDATE public.field_load_inputs SET substitute_for='${X.linePrice}' WHERE load_id='${X.loadClean}' AND product_id='${X.productX}';
     v:=(SELECT COALESCE(round(sum((e->>'quantity')::numeric),6)::text,'NULL') FROM jsonb_array_elements(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)) e WHERE e->>'product_id'='${X.productX}');`);
   assert.equal(substituteFallback, 'ok|NULL', `substitute_fallback=${substituteFallback.slice(0, 300)}`);
+  // Codex App P2: a loaded product the office removed from the recipe before first spray still gets its price frozen (rolled back).
+  const removedRecipePrice = scalar(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.jobs SET field_price_captured_on=NULL WHERE id='${X.clean}';
+    DELETE FROM public.field_job_price_snapshots WHERE job_id='${X.clean}';
+    DELETE FROM public.job_chemicals WHERE job_id='${X.clean}' AND product_id='${X.productX}';
+    SET LOCAL session_replication_role=origin;
+    DO $$BEGIN PERFORM public._field_work_capture_prices('${X.clean}'::uuid,current_date,'first_spray'); END$$;
+    SELECT COALESCE((SELECT source FROM public.field_job_price_snapshots WHERE job_id='${X.clean}' AND product_id='${X.productX}'),'none');`);
+  assert.equal(removedRecipePrice, 'first_spray', `removed_recipe_price=${removedRecipePrice.slice(0, 300)}`);
   // Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, not the job's customer (rolled back).
   const extraPayerRecord = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_record_fields SET extra_field=true,extra_added_under_customer_id='${X.otherCustomer}'

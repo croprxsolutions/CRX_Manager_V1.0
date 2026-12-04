@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270416130000_rollover_keeps_levels (#2788 follow-up, #2770 item 4).
+ * Real-schema proof for 20270416170000_rollover_keeps_levels (#2788 follow-up, #2770 item 4).
  * Builds the production baseline plus every replayable migration before the candidate (Docker, no
  * network), makes bookings through the screens' RPCs (save_quote, create_quote_version,
  * rollover_quote_to_season), then checks a rollover before the candidate, after it, after the
@@ -16,7 +16,9 @@
  *                      sent, the Firm remainder holds with expiry new date + 14 days; a drawn
  *                      booking rolls over its remainder only, still Firm; the old booking keeps its
  *                      hold (rule 9: open and counted until the new one is sent, and after: closing
- *                      it is the rep's step); a replay makes nothing twice.
+ *                      it is the rep's step); a replay makes nothing twice. Only an open source carries
+ *                      levels and dates: a finished (accepted, fully drawn) Firm booking is renewed in full
+ *                      but blank, so it holds 0 once sent (Taha, 2026-12-04).
  *   apply              refused in autocommit; a second apply refused.
  *   rollback           the old body comes back (blank levels again); then the candidate re-applies.
  *
@@ -38,7 +40,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-rollover-${process.pid}-${Date.now().t
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270416130000_rollover_keeps_levels.sql';
+const CANDIDATE = '20270416170000_rollover_keeps_levels.sql';
 const CANDIDATE_PATH = process.env.ROLLOVER_CANDIDATE_PATH || path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'rollover-keeps-levels-reverse.sql');
 const IMPL = 'public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)';
@@ -132,6 +134,14 @@ function story(tag) {
   const n3 = rollover(drawn, 2028).quote_id;
   send(n3);
   Object.assign(facts, { drawnSections: sections(n3), drawnHolds: holds(n3) });
+  // A finished booking (accepted, fully drawn) is renewed in full (2026-06-10 open-only draw rule) but blank.
+  const done = book(`${tag}-done`, [{ name: 'A', conf: 'firm', needed: '2027-04-01', qty: 100 }]);
+  psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${done}', '${product}', 100);`);
+  psql(`SET session_replication_role = replica; UPDATE public.quotes SET status = 'accepted' WHERE id = '${done}';
+    RESET session_replication_role;`, { user: 'supabase_admin' });
+  const n4 = rollover(done, 2028).quote_id;
+  send(n4);
+  Object.assign(facts, { doneSections: sections(n4), doneHolds: holds(n4), doneLog: logRows(n4) });
   return facts;
 }
 
@@ -145,6 +155,7 @@ try {
   assert.equal(before.sections, 'A=||false|0,B=||false|0,C=||false|0', 'BEFORE levels, need dates and typed quantities are dropped');
   assert.equal(before.sentHolds, '', 'BEFORE a rolled-over Firm booking holds nothing once sent');
   assert.equal(before.log, '');
+  assert.equal(before.doneSections, 'A=||false|0', 'BEFORE a finished booking renews blank with its typed quantity dropped');
   assert.equal(before.srcHolds, '100@2027-03-29', 'BEFORE the old booking keeps its hold');
   console.log('[rollover] BEFORE: Firm/Maybe come over as Just quoting with no need date and no typed quantity; once sent the new booking holds 0');
 
@@ -180,7 +191,10 @@ try {
     'a booking with a season moves by it');
   assert.equal(after.drawnSections, 'A=firm|2028-04-01|false|40', 'a drawn booking rolls over its remainder, still Firm');
   assert.equal(after.drawnHolds, '40@2028-04-15');
-  console.log('[rollover] AFTER: levels, tag and need dates (moved to the target season) carried; logged; a sent Firm rollover holds; replay safe');
+  assert.equal(after.doneSections, 'A=||false|100', 'a finished Firm booking renews in full, blank, with no need date');
+  assert.equal(after.doneHolds, '', 'so once sent it holds nothing (no double hold)');
+  assert.equal(after.doneLog, '', 'and logs no level');
+  console.log('[rollover] AFTER: levels, tag and need dates (moved to the target season) carried; logged; a sent Firm rollover holds; a finished booking renews in full but blank (holds 0); replay safe');
 
   // ---- Rollback, then re-apply.
   const back = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));

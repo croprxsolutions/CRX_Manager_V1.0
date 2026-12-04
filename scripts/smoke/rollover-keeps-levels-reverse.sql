@@ -1,7 +1,7 @@
--- Rollback for 20270416130000_rollover_keeps_levels. Run as ONE transaction:
+-- Rollback for 20270416170000_rollover_keeps_levels. Run as ONE transaction:
 --   psql -X -v ON_ERROR_STOP=1 -1 -f scripts/smoke/rollover-keeps-levels-reverse.sql
 -- Restores the staging rollover body (20261015200000, renamed by 20261123110000): a rollover again starts
--- every section blank with no need date. It refuses unless the body is the one 20270416130000 installed
+-- every section blank with no need date. It refuses unless the body is the one 20270416170000 installed
 -- (a later fix is never overwritten). The widened level-log CHECK and its 'rollover' rows stay: they are
 -- history, and the old CHECK would refuse them. Bookings already rolled over keep their levels.
 
@@ -23,14 +23,14 @@ BEGIN
      OR NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = 'dc5323ddbe2b2613853c3d868a8402e1'
+          AND md5(replace(p.prosrc, chr(13), '')) = 'e025ea81a4c8e3506814f59f49113794'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 'v'
           AND p.prorettype = 'jsonb'::regtype
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
           AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
                       FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1)
               IS NOT DISTINCT FROM ARRAY['postgres']::text[]) THEN
-    RAISE EXCEPTION 'ROLLOVER_KEEPS_LEVELS_REVERSE: the rollover body is not the one 20270416130000 installed; write a reviewed rollback for the current body instead';
+    RAISE EXCEPTION 'ROLLOVER_KEEPS_LEVELS_REVERSE: the rollover body is not the one 20270416170000 installed; write a reviewed rollback for the current body instead';
   END IF;
 END
 $pre$;

@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270416130000_rollover_keeps_levels
+-- 20270416170000_rollover_keeps_levels
 -- Roll over keeps each section's level and need date (#2788 follow-up, #2770 item 4; Thursday audit #25).
 -- STATUS: NOT APPLIED. Main restamps at merge time.
 --
@@ -22,13 +22,18 @@
 --      source 'rollover', changed_by the person rolling over. The source CHECK gains 'rollover'.
 --   4. An undrawn line keeps its quantity (total_units_needed; B7 "plus quantities"): a units_direct line,
 --      whose quantity is typed with no rate, came over empty, so a Firm section still held nothing.
---   Every other line is the staging body, byte for byte (pre md5 eb9b65e556f3054d0751f3a7c08dce3f, post md5 dc5323ddbe2b2613853c3d868a8402e1).
+--   5. Only an OPEN source (draft, sent, revised) carries levels, tags and need dates (1-3). A finished
+--      booking (accepted, closed, expired, ...) is still renewed in full, as the 2026-06-10 open-only draw
+--      rule (20260610191456) keeps it, but starts blank like Duplicate, so stock it already delivered is
+--      never held again (Sol HIGH, Taha 2026-12-04).
+--   Every other line is the staging body, byte for byte (pre md5 eb9b65e556f3054d0751f3a7c08dce3f, post md5 e025ea81a4c8e3506814f59f49113794).
 --
 -- HOLDS: none change here. The new booking is a draft, so it holds nothing until it is sent (C2); on
 --   Send the status trigger syncs its Firm remainder as a hold expiring 14 days after the moved need date.
 --   The old booking keeps its hold: rule 9, "the old booking stays open and counted until the new one is
---   sent", and closing its remainder after that is the rep's step (Phase B B7's prompt is not built;
---   docs/manual/known-issues.d/2026-12-04-rollover-old-booking-keeps-hold.md).
+--   sent". After the new one is sent both can hold until the rep closes the old remainder by hand; B7's
+--   close prompt is not built yet. Accepted by Taha 2026-12-04 until that prompt lands
+--   (docs/manual/known-issues.d/2026-12-04-rollover-old-booking-keeps-hold.md).
 --
 -- NOT CHANGED: the public rollover_quote_to_season wrapper (replay receipts), draws and remainder
 --   quantities, prices, the rep (quote_rollover_sources), timing and field (not carried today), duplicate
@@ -115,6 +120,7 @@ DECLARE
   v_new_tun numeric;
   v_new_acres numeric;
   v_year_shift integer;
+  v_carry boolean;
 BEGIN
   v_actor := auth.uid();
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
@@ -195,6 +201,11 @@ BEGIN
   -- its "set at switch-on" tag, and its need date moves by whole years: from the booking's season, or,
   -- when it has none (the screen sets none), from the season of its earliest need date. The new booking
   -- is a draft, so it holds nothing until it is sent (C2). Each kept level is logged (rule 6).
+  -- Only an OPEN source (draft, sent, revised: rule 9's "the old booking stays open and counted until the new
+  -- one is sent") carries levels and need dates. A finished booking is renewed in full (the 2026-06-10
+  -- open-only draw rule) and starts blank, like Duplicate, so nothing it already delivered is held twice
+  -- (Taha, 2026-12-04).
+  v_carry := v_old_quote.status IN ('draft', 'sent', 'revised');
   v_year_shift := p_new_season - COALESCE(v_old_quote.season,
     (SELECT compute_season(MIN(qs.needed_by_date)) FROM quote_sections qs WHERE qs.quote_id = p_quote_id));
 
@@ -205,10 +216,11 @@ BEGIN
       needed_by_date, confidence, confidence_set_at_switch_on)
     VALUES (v_new_quote_id, v_section.section_name, v_section.sort_order,
       v_section.section_notes, v_section.section_header_notes,
-      (v_section.needed_by_date + make_interval(years => v_year_shift))::date,
-      v_section.confidence, v_section.confidence_set_at_switch_on)
+      CASE WHEN v_carry THEN (v_section.needed_by_date + make_interval(years => v_year_shift))::date END,
+      CASE WHEN v_carry THEN v_section.confidence END,
+      v_carry AND v_section.confidence_set_at_switch_on)
     RETURNING id INTO v_new_section_id;
-    IF v_section.confidence IS NOT NULL THEN
+    IF v_carry AND v_section.confidence IS NOT NULL THEN
       INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source)
       VALUES (v_new_quote_id, v_new_section_id, COALESCE(v_section.section_name, 'Section'), NULL, v_section.confidence, v_actor, 'rollover');
     END IF;
@@ -313,7 +325,7 @@ BEGIN
      OR NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = 'dc5323ddbe2b2613853c3d868a8402e1'
+          AND md5(replace(p.prosrc, chr(13), '')) = 'e025ea81a4c8e3506814f59f49113794'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 'v'
           AND p.prorettype = 'jsonb'::regtype
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

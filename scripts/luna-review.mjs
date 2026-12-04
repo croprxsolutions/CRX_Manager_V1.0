@@ -37,6 +37,7 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -675,6 +676,16 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     if (run.outcome !== "void") {
       if (guardChange) rounds.recordGuard();
       if (lunaCapped) rounds.recordLuna();
+    }
+    // Whole-branch Luna rounds leave a head receipt so Codex's push guard can warn when one is missing.
+    // A stubbed spawn is a test: it must not record a review of the real head.
+    if (run.outcome !== "void" && wholeBranch && !opts.terra && !codexDeps.spawn) {
+      try {
+        const commonDir = path.resolve(rootDir, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim());
+        recordReviewReceipt({ dir: receiptDirFor(commonDir), kind: "luna", head: frozen.ref, verdict: run.outcome });
+      } catch (error) {
+        console.error(`[luna-review] WARNING: review receipt not saved (${error.message}).`);
+      }
     }
     if (run.kind === "output-limit") run.advice = oversizedAdvice(git, frozen);
     const dirty = gitOutput(git, ["status", "--porcelain"]).trim() !== "";

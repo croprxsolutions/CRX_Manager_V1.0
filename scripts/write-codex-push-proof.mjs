@@ -101,6 +101,7 @@ import {
   SOL_FINDING_TOKEN,
   solAcceptFileName,
 } from "../.claude/hooks/sol-accept-lib.mjs";
+import { appendCodexUsage, codexUsageRecord } from "./lib/codex-usage-log.mjs";
 
 const SCRIPT_DIR = path.resolve(fileURLToPath(new URL(".", import.meta.url)));
 const FALLBACK_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -671,8 +672,16 @@ export function runCodexWithSandboxFallback({
   spawn = spawnSync,
   resolveFallback = () => fallbackCodexExecutable({ platform }),
   notify = (message) => process.stderr.write(`${message}\n`),
+  usage = null,
+  logUsage = (record) => appendCodexUsage(record),
 }) {
+  // Logged after each result is fixed; `usage` ({ role, target, rerunReason }) opts a caller in.
+  const log = (result, rerunReason) => {
+    if (!usage) return;
+    try { logUsage(codexUsageRecord({ usage, args, result, rerunReason })); } catch { /* never affects the review */ }
+  };
   const primary = spawn(primaryBin, args, spawnOptions);
+  log(primary);
   if (!isCodexSandboxStartupFailure(primary)) {
     return { result: primary, codexBin: primaryBin, fallbackUsed: false, primaryResult: null };
   }
@@ -694,6 +703,7 @@ export function runCodexWithSandboxFallback({
     `re-running the same review once with the installed Codex at ${fallbackBin}.`,
   );
   const fallback = spawn(fallbackBin, args, spawnOptions);
+  log(fallback, "sandbox startup failed on the first Codex; same review re-run on the installed fallback");
   return { result: fallback, codexBin: fallbackBin, fallbackUsed: true, primaryResult: primary };
 }
 
@@ -2675,6 +2685,7 @@ function runFocusedSolCheck(root, options, { baseRef, baseSha, headSha, prompt, 
       },
       spawn: spawnSync,
       resolveFallback: () => fallbackCodexExecutable(),
+      usage: { role: "sol-focused", target: headSha },
     });
   } catch (error) {
     process.stderr.write(`Could not build or run the ${label}: ${error.message}\n`);
@@ -3617,6 +3628,7 @@ export function run(argv = process.argv.slice(2)) {
       },
       spawn: spawnSync,
       resolveFallback: () => fallbackCodexExecutable(),
+      usage: { role: "sol", target: headBefore },
     });
     result = codexRun.result;
   } catch (error) {

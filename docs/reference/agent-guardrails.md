@@ -754,8 +754,8 @@ rules prompt in every mode, including `bypassPermissions`; the desktop app ignor
 3. **Superseded:** the `protect-main` ruleset no longer requires an approving review (Mason, 2026-10-19). It keeps its required checks and no bypass actors. The ruleset is Mason's alone to change; agents never change or work around it, and no document carries a step-by-step way to switch it off.
 4. **Adversarial review:** unchanged from the autonomous-landing entry — Luna rounds and an exact-SHA Sol proof on
    every change (since 2026-10-07, except a documentation-only change; see the block at the top) — plus CodeRabbit
-   (advisory since 2026-10-19; since 2026-10-21 no automatic reviews, only the requested full review on a money or
-   Mason-named PR) and the Codex GitHub App automatically.
+   (advisory since 2026-10-19; since 2026-10-21 no automatic reviews, only the requested full review on a PR labelled
+   `needs-coderabbit`) and the Codex GitHub App automatically.
 5. **Codex hooks re-trusted (Mason's machine).** Codex silently skips a repository hook whose definition changed since
    it was trusted; on 2026-09-26, 17 of 24 CRX Codex hooks were skipped — every Write/Edit content guard, the three MCP
    guards, `production-action-guard`, `review-proof-guard`, `hold-latch-guard` and both routers — while Codex ran with

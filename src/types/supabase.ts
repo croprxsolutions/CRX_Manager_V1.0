@@ -15901,6 +15901,11 @@ export type Database = {
       }
     }
     Functions: {
+      // Source-verified staging overlay from 20270416010000; retain until live type regeneration.
+      _activity_row_hidden_from_caller: {
+        Args: { p_event_type: string; p_related_entity_type: string }
+        Returns: boolean
+      }
       // Source-verified pending 20270110110000 overlay; retain until live type regeneration.
       get_rate_review_workbook: {
         Args: { p_include_inactive?: boolean }

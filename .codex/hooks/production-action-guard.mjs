@@ -20,6 +20,8 @@ import {
   rawMergeEndpointCount,
   hookDeadlineMs,
   splitCommandSegments,
+  mergeNearNestedCommand,
+  MERGE_NEAR_NESTED_REASON,
   ghMergeRequest,
   gitPushCwd,
   isGitPush,
@@ -1436,6 +1438,7 @@ export function evaluateProductionAction({
   // regex splits inside `--body 'note&more'` and hands this loop a merge whose
   // `--admin` has been carried off into a segment with no `gh` in it (Codex sol,
   // 2026-09-08, SEC-001).
+  if (mergeNearNestedCommand(command)) return denied(`CODEX PRODUCTION GATE: ${MERGE_NEAR_NESTED_REASON}`);
   const commandSegments = splitCommandSegments(command);
   // Merge requests that cleared every hard gate; their advisory lookups run
   // together at the very end, after the push segments too (Codex round 8).

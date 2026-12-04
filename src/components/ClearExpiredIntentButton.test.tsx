@@ -73,7 +73,7 @@ describe('ClearExpiredIntentButton (KI-27)', () => {
     expect(screen.queryByText(LABEL)).toBeNull();
   });
 
-  it.each(['sales_rep', 'driver', 'applicator'])('is shown to a %s for their own stuck request', async (role) => {
+  it.each(['sales_rep', 'driver', 'applicator', 'office'])('is shown to a %s for their own stuck request', async (role) => {
     // The key carries the sender's own user id, as the server requires (REQUEST_KEY_NOT_OWNED otherwise).
     mockAuth.role = role;
     mockAuth.profile = { id: `${role}-1` };

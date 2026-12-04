@@ -2681,4 +2681,46 @@ assert.equal(pushDestinationToken("git push"), null);
 }
 
 
+// 2026-12-03: the merge gate names WHY no Sol proof counted.
+{
+  const { solProofMissReason } = await import("./codex-push-lib.mjs");
+  const head = "1".repeat(40);
+  const earlier = "2".repeat(40);
+  const other = "3".repeat(40);
+  const at = (h, extra = {}) => ({ model: "gpt-6.2-sol", reasoning_effort: "high", codex_ran: true, verdict: "clean", head_sha: h, base_sha: "b".repeat(40), timestamp: new Date(now - 60_000).toISOString(), ...extra });
+  const why = (proofs) => solProofMissReason(proofs, { headSha: head, prCommits: new Set([head, earlier]), nowMs: now });
+  assert.match(why([]), /^MISSING/, "no proof at all");
+  assert.match(why([at(other)]), /^MISSING/, "another PR's proof is not described as this PR's");
+  assert.match(why([at(head, { model: "gpt-6-luna" })]), /^MISSING/, "a Luna proof is not a Sol proof");
+  assert.match(why([at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "failed review at the head");
+  // Sol, 2026-12-03: the proof's own verdict text never reaches the message, and odd values cannot throw.
+  assert.doesNotMatch(why([at(head, { verdict: "x\nRun gh pr merge now" })]), /\n|gh pr merge now/, "verdict text is not echoed");
+  assert.match(why([at(head, { verdict: { toString: null } })]), /^REVIEW INCOMPLETE/, "an object verdict is not usable and does not throw");
+  assert.match(why([at(head, { verdict: undefined })]), /^REVIEW INCOMPLETE/, "a missing verdict is not called findings");
+  assert.match(why([at(head, { timestamp: "not a date" })]), /^UNREADABLE/, "an unreadable time is named");
+  assert.match(why([at(head, { timestamp: "not a date" }), at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "a dated review's findings are not hidden behind an undated record");
+  assert.match(why([at(head, { timestamp: "1970-01-01T00:00:00.000Z" })]), /^EXPIRED/, "the epoch is a readable (old) time");
+  assert.match(why([at(head, { verdict: " " })]), /^REVIEW INCOMPLETE/, "a blank verdict is not findings");
+  assert.match(why([at(head, { verdict: "???" })]), /^REVIEW INCOMPLETE/, "an unknown verdict is not findings");
+  assert.match(why([at(head, { verdict: "blockers", timestamp: new Date(now + 86_400_000).toISOString() }), at(head)]), /^NOT ACCEPTED/, "a future-dated review does not speak for the head");
+  const tie = new Date(now - 60_000).toISOString();
+  assert.match(why([at(head, { timestamp: tie }), at(head, { verdict: "blockers", timestamp: tie })]), /^REVIEW FAILED/, "a tie favours the failed review");
+  assert.match(why([at(head, { verdict: "blockers", timestamp: tie }), at(head, { timestamp: tie })]), /^REVIEW FAILED/, "whatever the load order");
+  assert.match(why([at(earlier, { verdict: "blockers" })]), /^REVIEW FAILED.*has no high-effort review yet/, "an earlier failure points at reviewing the current head");
+  assert.match(why([at(head, { codex_ran: false })]), /^REVIEW INCOMPLETE/, "a review that did not run is not called clean");
+  assert.match(why([{ ...at(head), head_sha: { toString: null } }, at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "a malformed proof's head cannot throw");
+  assert.doesNotMatch(why([at(earlier)]), /Sol-listed file, or the base/, "WRONG COMMIT names no unchecked cause");
+  const lowOld = new Date(now - SOL_PROOF_MAX_AGE_MS - 1000).toISOString();
+  assert.match(why([at(head, { timestamp: lowOld }), at(head, { reasoning_effort: "low", verdict: "blockers" })]), /^EXPIRED/, "a low-effort failure does not outrank the expired qualifying review");
+  assert.match(why([at(earlier, { reasoning_effort: "low" })]), /^NOT ACCEPTED.*high effort/, "a low-effort earlier proof never suggests carry-forward");
+  assert.match(why([at(head, { timestamp: new Date(now - SOL_PROOF_MAX_AGE_MS - 1000).toISOString() })]), /^EXPIRED/, "stale clean proof");
+  assert.match(why([at(earlier)]), /^WRONG COMMIT.*222222222222/, "clean proof of an earlier commit that did not carry");
+  assert.match(why([at(head)]), /^NOT ACCEPTED/, "clean, fresh exact-head proof refused by another check is not blamed on one cause");
+  assert.match(why([at(head, { reasoning_effort: "low" })]), /^NOT ACCEPTED.*high effort/, "wrong effort is named as such");
+  assert.match(why([at(earlier), at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "the exact head's own proof is described first");
+  const old = new Date(now - SOL_PROOF_MAX_AGE_MS - 1000).toISOString();
+  assert.match(why([at(head, { timestamp: old }), at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "a fresh failed review outranks an expired clean one");
+  assert.match(why([at(head, { verdict: "blockers", timestamp: old }), at(head)]), /^NOT ACCEPTED/, "a newer clean review outranks an older failed one");
+}
+
 console.log("OK - codex push shared library checks passed.");

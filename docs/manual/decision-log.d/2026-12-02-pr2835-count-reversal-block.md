@@ -1,0 +1,5 @@
+## 2026-12-02 — #2835: strict block extended to stock-count reversal; Sol round 7
+
+**Decision (Mason, 2026-12-02):** "Yes, extend it" (merge-captain chat, answering "Extend the strict block to stock-count reversal on #2835?"; options were extend it or warnings only). In the same exchange he OK'd Sol round 7 on #2835 after the fix.
+**Why:** Sol round 6 found that reversing a completed stock count after the stock it added was split to another product takes the stock off the wrong product. A read-only sweep found count reversal was the last unguarded way to undo stock that came in (receipt reversal and return cancel were already blocked; tote-fill undo has its own stricter guard; restoring a cancelled delivery or order is not reachable from the app).
+**What this forbids/implies:** reversing a completed count is refused (`STOCK_SPLIT_REVERSE_BLOCKED`) once any stock was split out of a Main Warehouse product whose count added stock, since the count completed; splitting back does not lift it. Staff correct with a stock adjustment, or ask an admin. A count that removed stock still reverses. One more Sol round (7) on #2835; a new BLOCKER/HIGH goes back to Mason.

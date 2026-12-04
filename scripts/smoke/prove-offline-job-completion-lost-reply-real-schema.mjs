@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, asUser, attempt, claims } from './undo-paths/harness.mjs';
-const file = '20270416090000_offline_job_completion_lost_reply.sql';
+const file = '20270416140000_offline_job_completion_lost_reply.sql';
 const candidate = readFileSync(path.join(ROOT, 'supabase/migrations', file), 'utf8').replaceAll('\r\n', '\n');
 const reverse = readFileSync(path.join(ROOT, 'scripts/smoke/offline-job-completion-lost-reply-reverse.sql'), 'utf8').replaceAll('\r\n', '\n');
 const sig = 'public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)';

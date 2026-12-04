@@ -230,6 +230,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   _guard_idempotency_key_insert: ['allocate_payment'],
   // Field-load candidate batch implementation shares save_job's receipt so a retry survives a stock-path switch.
   _save_job_cost_step2_batch_impl: ['save_job'],
+  // Read-only: a queued Field Mode completion looks up the caller's own bound complete_job receipt
+  // (same key, actor, fingerprint) to record a lost-reply copy as done (#3008). It never writes that namespace.
+  stage_offline_action: ['complete_job'],
   // Direct EXECUTE is revoked (live 2026-09-05: proacl `postgres=X/postgres`;
   // anon and authenticated both false, while the public create_quick_delivery
   // wrapper carries authenticated + service_role). Migration 20260803010917

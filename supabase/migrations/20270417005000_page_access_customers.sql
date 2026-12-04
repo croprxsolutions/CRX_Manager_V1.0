@@ -13,7 +13,8 @@
 -- The boolean helper reads only the caller's own active profile. Its definer
 -- context keeps the authorization result independent of caller profile RLS.
 -- ROLLBACK: New forward migration restoring the three pinned function definitions,
--- the prior page helper comment and write policies, then dropping caller_page_allowed(text).
+-- the prior page helper comment and write policies, then dropping caller_page_allowed(text)
+-- and the customers_finance_charge_nonnegative trigger and its function.
 -- Customers created while Office access was enabled remain unassigned until assigned by an admin.
 -- =============================================================================
 
@@ -123,6 +124,32 @@ ALTER POLICY customer_contacts_insert ON public.customer_contacts
 ALTER POLICY customer_contacts_update ON public.customer_contacts
   USING ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')))
   WITH CHECK ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')));
+
+-- The finance-charge run treats grace days as an offset from the due date, so a negative value
+-- would charge invoices that are still current. Refuse a new negative grace period or rate from
+-- every writer (save_customer and direct updates). An unchanged legacy value does not block other edits.
+CREATE OR REPLACE FUNCTION public.guard_customer_finance_charge_nonnegative()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY INVOKER
+ SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF (NEW.finance_charge_grace_days < 0
+      AND (TG_OP = 'INSERT' OR NEW.finance_charge_grace_days IS DISTINCT FROM OLD.finance_charge_grace_days))
+     OR (NEW.finance_charge_rate < 0
+      AND (TG_OP = 'INSERT' OR NEW.finance_charge_rate IS DISTINCT FROM OLD.finance_charge_rate)) THEN
+    RAISE EXCEPTION 'FINANCE_CHARGE_NEGATIVE: finance-charge grace days and rate cannot be negative'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.guard_customer_finance_charge_nonnegative() FROM PUBLIC, anon, authenticated, service_role;
+DROP TRIGGER IF EXISTS customers_finance_charge_nonnegative ON public.customers;
+CREATE TRIGGER customers_finance_charge_nonnegative
+  BEFORE INSERT OR UPDATE OF finance_charge_grace_days, finance_charge_rate ON public.customers
+  FOR EACH ROW EXECUTE FUNCTION public.guard_customer_finance_charge_nonnegative();
 
 -- Keep the guard invoker so current_user still distinguishes direct edits from billing RPCs.
 CREATE OR REPLACE FUNCTION public.guard_customer_rep_edit_20261013()
@@ -326,14 +353,6 @@ BEGIN
     PERFORM public.validate_commission_split_json(p_customer_payload->'default_commission_split');
   END IF;
 
-  -- The finance-charge run treats grace days as an offset from the due date: a negative value
-  -- would charge invoices that are still current. No caller may store a negative grace or rate.
-  IF COALESCE((p_customer_payload->>'finance_charge_grace_days')::integer, 0) < 0
-     OR COALESCE((p_customer_payload->>'finance_charge_rate')::numeric, 0) < 0 THEN
-    RAISE EXCEPTION 'FINANCE_CHARGE_NEGATIVE: finance-charge grace days and rate cannot be negative'
-      USING ERRCODE = 'check_violation';
-  END IF;
-
   IF v_is_new THEN
     INSERT INTO customers (
       farm_name, contact_name, phone, email, billing_address,
@@ -505,7 +524,7 @@ BEGIN
      IS DISTINCT FROM 'c9c220391c5ec19b9fe1fd31de86dd42'
     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
         WHERE p.oid = 'public.save_customer(uuid,jsonb,jsonb,uuid,text)'::regprocedure)
-       IS DISTINCT FROM '9d08dee5ebbfbcbf73ce8ff888e488c3'
+       IS DISTINCT FROM '032866068b2ffa50bc0f443efce585ab'
     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
         WHERE p.oid = 'public.guard_customer_rep_edit_20261013()'::regprocedure)
        IS DISTINCT FROM 'e5c1cd5397ea19c81e619bc2922070d9' THEN
@@ -533,6 +552,18 @@ BEGIN
        AND t.tgname = 'customers_guard_rep_edit_20261013' AND t.tgenabled = 'O'
   ) THEN
     RAISE EXCEPTION 'POSTFLIGHT_CUSTOMER_REP_GUARD_SECURITY';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_proc p JOIN pg_trigger t ON t.tgfoid = p.oid
+     WHERE p.oid = 'public.guard_customer_finance_charge_nonnegative()'::regprocedure
+       AND NOT p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp']
+       AND md5(replace(p.prosrc, chr(13), '')) = '43f80fc1af54cd78db1352010b1ea1d7'
+       AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+       AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
+       AND t.tgrelid = 'public.customers'::regclass
+       AND t.tgname = 'customers_finance_charge_nonnegative' AND t.tgenabled = 'O'
+  ) THEN
+    RAISE EXCEPTION 'POSTFLIGHT_CUSTOMER_FINANCE_CHARGE_GUARD';
   END IF;
 
   IF (SELECT count(*)

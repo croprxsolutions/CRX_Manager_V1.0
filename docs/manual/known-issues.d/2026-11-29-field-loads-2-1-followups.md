@@ -166,3 +166,17 @@ Sol round 8's four HIGHs, Taha's two HIGHs and his two MEDs were fixed in #3027,
 - **LOW (Taha 5), apply preflight:** the preflight counts overloads but does not md5-pin the seven re-created objects (`correct_field_load`, `get_mixable_jobs`, `_refuse_cancel_or_delete_loaded_job`, `_field_load_carried_mix`, `get_job_proof_data`, `recompute_job_applied_acres`, `jobs_crew`), so a staging change to one before apply would be overwritten; pin them as 2.1 did.
 - **LOW (Taha 6), correction replay and cancel code:** the `correct_field_load` replay no longer re-checks job open/invoiced (no write follows), and the cancel/delete guard now says `JOB_HAS_FIELD_WORK` where the 2.1 prover (`prove-field-loads-and-stock-real-schema.mjs`) still expects `JOB_HAS_SPRAYED_ACRES`; update the 2.1 prover expectation.
 - **LOW (Taha 7), fractional-cent catalog price:** `_field_work_price_cents` refuses a crew pass save when a catalog price has fractions of a cent, which the crew cannot fix from the field.
+
+## Sol round 9 on #3027 (slice 2.2, 2026-12-04, head 611dcbe98, CLEAN), new MED findings deferred
+
+No BLOCKER or HIGH. Its other MED and LOW notes repeat the round 7 and round 8 lists above (and Taha LOW 5 and 6). New items, all behind the batch switch:
+
+- **MED, failed unit conversion in the fallback dose:** with no carrier rate, a planned rate whose unit cannot convert to the input's unit (2 lb/ac against a gallon input) falls through as the bare number instead of blocking close.
+- **MED, fallback rate across warehouses:** two input lines for the same product from different warehouses with different input units can still each contribute the planned rate when the pass has no carrier rate.
+- **MED, later add changes an earlier carry:** product added to load A after load B took carry from it changes what B's carry is recorded as containing.
+- **MED, crew edit undoes an office removal:** an applicator who edits a removed pass while the job is open clears the removal.
+- **MED, note linking skips the editor ownership check:** a rep who neither created the job nor entered the note-only pass can link it to a field.
+- **MED, zero-planned-acre field counted as answered:** a planned field saved with zero acres and no pass or closure does not block close.
+- **MED, substitute misses load-time price capture:** extra Y used as a substitute for recipe product X before the first pass is skipped by the load-add capture.
+- **MED, restored pass can miss a carried price:** removing a pass and editing its segments without changing field, date or acres can leave a carried product without a price snapshot.
+- **MED, retry after the receipt expires:** a phone retrying a committed pass save after the idempotency receipt expires can create a second pass.

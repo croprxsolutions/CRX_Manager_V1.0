@@ -149,3 +149,20 @@ Sol's four HIGHs and the applicator-snapshot MED were fixed in #3027. These were
 - **MED, crew catalog removal:** deleting a crew member who appears on a batch pass is refused by the old-path guard (`FIELD_WORK_RPC_REQUIRED`) instead of clearing the live reference.
 - **LOW, note-only label:** `AppliedRecordsManager.tsx` reads `extra_field_note`, but its query omits it.
 - **LOW, prover replay:** the real-schema prover skips later staging migrations whose files are already present locally, so it can pass on an incomplete schema.
+
+## Sol round 8 and Taha's review of #3027 (slice 2.2), MED and LOW findings deferred (2026-12-04)
+
+Sol round 8's four HIGHs, Taha's two HIGHs and his two MEDs were fixed in #3027, as were Sol r8's carried-only price snapshot MED and its loose `resave_fill` prover assertion LOW. Sol r8 MEDs that repeat round 7 (mixer picker, mixer previous load, mixer acres left, combined pass + gauge write, load-correction retry, note-only extra acres, duplicate warning after "kept", late paper entries, crew catalog removal) and the two round 7 LOWs stay listed above. Everything here is behind the batch switch (`field_batch_stock_enabled`, off). New items:
+
+- **MED, proof acreage for a rained-out job:** a loaded job ended unsprayed with no pass and no acre closure can show the field's full acreage on the proof, because the proof reader falls back to field acres; the legacy invoice transfer is blocked for batch jobs, which limits the customer path.
+- **MED, filed ticket vs "Ended unsprayed":** a job whose blend ticket is filed but whose passes were never entered can be ended unsprayed, contradicting the filed ticket.
+- **MED, carry conversion blocker:** when Job A closes with an ingredient missing its stock-unit conversion and Job B uses A's carry, B is told to correct A's load, but load correction refuses loads on completed jobs.
+- **MED, zero carrier rate:** a pass that snapshotted a zero carrier rate keeps it after the job's rate is fixed and the pass re-saved (`COALESCE`), so carried mix still blocks close.
+- **MED, shared load after one job closes:** when two jobs share a load and one closes, adding product to or correcting that load for the job still spraying is refused.
+- **MED, kept pass invalidates a closure:** marking a pass kept updates its timestamp, so an earlier unchanged acre closure is rejected at close while the reader still shows it closed.
+- **MED, zero-acre close message:** a job with no spraying and no confirmed load is told to use Ended unsprayed, which needs a confirmed load; cancellation is the working path.
+- **MED, extra field under another grower:** the legal record for a linked extra field belonging to a different grower is filed under the job's primary customer, so the customer logbook lists it under the wrong grower.
+- **MED, applied-records panel:** `AppliedRecordsManager.tsx` still lists and totals a pass removed in review.
+- **LOW (Taha 5), apply preflight:** the preflight counts overloads but does not md5-pin the seven re-created objects (`correct_field_load`, `get_mixable_jobs`, `_refuse_cancel_or_delete_loaded_job`, `_field_load_carried_mix`, `get_job_proof_data`, `recompute_job_applied_acres`, `jobs_crew`), so a staging change to one before apply would be overwritten; pin them as 2.1 did.
+- **LOW (Taha 6), correction replay and cancel code:** the `correct_field_load` replay no longer re-checks job open/invoiced (no write follows), and the cancel/delete guard now says `JOB_HAS_FIELD_WORK` where the 2.1 prover (`prove-field-loads-and-stock-real-schema.mjs`) still expects `JOB_HAS_SPRAYED_ACRES`; update the 2.1 prover expectation.
+- **LOW (Taha 7), fractional-cent catalog price:** `_field_work_price_cents` refuses a crew pass save when a catalog price has fractions of a cent, which the crew cannot fix from the field.

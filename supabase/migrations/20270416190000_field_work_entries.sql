@@ -455,6 +455,25 @@ CREATE TRIGGER field_work_capture_load_add AFTER INSERT ON public.field_load_inp
   FOR EACH ROW EXECUTE FUNCTION public._field_work_capture_load_add();
 
 -- One JARF is the pass's field-or-note shell; enforce even a caller that bypasses RPCs.
+-- Taha review HIGH 2 (mirror of Mason's "Block close until filing undone"): once a batch job is closed or ended
+-- unsprayed it already has its legal record, so its blend ticket cannot be filed as a second one.
+CREATE FUNCTION public._field_work_refuse_ticket_on_closed_job()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF NEW.source_type='blend_ticket' AND EXISTS (SELECT 1 FROM public.blend_tickets bt JOIN public.jobs j ON j.id=bt.job_id
+      WHERE bt.id=NEW.source_id AND j.stock_path='batch'
+        AND (j.status IN ('completed','invoiced')
+          OR EXISTS (SELECT 1 FROM public.application_records ar WHERE ar.source_type='job' AND ar.source_id=j.id))) THEN
+    RAISE EXCEPTION 'BATCH_JOB_CLOSED: This batch job is already closed with its spray record; its blend ticket cannot be filed.';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_refuse_ticket_on_closed_job() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER field_work_refuse_ticket_on_closed_job BEFORE INSERT ON public.application_records
+  FOR EACH ROW EXECUTE FUNCTION public._field_work_refuse_ticket_on_closed_job();
+
 CREATE FUNCTION public._field_work_one_field_deferred()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -592,8 +611,12 @@ CREATE FUNCTION public._field_work_advance_on_load_link()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
 BEGIN
-  UPDATE public.jobs SET status = 'in_progress'
-   WHERE id = NEW.job_id AND stock_path = 'batch' AND status = 'scheduled';
+  IF EXISTS (SELECT 1 FROM public.jobs WHERE id = NEW.job_id AND stock_path = 'batch' AND status = 'scheduled') THEN
+    -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
+    PERFORM pg_advisory_xact_lock(73492009);
+    UPDATE public.jobs SET status = 'in_progress'
+     WHERE id = NEW.job_id AND stock_path = 'batch' AND status = 'scheduled';
+  END IF;
   RETURN NEW;
 END;
 $function$;
@@ -1078,6 +1101,8 @@ BEGIN
       review_flags=CASE WHEN v_exceeds THEN ARRAY(SELECT DISTINCT x FROM unnest(review_flags||ARRAY['LEFTOVER_EXCEEDS_TANK']) x ORDER BY x) ELSE review_flags END
       WHERE id=v_load_id;
   END IF;
+  -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
+  PERFORM pg_advisory_xact_lock(73492009);
   UPDATE public.jobs SET status='in_progress' WHERE id=p_job_id AND status='scheduled';
   PERFORM public.recompute_job_applied_acres(p_job_id);
   IF v_acres > 0 AND EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.id=v_record_id AND r.review_decision IS DISTINCT FROM 'removed') THEN
@@ -1136,6 +1161,8 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'set_field_job_done',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
+  PERFORM pg_advisory_xact_lock(73492009);
   UPDATE public.jobs SET field_work_done_at=CASE WHEN p_done THEN COALESCE(field_work_done_at,now()) ELSE NULL END,
     field_work_done_by=CASE WHEN p_done THEN COALESCE(field_work_done_by,v_actor) ELSE NULL END,
     status=CASE WHEN status='scheduled' THEN 'in_progress' ELSE status END WHERE id=p_job_id;
@@ -1329,6 +1356,8 @@ BEGIN
     RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_HAS_ACRES: This job has active sprayed acres. Close it through field review.';
   END IF;
   PERFORM set_config('crx.field_review_close',p_job_id::text,true);
+  -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
+  PERFORM pg_advisory_xact_lock(73492009);
   UPDATE public.jobs SET status='completed',completed_at=now(),field_ended_unsprayed_at=now(),field_ended_unsprayed_by=v_actor,
     field_ended_unsprayed_reason=NULLIF(btrim(p_reason),'') WHERE id=p_job_id;
   v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'status','completed','unsprayed',true);
@@ -1415,7 +1444,8 @@ AS $function$
     -- The pass snapshot only, even when NULL: a later job carrier-rate edit never changes a saved pass (Codex App P2).
     SELECT r.id,r.job_id,r.applied_acres,r.carrier_rate_gpa FROM public.job_applied_records r WHERE r.id=p_record_id
   ), per_input AS (
-    SELECT s.record_field_id,i.product_id,i.product_name,i.input_unit,i.rate_unit,
+    SELECT s.id AS segment_id,(i.input_amount/NULLIF((l.finished_gallons+l.carried_in_gallons)/NULLIF(pa.carrier_rate_gpa,0),0)) IS NOT NULL AS measured,
+           s.record_field_id,i.product_id,i.product_name,i.input_unit,i.rate_unit,
            i.source_vendor_id,i.source_vendor_name,i.source_customer_supplied,p.is_rup,
            -- The job's kept EPA number (job_product_epa, a kept NULL too) wins; catalog only for products without one.
            CASE WHEN k.job_id IS NULL THEN public._epa_norm(p.epa_registration) ELSE k.epa_registration END AS epa_registration,
@@ -1435,7 +1465,7 @@ AS $function$
     UNION ALL
     -- Sol r7: chemical carried in from the previous tank was sprayed too. Only when the load's acres are known;
     -- the recipe-rate fallback already stands for the whole dose.
-    SELECT s.record_field_id,c.product_id,c.product_name,c.unit,c.rate_unit,
+    SELECT s.id,true,s.record_field_id,c.product_id,c.product_name,c.unit,c.rate_unit,
            c.source_vendor_id,c.source_vendor_name,c.customer_supplied,p.is_rup,
            CASE WHEN k.job_id IS NULL THEN public._epa_norm(p.epa_registration) ELSE k.epa_registration END,
            p.product_form::text,l.id,s.applied_acres,
@@ -1450,8 +1480,16 @@ AS $function$
       LEFT JOIN public.job_product_epa k ON k.job_id=pa.job_id AND k.product_id=c.product_id
      WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND c.amount>0
        AND pa.carrier_rate_gpa>0 AND l.finished_gallons+l.carried_in_gallons>0
+  ), per_segment AS (
+    -- Taha review HIGH 1: 2.1 keeps one input line per originating job and warehouse. Measured shares of those lines add up;
+    -- the recipe-rate fallback is the product's rate per acre, so take it once (max), never summed. Any unknown dose stays NULL.
+    SELECT product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
+           is_rup,epa_registration,product_form,applied_acres,
+           CASE WHEN count(*)<>count(input_rate) THEN NULL WHEN bool_and(measured) THEN sum(input_rate) ELSE max(input_rate) END AS input_rate
+      FROM per_input GROUP BY segment_id,applied_acres,product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,
+        source_customer_supplied,is_rup,epa_registration,product_form
   ), amounts AS (
-    SELECT *,input_rate*applied_acres AS quantity FROM per_input
+    SELECT *,input_rate*applied_acres AS quantity FROM per_segment
   ), grouped AS (
     SELECT product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
            -- Any segment with no computable dose leaves the product's dose NULL, so close refuses it (Codex App P2).
@@ -1604,6 +1642,8 @@ BEGIN
       VALUES(v_app_record_id,v_record.field_id,v_record.field_acres,0);
   END LOOP;
   PERFORM set_config('crx.field_review_close',p_job_id::text,true);
+  -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
+  PERFORM pg_advisory_xact_lock(73492009);
   UPDATE public.jobs SET status='completed',completed_at=now() WHERE id=p_job_id;
   v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'status','completed',
     'application_record_ids',COALESCE((SELECT jsonb_agg(ar.id ORDER BY ar.application_date,ar.id)

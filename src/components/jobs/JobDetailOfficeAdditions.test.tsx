@@ -14,7 +14,6 @@ import {
   SourcedFromControl,
 } from './JobDetailOfficeAdditions';
 import {
-  jobStockPathFromFieldBatchSetting,
   jobStockPathForSourcing,
 } from '../../lib/jobSourcedFrom';
 
@@ -98,7 +97,7 @@ describe('Job Detail office additions', () => {
     const unavailable = { available: false, path: null } as const;
     const stockPath = jobStockPathForSourcing(null, unavailable, {
       available: true,
-      path: jobStockPathFromFieldBatchSetting('true'),
+      path: 'batch',
     });
     render(
       <SourcedFromControl
@@ -115,11 +114,11 @@ describe('Job Detail office additions', () => {
     expect(screen.queryByText(/Choose a vendor for this customer-supplied line/)).not.toBeInTheDocument();
   });
 
-  it.each(['false', null])('keeps new jobs on the at-completion path when the setting is %s', (settingValue) => {
+  it('keeps new jobs on the at-completion path', () => {
     const unavailable = { available: false, path: null } as const;
     const stockPath = jobStockPathForSourcing(null, unavailable, {
       available: true,
-      path: jobStockPathFromFieldBatchSetting(settingValue),
+      path: 'at_completion',
     });
     const { container } = render(
       <SourcedFromControl
@@ -139,17 +138,23 @@ describe('Job Detail office additions', () => {
   it('labels a rig default or a job-specific carrier value', () => {
     const { rerender } = render(<RigCarrierSourceHint isOffice label="(rig default)" />);
     expect(screen.getByText('(rig default)')).toBeInTheDocument();
-    rerender(<RigCarrierSourceHint isOffice label="(changed for this job)" />);
-    expect(screen.getByText('(changed for this job)')).toBeInTheDocument();
+    rerender(<RigCarrierSourceHint isOffice label="(this job's rate)" />);
+    expect(screen.getByText("(this job's rate)")).toBeInTheDocument();
   });
 
   it('shows the selected service billing status and outside company read-only', () => {
-    render(<ApplicationServiceBillingSummary isOffice billing={{ billsCustomer: true, outsideCompanyName: 'Spray Partner' }} />);
+    render(<ApplicationServiceBillingSummary isOffice billing={{ billsCustomer: true, outsideVendorId: 'vendor-1', outsideCompanyName: 'Spray Partner' }} />);
     expect(screen.getByText('Billed by CRX: Yes')).toBeInTheDocument();
     expect(screen.getByText('Outside company: Spray Partner')).toBeInTheDocument();
   });
 
-  it('keeps a saved inactive vendor selectable for display without offering it as a new choice', () => {
+  it('does not label a linked outside vendor as None when its name could not be loaded', () => {
+    render(<ApplicationServiceBillingSummary isOffice billing={{ billsCustomer: false, outsideVendorId: 'vendor-1', outsideCompanyName: null }} />);
+    expect(screen.getByText('Outside company: Could not load vendor name')).toBeInTheDocument();
+    expect(screen.queryByText('Outside company: None')).not.toBeInTheDocument();
+  });
+
+  it('labels a saved archived vendor and does not offer it as a new choice', () => {
     render(
       <SourcedFromControl
         isOffice
@@ -157,11 +162,47 @@ describe('Job Detail office additions', () => {
         available
         canEdit
         sourceVendorId="vendor-old"
-        vendors={[{ id: 'vendor-old', name: 'Old Supplier', inactive: true }]}
+        vendors={[{ id: 'vendor-old', name: 'Old Supplier', archived: true }]}
         onChange={vi.fn()}
       />,
     );
-    expect(screen.getByRole('option', { name: 'Old Supplier (inactive)' })).toBeDisabled();
+    expect(screen.getByRole('option', { name: 'Old Supplier (archived)' })).toBeDisabled();
+  });
+
+  it('shows could-not-load for a linked source vendor whose name lookup failed', () => {
+    render(
+      <SourcedFromControl
+        isOffice
+        stockPath={{ available: true, path: 'batch' }}
+        available
+        canEdit
+        sourceVendorId="vendor-old"
+        vendors={[]}
+        savedSourceVendorIds={['vendor-old']}
+        resolvedSavedSourceVendorIds={[]}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('option', { name: 'Vendor name could not be loaded' })).toBeDisabled();
+  });
+
+  it('shows the active list name for a linked source vendor whose saved-name lookup failed', () => {
+    render(
+      <SourcedFromControl
+        isOffice
+        stockPath={{ available: true, path: 'batch' }}
+        available
+        canEdit
+        sourceVendorId="vendor-old"
+        vendors={[{ id: 'vendor-old', name: 'Old Supplier' }]}
+        savedSourceVendorIds={['vendor-old']}
+        resolvedSavedSourceVendorIds={[]}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('option', { name: 'Vendor name could not be loaded' })).toBeNull();
+    expect((screen.getByRole('combobox', { name: 'Sourced from' }) as HTMLSelectElement).value).toBe('vendor-old');
+    expect(screen.getByRole('option', { name: 'Old Supplier' })).toBeTruthy();
   });
 
   it('shows a reload note when the batch vendor list failed to load', () => {
@@ -196,7 +237,7 @@ describe('Job Detail office additions', () => {
         <RigCarrierSourceHint isOffice={false} label="(rig default)" />
         <ApplicationServiceBillingSummary
           isOffice={false}
-          billing={{ billsCustomer: true, outsideCompanyName: 'Spray Partner' }}
+          billing={{ billsCustomer: true, outsideVendorId: 'vendor-1', outsideCompanyName: 'Spray Partner' }}
         />
       </>,
     );

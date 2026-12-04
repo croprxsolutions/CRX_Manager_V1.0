@@ -1,9 +1,11 @@
 import type { ChangeEvent, JSX } from 'react';
 import type { LoaderWorksheet } from '../../lib/loaderWorksheet';
 import type { LoaderVesselOption } from '../../lib/loaderVesselOptions';
+import { RigCarrierSourceHint } from './JobDetailOfficeAdditions';
 
 interface LegacyLoaderWorksheetProps {
   carrierRateGpa: string;
+  carrierRateLabel: string | null;
   onCarrierRateChange: (value: string) => void;
   loaderVesselId: string;
   loaderVesselOptions: LoaderVesselOption[];
@@ -22,6 +24,7 @@ interface LegacyLoaderWorksheetProps {
 /** The original single-form loader worksheet, retained for new jobs and legacy jobs. */
 export function LegacyLoaderWorksheet({
   carrierRateGpa,
+  carrierRateLabel,
   onCarrierRateChange,
   loaderVesselId,
   loaderVesselOptions,
@@ -42,7 +45,10 @@ export function LegacyLoaderWorksheet({
     <>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
         <div>
-          <label className="block text-sm font-medium text-nav-dark mb-1">Carrier Rate (gal/acre)</label>
+          <label className="block text-sm font-medium text-nav-dark mb-1">
+            Carrier Rate (gal/acre)
+            <RigCarrierSourceHint isOffice label={carrierRateLabel} />
+          </label>
           <input
             type="number"
             value={carrierRateGpa}

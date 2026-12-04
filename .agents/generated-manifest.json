@@ -5,7 +5,6 @@
     "skills/agent-health/SKILL.md",
     "skills/agent-pair-review/SKILL.md",
     "skills/agent-pr-comment/SKILL.md",
-    "skills/architecture-weakness-audit/SKILL.md",
     "skills/audit/SKILL.md",
     "skills/backup-claude-memory/SKILL.md",
     "skills/backup-db/SKILL.md",
@@ -16,11 +15,9 @@
     "skills/codex-review/SKILL.md",
     "skills/codex-to-claude-handoff/SKILL.md",
     "skills/create-migration/SKILL.md",
-    "skills/deploy-check/SKILL.md",
     "skills/deploy-edge-function/SKILL.md",
     "skills/explain-migration/SKILL.md",
     "skills/fleet/SKILL.md",
-    "skills/foundation-ultra-review/SKILL.md",
     "skills/gauntlet-section/SKILL.md",
     "skills/graphify/SKILL.md",
     "skills/map-drift-audit/SKILL.md",
@@ -39,7 +36,6 @@
     "skills/screen-walkthrough/SKILL.md",
     "skills/ship/SKILL.md",
     "skills/spot-check-prod/SKILL.md",
-    "skills/status/SKILL.md",
-    "skills/update-docs/SKILL.md"
+    "skills/status/SKILL.md"
   ]
 }

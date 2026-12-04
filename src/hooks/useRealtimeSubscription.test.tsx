@@ -322,13 +322,11 @@ describe('useRealtimeNotifications', () => {
     );
   });
 
-  it('continues to notify the bell only on row changes', () => {
+  it('re-reads the bell after a lost connection and resubscribes after CLOSED', () => {
     vi.useFakeTimers();
     const onChange = vi.fn();
     renderHook(() => useRealtimeNotifications('user-abc', onChange));
     const status = mockSubscribe.mock.calls[0][0];
-    status('SUBSCRIBED');
-    status('CHANNEL_ERROR');
     status('SUBSCRIBED');
     expect(onChange).not.toHaveBeenCalled();
 
@@ -336,8 +334,9 @@ describe('useRealtimeNotifications', () => {
     expect(onChange).toHaveBeenCalledTimes(1);
     status('CLOSED');
     act(() => vi.advanceTimersByTime(1000));
-    expect(mockSubscribe).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(mockSubscribe).toHaveBeenCalledTimes(2);
+    mockSubscribe.mock.calls[1][0]('SUBSCRIBED');
+    expect(onChange).toHaveBeenCalledTimes(2);
   });
 });
 

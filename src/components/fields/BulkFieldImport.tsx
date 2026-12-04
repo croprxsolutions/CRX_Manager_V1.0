@@ -12,6 +12,7 @@ import Button from '../ui/Button';
 import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
 import { supabase, assertRpcResult, rpcAuthErrorMessage } from '../../lib/db';
+import { invalidateFieldsGeojsonCache } from '../../lib/fieldsGeojsonCache';
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { fetchAllRows } from '../../lib/pagedRead';
@@ -698,6 +699,7 @@ export default function BulkFieldImport({ open, onClose, onSuccess }: BulkFieldI
     // cases the warning is about: the operator would check a pre-import list, not find the
     // field, and re-import it — creating the duplicate this screen exists to prevent.
     if (success > 0 || created > 0 || unknownOutcome > 0) {
+      invalidateFieldsGeojsonCache();
       // Two different failure shapes, and the common one does NOT throw: the parent's refresh
       // handles its own RPC error and resolves false. Relying on a rejection alone would have
       // left the operator reading a stale list while being told to trust it — which is the

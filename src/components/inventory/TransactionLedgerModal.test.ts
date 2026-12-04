@@ -41,6 +41,11 @@ describe('signedQuantity', () => {
   it('returns the raw quantity for an unknown future type', () => {
     expect(signedQuantity(7, 'some_future_type')).toBe(7);
   });
+
+  it('shows field-load draws and credits by their location direction', () => {
+    expect(signedQuantity(12, 'field_load', 'Main Warehouse', null)).toBe(-12);
+    expect(signedQuantity(4, 'field_load', null, 'Main Warehouse')).toBe(4);
+  });
 });
 
 describe('summarizeInventoryPosition', () => {

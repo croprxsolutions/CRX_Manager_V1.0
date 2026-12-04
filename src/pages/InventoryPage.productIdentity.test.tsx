@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   toast: vi.fn(),
   update: vi.fn(),
+  updateEq: vi.fn(),
   logActivity: vi.fn(),
   positions: [] as unknown[],
   inventoryUpdateData: [] as unknown[],
@@ -120,9 +121,11 @@ function renderInventoryAt(entry: string) {
 
 function query(data: unknown) {
   const builder: Record<string, unknown> = {};
+  let updating = false;
   for (const method of ['select', 'eq', 'or', 'order', 'in', 'update', 'range']) {
     builder[method] = vi.fn((...args: unknown[]) => {
-      if (method === 'update') mocks.update(...args);
+      if (method === 'update') { mocks.update(...args); updating = true; }
+      if (method === 'eq' && updating) mocks.updateEq(...args);
       return builder;
     });
   }
@@ -480,18 +483,22 @@ describe('InventoryPage Product identity writers', () => {
 
   it('shows the threshold hint on virtual rows while keeping real-row number controls accessible', async () => {
     mocks.positions = [
-      inventoryPosition({ inventory_id: null, product_id: 'product-virtual', product_name: 'Virtual Product' }),
+      // The database returns a virtual row only for a product with no stock record and stock on order.
+      inventoryPosition({
+        inventory_id: null, product_id: 'product-virtual', product_name: 'Virtual Product',
+        quantity_available: 0, quantity_on_order: 20,
+      }),
       inventoryPosition({ inventory_id: 'inventory-real', product_id: 'product-real', product_name: 'Real Product' }),
     ];
     renderInventoryAt('/inventory');
 
     const table = await screen.findByRole('table');
     // Outside edit mode every reader still sees '-' and no hint.
-    expect(inventoryTableRow(table, 'Virtual Product').queryByText('No stock record yet. Use Add Inventory first.')).not.toBeInTheDocument();
+    expect(inventoryTableRow(table, 'Virtual Product').queryByText('No stock record yet. Set thresholds after the purchase order is received.')).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
 
     const virtualRow = inventoryTableRow(table, 'Virtual Product');
-    expect(virtualRow.getAllByText('No stock record yet. Use Add Inventory first.')).toHaveLength(1);
+    expect(virtualRow.getAllByText('No stock record yet. Set thresholds after the purchase order is received.')).toHaveLength(1);
     expect(virtualRow.queryByRole('spinbutton')).not.toBeInTheDocument();
 
     const realRow = inventoryTableRow(table, 'Real Product');
@@ -521,7 +528,7 @@ describe('InventoryPage Product identity writers', () => {
 
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
       'error',
-      'Nothing was saved. Some changes are for products without a stock record. Cancel, then use Add Inventory first.',
+      'Nothing was saved. Some changes are for products with no stock record yet. Cancel, then set thresholds after the purchase order is received.',
     ));
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.logActivity).not.toHaveBeenCalled();
@@ -554,6 +561,7 @@ describe('InventoryPage Product identity writers', () => {
       reorder_point: 6,
       min_stock_level: 0,
     }));
+    expect(mocks.updateEq).toHaveBeenCalledWith('id', 'inventory-real');
     expect(mocks.toast).toHaveBeenCalledWith('success', 'Updated 1 inventory item(s)');
     expect(mocks.logActivity).toHaveBeenCalledWith(expect.objectContaining({
       description: '1 inventory item(s) updated via inline edit',

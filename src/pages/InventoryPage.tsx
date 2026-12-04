@@ -1249,7 +1249,7 @@ export default function InventoryPage() {
   const handleBulkSave = async (changes: Map<string, Record<string, unknown>>) => {
     // #2955: rows without a stock record have nothing to update; refuse the whole batch before any write.
     if ([...changes.keys()].some((id) => id.startsWith('virtual-'))) {
-      const message = 'Nothing was saved. Some changes are for products without a stock record. Cancel, then use Add Inventory first.';
+      const message = 'Nothing was saved. Some changes are for products with no stock record yet. Cancel, then set thresholds after the purchase order is received.';
       toast('error', message);
       throw new Error(message);
     }
@@ -1291,7 +1291,7 @@ export default function InventoryPage() {
     if (row.id.startsWith('virtual-')) {
       // One hint per row: the reorder cell explains, the minimum cell stays empty.
       return field === 'reorder_point'
-        ? <span className="text-xs text-secondary">No stock record yet. Use Add Inventory first.</span>
+        ? <span className="text-xs text-secondary">No stock record yet. Set thresholds after the purchase order is received.</span>
         : null;
     }
     const value = getCellValue(field);
@@ -1303,6 +1303,8 @@ export default function InventoryPage() {
         min={0}
         step="1"
         onChange={(event) => {
+          // A half-typed or invalid number reads as ''; only a truly empty field means 0.
+          if (event.target.validity.badInput) return;
           const raw = event.target.value;
           // Both columns are NOT NULL DEFAULT 0; a cleared cell means 0, which the list shows as '-'.
           setCellValue(field, raw === '' ? 0 : parseFloat(raw));

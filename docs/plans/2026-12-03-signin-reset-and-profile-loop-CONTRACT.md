@@ -73,9 +73,19 @@ Recovery attempt (supersede item 1 where they differ):
 - 10, 11, 14 → browser proof with a real link and fresh sign-ins of both accounts.
 
 Profile reads and Sign out (supersede item 2 where they differ):
-- **Newest finished read wins.** Each `fetchProfile` call takes one sequence number for all its retries. A successful read applies only if no newer read (successful or failed) has already finished (Luna round 1); a thrown query counts as a failed try; a failure clears the profile only for a non-preserving read that is still the newest started. A same-user tab-focus re-check is not started while a full read is in flight (17, 18, 19, 21).
+- **Newest successful result wins; a failed full read fails closed.** Each `fetchProfile` call takes one sequence number for all its retries. A successful read applies only if no newer read has applied and no newer full read has failed (Luna r1, Sol r1); a failed silent refresh changes nothing, so an older successful read still applies; a thrown query counts as a failed try; a failure clears the profile only for a non-preserving read that is still the newest started. A same-user tab-focus re-check is not started while a full read is in flight (17, 18, 19, 21).
 - **Sign out and any identity change advance the sequence,** so every pending read is stale (20).
 - **Only the newest full read ends the global loader;** each profile request has an 8 s timeout (three tries, about 27 s worst case), so the loader cannot hang forever (19, 22).
 - **Try again keeps the current result on failure** (preserving read), so an inactive screen does not flip to "couldn't load" offline (23).
 - **Sign out always clears this device:** keep today's account-wide sign-out, and if it reports an error, also do a device-only sign-out (`scope: 'local'`), which removes the stored session without the network (15). This keeps today's account-wide behaviour when online, so no new decision (16).
 - 24–26 → browser proof: the inactive user's own read, Sign out during Try again then reload, reactivate then Try again.
+
+## Settled for Luna
+
+- Sign-out call that hangs leaves the stored session: pre-existing (staging awaited the same call), auth-js lock blocks a fallback; deferred as #3057.
+- Leaving the page does not abort a sent password update: refuted, the person's own submitted change for their own link; an abort cannot stop the server.
+- Local sign-out fallback itself failing: refuted, it fails only if browser storage throws; reported to Sentry.
+- A ready attempt has no expiry timer: refuted, the server rejects an expired token and the page shows "Link Expired" (fail-closed).
+- Waiting is capped at 15 s, so a very slow start shows "Link Expired" (Sol r1): accepted by design (Astra 5); fail-closed, the person requests a new link.
+- Sign out on the check screen navigates to Login when it finishes, even if the person opened Request New Link meanwhile (Sol r1): refuted, Sign out is the action they chose and finishes in about a second; at most a typed email is lost.
+- The password update has no app request ID (Sol r1): refuted, the direct token-bound call is required (no auth-js API takes an explicit token); failures are reported to Sentry.

@@ -93,17 +93,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const isCurrentUser = !signedOutLocallyRef.current && activeUserIdRef.current === userId;
       if (nextProfile !== undefined) {
         // Ignore a response that finished after sign-out, a different user took
-        // over the session, or a newer read already finished.
+        // over the session, or a newer read already applied.
         if (sequence <= lastAppliedSequenceRef.current || !isCurrentUser) return false;
         lastAppliedSequenceRef.current = sequence;
         setProfile((currentProfile) =>
           profilesMatch(currentProfile, nextProfile) ? currentProfile : nextProfile,
         );
         if (nextProfile) setUserContext(nextProfile.id, nextProfile.role ?? 'unknown');
-        return true;
+        return nextProfile !== null;
       }
-      // A finished newer read, even a failed one, makes every older read stale.
-      lastAppliedSequenceRef.current = Math.max(lastAppliedSequenceRef.current, sequence);
+      // A failed full read fails closed, so no older read may bring access back. A failed
+      // silent refresh changes nothing, so an older successful read may still apply.
+      if (!preserveExisting) lastAppliedSequenceRef.current = Math.max(lastAppliedSequenceRef.current, sequence);
       // Initial/auth-change failures must fail closed. A silent same-user refresh
       // keeps the existing profile so a brief network problem cannot erase forms.
       if (sequence === profileSequenceRef.current && !preserveExisting && isCurrentUser) setProfile(null);

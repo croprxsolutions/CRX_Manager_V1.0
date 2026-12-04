@@ -53,7 +53,10 @@ export async function updateRecoveryPassword(password: string): Promise<Recovery
   try {
     let sessionUserId: string | undefined;
     try {
-      const { data, error } = await supabase.auth.getSession();
+      const { data, error } = await Promise.race([
+        supabase.auth.getSession(),
+        new Promise<never>((_, reject) => { setTimeout(() => reject(new Error('session check timed out')), 5000); }),
+      ]);
       if (error) throw error;
       sessionUserId = data.session?.user.id;
     } catch {

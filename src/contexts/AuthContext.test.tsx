@@ -127,7 +127,7 @@ function mockProfileQuery(result: { data: unknown; error: unknown }) {
 // ── Tests ────────────────────────────────────────────────────────────────
 
 describe('AuthContext', () => {
-  it.each([true, false])('ignores an older read once a newer read finishes (newer succeeds: %s)', async (newerSucceeds) => {
+  it.each([true, false])('keeps the newest successful profile when newer read succeeds: %s', async (newerSucceeds) => {
     const session = makeSession();
     mockGetSession.mockResolvedValue({ data: { session }, error: null });
     mockProfileQuery({ data: makeProfile(), error: null });
@@ -142,7 +142,7 @@ describe('AuthContext', () => {
     act(() => triggerAuthChange('SIGNED_IN', session));
     await act(async () => triggerAuthChange('SIGNED_IN', session));
     await act(async () => resolveOlder({ data: makeProfile({ full_name: 'Older' }), error: null }));
-    expect(result.current.profile?.full_name).toBe(newerSucceeds ? 'Newer' : 'Test User');
+    expect(result.current.profile?.full_name).toBe(newerSucceeds ? 'Newer' : 'Older');
   });
   it('Try again reports failure without changing the screen, then applies a later success', async () => {
     const session = makeSession();
@@ -165,6 +165,15 @@ describe('AuthContext', () => {
     await act(async () => { ok = await result.current.reloadProfile(); });
     expect(ok).toBe(true);
     expect(result.current.profile?.is_active).toBe(true);
+  });
+  it('Try again reports failure when the profile row is missing', async () => {
+    mockGetSession.mockResolvedValue({ data: { session: makeSession() }, error: null });
+    mockProfileQuery({ data: null, error: null });
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let ok: boolean | undefined;
+    await act(async () => { ok = await result.current.reloadProfile(); });
+    expect(ok).toBe(false);
   });
   it('treats a thrown profile query as a failed read and still ends the loader', async () => {
     mockGetSession.mockResolvedValue({ data: { session: makeSession() }, error: null });

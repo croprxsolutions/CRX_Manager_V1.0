@@ -130,4 +130,16 @@ describe('recovery attempt', () => {
     auth.callback?.('PASSWORD_RECOVERY', session);
     expect(recovery.getSnapshot().state).toBe('ready');
   });
+  it('gives up on a stalled session check without sending', async () => {
+    vi.useFakeTimers();
+    const recovery = await load('#type=recovery&access_token=recovery-token');
+    auth.callback?.('PASSWORD_RECOVERY', session);
+    auth.getSession.mockReturnValueOnce(new Promise(() => {}));
+    const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+    const result = recovery.updateRecoveryPassword('password1');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await result).kind).toBe('rejected');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(recovery.getSnapshot().state).toBe('ready');
+  });
 });

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { receiptFileFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
+import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 
@@ -199,7 +199,7 @@ function recordOpusReceipt(headSha, model) {
   if (!String(model || "").startsWith("claude-opus-5-5")) return;
   try {
     const commonDir = path.resolve(ROOT, runGit(["rev-parse", "--git-common-dir"], ""));
-    recordReviewReceipt({ file: receiptFileFor(commonDir), kind: "opus", head: headSha, verdict: "clean", model });
+    recordReviewReceipt({ dir: receiptDirFor(commonDir), kind: "opus", head: headSha, verdict: "clean" });
   } catch (error) {
     process.stderr.write(`WARNING: review receipt not saved (${error.message}).\n`);
   }

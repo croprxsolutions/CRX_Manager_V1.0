@@ -617,8 +617,21 @@ export function pushTargetsCurrentHead(cmd, currentBranch) {
 // (pr-claim-lib.mjs). Best effort, never used to ALLOW anything: no refspec means
 // the current branch, and `HEAD` as a destination means the current branch.
 export function pushDestinationBranches(cmd, currentBranch) {
+  const refspecs = pushRefspecs(cmd);
+  if (refspecs == null) return [];
+  if (refspecs.length === 0) return currentBranch ? [String(currentBranch)] : [];
+  return refspecs
+    .map((refspec) => refspec.split(":").pop().replace(/^\+/, "").replace(/^refs\/heads\//i, ""))
+    .map((branch) => (branch === "HEAD" ? String(currentBranch || "") : branch))
+    // shortcut: a wildcard refspec (or push.default=matching) is not expanded, so those
+    // branches go unclaimed (fail open); expand via `git for-each-ref` if it is ever used.
+    .filter((branch) => branch && !branch.includes("*"));
+}
+
+// The refspecs after the remote, or null when this is not a push.
+function pushRefspecs(cmd) {
   const argsText = String(cmd || "").match(GIT_PUSH_RE)?.groups.args;
-  if (argsText == null) return [];
+  if (argsText == null) return null;
   const tokens = splitShellArgs(argsText);
   const positional = [];
   for (let i = 0; i < tokens.length; i += 1) {
@@ -629,14 +642,18 @@ export function pushDestinationBranches(cmd, currentBranch) {
     if (!token.includes("=") && PUSH_OPTS_WITH_VALUE.has(bare)) i += 1;
     else if (pushShortClusterTakesNextWord(token)) i += 1;
   }
-  const refspecs = positional.slice(1);
-  if (refspecs.length === 0) return currentBranch ? [String(currentBranch)] : [];
+  return positional.slice(1);
+}
+
+// The local refs this push sends, for the pre-push review warning. Best effort, never used to
+// ALLOW anything: no refspec means HEAD; a deletion (`:branch`) and a wildcard send no single commit.
+export function pushSourceRefs(cmd) {
+  const refspecs = pushRefspecs(cmd);
+  if (refspecs == null) return [];
+  if (refspecs.length === 0) return ["HEAD"];
   return refspecs
-    .map((refspec) => refspec.split(":").pop().replace(/^\+/, "").replace(/^refs\/heads\//i, ""))
-    .map((branch) => (branch === "HEAD" ? String(currentBranch || "") : branch))
-    // shortcut: a wildcard refspec (or push.default=matching) is not expanded, so those
-    // branches go unclaimed (fail open); expand via `git for-each-ref` if it is ever used.
-    .filter((branch) => branch && !branch.includes("*"));
+    .map((refspec) => (refspec.includes(":") ? refspec.slice(0, refspec.indexOf(":")) : refspec).replace(/^\+/, ""))
+    .filter((source) => source && !source.includes("*"));
 }
 
 function tokensPushCurrentHeadOnly(tokens, normalizedBranch) {

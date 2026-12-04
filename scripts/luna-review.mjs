@@ -37,7 +37,7 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { receiptFileFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
+import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -682,7 +682,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     if (run.outcome !== "void" && wholeBranch && !opts.terra && !codexDeps.spawn) {
       try {
         const commonDir = path.resolve(rootDir, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim());
-        recordReviewReceipt({ file: receiptFileFor(commonDir), kind: "luna", head: frozen.ref, verdict: run.outcome, model });
+        recordReviewReceipt({ dir: receiptDirFor(commonDir), kind: "luna", head: frozen.ref, verdict: run.outcome });
       } catch (error) {
         console.error(`[luna-review] WARNING: review receipt not saved (${error.message}).`);
       }

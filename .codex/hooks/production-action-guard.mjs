@@ -36,6 +36,7 @@ import {
   pullRequestReviewBlocked,
   pushContextIsAmbiguous,
   pushIsForced,
+  pushSourceRefs,
   pushUsesBulkMode,
   pullRequestChecksGreen as sharedPullRequestChecksGreen,
   reviewProofPathMentioned,
@@ -73,7 +74,7 @@ import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub }
 import { literalReadOnlySearch } from "../../.claude/hooks/read-only-search-lib.mjs";
 import { claimOrRefuse, claimsFileFor } from "../../.claude/hooks/pr-claim-lib.mjs";
 import { ownerAcceptedForPr, usesCarriedSkip } from "../../.claude/hooks/sol-accept-lib.mjs";
-import { missingPrePushReviews, prePushReviewWarning, receiptFileFor } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { missingPrePushReviews, prePushReviewWarning, receiptDirFor } from "../../.claude/hooks/review-receipt-lib.mjs";
 
 // Sol HIGH finding (2026-08-14, write-scope review): with the Supabase connector
 // write-enabled, ANY mutating Supabase tool Codex can reach is a route to
@@ -1600,7 +1601,7 @@ export function evaluateProductionAction({
       if (result.blocked) return result;
     }
     // Warn only (Mason, 2026-12-03 "A warn"): unbudgeted, so it can never cost a hard gate its time.
-    process.stderr.write(prePushReviewNotice({ repoDir: pushRepoDir, runGit }));
+    process.stderr.write(prePushReviewNotice({ segment, repoDir: pushRepoDir, runGit }));
   }
 
   const productionDeploy =
@@ -1636,14 +1637,15 @@ export function evaluateProductionAction({
   return { blocked: false };
 }
 
-// The Codex delivery policy's two pre-push reviews (ship.md): "" when both left a receipt for HEAD,
-// else a warning. Never blocks; any failure to read the state is itself only a warning.
-// shortcut: checks HEAD, so a push of another ref is checked against HEAD; parse the refspec if that matters.
-export function prePushReviewNotice({ repoDir, runGit = defaultRunGit }) {
+// The Codex delivery policy's two pre-push reviews (ship.md): "" when every commit this push sends
+// has both receipts, else a warning per commit. Never blocks; a failure to read the state only warns.
+export function prePushReviewNotice({ segment, repoDir, runGit = defaultRunGit }) {
   try {
-    const head = String(runGit(["rev-parse", "HEAD"], repoDir)).trim();
-    const commonDir = path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim());
-    return prePushReviewWarning(head, missingPrePushReviews({ file: receiptFileFor(commonDir), head }));
+    const dir = receiptDirFor(path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim()));
+    return pushSourceRefs(segment).map((ref) => {
+      const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir)).trim();
+      return prePushReviewWarning(head, missingPrePushReviews({ dir, head }));
+    }).join("");
   } catch (error) {
     return "CODEX PUSH WARNING: could not check the pre-push review receipts (" + (error?.message || error) + "). The push goes through.\n";
   }

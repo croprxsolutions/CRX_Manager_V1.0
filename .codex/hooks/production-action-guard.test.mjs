@@ -6,7 +6,8 @@ import { linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, un
 import path from "node:path";
 
 import { PROTECTED_HARNESS_FILES, canonicalizeGuardPath, evaluateProductionAction as evaluateProductionActionRaw, isClearlyReadOnlySql, nativePatchEnvelope, parseNativePatch, prePushReviewNotice, realPathThroughLinks, repositoryWorktreeRoots, pullRequestChecksGreen } from "./production-action-guard.mjs";
-import { missingPrePushReviews, receiptFileFor, recordReviewReceipt } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { missingPrePushReviews, receiptDirFor, recordReviewReceipt } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { pushSourceRefs } from "../../.claude/hooks/codex-push-lib.mjs";
 import { renderSweepQuery } from "../../.claude/hooks/live-testdata-lib.mjs";
 import { buildSweepQuery } from "../../scripts/db-invariant-sweeps/allowlist-match.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
@@ -4341,30 +4342,37 @@ try {
   console.log(`TRANSCRIPT ALLOW (valid wrapper-shaped proof): exit=${allowedProcess.status} stdout=${JSON.stringify(allowedProcess.stdout)}`);
   // Codex pre-push reviews: receipts per head; a missing one only WARNS (Mason, 2026-12-03 "A warn").
   {
-    const dir = tempDir("review-receipts-");
-    tempRoots.push(dir);
-    const file = receiptFileFor(dir);
+    const commonDir = tempDir("review-receipts-");
+    tempRoots.push(commonDir);
+    const dir = receiptDirFor(commonDir);
     const head = "a".repeat(40);
     const other = "b".repeat(40);
-    const fakeGit = (args) => (args[1] === "HEAD" ? `${head}\n` : `${dir}\n`);
-    assert.deepEqual(missingPrePushReviews({ file, head }), ["Luna xhigh", "Opus 5.5 (clean)"], "no receipts: both missing");
-    assert.match(prePushReviewNotice({ repoDir: dir, runGit: fakeGit }), /^CODEX PUSH WARNING: no record that Luna xhigh or Opus 5\.5 \(clean\) reviewed aaaaaaaaaaaa .*The push goes through/s);
-    recordReviewReceipt({ file, kind: "luna", head, verdict: "findings", model: "gpt-6-luna" });
-    assert.deepEqual(missingPrePushReviews({ file, head }), ["Opus 5.5 (clean)"], "Luna with findings still counts as run");
-    recordReviewReceipt({ file, kind: "opus", head: other, verdict: "clean", model: "claude-opus-5-5" });
-    assert.deepEqual(missingPrePushReviews({ file, head }), ["Opus 5.5 (clean)"], "a clean Opus on another head does not count");
-    recordReviewReceipt({ file, kind: "opus", head: head.toUpperCase(), verdict: "clean", model: "claude-opus-5-5" });
-    assert.deepEqual(missingPrePushReviews({ file, head }), [], "both receipts on the head");
-    assert.equal(prePushReviewNotice({ repoDir: dir, runGit: fakeGit }), "", "both reviews: no warning");
-    assert.throws(() => recordReviewReceipt({ file, kind: "sol", head, verdict: "clean" }), /unknown review kind/);
-    assert.throws(() => recordReviewReceipt({ file, kind: "luna", head: "abc", verdict: "clean" }), /40-character head/);
-    writeFileSync(file, "{not json");
-    assert.equal(missingPrePushReviews({ file, head }).length, 2, "a damaged file counts as missing");
-    recordReviewReceipt({ file, kind: "luna", head, verdict: "clean", model: "gpt-6-luna" });
-    assert.deepEqual(missingPrePushReviews({ file, head }), ["Opus 5.5 (clean)"], "a damaged file is replaced on the next write");
-    for (let i = 0; i < 205; i += 1) recordReviewReceipt({ file, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
-    assert.equal(Object.keys(JSON.parse(readFileSync(file, "utf8"))).length, 200, "only the newest 200 heads are kept");
-    const broken = prePushReviewNotice({ repoDir: dir, runGit: () => { throw new Error("git missing"); } });
+    const refs = { "HEAD^{commit}": head, "feature^{commit}": head, "other-branch^{commit}": other };
+    const fakeGit = (args) => (args.includes("--git-common-dir") ? `${commonDir}\n` : `${refs[args.at(-1)]}\n`);
+    const notice = (segment) => prePushReviewNotice({ segment, repoDir: commonDir, runGit: fakeGit });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh", "Opus 5.5 (clean)"], "no receipts: both missing");
+    assert.match(notice("git push origin feature"), /^CODEX PUSH WARNING: no record that Luna xhigh or Opus 5\.5 \(clean\) reviewed aaaaaaaaaaaa .*The push goes through/s);
+    recordReviewReceipt({ dir, kind: "luna", head, verdict: "findings" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "Luna with findings still counts as run");
+    recordReviewReceipt({ dir, kind: "opus", head: other, verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a clean Opus on another head does not count");
+    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "findings" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a non-clean Opus does not count");
+    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), [], "both receipts on the head");
+    assert.equal(notice("git push origin feature"), "", "both reviews: no warning");
+    assert.equal(notice("git push"), "", "no refspec pushes HEAD");
+    // The pushed ref is checked, not HEAD (Luna MED on this change).
+    assert.match(notice("git push origin other-branch:feature"), /Luna xhigh reviewed bbbbbbbbbbbb/, "an unreviewed pushed ref warns even when HEAD is reviewed");
+    assert.match(notice("git push origin feature +other-branch:x"), /^CODEX PUSH WARNING: [^\n]*bbbbbbbbbbbb[^\n]*\n$/, "only the unreviewed ref of two warns");
+    assert.equal(notice("git push origin :old-branch"), "", "a deletion sends no commit");
+    assert.deepEqual(pushSourceRefs("git push -u origin HEAD:feature"), ["HEAD"]);
+    assert.deepEqual(pushSourceRefs("git -C ../x push --force-with-lease=a:b origin refs/heads/a:b c"), ["refs/heads/a", "c"]);
+    assert.throws(() => recordReviewReceipt({ dir, kind: "sol", head, verdict: "clean" }), /unknown review kind/);
+    assert.throws(() => recordReviewReceipt({ dir, kind: "luna", head: "abc", verdict: "clean" }), /40-character head/);
+    for (let i = 0; i < 405; i += 1) recordReviewReceipt({ dir, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
+    assert.equal(readdirSync(dir).length, 400, "only the newest 400 receipts are kept");
+    const broken = prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: () => { throw new Error("git missing"); } });
     assert.match(broken, /^CODEX PUSH WARNING: could not check .*git missing.*The push goes through\.\n$/s, "a failure only warns");
   }
   console.log("OK - production action guard checks passed.");

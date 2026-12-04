@@ -44,7 +44,8 @@ const monthName = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US
 /** The server's plain refusals (no Sentry report): role, closed month, bad input, unknown customer. */
 const EXPECTED_REFUSAL = /INSUFFICIENT_ROLE|closed|INVALID_AMOUNT|AS_OF_IN_FUTURE|BAD_VALUE|CUSTOMER_NOT_FOUND/i;
 /** "Nothing was saved. …": the banner at the top of the dialog (design B5). */
-function refusalText(error: { message?: string }, asOf: string): string {
+function refusalText(error: { message?: string }, asOf: string, expected: boolean): string {
+  if (!expected) return `This may or may not have saved (${sanitizeError(error)}). Press the button again to finish it; a changed amount or date is refused until you close this.`;
   return /closed/i.test(error.message ?? '')
     ? `Nothing was saved. ${monthName(asOf)} was closed on Month-End while this was open. Reopen ${monthName(asOf)} there, or record it in the next open month.`
     : `Nothing was saved. ${sanitizeError(error)}`;
@@ -90,23 +91,31 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   // One key per exact entry: a double click or a resend after a lost reply replays it; any change is a new entry.
   const intent = JSON.stringify([customerId, kind, amountCents, asOf, dueSent, note.trim()]);
   const key = useIdempotencyKey('record_opening_balance', profile?.id || '', intent);
+  // A send whose outcome is unknown (no reply, or an unexpected error) may have saved: until the dialog closes, every
+  // resend uses that same key, so an edited resend is refused as changed details instead of recording twice.
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
 
-  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); };
+  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); setPendingKey(null); };
   const close = () => { if (saving) return; reset(); onClose(); };
 
   const record = async () => {
     setTried(true);
     if (errorCount || amountCents === null || !asOf) return;
     setRefused(null);
+    const sentKey = pendingKey ?? key.getKey();
+    setPendingKey(sentKey);
     const result = await runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('record_opening_balance', {
           p_customer_id: customerId, p_kind: kind, p_amount_cents: amountCents, p_as_of: asOf,
-          p_due_date: dueSent ?? undefined, p_note: note.trim() || undefined, p_idempotency_key: key.getKey(),
+          p_due_date: dueSent ?? undefined, p_note: note.trim() || undefined, p_idempotency_key: sentKey,
         });
         if (error) {
-          setRefused(refusalText(error, asOf));
-          if (!EXPECTED_REFUSAL.test(error.message ?? '')) {
+          const expected = EXPECTED_REFUSAL.test(error.message ?? '');
+          setRefused(refusalText(error, asOf, expected));
+          // A plain refusal saved nothing: the next try may use a fresh key.
+          if (expected) setPendingKey(null);
+          else {
             Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
           }
           throw new CriticalActionHandledError('refused');
@@ -159,9 +168,11 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
               {' '}Add another only for a missing amount. A wrong one is fixed on its invoice.</span>
           </p>
         )}
+        <fieldset disabled={saving} className="m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0">
         <OpeningFields kind={kind} setKind={setKind} amount={amount} setAmount={setAmount} asOf={asOf} setAsOf={setAsOf}
           due={due} setDue={setDue} dueSent={dueSent} note={note} setNote={setNote} err={err} closed={closed} today={today}
           earlier={earlier} preview={previewText(kind, farmName, amountCents)} />
+        </fieldset>
       </div>
     </Modal>
   );

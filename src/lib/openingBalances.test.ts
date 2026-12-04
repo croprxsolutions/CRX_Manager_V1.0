@@ -15,6 +15,7 @@ describe('M14 opening balance rules', () => {
       asOf: "Can't be after today.",
     });
     expect(openingErrors({ amountCents: 80000, asOf: today, today, closed })).toEqual({});
+    expect(openingErrors({ amountCents: 80000, asOf: '0026-12-14', today, closed }).asOf).toBe('Check the year: dates before 01/01/2000 are not accepted.');
   });
 
   it('says how far past due an old due date is', () => {

@@ -13,8 +13,9 @@
 --      credit: one prepay credit, source_type and payment_method 'opening_balance', label "Opening balance", dated on
 --        its as-of day; customers.prepay_balance_cents rises by the amount.
 --      Either way one financial_audit_log row 'opening_balance_recorded' (credit_ids for a credit, invoice_id for owed).
---   3. Guard trigger: an opening-balance invoice is only created by (2); it never changes type, never goes back to
---      draft or unposted (unpost refused), and its lines never change once posted. Payments, prepay, write-off and
+--   3. Guard triggers: an opening-balance invoice is only created by (2); it never changes type, never goes back to
+--      draft or unposted (unpost refused), and its amount and lines never change once posted. An opening credit's
+--      amount can't be edited (deleting an unused one still works). Payments, prepay, write-off and
 --      void (open month) work as on any invoice.
 --   4. Re-emits (pinned bodies, md5 below): _month_close_figures_20270208 (invoices.* and close_receipt.* skip the type;
 --      new figure opening_balances {owed_count, owed_cents, credit_count, credit_cents}); _get_bottom_line_pnl_cost_impl_20261019
@@ -93,8 +94,9 @@ BEGIN
   IF (OLD.invoice_type = 'opening_balance') IS DISTINCT FROM (NEW.invoice_type = 'opening_balance') THEN
     RAISE EXCEPTION 'OPENING_BALANCE_TYPE_LOCKED: an invoice cannot become, or stop being, an opening balance';
   END IF;
+  -- Posted (or later): never back to draft or unposted, and its amount is the one entered.
   IF OLD.invoice_type = 'opening_balance' AND OLD.status NOT IN ('draft', 'unposted')
-     AND NEW.status IN ('draft', 'unposted') THEN
+     AND (NEW.status IN ('draft', 'unposted') OR NEW.total_amount_cents IS DISTINCT FROM OLD.total_amount_cents) THEN
     RAISE EXCEPTION 'OPENING_BALANCE_LOCKED: an opening balance can''t be unposted or edited. Too high? Write off the extra. Too low? Add the missing part as another opening balance.';
   END IF;
   RETURN NEW;
@@ -103,7 +105,7 @@ $function$;
 ALTER FUNCTION public._guard_opening_balance_invoice_20270416() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._guard_opening_balance_invoice_20270416() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER guard_opening_balance_invoice
-  BEFORE INSERT OR UPDATE OF invoice_type, status ON public.invoices
+  BEFORE INSERT OR UPDATE OF invoice_type, status, total_amount_cents ON public.invoices
   FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_invoice_20270416();
 
 CREATE FUNCTION public._guard_opening_balance_lines_20270416()
@@ -112,7 +114,9 @@ CREATE FUNCTION public._guard_opening_balance_lines_20270416()
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
-  -- Any line write touching a posted (or later) opening-balance invoice, before or after the change.
+  -- Any line write touching a posted (or later) opening-balance invoice, before or after the change; an update that
+  -- changes nothing but updated_at is let through.
+  IF TG_OP = 'UPDATE' AND (to_jsonb(NEW) - 'updated_at') = (to_jsonb(OLD) - 'updated_at') THEN RETURN NEW; END IF;
   IF EXISTS (SELECT 1 FROM public.invoices i
               WHERE i.id IN (CASE WHEN TG_OP <> 'INSERT' THEN OLD.invoice_id END, CASE WHEN TG_OP <> 'DELETE' THEN NEW.invoice_id END)
                 AND i.invoice_type = 'opening_balance' AND i.status NOT IN ('draft', 'unposted')) THEN
@@ -124,9 +128,32 @@ $function$;
 ALTER FUNCTION public._guard_opening_balance_lines_20270416() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._guard_opening_balance_lines_20270416() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER guard_opening_balance_lines
-  BEFORE INSERT OR DELETE OR UPDATE OF invoice_id, description, quantity, unit_price_cents, extended_cents, cost_cents, charge_type, product_id
-  ON public.invoice_items
+  BEFORE INSERT OR DELETE OR UPDATE ON public.invoice_items
   FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_lines_20270416();
+
+-- An opening credit's amount is the one entered, as the owed side's is: no edit up or down. Deleting an unused one
+-- (delete_prepay_credit zeroes it) stays allowed; too low is fixed by another opening balance.
+CREATE FUNCTION public._guard_opening_balance_credit_20270416()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+  IF (OLD.source_type = 'opening_balance') IS DISTINCT FROM (NEW.source_type = 'opening_balance') THEN
+    RAISE EXCEPTION 'OPENING_BALANCE_TYPE_LOCKED: a prepay credit cannot become, or stop being, an opening balance';
+  END IF;
+  IF OLD.source_type = 'opening_balance' AND NEW.original_amount_cents IS DISTINCT FROM OLD.original_amount_cents
+     AND NOT (NEW.original_amount_cents = 0 AND OLD.balance_cents = OLD.original_amount_cents) THEN
+    RAISE EXCEPTION 'OPENING_BALANCE_LOCKED: an opening credit''s amount can''t be edited. Too high and unused? Delete it and enter it again. Too low? Add the missing part as another opening balance.';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+ALTER FUNCTION public._guard_opening_balance_credit_20270416() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._guard_opening_balance_credit_20270416() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER guard_opening_balance_credit
+  BEFORE UPDATE OF original_amount_cents, source_type ON public.prepay_credits
+  FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_credit_20270416();
 
 -- 3. The writer -----------------------------------------------------------------------------------------------------------
 CREATE FUNCTION public.record_opening_balance(
@@ -182,6 +209,9 @@ BEGIN
   END IF;
   IF p_amount_cents > 100000000000 THEN RAISE EXCEPTION 'INVALID_AMOUNT: the amount is too large'; END IF;
   IF p_as_of IS NULL OR NOT isfinite(p_as_of) THEN RAISE EXCEPTION 'BAD_VALUE: the as-of date must be a real date'; END IF;
+  IF p_as_of < DATE '2000-01-01' OR (p_due_date IS NOT NULL AND p_due_date < DATE '2000-01-01') THEN
+    RAISE EXCEPTION 'BAD_VALUE: dates before 01/01/2000 are not accepted';
+  END IF;
   IF p_as_of > v_today THEN
     RAISE EXCEPTION 'AS_OF_IN_FUTURE: as-of date % is after today (%) in Central time', p_as_of, v_today;
   END IF;

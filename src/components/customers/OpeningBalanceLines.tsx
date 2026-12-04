@@ -11,7 +11,7 @@ export default function OpeningBalanceLines({ items, names, isAdmin }: { items: 
   return (
     <ul className="mt-3 flex flex-col gap-1.5 border-t border-gray-100 pt-3">
       {items.map((o) => (
-        <li key={`${o.kind}-${o.invoiceId ?? o.day}-${o.cents}`} className="flex items-start gap-2 text-sm text-nav-dark">
+        <li key={o.invoiceId ?? o.creditId} className="flex items-start gap-2 text-sm text-nav-dark">
           <FileClock className="mt-0.5 h-4 w-4 shrink-0 text-secondary" aria-hidden="true" />
           <span className="min-w-0">
             {openingLineText(o, isAdmin && o.createdBy ? names.get(o.createdBy) || null : null)}

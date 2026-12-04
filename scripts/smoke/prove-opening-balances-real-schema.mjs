@@ -26,8 +26,10 @@
  *  13) No commission, no tax line, no discount, no early-pay: one charge line, tax $0, no discount date.
  *  14) Every month's Month-End figures (less the new figure) and P&L are identical before and after the apply.
  *  15) As-of aging the day before the as-of date: not on it, no "unavailable" flag; on the entry day: on it.
- *  16) An unused opening credit is deleted; a refund paid outside CRX draws from one; the balance check stays clean.
- *  17) Guards: a line edit, a direct insert of the type and a type change are refused; bad inputs are refused.
+ *  16) An opening credit's amount can't be edited; an unused one is deleted; a refund paid outside CRX draws from one;
+ *      the balance check stays clean.
+ *  17) Guards: a line edit (any column, notes too), a total change, a direct insert of the type and a type change are
+ *      refused; bad inputs are refused.
  *
  * Run: node scripts/smoke/prove-opening-balances-real-schema.mjs   (needs Docker)
  * Prints M14_OPENING_BALANCES_PROOF_PASS; otherwise lists each failing case and exits 1.
@@ -217,25 +219,31 @@ const CASES = [
     'absent|800.00:-'],
   ['16 delete an unused opening credit; refund outside CRX from one; balance check clean', ADMIN, `
     ${ob(C.c8, 'credit', 15000, NOV)}
+    ${refuse(`r2 := public.edit_prepay_credit((r ->> 'prepay_credit_id')::uuid, 900000, NULL, NULL, NULL, NULL, 'm14-c16-edit');`)} f0 := t;
     ${asUser(`r2 := public.delete_prepay_credit((r ->> 'prepay_credit_id')::uuid, 'entered twice', '${ADMIN}', 'm14-c16-del');`)}
     ${ob(C.c8, 'credit', 20000, NOV)}
     ${asUser(`r3 := public.record_outside_refund('${C.c8}', 5000, ${TODAY}, 'QB check 1042', 'closing account', NULL, '${ADMIN}', 'm14-c16-refund');`)}
     ${asUser(`t := (SELECT (x ->> 'ok') FROM jsonb_array_elements(public.get_prepay_balance_check('${C.c8}')) x);`)}
-    v := concat_ws('|', (SELECT prepay_balance_cents FROM public.customers WHERE id = '${C.c8}'), t);`,
-    '15000|true'],
+    v := concat_ws('|', (SELECT prepay_balance_cents FROM public.customers WHERE id = '${C.c8}'), t, f0 ~ 'OPENING_BALANCE_LOCKED');`,
+    '15000|true|true'],
   ['17 guards: line edit, direct insert, type change and bad inputs refused', ADMIN, `
     ${ob(C.c1, 'owed', 80000, NOV)}
     BEGIN UPDATE public.invoice_items SET extended_cents = 1 WHERE invoice_id = (r ->> 'invoice_id')::uuid; f0 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f0 := SQLERRM; END;
     BEGIN INSERT INTO public.invoices (customer_id, invoice_type, status, invoice_date, created_by) VALUES ('${C.c1}', 'opening_balance', 'draft', ${TODAY}, '${ADMIN}'); f1 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f1 := SQLERRM; END;
     BEGIN UPDATE public.invoices SET invoice_type = 'misc_charge' WHERE id = (r ->> 'invoice_id')::uuid; f2 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f2 := SQLERRM; END;
-    v := concat_ws('|', f0 ~ 'OPENING_BALANCE_LOCKED', f1 ~ 'OPENING_BALANCE_RECORD_ONLY', f2 ~ 'OPENING_BALANCE_TYPE_LOCKED');
+    BEGIN UPDATE public.invoices SET total_amount_cents = 800000 WHERE id = (r ->> 'invoice_id')::uuid; t2 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t2 := SQLERRM; END;
+    BEGIN UPDATE public.invoice_items SET notes = 'edited' WHERE invoice_id = (r ->> 'invoice_id')::uuid; t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
+    v := concat_ws('|', f0 ~ 'OPENING_BALANCE_LOCKED', f1 ~ 'OPENING_BALANCE_RECORD_ONLY', f2 ~ 'OPENING_BALANCE_TYPE_LOCKED',
+      t2 ~ 'OPENING_BALANCE_LOCKED', t ~ 'OPENING_BALANCE_LOCKED');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 0, ${TODAY}, NULL, NULL, 'm14-c17-zero');`)} v := v || '|' || (t ~ 'INVALID_AMOUNT');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'gift', 100, ${TODAY}, NULL, NULL, 'm14-c17-kind');`)} v := v || '|' || (t ~ 'BAD_VALUE');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 100, ${TODAY} + 1, NULL, NULL, 'm14-c17-future');`)} v := v || '|' || (t ~ 'AS_OF_IN_FUTURE');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'credit', 100, ${TODAY}, ${TODAY}, NULL, 'm14-c17-due');`)} v := v || '|' || (t ~ 'BAD_VALUE');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 100, ${TODAY}, NULL, NULL, NULL);`)} v := v || '|' || (t ~ 'IDEMPOTENCY_KEY_REQUIRED');
+    ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 100, DATE '0026-11-10', NULL, NULL, 'm14-c17-old');`)} v := v || '|' || (t ~ 'BAD_VALUE');
+    ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 100, ${TODAY}, DATE '1999-12-31', NULL, 'm14-c17-olddue');`)} v := v || '|' || (t ~ 'BAD_VALUE');
     ${refuse(`r2 := public.record_opening_balance('${id('ff')}', 'owed', 100, ${TODAY}, NULL, NULL, 'm14-c17-nocust');`)} v := v || '|' || (t ~ 'CUSTOMER_NOT_FOUND');`,
-    'true|true|true|true|true|true|true|true|true'],
+    'true|true|true|true|true|true|true|true|true|true|true|true|true'],
 ];
 
 function runCases(stage) {

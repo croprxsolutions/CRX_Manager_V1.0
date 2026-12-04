@@ -13,6 +13,8 @@ DROP TRIGGER guard_opening_balance_invoice ON public.invoices;
 DROP TRIGGER guard_opening_balance_lines ON public.invoice_items;
 DROP FUNCTION public._guard_opening_balance_invoice_20270416();
 DROP FUNCTION public._guard_opening_balance_lines_20270416();
+DROP TRIGGER guard_opening_balance_credit ON public.prepay_credits;
+DROP FUNCTION public._guard_opening_balance_credit_20270416();
 ALTER TABLE public.invoices DROP CONSTRAINT invoices_invoice_type_check;
 ALTER TABLE public.invoices ADD CONSTRAINT invoices_invoice_type_check
   CHECK (invoice_type = ANY (ARRAY['chemical_sale'::text, 'field_application'::text, 'misc_charge'::text, 'credit_memo'::text]));

@@ -22,6 +22,7 @@ export interface OpeningBalance {
   createdBy: string | null;
   invoiceId?: string;
   invoiceNumber?: string;
+  creditId?: string;
 }
 
 const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
@@ -35,6 +36,7 @@ export function openingErrors(i: { amountCents: number | null; asOf: string | nu
   if (i.amountCents === null) e.amount = 'Enter an amount with no more than two decimal places.';
   else if (i.amountCents <= 0) e.amount = 'Enter an amount above $0.00.';
   if (!i.asOf) e.asOf = 'Pick the as-of date.';
+  else if (i.asOf < '2000-01-01') e.asOf = 'Check the year: dates before 01/01/2000 are not accepted.';
   else if (i.asOf > i.today) e.asOf = "Can't be after today.";
   else if (isInClosedMonth(i.asOf, i.closed)) e.asOf = `${monthName(i.asOf)} is closed. Use ${openWindowText(i.closed, i.today)}.`;
   return e;
@@ -89,7 +91,7 @@ export async function loadOpeningBalances(customerId: string): Promise<OpeningBa
   if (credits.error) throw new Error(credits.error.message);
   return [
     ...(invoices.data ?? []).map((i): OpeningBalance => ({ kind: 'owed', cents: Number(i.total_amount_cents), day: i.invoice_date, createdBy: i.created_by, invoiceId: i.id, invoiceNumber: i.invoice_number })),
-    ...(credits.data ?? []).map((c): OpeningBalance => ({ kind: 'credit', cents: Number(c.original_amount_cents), day: businessDay(c.created_at), createdBy: c.created_by })),
+    ...(credits.data ?? []).map((c): OpeningBalance => ({ kind: 'credit', cents: Number(c.original_amount_cents), day: businessDay(c.created_at), createdBy: c.created_by, creditId: c.id })),
   ].sort((a, b) => b.day.localeCompare(a.day));
 }
 

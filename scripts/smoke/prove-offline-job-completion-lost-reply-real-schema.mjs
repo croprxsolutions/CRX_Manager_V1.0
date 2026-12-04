@@ -9,7 +9,7 @@ const reverse = readFileSync(path.join(ROOT, 'scripts/smoke/offline-job-completi
 const sig = 'public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)';
 const md5 = `SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid=to_regprocedure('${sig}');`;
 const base = 'c7fa56e9569fb03b41f7610160ea8815';
-const changed = '140bdde098acf0e96636dfd6a82ef913';
+const changed = '6459f1fc5389f2685fa1a675f6026248';
 const run = (sql, extra=[]) => docker(['exec','-i',NAME,'psql','-U','postgres','-d','postgres','-X','-q','-v','ON_ERROR_STOP=1',...extra], {input:sql,allowFailure:true});
 const customer = id('d1'), field = id('d2'), product = id('d3');
 const job = (n) => id((0xe0+n).toString(16));
@@ -61,9 +61,16 @@ let deliveryBefore;
 try {
  buildContainer({stopBefore:file,cpuLimit:0.5}); seed();
  assert.equal(scalar(md5),base);
+ const readState = (j) => scalar(`SELECT jsonb_build_object('status',(SELECT status FROM public.jobs WHERE id='${j}'),
+   'applications',(SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${j}'),
+   'stock',(SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM public.inventory i WHERE product_id='${product}'),
+   'loads',(SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.field_loads l JOIN public.field_load_jobs lj ON lj.load_id=l.id WHERE lj.job_id='${j}'),
+   'load_links',(SELECT jsonb_agg(to_jsonb(lj) ORDER BY lj.load_id) FROM public.field_load_jobs lj WHERE lj.job_id='${j}'))::text;`);
  const oldSnapshot=snap(job(0));
  const onlineResult=attempt(USERS.applicator, `${asUser(callComplete(job(0),key(0),FIELD_PAYLOAD()))} v:=r::text;`,{commit:true});
  assert.match(onlineResult,/^ok\|.*"success"\s*:\s*true/);
+ // Business state right after the online commit: every later stage/process call must leave it unchanged.
+ const stateOnline=readState(job(0));
  const before=attempt(USERS.applicator, `${asUser(callStage(job(0),key(0),action(0),oldSnapshot,FIELD_PAYLOAD()))} v:=r::text;`);
  assert.match(before,/"status"\s*:\s*"needs_review"/); assert.match(before,/TARGET_STATE_CONFLICT/); console.log('BEFORE review observed:',before);
  deliveryBefore=deliveryOutcome('d4','d5','d6','d7',11); console.log('delivery outcome on the base body:',JSON.stringify(deliveryBefore));
@@ -78,11 +85,6 @@ try {
  assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${job(0)}';`),'1');
  assert.equal(scalar(`SELECT status FROM public.jobs WHERE id='${job(0)}';`),'completed');
  const parse = (s) => { assert.ok(s.startsWith('ok|'), s); return JSON.parse(s.slice(3)); };
- const readState = (j) => scalar(`SELECT jsonb_build_object('status',(SELECT status FROM public.jobs WHERE id='${j}'),
-   'applications',(SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${j}'),
-   'stock',(SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM public.inventory i WHERE product_id='${product}'),
-   'loads',(SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.field_loads l JOIN public.field_load_jobs lj ON lj.load_id=l.id WHERE lj.job_id='${j}'),
-   'load_links',(SELECT jsonb_agg(to_jsonb(lj) ORDER BY lj.load_id) FROM public.field_load_jobs lj WHERE lj.job_id='${j}'))::text;`);
  const stage = (actor,j,k,a,snapshot,payload) => parse(attempt(actor, `${asUser(callStage(j,k,a,snapshot,payload))} v:=r::text;`, {commit:true}));
  const complete = (n) => {
    const snapshot = snap(job(n));
@@ -103,7 +105,7 @@ try {
  assert.deepEqual(acknowledged.result,JSON.parse(onlineResult.slice(3)));
  assert.equal(acknowledged.attempt_count,0); assert.equal(acknowledged.last_attempt_at,null);
  assert.deepEqual(acknowledged.result,JSON.parse(scalar(`SELECT result::text FROM public.idempotency_keys WHERE idempotency_key='${key(0)}';`)));
- const state0=readState(job(0));
+ const state0=stateOnline; assert.equal(readState(job(0)),state0);
  const replay=stage(USERS.applicator,job(0),key(0),action(0),oldSnapshot,FIELD_PAYLOAD());
  assert.deepEqual(replay,JSON.parse(after.slice(3)));
  const processed=parse(attempt(USERS.applicator,`${asUser(`r:=public.process_offline_action('${action(0)}','${key(0)}');`)} v:=r::text;`,{commit:true}));
@@ -145,9 +147,9 @@ try {
  async function race(n,commit) {
    const before=snap(job(n)); const app=`lostreply${n}`;
    const child=spawn('docker',['exec','-i','-e',`PGAPPNAME=${app}`,NAME,'psql','-U','postgres','-d','postgres','-X','-q','-v','ON_ERROR_STOP=1'],{stdio:['pipe','pipe','pipe']});
-   let err=''; child.stderr.on('data', b => {err+=b;});
+   let err='', out=''; child.stderr.on('data', b => {err+=b;}); child.stdout.on('data', b => {out+=b;});
    const done=new Promise((resolve,reject)=>{child.on('error',reject); child.on('close',resolve);});
-   child.stdin.end(`BEGIN; ${claims(USERS.applicator)} SET LOCAL ROLE authenticated; SELECT public.complete_job('${job(n)}','{}'::jsonb,'${USERS.applicator}','${key(n)}'); RESET ROLE; SELECT pg_sleep(8); ${commit?'COMMIT':'ROLLBACK'};`);
+   child.stdin.end(`BEGIN; ${claims(USERS.applicator)} SET LOCAL ROLE authenticated; SELECT public.complete_job('${job(n)}','{}'::jsonb,'${USERS.applicator}','${key(n)}'); RESET ROLE; SELECT pg_sleep(8); SELECT 'ENDS_AT|'||clock_timestamp(); ${commit?'COMMIT':'ROLLBACK'};`);
    let waiting=false;
    for(let i=0;i<60;i++) { await new Promise(r=>setTimeout(r,100));
      if(scalar(`SELECT count(*) FROM pg_stat_activity WHERE application_name='${app}' AND wait_event='PgSleep';`)==='1') {waiting=true;break;}
@@ -156,10 +158,30 @@ try {
    const start=Date.now(); const result=stage(USERS.applicator,job(n),key(n),action(n),before); const elapsed=Date.now()-start;
    assert.ok(elapsed>2000,`stage failed to wait for writer: ${elapsed} ms`);
    assert.equal(await done,0,err); assert.equal(result.status,commit?'succeeded':'received');
+   // The stage transaction began (created_at = its now()) before the writer ended, so it could only see the outcome by waiting on the key lock.
+   const endsAt=(out.match(/ENDS_AT\|(.+)/)||[])[1]; assert.ok(endsAt,`writer end time missing: ${out}`);
+   assert.equal(scalar(`SELECT (created_at < '${endsAt.trim()}'::timestamptz)::text FROM public.offline_action_receipts WHERE client_action_id='${action(n)}';`),'true');
    assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${job(n)}';`),commit?'1':'0');
    assert.equal(assertReceipt(action(n),USERS.applicator,commit?'succeeded':'received',null).attempt_count,0);
  }
  await race(9,true); await race(10,false);
+ // A replay of an existing receipt must not wait on the key lock (it could deadlock with process_offline_action).
+ {
+   const app='lostreplyhold'; const before=JSON.stringify(receipt(action(0)));
+   const child=spawn('docker',['exec','-i','-e',`PGAPPNAME=${app}`,NAME,'psql','-U','postgres','-d','postgres','-X','-q','-v','ON_ERROR_STOP=1'],{stdio:['pipe','pipe','pipe']});
+   let err=''; child.stderr.on('data', b => {err+=b;});
+   const done=new Promise((resolve,reject)=>{child.on('error',reject); child.on('close',resolve);});
+   child.stdin.end(`BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('crx:idempotency:${key(0)}',0)); SELECT pg_sleep(8); ROLLBACK;`);
+   let holding=false;
+   for(let i=0;i<60;i++) { await new Promise(r=>setTimeout(r,100));
+     if(scalar(`SELECT count(*) FROM pg_stat_activity WHERE application_name='${app}' AND wait_event='PgSleep';`)==='1') {holding=true;break;}
+   }
+   assert.ok(holding,`lock holder did not reach sleep: ${err}`);
+   const start=Date.now(); const again=stage(USERS.applicator,job(0),key(0),action(0),oldSnapshot,FIELD_PAYLOAD()); const elapsed=Date.now()-start;
+   assert.ok(scalar(`SELECT count(*) FROM pg_stat_activity WHERE application_name='${app}' AND wait_event='PgSleep';`)==='1','holder ended before the replay returned');
+   assert.equal(again.status,'succeeded'); assert.equal(JSON.stringify(receipt(action(0))),before);
+   assert.equal(await done,0,err); console.log(`replay returned in ${elapsed} ms while the key lock was held`);
+ }
  // complete_delivery takes the unchanged branch: its outcome after the candidate must equal its outcome before.
  const deliveryAfter=deliveryOutcome('d8','d9','da','db',12); console.log('delivery outcome on the new body:',JSON.stringify(deliveryAfter));
  assert.deepEqual(deliveryAfter,deliveryBefore);

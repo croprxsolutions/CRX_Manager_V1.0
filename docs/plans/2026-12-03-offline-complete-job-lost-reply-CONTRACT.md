@@ -23,7 +23,7 @@ No new table, lock, flag, status or failure code. No client change: `executeDura
 - **Existing rows.** Receipts already in `needs_review` stay; office resolves as today (`already_completed`). Exact stage replays (same `client_action_id`) keep returning the stored row; identity check unchanged (canonical payload still stored as `request_payload`). Deployed app is compatible: same signature and return shape.
 - **Timing.**
   - Lost reply, sync later: succeeded (the fix).
-  - Queued copy staged while the online call is still in flight (uncommitted): no receipt visible, snapshot still equal → `received`; `process_offline_action` then calls `complete_job` with the CANONICAL payload, whose fingerprint differs → existing reuse handling → review. Pre-existing, unchanged, rare (queueing only happens after the online call failed). Noted, not fixed here.
+  - Queued copy staged while the online call is still in flight: superseded by the key lock below (stage waits, then returns `succeeded` on commit or today's path on rollback). Only a stage that takes the key lock BEFORE the online call (R1/R2) records `received`; `process_offline_action` then calls `complete_job` with the CANONICAL payload, whose fingerprint differs → existing reuse handling → review. Pre-existing, unchanged, rare (queueing only happens after the online call failed). Noted, not fixed here.
   - Stage retried after success: same row returned.
   - Key expired (`expires_at` passed): falls back to today's review path (safe direction).
 - **Undo/history.** None; receipt records actor and `succeeded_at` as for any success.
@@ -57,7 +57,7 @@ Disproved / not changed, with evidence:
 - **F1/F2 (same action ID, raw differs, canonical same, returns success).** Not new: stage's exact-replay identity is canonical (`request_payload IS DISTINCT FROM v_canonical`) for every receipt today, including ones `process_offline_action` marked succeeded. Two requests with identical canonical business values are the same completion. Unchanged rule.
 - **F19/F21 (who can forge the proof).** `idempotency_keys` has RLS with only `USING (false) WITH CHECK (false)` (`20260228320000_medium_priority_fixes.sql:412`); writes come only from SECURITY DEFINER bodies. `complete_job` is in the commit-time binding guard (`require_bound_replay_receipt_20261015`, batch 3a `20261019200000` line 287, kept by `20270413210000`), so its receipt cannot commit unbound. Proof case 8 asserts direct insert/update as `authenticated` is refused.
 - **F26 (two key locations).** `prepareQueuedAction` sets `idempotencyKey = action.idempotencyKey ?? action.params.p_idempotency_key` (`src/lib/offlineQueue.ts:156`), and FieldView's queued params are the online `rpcParams`.
-- **F18/F22 (who may read the historical result).** The result is the caller's own completion reply (`success`, `job_id`, `record_number`), the same object `process_offline_action` stores for every offline success; actor and fingerprint must match `auth.uid()`; inactive profiles are refused before the lookup.
+- **F18/F22 (who may read the historical result).** The result is the caller's own completion reply (`success`, `job_id`, `record_number`, plus `application_record_id`, `field_count` and `short_stock_count`), the same object `process_offline_action` stores for every offline success; actor and fingerprint must match `auth.uid()`; inactive profiles are refused before the lookup.
 - **F4, F5, F11, F12, F15, F16, F25, F28–F33, F41.** Pre-existing behavior of the offline queue, stage validation, caps and process error mapping, unchanged by this fix (a miss takes exactly today's path). Not in #3008's scope; F41 (route online completions through stage) declined: changes Field Mode's online path and inherits staging caps.
 - **F20, F35, F36, F37, F39** become proof cases below.
 
@@ -86,3 +86,12 @@ None. (Already-stuck review rows are left for the office; the live app is not in
 ## Luna round 1 (gpt-6-luna xhigh, head 2eace70fa): 0 BLOCKER/HIGH, 1 MED deferred
 
 - **MED (stage retry cannot upgrade an existing `received` receipt).** This is the stage-first race in R1/R2: stage locks the key before the online call, stores `received`, and an exact stage replay returns the stored row. Pre-existing and the safe direction (office review, no duplicate). Upgrading stored receipts changes exact-replay semantics, so it is out of #3008's scope. Deferred: #3045.
+
+## Sol round 1 (gpt-6.2-sol high, head a947ade8d): clean verdict, 3 MED + 4 LOW settled
+
+- **MED deadlock between two tabs (fixed).** A stage replay of an action that already has a receipt now skips the key lock and lookup; it returns the stored row as before. The lock is taken only when no receipt for this `client_action_id` exists yet, so a replay can never wait on the key while `process_offline_action` holds the receipt row. Proof: a replay returns while another session holds the key lock.
+- **MED guards under plain `psql -f` (refuted).** Live applies go through the repo's apply path, which runs each migration as one transaction and stops at the first error (`ship.md` Step 8); the prover runs both scripts with `ON_ERROR_STOP=1` and proves autocommit refusal, preflight refusal and the reverse. Same guard shape as every re-emit migration.
+- **MED exponent numbers (deferred, #3046).** Stage's decimal rule predates this fix and rejects formats `complete_job` accepts. Rare, safe direction; needs one shared number rule, out of scope.
+- **LOW proof baseline (fixed).** Business state is now captured right after the online commit, before any stage call.
+- **LOW concurrency proof timing (fixed).** The race proof now asserts the stage transaction began before the writer ended, so its success can only come from waiting on the key lock.
+- **LOW timing text and LOW result fields (fixed above).**

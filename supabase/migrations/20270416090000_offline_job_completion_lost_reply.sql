@@ -394,7 +394,11 @@ BEGIN
     END IF;
   END IF;
 
-  IF p_operation = 'complete_job' THEN
+  -- A stage replay of an existing receipt returns the stored row, so it skips the key lock: taking it there
+  -- could deadlock with process_offline_action, which holds this receipt's row lock while it waits for the same key.
+  IF p_operation = 'complete_job' AND NOT EXISTS (
+    SELECT 1 FROM public.offline_action_receipts r WHERE r.client_action_id = p_client_action_id
+  ) THEN
     -- Serialize with complete_job before checking its bound, committed receipt.
     PERFORM pg_advisory_xact_lock(hashtextextended('crx:idempotency:' || p_idempotency_key, 0));
     v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
@@ -496,7 +500,7 @@ $function$;
 DO $check$
 DECLARE v_oid oid := to_regprocedure('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)');
 BEGIN
-  IF v_oid IS NULL OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '140bdde098acf0e96636dfd6a82ef913'
+  IF v_oid IS NULL OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '6459f1fc5389f2685fa1a675f6026248'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
      OR (SELECT array_agg(g.who ORDER BY g.who) FROM (

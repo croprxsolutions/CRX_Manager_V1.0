@@ -14,7 +14,7 @@ $tx$;
 DO $check$
 DECLARE v_oid oid := to_regprocedure('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)');
 BEGIN
-  IF v_oid IS NULL OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '140bdde098acf0e96636dfd6a82ef913'
+  IF v_oid IS NULL OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '6459f1fc5389f2685fa1a675f6026248'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
      OR (SELECT array_agg(g.who ORDER BY g.who) FROM (

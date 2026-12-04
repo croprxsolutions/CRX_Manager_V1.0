@@ -28,6 +28,7 @@ function realtimeFixture(socket: WebSocketRoute) {
 
   return {
     channels,
+    disconnect: () => socket.close({ code: 1011, reason: 'Simulated Realtime outage' }),
     emit(type: 'UPDATE' | 'INSERT', row: NoticeChange) {
       for (const [topic, { joinRef, bindings }] of channels) {
         const ids = bindings.filter((binding) => binding.table === 'notifications'
@@ -48,7 +49,7 @@ function realtimeFixture(socket: WebSocketRoute) {
   };
 }
 
-test('inbox keeps older notices and applies read, unread and insert events', async ({ page }) => {
+test('inbox keeps older notices, applies live changes and catches up after a dropped socket', async ({ page }) => {
   test.setTimeout(90_000);
   const email = process.env.LOCAL_TEST_EMAIL!.replace(/'/g, "''");
   const adminId = localSql(`SELECT id FROM auth.users WHERE email = '${email}'`);
@@ -67,7 +68,14 @@ test('inbox keeps older notices and applies read, unread and insert events', asy
       FROM generate_series(1, 1001) AS series(i)`);
 
     let feed: ReturnType<typeof realtimeFixture> | undefined;
-    await page.routeWebSocket(/\/realtime\/v1\/websocket/, (socket) => { feed = realtimeFixture(socket); });
+    let realtimeAvailable = true;
+    await page.routeWebSocket(/\/realtime\/v1\/websocket/, async (socket) => {
+      if (realtimeAvailable) {
+        feed = realtimeFixture(socket);
+      } else {
+        await socket.close({ code: 1011, reason: 'Simulated Realtime outage' });
+      }
+    });
     await page.addLocatorHandler(
       page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
       async (dialog) => { await dialog.getByRole('button', { name: 'Close' }).click(); },
@@ -127,6 +135,21 @@ test('inbox keeps older notices and applies read, unread and insert events', asy
     } finally {
       clearInterval(stream);
     }
+
+    await test.step('catch up on an older notice changed while Realtime was down', async () => {
+      const disconnectedFeed = feed!;
+      realtimeAvailable = false;
+      await disconnectedFeed.disconnect();
+      // The oldest fixture is outside page one. Its read status changes without a wire event.
+      localSql(`UPDATE public.notifications SET is_read = true WHERE id = '${target.id}'`);
+      await expect(oldest).toBeVisible();
+
+      realtimeAvailable = true;
+      await expect.poll(() => feed !== disconnectedFeed && [...(feed?.channels.values() ?? [])]
+        .some(({ bindings }) => bindings.some(({ event }) => event === 'UPDATE')), { timeout: 30_000 }).toBe(true);
+      await expect(oldest).toHaveCount(0);
+      await expect(inbox.getByText(count(originalUnread + 1000n, originalTotal + 1002n))).toBeVisible();
+    });
   } finally {
     localSql(`DELETE FROM public.notifications WHERE user_id = '${adminId}' AND id::text LIKE '${prefix}%'`);
   }

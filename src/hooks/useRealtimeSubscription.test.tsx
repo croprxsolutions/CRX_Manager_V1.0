@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 
 // ── Mock Supabase (vi.hoisted to avoid hoisting issues) ──────────────────
 
@@ -34,6 +34,7 @@ vi.mock('../lib/db', () => ({
     removeChannel: mockRemoveChannel,
   },
 }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import {
   useRealtimeSubscription,
@@ -43,6 +44,7 @@ import {
   useRealtimeActivity,
 } from './useRealtimeSubscription';
 import { supabase } from '../lib/db';
+import { Sentry } from '../lib/sentry';
 
 // ── Tests ────────────────────────────────────────────────────────────────
 
@@ -60,6 +62,112 @@ describe('useRealtimeSubscription', () => {
   it('subscribes to the channel', () => {
     renderHook(() => useRealtimeSubscription({ table: 'orders' }));
     expect(mockSubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['CHANNEL_ERROR', 'TIMED_OUT'])('reports recovery once after %s, including on the first join', (downStatus) => {
+    const onReconnect = vi.fn();
+    renderHook(() => useRealtimeSubscription({ table: 'orders', onReconnect }));
+    const status = mockSubscribe.mock.calls[0][0];
+
+    status(downStatus);
+    expect(onReconnect).not.toHaveBeenCalled();
+    status('SUBSCRIBED');
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    onReconnect.mockClear();
+
+    status(downStatus);
+    status(downStatus);
+    expect(onReconnect).not.toHaveBeenCalled();
+    status('SUBSCRIBED');
+    status('SUBSCRIBED');
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(mockSubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces an unexpectedly closed channel and reports recovery after the replacement joins', () => {
+    vi.useFakeTimers();
+    const onReconnect = vi.fn();
+    renderHook(() => useRealtimeSubscription({ table: 'orders', onReconnect }));
+    const status = mockSubscribe.mock.calls[0][0];
+    status('SUBSCRIBED');
+    status('CLOSED');
+
+    act(() => vi.advanceTimersByTime(1000));
+    const [original, replacement] = vi.mocked(supabase.channel).mock.calls;
+    expect(replacement[0]).not.toBe(original[0]);
+    expect(mockSubscribe).toHaveBeenCalledTimes(2);
+    expect(onReconnect).not.toHaveBeenCalled();
+
+    const replacementStatus = mockSubscribe.mock.calls[1][0];
+    replacementStatus('SUBSCRIBED');
+    replacementStatus('SUBSCRIBED');
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    act(() => vi.advanceTimersByTime(30_000));
+    replacementStatus('CLOSED');
+    act(() => vi.advanceTimersByTime(1000));
+    expect(mockSubscribe).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([false, true])('backs off and stops reopening a channel (joins before closing: %s)', (joinsBeforeClosing) => {
+    vi.useFakeTimers();
+    renderHook(() => useRealtimeSubscription({ table: 'orders', onReconnect: vi.fn() }));
+    const delays = [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000];
+
+    for (const [index, delay] of delays.entries()) {
+      const status = mockSubscribe.mock.calls[index][0];
+      if (joinsBeforeClosing) status('SUBSCRIBED');
+      status('CLOSED');
+      act(() => vi.advanceTimersByTime(delay - 1));
+      expect(mockSubscribe).toHaveBeenCalledTimes(index + 1);
+      act(() => vi.advanceTimersByTime(1));
+      expect(mockSubscribe).toHaveBeenCalledTimes(index + 2);
+    }
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    const finalStatus = mockSubscribe.mock.calls[delays.length][0];
+    if (joinsBeforeClosing) finalStatus('SUBSCRIBED');
+    finalStatus('CLOSED');
+    finalStatus('CLOSED');
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(mockSubscribe).toHaveBeenCalledTimes(delays.length + 1);
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: { action: 'realtime_reconnect', table: 'orders' },
+    });
+  });
+
+  it('cancels a pending replacement on unmount', () => {
+    vi.useFakeTimers();
+    const onReconnect = vi.fn();
+    const { unmount } = renderHook(() => useRealtimeSubscription({ table: 'orders', onReconnect }));
+    mockSubscribe.mock.calls[0][0]('CLOSED');
+
+    unmount();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(mockSubscribe).toHaveBeenCalledTimes(1);
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
+
+  it('ignores recovery from a channel replaced when the filter changes', () => {
+    vi.useFakeTimers();
+    const onReconnect = vi.fn();
+    const { rerender } = renderHook(
+      ({ filter }) => useRealtimeSubscription({ table: 'orders', filter, onReconnect }),
+      { initialProps: { filter: 'user_id=eq.first' } },
+    );
+    const oldStatus = mockSubscribe.mock.calls[0][0];
+    oldStatus('SUBSCRIBED');
+    oldStatus('CHANNEL_ERROR');
+    mockRemoveChannel.mockImplementationOnce(() => oldStatus('CLOSED'));
+
+    rerender({ filter: 'user_id=eq.second' });
+    const newStatus = mockSubscribe.mock.calls[1][0];
+    oldStatus('SUBSCRIBED');
+    newStatus('SUBSCRIBED');
+    act(() => vi.advanceTimersByTime(1000));
+    expect(mockSubscribe).toHaveBeenCalledTimes(2);
+    expect(onReconnect).not.toHaveBeenCalled();
   });
 
   it('gives simultaneous subscriptions to the same table distinct channels', () => {
@@ -203,6 +311,7 @@ describe('useRealtimeComments', () => {
 
 describe('useRealtimeNotifications', () => {
   beforeEach(() => { vi.clearAllMocks(); });
+  afterEach(() => vi.useRealTimers());
 
   it('subscribes to notifications with user filter', () => {
     renderHook(() => useRealtimeNotifications('user-abc', vi.fn()));
@@ -211,6 +320,23 @@ describe('useRealtimeNotifications', () => {
       expect.objectContaining({ table: 'notifications', filter: 'user_id=eq.user-abc' }),
       expect.any(Function),
     );
+  });
+
+  it('re-reads the bell after a lost connection and resubscribes after CLOSED', () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    renderHook(() => useRealtimeNotifications('user-abc', onChange));
+    const status = mockSubscribe.mock.calls[0][0];
+    status('SUBSCRIBED');
+    expect(onChange).not.toHaveBeenCalled();
+
+    getCapturedCallback()?.({ eventType: 'INSERT', new: {}, old: {} });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    status('CLOSED');
+    act(() => vi.advanceTimersByTime(1000));
+    expect(mockSubscribe).toHaveBeenCalledTimes(2);
+    mockSubscribe.mock.calls[1][0]('SUBSCRIBED');
+    expect(onChange).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -16,7 +16,10 @@ vi.mock('../lib/db', () => ({
   rpcAuthErrorMessage: () => null,
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
-vi.mock('../lib/fieldsGeojsonCache', () => ({ getCachedFieldsGeojson: vi.fn().mockResolvedValue([]) }));
+vi.mock('../lib/fieldsGeojsonCache', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/fieldsGeojsonCache')>(),
+  getCachedFieldsGeojson: vi.fn().mockResolvedValue([]),
+}));
 vi.mock('../lib/plssLookup', () => ({ lookupPlss: vi.fn() }));
 vi.mock('../lib/dateUtils', async (orig) => ({ ...(await orig<object>()), localToday: () => '2026-11-24' }));
 let pickId = 'customer-3';

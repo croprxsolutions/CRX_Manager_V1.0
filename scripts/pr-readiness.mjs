@@ -56,6 +56,31 @@ export function checkCounts(rollup = []) {
   return { total: rollup.length, pending, bad, cancelledPassed };
 }
 
+// A cancel newer than a pass of the same check still counts bad above (GitHub reads the newest run), but it
+// is no failure: a body edit or `gh pr ready` started a run that was cancelled (#3029, #2802, 12-03).
+// Name the runs to re-run so nobody has to dig.
+export function rerunLine(rollup = []) {
+  const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
+  const at = (c) => Date.parse(c.startedAt ?? "");
+  const runs = new Set();
+  let unknown = false;
+  for (const c of rollup) {
+    if (c.status !== "COMPLETED" || c.conclusion !== "CANCELLED" || !Number.isFinite(at(c))) continue;
+    const same = rollup.filter((p) => p !== c && key(p) === key(c) && p.status === "COMPLETED" && Number.isFinite(at(p)));
+    // A pass that started later: already excused by checkCounts. Otherwise the newest earlier
+    // non-cancelled result must be a pass (a failure in between is a real failure).
+    if (same.some((p) => p.conclusion === "SUCCESS" && at(p) > at(c))) continue;
+    const prior = same.filter((p) => p.conclusion !== "CANCELLED" && at(p) < at(c)).sort((a, b) => at(b) - at(a))[0];
+    if (prior?.conclusion !== "SUCCESS") continue;
+    const m = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)/.exec(c.detailsUrl || "");
+    if (m) runs.add(` gh run rerun ${m[2]} -R ${m[1]};`); else unknown = true;
+  }
+  if (!runs.size && !unknown) return null;
+  return "  cancelled after an earlier pass (not a failure; re-run to clear):"
+    + [...runs].join("")
+    + (unknown ? " (a run id is unknown: re-run the cancelled run from the PR's Checks tab)" : "");
+}
+
 // GitHub can drop a PR's events (Actions outage, 2026-12-02 #2881): then only Vercel's checks show and
 // "0 bad" reads as green. The main CI suite must have reported on this head.
 export const MAIN_CI_WORKFLOW = "CI -- Lint, Type Check, Test, Build";
@@ -113,6 +138,7 @@ export function formatBlock(n, view, threadsNode, sol, teammates) {
     ...[tahaApprovalLine(n, view)].filter(Boolean),
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`
       + (cancelledPassed.length ? `; ${cancelledPassed.length} cancelled, passed later (${cancelledPassed.join("; ")})` : ""),
+    ...[rerunLine(view.statusCheckRollup)].filter(Boolean),
     mainCiLine(n, view.statusCheckRollup),
     `  codex App on head: ${codexReviewedHead(view) ? "yes" : "NO"}`,
     `  open threads: ${threads.length}${threads.map((t) => `\n    - ${t}`).join("")}`,

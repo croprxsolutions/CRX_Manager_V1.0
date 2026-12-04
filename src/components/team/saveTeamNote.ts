@@ -1,5 +1,5 @@
-import { supabase } from '../../lib/db';
-import type { LinkedEntityType, NotePriority, NoteType } from '../../types';
+import { checkMutationResult, supabase } from '../../lib/db';
+import type { LinkedEntityType, NotePriority, NoteType, TeamNote } from '../../types';
 
 /** Fired after a linked task saves so that record's Team Notes card reloads. */
 export const TEAM_NOTES_CHANGED_EVENT = 'crx:team-notes-changed';
@@ -34,4 +34,25 @@ export async function createTeamNote(id: string, fields: NewTeamNote) {
   if (prior.data.deleted_at) throw new Error('This task was saved and then deleted on Team Board. Close this form to start a new one.');
   const saved = prior.data;
   return (Object.keys(fields) as (keyof NewTeamNote)[]).every((key) => saved[key] === fields[key]);
+}
+
+/**
+ * Save an edit (#2958): send only the fields the form changed, and only if nobody saved the
+ * task since the form opened (matched on updated_at). Returns false when someone did, with
+ * nothing written. The new version is always later than the one opened, so a save can never
+ * leave the version unchanged.
+ */
+export async function updateTeamNote(opened: TeamNote, fields: Omit<NewTeamNote, 'created_by'>) {
+  const was: Record<string, unknown> = {
+    title: opened.title, content: opened.content || null, note_type: opened.note_type, priority: opened.priority,
+    assigned_to: opened.assigned_to || null, due_date: opened.due_date || null,
+    linked_entity_type: opened.linked_entity_type || null, linked_entity_id: opened.linked_entity_id || null,
+  };
+  const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== was[key]));
+  if (Object.keys(changed).length === 0) return true;
+  const result = await supabase.from('team_notes').update({ ...changed, updated_at: new Date(Math.max(Date.now(), Date.parse(opened.updated_at) + 1)).toISOString() })
+    .eq('id', opened.id).eq('updated_at', opened.updated_at).select();
+  if (!result.error && Array.isArray(result.data) && result.data.length === 0) return false;
+  checkMutationResult(result, 'Update note');
+  return true;
 }

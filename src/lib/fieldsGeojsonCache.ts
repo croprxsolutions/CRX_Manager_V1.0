@@ -18,6 +18,7 @@ export interface FieldsGeojsonRow {
 export const FIELDS_GEOJSON_CACHE_TTL_MS = 5 * 60 * 1000;
 
 let fieldsGeojsonCache: { data: FieldsGeojsonRow[]; fetchedAt: number } | null = null;
+let cacheGeneration = 0;
 
 /**
  * Field boundaries change rarely during a session. Share one short-lived cache so map consumers
@@ -28,6 +29,7 @@ export async function getCachedFieldsGeojson(now = Date.now()): Promise<FieldsGe
     return fieldsGeojsonCache.data;
   }
 
+  const generation = cacheGeneration;
   // Every page: the server cuts a function's rows off at 1,000.
   const { data, error } = await fetchAllRows<FieldsGeojsonRow>((from, to) => pageWithList(supabase
     .rpc('get_fields_with_geojson', undefined, { count: 'exact' })
@@ -36,11 +38,14 @@ export async function getCachedFieldsGeojson(now = Date.now()): Promise<FieldsGe
     .range(from, to)));
   if (error) throw error;
   const rows = assertRpcResult<FieldsGeojsonRow[]>(data, 'get_fields_with_geojson');
+  // A save invalidated the cache mid-read: these rows may miss it, so read again instead of returning them.
+  if (generation !== cacheGeneration) return getCachedFieldsGeojson(now);
   fieldsGeojsonCache = { data: rows, fetchedAt: now };
   return rows;
 }
 
-/** Test-only reset for the module-level cache. */
-export function resetFieldsGeojsonCacheForTests(): void {
+/** Refresh the next map read, even if an earlier read is still in flight. */
+export function invalidateFieldsGeojsonCache(): void {
   fieldsGeojsonCache = null;
+  cacheGeneration += 1;
 }

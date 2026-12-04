@@ -2936,7 +2936,16 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
+  // 20270413210000 (field loads candidate): keyed writers are not in generated live types yet.
+  // Prune each entry once the generated types cover its current signature.
+  'confirm_field_load',
+  'add_to_field_load',
+  'correct_field_load',
+  'record_field_load_leftover',
+  // Private batch save implementation shares save_job's keyed receipt across stock paths.
+  '_save_job_cost_step2_batch_impl',
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.
+  'split_product_stock', // 20270416060000. Replays from product_stock_splits; saves the receipt. Prune once generated types cover it.
   // 20270119160000 (USE-2, local candidate): admin and sales-rep adjuvant list writer; replays through
   // _product_parent_replay and saves its receipt. Prune once the generated types carry it.
   'set_registration_adjuvants',
@@ -2961,6 +2970,18 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _order_create_set_rep_20270412:
+    'private helper (local candidate 20270416020000): API-role EXECUTE is revoked; sets the new sale\'s rep only inside the keyed create_direct_order and create_rush_order, and only on their first (non-replayed) call',
+  // 20270413210000 field-load helpers: private writes run only under keyed public load RPCs;
+  // each helper's API-role EXECUTE is revoked in the candidate migration.
+  _field_load_create_revision:
+    'private field-load revision writer called only inside keyed load mutation RPCs; every API-role EXECUTE is revoked',
+  _field_load_store_inputs:
+    'private field-load input snapshot writer called only inside keyed load mutation RPCs; every API-role EXECUTE is revoked',
+  _field_load_write_stock_delta:
+    'private field-load inventory and ledger writer called only inside keyed load mutations; every API-role EXECUTE is revoked',
+  _lock_inventory_stock_keys:
+    'private stock-key lock helper called only by protected mutation paths and triggers; every API-role EXECUTE is revoked',
   _return_store_lot_allocation_20270315:
     'private helper (20270409110000, A2): API-role EXECUTE is revoked; writes a return line\'s invoice-line parts only inside the keyed create_return, receive_return and issue_return_credit',
   _return_price_from_invoice_lines_20270315:
@@ -3184,6 +3205,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   check_rate_limit: 'rate-limit counter intentionally records every invocation, including retries',
   check_remainder_reminders: 'maintenance reminder sweep uses persisted sent markers to deduplicate',
   check_unpriced_orders: 'cron reminder sweep uses persisted reminder and escalation sent markers',
+  send_team_note_due_reminders:
+    'cron-only Team Board reminder sweep (#2715); the team_note_due_reminders primary key (note, due date, kind) deduplicates every send; every API-role EXECUTE is revoked and the body refuses a JWT caller',
   mark_overdue_invoices: 'service-role maintenance updates only invoices currently eligible as overdue',
   _lock_job_stock_rows_in_order:
     'AFTER row trigger on jobs (20270227170000): locks existing Main Warehouse stock rows in product order; creates and locks a missing one only when complete_job marked this job (crx.complete_job_rpc), after complete_job checked its idempotency key and took the number lock. Postgres refuses a direct call of a trigger function and every API-role EXECUTE is revoked',

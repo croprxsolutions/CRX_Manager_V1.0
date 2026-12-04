@@ -15,7 +15,7 @@ import {
 
 function resultChain(result: unknown) {
   const chain: Record<string, unknown> = {};
-  for (const name of ['select', 'in', 'order', 'range']) chain[name] = () => chain;
+  for (const name of ['select', 'eq', 'maybeSingle']) chain[name] = () => chain;
   chain.then = (resolve: (value: unknown) => unknown) => Promise.resolve(result).then(resolve);
   return chain;
 }
@@ -30,12 +30,12 @@ describe('application service billing details', () => {
   });
 
   it('fails soft when the new billing columns are missing', async () => {
-    mockFrom.mockReturnValue(resultChain({ data: null, error: { message: 'column bills_customer does not exist' }, count: null }));
+    mockFrom.mockReturnValue(resultChain({ data: null, error: { message: 'column bills_customer does not exist' } }));
     await expect(loadApplicationServiceBilling('service-1')).resolves.toEqual({ available: false, billing: null });
   });
 
   it('fails soft when the service row is missing', async () => {
-    mockFrom.mockReturnValue(resultChain({ data: [], error: null, count: 0 }));
+    mockFrom.mockReturnValue(resultChain({ data: null, error: null }));
     await expect(loadApplicationServiceBilling('service-1')).resolves.toEqual({ available: false, billing: null });
   });
 
@@ -45,15 +45,15 @@ describe('application service billing details', () => {
     mockFrom.mockReset();
   });
 
-  it('reads the selected service billing and outside company details', async () => {
+  it('reads the selected service terms and leaves the vendor name to the batched name lookup', async () => {
     mockFrom.mockReturnValue(resultChain({
-      data: [{ id: 'service-1', bills_customer: true, outside_vendor_id: 'vendor-1', outside_vendor: { name: 'Spray Partner' } }],
+      data: { bills_customer: true, outside_vendor_id: 'vendor-1' },
       error: null,
-      count: 1,
     }));
     await expect(loadApplicationServiceBilling('service-1')).resolves.toEqual({
       available: true,
-      billing: { billsCustomer: true, outsideCompanyName: 'Spray Partner' },
+      billing: { billsCustomer: true, outsideVendorId: 'vendor-1', outsideCompanyName: null },
     });
+    expect(mockFrom).toHaveBeenCalledWith('application_services');
   });
 });

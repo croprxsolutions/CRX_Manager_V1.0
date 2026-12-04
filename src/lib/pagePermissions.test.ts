@@ -107,7 +107,13 @@ describe('hasPageAccess', () => {
   it('denies sales_rep access to admin-only pages', () => {
     expect(hasPageAccess('sales_rep', [], 'ar-aging')).toBe(false);
     expect(hasPageAccess('sales_rep', [], 'vehicles')).toBe(false);
-    expect(hasPageAccess('sales_rep', [], 'rebates')).toBe(false);
+  });
+
+  it('allows rebates for sales reps subject to the deny list and refuses field roles', () => {
+    expect(hasPageAccess('sales_rep', [], 'rebates')).toBe(true);
+    expect(hasPageAccess('sales_rep', ['rebates'], 'rebates')).toBe(false);
+    expect(hasPageAccess('driver', [], 'rebates')).toBe(false);
+    expect(hasPageAccess('applicator', [], 'rebates')).toBe(false);
   });
 
   it('denies driver access to most pages', () => {
@@ -160,7 +166,7 @@ describe('getPagesForRole', () => {
     const keys = pages.map((p) => p.key);
     expect(keys).not.toContain('vehicles');
     expect(keys).not.toContain('ar-aging');
-    expect(keys).not.toContain('rebates');
+    expect(keys).toContain('rebates');
   });
 
   it('driver gets very few pages', () => {

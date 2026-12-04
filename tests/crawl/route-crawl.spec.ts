@@ -86,7 +86,7 @@ const ROUTES: CrawlRoute[] = [
   { path: '/payment-history', roles: ADMIN },
   { path: '/ar-aging', roles: ADMIN },
   { path: '/compliance', roles: AS },
-  { path: '/rebates', roles: ADMIN },
+  { path: '/rebates', roles: AS },
   { path: '/vehicles', roles: ADMIN },
   { path: '/application-services', roles: ADMIN },
   { path: '/application-records', roles: ['admin', 'sales_rep', 'applicator'] },

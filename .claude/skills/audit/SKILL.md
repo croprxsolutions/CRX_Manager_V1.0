@@ -131,7 +131,7 @@ echo "Edge Functions: $(find supabase/functions -mindepth 1 -maxdepth 1 -type d 
 echo "Unit test files: $(find src -name '*.test.ts' -o -name '*.test.tsx' | wc -l)"
 ```
 
-The Edge Function count excludes the `_shared` helper directory, matching `update-docs`.
+The Edge Function count excludes the `_shared` helper directory.
 Report any mismatches.
 
 ## Step 8: Supabase Security Advisors (if Supabase MCP available)

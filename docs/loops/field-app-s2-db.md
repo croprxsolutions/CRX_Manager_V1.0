@@ -21,7 +21,7 @@ You build slice 2's database: loads and stock, work entries and statuses, applic
 
 | # | PR | Contract | Needs first | Taha |
 |---|---|---|---|---|
-| 2.1 | Loads and stock | `CONTRACT-batch-stock.md` | the #2574 database half merged; `20270227170000` released | see "Keeping out of Taha's areas" |
+| 2.1 | Loads and stock | `CONTRACT-batch-stock.md` | the #2574 database half merged (done: #2602); `20270227170000` on staging, releases first (staging merge order guarantees it) | see "Keeping out of Taha's areas" |
 | 2.2 | Work entries and statuses | `BUILD-PLAN.md` › Database PR details | 2.1 | `ready_for_review` must be counted as open work by `guard_customer_deactivation_open_work_20270128`, which Taha's #2526 rewrites: rebase on it, change nothing in it before 12-15; if it needs a change, park the item and ask Taha |
 | 2.3 | Application services | same | 2.2 | `bills_customer` must not change commission writers (`_insert_commissions_for_job`, Taha's #2525 commission work) before 12-15 |
 | 2.4 | FP-4 jobs carry splits | `CONTRACT-who-pays.md` FP-4 | FP-2 (parked to after 12-15) | **after 12-15**: the planned split copy is in the quote-to-job writer |
@@ -31,10 +31,10 @@ You build slice 2's database: loads and stock, work entries and statuses, applic
 
 While 2.4 and 2.6 wait for 12-15, build 2.1 → 2.2 → 2.3 → 2.5 → 2.7 in that order (stacking allowed, merges in order).
 
-## Keeping out of Taha's areas until 2026-12-15 (checked 2026-11-25)
+## Keeping out of Taha's areas until 2026-12-15 (checked 2026-11-29)
 
 - **`jobs.stock_path` on every creation route:** set it in a `BEFORE INSERT` trigger on `jobs` (reads `app_settings.field_batch_stock_enabled`), not inside `save_job`, `create_job_from_quote_section` or the booking-to-job writers. Then 2.1 edits no quote or booking function and can merge before 12-15. Never let `edit_jobs` or `save_job` change it after insert. If the trigger shape fails review, park 2.1's creation-route part until 12-15 rather than editing a quote or booking writer.
-- **Vendor-sourced lines:** `_sync_job_holds` (holds) and the purchasing plan's booking reservations (`20270228210000`) skip a line only when `job_chemicals.customer_supplied` is true. If 2.1 marks vendor lines with `source_vendor_id` alone, those Taha readers would hold and plan CRX stock for them. **Superseded 2026-11-27 (Mason; SPEC decision 2026-11-27):** do NOT set `customer_supplied` on another vendor's line (it would print "(customer supplied)" on a vendor's product). Those readers must also skip lines with a non-Customer vendor. **Split agreed with Taha 2026-11-27:** our slice 2.1 adds the "Customer" vendor (linked to the customer) and customer-owned stock; Taha changes the stock holds and purchasing plan so a line or stock whose vendor is Customer is never held, planned or sold as ours (his PR, after the 2026-11-28 release), and reviews 2.1. Agents do not edit his holds or purchasing-plan code. Fix the contract text in 2.1's PR (`BUILD-PLAN.md` › Rules 2: no business rule changes).
+- **Vendor-labeled job lines:** `_sync_job_holds`, the purchasing plan (`20270228210000`), and booking draws skip a line only when `job_chemicals.customer_supplied` is true. Under Mason's 2026-11-29 rule, that is true only for vendor = Customer; any other vendor stays false and is normal CRX demand. These existing Taha paths already handle 2.1 job lines, so no Taha code change is required. Do not edit his functions. Customer drop-off stock remains Part B and outside CRX `inventory`.
 - Do not touch `inventory_holds`, `_sync_job_holds`, quotes, bookings, `order_shares` / `order_item_shares`, posting, invoice mutation functions, credit memos or month close. Holds still release whole at job close.
 - Before each PR opens, re-run `gh pr list --author TahaKhanAbdalli` and diff his open migrations' functions against yours; Taha's open PRs on 2026-11-25 (#2525, #2526, #2537, #2556, #2591) touch none of 2.1's objects.
 
@@ -49,3 +49,5 @@ FP-1 made split versions and payer notes office only. The applicator's extra-fie
 ## Review route and done
 
 Each item: plan-contract (the kit contracts count) → Docker proof as the real roles on two baselines (staging as it is; production plus pending staging migrations) → Luna until clean → Sol once (every item is on the Sol list) → PR into `staging` → READY line to the merge captain. Done when every item is VERIFIED on staging and the thin end-to-end check (`BUILD-PLAN.md`) passed. `field_batch_stock_enabled` stays off in production.
+
+2026-11-30: Luna r10 HIGH (correction re-converts in a new stock unit) refuted: a field load writes a stock movement and the deployed PRODUCT_UNIT_HAS_HISTORY guard then refuses any unit change; proof case R15-unit-change. The trial SQL fix was removed.

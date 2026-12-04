@@ -59,6 +59,7 @@ const TYPE_CONFIG: Record<string, { label: string; color: string; icon: React.El
   prebook_reconciliation:      { label: 'Prebook Reconciliation', color: 'text-indigo-600', icon: Lock },
   tote_fill_out:               { label: 'Tote Fill (from Bulk)', color: 'text-teal-600', icon: ArrowRightLeft },
   tote_fill_in:                { label: 'Tote Fill (into Tote)', color: 'text-teal-600', icon: ArrowRightLeft },
+  field_load:                  { label: 'Field Load', color: 'text-orange-600', icon: FlaskConical },
 };
 
 /**
@@ -69,7 +70,7 @@ const TYPE_CONFIG: Record<string, { label: string; color: string; icon: React.El
  *   signed   → already has correct sign (adjusted, transferred, returned, tote_fill_out, tote_fill_in)
  */
 // eslint-disable-next-line react-refresh/only-export-components
-export function signedQuantity(qty: number, type: string): number {
+export function signedQuantity(qty: number, type: string, fromLocation?: string | null, toLocation?: string | null): number {
   switch (type) {
     case 'received':
     case 'released':
@@ -81,6 +82,10 @@ export function signedQuantity(qty: number, type: string): number {
     case 'prebooked':
     case 'job_applied':
       return -Math.abs(qty);
+    case 'field_load':
+      if (toLocation) return Math.abs(qty);
+      if (fromLocation) return -Math.abs(qty);
+      return 0;
     case 'adjusted':
     case 'transferred':
     case 'returned': // a return receipt is +, its cancellation - (KI-159)
@@ -258,7 +263,7 @@ export default function TransactionLedgerModal({ open, onClose, productId, produ
                     icon: Pencil,
                   };
                   const Icon = config.icon;
-                  const displayQty = signedQuantity(t.quantity, t.transaction_type);
+                  const displayQty = signedQuantity(t.quantity, t.transaction_type, t.from_location, t.to_location);
                   const isPositive = displayQty > 0;
                   const ref = buildReference(t);
                   const customerName = t.order?.customer?.farm_name || '';

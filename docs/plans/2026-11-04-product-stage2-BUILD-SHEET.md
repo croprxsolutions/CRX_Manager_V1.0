@@ -1,5 +1,7 @@
 # Product Stage 2 build sheet: parent records, then weight, chemistry and EPA data
 
+**Status (2026-12-02):** BUILT in part — live in the ledger and released: PAR-1 `20261108120000_product_parents` (#1501), PAR-2 tooling `20261123120000_product_parent_proposals` (#1555), BLK-1a `20261117130000_tote_fill_from_bulk` (#1554), DM-2 `20261207100000_product_weights`, DM-1 `20261209100000_product_chemistry`, REG-1 `20261210100000_epa_registrations`, DM-4 `20270105110000_epa_chemistry_proposals`, DM-1b `20270103160000_setup_workbook_chemistry_tabs`. Not confirmed built: PAR-2's grouping of existing products (a data step) and BLK-1b (parked with inventory costing). The text below is the original plan.
+
 **Status: PLAN, 2026-11-04. NOT STARTED.** This sheet turns Stage 2 of `docs/plans/2026-10-29-product-GRAND-PLAN.md` (section 6; overlaps 11, 13 and 14; section 8, order item 2) into packages that can be built, to the standard of the Stage 1 build sheet (`docs/plans/2026-10-28-product-master-BUILD-SHEET.md` §2a). Nothing here authorizes building; each package starts when Mason says so. The Sol review record is section 10.
 
 **Where this sheet and the grand plan disagree**, this sheet wins for Stage 2 *how*, and the grand plan wins on order and on Mason's settled decisions (grand plan section 10, `docs/manual/DECISION_LOG.md`). Each place this sheet corrects the grand plan from current code is listed in section 2.

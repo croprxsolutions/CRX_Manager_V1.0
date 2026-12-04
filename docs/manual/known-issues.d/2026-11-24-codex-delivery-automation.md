@@ -9,3 +9,5 @@ Progress 2026-11-25: three parts are done: the startup reminder (#2535), the `--
 - Codex's production guard still lets Codex merge a green PR with a valid proof, so "Codex stops at PR readiness" is a written rule only.
 - No guard checks that the Luna xhigh and Opus 5.5 pre-push reviews ran on the exact head Codex pushes.
 - Codex's production guard and `npm run pr-readiness` do not check the `[HOLD FOR MASON]` marker.
+
+**Re-checked 2026-12-02:** the three bullets above still stand. The `HOLD FOR MASON` marker is handled only on Claude's side (`.claude/hooks/pr-merge-guard.mjs`, `pr-owner-hold-lib.mjs`, `prompt-source-lib.mjs`); `scripts/pr-readiness.mjs` does not mention it.

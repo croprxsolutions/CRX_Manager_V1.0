@@ -1,5 +1,7 @@
 # Issue #2952 · Label values after an EPA number change
 
+> **Scope banner (2026-12-04).** This PR ships **part 1 only**: the Label Data Quality stale-save guard (the "part 1" paragraph and its review settlement below). The trigger, Label Review and setup workbook rules are built in part 2 (`docs/plans/2026-12-04-epa-change-clears-label-values-part2-CONTRACT.md`), which records Mason's "2952 A A" decision. Everything else here is design history; line citations reflect the source read at the time.
+
 Source read at `c4f80aa8def6af005fb0242b7d337ba90eeda361` on `fix/gh-2952-epa-change-clears-label-values`, matching the checkout's `origin/staging`. Production catalog and aggregate reads were read-only on 2026-12-04. Contract for cold challenge.
 
 ## Outcome and authority
@@ -91,3 +93,15 @@ Run with disposable fixtures on the local fully migrated database. Run SQL as th
 The unconditional clear itself was judged sound. The remaining HIGH findings cluster on Label Review (a draft's label values landing on a product whose EPA changed; a draft that changes EPA and supplies values in one commit; force/apply-only-empty semantics; the all-skipped lifecycle and receipt wording), plus workbook receipts that report a cleared value as saved and the open-client window. Per plan-contract, no third challenge: the item is split.
 - **#2952 part 1 (proceeding):** Label Data Quality stale-EPA save guard — match the exact read EPA (NULL / '' / raw) and active row, invalidate the scanned/cached row on 0 rows, identical-key saves write nothing, truthful reload/coverage messages. Works on today's schema; no migration.
 - **#2952 part 2 (the clearing trigger): waits on a Label Review workflow decision** sent to Mason via the orchestrator (2026-12-04): recommended — Label Review refuses a draft whose label EPA differs from the product's current EPA, and refuses a draft that changes the EPA and also supplies values ("save the new EPA first, then create a fresh draft from that label"); the workbook refuses an upload row that changes EPA together with label values the same way. Then the trigger clears unconditionally and no writer can report a cleared value as saved.
+
+## Part 1 review settlement (Opus + compliance, 0 BLOCKER / 0 HIGH)
+
+- Fixed: a padded or differently spelled stored EPA with the same number is a spelling cleanup (exact stored text compared), so it can be cleaned up; the "already saved" wording now says the number matches the one loaded.
+- Fixed: session cache key bumped to v2 so old-bundle entries (SQL NULL stored as '') are discarded.
+- Fixed: Run EPA check is refused while a save is in flight, and a per-product in-flight set blocks a double save.
+- Fixed: products and coverage reads drop out-of-order replies.
+- Fixed: a failure after the database confirmed the save is reported as saved-but-not-refreshed, not "Save failed"; a removed editor is not recreated.
+- Fixed: missing-EPA rows get "verify again from the reloaded list" instead of "run the check again".
+- Fixed: one helper matches id, `is_active` and the exact stored EPA (`.is(null)` for SQL NULL) for the EPA save and both signal-word applies; correction activity logs the raw stored value.
+- Fixed: tests assert the update's own filters; new tests for padded same-number cleanup, a zero-row cleanup, and a check refused during a save (each fails when its fix is reverted).
+- Deferred (known-issues): whitespace-only stored EPAs never appear on this screen (pre-existing); the database normalisation of non-ASCII spaces; the proof script mirrors the page's request rather than calling it.

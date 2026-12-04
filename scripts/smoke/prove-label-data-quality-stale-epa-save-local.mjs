@@ -4,6 +4,7 @@
  * is_active and the exact EPA it read (SQL NULL, stored '', or raw padded text).
  * Env: SUPABASE_URL / SUPABASE_ANON_KEY / LOCAL_TEST_EMAIL / LOCAL_TEST_PASSWORD from the
  * walkthrough lane's local.env, and LOCAL_DB_CONTAINER (a crx-screen-* container of the SAME
+ * Limit: pageSave() mirrors the page request (not the page code); LabelDataQuality.test.tsx guards that mirror.
  * lane) to plant legacy '' / padded values and to clean up.
  */
 import assert from 'node:assert/strict';
@@ -32,10 +33,10 @@ async function signIn() {
   return client;
 }
 
-// Mirrors updateEpaRegistration() in src/pages/LabelDataQuality.tsx (real change, not spelling cleanup).
-function pageSave(client, product, registrationNumber) {
+// Mirrors updateEpaRegistration() in src/pages/LabelDataQuality.tsx; spelling cleanup sends only the EPA.
+function pageSave(client, product, registrationNumber, spellingCleanup = false) {
   const request = client.from('products')
-    .update({ epa_registration: registrationNumber, signal_word: null })
+    .update(spellingCleanup ? { epa_registration: registrationNumber } : { epa_registration: registrationNumber, signal_word: null })
     .eq('id', product.id)
     .eq('is_active', true);
   const matched = product.epaRegistrationDb === null ? request.is('epa_registration', null) : request.eq('epa_registration', product.epaRegistrationDb);
@@ -92,6 +93,25 @@ async function main() {
       assert.equal(after.signal_word, null);
     });
   }
+  await check('spelling cleanup of a padded EPA keeps the signal word', async () => {
+    const id = await makeProduct(a, 'cleanup', ' 100-885 ');
+    const res = await pageSave(a, await read(a, id), '100-885', true);
+    if (res.error) throw res.error;
+    assert.equal(res.data.length, 1, 'cleanup save');
+    const after = await read(a, id);
+    assert.equal(after.epa_registration, '100-885');
+    assert.equal(after.signal_word, 'Caution');
+  });
+  await check('stale spelling cleanup matches 0 rows and writes nothing', async () => {
+    const id = await makeProduct(a, 'cleanup-stale', ' 100-885 ');
+    const loaded = await read(a, id);
+    const other = await b.from('products').update({ epa_registration: '100-77' }).eq('id', id).select('id');
+    if (other.error) throw other.error;
+    const res = await pageSave(a, loaded, '100-885', true);
+    if (res.error) throw res.error;
+    assert.equal(res.data.length, 0);
+    assert.equal((await read(a, id)).epa_registration, '100-77');
+  });
   await check('deactivated product (EPA unchanged) matches 0 rows', async () => {
     const id = await makeProduct(a, 'inactive', null);
     const loaded = await read(a, id);

@@ -44,7 +44,8 @@ import { getProductParents } from '../lib/productParents';
 import { Sentry } from '../lib/sentry';
 import type { EpaLookupResult, LabelCoverageReport } from '../types';
 
-const CACHE_KEY = 'crx-label-data-quality-run-v1';
+// v2: v1 entries from the old bundle stored a SQL NULL EPA as '' and must not be trusted for a save.
+const CACHE_KEY = 'crx-label-data-quality-run-v2';
 
 type DisplayFindingType = EpaDataQualityFindingType | 'OK';
 type FindingFilter = DisplayFindingType | 'ALL';
@@ -162,7 +163,8 @@ type EpaSaveKind = 'correction' | 'spelling_cleanup' | 'unchanged';
 
 function epaSaveKind(product: EpaDataQualityProduct, registrationNumber: string): EpaSaveKind {
   if (normalizedEpaKey(product.epaRegistrationDb) !== normalizedEpaKey(registrationNumber)) return 'correction';
-  return classifyRegistrationNumber(product.epa_registration).supported ? 'unchanged' : 'spelling_cleanup';
+  // Same number: any difference in the stored text (padding, case, unusual spaces) is a spelling cleanup.
+  return product.epaRegistrationDb === registrationNumber ? 'unchanged' : 'spelling_cleanup';
 }
 
 function updateEpaRegistration(
@@ -170,17 +172,23 @@ function updateEpaRegistration(
   registrationNumber: string,
   spellingCleanup: boolean,
 ) {
-  const request = supabase
+  return matchLoadedProduct(supabase
     .from('products')
     .update(spellingCleanup
       ? { epa_registration: registrationNumber }
-      : { epa_registration: registrationNumber, signal_word: null })
-    .eq('id', product.id)
-    .eq('is_active', true);
-  const matchedRequest = product.epaRegistrationDb === null
-    ? request.is('epa_registration', null)
-    : request.eq('epa_registration', product.epaRegistrationDb);
-  return matchedRequest.select('id');
+      : { epa_registration: registrationNumber, signal_word: null }), product)
+    .select('id');
+}
+
+// Every write from this page matches the product id, active status and the exact EPA text it read.
+function matchLoadedProduct<T extends { eq(column: string, value: unknown): T; is(column: string, value: null): T }>(
+  request: T,
+  product: EpaDataQualityProduct,
+): T {
+  const active = request.eq('id', product.id).eq('is_active', true);
+  return product.epaRegistrationDb === null
+    ? active.is('epa_registration', null)
+    : active.eq('epa_registration', product.epaRegistrationDb);
 }
 
 function epaRegistrationActivity(
@@ -203,7 +211,7 @@ function epaRegistrationActivity(
   }
   return {
     event: 'product_epa_registration_corrected',
-    description: `Corrected EPA registration for ${row.product.product_name} (${row.product.id}) from ${row.product.epa_registration} to ${registrationNumber}; verified EPA product: ${verifiedProductName}.`,
+    description: `Corrected EPA registration for ${row.product.product_name} (${row.product.id}) from ${row.product.epaRegistrationDb} to ${registrationNumber}; verified EPA product: ${verifiedProductName}.`,
   };
 }
 
@@ -444,8 +452,15 @@ export default function LabelDataQuality() {
   const [parentNames, setParentNames] = useState<ReadonlyMap<string, string>>(new Map());
   const cancelRequestedRef = useRef(false);
   const runSequenceRef = useRef(0);
+  // Product ids with an EPA save in flight; checked synchronously so a double click or a new check cannot overlap a save.
+  const savingIdsRef = useRef(new Set<string>());
+  // Only the latest products / coverage read may update the screen; an older reply arriving late is dropped.
+  const productsRequestRef = useRef(0);
+  const coverageRequestRef = useRef(0);
 
   const loadProducts = useCallback(async () => {
+    const request = productsRequestRef.current + 1;
+    productsRequestRef.current = request;
     setProductsLoading(true);
     try {
       // Every matching product, page by page (Goal 4): one read stops silently at 1000 rows.
@@ -470,6 +485,7 @@ export default function LabelDataQuality() {
       ]);
       if (registeredResponse.error) throw registeredResponse.error;
       if (missingResponse.error) throw missingResponse.error;
+      if (productsRequestRef.current !== request) return;
 
       const loadedWithRegistration = (registeredResponse.data ?? []).flatMap((product): EpaDataQualityProduct[] => {
         const registration = product.epa_registration?.trim();
@@ -502,25 +518,28 @@ export default function LabelDataQuality() {
       Sentry.captureException(error instanceof Error ? error : new Error(errorMessage(error)), {
         tags: { page: 'label_data_quality', action: 'load_products' },
       });
-      toast('error', `Products failed to load: ${errorMessage(error)}`);
+      if (productsRequestRef.current === request) toast('error', `Products failed to load: ${errorMessage(error)}`);
     } finally {
-      setProductsLoading(false);
+      if (productsRequestRef.current === request) setProductsLoading(false);
     }
   }, [toast]);
 
   const loadCoverage = useCallback(async () => {
+    const request = coverageRequestRef.current + 1;
+    coverageRequestRef.current = request;
     setCoverageLoading(true);
     try {
       const { data, error } = await supabaseUntyped.rpc('get_label_coverage_report');
       if (error) throw error;
+      if (coverageRequestRef.current !== request) return;
       setCoverage(assertRpcResult<LabelCoverageReport>(data, 'get_label_coverage_report'));
     } catch (error) {
       Sentry.captureException(error instanceof Error ? error : new Error(errorMessage(error)), {
         tags: { page: 'label_data_quality', action: 'load_coverage' },
       });
-      toast('error', `Coverage report failed: ${errorMessage(error)}`);
+      if (coverageRequestRef.current === request) toast('error', `Coverage report failed: ${errorMessage(error)}`);
     } finally {
-      setCoverageLoading(false);
+      if (coverageRequestRef.current === request) setCoverageLoading(false);
     }
   }, [toast]);
 
@@ -574,8 +593,10 @@ export default function LabelDataQuality() {
     }));
   }, []);
 
-  const invalidateStaleEpaSave = useCallback(async (productId: string) => {
-    toast('info', 'This product changed or is no longer editable since the last EPA check. Run the check again before saving.');
+  const invalidateStaleEpaSave = useCallback(async (productId: string, missingEpa: boolean) => {
+    toast('info', missingEpa
+      ? 'This product changed or is no longer editable since the list loaded. Verify its EPA number again from the reloaded list before saving.'
+      : 'This product changed or is no longer editable since the last EPA check. Run the check again before saving.');
     setRows((current) => current.filter((item) => item.id !== productId));
     const cached = readCachedRun();
     if (cached) writeCachedRun(cached.rows.filter((item) => item.id !== productId), cached.checkedAt);
@@ -617,11 +638,9 @@ export default function LabelDataQuality() {
 
     setApplyingSignalWords(true);
     try {
-      const mutation = await supabase
+      const mutation = await matchLoadedProduct(supabase
         .from('products')
-        .update({ signal_word: signalWord })
-        .eq('id', row.product.id)
-        .eq('epa_registration', row.product.epaRegistrationDb || row.product.epa_registration)
+        .update({ signal_word: signalWord }), row.product)
         .is('signal_word', null)
         .select('id');
       if (mutation.error) throw mutation.error;
@@ -678,11 +697,9 @@ export default function LabelDataQuality() {
 
     for (const { row, signalWord } of eligibleRows) {
       try {
-        const mutation = await supabase
+        const mutation = await matchLoadedProduct(supabase
           .from('products')
-          .update({ signal_word: signalWord })
-          .eq('id', row.product.id)
-          .eq('epa_registration', row.product.epaRegistrationDb || row.product.epa_registration)
+          .update({ signal_word: signalWord }), row.product)
           .is('signal_word', null)
           .select('id');
         if (mutation.error) throw mutation.error;
@@ -719,6 +736,10 @@ export default function LabelDataQuality() {
 
   const handleRun = useCallback(async () => {
     if (running || productsLoading) return;
+    if (savingIdsRef.current.size > 0) {
+      toast('info', 'Wait for the EPA number save to finish before running the check.');
+      return;
+    }
     const groups = groupProductsByRegistration(products);
     const registrations = [...groups.keys()];
     if (registrations.length === 0) {
@@ -891,7 +912,7 @@ export default function LabelDataQuality() {
     const editor = editors[row.id] ?? EMPTY_EDITOR;
     const registrationNumber = editor.input.trim();
     const verifiedResult = verifiedCorrectionResult(editor, registrationNumber);
-    if (!verifiedResult || editor.saving || running) return;
+    if (!verifiedResult || editor.saving || running || savingIdsRef.current.has(row.id)) return;
     const parentName = parentNames.get(row.product.id);
     if (parentName) {
       updateEditor(row.id, { error: `Set on parent ${parentName}. Correcting a grouped product's EPA number isn't available yet.` });
@@ -904,20 +925,23 @@ export default function LabelDataQuality() {
 
     const saveKind = epaSaveKind(row.product, registrationNumber);
     if (saveKind === 'unchanged') {
-      toast('info', 'That EPA number is already saved.');
+      toast('info', 'That EPA number matches the one loaded for this product. Nothing to save.');
       return;
     }
     const spellingCleanup = saveKind === 'spelling_cleanup';
 
+    savingIdsRef.current.add(row.id);
     updateEditor(row.id, { saving: true, error: null });
+    let saved = false;
     try {
       const mutation = await updateEpaRegistration(row.product, registrationNumber, spellingCleanup);
       if (mutation.error) throw mutation.error;
       if (mutation.data?.length === 0) {
-        await invalidateStaleEpaSave(row.id);
+        await invalidateStaleEpaSave(row.id, !row.product.epa_registration.trim());
         return;
       }
       checkMutationResult(mutation, 'update_product_epa_registration');
+      saved = true;
 
       const activity = epaRegistrationActivity(
         row,
@@ -971,9 +995,15 @@ export default function LabelDataQuality() {
         tags: { page: 'label_data_quality', action: 'save_registration' },
         extra: { productId: row.id },
       });
-      updateEditor(row.id, { error: `Save failed: ${sanitizeError(error)}` });
+      if (saved) {
+        toast('warning', `${row.product.product_name}'s EPA number was saved, but the screen could not update. Reload the page.`);
+      } else {
+        updateEditor(row.id, { error: `Save failed: ${sanitizeError(error)}` });
+      }
     } finally {
-      updateEditor(row.id, { saving: false });
+      savingIdsRef.current.delete(row.id);
+      // A stale or confirmed save already removed this row's editor; do not recreate it.
+      setEditors((current) => (current[row.id] ? { ...current, [row.id]: { ...current[row.id], saving: false } } : current));
     }
   }, [editors, invalidateStaleEpaSave, lastChecked, loadCoverage, parentNames, profile?.id, running, toast, updateEditor]);
 

@@ -20,6 +20,12 @@ remain accepted or deferred:
 - A rollback that re-emits the previous trigger body cannot restore cleared values. The affected rows
   can be identified in `product_change_history` for the release window and must be re-entered from
   their labels.
+- Label Data Quality never lists a product whose stored EPA is only whitespace (pre-existing): the
+  registered read drops it after trimming and the missing-EPA read matches only NULL or ''.
+- The database EPA normalisation and the page's comparison key may differ on non-ASCII spaces (for
+  example a non-breaking space); the page now offers a spelling cleanup for any stored text that differs.
+- The local proof for part 1 mirrors the page's update request instead of calling the page code, so a
+  later drift between them is caught only by the page's unit tests.
 - A Product Detail note explaining that REI, PHI and max rate clear after an EPA change remains a
   follow-up after #2953 merges.
 

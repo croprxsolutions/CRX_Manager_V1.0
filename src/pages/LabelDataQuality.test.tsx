@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { EpaLookupResult, LabelCoverageReport } from '../types';
 
-const CACHE_KEY = 'crx-label-data-quality-run-v1';
+const CACHE_KEY = 'crx-label-data-quality-run-v2';
 const EPA_BASELINES = [
   { label: 'SQL NULL', raw: null },
   { label: 'stored empty string', raw: '' },
@@ -22,6 +22,8 @@ const H = vi.hoisted(() => ({
   ] as Array<Record<string, unknown>>,
   productsReadError: null as { message: string } | null,
   mutationResults: [] as Array<{ data: unknown; error: unknown }>,
+  updateFilters: [] as Array<Array<{ kind: string; column: string; value: unknown }>>,
+  updateHold: null as Promise<void> | null,
   invoke: vi.fn(),
   rpc: vi.fn(),
   from: vi.fn(),
@@ -185,8 +187,9 @@ vi.mock('../lib/db', () => {
       return builder;
     });
     builder.then = vi.fn((resolve: (value: unknown) => void, reject: (reason: unknown) => void) => (
-      Promise.resolve().then(() => {
+      Promise.resolve(updateValues ? H.updateHold : null).then(() => {
         if (updateValues) {
+          H.updateFilters.push([...filters]);
           const matched = H.products.filter(matches);
           const override = H.mutationResults.shift();
           if (override) {
@@ -276,6 +279,8 @@ describe('LabelDataQuality', () => {
     }];
     H.productsReadError = null;
     H.mutationResults = [];
+    H.updateFilters = [];
+    H.updateHold = null;
     H.rpc.mockResolvedValue({ data: coverage, error: null });
     H.getProductParents.mockResolvedValue([]);
     H.invoke.mockResolvedValue({ data: verifiedLookup(), error: null });
@@ -392,11 +397,13 @@ describe('LabelDataQuality', () => {
     H.products = H.products.map((product) => ({ ...product, epa_registration: '200-222' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-    const staleMessage = 'This product changed or is no longer editable since the last EPA check. Run the check again before saving.';
+    const staleMessage = raw?.trim()
+      ? 'This product changed or is no longer editable since the last EPA check. Run the check again before saving.'
+      : 'This product changed or is no longer editable since the list loaded. Verify its EPA number again from the reloaded list before saving.';
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', staleMessage));
     expect(H.update).toHaveBeenCalledWith({ epa_registration: '264-849', signal_word: null });
     expect(H.eq).toHaveBeenCalledWith('id', 'product-1');
-    expect(H.eq).toHaveBeenCalledWith('is_active', true);
+    expect(H.updateFilters.at(-1)).toContainEqual({ kind: 'eq', column: 'is_active', value: true });
     if (raw === null) expect(H.is).toHaveBeenCalledWith('epa_registration', null);
     else expect(H.eq).toHaveBeenCalledWith('epa_registration', raw);
     expect(H.select).toHaveBeenCalledWith('id');
@@ -426,7 +433,7 @@ describe('LabelDataQuality', () => {
     ));
     expect(H.update).toHaveBeenCalledWith({ epa_registration: '264-849', signal_word: null });
     expect(H.eq).toHaveBeenCalledWith('id', 'product-1');
-    expect(H.eq).toHaveBeenCalledWith('is_active', true);
+    expect(H.updateFilters.at(-1)).toContainEqual({ kind: 'eq', column: 'is_active', value: true });
     if (raw === null) expect(H.is).toHaveBeenCalledWith('epa_registration', null);
     else expect(H.eq).toHaveBeenCalledWith('epa_registration', raw);
     expect(H.select).toHaveBeenCalledWith('id');
@@ -456,7 +463,7 @@ describe('LabelDataQuality', () => {
       'info',
       'This product changed or is no longer editable since the last EPA check. Run the check again before saving.',
     ));
-    expect(H.eq).toHaveBeenCalledWith('is_active', true);
+    expect(H.updateFilters.at(-1)).toContainEqual({ kind: 'eq', column: 'is_active', value: true });
     expect(H.products[0]).toMatchObject({ epa_registration: '100-885', is_active: false });
     expect(H.logActivity).not.toHaveBeenCalled();
   });
@@ -475,11 +482,72 @@ describe('LabelDataQuality', () => {
     await verifyCorrection('Callisto Herbicide', '100-885');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', 'That EPA number is already saved.'));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', 'That EPA number matches the one loaded for this product. Nothing to save.'));
     expect(H.update).not.toHaveBeenCalled();
     expect(H.checkMutationResult).not.toHaveBeenCalled();
     expect(H.logActivity).not.toHaveBeenCalled();
     expect(H.products[0]).toMatchObject({ epa_registration: '100-885', signal_word: 'Warning' });
+  });
+
+  it('cleans up a padded stored EPA that has the same number', async () => {
+    setProductBaseline(' 100-885 ', 'Warning');
+    H.invoke.mockResolvedValue({ data: verifiedLookup({ eparegno: '100-885' }), error: null });
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '100-885');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(H.checkMutationResult).toHaveBeenCalled());
+    expect(H.update).toHaveBeenCalledWith({ epa_registration: '100-885' });
+    expect(H.updateFilters.at(-1)).toContainEqual({ kind: 'eq', column: 'epa_registration', value: ' 100-885 ' });
+    expect(H.products[0]).toMatchObject({ epa_registration: '100-885', signal_word: 'Warning' });
+    expect(H.logActivity).toHaveBeenCalledWith(expect.objectContaining({ event: 'product_epa_registration_spelling_cleanup' }));
+  });
+
+  it('treats a spelling cleanup that matches no row as stale and writes nothing', async () => {
+    setProductBaseline('100 -885', 'Danger');
+    H.invoke.mockResolvedValue({ data: verifiedLookup({ eparegno: '100-885' }), error: null });
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '100-885');
+    H.products = H.products.map((product) => ({ ...product, epa_registration: '200-222' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith(
+      'info',
+      'This product changed or is no longer editable since the last EPA check. Run the check again before saving.',
+    ));
+    expect(H.update).toHaveBeenCalledWith({ epa_registration: '100-885' });
+    expect(H.products[0]).toMatchObject({ epa_registration: '200-222', signal_word: 'Danger' });
+    expect(H.checkMutationResult).not.toHaveBeenCalled();
+    expect(H.logActivity).not.toHaveBeenCalled();
+  });
+
+  it('refuses to start an EPA check while a save is in flight', async () => {
+    setProductBaseline('100-885');
+    let release: () => void = () => {};
+    H.updateHold = new Promise<void>((resolve) => { release = resolve; });
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '264-849');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(H.update).toHaveBeenCalledTimes(1));
+    const lookupsBefore = H.invoke.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: /Run EPA check/ }));
+
+    expect(H.toast).toHaveBeenCalledWith('info', 'Wait for the EPA number save to finish before running the check.');
+    expect(H.invoke).toHaveBeenCalledTimes(lookupsBefore);
+    release();
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('verified EPA registration 264-849')));
   });
 
   it('cleans up a rejected stored spelling without clearing its signal word', async () => {
@@ -499,7 +567,7 @@ describe('LabelDataQuality', () => {
     await waitFor(() => expect(H.checkMutationResult).toHaveBeenCalled());
     expect(H.update).toHaveBeenCalledWith({ epa_registration: '100-885' });
     expect(H.eq).toHaveBeenCalledWith('epa_registration', '100 -885');
-    expect(H.eq).toHaveBeenCalledWith('is_active', true);
+    expect(H.updateFilters.at(-1)).toContainEqual({ kind: 'eq', column: 'is_active', value: true });
     expect(H.select).toHaveBeenCalledWith('id');
     expect(H.products[0]).toMatchObject({ epa_registration: '100-885', signal_word: 'Danger' });
     expect(H.logActivity).toHaveBeenCalledWith(expect.objectContaining({

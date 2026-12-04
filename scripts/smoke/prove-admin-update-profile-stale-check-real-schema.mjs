@@ -167,18 +167,25 @@ async function main() {
   assert.deepEqual(saved, success);
   const cleared = profile();
   assert.equal(cleared.phone, null);
+  const untouched = ({ role, is_active, denied_pages, full_name }) => ({ role, is_active, denied_pages, full_name });
+  assert.deepEqual(untouched(cleared), untouched(opened), 'a phone-only save leaves role, active flag, pages and name alone');
   assert.deepEqual(call(clear), saved, 'the original successful response wins over the now-stale timestamp');
   assert.deepEqual(profile(), cleared, 'the exact retry leaves the updated row and timestamp untouched');
   console.log('[case] direct writes advance the version, stale and missing rows are distinct, phone clearing and exact retries work');
   await proveConcurrentEdits(cleared.updated_at);
 
   // An inactive admin cannot call or redeem an earlier receipt.
-  psql(`UPDATE public.profiles SET is_active = false WHERE id = '${ADMIN}';`);
+  // The profile role lock only lets an admin flip is_active, so the second admin does it through the RPC.
+  const setAdminActive = (active, key) => {
+    const result = attempt(SECOND_ADMIN, asUser(`SELECT ${rpc(key, `, new_is_active => ${active}`, ADMIN)} INTO v;`), { commit: true });
+    assert.match(result, /^ok\|\{"success"\s*:\s*true\}/, `second admin must be able to set is_active=${active}: ${result}`);
+  };
+  setAdminActive(false, 'profile-proof-deactivate-admin');
   for (const expression of [oldReplay, rpc('profile-proof-inactive-fresh')]) {
     const denied = attempt(ADMIN, asUser(`SELECT ${expression} INTO v;`), { commit: true });
-    assert.doesNotMatch(denied, /^ok\|\{"success":\s*true\}/);
+    assert.doesNotMatch(denied, /success/, `an inactive admin must not get a success or a receipt: ${denied}`);
   }
-  psql(`UPDATE public.profiles SET is_active = true WHERE id = '${ADMIN}';`);
+  setAdminActive(true, 'profile-proof-reactivate-admin');
   const reappliedPhone = rpc('profile-proof-whitespace', `, new_phone => E' \\t\\n\\r'`);
   assert.deepEqual(call(reappliedPhone), success);
   assert.equal(profile().phone, null);

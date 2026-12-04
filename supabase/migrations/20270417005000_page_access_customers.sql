@@ -48,7 +48,9 @@ BEGIN
   IF v_role = 'admin' THEN
     RETURN;
   END IF;
-  -- These calls allow admins and sales reps only.
+  -- These calls allow admins and sales reps only. For 'customers' this also refuses Office, which src/appPages.tsx
+  -- shows the Customers page: harmless while save_customer refuses Office first (INSUFFICIENT_ROLE). If #2971 lets
+  -- Office save customers, widen this rule in the same change.
   IF v_role IS DISTINCT FROM 'sales_rep' OR p_page = ANY (COALESCE(v_denied, ARRAY[]::text[])) THEN
     RAISE EXCEPTION 'PAGE_ACCESS_DENIED: %', p_page USING ERRCODE = '42501';
   END IF;
@@ -67,6 +69,8 @@ AS $function$
     SELECT p.role = 'admin' OR NOT COALESCE(p_page = ANY(p.denied_pages), false)
     FROM public.profiles p
     WHERE p.id = (SELECT auth.uid()) AND p.is_active = true
+      -- Known page keys only: a misspelled key fails closed.
+      AND p_page IN ('reports', 'sales-reports', 'inventory', 'customers')
   ), false);
 $function$;
 
@@ -74,7 +78,7 @@ REVOKE ALL ON FUNCTION public.caller_page_allowed(text) FROM PUBLIC, anon, servi
 GRANT EXECUTE ON FUNCTION public.caller_page_allowed(text) TO authenticated;
 
 COMMENT ON FUNCTION public.caller_page_allowed(text) IS
-  'Checks Page Access for the caller''s own active profile. Use alongside each policy''s role and row checks.';
+  'Checks Page Access for the caller''s own active profile: true for an active admin, or for any other active role without p_page in denied_pages; false for an unknown page key. It does not check role: use it alongside each policy''s role and row checks.';
 
 -- From 20260206174345 (INSERT/self-assignment and address DELETE) and
 -- 20261013220000 (UPDATE and child writes). ALTER POLICY preserves command and roles.
@@ -390,7 +394,7 @@ DECLARE
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
       WHERE p.oid = 'public._require_page_access(text)'::regprocedure)
-     IS DISTINCT FROM '1b6f42aaed1438541d09616b762f9edd'
+     IS DISTINCT FROM '4b42fb7f542c2dc5ba2c099652023ad7'
     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
         WHERE p.oid = 'public.save_customer(uuid,jsonb,jsonb,uuid,text)'::regprocedure)
        IS DISTINCT FROM '1eb89011818109fb6b32ad231c2bbc9b' THEN
@@ -415,9 +419,22 @@ BEGIN
           ('customer_addresses', 'addresses_insert'), ('customer_addresses', 'addresses_update'),
           ('customer_addresses', 'addresses_delete'),
           ('customer_contacts', 'customer_contacts_insert'), ('customer_contacts', 'customer_contacts_update'))
-        AND (cmd = 'INSERT' OR qual LIKE '%caller_page_allowed(%')
-        AND (cmd = 'DELETE' OR with_check LIKE '%caller_page_allowed(%')) <> 7 THEN
+        AND (cmd = 'INSERT' OR qual LIKE '%AND ( SELECT caller_page_allowed(''customers''::text)%')
+        AND (cmd = 'DELETE' OR with_check LIKE '%AND ( SELECT caller_page_allowed(''customers''::text)%')) <> 7 THEN
     RAISE EXCEPTION 'POSTFLIGHT_CUSTOMER_PAGE_POLICIES';
+  END IF;
+  -- Permissive policies OR together: no other write policy may exist on these tables (customers_delete is admin-only).
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+     WHERE schemaname = 'public'
+       AND tablename IN ('customers', 'customer_addresses', 'customer_contacts')
+       AND permissive = 'PERMISSIVE'
+       AND cmd IN ('INSERT', 'UPDATE', 'DELETE', 'ALL')
+       AND policyname NOT IN ('customers_insert', 'customers_update', 'customers_delete', 'addresses_insert',
+                              'addresses_update', 'addresses_delete', 'customer_contacts_insert',
+                              'customer_contacts_update')
+  ) THEN
+    RAISE EXCEPTION 'POSTFLIGHT_CUSTOMER_PAGE_EXTRA_WRITE_POLICY';
   END IF;
 END;
 $postflight$;

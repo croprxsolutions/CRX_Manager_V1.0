@@ -10,7 +10,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_DELETED\b/, 'The selected order was deleted. Choose another order'],
   [/^REBATE_CLAIM_LINKS_CHANGED_RETRY\b/, 'Nothing was saved. Refresh Rebates and select the claim details again'],
   [/^CLAIM_AMOUNT_INVALID\b/, 'Claim amount must be more than $0.00'],
-  [/^PAGE_ACCESS_DENIED(?:: customers)?$/, 'You do not have access to this page. Ask an administrator if you need access'],
+  [/^PAGE_ACCESS_DENIED: customers$/, 'Nothing was saved. You no longer have access to Customers. Ask an administrator if you need access'],
+  // _require_page_access raises 'PAGE_ACCESS_DENIED: <page>' (one or more page keys).
+  [/^PAGE_ACCESS_DENIED(?::\s*[a-z, -]+)?$/, 'You do not have access to this page. Ask an administrator if you need access'],
   [/^PRODUCT_WEIGHT_REVIEW_NOT_OPEN\b/, 'Nothing was saved. Weight review changed. Check the current Weight card before trying again'],
   // M9 (20270301180000): a Prepayment Manager check's amount is locked; a check with an application is not deleted.
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],

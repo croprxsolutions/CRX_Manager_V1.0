@@ -30,11 +30,17 @@ describe('sanitizeError', () => {
 
   it('explains a refused customer save without exposing database details', () => {
     expect(sanitizeError({ code: '42501', message: 'PAGE_ACCESS_DENIED: customers' }))
-      .toBe('You do not have access to this page. Ask an administrator if you need access');
+      .toBe('Nothing was saved. You no longer have access to Customers. Ask an administrator if you need access');
     expect(sanitizeError({ code: '42501', message: 'new row violates row-level security policy for table "customer_contacts"' }))
       .toBe('You do not have permission to save these customer changes');
     const zeroRows = 'update customer crops failed: no rows were affected. You may not have permission.';
     expect(sanitizeError(new Error(zeroRows))).toBe(zeroRows);
+  });
+
+  it.each(['PAGE_ACCESS_DENIED: reports', 'PAGE_ACCESS_DENIED: sales-reports', 'PAGE_ACCESS_DENIED: inventory',
+    'PAGE_ACCESS_DENIED: reports, customers'])('explains the page refusal %s', (message) => {
+    expect(sanitizeError({ code: '42501', message }))
+      .toBe('You do not have access to this page. Ask an administrator if you need access');
   });
 
   it('keeps document-link errors actionable and strips control characters', () => {

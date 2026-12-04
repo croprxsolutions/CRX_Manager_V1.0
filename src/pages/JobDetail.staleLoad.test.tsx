@@ -278,7 +278,7 @@ describe('JobDetail cross-record stale-load guard', () => {
     expect(screen.getByRole('button', { name: /Save Job/ })).toBeEnabled();
   });
 
-  function mockRigsAndServices() {
+  function mockRigsAndServices(services = [{ id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true }]) {
     mockFrom.mockImplementation((table: string) => {
       if (table === 'vehicles') {
         return buildChain({ data: [
@@ -287,7 +287,7 @@ describe('JobDetail cross-record stale-load guard', () => {
         ], error: null });
       }
       if (table === 'application_services') {
-        return buildChain({ data: [{ id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true }], error: null });
+        return buildChain({ data: services, error: null });
       }
       return buildChain({ data: [], error: null });
     });
@@ -342,6 +342,57 @@ describe('JobDetail cross-record stale-load guard', () => {
     await act(async () => { reply('rig-r'); });
 
     expect(rigSelect.value).toBe('');
+  });
+
+  it('keeps Save off while a picked service is still loading its rig (Sol early #4)', async () => {
+    mockRigsAndServices();
+    let reply: (rig: string | null) => void = () => {};
+    mockLoadServiceRig.mockReturnValue(new Promise<string | null>((resolve) => { reply = resolve; }));
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: null });
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-1');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    expect(screen.getByRole('button', { name: /Save Job/ })).toBeDisabled();
+
+    await act(async () => { reply('rig-r'); });
+    const rigSelect = await selectWithOption('rig-r');
+    await waitFor(() => expect(rigSelect.value).toBe('rig-r'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save Job/ })).toBeEnabled());
+  });
+
+  it("a second service pick replaces the rig the first one filled in (Sol early #5)", async () => {
+    mockRigsAndServices([
+      { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
+      { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
+    ]);
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: null });
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-2');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    const rigSelect = await selectWithOption('rig-r');
+    await waitFor(() => expect(rigSelect.value).toBe('rig-r'));
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-2' } }); });
+    await waitFor(() => expect(rigSelect.value).toBe('rig-s'));
+  });
+
+  it('a rig picked by hand is never replaced by a later service pick', async () => {
+    mockRigsAndServices([
+      { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
+      { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
+    ]);
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: null });
+
+    mountAt('/jobs/new');
+    const rigSelect = await selectWithOption('rig-r');
+    await act(async () => { fireEvent.change(rigSelect, { target: { value: 'rig-r' } }); });
+    const serviceSelect = await selectWithOption('svc-2');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-2' } }); });
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save Job/ })).toBeEnabled());
+    expect(rigSelect.value).toBe('rig-r');
   });
 
   it('opens the job when the separate billing-column read fails', async () => {

@@ -124,3 +124,8 @@ The repo is public: one-line summaries only, no customer data, and no exploit de
 
 | PR | Sol run (head sha) | Finding | Lane's position | Disposition / follow-up |
 |---|---|---|---|---|
+| 2.3 (pre-PR) | early advisory Sol on the stacked fee branch (176c54f69), 2026-12-04 | MED: clearing the rig on a new job (or with a newly picked service) is refilled from the service on save | Database rule of slice 2.3: an empty rig takes the service's active rig when the service is set or changed; the screen shows the saved rig after the save | By design. Fixed alongside: Save waits for the service-rig lookup; a later service pick replaces a rig the earlier pick filled in; a hand-picked rig is never replaced |
+| 2.3 (pre-PR) | same run | MED: a create-service retry under the same key with different settings returns the first service | Pre-existing design (20260729035923): one create key makes at most one service; 2.3 only adds arguments | Follow-up candidate: hash the create payload like edits do |
+| 2.3 (pre-PR) | same run | MED: the season report reads the older applied records, not 2.2's work-pass links or review removals | Planned: those parts are added after #3027 merges (row above) | Done in the post-#3027 commit |
+| 2.3 (pre-PR) | same run | LOW: the blend report repeats job lookups per product row on a large date range | Office-only, per-season report; no timeout seen in the proof | Deferred: add a per-load job list CTE if it is ever slow |
+| 2.3 (pre-PR) | same run | LOW: new service and job fields typed as always present during the staged rollout | Readers already check the rollout flags and the separate-read fallback before using them | Deferred to the type regeneration after the live apply |

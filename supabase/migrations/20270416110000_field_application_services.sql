@@ -267,10 +267,14 @@ BEGIN
 
   -- A newly chosen company must be a live vendor and not the protected Customer source row. A kept
   -- company is not re-checked, so archiving a vendor never blocks other edits to its service.
-  IF v_final_vendor IS NOT NULL AND v_final_vendor IS DISTINCT FROM v_prior_vendor
-     AND NOT EXISTS (SELECT 1 FROM vendors vn WHERE vn.id = v_final_vendor
-                      AND vn.deleted_at IS NULL AND vn.is_customer_source IS NOT TRUE) THEN
-    RAISE EXCEPTION 'OUTSIDE_VENDOR_INVALID: pick an active outside company';
+  -- FOR SHARE holds the vendor row, so an archive racing this save waits and the check sees its result.
+  IF v_final_vendor IS NOT NULL AND v_final_vendor IS DISTINCT FROM v_prior_vendor THEN
+    PERFORM 1 FROM vendors vn WHERE vn.id = v_final_vendor
+       AND vn.deleted_at IS NULL AND vn.is_customer_source IS NOT TRUE
+       FOR SHARE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'OUTSIDE_VENDOR_INVALID: pick an active outside company';
+    END IF;
   END IF;
 
   IF p_service_id IS NULL THEN
@@ -388,7 +392,8 @@ BEGIN
       LEFT JOIN public.fields f ON f.id = jarf.field_id
       LEFT JOIN public.application_services s ON s.id = j.application_service_id
       LEFT JOIN public.vendors vn ON vn.id = j.application_service_vendor_id
-     WHERE j.season = p_season AND j.deleted_at IS NULL AND j.status <> 'cancelled'
+     -- a legacy job with no stored season counts in the season of its date (the season calendar's rule)
+     WHERE COALESCE(j.season, public.compute_season(COALESCE(j.job_date, j.created_at::date))) = p_season AND j.deleted_at IS NULL AND j.status <> 'cancelled'
        AND (p_application_service_id IS NULL OR j.application_service_id = p_application_service_id)
        AND jarf.applied_acres > 0
   )
@@ -445,7 +450,8 @@ BEGIN
      WHERE (p_from IS NULL OR (l.confirmed_at AT TIME ZONE 'America/Chicago')::date >= p_from)
        AND (p_to IS NULL OR (l.confirmed_at AT TIME ZONE 'America/Chicago')::date <= p_to)
        AND EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
-                    WHERE lj.load_id = l.id AND j.season = p_season AND j.deleted_at IS NULL AND j.status <> 'cancelled')
+                    WHERE lj.load_id = l.id AND COALESCE(j.season, public.compute_season(COALESCE(j.job_date, j.created_at::date))) = p_season
+                      AND j.deleted_at IS NULL AND j.status <> 'cancelled')
   ), line AS (
     SELECT ld.id AS load_id, ld.load_date, ld.confirmed_at, ld.vehicle_id, ld.vehicle_name,
            i.product_id, max(i.product_name) AS product_name, i.input_unit AS unit, sum(i.input_amount) AS amount,
@@ -467,7 +473,8 @@ BEGIN
         'jobs', (SELECT jsonb_agg(jsonb_build_object('job_id', j.id, 'job_number', j.job_number,
                     'grower_id', c.id, 'grower_name', c.farm_name) ORDER BY j.job_number)
                    FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
-                   JOIN public.customers c ON c.id = j.customer_id WHERE lj.load_id = ln.load_id AND j.deleted_at IS NULL),
+                   JOIN public.customers c ON c.id = j.customer_id
+                  WHERE lj.load_id = ln.load_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'),
         'product_id', ln.product_id, 'product_name', ln.product_name, 'amount', ln.amount, 'unit', ln.unit,
         'sourced_from', ln.sourced_from, 'source_vendor_id', ln.source_vendor_id,
         'customer_supplied', ln.customer_supplied)

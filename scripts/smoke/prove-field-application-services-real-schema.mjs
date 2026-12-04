@@ -23,6 +23,7 @@ const X = {
   rig1: u('c5'), rig2: u('c6'), rigInactive: u('c7'), svcBilled: u('c8'), svcNoRig: u('c9'), svcInactiveRig: u('ca'),
   fieldA: u('cb'), fieldB: u('cc'), jobOld: u('d1'), jobCancelled: u('d2'), jobShared: u('d3'),
   rec1: u('e1'), rec2: u('e2'), load1: u('f1'), load2: u('f2'), rev1: u('f3'), rev2: u('f4'),
+  jobLegacy: u('d4'), rec3: u('e3'), load3: u('f5'), rev3: u('f6'),
 };
 const PRODUCT_X = `'${u('b1')}'::uuid`;
 const PRODUCT_Z = `'${u('b2')}'::uuid`;
@@ -78,10 +79,28 @@ function seedFixtures() {
     ('${X.load1}', '${X.rev1}', ${PRODUCT_Z}, 'Z', 3, 'gal', 3, false, '${X.vendorOut}', '[F23] Custom Air (old name)', false),
     ('${X.load1}', '${X.rev1}', ${PRODUCT_X}, 'X', 5, 'gal', 5, false, NULL, NULL, true),
     ('${X.load2}', '${X.rev2}', ${PRODUCT_X}, 'X', 40, 'gal', 40, false, NULL, NULL, false);
+  -- Sol early #12/#17: a legacy job with no stored season, on a load it shares only with a cancelled job.
+  INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status) VALUES
+    ('${X.jobLegacy}', 'F23-1004', '${X.grower2}', '2027-04-20', 2027, 'in_progress');
+  INSERT INTO public.job_applied_records (id, job_id, application_date) VALUES ('${X.rec3}', '${X.jobLegacy}', '2027-04-20');
+  INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres) VALUES ('${X.rec3}', '${X.fieldB}', 7);
+  INSERT INTO public.field_loads (id, vehicle_id, mixed_by_name, confirmed_by, confirmed_at, finished_gallons,
+      water_gallons, confirmation_fingerprint) VALUES
+    ('${X.load3}', '${X.rig1}', 'Mixer', '${USERS.admin}', '2027-04-20 15:00+00', 3480, 3412, 'f23-3');
+  INSERT INTO public.field_load_revisions (id, load_id, revision_number, kind, performed_by) VALUES
+    ('${X.rev3}', '${X.load3}', 1, 'confirm', '${USERS.admin}');
+  UPDATE public.field_loads SET current_revision_id = '${X.rev3}' WHERE id = '${X.load3}';
+  INSERT INTO public.field_load_jobs (load_id, job_id) VALUES ('${X.load3}', '${X.jobLegacy}'), ('${X.load3}', '${X.jobCancelled}');
+  INSERT INTO public.field_load_inputs (load_id, revision_id, product_id, product_name, input_amount, input_unit,
+      stock_amount, source_customer_supplied, source_vendor_id, source_vendor_name, is_carried_in) VALUES
+    ('${X.load3}', '${X.rev3}', ${PRODUCT_X}, 'X', 4, 'gal', 4, false, NULL, NULL, false);
   CREATE SCHEMA IF NOT EXISTS f23;
   CREATE TABLE f23.before (job_id uuid PRIMARY KEY, updated_at timestamptz NOT NULL);
   INSERT INTO f23.before SELECT id, updated_at FROM public.jobs;
   COMMIT;`);
+  // Older jobs can carry no season; the save path always stamps one, so clear it with triggers off.
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.jobs SET season = NULL WHERE id = '${X.jobLegacy}'; COMMIT;`);
 }
 
 const save = (args) => `r := public.admin_save_application_service(${args});`;
@@ -255,6 +274,14 @@ const CASES = [
     ${expect('n = 3', 'n')}
     ${refuse("r := public.get_field_blend_report(2027, '2027-05-01', '2027-04-01');")}
     ${expect("t = 'DATE_RANGE_INVALID'", 't')}` },
+  { name: 'R19 a legacy job with no season counts by its date; a cancelled job is not listed on a load', uid: USERS.admin, body: `
+    ${asUser('r := public.get_field_season_acres_report(2027);')}
+    SELECT e->>'acres' INTO v FROM jsonb_array_elements(r->'rows') e WHERE e->>'job_id' = '${X.jobLegacy}';
+    ${expect("v = '7'", 'v')}
+    ${asUser('r := public.get_field_blend_report(2027);')}
+    SELECT string_agg(j->>'job_id', ',') INTO v FROM jsonb_array_elements(r->'rows') e, jsonb_array_elements(e->'jobs') j
+     WHERE e->>'load_id' = '${X.load3}';
+    ${expect(`v = '${X.jobLegacy}'`, 'v')}` },
   { name: 'R18 billing settings are part of the edit retry key', uid: USERS.admin, body: `
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}
@@ -298,6 +325,9 @@ try {
   } else {
     // Reuse resets the container's postgres database, so only ever on a throwaway proof container.
     assert.ok(/^crx-f23-/.test(NAME), `F23_REUSE needs UNDO_PATHS_CONTAINER named crx-f23-*, got ${NAME}`);
+    // A name alone is not proof: only a network-less container built from the proof image is ever reset.
+    const shape = docker(['inspect', '-f', '{{.HostConfig.NetworkMode}} {{.Config.Image}}', NAME]).stdout.trim();
+    assert.equal(shape, 'none public.ecr.aws/supabase/postgres:17.6.1.143', `F23_REUSE refuses ${NAME}: not a disposable proof container (${shape})`);
     restoreOrSnapshot();
   }
   assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270416110000_field_application_services';"), '0',

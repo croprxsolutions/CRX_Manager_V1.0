@@ -34,6 +34,12 @@ const host = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host
 target.assertLocalDockerEndpoint(host);
 const container = target.PROJECT + '-db-1';
 assert.equal(docker(['-H', host, 'inspect', '--format', '{{index .Config.Labels "com.docker.compose.project"}}', container]), target.PROJECT);
+assert(await target.portIsOpen(target.API_PORT), `Local API port ${target.API_PORT} is not open`);
+const gateway = JSON.parse(docker(['-H', host, 'inspect', target.PROJECT + '-gateway-1']))[0];
+const bindings = target.assertWalkthroughGatewayIdentity(gateway, target.PROJECT, path.join(root, 'scripts/local-app/compose.yaml'));
+const listeners = spawnSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8' });
+assert.equal(listeners.status, 0, listeners.stderr || listeners.error?.message);
+target.assertOwnedApiDbListeners(listeners.stdout, bindings);
 const psqlArgs = ['-H', host, 'exec', '-i', container, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'];
 const psql = sql => docker(psqlArgs, sql);
 const psqlAsync = sql => new Promise((resolve) => {
@@ -45,6 +51,14 @@ const psqlAsync = sql => new Promise((resolve) => {
   child.stdin.end(sql);
 });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const waitForActivity = async sql => {
+  for (let i = 0; i < 100; i++) {
+    const result = psql(sql);
+    if (result) return result;
+    await delay(100);
+  }
+  return '';
+};
 
 let failures = 0;
 const check = (label, ok, detail = '') => {
@@ -86,36 +100,43 @@ async function removeProofData() {
   }
 }
 let alice, boss, carol;
+const work = mkdtempSync(path.join(tmpdir(), 'edit-stamp-proof-'));
+let updateTeamNote;
+try {
+  // ─── The real updateTeamNote, bundled with its db import pointed at a per-call signed-in client ───
+  const shim = path.join(work, 'db-shim.mjs');
+  writeFileSync(shim, `
+export const supabase = new Proxy({}, { get: (_t, key) => globalThis.__proofClient[key] });
+${readFileSync(path.join(root, 'src/lib/db.ts'), 'utf8').match(/export function checkMutationResult[\s\S]*?\r?\n}\r?\n/)[0]
+  .replace(/\(\s*result: \{[^)]*\},\s*operation: string\s*\): void/, '(result, operation)')}`);
+  const bundle = path.join(work, 'save-team-note.mjs');
+  await build({
+    input: path.join(root, 'src/components/team/saveTeamNote.ts'),
+    platform: 'node',
+    external: id => !id.startsWith('.') && !path.isAbsolute(id),
+    plugins: [{ name: 'db-shim', resolveId: source => (/\/lib\/db$/.test(source) ? shim : null) }],
+    logLevel: 'warn',
+    output: { file: bundle, format: 'esm' },
+  });
+  ({ updateTeamNote } = await import(pathToFileURL(bundle).href));
+} catch (error) {
+  rmSync(work, { recursive: true, force: true });
+  throw error;
+}
+const save = (who, opened, fields) => { globalThis.__proofClient = who.client; return updateTeamNote(opened, fields); };
+const outcome = async (who, opened, fields) => {
+  try { return await save(who, opened, fields); } catch (error) { return `threw: ${error.message}`; }
+};
+
 try {
   alice = await makeUser('alice', 'sales_rep');
   boss = await makeUser('boss', 'admin');
   carol = await makeUser('carol', 'sales_rep');
 } catch (error) {
+  rmSync(work, { recursive: true, force: true });
   await removeProofData();
   throw error;
 }
-
-// ─── The real updateTeamNote, bundled with its db import pointed at a per-call signed-in client ───
-const work = mkdtempSync(path.join(tmpdir(), 'edit-stamp-proof-'));
-const shim = path.join(work, 'db-shim.mjs');
-writeFileSync(shim, `
-export const supabase = new Proxy({}, { get: (_t, key) => globalThis.__proofClient[key] });
-${readFileSync(path.join(root, 'src/lib/db.ts'), 'utf8').match(/export function checkMutationResult[\s\S]*?\r?\n}\r?\n/)[0]
-  .replace(/\(\s*result: \{[^)]*\},\s*operation: string\s*\): void/, '(result, operation)')}`);
-const bundle = path.join(work, 'save-team-note.mjs');
-await build({
-  input: path.join(root, 'src/components/team/saveTeamNote.ts'),
-  platform: 'node',
-  external: id => !id.startsWith('.') && !path.isAbsolute(id),
-  plugins: [{ name: 'db-shim', resolveId: source => (/\/lib\/db$/.test(source) ? shim : null) }],
-  logLevel: 'warn',
-  output: { file: bundle, format: 'esm' },
-});
-const { updateTeamNote } = await import(pathToFileURL(bundle).href);
-const save = (who, opened, fields) => { globalThis.__proofClient = who.client; return updateTeamNote(opened, fields); };
-const outcome = async (who, opened, fields) => {
-  try { return await save(who, opened, fields); } catch (error) { return `threw: ${error.message}`; }
-};
 
 const boardRead = async (who, id) => {
   // The board's own read: select('*'), no reformatting of updated_at.
@@ -185,27 +206,50 @@ try {
   for (const firstEnds of ['COMMIT', 'ROLLBACK']) {
     const n3 = newNote(`Proof 3 ${firstEnds}`);
     const opened = stampOf(n3);
-    const first = psqlAsync(`BEGIN; ${as(alice.id)}
-      UPDATE team_notes SET title = 'from alice' WHERE id = '${n3}' AND updated_at = '${opened}' AND deleted_at IS NULL;
-      SELECT pg_sleep(3); ${firstEnds};`);
-    await delay(1000);
-    const pending = psqlAsync(`BEGIN; ${as(boss.id)}
-      WITH u AS (UPDATE team_notes SET title = 'from boss' WHERE id = '${n3}' AND updated_at = '${opened}' AND deleted_at IS NULL RETURNING 1)
-      SELECT 'rows=' || count(*) FROM u; COMMIT;`);
-    // Observe the wait itself: the second session shows up blocked on a lock while the first still holds the row.
+    const lockKey = Number.parseInt(randomUUID().replace(/-/g, '').slice(0, 12), 16);
+    const gateName = `edit-stamp-gate-${tag}-${firstEnds.toLowerCase()}`;
+    const firstName = `edit-stamp-first-${tag}-${firstEnds.toLowerCase()}`;
+    const secondName = `edit-stamp-second-${tag}-${firstEnds.toLowerCase()}`;
+    const gate = psqlAsync(`SET application_name = '${gateName}'; SELECT pg_advisory_lock(${lockKey}); SELECT pg_sleep(600);`);
+    let gateReleased = false;
+    let first, pending;
     let waited = false;
-    for (let i = 0; i < 15 && !waited; i++) {
-      waited = psql(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%''from boss''%' AND pid <> pg_backend_pid();`) === '1';
-      if (!waited) await delay(100);
+    let gatePid = '';
+    try {
+      gatePid = await waitForActivity(`SELECT pid FROM pg_stat_activity WHERE application_name = '${gateName}' AND query LIKE '%pg_sleep(600)%' AND state = 'active' LIMIT 1;`);
+      assert.ok(gatePid, 'advisory lock gate started');
+      first = psqlAsync(`SET application_name = '${firstName}'; BEGIN; ${as(alice.id)}
+        UPDATE team_notes SET title = 'from alice' WHERE id = '${n3}' AND updated_at = '${opened}' AND deleted_at IS NULL;
+        SELECT pg_advisory_xact_lock(${lockKey}); ${firstEnds};`);
+      const firstWaiting = await waitForActivity(`SELECT pid FROM pg_stat_activity WHERE application_name = '${firstName}' AND wait_event_type = 'Lock' AND query LIKE '%pg_advisory_xact_lock%' LIMIT 1;`);
+      assert.ok(firstWaiting, 'first editor holds the task row while waiting at the advisory gate');
+      pending = psqlAsync(`SET application_name = '${secondName}'; BEGIN; ${as(boss.id)}
+        WITH u AS (UPDATE team_notes SET title = 'from boss' WHERE id = '${n3}' AND updated_at = '${opened}' AND deleted_at IS NULL RETURNING 1)
+        SELECT 'rows=' || count(*) FROM u; COMMIT;`);
+      // The first editor keeps the row locked at the advisory gate until this second session is observed waiting.
+      const secondWaiting = await waitForActivity(`SELECT pid FROM pg_stat_activity WHERE application_name = '${secondName}' AND wait_event_type = 'Lock' LIMIT 1;`);
+      waited = Boolean(secondWaiting);
+      assert.ok(waited, 'second editor waited on the row lock');
+      gateReleased = psql(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '${gateName}' AND pid <> pg_backend_pid();`) === 't';
+      assert.ok(gateReleased, 'advisory lock gate released');
+      const second = await pending;
+      const firstRun = await first;
+      check(`3 (${firstEnds}) first session ran`, firstRun.status === 0, firstRun.out);
+      check(`3 (${firstEnds}) second session waited on the lock`, waited);
+      const rows = /rows=(\d+)/.exec(second.out)?.[1];
+      const title = psql(`SELECT title FROM public.team_notes WHERE id = '${n3}';`);
+      if (firstEnds === 'COMMIT') check('3 first commits: second updates 0 rows, first save kept', rows === '0' && title === 'from alice', `${second.out} / ${title}`);
+      else check('3 first rolls back: second updates 1 row', rows === '1' && title === 'from boss', `${second.out} / ${title}`);
+    } finally {
+      if (!gateReleased) psql(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE (application_name = '${gateName}'${gatePid ? ` OR pid = ${Number(gatePid)}` : ''}) AND pid <> pg_backend_pid();`);
+      // Never sit out the gate's 10-minute sleep if the terminate missed.
+      const gateDone = await Promise.race([gate.then(() => true), delay(15000).then(() => false)]);
+      if (!gateDone) console.log(`WARN 3 (${firstEnds}) advisory gate did not end within 15s; continuing`);
+      if (first && !waited) {
+        const firstRun = await Promise.race([first, delay(5000).then(() => ({ out: '(still running)' }))]);
+        console.log(`3 (${firstEnds}) first editor output: ${firstRun.out}`);
+      }
     }
-    const second = await pending;
-    const firstRun = await first;
-    check(`3 (${firstEnds}) first session ran`, firstRun.status === 0, firstRun.out);
-    check(`3 (${firstEnds}) second session waited on the lock`, waited);
-    const rows = /rows=(\d+)/.exec(second.out)?.[1];
-    const title = psql(`SELECT title FROM team_notes WHERE id = '${n3}';`);
-    if (firstEnds === 'COMMIT') check('3 first commits: second updates 0 rows, first save kept', rows === '0' && title === 'from alice', `${second.out} / ${title}`);
-    else check('3 first rolls back: second updates 1 row', rows === '1' && title === 'from boss', `${second.out} / ${title}`);
   }
 
   // ─── 4: real API, real helper, real board read ───

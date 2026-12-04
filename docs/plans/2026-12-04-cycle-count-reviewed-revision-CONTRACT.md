@@ -12,3 +12,11 @@ An admin can complete an in-progress count. The server checks the actor, count s
 - When another tab changes a line that this tab had autosaved, Complete displays the refreshed quantity even if the input still holds the local draft.
 
 Exercise the component locally with controlled RPC responses and verify the database assumptions against the checked-out SQL. Any later live verification uses test data in an isolated environment.
+- When a retry replays an older receipt (its revision is below the rows already shown), the screen does not treat the entry as saved: it marks the line not saved, says it could not confirm the entry, and blocks Complete until the quantity is re-entered with a fresh key.
+
+## Settled for Luna
+
+- The fix is client-only. `update_cycle_count_item` adds exactly one revision per save under the count lock, and `complete_cycle_count` still enforces `p_expected_item_revision` on the server, so a stale screen can never complete; the client logic only decides whether a refresh and second click are needed.
+- A lost reply or a post-commit client error leaves a gap until Complete: the first click then refreshes and asks for a second click. That is safe and accepted.
+- After a refused older replay the rows are not refreshed until Complete. The line is marked not saved and Complete is blocked, so nothing stale can be applied.
+- The acknowledged-revision set is shared across counts, but every reply from an older detail visit is dropped before it is read, and closing the modal saves pending drafts during that visit.

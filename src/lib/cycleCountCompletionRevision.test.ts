@@ -211,7 +211,9 @@ describe('cycle count completion revision contract', () => {
   // one from the ref and repeats the mismatch — completion wedged until a reload,
   // strictly worse than the single extra click the ref was added to remove.
   //
-  // The pairing therefore has THREE members, not two: write on local save, ADVANCE on
+  // (#2949 retired the local-save member: a save now advances the ref only through a
+  // contiguous run of its own acknowledgements, proven by the component race tests.)
+  // The pairing therefore had THREE members, not two: write on local save, ADVANCE on
   // remote adoption, read at completion. Pinning only the first and last is satisfied
   // by the wedge.
   // THE INVARIANT, not a list of the three sites that have bitten so far.

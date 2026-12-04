@@ -113,7 +113,7 @@ function CountQuantityInput({ itemId, productName, quantity, disabled, drafts, o
       if (next === undefined) {
         if (reason) clearTimeout(edit.timer);
         if (reason === 'unmount') toast('error', `Count for ${productName} was not saved: not a number`);
-        if (reason === 'pause' || reason === 'blur') setProblem('Enter a number');
+        if (reason === 'pause' || reason === 'blur' || reason === 'complete') setProblem('Enter a number');
         return false;
       }
       clearTimeout(edit.timer);
@@ -655,7 +655,7 @@ export default function CycleCounts() {
           // A replay of an older save predates the rows already shown: someone changed this line since,
           // so the value just entered was NOT written. The key is reset, so re-entering really writes.
           failedItemWritesRef.current.add(failedItemWriteKey(item.cycle_count_id, itemId));
-          toast('error', 'This line was changed somewhere else, so your entry was not saved. Re-enter the quantity.');
+          toast('error', 'This line was changed somewhere else, so we could not confirm your entry was saved. Re-enter the quantity.');
           return false;
         }
         // The single-row trigger bumps the locked count once. Keep gaps until

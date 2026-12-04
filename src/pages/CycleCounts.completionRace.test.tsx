@@ -318,7 +318,7 @@ describe('CycleCounts completion race', () => {
 
     H.rpc.mockResolvedValueOnce({ data: { item_revision: 5, variance: 15 }, error: null }); // The old receipt replays.
     await act(async () => { changeQuantity('ALPHA PRODUCT', '25'); });
-    expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('your entry was not saved'));
+    expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('could not confirm your entry was saved'));
 
     fireEvent.click(screen.getByRole('button', { name: /Complete & Apply Adjustments/ }));
     expect(completionCalls()).toHaveLength(0);

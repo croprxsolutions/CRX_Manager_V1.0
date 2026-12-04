@@ -47,6 +47,25 @@ assert.deepEqual(checkCounts([run("build", "CANCELLED", "B"), run("build", "SUCC
 assert.match(formatBlock(7, { title: "t", statusCheckRollup: [run("build", "CANCELLED"), run("build", "SUCCESS")] }, { nodes: [] }, "NO SOL NEEDED: x", null),
   /checks: 2 total, 0 pending, 0 bad; 1 cancelled, passed later \(build\)/);
 
+// A cancel newer than a pass (#3029 run 47197982003) still counts bad, but the block names the re-run.
+const url = (id) => `https://github.com/croprxsolutions/CRX_Manager_V1.0/actions/runs/${id}/job/1`;
+const lateCancel = [{ ...run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), detailsUrl: url(111) },
+  { ...run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z"), detailsUrl: url(222) },
+  { ...run("lint", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), detailsUrl: url(111) },
+  { ...run("lint", "CANCELLED", "CI", "2026-12-01T11:00:00Z"), detailsUrl: url(222) }];
+assert.equal(checkCounts(lateCancel).bad.length, 2);
+assert.match(formatBlock(7, { title: "t", statusCheckRollup: lateCancel }, { nodes: [] }, "NO SOL NEEDED: x", null),
+  /checks: 4 total, 0 pending, 2 bad \(build; lint\)\n {2}cancelled after an earlier pass \(not a failure; re-run to clear\): gh run rerun 222 -R croprxsolutions\/CRX_Manager_V1\.0;\n/);
+// A cancel with no pass anywhere, a real failure, or one already excused gets no re-run hint.
+for (const rollup of [[{ ...run("build", "CANCELLED"), detailsUrl: url(222) }],
+  [{ ...run("build", "FAILURE"), detailsUrl: url(222) }, run("build", "SUCCESS")],
+  [{ ...run("build", "CANCELLED"), detailsUrl: url(222) }, run("build", "SUCCESS")]]) {
+  assert.doesNotMatch(formatBlock(7, { title: "t", statusCheckRollup: rollup }, { nodes: [] }, "NO SOL NEEDED: x", null), /re-run to clear/);
+}
+// A missing run id still says what to do.
+assert.match(formatBlock(7, { title: "t", statusCheckRollup: [run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z")] }, { nodes: [] }, "NO SOL NEEDED: x", null),
+  /re-run to clear\): \(a run id is unknown/);
+
 // The Sol line names the list, never "SOL NEEDED".
 assert.equal(solListLine("SOL NEEDED: PR #7 at abc: touches x"), "SOL LIST: yes: PR #7 at abc: touches x");
 assert.equal(solListLine("NO SOL NEEDED: PR #7 at abc: none"), "SOL LIST: no: PR #7 at abc: none");

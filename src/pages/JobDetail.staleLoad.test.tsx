@@ -328,6 +328,22 @@ describe('JobDetail cross-record stale-load guard', () => {
     expect(mockLoadServiceRig).not.toHaveBeenCalled();
   });
 
+  it("a late service-rig reply never refills a rig the user cleared while it was loading", async () => {
+    mockRigsAndServices();
+    let reply: (rig: string | null) => void = () => {};
+    mockLoadServiceRig.mockReturnValue(new Promise<string | null>((resolve) => { reply = resolve; }));
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-1');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    const rigSelect = await selectWithOption('rig-s');
+    await act(async () => { fireEvent.change(rigSelect, { target: { value: 'rig-s' } }); });
+    await act(async () => { fireEvent.change(rigSelect, { target: { value: '' } }); });
+    await act(async () => { reply('rig-r'); });
+
+    expect(rigSelect.value).toBe('');
+  });
+
   it('opens the job when the separate billing-column read fails', async () => {
     mockBillingReady.current = true;
     const selectedColumns: unknown[] = [];

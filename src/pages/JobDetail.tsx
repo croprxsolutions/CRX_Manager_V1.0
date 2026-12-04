@@ -101,6 +101,8 @@ import {
 import {
   VEHICLE_CARRIER_DEFAULT_DB_READY,
   applyRigCarrierDefault,
+  loadApplicationServiceRigId,
+  serviceRigToFill,
   carrierRateSourceLabel,
   loadVehicleCarrierDefault,
   type CarrierRateOrigin,
@@ -834,6 +836,7 @@ export default function JobDetail() {
   // Bumped on every hand edit, so a rig-default reply that arrives after the user typed (or cleared) never overwrites it.
   const carrierRateEditCountRef = useRef(0);
   const carrierRateValueRef = useLatestRef(carrierRateGpa);
+  const serviceRigRequestRef = useRef(0);
   const carrierRateOriginRef = useLatestRef(carrierRateOrigin);
   const [tankCapacity, setTankCapacity] = useState('');
   // The vessel selection is convenience UI only. The persisted job value remains
@@ -1765,6 +1768,23 @@ export default function JobDetail() {
     });
     return () => { cancelled = true; };
   }, [id, vehicleId, isCrew, carrierRateValueRef, captureRouteEpoch]);
+
+  // Picking a service fills an empty rig with the service's active rig, as the database does on save,
+  // so the effect above offers that rig's carrier default now instead of leaving the rate blank.
+  const vehicleIdRef = useLatestRef(vehicleId);
+  const vehiclesRef = useLatestRef(vehicles);
+  const fillRigFromService = (serviceId: string | null) => {
+    const request = ++serviceRigRequestRef.current;
+    if (!VEHICLE_CARRIER_DEFAULT_DB_READY || isCrew || !serviceId || vehicleIdRef.current) return;
+    const stillOnThisJob = captureRouteEpoch();
+    void loadApplicationServiceRigId(serviceId).then((rigId) => {
+      if (request !== serviceRigRequestRef.current || !stillOnThisJob()) return;
+      const fill = serviceRigToFill(vehicleIdRef.current, rigId, vehiclesRef.current.map((v) => v.id));
+      if (!fill) return;
+      carrierDefaultToApplyRef.current = fill;
+      setVehicleId(fill);
+    });
+  };
 
   const handleCarrierRateEdit = (nextValue: string) => {
     carrierRateEditCountRef.current += 1;
@@ -4850,6 +4870,7 @@ export default function JobDetail() {
                   setApplicationServiceBillingPreview(null);
                   setApplicationServiceId(def);
                   svcAutoFilledRef.current = def !== null;
+                  fillRigFromService(def);
                 }
               }}
               disabled={!canEdit}
@@ -4961,6 +4982,7 @@ export default function JobDetail() {
                 svcAutoFilledRef.current = false;
                 setApplicationServiceBillingPreview(null);
                 setApplicationServiceId(v);
+                fillRigFromService(v);
               }}
               disabled={!canEdit}
             />

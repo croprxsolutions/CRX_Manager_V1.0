@@ -40,6 +40,7 @@ const {
   mockNavigate,
   mockNotifyCreditLimit,
   mockLoadVehicleCarrierDefault,
+  mockLoadServiceRig,
   mockBillingReady,
   dirtyStates,
 } = vi.hoisted(() => ({
@@ -55,6 +56,7 @@ const {
   // has no dedicated DOM of its own, so this is how the third test observes it.
   dirtyStates: [] as boolean[],
   mockLoadVehicleCarrierDefault: vi.fn(),
+  mockLoadServiceRig: vi.fn(),
   mockBillingReady: { current: false },
 }));
 
@@ -158,6 +160,7 @@ vi.mock('../lib/vehicleCarrierDefaults', async (importOriginal) => {
     ...actual,
     VEHICLE_CARRIER_DEFAULT_DB_READY: true,
     loadVehicleCarrierDefault: mockLoadVehicleCarrierDefault,
+    loadApplicationServiceRigId: mockLoadServiceRig,
   };
 });
 vi.mock('../lib/jobServiceBillingSummary', async (importOriginal) => {
@@ -229,6 +232,7 @@ beforeEach(() => {
   dirtyStates.length = 0;
   mockRpc.mockResolvedValue({ data: null, error: null });
   mockLoadVehicleCarrierDefault.mockResolvedValue({ available: false, defaultGpa: null });
+  mockLoadServiceRig.mockResolvedValue(null);
   mockBillingReady.current = false;
 });
 
@@ -272,6 +276,56 @@ describe('JobDetail cross-record stale-load guard', () => {
 
     expect(await screen.findByText("Couldn't load this rig's default rate — enter it by hand.")).toBeTruthy();
     expect(screen.getByRole('button', { name: /Save Job/ })).toBeEnabled();
+  });
+
+  function mockRigsAndServices() {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'vehicles') {
+        return buildChain({ data: [
+          { id: 'rig-r', vehicle_name: 'Rig One', vehicle_type: 'sprayer' },
+          { id: 'rig-s', vehicle_name: 'Rig Two', vehicle_type: 'sprayer' },
+        ], error: null });
+      }
+      if (table === 'application_services') {
+        return buildChain({ data: [{ id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true }], error: null });
+      }
+      return buildChain({ data: [], error: null });
+    });
+  }
+  const selectWithOption = (value: string) => waitFor(() => {
+    const select = screen.getAllByRole('combobox').find((candidate) => candidate.querySelector(`option[value="${value}"]`));
+    if (!select) throw new Error(`No selector offers ${value}`);
+    return select as HTMLSelectElement;
+  });
+
+  it("picking a service fills an empty rig with the service's rig and offers its carrier default", async () => {
+    mockRigsAndServices();
+    mockLoadServiceRig.mockResolvedValue('rig-r');
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: 15 });
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-1');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+
+    const rigSelect = await selectWithOption('rig-r');
+    await waitFor(() => expect(rigSelect.value).toBe('rig-r'));
+    expect(mockLoadServiceRig).toHaveBeenCalledWith('svc-1');
+    expect(await screen.findByDisplayValue('15')).toBeTruthy();
+    expect(screen.getByText('(rig default)')).toBeTruthy();
+  });
+
+  it('picking a service never replaces a rig already chosen', async () => {
+    mockRigsAndServices();
+    mockLoadServiceRig.mockResolvedValue('rig-r');
+
+    mountAt('/jobs/new');
+    const rigSelect = await selectWithOption('rig-s');
+    await act(async () => { fireEvent.change(rigSelect, { target: { value: 'rig-s' } }); });
+    const serviceSelect = await selectWithOption('svc-1');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+
+    expect(rigSelect.value).toBe('rig-s');
+    expect(mockLoadServiceRig).not.toHaveBeenCalled();
   });
 
   it('opens the job when the separate billing-column read fails', async () => {

@@ -13,6 +13,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 - Mason cannot safely review code or diffs. Own the technical process: plain-English outcomes, risk, proof, and one recommended next step.
 - Mason should never have to nudge. Keep moving through authorized work; report milestones and what failed, what it means, and what you are trying next.
 - Decide routine details. Only genuine business decisions stop for Mason (2026-11-20): deletions, an unrequested change to money, stock, invoices or what customers see, a finding where both answers are business choices, or a live apply failing partway (stop all, report). Fix, re-review and land the rest; keep working while waiting. Genuine stops begin `NEEDS MASON - ACTION REQUIRED` or `NEEDS MASON - DECISION REQUIRED`, with the reason and exact app-native action.
+- **Fix it yourself; never ask Mason (2026-12-03):** your own wording, record or format slips; technical choices and non-business findings; an outage or used-up credits (one FYI line, then work around or wait). Only the session that owns a PR asks about it, once, batching every question with a recommended answer. A review-round cap keeps the PR blocked; raise it once with the business trade-off. Reserved actions (Safety section) and the stops above still go to Mason.
 
 ## Operating Contract
 
@@ -70,6 +71,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 ## Verification and Closeout
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live read-only evidence; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
+- Unasked, every PR description carries `## Proof` (what ran, what you saw, review verdicts at their commit) and `## Follow-ups` (each with a home, or `- None`); refresh both on each push.
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults

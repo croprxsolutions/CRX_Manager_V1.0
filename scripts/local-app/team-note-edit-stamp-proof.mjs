@@ -227,13 +227,15 @@ try {
         WITH u AS (UPDATE team_notes SET title = 'from boss' WHERE id = '${n3}' AND updated_at = '${opened}' AND deleted_at IS NULL RETURNING 1)
         SELECT 'rows=' || count(*) FROM u; COMMIT;`);
       // The first editor keeps the row locked at the advisory gate until this second session is observed waiting.
-      const secondWaiting = await waitForActivity(`SELECT pid FROM pg_stat_activity WHERE application_name = '${secondName}' AND wait_event_type = 'Lock' LIMIT 1;`);
+      // Only a wait on the first editor counts: an unrelated lock would not clear when the gate is released.
+      const secondWaiting = await waitForActivity(`SELECT pid FROM pg_stat_activity WHERE application_name = '${secondName}' AND wait_event_type = 'Lock' AND ${Number(firstWaiting)} = ANY(pg_blocking_pids(pid)) LIMIT 1;`);
       waited = Boolean(secondWaiting);
       assert.ok(waited, 'second editor waited on the row lock');
       gateReleased = psql(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '${gateName}' AND pid <> pg_backend_pid();`) === 't';
       assert.ok(gateReleased, 'advisory lock gate released');
-      const second = await pending;
-      const firstRun = await first;
+      const settle = (run, who) => Promise.race([run, delay(30000).then(() => { throw new Error(`${who} editor did not finish within 30s`); })]);
+      const second = await settle(pending, 'second');
+      const firstRun = await settle(first, 'first');
       check(`3 (${firstEnds}) first session ran`, firstRun.status === 0, firstRun.out);
       check(`3 (${firstEnds}) second session waited on the lock`, waited);
       const rows = /rows=(\d+)/.exec(second.out)?.[1];

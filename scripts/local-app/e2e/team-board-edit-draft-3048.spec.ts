@@ -1,11 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
 
 // #3048 proof on the real screen: a pasted Entity ID in another accepted spelling is saved in standard form, an
 // invalid one is refused without a write, and a task deleted while its edit form is open keeps the typed draft.
 // Invented data only.
-const noteId = 'c3048000-0000-4000-8000-000000003048';
-const title = 'Edit draft 3048 (invented)';
+// A fresh task per run, so overlapping runs never collide on the insert or clean up each other's task.
+const noteId = randomUUID();
+const title = `Edit draft 3048 ${noteId.slice(0, 8)} (invented)`;
 const linkId = '3048abcd-0000-4000-8000-00000000beef';
 const asAdmin = () => `SELECT set_config('request.jwt.claims', json_build_object('sub',
   (SELECT id FROM public.profiles WHERE email = '${process.env.LOCAL_TEST_EMAIL}'))::text, false);`;

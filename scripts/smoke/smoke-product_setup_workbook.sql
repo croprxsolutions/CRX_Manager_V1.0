@@ -28,7 +28,7 @@ BEGIN
     ('public._product_setup_fingerprint(public.products)', 'ff3660ba6a4d3f7b1528a22f75985cdb'),
     ('public.get_product_setup_workbook()', '219acbf55ec555a29af3fe96250784a7'),
     ('public.preview_product_rates(jsonb)', '001a9d34bb4125c43daa4c22742415ab'),
-    ('public._apply_product_setup_update(jsonb,uuid,text)', '3eb95d71e697cf62040c2dd6bfbab1a6'),
+    ('public._apply_product_setup_update(jsonb,uuid,text)', '4319d1b69317e6891eb09975e98a573f'),
     ('public.apply_product_setup(jsonb,uuid,text)', '3d1f5d5d1fc8c8d046a388a23ee3f408')) AS pins(sig, body_md5) LOOP
     IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_sig::regprocedure) IS DISTINCT FROM v_md5 THEN
       RAISE EXCEPTION 'SMOKE_FAIL: % is not the pinned body', v_sig;

@@ -37,3 +37,19 @@ Previews do not list values that will be cleared; the server cannot verify re-en
 - Setup workbook still rejects unsupported not-applicable flags at the original row shape check and reports EPA-plus-value conflicts before value type checks.
 - The migration and workbook smoke pins match the revised bodies. Migration text tests cover the trigger scope, EPA exception, and validation order. The local proof covers skipped values, same-EPA saves, and admin attribution in product history. The migration record lists the live owner and grant check, sweep re-key, and registry refresh.
 - Accepted limits include rejecting and recreating drafts with materially different EPA spelling, saving the first EPA before reviewing a fresh draft, refusing label values when both product and draft lack an EPA, and clearing REI or PHI without a message on an EPA change in Product Detail. See the [known-issues entry](../manual/known-issues.d/2026-12-04-epa-change-label-values-part2-limits.md).
+
+## Sol round 1 settlement
+
+Items 2–4 update the triggers, refusal rules, and proof expectations above.
+
+1. **History preservation is blocked.** On a normalized EPA change, preserve the old non-null REI/PHI on affected sprayed job lines with missing overrides, independently for each column. KI-195 marks a job on a saved `job_applied_records` row or when its status is `completed` or `invoiced`. The permanent `job_epa_sprayed` marker retains that meaning after a spray record is removed. `applied` is not a job status. A job's recorded EPA can be a number, a dash, or “Not recorded” without changing its eligibility. The checked-in invoice lock rejects even REI/PHI-only updates on `invoiced` lines and accepts no session flag. The all-update reservation trigger on `job_chemicals` calls `_sync_job_holds`, which can rebuild holds and reallocate quote siblings. The required job-table writes are data-only, with no schema change to job tables.
+2. **Product Detail.** Changed REI, PHI, not-applicable flags, maximum rate and unit, and signal word survive an EPA change in the same save. Unchanged values clear. The numeric interval still takes precedence over its not-applicable flag.
+3. **Setup workbook.** A row can clear a label value with JSON null alongside an EPA change. Any non-null label value still causes the same refusal. Supported workbook keys are unchanged.
+4. **Label Review.** An EPA-only manual edit can set the first EPA for a product with no EPA. A draft that carries label values still needs a known matching label EPA. Existing overwrite and replay rules still apply.
+5. **Accepted race.** Another admin can change the EPA between lookup and draft creation. Recorded in known issues.
+6. **Accepted rate limit.** Clearing the maximum temporarily removes the over-rate block and displays “No label max on file” until staff re-enter the correct limit. Recorded in known issues.
+7. **Base.** Part 1 (#3081, `05ce5b96c`) is in the rebased `origin/staging` base.
+8. **After apply.** Re-review and re-approve the live cost-exposure chain keys for `apply_product_setup` and `preview_product_import`, alongside the existing actor-attribution re-key and sweep run.
+9. **Pins and text checks.** Postflight and workbook smoke pins use the exact LF function bodies. The migration text checks verify items 2–4 and record the lock and reservation-trigger dependencies for item 1.
+10. **Local proof.** Added the report fallback comparison, existing and partial override checks, an unsprayed line, same-save Product Detail values, workbook null clears, and a manual first-EPA draft. The report comparison is a release gate and is expected to fail until item 1 is implemented. Mason runs the Docker proof.
+11. **Scope.** The proof fixtures are disposable. The candidate performs no job-table writes while item 1 is blocked.

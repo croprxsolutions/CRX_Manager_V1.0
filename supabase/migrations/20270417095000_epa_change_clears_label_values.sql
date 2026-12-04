@@ -42,12 +42,12 @@ BEGIN
   -- Same spelling rule as _normalize_epa_registration, inlined: this runs as the saving user, who may not call it.
   IF TG_OP = 'UPDATE' AND NULLIF(upper(regexp_replace(COALESCE(NEW.epa_registration, ''), '\s', '', 'g')), '')
        IS DISTINCT FROM NULLIF(upper(regexp_replace(COALESCE(OLD.epa_registration, ''), '\s', '', 'g')), '') THEN
-    NEW.rei_hours := NULL;
-    NEW.phi_days := NULL;
-    NEW.max_label_rate := NULL;
-    NEW.max_label_rate_unit := NULL;
-    NEW.rei_not_applicable := false;
-    NEW.phi_not_applicable := false;
+    IF NEW.rei_hours IS NOT DISTINCT FROM OLD.rei_hours THEN NEW.rei_hours := NULL; END IF;
+    IF NEW.phi_days IS NOT DISTINCT FROM OLD.phi_days THEN NEW.phi_days := NULL; END IF;
+    IF NEW.max_label_rate IS NOT DISTINCT FROM OLD.max_label_rate THEN NEW.max_label_rate := NULL; END IF;
+    IF NEW.max_label_rate_unit IS NOT DISTINCT FROM OLD.max_label_rate_unit THEN NEW.max_label_rate_unit := NULL; END IF;
+    IF NEW.rei_not_applicable IS NOT DISTINCT FROM OLD.rei_not_applicable THEN NEW.rei_not_applicable := false; END IF;
+    IF NEW.phi_not_applicable IS NOT DISTINCT FROM OLD.phi_not_applicable THEN NEW.phi_not_applicable := false; END IF;
     IF NEW.signal_word IS NOT DISTINCT FROM OLD.signal_word THEN
       NEW.signal_word := NULL;
     END IF;
@@ -251,12 +251,13 @@ BEGIN
     END IF;
     v_changes_epa := 'epa_registration' = ANY(v_applied)
       AND (public._normalize_epa_registration(v_new_epa) IS DISTINCT FROM v_current_epa);
-    -- A skipped label value would still be cleared by the EPA change.
-    IF v_label_epa IS NULL
-       OR (v_label_epa IS DISTINCT FROM v_current_epa
-           AND NOT (v_changes_epa AND public._normalize_epa_registration(v_new_epa) IS NOT DISTINCT FROM v_label_epa))
-       OR (v_changes_epa AND (v_applied || v_skipped) && ARRAY['signal_word', 'rei_hours', 'phi_days',
-                                                             'max_label_rate', 'max_label_rate_unit']) THEN
+    -- A skipped label value would still be cleared by the EPA change. On a product with no
+    -- EPA, a manual draft can set its first number if the edit carries only the EPA.
+    IF (v_changes_epa AND (v_applied || v_skipped) && ARRAY['signal_word', 'rei_hours', 'phi_days',
+                                                          'max_label_rate', 'max_label_rate_unit'])
+       OR (v_label_epa IS NULL AND NOT (v_current_epa IS NULL AND v_changes_epa))
+       OR (v_label_epa IS NOT NULL AND v_label_epa IS DISTINCT FROM v_current_epa
+           AND NOT (v_changes_epa AND public._normalize_epa_registration(v_new_epa) IS NOT DISTINCT FROM v_label_epa)) THEN
       RAISE EXCEPTION 'save the new EPA number first, then review a fresh draft from that label';
     END IF;
 
@@ -332,6 +333,7 @@ DECLARE
   v_request_fp text;
   v_row jsonb;
   v_changes jsonb;
+  v_changes_epa boolean;
   v_product public.products%ROWTYPE;
   v_stale text[] := ARRAY[]::text[];
   v_invalid text[] := ARRAY[]::text[];
@@ -396,12 +398,16 @@ BEGIN
   FOR v_row IN SELECT r FROM jsonb_array_elements(p_rows) r LOOP
     SELECT * INTO v_product FROM public.products WHERE id = (v_row->>'product_id')::uuid;
     v_changes := v_row->'changes';
+    v_changes_epa := v_changes ? 'epa_registration'
+      AND public._normalize_epa_registration(v_changes->>'epa_registration')
+          IS DISTINCT FROM public._normalize_epa_registration(v_product.epa_registration);
     IF v_row->>'setup_fingerprint' IS DISTINCT FROM public._product_setup_fingerprint(v_product) THEN
       v_stale := v_stale || v_product.product_name;
-    ELSIF v_changes ? 'epa_registration'
-          AND public._normalize_epa_registration(v_changes->>'epa_registration')
-              IS DISTINCT FROM public._normalize_epa_registration(v_product.epa_registration)
-          AND v_changes ?| ARRAY['rei_hours', 'phi_days', 'max_label_rate', 'max_label_rate_unit', 'signal_word'] THEN
+    ELSIF v_changes_epa AND EXISTS (
+      SELECT 1 FROM jsonb_each_text(v_changes) c
+      WHERE c.key IN ('rei_hours', 'phi_days', 'max_label_rate', 'max_label_rate_unit', 'signal_word')
+        AND c.value IS NOT NULL
+    ) THEN
       v_epa_label_conflicts := v_epa_label_conflicts || v_product.product_name;
     ELSIF EXISTS (SELECT 1 FROM jsonb_each(v_changes) c
                   WHERE (c.key = ANY(c_text) AND jsonb_typeof(c.value) NOT IN ('string', 'null'))
@@ -421,8 +427,9 @@ BEGIN
                                       WHERE jsonb_typeof(t) <> 'string') END)) THEN
       v_invalid := v_invalid || v_product.product_name;
     -- A label maximum the field screens cannot compare would hide an over-label application. Judged only
-    -- when the row sets the maximum or its unit, so an older product's unrelated edit still saves.
-    ELSIF (v_changes ? 'max_label_rate' OR v_changes ? 'max_label_rate_unit')
+    -- when the row sets the maximum or its unit without changing EPA. An EPA change with only
+    -- blanks clears every old label value, including a maximum whose unit is explicitly cleared.
+    ELSIF NOT v_changes_epa AND (v_changes ? 'max_label_rate' OR v_changes ? 'max_label_rate_unit')
           AND (CASE WHEN v_changes ? 'max_label_rate' THEN NULLIF(btrim(v_changes->>'max_label_rate'), '') IS NOT NULL
                 ELSE v_product.max_label_rate IS NOT NULL END)
           AND COALESCE(public.normalize_rate_unit(CASE WHEN v_changes ? 'max_label_rate_unit'
@@ -498,9 +505,9 @@ DECLARE
   v_expected record;
 BEGIN
   FOR v_expected IN SELECT * FROM (VALUES
-    ('public.clear_product_interval_not_applicable()', 'b9c3333b9c3e36fe8120d92b09b86b57', false, 'trigger'::regtype),
-    ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', 'eb1b2a63a506c1c1e997ee0b6b92b69a', true, 'jsonb'::regtype),
-    ('public._apply_product_setup_update(jsonb,uuid,text)', '3eb95d71e697cf62040c2dd6bfbab1a6', true, 'jsonb'::regtype)
+    ('public.clear_product_interval_not_applicable()', '80d199b6e576b9cc79b0184463fac4b1', false, 'trigger'::regtype),
+    ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', '0e9d89beddd80f98a9d83c7f07285c61', true, 'jsonb'::regtype),
+    ('public._apply_product_setup_update(jsonb,uuid,text)', '4319d1b69317e6891eb09975e98a573f', true, 'jsonb'::regtype)
   ) AS expected(signature, body_md5, security_definer, result_type) LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_proc p

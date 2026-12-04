@@ -147,22 +147,22 @@ describe('matchReadIntervals', () => {
     expect(calls).toEqual([]);
   });
 
-  it('saves a tick only over the blank interval, flag and EPA number the page read', () => {
+  it('saves a tick only over the blank interval and flag the page read', () => {
     const { q, calls } = recorder();
     matchReadIntervals(q, { rei_not_applicable: true, rei_hours: null }, read);
-    expect(calls).toEqual(['rei_hours is null', 'rei_not_applicable = false', 'epa_registration = 100-1234']);
+    expect(calls).toEqual(['rei_hours is null', 'rei_not_applicable = false']);
   });
 
-  it('guards a changed PHI number on the number and EPA number read', () => {
+  it('guards a changed PHI number on the number and flag read', () => {
     const { q, calls } = recorder();
     matchReadIntervals(q, { phi_days: 14 }, read);
-    expect(calls).toEqual(['phi_days = 30', 'phi_not_applicable = false', 'epa_registration = 100-1234']);
+    expect(calls).toEqual(['phi_days = 30', 'phi_not_applicable = false']);
   });
 
   it('guards a flag-only save (number unchanged, so not sent) the same way', () => {
     const { q, calls } = recorder();
     matchReadIntervals(q, { phi_not_applicable: false }, { ...read, phi_days: null, phi_not_applicable: true });
-    expect(calls).toEqual(['phi_days is null', 'phi_not_applicable = true', 'epa_registration = 100-1234']);
+    expect(calls).toEqual(['phi_days is null', 'phi_not_applicable = true']);
   });
 });
 
@@ -189,19 +189,23 @@ describe('Product Detail normalized diff and stale match', () => {
 
   it('includes only changed detail values, treating blank text and timing order as unchanged', () => {
     const diff = normalizedProductSetupDiff({
-      ...loaded, sku: 'NEW', manufacturer: 'Maker', notes: '', internal_notes: '', container_size: 3,
+      ...loaded, sku: 'NEW', manufacturer: 'Maker', container_size: 3,
       use_timings: [...loaded.use_timings].reverse(), rate_per_acre: 9, suggested_rate: '9 oz', rate_unit: 'qt/acre',
     }, loaded);
     expect(diff).toEqual({ sku: 'NEW', container_size: 3 });
   });
 
-  it('ignores null and empty optional text and excludes parent-owned fields and rates for a grouped size', () => {
+  it('compares non-identity text exactly as typed', () => {
+    expect(normalizedProductSetupDiff({ notes: '' }, { ...loaded, notes: null })).toEqual({ notes: '' });
+  });
+
+  it('ignores null and empty trimmed identity fields but keeps typed notes on a grouped size', () => {
     const ungrouped = { ...loaded, sku: null, manufacturer: null, category: null, epa_registration: null, notes: null } as Product;
     expect(normalizedProductSetupDiff({
       ...ungrouped, sku: '', manufacturer: '', notes: '', category: 'Fungicide',
       epa_registration: '100-1234', use_timings: ['pre_emerge'], rate_per_acre: 8, rate_unit: 'qt/acre',
       suggested_rate: '8 qt', container_size: 4,
-    }, ungrouped, true)).toEqual({ container_size: 4 });
+    }, ungrouped, true)).toEqual({ container_size: 4, notes: '' });
   });
 
   it('matches changed identity fields null-safely, set-matches timings and checks the loaded EPA only once', () => {
@@ -216,6 +220,26 @@ describe('Product Detail normalized diff and stale match', () => {
       ['contains', 'use_timings', ['pre_emerge_corn', 'post_emergence']],
       ['containedBy', 'use_timings', ['pre_emerge_corn', 'post_emergence']],
       ['eq', 'rei_hours', 12], ['eq', 'rei_not_applicable', false], ['is', 'epa_registration', null],
+    ]);
+  });
+
+  it('refuses an EPA-only edit after the loaded EPA changes and matches an EPA edit over the unchanged value', () => {
+    const { q, calls } = recorder();
+    matchReadProductSetup(q, { epa_registration: '100-5678' }, loaded);
+    expect(calls).toEqual([['eq', 'epa_registration', '524-475']]);
+    const remote = { ...loaded, epa_registration: '100-1234' };
+    expect(calls.some(([, field, value]) => field === 'epa_registration' && value === remote.epa_registration)).toBe(false);
+    expect(calls.every(([, field, value]) => field !== 'epa_registration' || value === loaded.epa_registration)).toBe(true);
+  });
+
+  it('matches loaded form, unit and size values null-safely', () => {
+    const read = { ...loaded, product_form: null, inventory_unit: null, container_unit: null, unit_size: null } as Product;
+    const { q, calls } = recorder();
+    matchReadProductSetup(q, {
+      product_form: 'liquid', inventory_unit: 'Gal', container_unit: 'Gal', unit_size: '2 gal',
+    }, read);
+    expect(calls).toEqual([
+      ['is', 'unit_size', null], ['is', 'product_form', null], ['is', 'inventory_unit', null], ['is', 'container_unit', null],
     ]);
   });
 

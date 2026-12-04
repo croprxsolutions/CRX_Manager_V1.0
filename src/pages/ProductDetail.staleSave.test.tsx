@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { Product } from '../types';
+import type { ProductParent } from '../lib/productParents';
+import type { CropOption, Product, UseTimingOption } from '../types';
 
 const state = vi.hoisted(() => ({
   product: {} as Record<string, unknown>,
@@ -8,6 +9,10 @@ const state = vi.hoisted(() => ({
   updateFilters: [] as Array<Array<[string, string, unknown]>>,
   nextUpdateResult: null as Array<Record<string, unknown>> | null,
   productReads: 0,
+  failNextProductRead: false,
+  parent: null as ProductParent | null,
+  timingOptions: [] as UseTimingOption[],
+  cropOptions: [] as CropOption[],
   dirtyStates: [] as boolean[],
   toast: vi.fn(),
   logActivity: vi.fn(),
@@ -41,7 +46,7 @@ vi.mock('../lib/costFields', async () => ({
 }));
 vi.mock('../lib/productParents', async (original) => ({
   ...(await original<typeof import('../lib/productParents')>()),
-  getParentOfProduct: async () => null,
+  getParentOfProduct: async () => state.parent,
 }));
 vi.mock('react-router-dom', () => ({
   useParams: () => ({ id: 'product-1' }),
@@ -115,6 +120,10 @@ function queryBuilder(table: string) {
   builder.maybeSingle = vi.fn(async () => {
     if (table === 'products') {
       state.productReads += 1;
+      if (state.failNextProductRead && state.productReads > 1) {
+        state.failNextProductRead = false;
+        return { data: null, error: { message: 'Product read failed' } };
+      }
       return { data: { ...state.product }, error: null };
     }
     return { data: null, error: null };
@@ -127,7 +136,11 @@ function queryBuilder(table: string) {
         if (data.length > 0) state.product = { ...state.product, ...payload };
         return { data, error: null };
       })()
-      : { data: [], error: null, count: 0 };
+      : table === 'product_use_timing_options'
+        ? { data: state.timingOptions, error: null, count: state.timingOptions.length }
+        : table === 'product_crop_options'
+          ? { data: state.cropOptions, error: null, count: state.cropOptions.length }
+          : { data: [], error: null, count: 0 };
     return Promise.resolve(result).then(resolve, reject);
   }) as unknown as (...args: never[]) => unknown;
   return builder;
@@ -141,6 +154,10 @@ describe('ProductDetail stale-safe saves', () => {
     state.updateFilters = [];
     state.nextUpdateResult = null;
     state.productReads = 0;
+    state.failNextProductRead = false;
+    state.parent = null;
+    state.timingOptions = [];
+    state.cropOptions = [];
     state.dirtyStates = [];
     state.from.mockImplementation((table: string) => queryBuilder(table));
   });
@@ -162,6 +179,19 @@ describe('ProductDetail stale-safe saves', () => {
     expect(state.updateFilters[0]).not.toContainEqual(['eq', 'manufacturer', 'Maker A']);
     expect(state.productReads).toBeGreaterThanOrEqual(2);
     expect(state.logActivity).toHaveBeenCalledWith(expect.objectContaining({ event: 'product_updated' }));
+  });
+
+  it('uses the value from the fresh re-read on a second save in the same tab', async () => {
+    render(<ProductDetail />);
+    fireEvent.change(await screen.findByLabelText('SKU'), { target: { value: 'NEW-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('success', 'Product updated'));
+
+    fireEvent.change(screen.getByLabelText('SKU'), { target: { value: 'NEW-2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(state.updatePayloads).toHaveLength(2));
+    expect(state.updateFilters[1]).toContainEqual(['eq', 'sku', 'NEW-1']);
+    expect(state.updatePayloads[1]).toMatchObject({ sku: 'NEW-2' });
   });
 
   it('keeps the existing reload message when a stale query returns zero rows', async () => {
@@ -191,6 +221,31 @@ describe('ProductDetail stale-safe saves', () => {
       ['eq', 'rei_not_applicable', false], ['eq', 'epa_registration', '524-475'],
     ]));
     expect(state.updateFilters[0].filter(([, column]) => column === 'epa_registration')).toHaveLength(1);
+  });
+
+  it('refuses an EPA-only edit when the loaded EPA no longer matches', async () => {
+    state.product = { ...makeProduct(), epa_registration: '524-475' } as unknown as Record<string, unknown>;
+    state.nextUpdateResult = [];
+    render(<ProductDetail />);
+    fireEvent.change(await screen.findByLabelText('EPA Registration'), { target: { value: '524-476' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith(
+      'error', 'Product details changed after this page loaded. Reload before saving.',
+    ));
+    expect(state.updateFilters[0].filter(([, column]) => column === 'epa_registration'))
+      .toEqual([['eq', 'epa_registration', '524-475']]);
+  });
+
+  it('saves an EPA edit while the stored EPA still matches the loaded value', async () => {
+    state.product = { ...makeProduct(), epa_registration: '524-475' } as unknown as Record<string, unknown>;
+    render(<ProductDetail />);
+    fireEvent.change(await screen.findByLabelText('EPA Registration'), { target: { value: '524-476' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(state.checkMutationResult).toHaveBeenCalledOnce());
+    expect(state.updateFilters[0].filter(([, column]) => column === 'epa_registration'))
+      .toEqual([['eq', 'epa_registration', '524-475']]);
   });
 
   it('drops both not-applicable ticks when an EPA number changes', async () => {
@@ -223,5 +278,54 @@ describe('ProductDetail stale-safe saves', () => {
     expect(screen.getByLabelText('SKU')).toHaveValue('');
     expect(state.toast).not.toHaveBeenCalledWith('success', expect.any(String));
     expect(state.dirtyStates.at(-1)).toBe(false);
+  });
+
+  it('does not report a complete update when the post-save re-read fails', async () => {
+    state.failNextProductRead = true;
+    render(<ProductDetail />);
+    fireEvent.change(await screen.findByLabelText('SKU'), { target: { value: 'SAVED-SKU' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith(
+      'info', 'Saved. Reload this Product before making another change.',
+    ));
+    expect(state.toast).not.toHaveBeenCalledWith('success', 'Product updated');
+    expect(state.logActivity).toHaveBeenCalledWith(expect.objectContaining({ event: 'product_updated' }));
+  });
+
+  it('saves a grouped size without parent-owned fields', async () => {
+    state.parent = {
+      id: 'parent-1', name: 'Test Parent', nickname: null, product_form: 'liquid', formulation_type: null,
+      safener: null, generic_epa_registration: '524-475', category: 'Herbicide', use_timings: ['pre_emerge_corn'],
+      rate_per_acre: null, rate_unit: null, suggested_rate: null, parent_version: 1, is_active: true, sizes: [],
+    };
+    render(<ProductDetail />);
+    await waitFor(() => expect(screen.getByTestId('product-rates-parent')).toHaveTextContent('Set on parent Test Parent'));
+    fireEvent.change(await screen.findByLabelText('SKU'), { target: { value: 'SIZE-SKU' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(state.checkMutationResult).toHaveBeenCalledOnce());
+    expect(state.updatePayloads[0]).toMatchObject({ sku: 'SIZE-SKU' });
+    for (const field of ['category', 'use_timings', 'epa_registration']) {
+      expect(state.updatePayloads[0]).not.toHaveProperty(field);
+    }
+  });
+
+  it('saves changed use timings from the page', async () => {
+    state.product = { ...makeProduct(), category: 'Herbicide' } as unknown as Record<string, unknown>;
+    state.timingOptions = [{
+      code: 'post_emergence', label: 'Post Emergence', timing_code: 'post_emergence', crop: null,
+      category: 'Herbicide', sort_order: 1, is_active: true, option_version: 1,
+    }];
+    render(<ProductDetail />);
+    const timing = await screen.findByLabelText('Post Emergence');
+    await waitFor(() => expect(timing).toBeEnabled());
+    fireEvent.click(timing);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(state.checkMutationResult).toHaveBeenCalledOnce());
+    expect(state.updatePayloads[0]).toMatchObject({ use_timings: ['post_emergence'] });
+    expect(state.updateFilters[0]).toContainEqual(['contains', 'use_timings', []]);
+    expect(state.updateFilters[0]).toContainEqual(['containedBy', 'use_timings', []]);
   });
 });

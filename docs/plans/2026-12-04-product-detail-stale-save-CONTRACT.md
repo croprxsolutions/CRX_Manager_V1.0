@@ -4,17 +4,18 @@
 
 ## Outcome and authority
 
-An admin saving an older Product Detail page may change only the detail fields whose normalized values differ from the product that page loaded. The existing admin-only product update path and database rules remain authoritative. The save stays in `src/pages/ProductDetail.tsx` and uses the current `supabaseUntyped` client and `checkMutationResult` path; no RPC, schema, migration, permission or UI-layout change is needed.
+An admin saving an older Product Detail page may change only the detail fields whose normalized values differ from the product that page loaded. The existing admin-only product update path and database rules remain authoritative. `src/pages/ProductDetail.tsx` uses the exported payload and update helpers in `src/lib/productSetup.ts` with the current `supabaseUntyped` client and `checkMutationResult` path; no RPC, schema, migration, permission or UI-layout change is needed.
 
 The screen currently updates `products` directly. Its save bar is rendered only for admins (`ProductDetail.tsx` near 2390), and the base products UPDATE policy requires `is_admin()` for both `USING` and `WITH CHECK` (`20260206172436_create_full_schema_v2.sql` near 492-496). Existing database triggers continue to enforce grouped-product ownership, rate and product setup rules.
 
 ## State and failure
 
-- Normalize detail values with `normalizedProductSetup` before comparing them to the loaded `persistedProduct`. Trimmed text, parsed intervals, and `use_timings` compared as a sorted set must not create a write when their normalized meaning is unchanged.
+- Normalize detail values with `normalizedProductSetup` before comparing them to the loaded `persistedProduct`. Only `product_name`, `category`, `sku`, `epa_registration`, `vendor` and `manufacturer` are trimmed before comparison; all other text compares as typed. Parsed intervals and `use_timings` compared as a set must not create a write when their meaning is unchanged.
 - Put only changed non-pricing fields in the update. Preserve parent-owned field removal for grouped sizes, never send rate keys, keep the EPA-change rule that drops the REI/PHI not-applicable ticks, and add `updated_at` only when at least one detail field is being updated.
-- Keep the `id` and `pricing_version` filters. Match every sent field against its loaded value: `.is(field, null)` for null and `.eq(field, value)` otherwise. For `use_timings`, combine `contains` and `containedBy` against the loaded array so both directions of set membership must match. Supabase JS encodes these as PostgREST array containment filters (`cs` and `cd`); PostgREST ANDs filters by default. Keep REI/PHI and EPA label checks in the existing interval matcher without duplicate filters.
+- Keep the `id` and `pricing_version` filters. Match sent identity fields (`product_name`, `sku`, `manufacturer`, `category`, `vendor`, `container_type`, `unit_size`, `product_form`, `inventory_unit`, `container_unit`, `signal_word`, and `is_rup`) against their loaded values: `.is(field, null)` for null and `.eq(field, value)` otherwise. When `epa_registration`, `signal_word`, `is_rup`, or any REI/PHI field is sent, add exactly one null-safe filter for the loaded `epa_registration`. For `use_timings`, combine `contains` and `containedBy` against the loaded array so both directions of set membership must match. Supabase JS encodes these as PostgREST array containment filters (`cs` and `cd`); PostgREST ANDs filters by default.
 - If no detail value differs, send no update and do not report or log an update. If any sent field no longer matches what this page loaded, zero returned rows retain the existing message: “Product details changed after this page loaded. Reload before saving.”
 - If another admin changed an unsent field, this patch leaves that newer value alone. A conflicting edit to a field this admin also changed is refused.
+- The accepted last-save-wins fields are `notes`, `internal_notes`, `quoting_notes`, `container_size`, `max_label_rate`, and `max_label_rate_unit`; concurrent edits to those same fields can be overwritten.
 
 ## Proof cases
 
@@ -28,7 +29,7 @@ Unit and page tests use synthetic Product rows and a Supabase-like query recorde
 
 ## Delivery
 
-Commit on `fix/gh-2953-product-detail-stale`; do not push. Expected scope: `ProductDetail.tsx`, the adjacent `productSetup` matcher and tests, the Product Detail tests, this contract, the plan-contract pilot log, and a new `docs/changelog.d/` entry. No other page, migration, or Taha-lane file.
+Leave changes uncommitted on `fix/gh-2953-product-detail-stale` as requested. Scope: Product Detail, exported `productSetup` helpers and tests, the local proof script, this contract, the plan-contract pilot log, a `docs/changelog.d/` entry, and the related known-issue note. No other page, migration, or Taha-lane file.
 
 ## Open business decisions
 
@@ -40,21 +41,23 @@ Challenged cold by Claude (Opus, read-only, 20 findings; Codex's runner could no
 
 - **Design narrowed (findings 4, 5, 11, 20).** One shared function returns the normalized diff between the page's draft and the loaded product. It drives BOTH the save payload and `productDetailsChanged`, so the dirty flag and what is sent can never disagree. Every non-pricing field is sent only when that diff says it changed (the old `PRODUCT_FIELDS_WRITTEN_ELSEWHERE` rule generalized). Only short identity fields get a loaded-value match: `product_name`, `sku`, `manufacturer`, `category`, `vendor`, `container_type`, `signal_word`, `is_rup`, plus the existing interval matcher for REI/PHI/EPA and `use_timings` (set match). Free-text notes (`notes`, `internal_notes`, `quoting_notes`) and `container_size` (unbounded `numeric` that may not round-trip through a JS double) are sent only when changed but stay last-save-wins: no long text in the request URL, no unmatchable numbers.
 - **Empty vs null (findings 3, 8, 9).** The diff treats `''` and `null` as equal for text fields and ignores fields that are never sent (rate keys; parent-owned fields on a grouped size). If nothing is left to send, no update is sent, the form resets to the loaded product (dirty cleared) and the page says "No changes to save." — no "Product updated" toast and no `product_updated` log.
-- **Label fields tie to the label (finding 7).** When `signal_word` or `is_rup` (or REI/PHI) is sent, the update also matches the loaded `epa_registration` (null-safe), so a stale tab's label edit never lands on a newer label. The per-field loop never adds a second `epa_registration` filter when the interval matcher already added one (finding 17).
+- **Label fields tie to the label (finding 7).** When `epa_registration`, `signal_word`, `is_rup` or any REI/PHI field is sent, the update matches the loaded `epa_registration` once (null-safe), so a stale tab's EPA or label edit never lands on a newer label. The interval matcher adds no second EPA filter (finding 17).
+- **Additional loaded-value matches.** `product_form`, `inventory_unit`, `container_unit` and `unit_size` join the identity fields matched against their loaded values, with null-safe filters.
+- **Comparison and accepted last-save-wins fields.** Only `product_name`, `category`, `sku`, `epa_registration`, `vendor` and `manufacturer` are trimmed before comparison; other text compares as typed. `notes`, `internal_notes`, `quoting_notes`, `container_size`, `max_label_rate` and `max_label_rate_unit` remain accepted last-save-wins fields.
 - **use_timings (finding 12).** `contains` + `containedBy` against the loaded array is required, not optional: the sync trigger stores display order. It is safe because codes match `^[a-z][a-z0-9_]*$` (20261103210000_product_use_timings.sql:36).
 - **pricing_version (finding 6).** Kept unchanged: today's behavior, out of this issue's scope.
 - **Category vs timings (finding 16).** Accepted: the database's existing category/timing refusal is the message.
 - **Refusal message (finding 18).** Declined for now: the existing reload message stays.
 - **Policy citation (finding 15).** The current `products_update` policy is `20260206174345_fix_security_and_performance_issues.sql:280` (`is_admin()` both ways).
 - **Re-read after save (finding 14).** Required: a successful save re-reads the product (`fetchProduct`) so a second save in the same tab matches fresh values. Proof case added.
-- **Known limits, logged as follow-ups, not fixed here (findings 1, 13, 19).** (1) A tab still running the pre-deploy app version keeps sending every field until reloaded; only a server-side guard closes that, which is a separate database change. (13) Existing: `sync_product_use_timings` re-orders `use_timings` on every UPDATE, which can make `guard_product_parent_values` refuse a grouped size's save. (19) Products list inline edit and Label Data Quality write product fields with no stale check.
+- **Known limits, logged as follow-ups, not fixed here (findings 1, 13, 19).** (1) A tab still running the pre-deploy app version keeps sending every field until reloaded; only a server-side guard closes that, which is a separate database change. (13) Existing: `sync_product_use_timings` re-orders `use_timings` on every UPDATE, which can make `guard_product_parent_values` refuse a grouped size's save. A grouped size's signal-word/RUP check uses that size's own EPA, not its parent's EPA. (19) Products list inline edit and Label Data Quality write product fields with no stale check.
 
 ## Added proof cases (findings 2, 10, 14)
 
 Run against a real local Supabase (PostgREST + Postgres, local Docker, test rows only) with two sessions, through supabase-js exactly as the page builds the query:
 - (a) Session A loads; B changes manufacturer; A saves a SKU-only change → saved, B's manufacturer kept.
 - (b) Same-field conflict (both change SKU) → zero rows, reload message.
-- (c) `use_timings` stored in a different order than loaded, unchanged by A → A's other edit saves; A changes timings after B changed them → zero rows.
-- (d) B commits a new EPA number; A's stale REI or signal-word edit → zero rows.
-- (e) A legacy SKU with leading/trailing spaces is corrected → the match finds the row (PostgREST keeps edge spaces).
-- (f) Two saves in a row in one tab both succeed; a whitespace-only change sends nothing and shows "No changes to save."
+- (c) B writes the same `use_timings` set in another order; A's unrelated edit saves. A changes the timing set over unchanged stored timings and saves; if B changed the set, A's stale timing edit returns zero rows.
+- (d) A stale EPA-only edit after B changes EPA returns zero rows; an EPA edit over unchanged stored EPA saves. Signal-word and REI edits save while EPA is unchanged; stale signal-word or REI edits after B changes EPA return zero rows.
+- (e) A legacy SKU is created trimmed, then planted with leading/trailing spaces through local PostgreSQL replication-role SQL and corrected through the page helper. `LOCAL_DB_CONTAINER` must start with `crx-screen-`; without it this case is skipped and the script exits nonzero.
+- (f) Two saves in a row in one tab both succeed using each fresh read; a whitespace-only change sends nothing and shows "No changes to save." Cleanup removes each test product's `product_change_history` rows before the product through the same guarded local PostgreSQL container. Without that container, the script reports leftover product IDs.

@@ -40,7 +40,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { logActivity } from '../lib/activityLogger';
-import { sanitizeError, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, supabase, supabaseUntyped } from '../lib/db';
+import { sanitizeError, assertRpcResult, hasRpcCode, RpcErrorCodes, supabase, supabaseUntyped } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { BUSINESS_TIMEZONE, localToday } from '../lib/dateUtils';
 import { formatExactUSD } from '../lib/money';
@@ -81,9 +81,9 @@ import {
 } from '../lib/productCostBasis';
 import { PRODUCT_COLUMNS, withAdminCost } from '../lib/costFields';
 import {
-  duplicateProductDraft, duplicateProductSource, listProductCategories, matchReadProductSetup, missingProductSetup,
+  duplicateProductDraft, duplicateProductSource, listProductCategories, missingProductSetup, nonpricingProductPayload,
   nearMatchNames, normalizedProductSetup, normalizedProductSetupDiff, productSetupValidationMessage,
-  visibleProductCategories, type DuplicateProductSource,
+  updateNonpricingProductDetails, visibleProductCategories, type DuplicateProductSource,
 } from '../lib/productSetup';
 import { listProductCropOptions, listProductUseTimingOptions } from '../lib/productUseTimings';
 import UseTimingPicker from '../components/products/UseTimingPicker';
@@ -120,33 +120,6 @@ function IntervalNotApplicable({ label, checked, disabled, epaPending, onChange 
     {epaPending && <p className="mt-1 text-xs text-secondary">Save the new EPA number first, then tick for its label.</p>}
     </>
   );
-}
-
-function nonpricingProductPayload(product: Partial<Product>, persisted: Product, parentOwned = false): Record<string, unknown> {
-  const diff = normalizedProductSetupDiff(product, persisted, parentOwned);
-  if (Object.keys(diff).length === 0) return {};
-  const payload: Record<string, unknown> = { ...diff };
-  // A new EPA number clears the ticks in the database (a new label needs a fresh review), so none ride along.
-  if ('epa_registration' in diff) {
-    delete payload.rei_not_applicable;
-    delete payload.phi_not_applicable;
-  }
-  return { ...payload, updated_at: new Date().toISOString() };
-}
-
-async function updateNonpricingProductDetails(payload: Record<string, unknown>, persisted: Product): Promise<boolean> {
-  if (Object.keys(payload).length === 0) return false;
-  const query = supabaseUntyped
-    .from('products')
-    .update(payload)
-    .eq('id', persisted.id)
-    .eq('pricing_version', persisted.pricing_version);
-  const result = await matchReadProductSetup(query, payload, persisted).select('id');
-  if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
-    throw new Error('Product details changed after this page loaded. Reload before saving.');
-  }
-  checkMutationResult(result, 'Update product details');
-  return true;
 }
 
 function pricingMoneyInput(
@@ -566,16 +539,24 @@ export default function ProductDetail() {
   const skipUnsavedPromptRef = useRef(false);
   const blocker = useUnsavedChanges(isDirty || marginFloorDirty, skipUnsavedPromptRef);
 
+  const resetProductSetupDraft = (nextProduct: Product) => {
+    setProduct(nextProduct);
+    setNameRequired(false);
+    setUnitRequired(false);
+    setReiDraft(nextProduct.rei_hours == null ? '' : String(nextProduct.rei_hours));
+    setPhiDraft(nextProduct.phi_days == null ? '' : String(nextProduct.phi_days));
+    setEpaLookupResult(null);
+    setEpaLookupRegNumber('');
+    setEpaLookupLoading(false);
+  };
+
   // Each fresh product read replaces the form (adjusted during render, so the old form never shows with it).
   const [installedRead, setInstalledRead] = useState<{ product: Product | null } | null>(null);
   const freshRead = productRead.status === 'loaded' ? productRead.data : null;
   const freshProduct = freshRead?.product;
   if (freshRead && freshProduct && freshRead !== installedRead) {
     setInstalledRead(freshRead);
-    setProduct(freshProduct);
-    setNameRequired(false);
-    setReiDraft(freshProduct.rei_hours == null ? '' : String(freshProduct.rei_hours));
-    setPhiDraft(freshProduct.phi_days == null ? '' : String(freshProduct.phi_days));
+    resetProductSetupDraft(freshProduct);
     setPersistedProduct(freshProduct);
     setPricingMode(defaultPricingMode(freshProduct));
     setPricingMoneyDrafts({});
@@ -584,6 +565,9 @@ export default function ProductDetail() {
     setIsDirty(false);
     setPersistedLabelFields({ signalWord: freshProduct.signal_word, epaRegistration: freshProduct.epa_registration });
   }
+  useEffect(() => {
+    if (freshProduct) intervalDraftBeforeTick.current = {};
+  }, [freshProduct]);
   // On phones the page folds. Pricing opens first; someone with no pricing to edit starts on the details.
   const { sectionProps, reveal: revealPhoneSection } = usePhoneSections(
     isNew || !isAdmin ? ['information', 'pricing'] : ['pricing'],
@@ -677,12 +661,7 @@ export default function ProductDetail() {
     }
     const normalized = normalizedProductSetup(product, reiDraft, phiDraft, persistedProduct);
     const payload = nonpricingProductPayload(normalized, persistedProduct, parentOwned);
-    const detailsSaved = await updateNonpricingProductDetails(payload, persistedProduct);
-    setPersistedLabelFields({
-      signalWord: product.signal_word ?? null,
-      epaRegistration: product.epa_registration?.trim() || null,
-    });
-    return detailsSaved;
+    return updateNonpricingProductDetails(payload, persistedProduct);
   };
 
   // The preview row for this page's pricing change; throws the first thing that blocks a review.
@@ -984,17 +963,18 @@ export default function ProductDetail() {
 
       const detailsSaved = await saveExistingProductDetails();
       if (!detailsSaved && persistedProduct) {
-        setProduct(persistedProduct);
-        setReiDraft(persistedProduct.rei_hours == null ? '' : String(persistedProduct.rei_hours));
-        setPhiDraft(persistedProduct.phi_days == null ? '' : String(persistedProduct.phi_days));
+        resetProductSetupDraft(persistedProduct);
+        intervalDraftBeforeTick.current = {};
         setIsDirty(false);
         toast('info', 'No changes to save.');
         return;
       }
-      await fetchProduct();
+      const productReloaded = await fetchProduct();
       setPriceHistoryReloadToken((current) => current + 1);
       setIsDirty(false);
-      toast('success', 'Product updated');
+      toast(productReloaded ? 'success' : 'info', productReloaded
+        ? 'Product updated'
+        : 'Saved. Reload this Product before making another change.');
       logActivity({ event: 'product_updated', description: `Product ${product.product_name} updated`, performedBy: profile!.id, entityType: 'product', entityId: id });
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_product' } });

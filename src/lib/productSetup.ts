@@ -1,5 +1,5 @@
 import type { Product, ProductCategory } from '../types';
-import { supabaseUntyped } from './db';
+import { checkMutationResult, supabaseUntyped } from './db';
 import { EPA_REGISTRATION_PATTERN } from './productBrands';
 import { calculateSimilarity } from './productIdentityResolver';
 import { PRODUCT_RATE_KEYS } from './productRateLock';
@@ -15,10 +15,8 @@ const PRODUCT_DETAIL_FIELDS = [
 
 type ProductDetailField = (typeof PRODUCT_DETAIL_FIELDS)[number];
 
-const PRODUCT_DETAIL_TEXT_FIELDS = new Set<ProductDetailField>([
-  'product_name', 'sku', 'category', 'vendor', 'manufacturer', 'unit_size', 'notes',
-  'epa_registration', 'product_form', 'inventory_unit', 'container_unit', 'container_type',
-  'signal_word', 'internal_notes', 'quoting_notes', 'max_label_rate_unit',
+const PRODUCT_DETAIL_TRIMMED_FIELDS = new Set<ProductDetailField>([
+  'product_name', 'sku', 'category', 'vendor', 'manufacturer', 'epa_registration',
 ]);
 
 const PRODUCT_PARENT_OWNED_DETAIL_FIELDS = new Set<ProductDetailField>([
@@ -46,12 +44,25 @@ export function normalizedProductSetupDiff(
 
     const current = draft[field];
     const previous = loaded[field];
-    const same = PRODUCT_DETAIL_TEXT_FIELDS.has(field)
+    const same = PRODUCT_DETAIL_TRIMMED_FIELDS.has(field)
       ? (current === '' || current == null ? null : current) === (previous === '' || previous == null ? null : previous)
       : current === previous;
     if (!same) Object.assign(diff, { [field]: current });
   }
   return diff;
+}
+
+/** Only the normalized non-pricing detail fields changed since this page loaded. */
+export function nonpricingProductPayload(product: Partial<Product>, persisted: Product, parentOwned = false): Record<string, unknown> {
+  const diff = normalizedProductSetupDiff(product, persisted, parentOwned);
+  if (Object.keys(diff).length === 0) return {};
+  const payload: Record<string, unknown> = { ...diff };
+  // A new EPA number clears the ticks in the database (a new label needs a fresh review), so none ride along.
+  if ('epa_registration' in diff) {
+    delete payload.rei_not_applicable;
+    delete payload.phi_not_applicable;
+  }
+  return { ...payload, updated_at: new Date().toISOString() };
 }
 
 export async function listProductCategories(): Promise<ProductCategory[]> {
@@ -254,7 +265,8 @@ type ProductSetupFilterable<Q> = IntervalFilterable<Q> & {
 };
 
 const PRODUCT_DETAIL_IDENTITY_FIELDS = [
-  'product_name', 'sku', 'manufacturer', 'category', 'vendor', 'container_type', 'signal_word', 'is_rup',
+  'product_name', 'sku', 'manufacturer', 'category', 'vendor', 'container_type', 'unit_size',
+  'product_form', 'inventory_unit', 'container_unit', 'signal_word', 'is_rup',
 ] as const satisfies ReadonlyArray<keyof Product>;
 
 function matchReadValue<Q extends IntervalFilterable<Q>>(query: Q, field: string, value: unknown): Q {
@@ -264,17 +276,11 @@ function matchReadValue<Q extends IntervalFilterable<Q>>(query: Q, field: string
 // REI/PHI do not move pricing_version, so an edited pair saves only over the pair this page read.
 export function matchReadIntervals<Q extends IntervalFilterable<Q>>(query: Q, payload: object, read: Product): Q {
   let filtered = query;
-  let touched = false;
   for (const [interval, flag] of [['rei_hours', 'rei_not_applicable'], ['phi_days', 'phi_not_applicable']] as const) {
     if (!(interval in payload) && !(flag in payload)) continue;
-    touched = true;
     const readValue = read[interval];
     filtered = readValue == null ? filtered.is(interval, null) : filtered.eq(interval, readValue);
     filtered = filtered.eq(flag, read[flag] ?? false);
-  }
-  // REI/PHI belong to the label the page showed, so a new EPA number saved meanwhile refuses them.
-  if (touched) {
-    filtered = read.epa_registration == null ? filtered.is('epa_registration', null) : filtered.eq('epa_registration', read.epa_registration);
   }
   return filtered;
 }
@@ -292,12 +298,28 @@ export function matchReadProductSetup<Q extends ProductSetupFilterable<Q>>(
     filtered = filtered.contains('use_timings', timings).containedBy('use_timings', timings);
   }
 
-  const intervalChanged = ['rei_hours', 'rei_not_applicable', 'phi_days', 'phi_not_applicable']
-    .some((field) => field in payload);
   filtered = matchReadIntervals(filtered, payload, read);
-  // Interval matching already pins the EPA number. Keep this check single when a label edit also changes REI/PHI.
-  if (!intervalChanged && ('signal_word' in payload || 'is_rup' in payload)) {
+  // These fields describe the same label. Match its loaded EPA number once, even for an EPA-only edit.
+  if (['epa_registration', 'signal_word', 'is_rup', 'rei_hours', 'rei_not_applicable', 'phi_days', 'phi_not_applicable']
+    .some((field) => field in payload)) {
     filtered = matchReadValue(filtered, 'epa_registration', read.epa_registration);
   }
   return filtered;
+}
+
+export async function updateNonpricingProductDetails(
+  payload: Record<string, unknown>, persisted: Product, client: typeof supabaseUntyped = supabaseUntyped,
+): Promise<boolean> {
+  if (Object.keys(payload).length === 0) return false;
+  const query = client
+    .from('products')
+    .update(payload)
+    .eq('id', persisted.id)
+    .eq('pricing_version', persisted.pricing_version);
+  const result = await matchReadProductSetup(query, payload, persisted).select('id');
+  if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
+    throw new Error('Product details changed after this page loaded. Reload before saving.');
+  }
+  checkMutationResult(result, 'Update product details');
+  return true;
 }

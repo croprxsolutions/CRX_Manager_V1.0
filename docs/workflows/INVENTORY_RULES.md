@@ -101,6 +101,8 @@ Every inventory change creates an `inventory_transactions` record. Here are all 
 
 Admins fill totes from the tote's product page (Tote Fill card, with history and Undo of the newest fill) or the Fill button on the Inventory page. The screen previews first and sends that preview back; the database refuses the fill if anything changed since (`TOTE_FILL_PREVIEW_CHANGED`), and the screen shows the fresh preview to confirm again.
 
+Only active admins can use **Add Inventory** to create an opening stock record. The database checks that permission on every retry, including when a receipt already exists.
+
 ### Caveats for anyone recomputing stock from the ledger
 
 - **`returned` is signed.** A return receipt writes +qty and its cancellation -qty; read the stored sign, never `abs()` (KI-159). The browser check, the ledger modal and the `stock-matches-history` sweep all use this rule.

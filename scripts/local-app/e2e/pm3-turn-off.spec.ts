@@ -52,7 +52,7 @@ test('blocked order, stock warning, and admin reactivation', async ({ page }) =>
     const savedOrder = await supabase.from('orders').select('order_number').eq('id', order.data.order_id).single();
     if (savedOrder.error || !savedOrder.data) throw new Error(savedOrder.error?.message ?? 'order read failed');
     const balance = await supabase.rpc('manual_inventory_add', {
-      p_product_id: stock.id, p_location: `PM3-${suffix}`, p_quantity: 2,
+      p_product_id: stock.id, p_location: 'Main Warehouse', p_quantity: 2,
       p_performed_by: actor, p_notes: 'Turn-off proof stock', p_unit_cost: 1,
       p_idempotency_key: `pm3-e2e-stock-${suffix}`,
     });

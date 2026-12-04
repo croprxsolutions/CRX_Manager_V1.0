@@ -312,11 +312,11 @@ describe('PAGE_PERMISSIONS data integrity', () => {
 // ── M8: the office role (billing staff) ────────────────────────────────
 
 describe('office role (M8)', () => {
-  it('opens exactly the billing pages: sales entry, deliveries, invoices, customers, payments, prepays and A/R', () => {
+  it('opens exactly the billing pages, plus Products to view and split stock (Mason, 2026-12-01)', () => {
     const officePages = PAGE_PERMISSIONS.filter((p) => p.roles.includes('office')).map((p) => p.key).sort();
     expect(officePages).toEqual([
       'accounts-receivable', 'ar-aging', 'customer-transactions', 'customers', 'deliveries', 'getting-started', 'invoices', 'orders',
-      'payment-history', 'payments', 'prepay',
+      'payment-history', 'payments', 'prepay', 'products',
     ]);
   });
 

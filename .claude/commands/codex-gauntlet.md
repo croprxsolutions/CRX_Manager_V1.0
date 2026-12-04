@@ -8,7 +8,7 @@ Mason does not need to remember this command name. Treat plain-English requests 
 - "Have Codex tear this apart." / "adversarial review"
 - "Double-check this change."
 
-("Is this safe to ship?" / "ready to merge?" route to `preflight`/`deploy-check` first; "run preflight" is the `preflight` command. Those flows do not invoke this gauntlet automatically — after they finish, run this gauntlet as well whenever the diff touches money, RLS, migrations, or other risky paths.)
+("Is this safe to ship?" / "ready to merge?" route to `preflight` first; "run preflight" is the `preflight` command. Those flows do not invoke this gauntlet automatically — after they finish, run this gauntlet as well whenever the diff touches money, RLS, migrations, or other risky paths.)
 
 Read first:
 

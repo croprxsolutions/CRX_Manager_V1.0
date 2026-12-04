@@ -1,5 +1,5 @@
 -- Disposable migrated database only (scripts/smoke/prove-product-stock-split-real-schema.mjs).
--- Proves 20270413200000_product_stock_split.sql against the contract's proof cases; the final sentinel rolls back
+-- Proves 20270416060000_product_stock_split.sql against the contract's proof cases; the final sentinel rolls back
 -- every fixture row.
 DO $smoke$
 DECLARE
@@ -413,7 +413,22 @@ BEGIN
   END;
   RESET ROLE;
   UPDATE public.inventory SET quantity_available = 100 WHERE product_id = v_a AND location = 'Main Warehouse';
+
+  -- Field loads count in the history like the stock-matches-history sweep: a 10 draw (from_location) leaves
+  -- stock and history at 90 and the split is still offered; a 10 credit (to_location) puts both back at 100.
+  -- shortcut: bare field_load rows without a real field load; the whole smoke rolls back, so the check returns.
+  ALTER TABLE public.inventory_transactions DROP CONSTRAINT inventory_transactions_field_load_link_check;
+  UPDATE public.inventory SET quantity_available = 90 WHERE product_id = v_a AND location = 'Main Warehouse';
+  INSERT INTO public.inventory_transactions (product_id, transaction_type, quantity, from_location, performed_by, notes)
+  VALUES (v_a, 'field_load', 10, 'Main Warehouse', v_admin, 'smoke field load draw');
   SET LOCAL ROLE authenticated;
+  PERFORM public.preview_product_stock_split(v_a, v_b, 1);
+  RESET ROLE;
+  UPDATE public.inventory SET quantity_available = 100 WHERE product_id = v_a AND location = 'Main Warehouse';
+  INSERT INTO public.inventory_transactions (product_id, transaction_type, quantity, to_location, performed_by, notes)
+  VALUES (v_a, 'field_load', 10, 'Main Warehouse', v_admin, 'smoke field load credit');
+  SET LOCAL ROLE authenticated;
+  PERFORM public.preview_product_stock_split(v_a, v_b, 1);
 
   -- A brand edit after the preview is caught.
   v_pre := public.preview_product_stock_split(v_a, v_b, 1);

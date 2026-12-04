@@ -1,5 +1,7 @@
 # Product Master build sheet: goals, approach and "done" for every item
 
+**Status (2026-12-02):** BUILT in part — Stage 1 packages are live in the ledger and released, for example change history `20261102100000_product_change_history`, use timings `20261103210000_product_use_timings` (#1316), the setup workbook `20261107080000_product_setup_workbook` (#1475) and bulk import (#1486, #1494). `docs/manual/TO_DO_LIST.md` row 2.10 lists what is still open. The text below is the original plan.
+
 **Status: GAME PLAN, reviewed by Sol 2026-10-28. NOT STARTED.** Sol (`gpt-6-sol`, high, advisory, read-only, given this sheet, the backlog and code excerpts inline) returned 36 findings, one BLOCKER. All of them are folded in below as "Sol:" notes on each package, plus a new order in section 4. Section 6 lists the findings and what was done with each. Mason, in chat, 2026-10-28, asked for a build sheet of all the Product Master items: what "done" means for each, how to approach them, a brainstorm before coding, then a Sol review to settle the final plan before any code is written. Nothing here authorizes building. Building starts when Mason says so, one work package at a time.
 
 **Revised 2026-10-29 by the product grand plan** (`docs/plans/2026-10-29-product-GRAND-PLAN.md`, Sol-reviewed). That plan makes this sheet Stage 1 of the full product work. It adds four packages (WP-PM-14, WP-PM-16, DM-0 and WP-PM-15, section 2a below), changes seven packages (section 2a) and replaces the order in section 4. Where this sheet and the grand plan disagree, the grand plan wins.

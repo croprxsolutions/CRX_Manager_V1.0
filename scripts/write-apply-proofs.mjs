@@ -211,6 +211,7 @@ function runCodexCharter(codexBin, reviewerName, migRelPath, migrationSql, query
       maxBuffer: 64 * 1024 * 1024,
       windowsHide: true,
     },
+    usage: { role: reviewerName, target: `${migRelPath} sha256=${queryHash}` },
   });
   const capturePath = path.join(stateDir, `codex-review-mig-${safe}-${reviewerName}-capture.txt`);
   writeFileSync(capturePath, `binary=${ranBin}${fallbackUsed ? ` (sandbox-startup fallback; primary ${codexBin} failed to start)` : ''}\nexit=${result.status}\n\nSTDOUT\n${safeReviewCaptureText(result.stdout, 'STDOUT')}\n\nSTDERR\n${safeReviewCaptureText(result.stderr, 'STDERR')}\n`, 'utf8');

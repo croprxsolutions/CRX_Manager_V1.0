@@ -33,6 +33,7 @@ vi.mock('./activityLogger', () => ({
 
 // Import after mocks
 import {
+  logNotificationFailure,
   notifyLargeOrder,
   notifySavedDeliveryCompletion,
 } from './notificationTriggers';
@@ -76,6 +77,26 @@ describe('notifySavedDeliveryCompletion', () => {
     ]);
     expect(mockCreateNotification).not.toHaveBeenCalled();
     expect(mockNotifyAdmins).not.toHaveBeenCalled();
+  });
+});
+
+describe('logNotificationFailure', () => {
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+
+  it.each([
+    [{ message: 'permission denied for table notifications', code: '42501', details: null }, '42501: permission denied for table notifications'],
+    [{ message: 'Bad gateway' }, 'Bad gateway'],
+    [new Error('Failed to fetch'), 'Failed to fetch'],
+    ['plain text', 'plain text'],
+    [{ code: 'PGRST301' }, '{"code":"PGRST301"}'],
+    [null, 'null'],
+    [{ message: 'Request failed', toString: null }, 'Request failed'],
+    [Object.assign(Object.create(null), { self: null }), '{"self":null}'],
+    [circular, 'Unreadable error'],
+  ])('saves the readable reason for %o', async (error, saved) => {
+    await logNotificationFailure('job_dispatched', error, 'job', 'job-1');
+    expect(mockRpc).toHaveBeenCalledWith('log_failed_notification', expect.objectContaining({ p_error_message: saved }));
   });
 });
 

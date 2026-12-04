@@ -34,7 +34,7 @@
 | `/receiving` | Receiving | Admin/sales. One inbound-inventory page with three tabs (`?tab=hub`, `quick`, `log`): **Hub** (`ReceivingHubPanel`: open PO lines grouped by product across vendors, a commitment snapshot from `get_inventory_position`, inline full-receipt Receive via `receive_po_items`), **Quick Receive** (`QuickReceivePanel`: 3-step wizard, vendor+products -> auto-match to oldest open POs -> confirm), **Log** (`ReceivingLogPanel`: summary cards, filters, searchable receiving log) |
 | `/receiving/quick` | Redirect -> `/receiving?tab=quick` | Admin/sales. Old bookmark; the Quick Receive wizard is now a tab of `/receiving` |
 | `/jobs` | Jobs | Job list with date/status/customer filters |
-| `/jobs/:id` | JobDetailRoute -> JobDetail | Roles: admin/sales_rep/applicator. The `JobDetailRoute` wrapper keys `JobDetail` by job id so switching jobs remounts the page. Full job editor: fields on map, chemicals, vehicle/applicator, complete, transfer to invoice |
+| `/jobs/:id` | JobDetailRoute -> JobDetail | Roles: admin/sales_rep/applicator. The `JobDetailRoute` wrapper keys `JobDetail` by job id so switching jobs remounts the page. Full job editor: fields on map, chemicals, vehicle/applicator, complete, transfer to invoice. In Applied Info, admins and sales reps with Jobs and Program Tracker access can see saved paying-farm plan links. An admin or the rep responsible for the job can edit them. |
 | `/vehicles` | Vehicles | Admin-only. Vehicle CRUD (ground/air), capacity, registration |
 | `/vehicles/:id` | VehicleDetail | Admin-only. Single vehicle edit form |
 | `/application-records` | ApplicationRecords | Read-only list of all chemical applications (from jobs + blend tickets). Roles: admin/sales_rep/applicator |
@@ -68,7 +68,7 @@
 | `/crop-programs` | CropPrograms | Seasonal crop program management |
 | `/compliance` | Compliance | Applicator license tracking, RUP product list, RUP Sales Register (auto-generated from invoices, filterable, CSV export; the register tab is admin-only, the rest is admin and sales rep) |
 | `/lot-trace` | LotTrace | **B1 Lot Capture & Trace** — recall/compliance lookup: enter a lot number → every application that used it (product, field(s), date, customer, applicator, record #, invoice, source). Admin/sales. The `get_lot_application_trace` RPC is live (B1 migration `20260622170000`, applied 2026-06-23). |
-| `/rebates` | Rebates | Admin-only. Manufacturer rebate programs and claim management |
+| `/rebates` | Rebates | Admin and sales rep. View manufacturer rebate programs and claims. Sales reps can create pending claims. Admins manage programs and claim status. |
 | `/team-board` | TeamBoard | Team communication hub: notes/todos/announcements with entity linking (delivery, order, customer, job, PO, quote), today's deliveries bulletin (role-aware), yesterday's recap, photo attachments, comments, activity log, search/filter, real-time. Sub-components live in `src/components/team/`. All authenticated roles |
 | `/notifications` | Notifications | User notification center. All authenticated roles |
 | `/settings` | SettingsPage | Admin only: company settings, user management |

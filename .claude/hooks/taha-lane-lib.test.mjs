@@ -42,6 +42,10 @@ for (const p of [
   ".claude/hooks/prompt-router.mjs", ".codex/hooks/production-action-guard.mjs", ".claude/settings.json", ".codex/hooks.json",
   ".claude/hooks/sol-risk-lib.mjs", // holds GATED_MERGE_BASES; dropping staging there would turn the block off
   ".claude/hooks/migration-landing-gate-lib.mjs", // reads Mason's override for the live apply (Sol r2)
+  // Only the mapCredits file stem is excused (Luna LOWs, rounds 1 and 2).
+  "src/components/map/creditMemo.ts", "src/components/map/mapCreditMemo.ts", "src/components/map/mapCreditsLedger.ts",
+  "src/components/map/mapCredits.v2/index.tsx", // Sol MED: exact paths only
+
 ]) ok(isTahaLanePath(p), `${p} is Taha's`);
 for (const p of [
   "src/pages/FieldApplicationInvoice.tsx", "src/components/field-invoices/Row.tsx", "src/pages/FieldInvoices.tsx",
@@ -51,6 +55,7 @@ for (const p of [
   "src/lib/fieldAppNewInvoiceAddress.ts", "src/pages/FieldStop.billing.test.tsx", "src/pages/FieldAppSplitInvoiceEditor.tsx",
   "src/components/field-invoices/UnbilledApplicationsPanel.tsx", "src/pages/VendorBillDetail.tsx",
   "supabase/migrations/20261022021000_order_invoice_refuses_field_split.sql",
+  "src/components/map/mapCredits.ts", "src/components/map/mapCredits.test.ts",
 ]) ok(!isTahaLanePath(p), `${p} is not Taha's`);
 
 // Supplier quotes are Mason's purchasing lane (Taha, 2026-11-25, after #2524's supplier_quote_unit_floor).
@@ -230,11 +235,41 @@ for (const fn of ["create_direct_order", "_create_rush_order_below_cost_impl_202
   // Taha's review of #2408, LOW 1 and LOW 2; the year-end summaries stay (Taha's review of #2639, HIGH 2).
   "check_period_open", "preview_finance_charges", "get_customer_year_end_summary", "get_batch_year_end_summaries",
   "get_sales_summary_report", "get_sales_detail_report", "get_gross_sales_report", "get_profitability_report",
-  "financial_dashboard_summary", "bump_order_edit_version", "prevent_oifa_edit_after_post", "guard_order_reopen_inactive_product"]) {
+  "financial_dashboard_summary", "bump_order_edit_version", "prevent_oifa_edit_after_post", "guard_order_reopen_inactive_product",
+  "_below_cost_reason_from_json", "_below_cost_reason_from_text", "_begin_below_cost_money_write", "_enforce_below_cost_line",
+  "_guard_below_cost_approval_immutable", "_raise_below_cost_reason_list",
+  "_below_cost_line_key", "_enforce_below_cost_header", "_begin_below_cost_write", "_raise_below_cost_reason"]) {
   ok(isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `redefining ${fn} is Taha's`);
 }
-for (const fn of ["complete_job", "save_field_app_invoice", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {
+for (const fn of ["complete_job", "job_transfer_below_cost_whole_line", "guard_below_cost_job_transfer","save_field_app_invoice", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {
   ok(!isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `${fn} stays out of his list`);
+}
+// Mason, 2026-12-01 (#2804 LOW 2): changing the below-cost approvals' immutable trigger is Taha's.
+for (const sql of [
+  "DROP TRIGGER a_below_cost_approvals_immutable ON public.below_cost_approvals;",
+  "DROP TRIGGER IF EXISTS \"a_below_cost_approvals_immutable\" ON public.below_cost_approvals;",
+  "ALTER TABLE public.below_cost_approvals DISABLE TRIGGER a_below_cost_approvals_immutable;",
+  "ALTER TABLE ONLY public.below_cost_approvals ENABLE TRIGGER a_below_cost_approvals_immutable;",
+  "ALTER TABLE public.below_cost_approvals DISABLE TRIGGER ALL;",
+  "ALTER TABLE \"public\".\"below_cost_approvals\" DISABLE TRIGGER USER;",
+  "ALTER TABLE public.below_cost_approvals ENABLE REPLICA TRIGGER ALL;",
+  "ALTER TABLE public.below_cost_approvals ENABLE ALWAYS TRIGGER USER;",
+  "ALTER TABLE public.below_cost_approvals ENABLE REPLICA TRIGGER a_below_cost_approvals_immutable;",
+  "CREATE OR REPLACE TRIGGER a_below_cost_approvals_immutable BEFORE UPDATE ON public.below_cost_approvals FOR EACH ROW EXECUTE FUNCTION public.x();",
+  "ALTER TRIGGER a_below_cost_approvals_immutable ON public.below_cost_approvals RENAME TO z;",
+  "EXECUTE 'DROP TRIGGER ' || 'a_below_cost_approvals_immutable ON public.below_cost_approvals';",
+]) {
+  ok(isTahaLaneSql(sql), `trigger change is Taha's: ${sql}`);
+}
+for (const sql of [
+  // Mason's blend migrations edit the table's operation check: the table stays shared.
+  "ALTER TABLE public.below_cost_approvals DROP CONSTRAINT below_cost_approvals_operation_check;",
+  "SELECT 1 FROM pg_trigger WHERE tgname = 'a_below_cost_approvals_immutable';",
+  "-- DROP TRIGGER a_below_cost_approvals_immutable ON public.below_cost_approvals;\nSELECT 1;",
+  "DROP TRIGGER a_below_cost_approvals_immutable_v0 ON public.other_table;",
+  "ALTER TABLE public.jobs DISABLE TRIGGER ALL;",
+]) {
+  ok(!isTahaLaneSql(sql), `not Taha's: ${sql}`);
 }
 // Advisory Sol on #2382: ONLY after a comma, and function prefixes end at a name boundary.
 ok(isTahaLaneSql("TRUNCATE TABLE ONLY deliveries, ONLY invoices;"), "ONLY on a later list item");

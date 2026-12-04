@@ -12,6 +12,22 @@ describe('sanitizeError', () => {
       .toBe('The purchase order line details could not be verified. Reload the purchase order and try again');
   });
 
+  it('explains how to correct mismatched rebate claim links', () => {
+    expect(sanitizeError({ message: 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' }))
+      .toBe('Choose a customer billed on the selected order');
+    expect(sanitizeError({ message: 'REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH' }))
+      .toBe('The selected product does not match this rebate program. Choose the product named in the program');
+  });
+
+  it.each([
+    ['REBATE_CLAIM_ORDER_DELETED', 'The selected order was deleted. Choose another order'],
+    ['REBATE_CLAIM_LINKS_CHANGED_RETRY', 'Nothing was saved. Refresh Rebates and select the claim details again'],
+    ['CLAIM_AMOUNT_INVALID', 'Claim amount must be more than $0.00'],
+    ['PAGE_ACCESS_DENIED', 'You do not have access to this page. Ask an administrator if you need access'],
+  ])('explains the rebate claim refusal %s', (message, expected) => {
+    expect(sanitizeError({ message })).toBe(expected);
+  });
+
   it('keeps document-link errors actionable and strips control characters', () => {
     expect(sanitizeError({ message: 'BRAND_DOCUMENT_URL_BLOCKED: Use a manufacturer link.\tChoose another URL.' }))
       .toBe('Use a manufacturer link. Choose another URL.');
@@ -673,6 +689,13 @@ describe('sanitizeError', () => {
     expect(sanitizeError(
       'duplicate key value violates unique constraint "products_active_name_unique"'
     )).toBe('Another active product already has this name');
+  });
+
+  it('explains why a linked paying farm cannot be removed from a job split', () => {
+    expect(sanitizeError({
+      code: '23503',
+      message: 'update or delete on table "job_field_shares" violates foreign key constraint "job_payer_program_links_saved_split_fk" on table "job_payer_program_links"',
+    })).toContain('Ask the rep responsible for this job or an admin to remove the paying farm’s plan link');
   });
 
   it('sanitizes foreign key constraint violations', () => {

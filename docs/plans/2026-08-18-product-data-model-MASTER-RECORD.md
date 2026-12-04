@@ -1,5 +1,7 @@
 # Product Data Model — Master Record
 
+**Status (2026-12-02):** BUILT in part — the work shipped under the October grand plan: product parents, weights, chemistry and EPA registrations are live in the ledger (`20261108120000_product_parents`, `20261207100000_product_weights`, `20261209100000_product_chemistry`, `20261210100000_epa_registrations`) and released. Older text below saying the build has not started is out of date. The text below is the original plan.
+
 > **UPDATE 2026-10-28: ingredients and density refreshed.** `docs/plans/2026-10-28-product-data-model-REFRESH.md`
 > records Mason's decisions and the corrections to WP-1 and WP-2:
 > - weight per gallon is built first and shown on the loader worksheet and blend ticket;

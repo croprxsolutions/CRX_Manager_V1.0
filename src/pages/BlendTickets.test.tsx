@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import type { Column } from '../components/ui/DataTable';
+import type { BlendTicket } from '../types';
 
 const {
   mockFrom,
@@ -38,7 +40,7 @@ type QueryChain = Record<string, ReturnType<typeof vi.fn>> & PromiseLike<{ data:
 // Like the real server: any single request returns at most this many rows.
 const SERVER_ROW_CAP = 1000;
 
-function buildChain(result: { data: unknown; error: unknown }): QueryChain {
+function buildChain(result: { data: unknown; error: unknown; count?: number }): QueryChain {
   const self: Record<string, unknown> = {};
   let limitN: number | null = null;
   for (const method of [
@@ -62,7 +64,7 @@ function buildChain(result: { data: unknown; error: unknown }): QueryChain {
   // An unpaged read (awaited without .range) is cut off at the server row cap,
   // so a single-request read cannot pass for a full one.
   self.then = (onFulfilled?: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) => Promise.resolve(
-    Array.isArray(result.data) ? { data: capped(result.data), error: result.error } : result,
+    Array.isArray(result.data) ? { ...result, data: capped(result.data) } : result,
   ).then(onFulfilled, onRejected);
   return self as QueryChain;
 }
@@ -103,24 +105,23 @@ vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => {} }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
   useIdempotencyKey: () => ({ getKey: () => 'idem-1', resetKey: vi.fn() }),
 }));
-vi.mock('../hooks/useRowSelection', () => ({
-  useRowSelection: () => ({
-    selected: new Set(['ticket-1']),
-    toggleSelect: vi.fn(),
-    toggleAll: vi.fn(),
-    clearSelection: vi.fn(),
-    selectedCount: 1,
-    selectedRows: [selectedTicket],
-    allSelected: true,
-  }),
-  createCheckboxColumn: () => ({ key: 'select', header: '' }),
-}));
-
 vi.mock('../components/ui/PageHeader', () => ({
   default: ({ actions }: { actions?: ReactNode }) => <div>{actions}</div>,
 }));
 vi.mock('../components/ui/DataTable', () => ({
-  default: ({ data }: { data: unknown[] }) => <div>ticket table: {data.length} rows</div>,
+  default: ({ data, columns }: { data: BlendTicket[]; columns: Column<BlendTicket>[] }) => (
+    <>
+      <div>ticket table: {data.length} rows</div>
+      {data.slice(0, 3).map(row => (
+        <div key={row.id}>
+          {columns.find(column => column.key === '_select')?.render?.(row)}
+          <div aria-label={`Uploader for ${row.ticket_number}`}>
+            {columns.find(column => column.key === 'uploaded_by')?.render?.(row)}
+          </div>
+        </div>
+      ))}
+    </>
+  ),
 }));
 vi.mock('../components/ui/BulkDeleteConfirmModal', () => ({
   default: ({ open, onConfirm }: { open: boolean; onConfirm: () => void }) => open
@@ -144,9 +145,17 @@ function renderPage() {
   return render(<MemoryRouter><BlendTickets /></MemoryRouter>);
 }
 
+async function selectAllTickets() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+}
+
 describe('BlendTickets bulk-delete downstream guard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCheckMutationResult.mockImplementation(({ data, error }: { data: unknown[] | null; error: unknown }) => {
+      if (error) throw error;
+      if (!data?.length) throw new Error('No rows affected');
+    });
   });
 
   it('refuses deletion with a friendly message when a selected ticket has an application record', async () => {
@@ -162,7 +171,8 @@ describe('BlendTickets bulk-delete downstream guard', () => {
     });
 
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete Tickets' }));
+    await selectAllTickets();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tickets' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm bulk delete' }));
 
     await waitFor(() => {
@@ -191,17 +201,58 @@ describe('BlendTickets bulk-delete downstream guard', () => {
     });
 
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete Tickets' }));
+    await selectAllTickets();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tickets' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm bulk delete' }));
 
     await waitFor(() => {
-      expect(tickets.update).toHaveBeenCalledWith({ deleted_at: expect.any(String) });
+      expect(tickets.update).toHaveBeenCalledWith({ deleted_at: expect.any(String) }, { count: 'exact' });
       expect(mockToast).toHaveBeenCalledWith('success', 'Deleted 1 ticket(s)');
     });
     expect(mockCheckMutationResult).toHaveBeenCalledWith(
       { data: [{ id: 'ticket-1' }], error: null },
       'Delete blend tickets',
     );
+  });
+
+  it.each([
+    { count: 3, returned: [{ id: 'ticket-1' }], error: null, toast: 'warning', message: 'Deleted 3 of 5; 2 could not be deleted' },
+    { count: 0, returned: [], error: null, toast: 'error', message: 'Deleted 0 of 5; 5 could not be deleted' },
+    { count: 0, returned: [], error: new Error('Request failed'), toast: 'error', message: 'Request failed' },
+  ])('reports the mutation outcome as "$message"', async ({ count, returned, error, toast, message }) => {
+    const ids = ['ticket-1', 'ticket-2', 'ticket-3', 'ticket-4', 'ticket-5'];
+    const mutation = buildChain({ count, data: returned, error });
+    const tickets = ticketTable(ids.map(id => ({ ...selectedTicket, id })), mutation);
+    mockFrom.mockImplementation((table: string) => table === 'blend_tickets' ? tickets : buildChain({ data: [], error: null }));
+    renderPage();
+    await selectAllTickets();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tickets' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm bulk delete' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith(toast, message));
+    expect(mutation.in).toHaveBeenCalledExactlyOnceWith('id', ids);
+  });
+
+  it('keeps the remaining ticket selected after a partial delete with a capped response', async () => {
+    const rows = [1, 2, 3, 4].map(n => ({ ...selectedTicket, id: `ticket-${n}`, ticket_number: `BT-${n}` }));
+    const mutation = buildChain({ count: 2, data: [{ id: 'ticket-1' }], error: null });
+    const tickets = ticketTable(rows, mutation);
+    tickets.range.mockResolvedValueOnce({ data: rows, count: 4, error: null })
+      .mockResolvedValueOnce({ data: rows.slice(2), count: 2, error: null });
+    const empty = buildChain({ data: [], error: null });
+    mockFrom.mockImplementation((table: string) => table === 'blend_tickets' ? tickets : empty);
+    renderPage();
+
+    for (const number of [1, 2, 3]) {
+      fireEvent.click(await screen.findByRole('checkbox', { name: `Select ticket BT-${number}` }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tickets' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm bulk delete' }));
+
+    expect(await screen.findByText('ticket table: 2 rows')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select ticket BT-3' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Select ticket BT-4' })).not.toBeChecked();
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    expect(mockToast).toHaveBeenCalledWith('warning', 'Deleted 2 of 3; 1 could not be deleted');
   });
 });
 
@@ -291,6 +342,72 @@ describe('BlendTickets office list', () => {
   }
 
   it.each([
+    { profiles: null, error: new Error('Uploader lookup failed'), label: 'Uploader name could not be loaded' },
+    { profiles: [], error: null, label: '-' },
+    { profiles: [{ id: 'uploader-1', full_name: 'Pat User' }], error: null, label: 'Pat User' },
+  ])('distinguishes an unavailable uploader lookup from a missing or present name ($label)', async ({ profiles, error, label }) => {
+    const tickets = buildChain({ data: [
+      { ...selectedTicket, uploaded_by: 'uploader-1' },
+      { ...selectedTicket, id: 'ticket-2', ticket_number: 'BT-NO-UPLOADER' },
+    ], error: null });
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return tickets;
+      if (table === 'profile_public_view') return buildChain({ data: profiles, error });
+      return buildChain({ data: [], error: null });
+    });
+    renderPage();
+
+    expect(await screen.findByLabelText('Uploader for BT-DELETE-1')).toHaveTextContent(label);
+    expect(screen.getByLabelText('Uploader for BT-NO-UPLOADER')).toHaveTextContent(/^-$/);
+    expect(screen.getByText('ticket table: 2 rows')).toBeInTheDocument();
+  });
+
+  it('keeps the office list usable when a reviewer and salesperson lookup fails on a ticket with no uploader', async () => {
+    const tickets = buildChain({
+      data: [{ ...selectedTicket, reviewed_by: 'reviewer-1', salesman_id: 'salesperson-1' }],
+      error: null,
+    });
+    const profiles = buildChain({ data: null, error: new Error('Profile lookup failed') });
+    const empty = buildChain({ data: [], error: null });
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return tickets;
+      if (table === 'profile_public_view') return profiles;
+      return empty;
+    });
+    renderPage();
+
+    expect(await screen.findByText('ticket table: 1 rows')).toBeInTheDocument();
+    expect(profiles.in).toHaveBeenCalledWith('id', ['reviewer-1', 'salesperson-1']);
+    expect(screen.getByLabelText('Uploader for BT-DELETE-1')).toHaveTextContent(/^-$/);
+    expect(screen.getByRole('searchbox', { name: 'Search tickets' })).toBeEnabled();
+  });
+
+  it('filters as the user types and only announces the final count after a pause', async () => {
+    loadTickets([selectedTicket, { ...selectedTicket, id: 'b', ticket_number: 'OTHER' }]);
+    renderPage();
+    const search = await screen.findByRole('searchbox', { name: 'Search tickets' });
+    const announcement = screen.getByRole('status');
+    await waitFor(() => expect(announcement).toHaveTextContent('Showing 2 of 2 tickets'));
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(search, { target: { value: 'OTHER' } });
+      expect(screen.getByText('ticket table: 1 rows')).toBeInTheDocument();
+      expect(announcement).toHaveTextContent('Showing 2 of 2 tickets');
+      act(() => { vi.advanceTimersByTime(250); });
+      fireEvent.change(search, { target: { value: 'OTHERZ' } });
+      expect(screen.getByText('No blend tickets found')).toBeInTheDocument();
+      expect(screen.getByText('Showing 0 of 2 tickets')).toBeVisible();
+      act(() => { vi.advanceTimersByTime(250); });
+      expect(announcement).toHaveTextContent('Showing 2 of 2 tickets');
+      act(() => { vi.advanceTimersByTime(50); });
+      expect(announcement).toHaveTextContent('Showing 0 of 2 tickets');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
     { chip: /Low Confidence/, count: 1 },
     { chip: /Duplicates/, count: 2 },
     { chip: /Needs Review/, count: 1 },
@@ -348,7 +465,8 @@ describe('BlendTickets office list', () => {
     loadTickets([selectedTicket]);
     renderPage();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Download PDF' }));
+    await selectAllTickets();
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Downloaded PDF with 1 ticket(s)'));
     const [{ columns }] = mockDownloadReportPdf.mock.calls[0];
     const dateColumn = columns.find((column: { key: string }) => column.key === 'ticket_date');

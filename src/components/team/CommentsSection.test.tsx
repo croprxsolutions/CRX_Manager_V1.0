@@ -8,16 +8,19 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 // ── Chainable supabase query mock ──────────────────────────────────────────
 let commentsData: unknown[] = [];
 let profilesData: unknown[] = [];
+let commentsError: Error | null = null;
+const insertReply = vi.fn();
 
-function makeBuilder(resolveWith: () => { data: unknown[] | null; error: null }) {
+function makeBuilder(resolveWith: () => { data: unknown[] | null; error: Error | null }) {
   const b: Record<string, unknown> = {};
   b.select = vi.fn(() => b);
   b.order = vi.fn(() => b);
   b.limit = vi.fn(() => b);
   b.eq = vi.fn(() => b);
   b.is = vi.fn(() => b);
+  b.not = vi.fn(() => b);
   b.in = vi.fn(() => b);
-  b.insert = vi.fn().mockResolvedValue({ error: null });
+  b.insert = vi.fn(() => ({ select: insertReply }));
   b.update = vi.fn(() => b);
   b.then = vi.fn((resolve: (v: unknown) => void) => {
     resolve(resolveWith());
@@ -32,7 +35,14 @@ vi.mock('../../lib/db', () => ({
         return makeBuilder(() => ({ data: profilesData, error: null }));
       }
       // team_note_comments
-      return makeBuilder(() => ({ data: commentsData, error: null }));
+      const builder = makeBuilder(() => {
+        // The thread read filters on deleted_at = null; the placeholder read asks for deleted rows by id.
+        const wantsLive = (builder.is as ReturnType<typeof vi.fn>).mock.calls.length > 0;
+        const ids = (builder.in as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as string[] | undefined;
+        const rows = (commentsData as Array<{ id: string; deleted_at: string | null }>).filter((c) => wantsLive === !c.deleted_at && (wantsLive || ids?.includes(c.id)));
+        return { data: commentsError ? null : rows, error: commentsError };
+      });
+      return builder;
     }),
     channel: vi.fn(() => ({
       on: vi.fn().mockReturnThis(),
@@ -40,7 +50,10 @@ vi.mock('../../lib/db', () => ({
     })),
     removeChannel: vi.fn(),
   },
-  checkMutationResult: vi.fn(),
+  checkMutationResult: (result: { error: unknown; data: unknown }) => {
+    if (result.error) throw result.error;
+    if (!result.data || (Array.isArray(result.data) && result.data.length === 0)) throw new Error('no rows');
+  },
 }));
 
 vi.mock('../../contexts/AuthContext', () => ({
@@ -64,6 +77,57 @@ describe('CommentsSection', () => {
     vi.clearAllMocks();
     commentsData = [];
     profilesData = [];
+    commentsError = null;
+  });
+
+  it('a failed comment load offers a retry instead of saying there are no comments (#2715)', async () => {
+    commentsError = new Error('Offline');
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    expect(await screen.findByText(/Comments could not load/)).toBeInTheDocument();
+    expect(screen.queryByText(/no comments yet/i)).not.toBeInTheDocument();
+    commentsError = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/no comments yet/i)).toBeInTheDocument();
+  });
+
+  it('a retry after a lost reply reuses the comment id and is treated as posted (#2715)', async () => {
+    insertReply
+      .mockRejectedValueOnce(new Error('Lost reply'))
+      .mockResolvedValueOnce({ data: null, error: { code: '23505' } });
+    const { supabase } = await import('../../lib/db');
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    const box = await screen.findByPlaceholderText(/write a comment/i);
+    fireEvent.change(box, { target: { value: 'Driver delayed' } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /send/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(box).toHaveValue(''));
+    const inserts = vi.mocked(supabase.from).mock.results
+      .flatMap((r) => (r.value as { insert: ReturnType<typeof vi.fn> }).insert.mock.calls)
+      .map(([row]) => (row as { id: string }).id);
+    expect(inserts).toHaveLength(2);
+    expect(inserts[1]).toBe(inserts[0]);
+  });
+
+  it('a refused insert reply (error, no throw) also keeps the draft (#2715)', async () => {
+    insertReply.mockResolvedValueOnce({ data: null, error: { code: '42501', message: 'denied' } });
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    const box = await screen.findByPlaceholderText(/write a comment/i);
+    fireEvent.change(box, { target: { value: 'Keep me too' } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /send/i })).toBeEnabled());
+    expect(box).toHaveValue('Keep me too');
+  });
+
+  it('a failed post keeps the draft and lets the employee send again (#2715)', async () => {
+    insertReply.mockRejectedValueOnce(new Error('Offline'));
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    const box = await screen.findByPlaceholderText(/write a comment/i);
+    fireEvent.change(box, { target: { value: 'Keep me' } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /send/i })).toBeEnabled());
+    expect(box).toHaveValue('Keep me');
+    expect(insertReply).toHaveBeenCalledOnce();
   });
 
   it('shows empty state when no comments', async () => {
@@ -164,5 +228,20 @@ describe('CommentsSection', () => {
     await waitFor(() => {
       expect(screen.getByText('Comments (1)')).toBeInTheDocument();
     });
+  });
+
+  it('keeps a deleted comment as a placeholder while its replies show (#2960)', async () => {
+    const base = { note_id: 'n1', mentions: [], updated_at: '2026-01-01T00:00:00Z', created_by: 'user-2' };
+    commentsData = [
+      { ...base, id: 'q', parent_id: null, content: 'SECRET question', created_at: '2026-01-01T00:00:00Z', deleted_at: '2026-01-02T00:00:00Z' },
+      { ...base, id: 'a', parent_id: 'q', content: 'The answer', created_at: '2026-01-01T01:00:00Z', deleted_at: null },
+      { ...base, id: 'gone', parent_id: null, content: 'Lonely deleted', created_at: '2026-01-01T02:00:00Z', deleted_at: '2026-01-02T00:00:00Z' },
+    ];
+    render(<CommentsSection noteId="n1" noteTitle="T" />);
+    expect(await screen.findByText('The answer')).toBeInTheDocument();
+    expect(screen.getByText('Comment deleted')).toBeInTheDocument();
+    expect(screen.queryByText('SECRET question')).not.toBeInTheDocument();
+    expect(screen.queryByText('Lonely deleted')).not.toBeInTheDocument();
+    expect(screen.getByText('Comments (1)')).toBeInTheDocument();
   });
 });

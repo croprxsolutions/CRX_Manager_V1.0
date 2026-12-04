@@ -6969,6 +6969,7 @@ export type Database = {
           rate_per_acre: number | null
           rate_unit: string | null
           rei_hours: number | null
+          source_vendor_id: string | null
           sort_order: number | null
           unit: string | null
           vendor: string | null
@@ -6988,6 +6989,7 @@ export type Database = {
           rate_per_acre?: number | null
           rate_unit?: string | null
           rei_hours?: number | null
+          source_vendor_id?: string | null
           sort_order?: number | null
           unit?: string | null
           vendor?: string | null
@@ -7007,6 +7009,7 @@ export type Database = {
           rate_per_acre?: number | null
           rate_unit?: string | null
           rei_hours?: number | null
+          source_vendor_id?: string | null
           sort_order?: number | null
           unit?: string | null
           vendor?: string | null
@@ -7032,6 +7035,13 @@ export type Database = {
             columns: ["product_id"]
             isOneToOne: false
             referencedRelation: "view_unmigrated_products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_chemicals_source_vendor_id_fkey"
+            columns: ["source_vendor_id"]
+            isOneToOne: false
+            referencedRelation: "vendors"
             referencedColumns: ["id"]
           },
         ]
@@ -7764,6 +7774,7 @@ export type Database = {
           schedule_date: string | null
           scheduled_time: string | null
           season: number | null
+          stock_path: string
           status: string
           tags: string[] | null
           time_proposed: string | null
@@ -7812,6 +7823,7 @@ export type Database = {
           schedule_date?: string | null
           scheduled_time?: string | null
           season?: number | null
+          stock_path?: string
           status?: string
           tags?: string[] | null
           time_proposed?: string | null
@@ -7860,6 +7872,7 @@ export type Database = {
           schedule_date?: string | null
           scheduled_time?: string | null
           season?: number | null
+          stock_path?: string
           status?: string
           tags?: string[] | null
           time_proposed?: string | null
@@ -15588,6 +15601,8 @@ export type Database = {
           rate_unit: string | null
           rei_hours: number | null
           sort_order: number | null
+          source_label: string | null
+          source_vendor_id: string | null
           unit: string | null
           vendor: string | null
           warehouse: string | null
@@ -15886,6 +15901,11 @@ export type Database = {
       }
     }
     Functions: {
+      // Source-verified staging overlay from 20270416010000; retain until live type regeneration.
+      _activity_row_hidden_from_caller: {
+        Args: { p_event_type: string; p_related_entity_type: string }
+        Returns: boolean
+      }
       // Source-verified pending 20270110110000 overlay; retain until live type regeneration.
       get_rate_review_workbook: {
         Args: { p_include_inactive?: boolean }
@@ -16556,7 +16576,7 @@ export type Database = {
         Returns: Json
       }
       _cost_step2_job_chemicals: {
-        Args: { p_chemicals: Json; p_job_id: string }
+        Args: { p_chemicals: Json; p_job_id: string; p_stock_path: string }
         Returns: Json
       }
       _cost_step2_product_cost_cents: {
@@ -19858,6 +19878,22 @@ export type Database = {
           p_order_date: string
           p_order_name?: string
           p_performed_by?: string
+          p_salesman_id?: string
+        }
+        Returns: Json
+      }
+      create_direct_order_with_credit_notice: {
+        Args: {
+          p_below_cost_reason?: string
+          p_customer_id: string
+          p_customer_po_number?: string
+          p_idempotency_key?: string
+          p_items?: Json
+          p_notes?: string
+          p_order_date: string
+          p_order_name?: string
+          p_performed_by?: string
+          p_salesman_id?: string
         }
         Returns: Json
       }
@@ -20039,6 +20075,7 @@ export type Database = {
           p_items?: Json
           p_notes?: string
           p_performed_by?: string
+          p_salesman_id?: string
         }
         Returns: Json
       }
@@ -21028,6 +21065,10 @@ export type Database = {
       get_parent_chemistry: { Args: { p_parent_id: string }; Returns: Json }
       get_parent_draft_rates: { Args: { p_parent_id: string }; Returns: Json }
       get_parent_mode_groups: { Args: { p_parent_id: string }; Returns: Json }
+      get_payments_received: {
+        Args: { p_customer_id?: string; p_from?: string; p_to?: string }
+        Returns: Json
+      }
       get_prepay_balance_check: {
         Args: { p_customer_id?: string }
         Returns: Json
@@ -22599,6 +22640,10 @@ export type Database = {
         }
         Returns: Json
       }
+      send_direct_order_credit_notice: {
+        Args: { p_idempotency_key?: string }
+        Returns: Json
+      }
       set_active_ingredient_modes: {
         Args: {
           p_expected_modes: Json
@@ -22655,6 +22700,7 @@ export type Database = {
           p_notes?: Json
           p_payers: Json
           p_reason?: string
+          p_seen?: Json
         }
         Returns: Json
       }

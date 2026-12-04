@@ -9,7 +9,7 @@ import { buildOwnerDecisionSheet, ownerDecisionSheetHash } from './generate-supp
 import { verifyManifest } from './verify-supplier-pricing-phase3-classification-manifest.mjs';
 import { verifyOwnerDecisionSheet } from './verify-supplier-pricing-phase3-owner-decision-sheet.mjs';
 import { checkCommitMessagePrivateArtifactContainment, checkGitHubEventPrivateArtifactContainment, checkPrePushPrivateArtifactContainment, checkPrivateArtifactContainment, checkStagedPrivateArtifactContainment, forbiddenArtifactReason, GITHUB_EVENT_HANDOFF_PROTOCOL, GIT_OUTPUT_MAX_BUFFER, gitOutput, hermeticGitEnvironment, ignoredLargeCandidateHasPrivateSignal, isStructuralSignatureExempt, MAX_HISTORY_COMMITS, MAX_STRUCTURAL_SCAN_BYTES, MAX_STRUCTURAL_SCAN_CANDIDATES, MAX_TOTAL_STRUCTURAL_SCAN_BYTES, ownWorktreeMarker, parseCli, readWorktreeCandidate, ScanBudget, structuralPrivateArtifactReason, structuralPrivateArtifactStreamReason, STRUCTURAL_SIGNATURE_EXEMPTIONS, STRUCTURAL_SIGNATURE_HISTORY_EXEMPTIONS, STRUCTURAL_SIGNATURE_REASON, validateStructuralSignatureExemptions, validateStructuralSignatureHistoryExemptions } from './check-supplier-pricing-phase3-private-artifacts.mjs';
-import { assertExternalArtifactPath, assertExternalPrivateDirectory, CONTAINER_TYPE_ALLOWLIST, loadValidatedSnapshot, MAX_PRIVATE_ARTIFACT_BYTES, OWNER_DECISION_HEADERS, OWNER_DECISION_SHEET_NAME, POST_STAGE_A_MANIFEST_NAME, POST_STAGE_A_SNAPSHOT_NAME, PRE_STAGE_A_SNAPSHOT_NAME, PRODUCT_FORM_ALLOWLIST, readValidatedPrivateArtifact, REPO_ROOT, validatePostStageASnapshot, without, writePrivateArtifactAtomic } from './supplier-pricing-phase3-private-artifacts.mjs';
+import { assertExternalArtifactPath, assertExternalPrivateDirectory, CONTAINER_TYPE_ALLOWLIST, loadValidatedSnapshot, MAX_PRIVATE_ARTIFACT_BYTES, OWNER_DECISION_HEADERS, OWNER_DECISION_SHEET_NAME, POST_STAGE_A_MANIFEST_NAME, POST_STAGE_A_SNAPSHOT_NAME, PRE_STAGE_A_SNAPSHOT_NAME, PRODUCT_FORM_ALLOWLIST, readValidatedPrivateArtifact, REPO_ROOT, sameFile, validatePostStageASnapshot, without, writePrivateArtifactAtomic } from './supplier-pricing-phase3-private-artifacts.mjs';
 import { tempDir } from './lib/test-temp-dir.mjs';
 
 const temp = tempDir('crx-phase3c-synthetic-');
@@ -705,6 +705,11 @@ try {
   const publishedAtomicOutput = writePrivateArtifactAtomic(atomicReplaceOutput, POST_STAGE_A_MANIFEST_NAME, 'new private bytes', fixturePrivateOptions);
   assert.equal(readFileSync(publishedAtomicOutput, 'utf8'), 'new private bytes', 'atomic publication must expose exact new bytes');
   rmSync(atomicReplaceOutput, { force: true });
+  // Windows file IDs above 2^53 collide as JS numbers; identity checks must use exact bigint IDs.
+  const highFileId = (0x40n << 48n) | 0x1b24846n; assert.equal(Number(highFileId), Number(highFileId + 1n), 'fixture must collide as a plain number');
+  assert.equal(sameFile({ dev: 7n, ino: highFileId }, { dev: 7n, ino: highFileId + 1n }), false, 'adjacent high file IDs must not compare as the same file');
+  assert.equal(sameFile({ dev: 7n, ino: highFileId }, { dev: 7n, ino: highFileId }), true);
+  assert.throws(() => sameFile({ dev: 7, ino: Number(highFileId) }, { dev: 7, ino: Number(highFileId) }), /exact bigint IDs/, 'lossy numeric file IDs must be refused');
   // A path swap between initial validation and lease acquisition must fail
   // before an owned temporary pathname can exist.
   const preLeaseParent = path.join(temp, 'pre-lease-publication-parent'); const movedPreLeaseParent = path.join(temp, 'moved-pre-lease-publication-parent'); mkdirSync(preLeaseParent); const preLeaseOutput = path.join(preLeaseParent, POST_STAGE_A_MANIFEST_NAME); writeFileSync(preLeaseOutput, 'prior pre-lease bytes'); let preLeaseRaceOutcome = null;

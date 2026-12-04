@@ -258,14 +258,14 @@ assert table(job(list(reversed(S7W)), L58, order=['A', 'B', 'C'], prod_shares={*
 # a kept second pass on the same field and day bills again (M8).
 assert [r[2] for r in ROWS['S4b'] if r[0] == 'B' and r[1] == 'Service'] == ['110 ac']
 assert [r[2] for r in job([('A', 'L1', 10), ('A', 'L1', 10)], {'L1': {'X': 1}}) if r[1] == 'Service'] == ['20 ac']
-# 112: a load shared by two jobs splits its used gallons by acres and conserves them; a vendor-sourced
-# product (price 0) keeps its quantity at $0.
+# 112: a load shared by two jobs splits its used gallons by acres and conserves them; a non-Customer
+# vendor label keeps the product's normal CRX-sale price.
 _L4 = F(50)
 _j1, _j2 = _L4 * 60 / 100, _L4 * 40 / 100
 assert _j1 + _j2 == _L4
-PRICE['Z'] = 0   # vendor-sourced
+PRICE['Z'] = 1000   # normal CRX sale; vendor V is only the source label
 _v = job([('A', 'L4', 60)], {'L4': {'X': _j1, 'Z': 10}}, service=False)
-assert [(r[1], r[2], r[3]) for r in _v] == [('X', '30 gal', cents(30 * F(4137))), ('Z', '10 gal', 0)]
+assert [(r[1], r[2], r[3]) for r in _v] == [('X', '30 gal', cents(30 * F(4137))), ('Z', '10 gal', 10000)]
 # 113: S25 credit and rebill (P2 paid 100,000 of 150,335). Payment unapplied, credit 150,335, new invoice
 # 144,223 (S24), payment reapplied: new balance 44,223. If P3 had paid 44,328 in full and dropped to $0:
 # credit 44,328 and the payment stays as P3's account credit.

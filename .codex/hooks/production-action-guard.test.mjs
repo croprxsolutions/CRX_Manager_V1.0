@@ -5,7 +5,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { PROTECTED_HARNESS_FILES, canonicalizeGuardPath, evaluateProductionAction as evaluateProductionActionRaw, isClearlyReadOnlySql, nativePatchEnvelope, parseNativePatch, realPathThroughLinks, repositoryWorktreeRoots, pullRequestChecksGreen } from "./production-action-guard.mjs";
+import { PROTECTED_HARNESS_FILES, canonicalizeGuardPath, evaluateProductionAction as evaluateProductionActionRaw, isClearlyReadOnlySql, nativePatchEnvelope, parseNativePatch, prePushReviewNotice, realPathThroughLinks, repositoryWorktreeRoots, pullRequestChecksGreen } from "./production-action-guard.mjs";
+import { missingPrePushReviews, receiptDirFor, recordReviewReceipt } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { pushSourceRefs } from "../../.claude/hooks/codex-push-lib.mjs";
 import { renderSweepQuery } from "../../.claude/hooks/live-testdata-lib.mjs";
 import { buildSweepQuery } from "../../scripts/db-invariant-sweeps/allowlist-match.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
@@ -1359,7 +1361,7 @@ try {
       `every listed protected file is protected by the regex too: ${file}`,
     );
   }
-  assert.equal(PROTECTED_HARNESS_FILES.length, 26, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
+  assert.equal(PROTECTED_HARNESS_FILES.length, 27, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
   // session-context-reminder writes the rules every later Codex session starts from,
   // so Codex may not edit it either.
   for (const file of [".claude/hooks/session-context-reminder.mjs", ".claude\\hooks\\session-context-reminder.mjs", ".claude/hooks/../hooks/session-context-reminder.mjs"]) {
@@ -4338,6 +4340,62 @@ try {
 
   console.log(`TRANSCRIPT DENY (no proof): exit=${deniedProcess.status} stdout=${deniedProcess.stdout}`);
   console.log(`TRANSCRIPT ALLOW (valid wrapper-shaped proof): exit=${allowedProcess.status} stdout=${JSON.stringify(allowedProcess.stdout)}`);
+  // Codex pre-push reviews: receipts per head; a missing one only WARNS (Mason, 2026-12-03 "A warn").
+  {
+    const commonDir = tempDir("review-receipts-");
+    tempRoots.push(commonDir);
+    const dir = receiptDirFor(commonDir);
+    const head = "a".repeat(40);
+    const other = "b".repeat(40);
+    const refs = { "HEAD^{commit}": head, "feature^{commit}": head, "other-branch^{commit}": other };
+    const fakeGit = (args) => (args.includes("--git-common-dir") ? `${commonDir}\n` : `${refs[args.at(-1)]}\n`);
+    const notice = (segment) => prePushReviewNotice({ segment, repoDir: commonDir, runGit: fakeGit });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh", "Opus 5.5 (clean)"], "no receipts: both missing");
+    assert.match(notice("git push origin feature"), /^CODEX PUSH WARNING: no record that Luna xhigh or Opus 5\.5 \(clean\) reviewed aaaaaaaaaaaa .*The push goes through/s);
+    recordReviewReceipt({ dir, kind: "luna", head, verdict: "findings" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "Luna with findings still counts as run");
+    recordReviewReceipt({ dir, kind: "opus", head: other, verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a clean Opus on another head does not count");
+    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "findings" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a non-clean Opus does not count");
+    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), [], "both receipts on the head");
+    assert.equal(notice("git push origin feature"), "", "both reviews: no warning");
+    assert.equal(notice("git push"), "", "no refspec pushes HEAD");
+    // The pushed ref is checked, not HEAD (Luna MED on this change).
+    assert.match(notice("git push origin other-branch:feature"), /Luna xhigh reviewed bbbbbbbbbbbb/, "an unreviewed pushed ref warns even when HEAD is reviewed");
+    assert.match(notice("git push origin feature +other-branch:x"), /^CODEX PUSH WARNING: [^\n]*bbbbbbbbbbbb[^\n]*\n$/, "only the unreviewed ref of two warns");
+    assert.equal(notice("git push origin :old-branch"), "", "a deletion sends no commit");
+    // Luna round 2: a --delete push sends no commit; pushes that send unnamed refs say so.
+    for (const deletion of ["git push origin --delete old-branch", "git push -d origin old-branch", "git push --del origin x"]) {
+      assert.equal(notice(deletion), "", `a deletion sends no commit: ${deletion}`);
+    }
+    assert.deepEqual(pushSourceRefs("git push -o ci.skip origin feature"), ["feature"], "-o's value is not a delete flag");
+    const unnamed = /this push can send branches or tags it does not name/;
+    for (const wide of ["git push --tags origin", "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'"]) {
+      assert.match(notice(wide), unnamed, `unnamed refs warn: ${wide}`);
+    }
+    assert.doesNotMatch(notice("git push --follow-tags origin feature"), unnamed, "--follow-tags is not --tags");
+    refs["push.default"] = "matching";
+    assert.match(notice("git push"), unnamed, "no refspec under push.default=matching warns");
+    assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec ignores push.default");
+    delete refs["push.default"];
+    assert.deepEqual(pushSourceRefs("git push -u origin HEAD:feature"), ["HEAD"]);
+    assert.deepEqual(pushSourceRefs("git -C ../x push --force-with-lease=a:b origin refs/heads/a:b c"), ["refs/heads/a", "c"]);
+    assert.throws(() => recordReviewReceipt({ dir, kind: "sol", head, verdict: "clean" }), /unknown review kind/);
+    assert.throws(() => recordReviewReceipt({ dir, kind: "luna", head: "abc", verdict: "clean" }), /40-character head/);
+    for (let i = 0; i < 405; i += 1) recordReviewReceipt({ dir, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
+    assert.equal(readdirSync(dir).length, 400, "only the newest 400 receipts are kept");
+    // PR #3063 Codex App P2: slow git cannot run past the notice deadline.
+    let fakeNow = 0;
+    const slowGit = (args) => { fakeNow += 4_000; return fakeGit(args); };
+    const timed = prePushReviewNotice({ segment: "git push origin other-branch:a other-branch:b other-branch:c", repoDir: commonDir, runGit: slowGit, clock: () => fakeNow, deadlineMs: 10_000 });
+    assert.equal((timed.match(/bbbbbbbbbbbb/g) || []).length, 2, "two refs checked before the deadline");
+    assert.match(timed, /ran out of time .*The push goes through\.\n$/, "the rest are skipped with a warning");
+    assert.match(prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: fakeGit, clock: () => 5, deadlineMs: 5 }), /^CODEX PUSH WARNING: ran out of time/);
+    const broken = prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: () => { throw new Error("git missing"); } });
+    assert.match(broken, /^CODEX PUSH WARNING: could not check .*git missing.*The push goes through\.\n$/s, "a failure only warns");
+  }
   console.log("OK - production action guard checks passed.");
 } finally {
   for (const root of tempRoots) rmSync(root, { recursive: true, force: true });

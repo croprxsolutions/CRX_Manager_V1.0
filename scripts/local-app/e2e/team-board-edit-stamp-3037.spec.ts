@@ -49,7 +49,8 @@ test('#3037 lost reply then retry is saved once; a stale save after a pin is ref
   }, { times: 1 });
   await form.getByRole('button', { name: 'Save Changes' }).click();
   await expect(form).toBeVisible();
-  expect(localSql(`SELECT title FROM public.team_notes WHERE id = '${noteId}';`)).toBe(`${title} v2`);
+  await expect.poll(() => localSql(`SELECT title FROM public.team_notes WHERE id = '${noteId}';`)).toBe(`${title} v2`);
+  const logged = localSql(`SELECT count(*) FROM public.note_activity_log WHERE note_id = '${noteId}';`);
   const landed = localSql(`SELECT updated_at FROM public.team_notes WHERE id = '${noteId}';`);
   await page.screenshot({ path: test.info().outputPath('3037-lost-reply-form-open.png') });
 
@@ -58,6 +59,7 @@ test('#3037 lost reply then retry is saved once; a stale save after a pin is ref
   await expect(page.getByText('Note updated')).toBeVisible();
   await expect(form).toBeHidden();
   expect(localSql(`SELECT updated_at FROM public.team_notes WHERE id = '${noteId}';`)).toBe(landed);
+  expect(localSql(`SELECT count(*) FROM public.note_activity_log WHERE note_id = '${noteId}';`)).toBe(logged);
 
   // 3. Someone pins the task while the form is open; the stale save is refused and the draft kept.
   await page.reload();

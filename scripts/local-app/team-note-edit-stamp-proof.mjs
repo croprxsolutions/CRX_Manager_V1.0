@@ -29,10 +29,12 @@ const docker = (args, input) => {
   assert.equal(run.status, 0, run.stderr || run.error?.message);
   return (run.stdout + run.stderr).trim();
 };
-target.assertLocalDockerEndpoint(docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']));
+// Pin the checked Docker address so a context switch mid-run cannot send SQL elsewhere.
+const host = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']);
+target.assertLocalDockerEndpoint(host);
 const container = target.PROJECT + '-db-1';
-assert.equal(docker(['inspect', '--format', '{{index .Config.Labels "com.docker.compose.project"}}', container]), target.PROJECT);
-const psqlArgs = ['exec', '-i', container, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'];
+assert.equal(docker(['-H', host, 'inspect', '--format', '{{index .Config.Labels "com.docker.compose.project"}}', container]), target.PROJECT);
+const psqlArgs = ['-H', host, 'exec', '-i', container, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'];
 const psql = sql => docker(psqlArgs, sql);
 const psqlAsync = sql => new Promise((resolve) => {
   const child = spawn('docker', psqlArgs);
@@ -68,9 +70,9 @@ async function makeUser(name, role) {
   if (signIn.error) throw signIn.error;
   return { id, client };
 }
-// Removes every invented account and note this proof ever made (this run, and any earlier run that failed midway).
+// Removes this run's invented accounts and notes (its tag only, so a parallel run is left alone).
 async function removeProofData() {
-  const users = `SELECT id FROM auth.users WHERE email LIKE '%@edit-stamp-proof.example.test'`;
+  const users = `SELECT id FROM auth.users WHERE email LIKE '%-${tag}@edit-stamp-proof.example.test'`;
   const notes = `SELECT id FROM public.team_notes WHERE created_by IN (${users})`;
   // Triggers off so the delete is not logged against a missing user; children removed by hand.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -83,9 +85,15 @@ async function removeProofData() {
     if (error) throw error;
   }
 }
-const alice = await makeUser('alice', 'sales_rep');
-const boss = await makeUser('boss', 'admin');
-const carol = await makeUser('carol', 'sales_rep');
+let alice, boss, carol;
+try {
+  alice = await makeUser('alice', 'sales_rep');
+  boss = await makeUser('boss', 'admin');
+  carol = await makeUser('carol', 'sales_rep');
+} catch (error) {
+  await removeProofData();
+  throw error;
+}
 
 // ─── The real updateTeamNote, bundled with its db import pointed at a per-call signed-in client ───
 const work = mkdtempSync(path.join(tmpdir(), 'edit-stamp-proof-'));
@@ -181,14 +189,19 @@ try {
       UPDATE team_notes SET title = 'from alice' WHERE id = '${n3}' AND updated_at = '${opened}' AND deleted_at IS NULL;
       SELECT pg_sleep(3); ${firstEnds};`);
     await delay(1000);
-    const startedAt = Date.now();
-    const second = await psqlAsync(`BEGIN; ${as(boss.id)}
+    const pending = psqlAsync(`BEGIN; ${as(boss.id)}
       WITH u AS (UPDATE team_notes SET title = 'from boss' WHERE id = '${n3}' AND updated_at = '${opened}' AND deleted_at IS NULL RETURNING 1)
       SELECT 'rows=' || count(*) FROM u; COMMIT;`);
-    const waited = Date.now() - startedAt;
+    // Observe the wait itself: the second session shows up blocked on a lock while the first still holds the row.
+    let waited = false;
+    for (let i = 0; i < 15 && !waited; i++) {
+      waited = psql(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%''from boss''%' AND pid <> pg_backend_pid();`) === '1';
+      if (!waited) await delay(100);
+    }
+    const second = await pending;
     const firstRun = await first;
     check(`3 (${firstEnds}) first session ran`, firstRun.status === 0, firstRun.out);
-    check(`3 (${firstEnds}) second session waited on the lock`, waited >= 1200, `${waited} ms`);
+    check(`3 (${firstEnds}) second session waited on the lock`, waited);
     const rows = /rows=(\d+)/.exec(second.out)?.[1];
     const title = psql(`SELECT title FROM team_notes WHERE id = '${n3}';`);
     if (firstEnds === 'COMMIT') check('3 first commits: second updates 0 rows, first save kept', rows === '0' && title === 'from alice', `${second.out} / ${title}`);

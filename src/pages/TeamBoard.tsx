@@ -463,7 +463,8 @@ export default function TeamBoard() {
         assigned_to: assignedTo || null,
         due_date: dueDate || null,
         linked_entity_type: (linkedEntityType || null) as LinkedEntityType | null,
-        linked_entity_id: linkedEntityId || null,
+        // PostgreSQL stores UUIDs lowercase; match it so a retry's re-read compares like with like.
+        linked_entity_id: linkedEntityId.toLowerCase() || null,
       };
       if (editingNote) {
         const outcome = await updateTeamNote(editingNote, fields);

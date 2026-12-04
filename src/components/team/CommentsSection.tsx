@@ -83,8 +83,32 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     }
     setLoadFailed(false);
 
+    // A deleted comment stays only as a placeholder while someone's reply still hangs under it (#2960).
+    // Only its position is read, never its text.
+    const live = (data || []) as Comment[];
+    const liveIds = new Set(live.map((c) => c.id));
+    const missingParents = [...new Set(live.map((c) => c.parent_id).filter((id): id is string => !!id && !liveIds.has(id)))];
+    let placeholders: Comment[] = [];
+    if (missingParents.length > 0) {
+      const { data: parents, error: parentsError } = await supabase
+        .from('team_note_comments')
+        .select('id, note_id, parent_id, created_by, created_at, updated_at, deleted_at')
+        .in('id', missingParents)
+        .not('deleted_at', 'is', null);
+      if (request !== commentsRequest.current) return;
+      if (parentsError) {
+        toast('error', 'Failed to load comments');
+        setLoadFailed(true);
+        setLoading(false);
+        return;
+      }
+      placeholders = ((parents || []) as Omit<Comment, 'content' | 'mentions'>[]).map((c) => ({ ...c, content: '', mentions: [] }));
+    }
+    if (request !== commentsRequest.current) return;
+    const shown = [...placeholders, ...live].sort((a, b) => a.created_at.localeCompare(b.created_at));
+
     const creatorIds = [...new Set(
-      ((data || []) as Array<{ created_by?: string | null }>)
+      shown.filter((c) => !c.deleted_at)
         .map((c) => c.created_by)
         .filter(Boolean) as string[]
     )];
@@ -101,7 +125,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
 
     if (request !== commentsRequest.current) return;
     setComments(
-      ((data || []) as Comment[]).map((c) => ({
+      shown.map((c) => ({
         ...c,
         creator: c.created_by ? creatorMap[c.created_by] : undefined,
       })) as Comment[],
@@ -249,12 +273,21 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
     return date.toLocaleDateString();
   };
 
+  const liveCount = comments.filter(c => !c.deleted_at).length;
   const topLevelComments = comments.filter(c => !c.parent_id);
   const getReplies = (parentId: string) => comments.filter(c => c.parent_id === parentId);
 
   const renderComment = (comment: Comment, isReply: boolean = false) => {
     const canEdit = profile?.id === comment.created_by;
     const isEditing = editingId === comment.id;
+    if (comment.deleted_at) {
+      return (
+        <div key={comment.id} className={`${isReply ? 'ml-8 mt-3' : 'mt-4'}`}>
+          <p className="text-sm italic text-gray-400">Comment deleted</p>
+          {getReplies(comment.id).map(reply => renderComment(reply, true))}
+        </div>
+      );
+    }
     const replies = getReplies(comment.id);
 
     return (
@@ -388,7 +421,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
       <div className="flex items-center gap-2 mb-4">
         <MessageCircle className="w-5 h-5 text-secondary" />
         <h3 className="font-semibold text-nav-dark">
-          Comments {comments.length > 0 && `(${comments.length})`}
+          Comments {liveCount > 0 && `(${liveCount})`}
         </h3>
       </div>
 

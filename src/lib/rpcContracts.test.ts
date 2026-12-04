@@ -2969,6 +2969,8 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _order_create_set_rep_20270412:
+    'private helper (local candidate 20270416020000): API-role EXECUTE is revoked; sets the new sale\'s rep only inside the keyed create_direct_order and create_rush_order, and only on their first (non-replayed) call',
   // 20270413210000 field-load helpers: private writes run only under keyed public load RPCs;
   // each helper's API-role EXECUTE is revoked in the candidate migration.
   _field_load_create_revision:
@@ -3202,6 +3204,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   check_rate_limit: 'rate-limit counter intentionally records every invocation, including retries',
   check_remainder_reminders: 'maintenance reminder sweep uses persisted sent markers to deduplicate',
   check_unpriced_orders: 'cron reminder sweep uses persisted reminder and escalation sent markers',
+  send_team_note_due_reminders:
+    'cron-only Team Board reminder sweep (#2715); the team_note_due_reminders primary key (note, due date, kind) deduplicates every send; every API-role EXECUTE is revoked and the body refuses a JWT caller',
   mark_overdue_invoices: 'service-role maintenance updates only invoices currently eligible as overdue',
   _lock_job_stock_rows_in_order:
     'AFTER row trigger on jobs (20270227170000): locks existing Main Warehouse stock rows in product order; creates and locks a missing one only when complete_job marked this job (crx.complete_job_rpc), after complete_job checked its idempotency key and took the number lock. Postgres refuses a direct call of a trigger function and every API-role EXECUTE is revoked',

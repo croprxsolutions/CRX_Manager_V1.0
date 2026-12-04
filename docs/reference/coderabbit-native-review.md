@@ -9,7 +9,7 @@
 > `.coderabbit.yaml` sets `request_changes_workflow: false` (CodeRabbit never submits `APPROVED`
 > or `CHANGES_REQUESTED`; it only comments) and, **since 2026-10-21, `auto_review.enabled: false`**
 > (Mason: "Yes turn off auto review"): CodeRabbit reviews a PR only when an agent posts
-> `@coderabbitai full review`, which happens only on the money and Mason-named PRs below. We get
+> `@coderabbitai full review`, which happens only on a PR labelled `needs-coderabbit`. We get
 > about one review an hour, and the automatic review on every PR marked ready spent those slots on
 > documentation and tooling PRs. CodeRabbit's documentation confirms the manual request still works:
 > "Regardless of any auto-review configuration, you can always trigger a review manually"
@@ -201,8 +201,10 @@
 > required one approving review of the latest push, the merge gates required CodeRabbit `APPROVED`
 > on the exact head, and agents posted `@coderabbitai review` once for a skipped or rate-limited
 > head. Before 2026-09-26 the ready-label workflow below dispatched each review. The provider label
-> **no longer triggers a review**. The workflow stays installed; everything below describes how it
-> worked while automatic reviews were disabled.
+> **no longer triggers a review**. The workflow and its script were removed on 2026-12-03: it had
+> not started since GitHub began blocking `pull_request_target` on public repositories on 2026-12-02,
+> and no required check used it. `.github/scripts/coderabbit-config.test.cjs` still pins automatic
+> reviews off. Everything below is history: how it worked while automatic reviews were disabled.
 
 The operator applied `ready-for-coderabbit` once the candidate was frozen,
 current, green and independently reviewed. The privileged `pull_request_target`
@@ -363,7 +365,7 @@ approved the new head. Today CodeRabbit reviews only on request, as advice only 
 above). Never post `@coderabbitai` commands by hand — including `@coderabbitai review` to buy a
 re-review (the 2026-09-27 single-retrigger exception ended 2026-10-19) — and never use
 `@coderabbitai resume`. The one exception is the single `@coderabbitai full review` request on a
-money or Mason-named PR described in the banner (Mason, 2026-10-21).
+PR labelled `needs-coderabbit` (Mason, 2026-10-21; label-only since 2026-10-29).
 
 The run API's `head_sha` can expose either the PR head or the execution base.
 It is separate from `GITHUB_SHA`; both candidate commits must match the run's

@@ -95,3 +95,8 @@ None. (Already-stuck review rows are left for the office; the live app is not in
 - **LOW proof baseline (fixed).** Business state is now captured right after the online commit, before any stage call.
 - **LOW concurrency proof timing (fixed).** The race proof now asserts the stage transaction began before the writer ended, so its success can only come from waiting on the key lock.
 - **LOW timing text and LOW result fields (fixed above).**
+
+## Luna round 2 (gpt-6-luna xhigh, head c344bc8f3): 0 BLOCKER/HIGH
+
+- **MED stage-first race still reaches review** — same as Luna round 1 (R1/R2), deferred: #3045.
+- **LOW exponent numbers** — same as Sol round 1, deferred: #3046.

@@ -749,6 +749,14 @@
         "security"
       ]
     },
+    "reconcile_negative_inventory": {
+      "chain": "smoke-reconcile-negative-inventory.sql",
+      "container_only": true,
+      "container_prover": "prove-reconcile-negative-inventory-real-schema.mjs",
+      "description": "Inventory Cleanup refuses a stale on-hand balance and fractional Ea counts with no stock, ledger, or receipt changes. A matching balance saves, fractional gallons save, the identical retry replays, and the old five-argument signature is gone. The disposable prover reproduces both defects before migration.",
+      "covers": ["reconcile_negative_inventory"],
+      "area": ["inventory", "idempotency"]
+    },
     "stock_replay_binding_batch2": {
       "chain": "smoke-stock-replay-binding-batch2.sql",
       "container_only": true,

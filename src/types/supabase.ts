@@ -18063,6 +18063,7 @@ export type Database = {
       }
       _reconcile_negative_inventory_replay_impl_20261015: {
         Args: {
+          p_expected_quantity: number
           p_idempotency_key?: string
           p_inventory_id: string
           p_new_quantity: number
@@ -22059,6 +22060,7 @@ export type Database = {
       }
       reconcile_negative_inventory: {
         Args: {
+          p_expected_quantity: number
           p_idempotency_key?: string
           p_inventory_id: string
           p_new_quantity: number

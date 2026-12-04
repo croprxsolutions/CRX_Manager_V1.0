@@ -62,7 +62,8 @@ SET session_replication_role = origin;` });
 
 const row = (k) => `(SELECT COALESCE((SELECT quantity_available::text || '/' || quantity_on_order::text FROM public.inventory WHERE id = '${inv(k)}'), 'gone'))`;
 const ledger = (k) => `(SELECT count(*) FROM public.inventory_transactions WHERE product_id = '${prod(k)}')`;
-const reconcile = (k, qty, key) => `public.reconcile_negative_inventory('${inv(k)}', ${qty}, '[SC] counted', '${ADMIN}', '${key}')`;
+const reconcile = (k, qty, key, expected = ROWS[k][1], actor = ADMIN) =>
+  `public.reconcile_negative_inventory('${inv(k)}', ${qty}, ${expected}, '[SC] counted', '${actor}', '${key}')`;
 const adjust = (k, delta, key) => `public.adjust_inventory('${inv(k)}', ${delta}, '[SC] partial', '${ADMIN}', '${key}')`;
 const retire = (k, key, who = ADMIN) => `public.retire_inventory_item('${inv(k)}', '${who}', '${key}')`;
 const show = (label, got) => { console.log(`[stock-checks] ${label}: ${got}`); return got; };
@@ -78,7 +79,7 @@ try {
     f0 := ${row('neg')}; n := ${ledger('neg')};
     ${asUser(`r := ${reconcile('neg', 0, 'sc-rec-1')};`)} f1 := ${row('neg')};
     ${asUser(`r2 := ${reconcile('neg', 0, 'sc-rec-1')};`)}
-    ${refuse(`r3 := ${reconcile('neg', 3, 'sc-rec-2')};`)}
+    ${refuse(`r3 := ${reconcile('neg', 3, 'sc-rec-2', 0)};`)}
     v := f0 || ' -> ' || f1 || '|ledger+' || (${ledger('neg')} - n) || '|delta=' || (r->>'delta') || '|replay_same=' || (r = r2)
       || '|after=' || ${row('neg')} || '|again=' || t;`));
   assert.equal(c1, 'ok|-10/0 -> 0/0|ledger+1|delta=10|replay_same=true|after=0/0'
@@ -105,7 +106,7 @@ try {
 
   // 4. A sales rep is refused by both (admin only, unchanged).
   const c4 = show('sales rep', attempt(REP, `
-    ${refuse(`r := public.reconcile_negative_inventory('${inv('neg')}', 0, '[SC] rep', '${REP}', 'sc-rep-1');`)} t2 := t;
+    ${refuse(`r := ${reconcile('neg', 0, 'sc-rep-1', -10, REP)};`)} t2 := t;
     ${refuse(`r := ${retire('free', 'sc-rep-2', REP)};`)}
     v := t2 || '|' || t || '|unchanged=' || (${row('neg')} = '-10/0') || (${row('free')} = '7/0');`));
   assert.equal(c4, 'ok|Admin access required to reconcile inventory|Admin access required to retire an inventory item|unchanged=truetrue');

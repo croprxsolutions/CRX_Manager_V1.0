@@ -1,22 +1,27 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
 import CustomerContacts from './CustomerContacts';
 
 const mocks = vi.hoisted(() => ({
+  rows: [] as Array<Record<string, unknown>>,
+  insertQueue: [] as Array<{ commit?: boolean; result?: unknown; wait?: Promise<unknown> }>,
+  duplicateConstraint: 'customer_contacts_pkey',
+  recoveryReadError: null as unknown,
+  updateError: null as unknown,
+  listReadCount: 0,
+  recoveryReads: [] as Array<Array<[string, unknown]>>,
+  updateFilters: [] as Array<Array<[string, unknown]>>,
   insert: vi.fn(),
   update: vi.fn(),
-  updateFilter: vi.fn(),
   rpc: vi.fn(),
   toast: vi.fn(),
   logActivity: vi.fn(),
-  contacts: [] as Record<string, unknown>[],
 }));
 
 vi.mock('../../lib/db', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../lib/db')>(),
   supabase: {
-    from: () => ({ ...buildInMemoryQuery(mocks.contacts), insert: mocks.insert, update: mocks.update }),
+    from: (table: string) => makeContactsQuery(table),
     rpc: mocks.rpc,
   },
 }));
@@ -24,121 +29,465 @@ vi.mock('../../lib/activityLogger', () => ({ logActivity: mocks.logActivity }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 
-const savedContact = { id: 'contact-1', customer_id: 'customer-1', name: 'Pat Contact', is_primary: false };
-const promotion = { p_customer_id: savedContact.customer_id, p_contact_id: savedContact.id };
-const promotionSuccess = { data: { success: true, contact_id: savedContact.id }, error: null };
+type QueryResult = { data: unknown; error: unknown; status?: number };
+type Filter = [string, unknown];
 
-async function openPrimaryContact() {
-  render(<CustomerContacts customerId={savedContact.customer_id} performedBy="user-1" />);
-  await screen.findByText('No contacts yet.');
+function contactRow(payload: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...payload,
+    is_active: true,
+    notes: null,
+    created_at: '2026-12-04T00:00:00Z',
+    updated_at: '2026-12-04T00:00:00Z',
+  };
+}
+
+function rowsMatching(filters: Filter[]): Array<Record<string, unknown>> {
+  return mocks.rows.filter((row) => filters.every(([field, value]) => row[field] === value));
+}
+
+function makeContactsQuery(table: string) {
+  let action: 'select' | 'insert' | 'update' = 'select';
+  let payload: Record<string, unknown> = {};
+  let maybeSingle = false;
+  const filters: Filter[] = [];
+  const query: Record<string, unknown> = {};
+  const execute = async (): Promise<QueryResult> => {
+    if (table !== 'customer_contacts') return { data: [], error: null };
+    if (action === 'insert') {
+      mocks.insert(payload);
+      const scripted = mocks.insertQueue.shift();
+      if (scripted?.wait) {
+        const result = await scripted.wait as QueryResult;
+        if (scripted.commit) mocks.rows.push(contactRow(payload));
+        return result;
+      }
+      if (scripted?.commit) mocks.rows.push(contactRow(payload));
+      if (scripted && 'result' in scripted) return scripted.result as QueryResult;
+      if (mocks.rows.some((row) => row.id === payload.id)) {
+        return {
+          data: null,
+          error: {
+            code: '23505',
+            message: `duplicate key value violates unique constraint "${mocks.duplicateConstraint}"`,
+            details: null,
+            hint: null,
+          },
+        };
+      }
+      const row = contactRow(payload);
+      mocks.rows.push(row);
+      return { data: [row], error: null };
+    }
+    if (action === 'update') {
+      mocks.updateFilters.push([...filters]);
+      if (mocks.updateError) {
+        const error = mocks.updateError;
+        mocks.updateError = null;
+        return { data: null, error };
+      }
+      const matched = rowsMatching(filters);
+      matched.forEach((row) => Object.assign(row, payload));
+      return { data: matched, error: null };
+    }
+    const isRecoveryRead = filters.some(([field]) => field === 'id');
+    if (isRecoveryRead) {
+      mocks.recoveryReads.push([...filters]);
+      if (mocks.recoveryReadError) {
+        const error = mocks.recoveryReadError;
+        mocks.recoveryReadError = null;
+        return { data: null, error };
+      }
+    } else {
+      mocks.listReadCount += 1;
+    }
+    const matched = rowsMatching(filters);
+    return { data: maybeSingle ? matched[0] ?? null : matched, error: null };
+  };
+
+  query.select = () => query;
+  query.insert = (value: Record<string, unknown>) => { action = 'insert'; payload = value; return query; };
+  query.update = (value: Record<string, unknown>) => { action = 'update'; payload = value; mocks.update(value); return query; };
+  query.eq = (field: string, value: unknown) => { filters.push([field, value]); return query; };
+  query.order = () => query;
+  query.maybeSingle = () => { maybeSingle = true; return execute(); };
+  query.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => execute().then(resolve, reject);
+  return query;
+}
+
+const CUSTOMER_ID = 'customer-1';
+const CONTACT_NAME = 'Pat Contact';
+const PROMOTION_SUCCESS = { data: { success: true, contact_id: 'contact-1' }, error: null };
+const LOST_REPLY = {
+  data: null,
+  error: { code: '', message: 'TypeError: Failed to fetch', details: '', hint: '' },
+  status: 0,
+};
+
+async function openAddContact(options: { name?: string; phone?: string; primary?: boolean } = {}) {
+  render(<CustomerContacts customerId={CUSTOMER_ID} performedBy="user-1" />);
+  await waitFor(() => expect(mocks.listReadCount).toBeGreaterThan(0));
   fireEvent.click(screen.getByRole('button', { name: 'Add Contact' }));
   const dialog = within(screen.getByRole('dialog', { name: /^Add\s*Contact$/ }));
-  fireEvent.change(dialog.getByRole('textbox', { name: 'Name' }), { target: { value: savedContact.name } });
-  fireEvent.click(dialog.getByRole('checkbox', { name: 'Primary contact' }));
+  fireEvent.change(dialog.getByRole('textbox', { name: 'Name' }), { target: { value: options.name ?? CONTACT_NAME } });
+  if (options.phone) fireEvent.change(dialog.getByRole('textbox', { name: 'Phone' }), { target: { value: options.phone } });
+  if (options.primary) fireEvent.click(dialog.getByRole('checkbox', { name: 'Primary contact' }));
 }
 
 function saveContact() {
   fireEvent.click(screen.getByRole('button', { name: 'Save Contact' }));
 }
 
-describe('CustomerContacts primary contact save', () => {
+async function waitForSaveEnabled() {
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save Contact' })).toBeEnabled());
+}
+
+describe('CustomerContacts Add retry protection', () => {
   beforeEach(() => {
-    vi.resetAllMocks();
-    mocks.contacts.length = 0;
-    mocks.insert.mockReturnValue({ select: async () => {
-      mocks.contacts.push(savedContact);
-      return { data: [savedContact], error: null };
-    } });
-    const updateQuery = { eq: mocks.updateFilter, select: async () => ({ data: [savedContact], error: null }) };
-    mocks.update.mockReturnValue(updateQuery);
-    mocks.updateFilter.mockReturnValue(updateQuery);
-    mocks.rpc.mockResolvedValue(promotionSuccess);
+    mocks.rows.length = 0;
+    mocks.insertQueue.length = 0;
+    mocks.duplicateConstraint = 'customer_contacts_pkey';
+    mocks.recoveryReadError = null;
+    mocks.updateError = null;
+    mocks.listReadCount = 0;
+    mocks.recoveryReads.length = 0;
+    mocks.updateFilters.length = 0;
+    mocks.insert.mockReset();
+    mocks.update.mockReset();
+    mocks.rpc.mockReset().mockResolvedValue(PROMOTION_SUCCESS);
+    mocks.toast.mockReset();
+    mocks.logActivity.mockReset().mockResolvedValue(undefined);
   });
+
   afterEach(cleanup);
 
-  it('retries promotion on the already-saved contact without writing it again', async () => {
-    mocks.rpc.mockResolvedValueOnce({ data: null, error: new Error('Connection dropped') });
-    await openPrimaryContact();
+  it('sends a client id, reuses it when the first insert did not land, and creates a fresh id after Cancel', async () => {
+    mocks.insertQueue.push({ result: { data: null, error: { code: '', message: 'Network unavailable', details: '', hint: '' }, status: 0 } });
+    await openAddContact();
     saveContact();
-    expect(screen.getByRole('button', { name: 'Save Contact' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Contact saved, but making them primary failed: Connection dropped')));
-    expect(await screen.findByText(savedContact.name)).toBeInTheDocument();
-    const dialog = within(screen.getByRole('dialog', { name: /^Edit\s*Contact$/ }));
-    expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue(savedContact.name);
-    expect(dialog.getByRole('checkbox', { name: 'Primary contact' })).toBeChecked();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'Network unavailable'));
+    await waitForSaveEnabled();
     saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact added'));
+    const firstId = mocks.insert.mock.calls[0][0].id;
+    expect(firstId).toEqual(expect.any(String));
+    expect(mocks.insert.mock.calls.map(([payload]) => payload.id)).toEqual([firstId, firstId]);
+    expect(mocks.rows.filter((row) => row.customer_id === CUSTOMER_ID && row.id === firstId)).toHaveLength(1);
 
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(mocks.insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      customer_id: savedContact.customer_id, name: savedContact.name, is_primary: false,
-    }));
-    expect(mocks.update).not.toHaveBeenCalled();
-    expect(mocks.rpc.mock.calls).toEqual([
-      ['set_primary_customer_contact', promotion],
-      ['set_primary_customer_contact', promotion],
-    ]);
-    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added' }));
-    expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact added');
+    fireEvent.click(screen.getByRole('button', { name: 'Add Contact' }));
+    const firstCancelledId = mocks.insert.mock.calls.length;
+    fireEvent.change(within(screen.getByRole('dialog', { name: /^Add\s*Contact$/ })).getByRole('textbox', { name: 'Name' }), { target: { value: 'Cancel First' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Contact' }));
+    const secondDialog = within(screen.getByRole('dialog', { name: /^Add\s*Contact$/ }));
+    fireEvent.change(secondDialog.getByRole('textbox', { name: 'Name' }), { target: { value: 'Cancel Second' } });
+    saveContact();
+    await waitFor(() => expect(mocks.insert).toHaveBeenCalledTimes(firstCancelledId + 1));
+    expect(mocks.insert.mock.calls[firstCancelledId][0].id).not.toBe(firstId);
   });
 
-  it('saves edited details to the same row and leaves the primary flag to the promotion', async () => {
-    mocks.rpc.mockRejectedValueOnce(new Error('Response lost'));
-    mocks.rpc.mockRejectedValueOnce(new Error('Still offline'));
-    await openPrimaryContact();
+  it.each(['customer_contacts_pkey', 'customer_contacts_customer_id_id_key'])('recovers a lost insert reply for %s without writing again', async (constraint) => {
+    mocks.duplicateConstraint = constraint;
+    mocks.insertQueue.push({ commit: true, result: LOST_REPLY });
+    await openAddContact({ phone: '555-0001' });
     saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'TypeError: Failed to fetch'));
+    await waitForSaveEnabled();
+    const pendingId = mocks.insert.mock.calls[0][0].id;
+    const savedRow = mocks.rows.find((row) => row.id === pendingId && row.customer_id === CUSTOMER_ID);
+    expect(savedRow).toBeDefined();
+    mocks.rows.push({ ...savedRow, id: 'other-contact', customer_id: CUSTOMER_ID, name: 'Customer decoy' });
+    mocks.rows.push({ ...savedRow, customer_id: 'customer-2', name: 'Same-id customer decoy' });
 
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Contact saved, but making them primary failed: Response lost')));
-    const dialog = within(screen.getByRole('dialog', { name: /^Edit\s*Contact$/ }));
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact added'));
+    expect(mocks.insert.mock.calls.map(([payload]) => payload.id)).toEqual([pendingId, pendingId]);
+    expect(mocks.recoveryReads).toEqual([[['id', pendingId], ['customer_id', CUSTOMER_ID]]]);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.rows.filter((row) => row.id === pendingId && row.customer_id === CUSTOMER_ID)).toHaveLength(1);
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      event: 'contact_added', entityId: pendingId, entityType: 'customer_contact',
+    }));
+  });
+
+  it('switches to Edit when the rep changed a field after the lost reply, then saves one scoped update', async () => {
+    mocks.insertQueue.push({ commit: true, result: LOST_REPLY });
+    await openAddContact({ phone: '555-0001' });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'TypeError: Failed to fetch'));
+    await waitForSaveEnabled();
+    const pendingId = mocks.insert.mock.calls[0][0].id;
+    const dialog = within(screen.getByRole('dialog', { name: /^Add\s*Contact$/ }));
     fireEvent.change(dialog.getByRole('textbox', { name: 'Role' }), { target: { value: 'Manager' } });
     saveContact();
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Contact saved, but making them primary failed: Still offline')));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', expect.stringContaining('Role is saved as blank')));
+    expect(screen.getByRole('dialog', { name: /^Edit\s*Contact$/ })).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByRole('textbox', { name: 'Role' })).toHaveValue('Manager');
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.logActivity).not.toHaveBeenCalled();
+    await waitForSaveEnabled();
     saveContact();
 
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(mocks.insert).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact updated'));
+    expect(mocks.insert).toHaveBeenCalledTimes(2);
     expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ role: 'Manager' }));
-    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('is_primary');
-    expect(mocks.updateFilter.mock.calls).toEqual([['id', savedContact.id], ['customer_id', savedContact.customer_id]]);
-    expect(mocks.rpc).toHaveBeenCalledTimes(3);
-    expect(mocks.rpc).toHaveBeenLastCalledWith('set_primary_customer_contact', promotion);
+    expect(mocks.updateFilters).toEqual([[['id', pendingId], ['customer_id', CUSTOMER_ID], ['is_primary', false]]]);
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      event: 'contact_updated', entityId: pendingId,
+    }));
   });
 
-  it('keeps the non-primary guard when the user unchecks promotion after a lost response', async () => {
-    mocks.rpc.mockRejectedValueOnce(new Error('Response lost'));
-    mocks.update.mockReturnValue({ eq: mocks.updateFilter, select: async () => ({ data: [], error: null }) });
-    mocks.updateFilter.mockReturnThis();
-    await openPrimaryContact();
+  it('does not reactivate a row that became inactive before retry recovery', async () => {
+    mocks.insertQueue.push({ commit: true, result: LOST_REPLY });
+    await openAddContact({ phone: '555-0001' });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'TypeError: Failed to fetch'));
+    await waitForSaveEnabled();
+    const pendingId = mocks.insert.mock.calls[0][0].id;
+    const savedRow = mocks.rows.find((row) => row.id === pendingId);
+    if (savedRow) savedRow.is_active = false;
     saveContact();
 
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', expect.stringContaining('This contact is inactive; saving will not reactivate it')));
+    expect(mocks.update).not.toHaveBeenCalled();
+    await waitForSaveEnabled();
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact updated'));
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('is_active');
+    expect(mocks.rows.find((row) => row.id === pendingId)?.is_active).toBe(false);
+  });
+
+  it('switches to Edit when another user made the recovered row primary and the form is unchecked', async () => {
+    mocks.insertQueue.push({ commit: true, result: LOST_REPLY });
+    await openAddContact({ phone: '555-0001' });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'TypeError: Failed to fetch'));
+    await waitForSaveEnabled();
+    const pendingId = mocks.insert.mock.calls[0][0].id;
+    const savedRow = mocks.rows.find((row) => row.id === pendingId);
+    if (savedRow) savedRow.is_primary = true;
+    saveContact();
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', expect.stringContaining('keep Primary checked to save other details')));
+    expect(screen.getByRole('dialog', { name: /^Edit\s*Contact$/ })).toBeInTheDocument();
+    expect(mocks.update).not.toHaveBeenCalled();
+    await waitForSaveEnabled();
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('promote another contact')));
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.logActivity).not.toHaveBeenCalled();
+  });
+
+  it('treats a matching recovered row that is already primary as added without calling promotion', async () => {
+    mocks.insertQueue.push({ commit: true, result: LOST_REPLY });
+    await openAddContact({ phone: '555-0001', primary: true });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'TypeError: Failed to fetch'));
+    await waitForSaveEnabled();
+    const pendingId = mocks.insert.mock.calls[0][0].id;
+    const savedRow = mocks.rows.find((row) => row.id === pendingId);
+    if (savedRow) savedRow.is_primary = true;
+    saveContact();
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact added'));
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: pendingId }));
+  });
+
+  it('keeps Primary promotion outstanding after recovery and retries only the RPC after a failed promotion', async () => {
+    mocks.insertQueue.push({ commit: true, result: LOST_REPLY });
+    await openAddContact({ phone: '555-0001', primary: true });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'TypeError: Failed to fetch'));
+    await waitForSaveEnabled();
+    const pendingId = mocks.insert.mock.calls[0][0].id;
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', 'Contact saved as a regular contact. Press Save to make them primary, or Cancel to keep them as a regular contact.'));
+    await waitForSaveEnabled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: pendingId }));
+
+    mocks.rpc.mockRejectedValueOnce({ code: '40001', message: 'Promotion unavailable', details: null, hint: '' });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Promotion unavailable')));
+    await waitForSaveEnabled();
+    expect(mocks.insert).toHaveBeenCalledTimes(2);
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: pendingId });
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    mocks.rpc.mockResolvedValueOnce({ data: { success: true, contact_id: pendingId }, error: null });
+    saveContact();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(mocks.insert).toHaveBeenCalledTimes(2);
+    expect(mocks.rpc).toHaveBeenCalledTimes(2);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: pendingId }));
+  });
+
+  it('preserves #2973 promotion retry on a returned insert row without another insert or update', async () => {
+    mocks.rpc.mockRejectedValueOnce(new Error('Response lost'));
+    await openAddContact({ primary: true });
+    saveContact();
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Contact saved, but making them primary failed: Response lost')));
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Primary contact' }));
+    await waitForSaveEnabled();
+    const savedContact = mocks.rows[0];
+    expect(await screen.findByText(CONTACT_NAME)).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /^Edit\s*Contact$/ })).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByRole('checkbox', { name: 'Primary contact' })).toBeChecked();
+    saveContact();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    expect(mocks.insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ customer_id: CUSTOMER_ID, is_primary: false }));
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.rpc.mock.calls).toEqual([
+      ['set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id }],
+      ['set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id }],
+    ]);
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: savedContact.id }));
+  });
+
+  it('keeps the current non-primary update guard if promotion succeeded despite a lost reply', async () => {
+    mocks.rpc.mockRejectedValueOnce(new Error('Response lost'));
+    await openAddContact({ primary: true });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Contact saved, but making them primary failed: Response lost')));
+    await waitForSaveEnabled();
+    const savedContact = mocks.rows[0];
+    savedContact.is_primary = true;
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('checkbox', { name: 'Primary contact' }));
     saveContact();
 
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('no rows were affected')));
     expect(mocks.insert).toHaveBeenCalledTimes(1);
-    expect(mocks.updateFilter.mock.calls).toEqual([
-      ['id', savedContact.id], ['customer_id', savedContact.customer_id], ['is_primary', false],
-    ]);
-    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    expect(mocks.updateFilters).toEqual([[['id', savedContact.id], ['customer_id', CUSTOMER_ID], ['is_primary', false]]]);
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id });
     expect(screen.getByRole('dialog', { name: /^Edit\s*Contact$/ })).toBeInTheDocument();
   });
 
-  it('stays in Add mode after an insert fails so Save can retry the insert', async () => {
-    mocks.insert.mockReturnValueOnce({ select: async () => ({ data: null, error: new Error('Insert failed') }) });
-    await openPrimaryContact();
+  it('keeps a failed primary Add in Add mode and retries with the same id', async () => {
+    mocks.insertQueue.push({ result: { data: null, error: { code: '', message: 'Insert failed', details: '', hint: '' }, status: 0 } });
+    await openAddContact({ primary: true });
     saveContact();
-
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'Insert failed'));
     expect(screen.getByRole('dialog', { name: /^Add\s*Contact$/ })).toBeInTheDocument();
     expect(mocks.rpc).not.toHaveBeenCalled();
+    await waitForSaveEnabled();
     saveContact();
-
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(mocks.insert).toHaveBeenCalledTimes(2);
-    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('set_primary_customer_contact', promotion);
+    expect(mocks.insert.mock.calls[0][0].id).toBe(mocks.insert.mock.calls[1][0].id);
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: mocks.rows[0].id });
+  });
+
+  it('refreshes the list when the insert committed but its reply was lost', async () => {
+    mocks.insertQueue.push({ commit: true, result: LOST_REPLY });
+    await openAddContact();
+    const readsBeforeSave = mocks.listReadCount;
+    saveContact();
+    await waitFor(() => expect(screen.getByText(CONTACT_NAME)).toBeInTheDocument());
+    expect(mocks.listReadCount).toBeGreaterThan(readsBeforeSave);
+    expect(mocks.rows).toHaveLength(1);
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'TypeError: Failed to fetch');
+  });
+
+  it('shows a failed recovery read and never writes or logs', async () => {
+    mocks.insertQueue.push({ commit: true, result: LOST_REPLY });
+    await openAddContact();
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'TypeError: Failed to fetch'));
+    await waitForSaveEnabled();
+    mocks.recoveryReadError = { code: '42501', message: 'Recovery read denied', details: null, hint: '' };
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'Recovery read denied'));
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.logActivity).not.toHaveBeenCalled();
+  });
+
+  it('shows the original duplicate error when the scoped recovery read finds no row', async () => {
+    const duplicate = { code: '23505', message: 'duplicate key value violates unique constraint "customer_contacts_customer_id_id_key"', details: null, hint: null };
+    mocks.insertQueue.push({ result: { data: null, error: duplicate, status: 409 } });
+    await openAddContact();
+    saveContact();
+    await waitFor(() => expect(mocks.recoveryReads).toHaveLength(1));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'A record with this information already exists'));
+    expect(mocks.rows).toHaveLength(0);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.logActivity).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'primary key name in message', error: { code: '23505', message: 'duplicate key violates customer_contacts_pkey', details: null, hint: null }, reads: 1, primary: false },
+    { label: 'customer id key name in message', error: { code: '23505', message: 'duplicate key violates customer_contacts_customer_id_id_key', details: null, hint: null }, reads: 1, primary: false },
+    { label: 'unnamed unique violation with null details and hint', error: { code: '23505', message: 'duplicate key value violates unique constraint', details: null, hint: null }, reads: 1, primary: false },
+    { label: 'primary index in message', error: { code: '23505', message: 'duplicate key violates customer_contacts_one_primary_per_customer_idx', details: null, hint: '' }, reads: 0, primary: true },
+    { label: 'primary index only in details', error: { code: '23505', message: 'duplicate key value violates unique constraint', details: 'customer_contacts_one_primary_per_customer_idx', hint: '' }, reads: 0, primary: true },
+    { label: 'legacy primary fallback without a code', error: { code: '', message: 'customer_contacts_customer_id_is_primary', details: null, hint: null }, reads: 0, primary: true },
+    { label: 'id key only in details', error: { code: '23505', message: 'duplicate key value violates unique constraint', details: 'customer_contacts_pkey', hint: null }, reads: 1, primary: false },
+  ])('classifies $label and performs $reads eligible recovery lookup(s)', async ({ error, reads, primary }) => {
+    mocks.insertQueue.push({ result: { data: null, error, status: 409 } });
+    await openAddContact();
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.any(String)));
+    expect(mocks.recoveryReads).toHaveLength(reads);
+    if (reads) expect(mocks.recoveryReads[0]).toEqual(expect.arrayContaining([['id', expect.any(String)], ['customer_id', CUSTOMER_ID]]));
+    if (primary) expect(mocks.toast).toHaveBeenCalledWith('error', 'Only one active primary contact is allowed.');
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.logActivity).not.toHaveBeenCalled();
+  });
+
+  it('keeps two rapid Save entries to one insert while releasing the ref guard after failure', async () => {
+    let releaseInsert: (result: QueryResult) => void = () => undefined;
+    const waitingInsert = new Promise<unknown>((resolve) => { releaseInsert = resolve; });
+    mocks.insertQueue.push({ wait: waitingInsert });
+    await openAddContact();
+    const saveButton = screen.getByRole('button', { name: 'Save Contact' });
+    act(() => {
+      saveButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      saveButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await waitFor(() => expect(mocks.insert).toHaveBeenCalledTimes(1));
+    const pendingId = mocks.insert.mock.calls[0][0].id;
+    releaseInsert({ data: null, error: { code: '', message: 'Temporary offline', details: '', hint: '' }, status: 0 });
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'Temporary offline'));
+    await waitForSaveEnabled();
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact added'));
+    expect(mocks.insert).toHaveBeenCalledTimes(2);
+    expect(mocks.insert.mock.calls.map(([payload]) => payload.id)).toEqual([pendingId, pendingId]);
+  });
+
+  it('preserves the existing #2973 promotion retry and updates details only once', async () => {
+    mocks.rpc.mockRejectedValueOnce(new Error('First promotion failed'));
+    mocks.rpc.mockRejectedValueOnce(new Error('Second promotion failed'));
+    await openAddContact({ primary: true });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('First promotion failed')));
+    await waitForSaveEnabled();
+    const savedContact = mocks.rows[0];
+    fireEvent.change(within(screen.getByRole('dialog', { name: /^Edit\s*Contact$/ })).getByRole('textbox', { name: 'Role' }), { target: { value: 'Manager' } });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Second promotion failed')));
+    await waitForSaveEnabled();
+    saveContact();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    expect(mocks.insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ customer_id: CUSTOMER_ID, is_primary: false }));
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ role: 'Manager' }));
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('is_primary');
+    expect(mocks.updateFilters).toEqual([[['id', savedContact.id], ['customer_id', CUSTOMER_ID]]]);
+    expect(mocks.rpc.mock.calls).toEqual([
+      ['set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id }],
+      ['set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id }],
+      ['set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id }],
+    ]);
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: savedContact.id }));
   });
 });

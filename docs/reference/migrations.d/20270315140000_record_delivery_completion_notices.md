@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270315140000_record_delivery_completion_notices.sql` (SQL sha256: `35c9a0d6bf76ce5183dd03ef0bc83219c5720dc2cd12eeee4565290d01311282`) registers a saved interactive delivery completion for its checked follow-up sender. The existing completion-history sequence supplies the durable identity. The original signed-in actor and receipt must still be authorized to send.
+**APPLIED LIVE 2026-12-03 12:43:55 UTC (6:43 AM Central)**, ledger version `20261203124355` carrying name `20270315140000_record_delivery_completion_notices` (release v0.2.2, #3012; read-only ledger check 2026-12-03). `20270315140000_record_delivery_completion_notices.sql` (SQL sha256: `35c9a0d6bf76ce5183dd03ef0bc83219c5720dc2cd12eeee4565290d01311282`) registers a saved interactive delivery completion for its checked follow-up sender. The existing completion-history sequence supplies the durable identity. The original signed-in actor and receipt must still be authorized to send.
 
 The ordinary completion response, legacy arguments, proof-of-load inputs and offline recovery remain compatible.
 

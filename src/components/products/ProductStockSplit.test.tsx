@@ -1,0 +1,262 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import ProductStockSplit from './ProductStockSplit';
+import { splitErrorMessage } from './productStockSplitMessages';
+
+const rpc = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/db', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/db')>()),
+  assertRpcResult: (data: unknown) => data,
+  supabaseUntyped: { rpc },
+}));
+vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'office', profile: { id: 'u1' } }) }));
+
+const preview = {
+  preview_hash: 'h1', source_name: 'Gen Blazer 2.5 gal', target_name: 'Player 2.5 gal', stock_unit: 'gal',
+  container_size: 2.5, container_unit: 'gal', container_type: 'Jug', containers: 2, quantity: 5,
+  source_before: 20, source_after: 15, source_prebooked: 0, source_held: 0, source_free_before: 20, target_before: 0, target_after: 5,
+};
+const receipt = { quantity: 5, stock_unit: 'gal', source_after: 15, target_after: 5, replayed: false };
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  globalThis.indexedDB = new IDBFactory();
+});
+afterEach(() => rpc.mockReset());
+
+// The alert shows before the saved retry finishes; the buttons unlock once it has.
+const ready = () => waitFor(() => expect(screen.getByRole('button', { name: 'Confirm split' })).toBeEnabled());
+
+async function fillAndPreview() {
+  rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+  const onStockChanged = vi.fn();
+  render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={onStockChanged} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+  fireEvent.change(await screen.findByLabelText('Move stock to'), { target: { value: 't1' } });
+  fireEvent.change(screen.getByLabelText('Containers to move'), { target: { value: '2' } });
+  fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Player stock' } });
+  rpc.mockResolvedValueOnce({ data: preview, error: null });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  await screen.findByTestId('split-preview');
+  return onStockChanged;
+}
+
+describe('Split stock', () => {
+  it('shows the split-back rule, previews, then splits with the preview hash', async () => {
+    const onStockChanged = await fillAndPreview();
+    expect(screen.getByText(/even if you split it back/)).toBeVisible();
+    rpc.mockResolvedValueOnce({ data: receipt, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByText(/Split complete: 5 gal moved to Player 2.5 gal/)).toBeVisible();
+    expect(rpc).toHaveBeenLastCalledWith('split_product_stock', expect.objectContaining({
+      p_source_product_id: 's1', p_target_product_id: 't1', p_containers: 2, p_lot_number: null,
+      p_reason: 'Player stock', p_expected: { preview_hash: 'h1' }, p_idempotency_key: expect.any(String),
+    }));
+    expect(onStockChanged).toHaveBeenCalledOnce();
+  });
+
+  it('retries a lost reply with the same key', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('the same split is never moved twice');
+    await ready();
+    rpc.mockResolvedValueOnce({ data: { ...receipt, replayed: true }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByText(/Split already recorded/)).toBeVisible();
+    const keys = rpc.mock.calls.filter(([name]) => name === 'split_product_stock').map(([, args]) => args.p_idempotency_key);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it('keeps the choice and the key when the dialog is closed and reopened after a lost reply', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    expect(await screen.findByLabelText('Containers to move')).toHaveValue('2');
+    expect(screen.getByLabelText(/Reason/)).toHaveValue('Player stock');
+    expect(screen.getByLabelText(/Reason/)).toBeDisabled();
+    expect(screen.getByLabelText('Containers to move')).toBeDisabled();
+    // No new preview: once the first split used the stock, a fresh one could fail and hide the saved receipt.
+    expect(screen.getByTestId('split-preview')).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
+    rpc.mockResolvedValueOnce({ data: { ...receipt, replayed: true }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByText(/Split already recorded/)).toBeVisible();
+    const keys = rpc.mock.calls.filter(([name]) => name === 'split_product_stock').map(([, args]) => args.p_idempotency_key);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it('keeps the lost split and its key across a page reload, and replays it', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    cleanup(); // the reload: everything in memory is gone
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    expect(await screen.findByLabelText('Containers to move')).toHaveValue('2');
+    expect(screen.getByLabelText('Containers to move')).toBeDisabled();
+    expect(screen.getByTestId('split-preview')).toBeVisible();
+    await ready();
+    rpc.mockResolvedValueOnce({ data: { ...receipt, replayed: true }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByText(/Split already recorded/)).toBeVisible();
+    const calls = rpc.mock.calls.filter(([name]) => name === 'split_product_stock').map(([, args]) => args);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+  });
+
+  it('offers Office the clear once a lost split is past its retry window', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    expect(screen.queryByText(/clear this/)).toBeNull();
+    cleanup();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 24 * 60 * 60 * 1000);
+    try {
+      rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+      render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+      expect(await screen.findByText(/clear this/)).toBeVisible();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps the saved split and its key when a retry is refused before the key is looked up', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    rpc.mockResolvedValueOnce({ data: null, error: { code: 'PGRST301', message: 'JWT expired' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await ready();
+    expect(screen.getByLabelText('Containers to move')).toBeDisabled();
+    rpc.mockResolvedValueOnce({ data: { ...receipt, replayed: true }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByText(/Split already recorded/)).toBeVisible();
+    const keys = rpc.mock.calls.filter(([name]) => name === 'split_product_stock').map(([, args]) => args.p_idempotency_key);
+    expect(new Set(keys).size).toBe(1);
+  });
+
+  it('shows the unanswered split instead of confirming a different preview', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    // The reply was lost; the user changes the amount and previews again on the same page.
+    fireEvent.change(screen.getByLabelText('Containers to move'), { target: { value: '4' } });
+    rpc.mockResolvedValueOnce({ data: { ...preview, preview_hash: 'other' }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await waitFor(() => expect(rpc.mock.calls.filter(([name]) => name === 'preview_product_stock_split')).toHaveLength(3));
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByText(/earlier split that got no answer is shown again/)).toBeVisible();
+    expect(screen.getByLabelText('Containers to move')).toHaveValue('2');
+    expect(rpc.mock.calls.filter(([name]) => name === 'split_product_stock')).toHaveLength(1);
+  });
+
+  it('never saves catalog costs in the browser', async () => {
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    fireEvent.change(await screen.findByLabelText('Move stock to'), { target: { value: 't1' } });
+    fireEvent.change(screen.getByLabelText('Containers to move'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Player stock' } });
+    rpc.mockResolvedValueOnce({ data: { ...preview, source_cost_cents: 1234, target_cost_cents: 1234, value_change_cents: 0 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(await screen.findByText(/Catalog cost per gal/)).toBeVisible();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    cleanup();
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    expect(await screen.findByTestId('split-preview')).toBeVisible();
+    expect(screen.queryByText(/Catalog cost per gal/)).toBeNull();
+    expect(JSON.stringify({ ...window.localStorage })).not.toContain('cost_cents');
+  });
+
+  it('clears the saved split when the database refuses it', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'STOCK_SPLIT_NOT_FREE: only 1 gal is free' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not enough free stock');
+    await waitFor(() => expect(screen.getByLabelText('Containers to move')).not.toBeDisabled());
+  });
+
+  it('shows an admin the catalog costs from the preview, and Office none', async () => {
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    fireEvent.change(await screen.findByLabelText('Move stock to'), { target: { value: 't1' } });
+    fireEvent.change(screen.getByLabelText('Containers to move'), { target: { value: '2' } });
+    rpc.mockResolvedValueOnce({ data: { ...preview, source_cost_cents: 1000, target_cost_cents: 1250, value_change_cents: 1250 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(await screen.findByText('$10.00 → $12.50')).toBeVisible();
+    expect(screen.getByText('$12.50')).toBeVisible();
+  });
+
+  it('hides costs when the preview has none (Office)', async () => {
+    await fillAndPreview();
+    expect(screen.queryByText(/Catalog cost/)).toBeNull();
+  });
+
+  it('starts clean when reopened after a cancel', async () => {
+    await fillAndPreview();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    expect(await screen.findByLabelText('Containers to move')).toHaveValue('');
+    expect(screen.getByLabelText(/Reason/)).toHaveValue('');
+  });
+
+  it('re-previews when the stock changed, keeping the key', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'STOCK_SPLIT_PREVIEW_CHANGED: stock changed' } });
+    rpc.mockResolvedValueOnce({ data: { ...preview, preview_hash: 'h2', source_before: 18, source_after: 13 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await waitFor(() => expect(screen.getByText('18 → 13 gal')).toBeVisible());
+    expect(screen.getByRole('alert')).toHaveTextContent('changed since your preview');
+  });
+});
+
+describe('splitErrorMessage', () => {
+  it('never tells the user to count a history mismatch', () => {
+    const { message } = splitErrorMessage({ message: 'STOCK_SPLIT_HISTORY_MISMATCH: "X"\'s stock (5) does not match its history (4); count it first' });
+    expect(message).toContain('Ask an admin to check the stock history');
+    expect(message).not.toMatch(/count/i);
+  });
+
+  it('passes the free, booked and held amounts through', () => {
+    expect(splitErrorMessage({ message: 'STOCK_SPLIT_NOT_FREE: only 4 gal of "X" is free (on hand 9 less 5 booked and 0 held)' }).message)
+      .toBe('Not enough free stock: only 4 gal of "X" is free (on hand 9 less 5 booked and 0 held).');
+  });
+
+  it('words the brand refusal plainly', () => {
+    expect(splitErrorMessage({ message: 'STOCK_SPLIT_BRANDS_DIFFER: x' }).message).toMatch(/brands don't match/);
+  });
+
+  it('says plainly when Products is turned off in Page Access', () => {
+    expect(splitErrorMessage({ message: 'STOCK_SPLIT_PRODUCTS_PAGE_OFF: x' }).message).toMatch(/Products page is turned off/);
+  });
+});

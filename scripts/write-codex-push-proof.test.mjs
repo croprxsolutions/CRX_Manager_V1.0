@@ -51,6 +51,9 @@ import {
   captureReviewOutput,
   codexExecutable,
   codexPushProofPath,
+  proofCopyPaths,
+  writeProofFile,
+  clearCodexPushProof,
   codexReviewDenyReadPaths,
   codexReviewerEnvironment,
   codexReviewPermissionConfig,
@@ -77,7 +80,7 @@ import {
 import { gitLocalEnvironmentNames } from "../.claude/hooks/git-test-env.mjs";
 // Cross-check against the REAL guard validator so the minted proof shape can
 // never silently drift from what codex-push-guard actually accepts.
-import { proofValid, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
+import { proofSearchDirs, proofValid, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
 
 // The merge gates' merge-base answer (#1913), from real Git: the one merge-base, or null.
@@ -3029,6 +3032,72 @@ not json
     assert.match(futureDecisionLogDates(diff, today), /- ## 2026-11-23 — Tomorrow/, "fragments: a future-dated fragment refuses before Sol");
     assert.deepEqual(decisionLogAt(repo, "no-such-ref"), [], "fragments: an unreadable head reads as nothing, so round 5 refuses");
   } finally {
+    rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+// A clean Sol survives its worktree (2026-12-03: archiving four worker sessions deleted their proofs).
+// The real script mints a carried proof in a linked worktree; the worktree folder is then deleted, and
+// the gates' own search (proofSearchDirs from the main checkout) still finds the identical, valid proof.
+{
+  const scriptPath = fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url));
+  const repo = tempDir("crx-durable-proof-");
+  const worktree = tempDir("crx-durable-proof-wt-");
+  rmSync(worktree, { recursive: true, force: true });
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Durable Test", "-c", "user.email=durable@example.invalid", ...args], {
+    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+  const listWorktrees = () => git(repo, "worktree", "list", "--porcelain");
+  const found = (headSha) => proofSearchDirs(repo, listWorktrees)
+    .map((dir) => path.join(dir, `codex-review-${headSha}.json`)).filter((file) => existsSync(file));
+  try {
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "config", "core.autocrlf", "false");
+    writeFileSync(path.join(repo, ".gitignore"), ".claude/session-state/\n");
+    mkdirSync(path.join(repo, "src"), { recursive: true });
+    writeFileSync(path.join(repo, "src", "a.ts"), "export const a = 1;\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "base");
+    const reviewedBase = git(repo, "rev-parse", "HEAD");
+    git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
+    writeFileSync(path.join(worktree, "src", "a.ts"), "export const a = 2;\n");
+    git(worktree, "commit", "-qam", "pr change");
+    const reviewedHead = git(worktree, "rev-parse", "HEAD");
+    mkdirSync(path.join(repo, "docs", "manual"), { recursive: true });
+    writeFileSync(path.join(repo, "docs", "manual", "notes.md"), "# Notes\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "a docs-only PR landed");
+    const newBase = git(repo, "rev-parse", "HEAD");
+    git(repo, "update-ref", "refs/remotes/origin/main", newBase);
+    const source = codexPushProofPath(worktree, reviewedHead);
+    mkdirSync(path.dirname(source), { recursive: true });
+    writeFileSync(source, JSON.stringify(buildCodexPushProof({ headSha: reviewedHead, baseSha: reviewedBase, verdict: "clean", timestamp: new Date().toISOString() })));
+    git(worktree, "merge", "-q", "--no-edit", "origin/main");
+    const head = git(worktree, "rev-parse", "HEAD");
+
+    assert.deepEqual(proofCopyPaths(repo, head), [codexPushProofPath(repo, head)], "durable: the main checkout keeps one copy only");
+    assert.deepEqual(proofCopyPaths(worktree, head), [codexPushProofPath(worktree, head), codexPushProofPath(repo, head)], "durable: a worktree's proof is copied to the main checkout");
+    const run = spawnSync(process.execPath, [scriptPath, "--carry-forward"], { cwd: worktree, encoding: "utf8" });
+    assert.equal(run.status, 0, `durable: the real script mints in the worktree (${run.stderr})`);
+    assert.match(run.stdout, /mode: disjoint/, "durable: a disjoint carry, so no model runs");
+    const minted = readFileSync(codexPushProofPath(worktree, head), "utf8");
+    assert.equal(readFileSync(codexPushProofPath(repo, head), "utf8"), minted, "durable: the main checkout holds the identical bytes");
+
+    // Archiving deletes the worktree folder; the proof is still found and still valid.
+    rmSync(worktree, { recursive: true, force: true, maxRetries: 5 });
+    git(repo, "worktree", "prune");
+    const left = found(head);
+    assert.equal(left.length, 1, "durable: the gates' search still finds the proof after the worktree is deleted");
+    assert.equal(proofValid(JSON.parse(readFileSync(left[0], "utf8")), head, Date.now(), newBase), true, "durable: and it validates as before");
+    assert.equal(proofValid(JSON.parse(readFileSync(left[0], "utf8")), head, Date.now(), reviewedBase), false, "durable: never for another base");
+
+    // A later run on the same head clears the main checkout's copy too, so an old clean run never outlives it.
+    git(repo, "worktree", "add", "-q", "--detach", worktree, head);
+    writeProofFile(worktree, head, JSON.parse(minted));
+    clearCodexPushProof({ root: worktree, headSha: head });
+    assert.deepEqual(found(head), [], "durable: clearing a head removes every copy");
+  } finally {
+    rmSync(worktree, { recursive: true, force: true, maxRetries: 5 });
     rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
   }
 }

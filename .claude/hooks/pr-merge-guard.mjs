@@ -39,10 +39,13 @@ import {
   hardGateBudgetDenial,
   hookDeadlineMs,
   splitCommandSegments,
+  mergeNearNestedCommand,
+  MERGE_NEAR_NESTED_REASON,
   ghMergeRequest,
   mcpMergeRequest,
   mergeRequestKey,
   firstAcceptedProof,
+  solProofMissReason,
   proofSearchDirs,
   proofValidForMerge,
   pullRequestChecksGreen,
@@ -179,6 +182,7 @@ if (requests.length === 0) passthrough();
 // Collects every merge request one command's text carries, denying on any
 // unresolvable form. Called for the command itself and for each nested command.
 function collectMergeRequests(scanned) {
+  if (mergeNearNestedCommand(scanned)) deny(`PR MERGE GATE: ${MERGE_NEAR_NESTED_REASON}`);
   // A single `&` separates commands too — POSIX backgrounds the left side, cmd
   // runs it first, and either way BOTH run. Without it `gh pr merge 1 & gh pr
   // merge 2` was one segment and only the first merge was resolved
@@ -745,7 +749,8 @@ function gateRequest(request) {
 
   deny(
     `PR MERGE GATE: this merge into ${base} needs a clean gpt-6.2-sol/high Codex proof because ${risk.reason} ` +
-    `(docs/reference/sol-required-paths.md; Mason, 2026-10-30). None was found.\n\n` +
+    `(docs/reference/sol-required-paths.md; Mason, 2026-10-30).\n` +
+    `Why none counts: ${solProofMissReason(proofs, { headSha, prCommits })}\n\n` +
     `"Review is queued/scheduled" is NOT reviewed. Before merging:\n` +
     `  1. Check out the PR branch (\`gh pr checkout ${request.selector || "<number>"}\`) if it isn't the current branch.\n` +
     `  2. \`git fetch origin\` and merge the PR's base into the branch if the head does not contain it (origin/staging for a PR into staging, never main; GitHub's base is ${baseSha.slice(0, 12)}...) — a feature branch is reviewed against origin/staging, a hotfix/ or release/ branch against origin/main.\n` +

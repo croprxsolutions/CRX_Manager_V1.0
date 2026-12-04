@@ -1367,7 +1367,7 @@
         "applicator, products denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
         "driver, products denied": "/ shows / (index)",
-        "office": "/ shows / (index)",
+        "office": "/products shows /products",
         "office, products denied": "/ shows / (index)"
       }
     },
@@ -1385,7 +1385,7 @@
         "applicator, products denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
         "driver, products denied": "/ shows / (index)",
-        "office": "/ shows / (index)",
+        "office": "/products/id-123 shows /products/:id",
         "office, products denied": "/ shows / (index)"
       }
     },
@@ -4021,6 +4021,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4028,6 +4030,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4044,6 +4047,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4051,6 +4056,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4066,6 +4072,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4073,6 +4081,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4088,6 +4097,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4095,6 +4106,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4110,6 +4122,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4117,6 +4131,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4131,12 +4146,38 @@
       "Accounts Receivable -> /accounts-receivable",
       "Aging & Statements -> /ar-aging",
       "Payment History -> /payment-history",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
+      "button Expand Inventory & Buying navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, products denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4152,6 +4193,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4159,6 +4202,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4174,6 +4218,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4181,6 +4227,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4196,6 +4243,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4203,6 +4252,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4218,6 +4268,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4225,6 +4277,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4240,6 +4293,8 @@
       "Aging & Statements -> /ar-aging",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4247,6 +4302,7 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4263,11 +4319,14 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
       "Team Board -> /team-board",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board"
     ]
   },
@@ -4500,7 +4559,8 @@
         "category": "Inventory & Buying",
         "roles": [
           "admin",
-          "sales_rep"
+          "sales_rep",
+          "office"
         ]
       },
       {
@@ -5014,6 +5074,7 @@
           "deliveries",
           "invoices",
           "customers",
+          "products",
           "payments",
           "accounts-receivable",
           "ar-aging",
@@ -5025,6 +5086,7 @@
         "categories": [
           "Sell & Deliver",
           "Customers & Fields",
+          "Inventory & Buying",
           "Money",
           "Setup & Admin"
         ]

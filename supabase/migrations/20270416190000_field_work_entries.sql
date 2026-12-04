@@ -1450,11 +1450,12 @@ AS $function$
            -- The job's kept EPA number (job_product_epa, a kept NULL too) wins; catalog only for products without one.
            CASE WHEN k.job_id IS NULL THEN public._epa_norm(p.epa_registration) ELSE k.epa_registration END AS epa_registration,
            p.product_form::text AS product_form,l.id AS load_id,s.applied_acres,
-           -- Actual rate in input_unit per acre; the recipe fallback is in rate_unit, so convert it first.
+           -- Actual rate in input_unit per acre; the recipe fallback is in rate_unit, so convert it first. A unit that
+           -- cannot convert leaves the dose NULL (close refuses), never the bare number (pre-approval review H2).
            COALESCE(i.input_amount /
                   NULLIF((l.finished_gallons+l.carried_in_gallons)/NULLIF(pa.carrier_rate_gpa,0),0),
-             COALESCE(public._field_load_convert_to_stock(i.rate_per_acre,i.rate_unit,i.input_unit,p.product_form::text),
-               i.rate_per_acre)) AS input_rate
+             public._field_load_convert_to_stock(i.rate_per_acre,i.rate_unit,i.input_unit,p.product_form::text)) AS input_rate,
+           i.stock_amount
       FROM pass pa JOIN public.job_applied_record_fields f ON f.application_record_id=pa.id
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
       JOIN public.field_loads l ON l.id=s.load_id
@@ -1469,7 +1470,7 @@ AS $function$
            c.source_vendor_id,c.source_vendor_name,c.customer_supplied,p.is_rup,
            CASE WHEN k.job_id IS NULL THEN public._epa_norm(p.epa_registration) ELSE k.epa_registration END,
            p.product_form::text,l.id,s.applied_acres,
-           c.amount/((l.finished_gallons+l.carried_in_gallons)/pa.carrier_rate_gpa)
+           c.amount/((l.finished_gallons+l.carried_in_gallons)/pa.carrier_rate_gpa),NULL::numeric
       FROM pass pa JOIN public.job_applied_record_fields f ON f.application_record_id=pa.id
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
       JOIN public.field_loads l ON l.id=s.load_id
@@ -1480,13 +1481,22 @@ AS $function$
       LEFT JOIN public.job_product_epa k ON k.job_id=pa.job_id AND k.product_id=c.product_id
      WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND c.amount>0
        AND pa.carrier_rate_gpa>0 AND l.finished_gallons+l.carried_in_gallons>0
+  ), shared AS (
+    -- Taha review HIGH 1 and the pre-approval review: 2.1 keeps one input line per originating job, warehouse and source.
+    -- Measured lines are real shares and add up. The recipe-rate fallback is the product's whole rate per acre, so each
+    -- fallback line gets only its share of it (by stock amount, or equal shares when a line has no stock amount), whatever
+    -- vendor or customer-supplied group it lands in. Any unknown dose stays NULL.
+    SELECT segment_id,product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
+           is_rup,epa_registration,product_form,applied_acres,
+           CASE WHEN measured THEN input_rate
+                WHEN count(stock_amount) OVER w = count(*) OVER w THEN input_rate*stock_amount/NULLIF(sum(stock_amount) OVER w,0)
+                ELSE input_rate/count(*) OVER w END AS input_rate
+      FROM per_input WINDOW w AS (PARTITION BY segment_id,product_id,measured)
   ), per_segment AS (
-    -- Taha review HIGH 1: 2.1 keeps one input line per originating job and warehouse. Measured shares of those lines add up;
-    -- the recipe-rate fallback is the product's rate per acre, so take it once (max), never summed. Any unknown dose stays NULL.
     SELECT product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
            is_rup,epa_registration,product_form,applied_acres,
-           CASE WHEN count(*)<>count(input_rate) THEN NULL WHEN bool_and(measured) THEN sum(input_rate) ELSE max(input_rate) END AS input_rate
-      FROM per_input GROUP BY segment_id,applied_acres,product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,
+           CASE WHEN count(*)<>count(input_rate) THEN NULL ELSE sum(input_rate) END AS input_rate
+      FROM shared GROUP BY segment_id,applied_acres,product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,
         source_customer_supplied,is_rup,epa_registration,product_form
   ), amounts AS (
     SELECT *,input_rate*applied_acres AS quantity FROM per_segment

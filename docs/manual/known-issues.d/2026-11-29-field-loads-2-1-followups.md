@@ -171,8 +171,8 @@ Sol round 8's four HIGHs, Taha's two HIGHs and his two MEDs were fixed in #3027,
 
 No BLOCKER or HIGH. Its other MED and LOW notes repeat the round 7 and round 8 lists above (and Taha LOW 5 and 6). New items, all behind the batch switch:
 
-- **MED, failed unit conversion in the fallback dose:** with no carrier rate, a planned rate whose unit cannot convert to the input's unit (2 lb/ac against a gallon input) falls through as the bare number instead of blocking close.
-- **MED, fallback rate across warehouses:** two input lines for the same product from different warehouses with different input units can still each contribute the planned rate when the pass has no carrier rate.
+- **Fixed in #3027 (pre-approval review H2), was MED, failed unit conversion in the fallback dose:** with no carrier rate, a planned rate whose unit cannot convert to the input's unit (2 lb/ac against a gallon input) falls through as the bare number instead of blocking close.
+- **Fixed in #3027 (pre-approval review H1), was MED, fallback rate across warehouses or vendors:** two input lines for the same product from different warehouses with different input units can still each contribute the planned rate when the pass has no carrier rate.
 - **MED, later add changes an earlier carry:** product added to load A after load B took carry from it changes what B's carry is recorded as containing.
 - **MED, crew edit undoes an office removal:** an applicator who edits a removed pass while the job is open clears the removal.
 - **MED, note linking skips the editor ownership check:** a rep who neither created the job nor entered the note-only pass can link it to a field.

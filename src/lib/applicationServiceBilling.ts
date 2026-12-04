@@ -5,8 +5,8 @@ import { fetchAllRows, fetchAllRowsForIds, pageWithList } from './pagedRead';
 // the columns and RPC argument names against its merged migration.
 export const APPLICATION_SERVICE_BILLING_DB_READY = false;
 
-const TODO_CONFIRM_BILLS_CUSTOMER_COLUMN = 'bills_customer';
-const TODO_CONFIRM_OUTSIDE_VENDOR_ID_COLUMN = 'outside_vendor_id';
+export const TODO_CONFIRM_BILLS_CUSTOMER_COLUMN = 'bills_customer';
+export const TODO_CONFIRM_OUTSIDE_VENDOR_ID_COLUMN = 'outside_vendor_id';
 const TODO_CONFIRM_BILLS_CUSTOMER_RPC_ARGUMENT = 'p_bills_customer';
 const TODO_CONFIRM_OUTSIDE_VENDOR_ID_RPC_ARGUMENT = 'p_outside_vendor_id';
 const TODO_CONFIRM_CLEAR_OUTSIDE_VENDOR_RPC_ARGUMENT = 'p_clear_outside_vendor';

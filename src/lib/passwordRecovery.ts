@@ -53,7 +53,9 @@ export async function updateRecoveryPassword(password: string): Promise<Recovery
   try {
     let sessionUserId: string | undefined;
     try {
-      sessionUserId = (await supabase.auth.getSession()).data.session?.user.id;
+      const { data, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      sessionUserId = data.session?.user.id;
     } catch {
       // Nothing was sent, so the link is still usable.
       return { kind: 'rejected', message: 'Could not check your sign-in. Try again.' };

@@ -104,4 +104,30 @@ describe('recovery attempt', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(recovery.getSnapshot().state).toBe('none');
   });
+  it('ends on sign-out, maps 403 to expired, and keeps the link when the pre-check fails', async () => {
+    let recovery = await load('#type=recovery&access_token=recovery-token');
+    auth.callback?.('PASSWORD_RECOVERY', session);
+    auth.callback?.('SIGNED_OUT', null);
+    expect(recovery.getSnapshot().state).toBe('none');
+
+    recovery = await load('#type=recovery&access_token=recovery-token');
+    auth.callback?.('PASSWORD_RECOVERY', session);
+    auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: new Error('storage') });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await recovery.updateRecoveryPassword('password1')).kind).toBe('rejected');
+    auth.getSession.mockRejectedValueOnce(new Error('lock'));
+    expect((await recovery.updateRecoveryPassword('password1')).kind).toBe('rejected');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(recovery.getSnapshot().state).toBe('ready');
+    expect(await recovery.updateRecoveryPassword('password1')).toEqual({ kind: 'expired' });
+    expect(recovery.getSnapshot().state).toBe('none');
+  });
+  it('accepts a trailing slash on the reset path', async () => {
+    vi.resetModules();
+    window.history.replaceState(null, '', '/reset-password/#type=recovery&access_token=recovery-token');
+    const recovery = await import('./passwordRecovery');
+    auth.callback?.('PASSWORD_RECOVERY', session);
+    expect(recovery.getSnapshot().state).toBe('ready');
+  });
 });

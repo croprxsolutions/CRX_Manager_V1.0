@@ -3,7 +3,8 @@
 -- the details its user changed; save_field then writes only those and keeps the saved value of every other one.
 -- No "changed_columns" (the bulk import, a create, a screen from before this change) = write every detail, as before.
 -- A database without this change ignores the key, so the screen and this migration can ship in either order.
--- Body otherwise unchanged from 20270413110000; CREATE OR REPLACE keeps the grants.
+-- Based on 20270413110000. Validate the payload and use the saved owner for payer ranking and the saved name for
+-- activity when those details are untouched. An empty list skips the field row update. CREATE OR REPLACE keeps the grants.
 
 CREATE OR REPLACE FUNCTION public._save_field_replay_impl_20261015(p_field_id uuid, p_field_payload jsonb, p_billing_defaults jsonb DEFAULT '[]'::jsonb, p_performed_by uuid DEFAULT NULL::uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS uuid

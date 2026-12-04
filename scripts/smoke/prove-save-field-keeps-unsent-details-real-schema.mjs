@@ -10,8 +10,8 @@
  *   1. applies the candidate (one transaction); grants and SECURITY DEFINER/search_path unchanged;
  *   2. the same two tabs: the other user's owner change stays and this user's note is saved;
  *   3. a waiting save keeps the other session's details and ranks the committed owner as main payer;
- *   4. omitted and empty lists behave as documented on edits, and a create writes every detail;
- *   5. malformed changed_columns or a non-object payload is refused and writes nothing;
+ *   4. omitted and empty lists behave as documented on edits (including activity), and a create writes every detail;
+ *   5. malformed changed_columns, a non-object payload, and a missing field are refused;
  *   6. a lost-reply retry returns the stored result without writing again, and a changed retry is refused.
  *
  * Run: node scripts/smoke/prove-save-field-keeps-unsent-details-real-schema.mjs   (needs Docker; never touches live)
@@ -135,13 +135,15 @@ try {
   assert.match(save(USERS.admin, F1, payload({ county: null, notes: 'all' }), 'all-1'), /^ok\|/);
   assert.equal(row(F1), `${A}|North 80|-|all`, 'no changed_columns: every detail written (bulk import, old tabs)');
   const beforeEmpty = scalar(`SELECT to_jsonb(f) FROM public.fields f WHERE id = '${F1}';`);
+  const activityBeforeEmpty = Number(scalar(`SELECT count(*) ${fieldActivity(F1)};`));
   assert.equal(save(USERS.admin, F1, payload({ customer_id: B, field_name: 'Ignored', notes: 'ignored', changed_columns: [] }), 'empty-1'), `ok|${F1}`);
   assert.equal(scalar(`SELECT to_jsonb(f) FROM public.fields f WHERE id = '${F1}';`), beforeEmpty, 'empty changed_columns keeps the field row unchanged');
+  assert.equal(Number(scalar(`SELECT count(*) ${fieldActivity(F1)};`)), activityBeforeEmpty + 1, 'empty changed_columns logs one field_saved activity');
   const created = save(USERS.admin, null, payload({ customer_id: B, field_name: 'New One', changed_columns: [] }), 'create-1');
   assert.match(created, /^ok\|/, `create: ${created}`);
   assert.equal(row(created.split('|')[1]), `${B}|New One|Cook|first`, 'a create writes every detail even with an empty changed_columns');
   assert.equal(scalar(`SELECT description ${fieldActivity(created.split('|')[1])};`), 'Field saved: New One', 'create activity uses the inserted name');
-  console.log('[compat] no list writes every detail; an empty list keeps existing details; a create writes every detail');
+  console.log('[compat] no list writes every detail; an empty list keeps existing details and logs one activity; a create writes every detail');
 
   // 5. Malformed input is refused and writes nothing.
   const before = row(F1);
@@ -155,8 +157,10 @@ try {
     const r = refused(USERS.admin, F1, body, `bad-${label}`);
     assert.match(r, /FIELD_PAYLOAD_INVALID/, `${label} refused: ${r}`);
   }
+  assert.match(refused(USERS.admin, id('ff'), payload({ changed_columns: ['notes'] }), 'missing-field'), /FIELD_NOT_FOUND/,
+    'a missing field is refused even when customer_id is absent from changed_columns');
   assert.equal(row(F1), before, 'refusals wrote nothing');
-  console.log('[refuse] malformed changed_columns and a non-object payload are refused; nothing written');
+  console.log('[refuse] malformed changed_columns, a non-object payload, and a missing field are refused');
 
   // 6. Lost-reply retry: same key, same request returns the stored id.
   const retryPayload = payload({ notes: 'retry', changed_columns: ['notes'] });

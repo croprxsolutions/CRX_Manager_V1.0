@@ -361,6 +361,8 @@ Physical inventory verification process.
 - One in-progress count per warehouse (unique index `cycle_counts_one_open_per_warehouse`).
 - A stock row may sit on only one item of any in-progress count (`CYCLE_COUNT_ROW_ALREADY_OPEN`).
 - A count's status only moves forward: in progress -> completed or cancelled, completed -> cancelled (`CYCLE_COUNT_REOPEN_FORBIDDEN`).
+- An admin can retire an eligible stock row after its count is completed or cancelled. The count line keeps its product, expected and counted quantities, variance and notes. Retirement clears only the stock-row link. Finish or cancel any open count that uses the row before retiring it.
+- Reversal refuses the whole count if a retired stock row had a variance to undo. Review the count and reconcile stock with an inventory adjustment. A detached zero-variance line needs no stock adjustment on reversal.
 
 ### Source: `src/pages/CycleCounts.tsx`
 

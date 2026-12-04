@@ -1463,6 +1463,19 @@
         "inventory"
       ]
     },
+    "retire_inventory_item": {
+      "chain": "smoke-retire-cycle-counted-stock-row.sql",
+      "description": "Issue #2954. Proves the original foreign-key refusal, retirement after completion or cancellation without losing count history, refusal while a count is open, reversal safety, and ordinary retirement and retry.",
+      "covers": [
+        "retire_inventory_item",
+        "reverse_completed_cycle_count"
+      ],
+      "container_only": true,
+      "container_prover": "prove-retire-cycle-counted-stock-row-real-schema.mjs",
+      "area": [
+        "inventory"
+      ]
+    },
     "update_order_items": {
       "chain": "smoke-order-draw-lock.sql",
       "description": "Draw-order item lock (Codex r2 HIGH): editing items on a booking_draw order raises BOOKING_DRAW_ORDER_LOCKED (qty change AND add-item) with order+ledger intact, the remaining balance still draws to closure, and a whole-conversion control order (booking_draw=false) edits freely.",

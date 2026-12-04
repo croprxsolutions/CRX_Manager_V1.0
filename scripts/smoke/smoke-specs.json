@@ -7,6 +7,14 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "set_application_record_lots": {
+      "chain": "smoke-application-record-lots-stale-write.sql",
+      "container_only": true,
+      "container_prover": "prove-application-record-lots-stale-write-real-schema.mjs",
+      "area": ["regression", "idempotency"],
+      "description": "Two editors on one application record. Reproduces lost lot B before the migration, then proves stale and fresh saves, first save, exact replay, role checks, and receipt-link changes in disposable PostgreSQL.",
+      "covers": ["set_application_record_lots"]
+    },
     "get_load_out_snapshot": {
       "chain": "smoke-load-out-snapshot.sql",
       "area": ["inventory", "security"],

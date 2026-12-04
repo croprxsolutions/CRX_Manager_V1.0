@@ -19,13 +19,14 @@ import type {
 
 export type ExistingLotRow = Pick<
   ApplicationRecordLot,
-  'product_id' | 'lot_number' | 'source_receiving_record_id' | 'quantity_from_lot' | 'unit'
+  'id' | 'product_id' | 'lot_number' | 'source_receiving_record_id' | 'quantity_from_lot' | 'unit'
 >;
 
 export interface SaveRecordLotsArgs {
   p_application_record_id: string;
   p_lots: ApplicationRecordLotInput[];
   p_performed_by: string;
+  p_expected_lots: Record<string, string | null>;
   p_idempotency_key: string;
 }
 
@@ -33,7 +34,7 @@ export interface SaveRecordLotsArgs {
 export async function fetchRecordLots(recordId: string): Promise<ExistingLotRow[]> {
   const { data, error } = await supabase
     .from('application_record_lots')
-    .select('product_id, lot_number, source_receiving_record_id, quantity_from_lot, unit')
+    .select('id, product_id, lot_number, source_receiving_record_id, quantity_from_lot, unit')
     .eq('application_record_id', recordId);
   if (error) throw error;
   return (data ?? []) as ExistingLotRow[];
@@ -52,6 +53,7 @@ export async function saveRecordLots(args: SaveRecordLotsArgs): Promise<SetAppli
     p_application_record_id: args.p_application_record_id,
     p_lots: args.p_lots as unknown as Json,
     p_performed_by: args.p_performed_by,
+    p_expected_lots: args.p_expected_lots,
     p_idempotency_key: args.p_idempotency_key,
   });
   if (error) throw error;

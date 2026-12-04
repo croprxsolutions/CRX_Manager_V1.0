@@ -1875,6 +1875,70 @@ export function firstAcceptedProof(proofs, headSha, accept) {
   return [...proofs.filter(exact), ...proofs.filter((d) => !exact(d))].find((d) => accept(d, exact(d))) ?? null;
 }
 
+// Why no Sol proof counted, in plain words, so nobody has to open proof files
+// (which the review-proof guard refuses) to find out (2026-12-03). Reads only
+// the proofs already loaded; it never accepts anything — the merge gate does.
+// Only proofs of this PR's head or own commits are described: other PRs' proofs
+// say nothing about this one.
+export function solProofMissReason(proofs, { headSha, prCommits = new Set(), nowMs = Date.now() }) {
+  const head = String(headSha || "").toLowerCase();
+  // Proof fields are read only as plain strings, so a malformed proof cannot throw here.
+  const shaOf = (d) => (typeof d?.head_sha === "string" ? d.head_sha.toLowerCase() : "");
+  const short = (sha) => sha.slice(0, 12);
+  const mine = (Array.isArray(proofs) ? proofs : []).filter((d) => {
+    const sha = shaOf(d);
+    return sha && (d.model === "gpt-6.2-sol" || carriedSolProof(d)) && (sha === head || prCommits.has(sha));
+  });
+  if (!mine.length) {
+    return "MISSING: no Sol review was found for this head or any earlier commit of this pull request " +
+      "(a review of a commit that is no longer on the branch, for example after a force-push, does not count).";
+  }
+  // Only a high-effort review can ever count, so only those are described below.
+  const eligible = mine.filter((d) => d.reasoning_effort === "high");
+  if (!eligible.length) {
+    return "NOT ACCEPTED: Sol reviews of this pull request exist, but none ran at the required high effort. " +
+      "Run the review again on the current head with the pinned script.";
+  }
+  const atHead = eligible.filter((d) => shaOf(d) === head);
+  // The newest dated review speaks for the head: a fresh failed review outranks an older clean one.
+  // A review with no readable time, or one dated in the future, is described only when no
+  // properly dated one exists. On a tie, a failed review speaks first, whatever the load order.
+  const time = (d) => Date.parse(typeof d.timestamp === "string" ? d.timestamp : "");
+  const isFailed = (d) => ["blockers", "has-blockers", "needs-work", "findings"].includes(d.verdict);
+  const candidates = atHead.length ? atHead : eligible;
+  const dated = candidates.filter((d) => Number.isFinite(time(d)) && time(d) <= nowMs)
+    .sort((a, b) => time(b) - time(a) || Number(isFailed(b)) - Number(isFailed(a)));
+  const newest = dated[0] ?? candidates[0];
+  const where = atHead.length ? `this head ${short(head)}` : `earlier commit ${short(shaOf(newest))}`;
+  if (!dated.length) {
+    return `UNREADABLE: Sol's latest review of ${where} has no readable past time, so its age cannot be checked. Run the review again.`;
+  }
+  // Fixed wording only: the proof's own verdict text never reaches the message.
+  const failed = isFailed(newest);
+  if ((newest.verdict !== "clean" && !failed) || (!carriedSolProof(newest) && newest.codex_ran !== true)) {
+    return `REVIEW INCOMPLETE: Sol's latest review of ${where} has no usable verdict or did not run. Run the review again.`;
+  }
+  if (failed) {
+    return atHead.length
+      ? `REVIEW FAILED: Sol's latest review of ${where} did not come back clean. Fix its findings, push, and run the review again.`
+      : `REVIEW FAILED: Sol's latest review was of ${where} and did not come back clean; head ${short(head)} has no ` +
+        "high-effort review yet. Run the review on the current head.";
+  }
+  if (!proofAgeOk(newest.timestamp, nowMs, SOL_PROOF_MAX_AGE_MS)) {
+    return `EXPIRED: Sol's clean review of ${where} is more than 24 hours old. Run the review again on the current head.`;
+  }
+  // Which carry condition failed is not re-derived here, so none is named as the cause.
+  if (!atHead.length) {
+    return `WRONG COMMIT: Sol's clean review covers ${where}, not head ${short(head)}, and no accepted carry-forward ` +
+      "links them. Run the review on the current head (a carry-forward only applies when the later commits merged " +
+      "a newer base and touch no Sol-listed file).";
+  }
+  // The gate's other checks (base, carry record, owner acceptance) are not re-derived here.
+  return `NOT ACCEPTED: Sol's clean, fresh review of ${where} failed the merge gate's other checks: most often its base ` +
+    "is no longer this pull request's base, or its carry or owner-acceptance record does not match. " +
+    "Run the review again on the current head with the pinned script.";
+}
+
 // The full review at the root of a carry chain must name a real head and base,
 // come no later than the carry itself, and be inside the 24 hours.
 function carryRootReviewOk(data, nowMs) {
@@ -2432,6 +2496,31 @@ function segmentOneReading(text, { honorQuotes, honorEscapes }) {
   segments.push(current);
   return segments.map((segment) => segment.trim()).filter(Boolean);
 }
+
+// Block on sight (Mason, 2026-12-03): a command that mentions a merge anywhere and
+// also holds a parenthesis or backtick is refused whole. `$(…)`, `@(…)`, `<(…)`,
+// `Write-Output(…)` and backticks all run a command inside another one, and three
+// review rounds showed a parser that finds the merge inside them keeps leaking.
+// Quote and escape characters are dropped first, so `mer\ge` or `"merge"` still match.
+export function mergeNearNestedCommand(command) {
+  const text = String(command || "");
+  if (!/[()`]/.test(text)) return false;
+  // Line continuations (`\`, `^` or a backtick before a line break) join words, so they go first.
+  const joined = text.replace(/[\\^`]\r?\n/g, "").replace(/[\\^"']/g, "");
+  // A backtick is read both ways: PowerShell's escape joins words (`me`rge`), while bash's
+  // substitution starts a new command (`x`gh pr merge``), so it is dropped AND made a space.
+  const readings = [joined.replace(/`/g, ""), joined.replace(/`/g, " ")];
+  // mergePullRequest is not listed: the guards already refuse that name in any command.
+  // `merge` must stand alone: `label:merge-queue`, `merge.json` or `mergeable` is not a merge.
+  // Three independent single-pass tests, not one ordered pattern, so a huge command cannot stall the hook.
+  return readings.some((plain) => (/\bgh\b/i.test(plain) && /\bpr\b/i.test(plain) && /(?<![\w:.-])merge(?![\w:.-])/i.test(plain))
+    || /\/pulls\/[^/\s]+\/merge(?![\w:.-])/i.test(plain));
+}
+
+export const MERGE_NEAR_NESTED_REASON =
+  "this command mentions a merge and also holds a parenthesis or backtick, which can run a command inside " +
+  "another one, so it is refused whole (Mason, 2026-12-03). Run the merge as its own plain command with no " +
+  "parentheses or backticks, and put any text that mentions a merge in a --body-file.";
 
 export function splitCommandSegments(command) {
   const text = String(command || "");

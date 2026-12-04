@@ -57,3 +57,26 @@ describe('RT-4a: rate in use on the Parent panel', () => {
     expect(screen.queryByRole('button', { name: /Switch/ })).toBeNull();
   });
 });
+
+describe('Split stock on the Parent panel', () => {
+  const withSize = { ...parent, sizes: [{ product_id: 'p1', product_name: 'Smart Test 2.5 gal', size_role: 'standard', is_active: true }] } as unknown as ProductParent;
+  const panel = (isAdmin: boolean, canSplitStock: boolean) => render(
+    <MemoryRouter>
+      <ProductParentPanel parent={withSize} productId="p1" isAdmin={isAdmin} canSplitStock={canSplitStock} profileId="u1" ratesLocked
+        categoryOptions={[]} timingOptions={[]} rateUnitOptions={[]} busy={false} onChanged={vi.fn()} onStockChanged={vi.fn()} />
+    </MemoryRouter>,
+  );
+
+  it('offers it to Office (no other admin actions) and hides it from everyone else', () => {
+    mockSource.mockResolvedValue('legacy');
+    panel(false, true);
+    expect(screen.getByRole('button', { name: 'Split stock…' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Move this size' })).toBeNull();
+  });
+
+  it('hides it from a rep', () => {
+    mockSource.mockResolvedValue('legacy');
+    panel(false, false);
+    expect(screen.queryByRole('button', { name: 'Split stock…' })).toBeNull();
+  });
+});

@@ -23,7 +23,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 
 ## Start and Route
 
-Before presenting findings as current, confirm the checkout is not behind `origin/main`. Before writing: `git status --short --branch`; keep unrelated work; use a clean worktree from current `origin/staging` if dirty, stale, or occupied. One writer per checkout.
+Before presenting findings as current, confirm the checkout is not behind `origin/main`. Before writing: `git status --short --branch`; keep unrelated work; use a clean worktree from current `origin/staging` if dirty, stale, or occupied; create a new one at `C:\CRX_wt\<name>`, never under `.claude\`, which the guards protect. One writer per checkout.
 Current code, migrations, tests, grants, and live read-only evidence outrank history. Load task-relevant guidance only; search large logs/schema registries, never read them whole.
 
 | Task | Read or invoke |

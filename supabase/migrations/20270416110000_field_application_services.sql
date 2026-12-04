@@ -67,7 +67,7 @@ GRANT SELECT (bills_customer, outside_vendor_id), REFERENCES (bills_customer, ou
 
 ALTER TABLE public.vehicles
   ADD COLUMN default_carrier_gpa numeric
-    CONSTRAINT vehicles_default_carrier_gpa_positive CHECK (default_carrier_gpa IS NULL OR (default_carrier_gpa > 0 AND default_carrier_gpa <> 'NaN'::numeric));
+    CONSTRAINT vehicles_default_carrier_gpa_positive CHECK (default_carrier_gpa IS NULL OR (default_carrier_gpa > 0 AND default_carrier_gpa < 'Infinity'::numeric));
 COMMENT ON COLUMN public.vehicles.default_carrier_gpa IS
   'The rig''s normal finished gallons per acre (water plus product). Prefills a new job''s carrier_rate_gpa; the job keeps its own value.';
 

@@ -185,6 +185,8 @@ const CASES = [
     ${expect("t LIKE '%vehicles_default_carrier_gpa_positive%'", 't')}
     ${refuse(`UPDATE public.vehicles SET default_carrier_gpa = 'NaN' WHERE id = '${X.rig1}';`)}
     ${expect("t LIKE '%vehicles_default_carrier_gpa_positive%'", 't')}
+    ${refuse(`UPDATE public.vehicles SET default_carrier_gpa = 'Infinity' WHERE id = '${X.rig1}';`)}
+    ${expect("t LIKE '%vehicles_default_carrier_gpa_positive%'", 't')}
     ${signIn(USERS.rep)}
     ${asUser(`UPDATE public.vehicles SET default_carrier_gpa = 20 WHERE id = '${X.rig1}';`)}
     SELECT default_carrier_gpa::text INTO v FROM public.vehicles WHERE id = '${X.rig1}';

@@ -1,6 +1,6 @@
 -- Split stock: an Office user whose Products page is turned off is refused (Sol round 7 HIGH on #2856).
 --
--- WHY: _product_stock_split_actor (20270413200000) checks the role only. An Office user whose Products page an admin
+-- WHY: _product_stock_split_actor (20270416060000) checks the role only. An Office user whose Products page an admin
 -- turned off in Settings > Page Access could still preview and split from a page already open, or through the API.
 -- #2835 deferred this check to the screen PR (#2856), which this ships with.
 -- WHAT: the same helper plus one check: a non-admin caller with 'products' in profiles.denied_pages is refused with
@@ -8,14 +8,14 @@
 -- helper: preview_product_stock_split once; split_product_stock at the start and again after it holds the caller's
 -- profile row FOR SHARE, so a Page Access change that lands after that check waits for the split to commit.
 -- Same signature, SECURITY DEFINER, volatility, search_path, owner and grants (none).
--- ROLLBACK: scripts/smoke/product-stock-split-products-page-reverse.sql restores the 20270413200000 body.
+-- ROLLBACK: scripts/smoke/product-stock-split-products-page-reverse.sql restores the 20270416060000 body.
 
 DO $preflight$
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
       WHERE p.oid = to_regprocedure('public._product_stock_split_actor()'))
      IS DISTINCT FROM 'c068acb6e5d7234094eaebc976e5b9e4' THEN
-    RAISE EXCEPTION 'PREFLIGHT_SPLIT_ACTOR_DRIFT: _product_stock_split_actor is not the 20270413200000 body';
+    RAISE EXCEPTION 'PREFLIGHT_SPLIT_ACTOR_DRIFT: _product_stock_split_actor is not the 20270416060000 body';
   END IF;
 END;
 $preflight$;

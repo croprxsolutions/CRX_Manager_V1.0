@@ -1,4 +1,4 @@
-// Plain-English wording for Split stock refusals (split_product_stock, 20270413200000).
+// Plain-English wording for Split stock refusals (split_product_stock, 20270416060000).
 const MESSAGES: Record<string, string> = {
   AUTH_REQUIRED: 'Your sign-in has ended. Sign in again, then retry.',
   STOCK_SPLIT_ROLE_REQUIRED: 'Only admins and Office can split stock.',

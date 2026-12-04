@@ -155,7 +155,8 @@ function errorMessage(error: unknown): string {
 }
 
 function normalizedEpaKey(value: string | null): string | null {
-  const normalized = value?.replace(/\s/g, '').toUpperCase() ?? '';
+  // ASCII whitespace only: a non-ASCII space the database may not strip counts as a real change (clears the signal word).
+  const normalized = value?.replace(/[ \t\n\r\f\v]/g, '').toUpperCase() ?? '';
   return normalized || null;
 }
 
@@ -942,6 +943,9 @@ export default function LabelDataQuality() {
       }
       checkMutationResult(mutation, 'update_product_epa_registration');
       saved = true;
+      // An older product read still in flight must not overwrite this confirmed save.
+      productsRequestRef.current += 1;
+      setProductsLoading(false);
 
       const activity = epaRegistrationActivity(
         row,

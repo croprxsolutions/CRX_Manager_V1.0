@@ -105,3 +105,9 @@ The unconditional clear itself was judged sound. The remaining HIGH findings clu
 - Fixed: one helper matches id, `is_active` and the exact stored EPA (`.is(null)` for SQL NULL) for the EPA save and both signal-word applies; correction activity logs the raw stored value.
 - Fixed: tests assert the update's own filters; new tests for padded same-number cleanup, a zero-row cleanup, and a check refused during a save (each fails when its fix is reverted).
 - Deferred (known-issues): whitespace-only stored EPAs never appear on this screen (pre-existing); the database normalisation of non-ASCII spaces; the proof script mirrors the page's request rather than calling it.
+
+## Part 1 Terra settlement (0 BLOCKER / 0 HIGH)
+
+- Fixed (MED): a confirmed save now takes ownership over any older product read still in flight, so a late read cannot show the old EPA.
+- Fixed (MED): the page's EPA key strips ASCII whitespace only, so a stored non-ASCII space (e.g. a non-breaking space) counts as a real change and clears the signal word instead of being treated as a spelling cleanup; a test fails if `\s` is restored.
+- Test stability: the page tests mock the page-wide EPA lookup throttle (as `epaLookupClient.test.ts` does) so earlier lookups cannot delay a later Verify.

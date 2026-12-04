@@ -237,6 +237,11 @@ vi.mock('../lib/db', () => {
   };
 });
 
+// The real throttle is page-wide state: lookups from earlier tests would delay later Verify clicks past waitFor.
+vi.mock('../lib/epaRequestThrottle', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/epaRequestThrottle')>()),
+  waitForEpaRequestSlot: async () => true,
+}));
 vi.mock('../components/ui/Toast', () => ({
   useToast: () => ({ toast: H.toast }),
 }));
@@ -505,6 +510,21 @@ describe('LabelDataQuality', () => {
     expect(H.updateFilters.at(-1)).toContainEqual({ kind: 'eq', column: 'epa_registration', value: ' 100-885 ' });
     expect(H.products[0]).toMatchObject({ epa_registration: '100-885', signal_word: 'Warning' });
     expect(H.logActivity).toHaveBeenCalledWith(expect.objectContaining({ event: 'product_epa_registration_spelling_cleanup' }));
+  });
+
+  it('treats a stored non-breaking space as a real change that clears the signal word', async () => {
+    setProductBaseline('100-885 ', 'Warning');
+    H.invoke.mockResolvedValue({ data: verifiedLookup({ eparegno: '100-885' }), error: null });
+    render(
+      <MemoryRouter initialEntries={['/label-data-quality']}>
+        <LabelDataQuality />
+      </MemoryRouter>,
+    );
+    await verifyCorrection('Callisto Herbicide', '100-885');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('verified EPA registration 100-885')));
+    expect(H.update).toHaveBeenCalledWith({ epa_registration: '100-885', signal_word: null });
   });
 
   it('treats a spelling cleanup that matches no row as stale and writes nothing', async () => {

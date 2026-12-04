@@ -466,8 +466,16 @@ export default function TeamBoard() {
         linked_entity_id: linkedEntityId || null,
       };
       if (editingNote) {
-        if (!await updateTeamNote(editingNote, fields)) {
-          toast('error', 'Someone else changed this task while you were editing. Your edits are still in this form and were not saved. Copy them, close the form, and reopen the task to see the latest.');
+        const outcome = await updateTeamNote(editingNote, fields);
+        if (outcome === 'conflict') {
+          toast('error', 'This task changed since you opened this form, so this save wrote nothing. Your edits are still here: copy them, close the form, and reopen the task to see the latest.');
+          fetchNotes();
+          return;
+        }
+        if (outcome === 'gone') {
+          toast('error', 'This task was deleted by someone else. Refreshing the board.');
+          setModalOpen(false);
+          resetForm();
           fetchNotes();
           return;
         }

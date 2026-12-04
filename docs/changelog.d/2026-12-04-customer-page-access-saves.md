@@ -1,11 +1,13 @@
-## 2026-12-04 - Enforce Customers Page Access on saves
+## 2026-12-04 - Enforce Customers Page Access and enable Office saves
 
-#2976: the database now checks Settings > Page Access on customer creation and edits. An active admin can still save. An active sales rep needs Customers enabled, including when retrying an earlier save. Existing role, self-assignment and read rules still apply.
+#2976: the database checks Settings > Page Access on customer creation and edits. Active admins can still save. Active sales reps and Office staff need Customers enabled, including when retrying an earlier save. Sales reps still self-assign on create.
 
-Address and contact writers are confined to Customer screens, so their existing write policies also check Customers access. Call Lists reads contacts and saves interactions separately. Contact deletes still have no policy. The app has no direct address-table write rights (only `save_customer` writes addresses), so the address policy gates are backup protection: the proof shows the save-function refusal and the postflight checks the address policy text, but no direct address write can reach those policies today.
+#2971: Office can add and edit customers and manage contacts from the existing screens. New Office customers start unassigned. Only an admin can set the sales rep, change the default commission split, price tier or credit limit. Direct prepay edits are refused for Office. The approved payment and prepay functions retain their authorization.
 
-The shared error formatter now turns every Page Access refusal (`PAGE_ACCESS_DENIED: <page>`) into a readable message; a Customers save refusal says nothing was saved. Direct updates that affect zero rows already show the existing permissions message.
+Customer updates and contact and address writes check Customers access. Address policies provide backup protection because the app writes addresses through `save_customer`. Contact promotion and sync use the same caller permissions. Reads, cost access, other page gates and delete policies retain their existing rules.
 
-Migration `20270417005000_page_access_customers` (not applied live). Proof: `node scripts/smoke/prove-page-access-customers-real-schema.mjs` replays the full migration chain in a disposable database and passes before/after checks for denied reps, allowed reps, admins, Office, applicators and a retried save after access is revoked.
+The shared error formatter explains Customers access refusals and tells Office staff to ask an admin for a sales rep assignment.
 
-Not covered (follow-up): customer documents and customer facts on the Customer screen still save for a rep with Customers hidden; #2976 named the customer record, its save function and direct update rules only.
+Migration `20270417005000_page_access_customers` is an unapplied candidate. Run `node scripts/smoke/prove-page-access-customers-real-schema.mjs` to check Office and the other roles before and after the migration in disposable PostgreSQL. The full proof for this revision is pending.
+
+Customer documents and facts remain a separate follow-up.

@@ -1,17 +1,20 @@
 -- =============================================================================
--- #2976 / KI-119: Customers Page Access on saves
+-- #2976 / KI-119 and #2971: Customers Page Access and Office customer saves
 --
 -- WHY: Settings > Page Access governs Customers saves at the database boundary.
+-- Mason approved Office customer creation and editing on 2026-12-04.
 -- WHAT: Enforce Customers access after the original actor and role checks and
--- before the retry lookup. Apply the same check to existing direct write
--- policies. Address/contact writers are confined to Customer screens. Call Lists
+-- before the retry lookup. Office creates unassigned customers through save_customer
+-- and gets rep-limited edits through the RPC and direct writes. Apply the page
+-- check to the existing direct write policies. Address/contact writers are confined to Customer screens. Call Lists
 -- reads contacts and writes interactions, so it keeps its existing access.
 -- Address write grants stay as they were. Contacts have no DELETE policy.
--- Read policies, role tests, rep self-assignment, and other RPCs are preserved.
+-- Read policies, rep self-assignment, other page gates and Office billing are preserved.
 -- The boolean helper reads only the caller's own active profile. Its definer
 -- context keeps the authorization result independent of caller profile RLS.
--- ROLLBACK: New forward migration restoring the two pinned function definitions
--- and the prior write policy expressions, then dropping caller_page_allowed(text).
+-- ROLLBACK: New forward migration restoring the three pinned function definitions,
+-- the prior page helper comment and write policies, then dropping caller_page_allowed(text).
+-- Customers created while Office access was enabled remain unassigned until assigned by an admin.
 -- =============================================================================
 
 DO $preflight$
@@ -25,6 +28,11 @@ BEGIN
       WHERE p.oid = to_regprocedure('public.save_customer(uuid,jsonb,jsonb,uuid,text)'))
      IS DISTINCT FROM 'f5e2dd7d6d038c7d49e55c9c0d05b30b' THEN
     RAISE EXCEPTION 'PREFLIGHT_SAVE_CUSTOMER_DRIFT: expected the 20261013220000 body';
+  END IF;
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
+      WHERE p.oid = to_regprocedure('public.guard_customer_rep_edit_20261013()'))
+     IS DISTINCT FROM '67f7df38fed4788191db38a4de30575c' THEN
+    RAISE EXCEPTION 'PREFLIGHT_CUSTOMER_REP_GUARD_DRIFT: expected the 20261111100000 body';
   END IF;
 END;
 $preflight$;
@@ -48,17 +56,15 @@ BEGIN
   IF v_role = 'admin' THEN
     RETURN;
   END IF;
-  -- These calls allow admins and sales reps only. For 'customers' this also refuses Office, which src/appPages.tsx
-  -- shows the Customers page: harmless while save_customer refuses Office first (INSUFFICIENT_ROLE). If #2971 lets
-  -- Office save customers, widen this rule in the same change.
-  IF v_role IS DISTINCT FROM 'sales_rep' OR p_page = ANY (COALESCE(v_denied, ARRAY[]::text[])) THEN
+  IF (v_role IS DISTINCT FROM 'sales_rep' AND NOT (p_page = 'customers' AND v_role IS NOT DISTINCT FROM 'office'))
+     OR p_page = ANY (COALESCE(v_denied, ARRAY[]::text[])) THEN
     RAISE EXCEPTION 'PAGE_ACCESS_DENIED: %', p_page USING ERRCODE = '42501';
   END IF;
 END;
 $function$;
 
 COMMENT ON FUNCTION public._require_page_access(text) IS
-  'KI-119: raises PAGE_ACCESS_DENIED unless the active caller is an admin, or a sales rep without p_page in profiles.denied_pages. Pages: reports, sales-reports, inventory, customers. Reveals only the caller''s own access.';
+  'KI-119: allows active admins, and active sales reps without p_page in profiles.denied_pages. Office follows the same denied-page check for customers only. Pages: reports, sales-reports, inventory, customers.';
 
 CREATE FUNCTION public.caller_page_allowed(p_page text)
 RETURNS boolean
@@ -88,22 +94,93 @@ ALTER POLICY customers_insert ON public.customers
     AND (SELECT public.caller_page_allowed('customers'))
   );
 ALTER POLICY customers_update ON public.customers
-  USING ((public.is_admin() OR public.is_sales_rep()) AND (SELECT public.caller_page_allowed('customers')))
-  WITH CHECK ((public.is_admin() OR public.is_sales_rep()) AND (SELECT public.caller_page_allowed('customers')));
+  USING ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')))
+  WITH CHECK ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')));
 
 ALTER POLICY addresses_insert ON public.customer_addresses
-  WITH CHECK ((public.is_admin() OR public.is_sales_rep()) AND (SELECT public.caller_page_allowed('customers')));
+  WITH CHECK ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')));
 ALTER POLICY addresses_update ON public.customer_addresses
-  USING ((public.is_admin() OR public.is_sales_rep()) AND (SELECT public.caller_page_allowed('customers')))
-  WITH CHECK ((public.is_admin() OR public.is_sales_rep()) AND (SELECT public.caller_page_allowed('customers')));
+  USING ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')))
+  WITH CHECK ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')));
 ALTER POLICY addresses_delete ON public.customer_addresses
   USING (public.is_admin() AND (SELECT public.caller_page_allowed('customers')));
 
 ALTER POLICY customer_contacts_insert ON public.customer_contacts
-  WITH CHECK ((public.is_admin() OR public.is_sales_rep()) AND (SELECT public.caller_page_allowed('customers')));
+  WITH CHECK ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')));
 ALTER POLICY customer_contacts_update ON public.customer_contacts
-  USING ((public.is_admin() OR public.is_sales_rep()) AND (SELECT public.caller_page_allowed('customers')))
-  WITH CHECK ((public.is_admin() OR public.is_sales_rep()) AND (SELECT public.caller_page_allowed('customers')));
+  USING ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')))
+  WITH CHECK ((public.is_admin() OR public.is_sales_rep() OR public.is_office()) AND (SELECT public.caller_page_allowed('customers')));
+
+-- Keep the guard invoker so current_user still distinguishes direct edits from billing RPCs.
+CREATE OR REPLACE FUNCTION public.guard_customer_rep_edit_20261013()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY INVOKER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_default_tier integer;
+BEGIN
+  IF public.is_admin() OR NOT (public.is_sales_rep() OR public.is_office()) THEN
+    RETURN NEW;
+  END IF;
+  -- A customer a rep creates directly starts with no prepay balance (prepayments add it later).
+  IF TG_OP = 'INSERT' THEN
+    IF COALESCE(NEW.prepay_balance_cents, 0) <> 0 AND current_user = 'authenticated' THEN
+      RAISE EXCEPTION 'PREPAY_BALANCE_SERVER_ONLY: a prepay balance changes only through prepayments and payments';
+    END IF;
+    -- Only an admin sets a new customer's split too (Mason 2026-10-27); a rep's create carries none.
+    IF COALESCE(NEW.default_commission_split, 'null'::jsonb) <> 'null'::jsonb THEN
+      RAISE EXCEPTION 'COMMISSION_SPLIT_ADMIN_ONLY: only an admin can set a customer''s default commission split';
+    END IF;
+    -- Price tiers and credit limits are admin-only (Mason 2026-11-01): a rep's new customer starts
+    -- on the Settings Default Tier (read the way the screen reads it: 2 or 3, else 1) with no limit.
+    SELECT CASE WHEN s.setting_value IN ('2', '3') THEN s.setting_value::integer ELSE 1 END
+      INTO v_default_tier
+      FROM public.app_settings s WHERE s.setting_key = 'default_tier';
+    IF NEW.assigned_tier IS DISTINCT FROM COALESCE(v_default_tier, 1) THEN
+      RAISE EXCEPTION 'TIER_ADMIN_ONLY: only an admin can set a customer''s price tier; a new customer starts on the Settings Default Tier';
+    END IF;
+    IF COALESCE(NEW.credit_limit_cents, 0) <> 0 THEN
+      RAISE EXCEPTION 'CREDIT_LIMIT_ADMIN_ONLY: only an admin can set a customer''s credit limit';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.assigned_sales_rep IS DISTINCT FROM OLD.assigned_sales_rep THEN
+    RAISE EXCEPTION 'REP_CANNOT_REASSIGN';
+  END IF;
+  -- Only an admin changes a split, even the customer's own rep (Mason 2026-10-14, 2026-10-26).
+  -- Compared after canonical recipient stamping on both sides, so a rep re-saving a split they
+  -- did not change (with or without stamped recipient ids) is never refused.
+  -- SQL NULL and JSON null both mean "no split".
+  IF COALESCE(NEW.default_commission_split, 'null'::jsonb) IS DISTINCT FROM COALESCE(OLD.default_commission_split, 'null'::jsonb)
+     AND COALESCE(public.commission_split_with_recipient_ids(NEW.default_commission_split), 'null'::jsonb)
+         IS DISTINCT FROM COALESCE(public.commission_split_with_recipient_ids(OLD.default_commission_split), 'null'::jsonb) THEN
+    RAISE EXCEPTION 'COMMISSION_SPLIT_ADMIN_ONLY: only an admin can change a customer''s default commission split';
+  END IF;
+  -- Only an admin changes a price tier or a credit limit (Mason 2026-11-01). Re-sending the
+  -- unchanged value (the edit page always sends both) is not a change; NULL and 0 are both "no limit".
+  IF NEW.assigned_tier IS DISTINCT FROM OLD.assigned_tier THEN
+    RAISE EXCEPTION 'TIER_ADMIN_ONLY: only an admin can change a customer''s price tier';
+  END IF;
+  IF COALESCE(NEW.credit_limit_cents, 0) IS DISTINCT FROM COALESCE(OLD.credit_limit_cents, 0) THEN
+    RAISE EXCEPTION 'CREDIT_LIMIT_ADMIN_ONLY: only an admin can change a customer''s credit limit';
+  END IF;
+  -- M8 already lets Office read every invoice. The existing definer read is still needed for reps.
+  IF OLD.is_active IS TRUE AND NEW.is_active IS NOT TRUE
+     AND (CASE WHEN public.is_office() THEN EXISTS (
+       SELECT 1 FROM public.invoices i
+       WHERE i.customer_id = OLD.id AND i.status IN ('posted', 'overdue') AND i.deleted_at IS NULL
+     ) ELSE public._customer_has_open_invoice_20261013(OLD.id) END) THEN
+    RAISE EXCEPTION 'CUSTOMER_HAS_OPEN_INVOICES: this customer has posted or overdue invoices; resolve them before deactivating it';
+  END IF;
+  IF NEW.prepay_balance_cents IS DISTINCT FROM OLD.prepay_balance_cents
+     AND current_user = 'authenticated' THEN
+    RAISE EXCEPTION 'PREPAY_BALANCE_SERVER_ONLY: a prepay balance changes only through prepayments and payments';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
 
 -- CREATE OR REPLACE preserves the existing ownership and execute grants.
 CREATE OR REPLACE FUNCTION public.save_customer(p_customer_id uuid, p_customer_payload jsonb, p_addresses jsonb, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
@@ -139,7 +216,7 @@ BEGIN
   FROM profiles
   WHERE id = v_actor
     AND is_active = true
-    AND role IN ('admin', 'sales_rep');
+    AND role IN ('admin', 'sales_rep', 'office');
   IF v_actor_role IS NULL THEN
     RAISE EXCEPTION 'INSUFFICIENT_ROLE';
   END IF;
@@ -155,7 +232,12 @@ BEGIN
   -- Ownership gates run BEFORE the idempotency early-return (Codex P2, 2026-07-17):
   -- check_idempotency is not actor/customer-scoped, so a cached result must never
   -- be released to an actor the gates below would reject.
-  IF v_actor_role <> 'admin' THEN
+  IF v_actor_role = 'office' AND v_is_new THEN
+    -- The existing screens send the Office caller's ID. Store no assignment for that request.
+    IF NULLIF((p_customer_payload->>'assigned_sales_rep')::uuid, v_actor) IS NOT NULL THEN
+      RAISE EXCEPTION 'OFFICE_CANNOT_ASSIGN_REP';
+    END IF;
+  ELSIF v_actor_role <> 'admin' THEN
     IF v_is_new THEN
       -- Mirrors customers_insert WITH CHECK: a sales rep may only create
       -- customers assigned to themselves; NULL/absent is rejected too.
@@ -169,8 +251,8 @@ BEGIN
       -- back, so it is compared with the STORED value (an absent key leaves the
       -- column untouched). FOR UPDATE holds the row lock through the
       -- customer/address DML so a concurrent reassignment can't slip between
-      -- this check and the UPDATE. The commission split rule (admin or the
-      -- customer's own rep) is enforced by customers_guard_rep_edit_20261013.
+      -- this check and the UPDATE. The admin-only field rules are enforced by
+      -- customers_guard_rep_edit_20261013 for reps and Office alike.
       -- A page loaded before the row changed is left to the CUSTOMER_STALE_WRITE
       -- check below (reload dialog) instead of reading as a reassignment.
       SELECT assigned_sales_rep, row_version
@@ -247,7 +329,7 @@ BEGIN
       NULLIF(p_customer_payload->>'email', ''),
       NULLIF(p_customer_payload->>'billing_address', ''),
       COALESCE((p_customer_payload->>'assigned_tier')::integer, 1),
-      (p_customer_payload->>'assigned_sales_rep')::uuid,
+      CASE WHEN v_actor_role = 'office' THEN NULL ELSE (p_customer_payload->>'assigned_sales_rep')::uuid END,
       (p_customer_payload->>'total_acres')::numeric,
       (p_customer_payload->>'corn_acres')::numeric,
       (p_customer_payload->>'soybean_acres')::numeric,
@@ -394,16 +476,20 @@ DECLARE
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
       WHERE p.oid = 'public._require_page_access(text)'::regprocedure)
-     IS DISTINCT FROM '4b42fb7f542c2dc5ba2c099652023ad7'
+     IS DISTINCT FROM 'c9c220391c5ec19b9fe1fd31de86dd42'
     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
         WHERE p.oid = 'public.save_customer(uuid,jsonb,jsonb,uuid,text)'::regprocedure)
-       IS DISTINCT FROM '1eb89011818109fb6b32ad231c2bbc9b' THEN
+       IS DISTINCT FROM '154a6a3786138a85b80b863894e0f3f9'
+    OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
+        WHERE p.oid = 'public.guard_customer_rep_edit_20261013()'::regprocedure)
+       IS DISTINCT FROM 'e5c1cd5397ea19c81e619bc2922070d9' THEN
     RAISE EXCEPTION 'POSTFLIGHT_CUSTOMER_PAGE_FUNCTION_DRIFT';
   END IF;
 
   IF NOT EXISTS (
     SELECT 1 FROM pg_proc p
      WHERE p.oid = v_helper AND p.prosecdef AND p.provolatile = 's'
+       AND md5(replace(p.prosrc, chr(13), '')) = '3fd9431dda048f550b9f15a6ff18e151'
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
        AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')
@@ -411,29 +497,47 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'POSTFLIGHT_CUSTOMER_PAGE_HELPER_SECURITY';
   END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_proc p JOIN pg_trigger t ON t.tgfoid = p.oid
+     WHERE p.oid = 'public.guard_customer_rep_edit_20261013()'::regprocedure
+       AND NOT p.prosecdef AND p.proowner = 'postgres'::regrole
+       AND p.proconfig = ARRAY['search_path=public, pg_temp']
+       AND p.proacl = ARRAY['postgres=X/postgres']::aclitem[]
+       AND t.tgrelid = 'public.customers'::regclass
+       AND t.tgname = 'customers_guard_rep_edit_20261013' AND t.tgenabled = 'O'
+  ) THEN
+    RAISE EXCEPTION 'POSTFLIGHT_CUSTOMER_REP_GUARD_SECURITY';
+  END IF;
 
-  IF (SELECT count(*) FROM pg_policies
-      WHERE schemaname = 'public'
-        AND (tablename, policyname) IN (
-          ('customers', 'customers_insert'), ('customers', 'customers_update'),
-          ('customer_addresses', 'addresses_insert'), ('customer_addresses', 'addresses_update'),
-          ('customer_addresses', 'addresses_delete'),
-          ('customer_contacts', 'customer_contacts_insert'), ('customer_contacts', 'customer_contacts_update'))
-        AND (cmd = 'INSERT' OR qual LIKE '%AND ( SELECT caller_page_allowed(''customers''::text)%')
-        AND (cmd = 'DELETE' OR with_check LIKE '%AND ( SELECT caller_page_allowed(''customers''::text)%')) <> 7 THEN
+  IF (SELECT count(*)
+      FROM (VALUES
+        ('customers', 'customers_insert', 'INSERT', false),
+        ('customers', 'customers_update', 'UPDATE', true),
+        ('customers', 'customers_delete', 'DELETE', false),
+        ('customer_addresses', 'addresses_insert', 'INSERT', true),
+        ('customer_addresses', 'addresses_update', 'UPDATE', true),
+        ('customer_addresses', 'addresses_delete', 'DELETE', false),
+        ('customer_contacts', 'customer_contacts_insert', 'INSERT', true),
+        ('customer_contacts', 'customer_contacts_update', 'UPDATE', true)
+      ) AS expected(tablename, policyname, cmd, allows_office)
+      JOIN pg_policies p ON p.tablename = expected.tablename AND p.policyname = expected.policyname AND p.cmd = expected.cmd
+      WHERE p.schemaname = 'public' AND p.permissive = 'PERMISSIVE'
+        AND CASE WHEN p.cmd = 'INSERT' THEN p.qual IS NULL
+                 WHEN p.policyname = 'customers_delete' THEN p.qual = 'is_admin()'
+                 ELSE p.qual LIKE '%AND ( SELECT caller_page_allowed(''customers''::text)%'
+                      AND (p.qual LIKE '%is_office()%') = expected.allows_office END
+        AND CASE WHEN p.cmd = 'DELETE' THEN p.with_check IS NULL
+                 ELSE p.with_check LIKE '%AND ( SELECT caller_page_allowed(''customers''::text)%'
+                      AND (p.with_check LIKE '%is_office()%') = expected.allows_office END
+        AND (p.policyname <> 'customers_insert' OR p.with_check LIKE '%assigned_sales_rep = ( SELECT auth.uid()%')) <> 8 THEN
     RAISE EXCEPTION 'POSTFLIGHT_CUSTOMER_PAGE_POLICIES';
   END IF;
-  -- Permissive policies OR together: no other write policy may exist on these tables (customers_delete is admin-only).
-  IF EXISTS (
-    SELECT 1 FROM pg_policies
+  -- Permissive policies OR together, so all write policies must be accounted for above.
+  IF (SELECT count(*) FROM pg_policies
      WHERE schemaname = 'public'
        AND tablename IN ('customers', 'customer_addresses', 'customer_contacts')
        AND permissive = 'PERMISSIVE'
-       AND cmd IN ('INSERT', 'UPDATE', 'DELETE', 'ALL')
-       AND policyname NOT IN ('customers_insert', 'customers_update', 'customers_delete', 'addresses_insert',
-                              'addresses_update', 'addresses_delete', 'customer_contacts_insert',
-                              'customer_contacts_update')
-  ) THEN
+       AND cmd IN ('INSERT', 'UPDATE', 'DELETE', 'ALL')) <> 8 THEN
     RAISE EXCEPTION 'POSTFLIGHT_CUSTOMER_PAGE_EXTRA_WRITE_POLICY';
   END IF;
 END;

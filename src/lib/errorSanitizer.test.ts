@@ -446,6 +446,7 @@ describe('sanitizeError', () => {
   it('maps return-credit and customer-scope tokens to operator guidance', () => {
     expect(sanitizeError('CUSTOMER_SCOPE_DENIED')).toBe('You can only work with customers assigned to you');
     expect(sanitizeError('REP_CANNOT_REASSIGN')).toBe('Only an admin can change which sales rep a customer is assigned to');
+    expect(sanitizeError('OFFICE_CANNOT_ASSIGN_REP')).toBe('Office can create the customer without a sales rep. Ask an admin to assign a rep');
     expect(sanitizeError('PO_COST_REASON_REQUIRED: say why the cost of a received line is changing'))
       .toBe('Say why the cost of a received line is changing');
     expect(sanitizeError('PO_CANCELLED: cannot change cost on a cancelled purchase order'))

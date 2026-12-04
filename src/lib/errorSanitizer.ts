@@ -131,6 +131,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // Reps work with any customer (2026-10-13, migration 20261013220000) with these exceptions.
   [/^REP_CANNOT_REASSIGN\b/i,
    'Only an admin can change which sales rep a customer is assigned to'],
+  [/^OFFICE_CANNOT_ASSIGN_REP\b/i,
+   'Office can create the customer without a sales rep. Ask an admin to assign a rep'],
   // Mason 2026-11-25 (20270309010000): no commission payout batch is created or paid until M16 is live.
   [/^COMMISSION_PAYOUTS_OFF_UNTIL_M16\b/,
    'Nothing was created or paid. Commission payouts are switched off until commission-on-payment (M16) is live. Voiding an existing payment still works'],

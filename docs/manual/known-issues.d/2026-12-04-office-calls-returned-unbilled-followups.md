@@ -1,6 +1,6 @@
 ## 2026-12-04 — Office Log call and fully returned deliveries (#2778, #2782 audit fixes): open follow-ups
 
-**Severity:** LOW. **Area:** `20270416050000_office_calls_and_returned_unbilled.sql`, customer page, Delivery Detail. **Status:** OPEN.
+**Severity:** LOW. **Area:** `20270416150000_office_calls_and_returned_unbilled.sql`, customer page, Delivery Detail. **Status:** OPEN.
 **Owner:** Taha. **Tracked:** this PR; audit 3 Dec (#2778, #2782).
 
 - **Office still gets no Prep card on a customer page.** `get_customer_prep_card` accepts an admin or a sales rep only, so it is refused for Office (since M8). Not widened here (Mason's rule covered Log call); same family as #2927 and #2971.

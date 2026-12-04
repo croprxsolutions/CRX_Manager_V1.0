@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270416050000_office_calls_and_returned_unbilled.sql (audit 3 Dec: #2778 MED, #2782 MED).
+ * Real-schema proof for 20270416150000_office_calls_and_returned_unbilled.sql (audit 3 Dec: #2778 MED, #2782 MED).
  * Written first: on staging's schema it asserts both defects before applying the file.
  *
  * Builds the production baseline plus every post-baseline migration before the file in a network-disabled PostgreSQL
@@ -30,7 +30,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, attempt, asUser, id, USERS, ROOT, NAME, docker, psql, scalar } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270416050000_office_calls_and_returned_unbilled.sql';
+const CANDIDATE = '20270416150000_office_calls_and_returned_unbilled.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'office-calls-and-returned-unbilled-reverse.sql'));

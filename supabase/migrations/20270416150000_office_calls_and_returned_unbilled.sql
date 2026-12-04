@@ -1,5 +1,5 @@
 -- Audit 3 Dec 2026 fixes: Office can log customer calls (#2778 MED); a fully returned, never-billed delivery leaves the
--- Unbilled list (#2782 MED). Record: docs/reference/migrations.d/20270416050000_office_calls_and_returned_unbilled.md
+-- Unbilled list (#2782 MED). Record: docs/reference/migrations.d/20270416150000_office_calls_and_returned_unbilled.md
 --
 -- 1. #2778 (Mason, #25 thread, 3 Dec: "let Office log calls on a customer page. Billing staff call customers about
 --    balances, so please fix the save rather than hide the button.")
@@ -39,7 +39,7 @@
 -- function, the table lock for the policy) at READ COMMITTED, as #2832 does; one transaction only (Q-A).
 -- ROLLBACK (its own reviewed migration): scripts/smoke/office-calls-and-returned-unbilled-reverse.sql, pinned both ways.
 -- Proof: node scripts/smoke/prove-office-calls-and-returned-unbilled-real-schema.mjs
--- ORDERING: after 20270416040000 (staging's newest when written, 4 Dec) and every open PR's stamp (newest 20270416030000).
+-- ORDERING: after 20270416130000 (staging's newest, 4 Dec; restamped from 20270416050000, which #3027 took) and every open PR's stamp (newest 20270416140000, #3051).
 -- Re-creates log_customer_interaction, get_dashboard_action_items, get_month_end_unbilled and
 -- _create_invoice_for_unbilled_delivery_impl_20260718: no open PR re-creates any of them (checked 4 Dec).
 

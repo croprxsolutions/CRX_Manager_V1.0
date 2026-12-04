@@ -14,6 +14,7 @@ AS $function$
 DECLARE
   v_actor uuid;
   v_field_id uuid;
+  v_field_name text;
   v_existing jsonb;
   v_payers jsonb;
   v_today date := public._field_split_today_20270303();
@@ -46,18 +47,23 @@ BEGIN
   IF jsonb_typeof(p_field_payload) IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'FIELD_PAYLOAD_INVALID: field details must be an object' USING ERRCODE = '22023';
   END IF;
-  IF v_changed IS NOT NULL AND (jsonb_typeof(v_changed) <> 'array' OR EXISTS (
+  IF (CASE jsonb_typeof(v_changed) WHEN 'array' THEN EXISTS (
        SELECT 1 FROM jsonb_array_elements(v_changed) e
         WHERE jsonb_typeof(e) <> 'string'
            OR e #>> '{}' NOT IN ('customer_id', 'field_name', 'legal_description', 'county', 'state', 'total_acres',
                                  'fsa_farm_number', 'fsa_tract_number', 'fsa_field_number', 'crop_type', 'soil_type',
-                                 'irrigation', 'notes', 'is_active'))) THEN
+                                 'irrigation', 'notes', 'is_active'))
+     ELSE v_changed IS NOT NULL END) THEN
     RAISE EXCEPTION 'FIELD_PAYLOAD_INVALID: changed_columns must list field detail names' USING ERRCODE = '22023';
   END IF;
   v_all := v_changed IS NULL OR p_field_id IS NULL; -- a create always writes every detail
   -- The owner after this save: the sent one when it is written, else the saved one.
-  v_owner := CASE WHEN v_all OR v_changed ? 'customer_id' THEN (p_field_payload->>'customer_id')::uuid
-                  ELSE (SELECT f.customer_id FROM public.fields f WHERE f.id = p_field_id) END;
+  IF v_all OR v_changed ? 'customer_id' THEN
+    v_owner := (p_field_payload->>'customer_id')::uuid;
+  ELSE
+    SELECT f.customer_id, f.field_name INTO v_owner, v_field_name FROM public.fields f WHERE f.id = p_field_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_NOT_FOUND'; END IF;
+  END IF;
 
   -- NULL = field details only: the split and notes are left as they are (the new Field Setup screen saves them
   -- through set_field_billing_split). A list is the whole split, as the old screen sends it.
@@ -157,7 +163,10 @@ BEGIN
       COALESCE((p_field_payload->>'irrigation')::boolean, false),
       p_field_payload->>'notes',
       COALESCE((p_field_payload->>'is_active')::boolean, true)
-    RETURNING id INTO v_field_id;
+    RETURNING id, field_name INTO v_field_id, v_field_name;
+  ELSIF v_changed = '[]'::jsonb THEN
+    -- No detail edit: leave the row, including its update timestamp, alone.
+    v_field_id := p_field_id;
   ELSE
     -- An unchanged detail keeps the value saved now (another user's change stays), not the one the screen loaded.
     UPDATE fields f SET
@@ -175,7 +184,8 @@ BEGIN
       irrigation = CASE WHEN v_all OR v_changed ? 'irrigation' THEN COALESCE((p_field_payload->>'irrigation')::boolean, false) ELSE f.irrigation END,
       notes = CASE WHEN v_all OR v_changed ? 'notes' THEN p_field_payload->>'notes' ELSE f.notes END,
       is_active = CASE WHEN v_all OR v_changed ? 'is_active' THEN COALESCE((p_field_payload->>'is_active')::boolean, true) ELSE f.is_active END
-    WHERE f.id = p_field_id;
+    WHERE f.id = p_field_id
+    RETURNING f.field_name INTO v_field_name;
     -- KI-31: an id that matches no field is an error, not a silent success.
     IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_NOT_FOUND'; END IF;
     v_field_id := p_field_id;
@@ -212,7 +222,7 @@ BEGIN
   INSERT INTO activity_feed (
     event_type, description, performed_by, related_entity_type, related_entity_id
   ) VALUES (
-    'field_saved', 'Field saved: ' || (p_field_payload->>'field_name'),
+    'field_saved', 'Field saved: ' || v_field_name,
     v_actor, 'field', v_field_id
   );
 

@@ -338,6 +338,9 @@ function FieldSetupPage() {
   const initialLoadDone = useRef(false);
   // initialLoadDone's timer can fire before the effect below sees a read, and a read is not an edit.
   const loadedFieldRef = useRef<typeof field | null>(null);
+  const currentFieldRef = useRef(field);
+  // A later acreage or split failure can defer the refresh until the retry succeeds.
+  const needsFieldReloadRef = useRef(false);
   const loadedSplitsRef = useRef<typeof billingSplits | null>(null);
   const skipUnsavedPromptRef = useRef(false);
   // Set by a save that synced acres: what that save sent (null for a new field, which reloads after create).
@@ -362,6 +365,7 @@ function FieldSetupPage() {
   }, [postSaveNavTarget, isDirty, navigate]);
 
   useEffect(() => {
+    currentFieldRef.current = field;
     if (!initialLoadDone.current) return;
     const sent = adoptSavedBaselineRef.current;
     if (sent !== false) {
@@ -399,7 +403,10 @@ function FieldSetupPage() {
   const partEditsRef = useRef(0); // counts drawn-part edits, so a re-read after a save never overwrites one made meanwhile
   // Returns true when the page shows this field's saved state. afterSave: the save already went through, so a failed
   // read says that instead of "Failed to load field" (one message, not a success plus a load error).
-  const fetchField = useCallback(async (afterSave = false): Promise<boolean> => {
+  const fetchField = useCallback(async (
+    afterSave = false,
+    draftAtSave?: { field: Partial<Field>; partEdits: number },
+  ): Promise<boolean> => {
     if (!id) return false;
     const seq = ++fieldLoadSeqRef.current;
     const superseded = () => seq !== fieldLoadSeqRef.current;
@@ -424,16 +431,6 @@ function FieldSetupPage() {
       return false;
     }
     if (data) {
-      const { customer: _customer, ...fieldRow } = data;
-      loadedFieldRef.current = fieldRow as Partial<Field>;
-      setField(loadedFieldRef.current);
-      loadedOverrideRef.current = (fieldRow as Partial<Field>).override_acres ?? null;
-      loadedHadBoundaryRef.current = (fieldRow as Partial<Field>).measured_acres != null; // A1 backfilled measured for every boundaried field
-      setHasSavedBoundary(loadedHadBoundaryRef.current);
-
-      const cust = data.customer as { farm_name: string } | null;
-      setOwnerName(cust?.farm_name || '');
-
       // Fetch GeoJSON for map display
       let loadedBoundary: Feature<Polygon | MultiPolygon> | null = null;
       const { data: geoData, error: geoError } = await supabase.rpc('get_field_geojson', { p_field_id: id });
@@ -447,16 +444,48 @@ function FieldSetupPage() {
         return false;
       }
       const geoRows = assertRpcResult<Array<{ boundary_geojson?: string; centroid_geojson?: string }>>(geoData, 'get_field_geojson');
-      setInitialBounds(null);
-      if (geoRows && geoRows.length > 0) {
+
+      const { data: polyData, error: polyError } = await supabase.rpc('get_field_polygons', { p_field_id: id });
+      if (superseded()) return false;
+
+      // Split history and payer notes (FP-1 tables). A form shown without the saved split could save over it.
+      let splitData: Awaited<ReturnType<typeof loadFieldSplit>>;
+      try {
+        const day = localToday();
+        setToday(day);
+        splitData = await loadFieldSplit(id, day);
+      } catch (splitError) {
+        if (superseded()) return false;
+        Sentry.captureException(toSentryError(splitError), { tags: { source: 'fetch', action: 'load_field_split_versions' } });
+        toast('error', afterSave ? 'Field updated, but it could not be reloaded.' : 'Failed to load field');
+        setLoadError(true);
+        setLoading(false);
+        return false;
+      }
+      if (superseded()) return false;
+
+      const { customer, ...fieldRow } = data;
+      const savedField = fieldRow as Partial<Field>;
+      const pendingDetails = draftAtSave ? Object.entries(currentFieldRef.current).filter(([key, value]) => {
+        const detail = key as keyof Field;
+        return value !== draftAtSave.field[detail] && value !== savedField[detail];
+      }) : [];
+      const currentField = pendingDetails.length > 0 ? { ...savedField, ...Object.fromEntries(pendingDetails) } : savedField;
+      loadedFieldRef.current = savedField;
+      setField(currentField);
+      loadedOverrideRef.current = savedField.override_acres ?? null;
+      loadedHadBoundaryRef.current = savedField.measured_acres != null; // A1 backfilled measured for every boundaried field
+      setHasSavedBoundary(loadedHadBoundaryRef.current);
+      if (currentField.customer_id === savedField.customer_id) setOwnerName(customer?.farm_name ?? '');
+
+      const keepDraftBoundary = !!draftAtSave && partEditsRef.current !== draftAtSave.partEdits;
+      if (!keepDraftBoundary && geoRows && geoRows.length > 0) {
         const geo = geoRows[0];
         if (geo.boundary_geojson) {
           try {
             const parsed: unknown = JSON.parse(geo.boundary_geojson);
             if (isBoundaryGeometry(parsed)) {
               loadedBoundary = { type: 'Feature', properties: {}, geometry: parsed };
-              setBoundaryGeoJSON(loadedBoundary);
-              setInitialBounds(computeBounds([JSON.stringify(parsed)]));
             }
             if (geo.centroid_geojson) {
               const centroid = JSON.parse(geo.centroid_geojson);
@@ -479,38 +508,22 @@ function FieldSetupPage() {
 
       // Load multi-polygon data if available. Older boundaries without field_polygons are
       // converted into the same DrawnPolygon state so adding a second part is additive too.
-      const { data: polyData, error: polyError } = await supabase.rpc('get_field_polygons', { p_field_id: id });
-      if (superseded()) return false;
-      let loadedPolygons: DrawnPolygon[] = [];
-      if (!polyError && polyData) {
-        const polyRows = assertRpcResult<SavedPartRow[]>(polyData, 'get_field_polygons');
-        loadedPolygons = savedPartsToDrawn(polyRows);
+      if (!keepDraftBoundary) {
+        setBoundaryGeoJSON(loadedBoundary);
+        setInitialBounds(loadedBoundary ? computeBounds([JSON.stringify(loadedBoundary.geometry)]) : null);
+        const loadedPolygons = !polyError && polyData
+          ? savedPartsToDrawn(assertRpcResult<SavedPartRow[]>(polyData, 'get_field_polygons')) : [];
+        setDrawnPolygons(loadedPolygons.length === 0 && loadedBoundary
+          ? boundaryPartsFromGeometry(loadedBoundary.geometry, id) : loadedPolygons);
       }
-      if (loadedPolygons.length === 0 && loadedBoundary) {
-        loadedPolygons = boundaryPartsFromGeometry(loadedBoundary.geometry, id);
-      }
-      setDrawnPolygons(loadedPolygons);
+      setGeometryDirty(keepDraftBoundary);
+      setIsDirty(keepDraftBoundary || currentField !== savedField);
 
       // Auto-expand sections with data
       if (data.fsa_farm_number || data.fsa_tract_number || data.fsa_field_number) {
         setFsaOpen(true);
       }
 
-      // Split history and payer notes (FP-1 tables). A form shown without the saved split could save over it.
-      let splitData: Awaited<ReturnType<typeof loadFieldSplit>>;
-      try {
-        const day = localToday();
-        setToday(day);
-        splitData = await loadFieldSplit(id, day);
-      } catch (splitError) {
-        if (superseded()) return false;
-        Sentry.captureException(toSentryError(splitError), { tags: { source: 'fetch', action: 'load_field_split_versions' } });
-        toast('error', afterSave ? 'Field updated, but it could not be reloaded.' : 'Failed to load field');
-        setLoadError(true);
-        setLoading(false);
-        return false;
-      }
-      if (superseded()) return false;
       if (splitData.history.length > 0) setBillingOpen(true);
       applySplitData(splitData);
     } else {
@@ -519,6 +532,7 @@ function FieldSetupPage() {
       setField(loadedFieldRef.current);
       applySplitData({ history: [], inForce: null, notes: {} });
     }
+    needsFieldReloadRef.current = false;
     setLoadError(false);
     setLoading(false);
     setTimeout(() => { initialLoadDone.current = true; }, 0);
@@ -822,6 +836,7 @@ function FieldSetupPage() {
     }
 
     setSaving(true);
+    const partEditsAtSave = partEditsRef.current;
     const saveSeq = fieldLoadSeqRef.current; // a warning found after the save must not land on another field's screen
     if ((splitChanged || notesChanges.length > 0) && !isNew && id) {
       const seq = fieldLoadSeqRef.current;
@@ -881,6 +896,7 @@ function FieldSetupPage() {
         if (detailsChanged) {
           assertRpcResult(earlierFieldId ?? data, 'save_field');
           saveFieldIdem.resetKeyFor(saveScope);
+          if (!isNew) needsFieldReloadRef.current = true;
         }
         if (earlierFieldId) {
           openEarlierSavedField(earlierFieldId, 'The first save created this field. Your later edits were not applied. The saved field is opening so you can re-enter your changes.');
@@ -922,7 +938,6 @@ function FieldSetupPage() {
           const geom = buildBoundaryGeometry(drawnPolygons.map((p) => p.polygon), boundaryGeoJSON);
           if (geom) {
             const boundaryIdemKey = saveFieldBoundaryIdem.getKey();
-            const partEditsAtSave = partEditsRef.current;
             try {
               const { data: bData, error: bErr } = await supabase.rpc('set_field_boundary', {
                 p_field_id: savedFieldId,
@@ -999,10 +1014,9 @@ function FieldSetupPage() {
           persistError = true;
           if (!isNew) await refreshSplitBaseline(savedFieldId);
         }
-        if (detailsChanged) loadedFieldRef.current = field; // saved: a retry after a later failure skips save_field
-
         const savedAcres = acresPatch;
         if (persistError) {
+          if (detailsChanged) loadedFieldRef.current = field; // a retry after a later failure skips save_field
           if (savedAcres) setField((f) => ({ ...f, ...savedAcres }));
           if (staleFound && saveSeq === fieldLoadSeqRef.current) setStaleWarning(staleFound);
           // An existing field stays dirty so the user retries. A brand-new field moves to the created
@@ -1016,18 +1030,20 @@ function FieldSetupPage() {
           return;
         }
 
-        if (splitSaved && !isNew) {
-          // Mason 2026-11-24: after a split save the page reloads fresh instead of merging the reply (it is locked meanwhile).
-          if (!(await fetchField(true))) {
+        if (!isNew && (splitSaved || needsFieldReloadRef.current)) {
+          // Use the saved details and split as the baseline, including concurrent changes to untouched columns.
+          if (!(await fetchField(true, { field, partEdits: partEditsAtSave }))) {
             setSaving(false);
             return;
           }
-        } else if (savedAcres) {
-          // the synced acres are saved, not an edit
-          adoptSavedBaselineRef.current = isNew ? null : { field, splits: billingSplits };
-          setField((f) => ({ ...f, ...savedAcres }));
+        } else {
+          if (savedAcres) {
+            // the synced acres are saved, not an edit
+            adoptSavedBaselineRef.current = isNew ? null : { field, splits: billingSplits };
+            setField((f) => ({ ...f, ...savedAcres }));
+          }
+          setIsDirty(!isNew && partEditsRef.current !== partEditsAtSave);
         }
-        setIsDirty(false);
         if (isNew) {
           toast('success', 'Field created');
           // Deferred: navigating here directly races the unsaved-changes blocker —

@@ -54,8 +54,9 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
   useIdempotencyKey: () => ({ getKey: () => 'key', resetKey: vi.fn(), getKeyFor: () => 'key', resetKeyFor: mockResetKeyFor, hasKeyFor: mockHasKey }),
 }));
 vi.mock('../components/customers/CustomerSearchPicker', () => ({
-  default: ({ onSelect }: { onSelect: (customer: { id: string; farm_name: string }) => void }) => (
+  default: ({ onSelect, selectedLabel }: { onSelect: (customer: { id: string; farm_name: string }) => void; selectedLabel?: string }) => (
     <>
+      <output aria-label="Selected owner">{selectedLabel}</output>
       <button type="button" onClick={() => onSelect({ id: 'customer-1', farm_name: 'Test Farm' })}>Pick owner</button>
       <button type="button" onClick={() => onSelect({ id: 'customer-2', farm_name: 'Other Farm' })}>Pick another owner</button>
     </>
@@ -324,7 +325,7 @@ describe('FieldSetup — a new field whose acreage step fails', () => {
   });
 });
 
-describe('FieldSetup — an attribute-only save after a boundary save (KI-31)', () => {
+describe('FieldSetup — saving an existing field', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockHasKey.mockReturnValue(false);
@@ -336,6 +337,60 @@ describe('FieldSetup — an attribute-only save after a boundary save (KI-31)', 
       if (name === 'set_field_boundary') return Promise.resolve({ data: { measured_acres: 40, billable_acres: 40 }, error: null });
       return Promise.resolve({ data: [], error: null });
     });
+  });
+
+  it('reloads the newer owner after saving only the note and clears the unsaved warning', async () => {
+    const original = { id: 'field-1', field_name: 'North 80', customer_id: 'customer-1', customer: { farm_name: 'Test Farm' }, notes: '' };
+    let fieldRow = original;
+    mockFrom.mockImplementation((table: string) => chain(table === 'fields' ? fieldRow : null));
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'save_field') {
+        fieldRow = { ...original, customer_id: 'customer-2', customer: { farm_name: 'Other Farm' }, notes: 'New note' };
+        return Promise.resolve({ data: 'field-1', error: null });
+      }
+      return Promise.resolve({ data: [], error: null });
+    });
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByLabelText('Selected owner')).toHaveTextContent('Test Farm');
+    fireEvent.change(screen.getByPlaceholderText('General notes about this field...'), { target: { value: 'New note' } });
+    await waitFor(() => expect(leaveWarningArmed()).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ customer_id: 'customer-1', changed_columns: ['notes'] });
+    expect(screen.getByLabelText('Selected owner')).toHaveTextContent('Other Farm');
+    expect(screen.getByDisplayValue('New note')).toBeInTheDocument();
+    await waitFor(() => expect(leaveWarningArmed()).toBe(false));
+  });
+
+  it('keeps a mid-save detail edit dirty against the reloaded baseline and displays the saved acreage', async () => {
+    const original = { id: 'field-1', field_name: 'North 80', customer_id: 'customer-1', total_acres: 12, notes: '' };
+    let fieldRow: typeof original & { measured_acres?: number } = original;
+    mockFrom.mockImplementation((table: string) => chain(table === 'fields' ? fieldRow : null));
+    let finishBoundary!: (value: unknown) => void;
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'save_field') return Promise.resolve({ data: 'field-1', error: null });
+      if (name === 'set_field_boundary') return new Promise((resolve) => { finishBoundary = resolve; });
+      return Promise.resolve({ data: [], error: null });
+    });
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    fireEvent.change(await screen.findByPlaceholderText('General notes about this field...'), { target: { value: 'New note' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Draw boundary' }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_field_boundary', expect.anything()));
+    fireEvent.change(screen.getByDisplayValue('Select crop...'), { target: { value: 'corn' } });
+    fieldRow = { ...original, notes: 'New note', measured_acres: 40, total_acres: 40 };
+    finishBoundary({ data: { measured_acres: 40, billable_acres: 40 }, error: null });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(screen.getByDisplayValue('Corn')).toBeInTheDocument();
+    expect(leaveWarningArmed()).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(saveFieldCalls()).toHaveLength(2));
+    expect(saveFieldCalls()[1][1].p_field_payload).toMatchObject({ crop_type: 'corn', total_acres: 40, changed_columns: ['crop_type'] });
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'set_field_boundary')).toHaveLength(1);
   });
 
   it('sends the acres the boundary save stored, not the acres loaded at the start', async () => {

@@ -58,7 +58,8 @@ async function readProfile(userId: string, retries: number): Promise<Profile | n
       .select('*')
       .eq('id', userId)
       .abortSignal(AbortSignal.timeout(8000))
-      .maybeSingle();
+      .maybeSingle()
+      .then((result) => result, (thrown: unknown) => ({ data: null, error: { message: String(thrown) } }));
     if (!error) return (data as Profile | null) ?? null;
     Sentry.captureException(new Error(error.message), { extra: { context: `Profile fetch attempt ${attempt + 1} failed` } });
     // Wait 1s before retry (doubles each attempt)
@@ -92,7 +93,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const isCurrentUser = !signedOutLocallyRef.current && activeUserIdRef.current === userId;
       if (nextProfile !== undefined) {
         // Ignore a response that finished after sign-out, a different user took
-        // over the session, or a newer read already applied.
+        // over the session, or a newer read already finished.
         if (sequence <= lastAppliedSequenceRef.current || !isCurrentUser) return false;
         lastAppliedSequenceRef.current = sequence;
         setProfile((currentProfile) =>
@@ -101,6 +102,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (nextProfile) setUserContext(nextProfile.id, nextProfile.role ?? 'unknown');
         return true;
       }
+      // A finished newer read, even a failed one, makes every older read stale.
+      lastAppliedSequenceRef.current = Math.max(lastAppliedSequenceRef.current, sequence);
       // Initial/auth-change failures must fail closed. A silent same-user refresh
       // keeps the existing profile so a brief network problem cannot erase forms.
       if (sequence === profileSequenceRef.current && !preserveExisting && isCurrentUser) setProfile(null);

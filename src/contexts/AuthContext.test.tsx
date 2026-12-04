@@ -127,7 +127,7 @@ function mockProfileQuery(result: { data: unknown; error: unknown }) {
 // ── Tests ────────────────────────────────────────────────────────────────
 
 describe('AuthContext', () => {
-  it.each([true, false])('keeps the newest successful profile when newer read succeeds: %s', async (newerSucceeds) => {
+  it.each([true, false])('ignores an older read once a newer read finishes (newer succeeds: %s)', async (newerSucceeds) => {
     const session = makeSession();
     mockGetSession.mockResolvedValue({ data: { session }, error: null });
     mockProfileQuery({ data: makeProfile(), error: null });
@@ -142,7 +142,7 @@ describe('AuthContext', () => {
     act(() => triggerAuthChange('SIGNED_IN', session));
     await act(async () => triggerAuthChange('SIGNED_IN', session));
     await act(async () => resolveOlder({ data: makeProfile({ full_name: 'Older' }), error: null }));
-    expect(result.current.profile?.full_name).toBe(newerSucceeds ? 'Newer' : 'Older');
+    expect(result.current.profile?.full_name).toBe(newerSucceeds ? 'Newer' : 'Test User');
   });
   it('Try again reports failure without changing the screen, then applies a later success', async () => {
     const session = makeSession();
@@ -165,6 +165,18 @@ describe('AuthContext', () => {
     await act(async () => { ok = await result.current.reloadProfile(); });
     expect(ok).toBe(true);
     expect(result.current.profile?.is_active).toBe(true);
+  });
+  it('treats a thrown profile query as a failed read and still ends the loader', async () => {
+    mockGetSession.mockResolvedValue({ data: { session: makeSession() }, error: null });
+    const thrown = vi.fn().mockRejectedValue(new Error('boom'));
+    mockFrom.mockReturnValue({ select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: thrown }) }) }) });
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    vi.useRealTimers();
+    expect(thrown).toHaveBeenCalledTimes(3);
+    expect(result.current.profile).toBeNull();
+    expect(result.current.loading).toBe(false);
   });
   it('falls back to local sign out when remote sign out throws', async () => {
     mockSignOut.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ error: null });

@@ -28,6 +28,10 @@
  *  15) As-of aging the day before the as-of date: not on it, no "unavailable" flag; on the entry day: on it.
  *  16) An opening credit's amount can't be edited; an unused one is deleted; a refund paid outside CRX draws from one;
  *      the balance check stays clean.
+ *  18) Customer purchase and spend reads (purchase summary, rep flags, prep card, year-end invoiced and count, call-list
+ *      prospects) are unchanged by an opening balance; year-end outstanding includes it.
+ *  19) get_customer_opening_balances: admin sees names; a rep sees an own customer only, without names; Office any; driver
+ *      refused.
  *  17) Guards: a line edit (any column, notes too), a total change, a direct insert of the type and a type change are
  *      refused; bad inputs are refused.
  *
@@ -56,7 +60,9 @@ const SALE2 = id('d2'), SALE3 = id('d3');
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const NOV = "DATE '2026-11-10'";
 const BODIES = ['public._month_close_figures_20270208(date,date)', 'public._get_bottom_line_pnl_cost_impl_20261019(date,date)',
-  'public._m9_check_records_20270225(uuid,uuid,uuid[],uuid[],uuid[],bigint)'];
+  'public._m9_check_records_20270225(uuid,uuid,uuid[],uuid[],uuid[],bigint)', 'public.get_customer_purchase_summary(uuid,text)',
+  'public.get_rep_customer_purchase_flags(text)', 'public.get_call_list_prepay_prospects(uuid,bigint)', 'public.get_customer_prep_card(uuid)',
+  'public.get_customer_year_end_summary(uuid,integer)'];
 const MONTHS = ['2026-09', '2026-10', '2026-11', '2026-12'];
 
 const sq = (s) => (s === null ? 'NULL' : `'${String(s).replaceAll("'", "''")}'`);
@@ -233,7 +239,8 @@ const CASES = [
     BEGIN UPDATE public.invoices SET invoice_type = 'misc_charge' WHERE id = (r ->> 'invoice_id')::uuid; f2 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f2 := SQLERRM; END;
     BEGIN UPDATE public.invoices SET total_amount_cents = 800000 WHERE id = (r ->> 'invoice_id')::uuid; t2 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t2 := SQLERRM; END;
     BEGIN UPDATE public.invoice_items SET notes = 'edited' WHERE invoice_id = (r ->> 'invoice_id')::uuid; t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
-    v := concat_ws('|', f0 ~ 'OPENING_BALANCE_LOCKED', f1 ~ 'OPENING_BALANCE_RECORD_ONLY', f2 ~ 'OPENING_BALANCE_TYPE_LOCKED',
+    BEGIN INSERT INTO public.prepay_credits (customer_id, original_amount_cents, balance_cents, season, source_type, created_by) VALUES ('${C.c1}', 100, 100, 2027, 'opening_balance', '${ADMIN}'); f1 := f1 || ' / NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f1 := f1 || ' / ' || SQLERRM; END;
+    v := concat_ws('|', f0 ~ 'OPENING_BALANCE_LOCKED', f1 ~ '^OPENING_BALANCE_RECORD_ONLY.* / OPENING_BALANCE_RECORD_ONLY', f2 ~ 'OPENING_BALANCE_TYPE_LOCKED',
       t2 ~ 'OPENING_BALANCE_LOCKED', t ~ 'OPENING_BALANCE_LOCKED');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 0, ${TODAY}, NULL, NULL, 'm14-c17-zero');`)} v := v || '|' || (t ~ 'INVALID_AMOUNT');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'gift', 100, ${TODAY}, NULL, NULL, 'm14-c17-kind');`)} v := v || '|' || (t ~ 'BAD_VALUE');
@@ -244,6 +251,30 @@ const CASES = [
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 100, ${TODAY}, DATE '1999-12-31', NULL, 'm14-c17-olddue');`)} v := v || '|' || (t ~ 'BAD_VALUE');
     ${refuse(`r2 := public.record_opening_balance('${id('ff')}', 'owed', 100, ${TODAY}, NULL, NULL, 'm14-c17-nocust');`)} v := v || '|' || (t ~ 'CUSTOMER_NOT_FOUND');`,
     'true|true|true|true|true|true|true|true|true|true|true|true|true'],
+  ['18 purchase and spend reads leave an opening balance out (year-end: invoiced and count)', ADMIN, `
+    ${asUser(`r2 := public.get_customer_purchase_summary('${C.c3}', NULL) - 'top_products';
+      t := (SELECT this_season_cents::text FROM public.get_rep_customer_purchase_flags(NULL) WHERE customer_id = '${C.c3}');
+      t2 := (public.get_customer_prep_card('${C.c3}') -> 'last_invoice')::text;
+      r3 := public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'financial';
+      f0 := public.get_call_list_prepay_prospects(NULL, 0)::text;`)}
+    ${ob(C.c3, 'owed', 50000, TODAY)}
+    ${asUser(`v := concat_ws('|', (public.get_customer_purchase_summary('${C.c3}', NULL) - 'top_products') = r2,
+      (SELECT this_season_cents::text FROM public.get_rep_customer_purchase_flags(NULL) WHERE customer_id = '${C.c3}') IS NOT DISTINCT FROM t,
+      (public.get_customer_prep_card('${C.c3}') -> 'last_invoice')::text IS NOT DISTINCT FROM t2,
+      (public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'financial' -> 'total_invoiced_cents') = r3 -> 'total_invoiced_cents',
+      (public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'financial' -> 'invoice_count') = r3 -> 'invoice_count',
+      (public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY})) -> 'financial' ->> 'outstanding_balance_cents')::bigint - (r3 ->> 'outstanding_balance_cents')::bigint,
+      public.get_call_list_prepay_prospects(NULL, 0)::text = f0);`)}`,
+    'true|true|true|true|true|50000|true'],
+  ['19 the Financials line read: rep own customer only, Office any, names for admins only, driver refused', ADMIN, `
+    ${ob(C.c5, 'owed', 30000, NOV)} ${ob(C.c5, 'credit', 1500, NOV)}
+    ${asUser(`f2 := (SELECT count(*) || ':' || count(entered_by_name) FROM public.get_customer_opening_balances('${C.c5}'));`)}
+    ${signIn(REP)} ${asUser(`t2 := (SELECT count(*) || ':' || count(entered_by_name) || ':' || sum(amount_cents) FROM public.get_customer_opening_balances('${C.c5}'));`)}
+    ${refuse(`PERFORM public.get_customer_opening_balances('${C.c1}');`)} f0 := t;
+    ${signIn(OFFICE)} ${asUser(`f1 := (SELECT count(*) || ':' || count(entered_by_name) FROM public.get_customer_opening_balances('${C.c5}'));`)}
+    ${signIn(DRIVER)} ${refuse(`PERFORM public.get_customer_opening_balances('${C.c5}');`)}
+    v := concat_ws('|', f2, t2, f0 ~ 'CUSTOMER_SCOPE_DENIED', f1, t ~ 'INSUFFICIENT_ROLE');`,
+    '2:2|2:0:31500|true|2:0|true'],
 ];
 
 function runCases(stage) {

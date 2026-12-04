@@ -22,7 +22,7 @@ import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import { loadClosedPeriods, openWindowText, type ClosedPeriod } from '../../lib/m9Reversals';
 import {
-  dueHelp, earlierInvoiceWarning, loadFirstInvoiceDay, openingErrors, openingRetryKey, previewText, type OpeningBalance, type OpeningErrors, type OpeningKind,
+  dueHelp, earlierInvoiceWarning, identicalEntries, loadFirstInvoiceDay, openingErrors, openingRetryKey, previewText, type OpeningBalance, type OpeningErrors, type OpeningKind,
 } from '../../lib/openingBalances';
 import { Choice, Field } from '../prepay/RefundOrReturnParts';
 import { inputClass, textareaClass } from '../prepay/formClasses';
@@ -41,11 +41,12 @@ interface Props {
 const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const monthName = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'long' });
 /** The server's plain refusals (no Sentry report): role, closed month, bad input, unknown customer. */
-const EXPECTED_REFUSAL = /INSUFFICIENT_ROLE|closed|INVALID_AMOUNT|AS_OF_IN_FUTURE|BAD_VALUE|CUSTOMER_NOT_FOUND/i;
+const CLOSED_MONTH = /falls in closed accounting period/;
+const EXPECTED_REFUSAL = /^(INSUFFICIENT_ROLE|INVALID_AMOUNT|AS_OF_IN_FUTURE|BAD_VALUE|CUSTOMER_NOT_FOUND|CUSTOMER_REQUIRED)\b|falls in closed accounting period/;
 /** "Nothing was saved. …": the banner at the top of the dialog (design B5). */
 function refusalText(error: { message?: string }, asOf: string, expected: boolean): string {
   if (!expected) return `This may or may not have saved (${sanitizeError(error)}). Press the button again to finish it with these same details, or Cancel and check the customer's opening balances first.`;
-  return /closed/i.test(error.message ?? '')
+  return CLOSED_MONTH.test(error.message ?? '')
     ? `Nothing was saved. ${monthName(asOf)} was closed on Month-End while this was open. Reopen ${monthName(asOf)} there, or record it in the next open month.`
     : `Nothing was saved. ${sanitizeError(error)}`;
 }
@@ -89,16 +90,19 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   const dueSent = kind === 'owed' && due && due !== asOf ? due : null;
   // A send whose outcome is unknown may have saved: the form stays as sent (only Record again, or Cancel) until it closes.
   const [uncertain, setUncertain] = useState(false);
+  // Same kind, amount and date as one already recorded: saved only once the admin ticks "record a second one".
+  const [secondOk, setSecondOk] = useState(false);
+  const identical = identicalEntries(existing, kind, amountCents, asOf);
 
-  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); setUncertain(false); };
+  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); setUncertain(false); setSecondOk(false); };
   // Closing after an unknown outcome reloads the financials, so a save that did land shows before anyone enters it again.
   const close = () => { if (saving) return; if (uncertain) onRecorded(); reset(); onClose(); };
 
   const record = async () => {
     setTried(true);
-    if (errorCount || amountCents === null || !asOf) return;
+    if (errorCount || amountCents === null || !asOf || (identical.length > 0 && !secondOk)) return;
     setRefused(null);
-    const sentKey = openingRetryKey({ actorId: profile?.id || '', customerId, kind, amountCents, asOf, due: dueSent, note: note.trim() });
+    const sentKey = openingRetryKey({ actorId: profile?.id || '', customerId, kind, amountCents, asOf, due: dueSent, note: note.trim(), copy: secondOk ? identical.length : 0 });
     const result = await runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('record_opening_balance', {
@@ -162,6 +166,12 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
               {latest.invoiceId && <> on <Link to={`/invoices/${latest.invoiceId}`} className="font-semibold text-inherit underline">{latest.invoiceNumber}</Link></>}.
               {' '}Add another only for a missing amount. A wrong one is fixed on its invoice.</span>
           </p>
+        )}
+        {identical.length > 0 && (
+          <label className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
+            <input type="checkbox" checked={secondOk} onChange={(e) => setSecondOk(e.target.checked)} disabled={saving || uncertain} className="mt-0.5 h-4 w-4 shrink-0 accent-crx-green" />
+            <span><b>The same opening balance is already recorded</b> ({fmt(identical[0].cents)} {kind === 'owed' ? 'owed' : 'in credit'}, as of {shortDay(identical[0].day)}). Tick to record a second, separate one.</span>
+          </label>
         )}
         <fieldset disabled={saving || uncertain} className="m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0">
         <OpeningFields kind={kind} setKind={setKind} amount={amount} setAmount={setAmount} asOf={asOf} setAsOf={setAsOf}

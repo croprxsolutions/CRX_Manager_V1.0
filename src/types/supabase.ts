@@ -20534,6 +20534,18 @@ export type Database = {
         Args: { p_customer_id: string }
         Returns: Json
       }
+      get_customer_opening_balances: {
+        Args: { p_customer_id: string }
+        Returns: {
+          amount_cents: number
+          as_of: string
+          entered_by_name: string
+          invoice_id: string
+          invoice_number: string
+          kind: string
+          prepay_credit_id: string
+        }[]
+      }
       get_customer_prep_card: { Args: { p_customer_id: string }; Returns: Json }
       get_customer_purchase_summary: {
         Args: { p_customer_id: string; p_season?: string }

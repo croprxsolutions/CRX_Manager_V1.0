@@ -9,6 +9,7 @@ BEGIN
 END;
 $guard$;
 DROP FUNCTION public.record_opening_balance(uuid, text, bigint, date, date, text, text);
+DROP FUNCTION public.get_customer_opening_balances(uuid);
 DROP TRIGGER guard_opening_balance_invoice ON public.invoices;
 DROP TRIGGER guard_opening_balance_lines ON public.invoice_items;
 DROP FUNCTION public._guard_opening_balance_invoice_20270416();
@@ -333,5 +334,529 @@ BEGIN
   IF v_code IS NOT NULL THEN
     RAISE EXCEPTION 'RECORD_NEEDS_HAND_CHECK: % (the records this touches do not agree; record it by hand)', v_code;
   END IF;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_customer_purchase_summary(p_customer_id uuid, p_season text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS
+$function$
+DECLARE
+  v_season integer := COALESCE(p_season::integer, public.current_season());
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.profiles p
+    WHERE p.id = auth.uid()
+      AND p.is_active
+      AND (
+        public.is_admin()
+        OR (
+          public.is_sales_rep()
+          AND EXISTS (
+            SELECT 1 FROM public.customers c
+            WHERE c.id = p_customer_id
+          )
+        )
+      )
+  ) THEN
+    RAISE EXCEPTION 'PURCHASE_INTELLIGENCE_ACCESS_DENIED';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'season', v_season::text,
+    'total_invoiced_cents', COALESCE((
+      SELECT SUM(i.total_amount_cents)::bigint
+      FROM public.invoices i
+      WHERE i.customer_id = p_customer_id
+        AND i.season = v_season
+        AND i.deleted_at IS NULL
+        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND i.status IN ('posted', 'paid', 'overdue')
+    ), 0),
+    'invoice_count', (
+      SELECT COUNT(*)
+      FROM public.invoices i
+      WHERE i.customer_id = p_customer_id
+        AND i.season = v_season
+        AND i.deleted_at IS NULL
+        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND i.status IN ('posted', 'paid', 'overdue')
+    ),
+    'top_products', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'product_name', ranked.product_name,
+        'total_qty', ranked.total_qty,
+        'total_revenue_cents', ranked.total_revenue_cents
+      ) ORDER BY ranked.total_revenue_cents DESC, ranked.product_name)
+      FROM (
+        SELECT
+          p.product_name AS product_name,
+          SUM(ii.quantity) AS total_qty,
+          SUM(ii.extended_cents)::bigint AS total_revenue_cents
+        FROM public.invoices i
+        JOIN public.invoice_items ii ON ii.invoice_id = i.id
+        JOIN public.products p ON p.id = ii.product_id
+        WHERE i.customer_id = p_customer_id
+          AND i.season = v_season
+          AND i.deleted_at IS NULL
+          AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+          AND i.status IN ('posted', 'paid', 'overdue')
+          -- Products only: service-fee / misc lines have no product_id and
+          -- must not rank in "top products".
+          AND ii.product_id IS NOT NULL
+        GROUP BY ii.product_id, p.product_name
+        ORDER BY SUM(ii.extended_cents) DESC, p.product_name
+        LIMIT 10
+      ) ranked
+    ), '[]'::jsonb)
+  );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_rep_customer_purchase_flags(p_season text DEFAULT NULL)
+RETURNS TABLE(
+  customer_id uuid,
+  farm_name text,
+  this_season_cents bigint,
+  last_season_cents bigint,
+  lapsed boolean
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS
+$$
+DECLARE
+  v_season integer := COALESCE(p_season::integer, public.current_season());
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = auth.uid() AND p.is_active
+      AND (public.is_admin() OR public.is_sales_rep())
+  ) THEN
+    RAISE EXCEPTION 'PURCHASE_INTELLIGENCE_ACCESS_DENIED';
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    c.id,
+    c.farm_name,
+    COALESCE(SUM(i.total_amount_cents) FILTER (
+      WHERE i.season = v_season AND i.deleted_at IS NULL
+        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND i.status IN ('posted', 'paid', 'overdue')
+    ), 0)::bigint,
+    COALESCE(SUM(i.total_amount_cents) FILTER (
+      WHERE i.season = v_season - 1 AND i.deleted_at IS NULL
+        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND i.status IN ('posted', 'paid', 'overdue')
+    ), 0)::bigint,
+    COALESCE(SUM(i.total_amount_cents) FILTER (
+      WHERE i.season = v_season - 1 AND i.deleted_at IS NULL
+        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND i.status IN ('posted', 'paid', 'overdue')
+    ), 0) > 0
+    AND COALESCE(SUM(i.total_amount_cents) FILTER (
+      WHERE i.season = v_season AND i.deleted_at IS NULL
+        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND i.status IN ('posted', 'paid', 'overdue')
+    ), 0) = 0
+  FROM public.customers c
+  LEFT JOIN public.invoices i ON i.customer_id = c.id
+  WHERE public.is_admin() OR c.assigned_sales_rep = auth.uid()
+  GROUP BY c.id, c.farm_name;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.get_call_list_prepay_prospects(
+  p_rep_id uuid DEFAULT NULL,
+  p_min_prior_spend_cents bigint DEFAULT 100000
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS
+$$
+DECLARE
+  v_season integer := public.current_season();
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.profiles p
+    WHERE p.id = auth.uid()
+      AND p.is_active
+      AND (public.is_admin() OR public.is_sales_rep())
+  ) OR (
+    public.is_sales_rep()
+    AND p_rep_id IS NOT NULL
+    AND p_rep_id <> auth.uid()
+  ) THEN
+    RAISE EXCEPTION 'CALL_LIST_ACCESS_DENIED';
+  END IF;
+
+  RETURN (
+    WITH prior_spend AS (
+      SELECT i.customer_id, SUM(i.total_amount_cents)::bigint AS prior_season_spend_cents
+      FROM public.invoices i
+      WHERE i.season = v_season - 1
+        AND i.deleted_at IS NULL
+        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND i.status IN ('posted', 'paid', 'overdue')
+      GROUP BY i.customer_id
+    ),
+    current_prepay AS (
+      SELECT pc.customer_id, SUM(pc.balance_cents)::bigint AS current_season_prepay_cents
+      FROM public.prepay_credits pc
+      WHERE pc.season = v_season
+        AND pc.balance_cents > 0
+      GROUP BY pc.customer_id
+    )
+    SELECT jsonb_build_object(
+      'success', true,
+      -- Every matching row, before the 200-row cut, so the screen can say "200 of N".
+      'total_count', COALESCE(MAX(rows.total_count), 0),
+      'rows', COALESCE(jsonb_agg(jsonb_build_object(
+        'customer_id', rows.customer_id,
+        'farm_name', rows.farm_name,
+        'assigned_sales_rep', rows.assigned_sales_rep,
+        'primary_contact_name', rows.primary_contact_name,
+        'phone_display', rows.phone_display,
+        'phone_e164', rows.phone_e164,
+        'last_interaction_at', rows.last_interaction_at,
+        'prior_season_spend_cents', rows.prior_season_spend_cents,
+        'current_season_prepay_cents', rows.current_season_prepay_cents
+      ) ORDER BY rows.prior_season_spend_cents DESC, rows.farm_name, rows.customer_id), '[]'::jsonb)
+    )
+    FROM (
+      SELECT
+        count(*) OVER () AS total_count,
+        c.id AS customer_id,
+        c.farm_name,
+        c.assigned_sales_rep,
+        contact.name AS primary_contact_name,
+        contact.phone_display,
+        contact.phone_e164,
+        interaction.last_interaction_at,
+        ps.prior_season_spend_cents,
+        COALESCE(cp.current_season_prepay_cents, 0)::bigint AS current_season_prepay_cents
+      FROM public.customers c
+      JOIN prior_spend ps ON ps.customer_id = c.id
+      LEFT JOIN current_prepay cp ON cp.customer_id = c.id
+      LEFT JOIN LATERAL (
+        SELECT cc.name, cc.phone_display, cc.phone_e164
+        FROM public.customer_contacts cc
+        WHERE cc.customer_id = c.id
+          AND cc.is_primary
+        LIMIT 1
+      ) contact ON true
+      LEFT JOIN LATERAL (
+        SELECT MAX(ci.occurred_at) AS last_interaction_at
+        FROM public.customer_interactions ci
+        WHERE ci.customer_id = c.id
+      ) interaction ON true
+      WHERE c.is_active
+        AND ps.prior_season_spend_cents >= p_min_prior_spend_cents
+        AND COALESCE(cp.current_season_prepay_cents, 0) = 0
+        AND (
+          (public.is_admin() AND (p_rep_id IS NULL OR c.assigned_sales_rep = p_rep_id))
+          OR (public.is_sales_rep() AND c.assigned_sales_rep = auth.uid())
+        )
+      ORDER BY ps.prior_season_spend_cents DESC, c.farm_name, c.id
+      LIMIT 200
+    ) rows
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.get_customer_prep_card(p_customer_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS
+$function$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = auth.uid() AND p.is_active
+      AND (public.is_admin() OR (public.is_sales_rep() AND EXISTS (
+        SELECT 1 FROM public.customers c
+        WHERE c.id = p_customer_id
+      )))
+  ) THEN
+    RAISE EXCEPTION 'PURCHASE_INTELLIGENCE_ACCESS_DENIED';
+  END IF;
+
+  RETURN (
+    SELECT jsonb_build_object(
+      'customer_id', c.id,
+      'farm_name', c.farm_name,
+      'contacts', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'id', cc.id, 'name', cc.name, 'role', cc.role,
+          'phone_display', cc.phone_display, 'phone_e164', cc.phone_e164,
+          'preferred_contact_method', cc.preferred_contact_method
+        ) ORDER BY cc.is_primary DESC, cc.name)
+        FROM public.customer_contacts cc
+        WHERE cc.customer_id = c.id AND (cc.is_primary OR cc.is_active)
+      ), '[]'::jsonb),
+      'balance_credit', jsonb_build_object(
+        'credit_limit_cents', COALESCE(c.credit_limit_cents, 0),
+        'prepay_balance_cents', COALESCE(c.prepay_balance_cents, 0),
+        'open_ar_cents', COALESCE((
+          SELECT SUM(i.balance_cents)::bigint FROM public.invoices i
+          WHERE i.customer_id = c.id AND i.deleted_at IS NULL
+            AND i.status IN ('posted', 'overdue')
+        ), 0)
+      ),
+      'last_invoice', (
+        SELECT jsonb_build_object('date', i.invoice_date, 'total_cents', i.total_amount_cents)
+        FROM public.invoices i
+        WHERE i.customer_id = c.id AND i.deleted_at IS NULL
+          AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+          AND i.status IN ('posted', 'paid', 'overdue')
+        ORDER BY i.invoice_date DESC, i.created_at DESC LIMIT 1
+      ),
+      'last_interaction', (
+        SELECT jsonb_build_object(
+          'occurred_at', ci.occurred_at, 'type', ci.interaction_type,
+          'outcome', ci.outcome, 'summary', ci.summary, 'contact_name', cc.name
+        )
+        FROM public.customer_interactions ci
+        LEFT JOIN public.customer_contacts cc ON cc.id = ci.contact_id
+        WHERE ci.customer_id = c.id
+        ORDER BY ci.occurred_at DESC LIMIT 1
+      ),
+      'open_follow_ups_count', (
+        SELECT COUNT(*) FROM public.team_notes tn
+        WHERE tn.linked_entity_type = 'customer' AND tn.linked_entity_id = c.id
+          AND tn.note_type = 'todo' AND NOT tn.is_completed AND tn.deleted_at IS NULL
+      ),
+      -- Open workflow counts (Sol amendment 8): what is in flight right now.
+      'open_workflow_counts', jsonb_build_object(
+        'quotes', (
+          SELECT COUNT(*) FROM public.quotes q
+          WHERE q.customer_id = c.id AND q.deleted_at IS NULL
+            AND q.status IN ('draft', 'sent', 'revised')
+        ),
+        'orders', (
+          SELECT COUNT(*) FROM public.orders o
+          WHERE o.customer_id = c.id AND o.deleted_at IS NULL
+            AND o.status IN ('confirmed', 'partially_fulfilled')
+        ),
+        'deliveries', (
+          SELECT COUNT(*) FROM public.deliveries d
+          WHERE d.customer_id = c.id AND d.deleted_at IS NULL
+            AND d.status IN ('scheduled', 'in_progress')
+        )
+      ),
+      'top_verified_facts', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'category', facts.category, 'fact_key', facts.fact_key,
+          'value_text', facts.value_text, 'value_json', facts.value_json
+        ) ORDER BY facts.reviewed_at DESC)
+        FROM (
+          SELECT cf.category, cf.fact_key, cf.value_text, cf.value_json, cf.reviewed_at
+          FROM public.customer_facts cf
+          WHERE cf.customer_id = c.id AND cf.status = 'verified'
+            AND cf.superseded_at IS NULL AND (cf.expires_at IS NULL OR cf.expires_at > now())
+          ORDER BY cf.reviewed_at DESC LIMIT 6
+        ) facts
+      ), '[]'::jsonb),
+      -- ONLY addition vs the live 20260716182318 body: top products ranked by
+      -- QUANTITY. Grouped per (product, unit) so a sum NEVER mixes units: a
+      -- product invoiced in two units appears as two separate lines, each
+      -- labeled with its own unit ("unit" is NULL when the invoice lines carry
+      -- none -- the UI renders the quantity bare in that case). Units still
+      -- differ ACROSS products (gal vs lb vs AC), so line magnitudes are not
+      -- directly comparable -- the UI displays the unit on every line. Same
+      -- invoice scope/filters/period as
+      -- get_customer_purchase_summary.top_products (current season,
+      -- posted|paid|overdue, non-credit, not-deleted, product lines only) and
+      -- the same LIMIT 10.
+      'top_products_by_quantity', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'product_id', ranked_qty.product_id,
+          'product_name', ranked_qty.product_name,
+          'total_quantity', ranked_qty.total_quantity,
+          'unit', ranked_qty.unit
+        ) ORDER BY ranked_qty.total_quantity DESC, ranked_qty.product_name, ranked_qty.unit, ranked_qty.product_id)
+        FROM (
+          SELECT
+            ii.product_id AS product_id,
+            p.product_name AS product_name,
+            SUM(ii.quantity) AS total_quantity,
+            -- Unit shown next to quantity on the invoice PDF line:
+            -- invoice_items.unit_size, falling back to invoice_items.rate_unit.
+            -- Part of the GROUP BY, so each output row is single-unit.
+            COALESCE(NULLIF(ii.unit_size, ''), NULLIF(ii.rate_unit, '')) AS unit
+          FROM public.invoices i
+          JOIN public.invoice_items ii ON ii.invoice_id = i.id
+          JOIN public.products p ON p.id = ii.product_id
+          WHERE i.customer_id = c.id
+            AND i.season = public.current_season()
+            AND i.deleted_at IS NULL
+            AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+            AND i.status IN ('posted', 'paid', 'overdue')
+            -- Products only: service-fee / misc lines have no product_id and
+            -- must not rank in "top products".
+            AND ii.product_id IS NOT NULL
+          GROUP BY ii.product_id, p.product_name,
+            COALESCE(NULLIF(ii.unit_size, ''), NULLIF(ii.rate_unit, ''))
+          ORDER BY SUM(ii.quantity) DESC, p.product_name,
+            COALESCE(NULLIF(ii.unit_size, ''), NULLIF(ii.rate_unit, '')),
+            ii.product_id
+          LIMIT 10
+        ) ranked_qty
+      ), '[]'::jsonb),
+      'acres_tier', jsonb_build_object(
+        'total_acres', c.total_acres, 'corn_acres', c.corn_acres,
+        'soybean_acres', c.soybean_acres, 'other_acres', c.other_acres,
+        'assigned_tier', c.assigned_tier
+      )
+    )
+    FROM public.customers c WHERE c.id = p_customer_id
+  );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_customer_year_end_summary(p_customer_id uuid, p_season integer)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = public, pg_temp
+AS
+$function$
+DECLARE
+  v_cust record;
+  v_season_start date;
+  v_season_end date;
+  v_financial jsonb;
+  v_product_usage jsonb;
+  v_acreage jsonb;
+  v_invoices jsonb;
+  v_shares jsonb;
+  v_prior_season jsonb;
+BEGIN
+  PERFORM public.require_admin_or_sales_rep();
+  -- KI-119 (Mason, 2026-11-21; Sol r4): a sales rep with both Reports and Customers hidden has no page that offers
+  -- this summary, so the database refuses it too. Either page alone still allows it (the Customer page uses it).
+  IF NOT public.is_admin() AND EXISTS (
+       SELECT 1 FROM public.profiles pr
+        WHERE pr.id = auth.uid()
+          AND COALESCE(pr.denied_pages, ARRAY[]::text[]) @> ARRAY['reports', 'customers']::text[]) THEN
+    RAISE EXCEPTION 'PAGE_ACCESS_DENIED: reports, customers' USING ERRCODE = '42501';
+  END IF;
+  -- Reps read ANY customer's year-end summary (Mason, 2026-10-13); the
+  -- assigned-rep check is removed by 20261013220000.
+
+  SELECT * INTO v_cust FROM public.customers WHERE id = p_customer_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Customer not found: %', p_customer_id; END IF;
+  v_season_start := public.season_start_date(p_season);
+  v_season_end := public.season_end_date(p_season);
+
+  SELECT jsonb_build_object(
+    'total_invoiced_cents', COALESCE(SUM(total_amount_cents), 0),
+    'total_paid_cents', COALESCE(SUM(paid_amount_cents), 0),
+    'prepay_applied_cents', COALESCE(SUM(prepay_applied_cents), 0),
+    'outstanding_balance_cents', COALESCE(SUM(balance_cents), 0),
+    'invoice_count', COUNT(*)
+  ) INTO v_financial
+  FROM public.invoices
+  WHERE customer_id = p_customer_id AND season = p_season
+    AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL;
+
+  SELECT COALESCE(jsonb_agg(row_to_json(t)::jsonb ORDER BY t.category, t.product_name, t.epa_registration NULLS LAST), '[]'::jsonb)
+  INTO v_product_usage
+  FROM (
+    SELECT COALESCE(p.category, 'Uncategorized') AS category,
+      COALESCE(p.product_name, ii.description) AS product_name,
+      -- The line's own EPA copy (what the invoice printed); the product's only for a line with none (PAR-1 7.7).
+      COALESCE(public._epa_norm(ii.epa_registration), public._epa_norm(p.epa_registration)) AS epa_registration,
+      SUM(ii.quantity) AS total_quantity,
+      MAX(ii.unit_size) AS unit_size,
+      CASE WHEN SUM(COALESCE(ii.acres, 0)) > 0 THEN ROUND(AVG(ii.rate_per_acre)::numeric, 2) ELSE NULL END AS avg_rate_per_acre,
+      MAX(ii.rate_unit) AS rate_unit, SUM(COALESCE(ii.acres, 0)) AS total_acres_treated,
+      SUM(ii.extended_cents) AS total_cost_cents,
+      SUM(COALESCE(ii.total_applied, 0)) AS total_applied,
+      MAX(ii.total_applied_unit) AS total_applied_unit,
+      SUM(COALESCE(ii.total_applied_gl_lb, 0)) AS total_applied_gl_lb,
+      MAX(ii.gl_lb_unit) AS gl_lb_unit, ii.is_application_fee
+    FROM public.invoice_items ii
+    JOIN public.invoices i ON i.id = ii.invoice_id
+    LEFT JOIN public.products p ON p.id = ii.product_id
+    WHERE i.customer_id = p_customer_id AND i.season = p_season
+      AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL
+    GROUP BY COALESCE(p.category, 'Uncategorized'), COALESCE(p.product_name, ii.description),
+      COALESCE(public._epa_norm(ii.epa_registration), public._epa_norm(p.epa_registration)), ii.is_application_fee
+  ) t;
+
+  SELECT jsonb_build_object(
+    'total_acres', COALESCE(SUM(i.total_acres), 0),
+    'by_crop', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object('crop_type', sub.crop_type, 'acres', sub.total_acres) ORDER BY sub.total_acres DESC)
+      FROM (
+        SELECT COALESCE(crop_type, 'Unknown') AS crop_type, SUM(total_acres) AS total_acres
+        FROM public.invoices
+        WHERE customer_id = p_customer_id AND season = p_season AND invoice_type = 'field_application'
+          AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL AND total_acres IS NOT NULL
+        GROUP BY COALESCE(crop_type, 'Unknown')
+      ) sub
+    ), '[]'::jsonb)
+  ) INTO v_acreage
+  FROM public.invoices i
+  WHERE i.customer_id = p_customer_id AND i.season = p_season AND i.invoice_type = 'field_application'
+    AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL;
+
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'invoice_number', i.invoice_number, 'invoice_date', i.invoice_date, 'invoice_type', i.invoice_type,
+    'field_names', i.field_names, 'total_acres', i.total_acres, 'crop_type', i.crop_type,
+    'total_amount_cents', i.total_amount_cents, 'balance_cents', i.balance_cents, 'status', i.status
+  ) ORDER BY i.invoice_date, i.created_at), '[]'::jsonb)
+  INTO v_invoices
+  FROM public.invoices i
+  WHERE i.customer_id = p_customer_id AND i.season = p_season
+    AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL;
+
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'invoice_number', i.invoice_number, 'field_names', i.field_names,
+    'share_customer_name', s.customer_name, 'split_percentage', s.split_percentage,
+    'acres', s.acres, 'amount_cents', s.amount_cents,
+    'price_per_acre_cents', s.price_per_acre_cents, 'pricing_note', s.pricing_note
+  ) ORDER BY i.invoice_date, s.sort_order), '[]'::jsonb)
+  INTO v_shares
+  FROM public.invoice_shares s JOIN public.invoices i ON i.id = s.invoice_id
+  WHERE i.customer_id = p_customer_id AND i.season = p_season
+    AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL;
+
+  SELECT CASE WHEN COUNT(*) > 0 THEN jsonb_build_object(
+    'total_invoiced_cents', COALESCE(SUM(total_amount_cents), 0),
+    'total_paid_cents', COALESCE(SUM(paid_amount_cents), 0), 'invoice_count', COUNT(*),
+    'total_acres', COALESCE((
+      SELECT SUM(total_acres) FROM public.invoices
+      WHERE customer_id = p_customer_id AND season = p_season - 1 AND invoice_type = 'field_application'
+        AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL
+    ), 0)
+  ) ELSE NULL END INTO v_prior_season
+  FROM public.invoices
+  WHERE customer_id = p_customer_id AND season = p_season - 1
+    AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL;
+
+  RETURN jsonb_build_object(
+    'customer', jsonb_build_object('id', v_cust.id, 'farm_name', v_cust.farm_name,
+      'contact_name', v_cust.contact_name, 'account_number', v_cust.account_number,
+      'email', v_cust.email, 'phone', v_cust.phone, 'billing_address', v_cust.billing_address,
+      'city', v_cust.city, 'state', v_cust.state, 'zip', v_cust.zip,
+      'assigned_tier', v_cust.assigned_tier, 'payment_terms', v_cust.payment_terms),
+    'season', p_season, 'season_start', v_season_start, 'season_end', v_season_end,
+    'financial', v_financial, 'product_usage', v_product_usage, 'acreage', v_acreage,
+    'invoices', v_invoices, 'shares', v_shares, 'prior_season', v_prior_season
+  );
 END;
 $function$;

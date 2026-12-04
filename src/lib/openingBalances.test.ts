@@ -30,7 +30,7 @@ describe('M14 opening balance rules', () => {
   });
 
   it('names who entered it only when given a name (admins)', () => {
-    const owed = { kind: 'owed' as const, cents: 80000, day: today, createdBy: 'u1', invoiceId: 'i1', invoiceNumber: 'INV-2026-0123' };
+    const owed = { kind: 'owed' as const, cents: 80000, day: today, enteredBy: 'Mason Wells', invoiceId: 'i1', invoiceNumber: 'INV-2026-0123' };
     expect(openingLineText(owed, 'Mason Wells')).toBe('Opening balance $800.00 owed · Dec 14 by Mason Wells');
     expect(openingLineText({ ...owed, kind: 'credit', cents: 15000 }, null)).toBe('Opening balance $150.00 in credit · Dec 14');
   });
@@ -45,10 +45,12 @@ describe('M14 opening balance rules', () => {
   });
 
   it('keys a retry by the entry itself, so a resend after a lost reply replays it', () => {
-    const entry = { actorId: 'a1', customerId: 'c1', kind: 'owed' as const, amountCents: 80000, asOf: today, due: null, note: 'Test ledger' };
+    const entry = { actorId: 'a1', customerId: 'c1', kind: 'owed' as const, amountCents: 80000, asOf: today, due: null, note: 'Test ledger', copy: 0 };
     expect(openingRetryKey(entry)).toBe(openingRetryKey({ ...entry }));
     expect(openingRetryKey(entry)).toMatch(/^record_opening_balance:a1:[0-9a-f]{16}$/);
     expect(openingRetryKey({ ...entry, amountCents: 90000 })).not.toBe(openingRetryKey(entry));
     expect(openingRetryKey({ ...entry, actorId: 'a2' })).not.toBe(openingRetryKey(entry));
+    // Only a confirmed second identical entry gets its own key.
+    expect(openingRetryKey({ ...entry, copy: 1 })).not.toBe(openingRetryKey(entry));
   });
 });

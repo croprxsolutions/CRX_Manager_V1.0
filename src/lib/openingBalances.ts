@@ -4,14 +4,12 @@
  * authority (admin only, open month, keyed); this file holds the dialog's preview rules and the reads behind the
  * Financials line.
  */
-import { supabase } from './db';
-import { fetchAllRows } from './pagedRead';
+import { supabase, assertRpcResult } from './db';
 import { addDaysToDate, parseLocalDate } from './dateUtils';
 import { formatCents as fmt } from './money';
 import { fingerprintIntentPayload } from './idempotency';
-import { businessDay, isInClosedMonth, openWindowText, type ClosedPeriod } from './m9Reversals';
+import { isInClosedMonth, openWindowText, type ClosedPeriod } from './m9Reversals';
 
-const OPENING_BALANCE_TYPE = 'opening_balance';
 const OPENING_BALANCE_LABEL = 'Opening balance';
 
 export type OpeningKind = 'owed' | 'credit';
@@ -20,7 +18,8 @@ export interface OpeningBalance {
   cents: number;
   /** The as-of day (invoice date, or the credit's day). */
   day: string;
-  createdBy: string | null;
+  /** Who entered it; null for reps and Office (the server leaves it out). */
+  enteredBy: string | null;
   invoiceId?: string;
   invoiceNumber?: string;
   creditId?: string;
@@ -34,10 +33,12 @@ export const daysBetween = (a: string, b: string) => Math.round((parseLocalDate(
 /**
  * The retry key is the entry itself (who, customer, kind, amount, dates, note): the same entry sent again, after a lost
  * reply and even after closing the dialog or reloading, replays its receipt instead of recording it twice. The server
- * binds the key to the actor and the exact values, so other values under it are refused, never recorded.
+ * binds the key to the actor and the exact values, so other values under it are refused, never recorded. `copy` is the
+ * number of identical entries already recorded when the admin confirmed a second one (0 otherwise), so only that
+ * confirmation records the same entry again.
  */
-export function openingRetryKey(r: { actorId: string; customerId: string; kind: OpeningKind; amountCents: number | null; asOf: string | null; due: string | null; note: string }): string {
-  return `record_opening_balance:${r.actorId}:${fingerprintIntentPayload([r.customerId, r.kind, r.amountCents, r.asOf, r.due, r.note])}`;
+export function openingRetryKey(r: { actorId: string; customerId: string; kind: OpeningKind; amountCents: number | null; asOf: string | null; due: string | null; note: string; copy: number }): string {
+  return `record_opening_balance:${r.actorId}:${fingerprintIntentPayload([r.customerId, r.kind, r.amountCents, r.asOf, r.due, r.note, r.copy])}`;
 }
 
 export type OpeningErrors = Partial<Record<'amount' | 'asOf', string>>;
@@ -87,28 +88,25 @@ export function earlierInvoiceWarning(firstInvoiceDay: string | null, asOf: stri
   };
 }
 
-/** The customer's opening balances (voided ones left out), newest first. */
+/** The customer's opening balances (voided ones left out), newest first, with who entered them for admins. */
 export async function loadOpeningBalances(customerId: string): Promise<OpeningBalance[]> {
-  const invoices = await fetchAllRows<{ id: string; invoice_number: string; total_amount_cents: number; invoice_date: string; created_by: string | null }>(
-    (from, to) => supabase.from('invoices').select('id, invoice_number, total_amount_cents, invoice_date, created_by', { count: 'exact' })
-      .eq('customer_id', customerId).eq('invoice_type', OPENING_BALANCE_TYPE).neq('status', 'voided').is('deleted_at', null)
-      .order('id').range(from, to));
-  if (invoices.error) throw new Error(invoices.error.message);
-  const credits = await fetchAllRows<{ id: string; original_amount_cents: number; created_at: string; created_by: string | null }>(
-    (from, to) => supabase.from('prepay_credits').select('id, original_amount_cents, created_at, created_by', { count: 'exact' })
-      .eq('customer_id', customerId).eq('source_type', OPENING_BALANCE_TYPE).gt('original_amount_cents', 0)
-      .order('id').range(from, to));
-  if (credits.error) throw new Error(credits.error.message);
-  return [
-    ...(invoices.data ?? []).map((i): OpeningBalance => ({ kind: 'owed', cents: Number(i.total_amount_cents), day: i.invoice_date, createdBy: i.created_by, invoiceId: i.id, invoiceNumber: i.invoice_number })),
-    ...(credits.data ?? []).map((c): OpeningBalance => ({ kind: 'credit', cents: Number(c.original_amount_cents), day: businessDay(c.created_at), createdBy: c.created_by, creditId: c.id })),
-  ].sort((a, b) => b.day.localeCompare(a.day));
+  const { data, error } = await supabase.rpc('get_customer_opening_balances', { p_customer_id: customerId });
+  if (error) throw error;
+  type Row = { kind: OpeningKind; amount_cents: number; as_of: string; invoice_id: string | null; invoice_number: string | null; prepay_credit_id: string | null; entered_by_name: string | null };
+  return assertRpcResult<Row[]>(data, 'get_customer_opening_balances').map((r) => ({
+    kind: r.kind, cents: Number(r.amount_cents), day: r.as_of, enteredBy: r.entered_by_name,
+    invoiceId: r.invoice_id ?? undefined, invoiceNumber: r.invoice_number ?? undefined, creditId: r.prepay_credit_id ?? undefined,
+  }));
 }
+
+/** Opening balances already recorded with the same kind, amount and as-of date (the "second one?" check). */
+export const identicalEntries = (existing: OpeningBalance[], kind: OpeningKind, cents: number | null, asOf: string | null) =>
+  existing.filter((o) => o.kind === kind && o.cents === cents && o.day === asOf);
 
 /** The customer's earliest posted (not voided) CRX invoice date, opening balances left out; null if none. */
 export async function loadFirstInvoiceDay(customerId: string): Promise<string | null> {
   const { data, error } = await supabase.from('invoices').select('invoice_date')
-    .eq('customer_id', customerId).neq('invoice_type', OPENING_BALANCE_TYPE).in('status', ['posted', 'overdue', 'paid'])
+    .eq('customer_id', customerId).neq('invoice_type', 'opening_balance').in('status', ['posted', 'overdue', 'paid'])
     .is('deleted_at', null).order('invoice_date', { ascending: true }).limit(1);
   if (error) throw new Error(error.message);
   return (data?.[0] as { invoice_date?: string } | undefined)?.invoice_date ?? null;

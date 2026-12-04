@@ -306,7 +306,7 @@ export default function CustomerDetail() {
   const financialsFetched = useRef(false);
   // M14: opening balances carried over from Chem Man (lines for everyone who sees the card; entering is admin only).
   const [openingDialog, setOpeningDialog] = useState(false);
-  const opening = useOpeningBalances(isNew ? undefined : id, isAdmin, openSections.has('financials'));
+  const opening = useOpeningBalances(isNew ? undefined : id, openSections.has('financials'));
 
   // Parent customer (searched in the database; only the chosen parent's name is kept)
   const [parentName, setParentName] = useState('');
@@ -2379,7 +2379,7 @@ export default function CustomerDetail() {
                     </div>
                   );
                 })()}
-                {!agingHidden && <OpeningBalanceLines items={opening.items} names={opening.names} isAdmin={isAdmin} />}
+                {!agingHidden && <OpeningBalanceLines items={opening.items} />}
               </Card>
               {isAdmin && (
                 <OpeningBalanceDialog

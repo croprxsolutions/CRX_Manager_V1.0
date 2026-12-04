@@ -254,7 +254,7 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: office preview %', v_pre2;
   END IF;
 
-  -- 20270414000000: Products turned off for Office in Page Access refuses preview and split; turned back on, allowed.
+  -- 20270416120000: Products turned off for Office in Page Access refuses preview and split; turned back on, allowed.
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM public.admin_update_profile(v_office, NULL, NULL, NULL, NULL, ARRAY['products'], v_tag || '-office-no-products');

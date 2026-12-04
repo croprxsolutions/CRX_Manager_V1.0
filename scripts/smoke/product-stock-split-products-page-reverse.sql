@@ -1,12 +1,12 @@
--- Reverse of 20270414000000_product_stock_split_products_page.sql: restores the 20270416060000 helper body
+-- Reverse of 20270416120000_product_stock_split_products_page.sql: restores the 20270416060000 helper body
 -- (role check only). Run as one transaction, before reversing 20270416060000 itself.
--- Refuses unless the helper is still the 20270414000000 body, so it never undoes a later change.
+-- Refuses unless the helper is still the 20270416120000 body, so it never undoes a later change.
 DO $precheck$
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
       WHERE p.oid = to_regprocedure('public._product_stock_split_actor()'))
      IS DISTINCT FROM 'f05088dd42f5ab73737ef3955d90828b' THEN
-    RAISE EXCEPTION 'REVERSE_SPLIT_ACTOR_DRIFT: _product_stock_split_actor is not the 20270414000000 body';
+    RAISE EXCEPTION 'REVERSE_SPLIT_ACTOR_DRIFT: _product_stock_split_actor is not the 20270416120000 body';
   END IF;
 END;
 $precheck$;

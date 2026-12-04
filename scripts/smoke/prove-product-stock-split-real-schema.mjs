@@ -24,8 +24,8 @@ const objects = `SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::reg
   '_product_stock_split_history', '_product_stock_split_preview', '_product_stock_split_receipt',
   '_product_stock_split_still_out', '_product_stock_split_guard_receipt_reversal', '_product_stock_split_guard_return_cancel',
   '_product_stock_split_guard_count_reversal')`;
-// 20270414000000 (Products page check) ships with the screen and always runs on top of 20270416060000.
-const followUp = read('../../supabase/migrations/20270414000000_product_stock_split_products_page.sql');
+// 20270416120000 (Products page check) ships with the screen and always runs on top of 20270416060000.
+const followUp = read('../../supabase/migrations/20270416120000_product_stock_split_products_page.sql');
 const followUpReverse = read('./product-stock-split-products-page-reverse.sql');
 const apply = () => psql('BEGIN;\n' + sql + '\nCOMMIT;\nBEGIN;\n' + followUp + '\nCOMMIT;');
 const signedIn = (uid) => `SET LOCAL ROLE authenticated;

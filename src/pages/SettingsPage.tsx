@@ -574,31 +574,33 @@ export default function SettingsPage() {
 
       const written = new Map<string, string>();
       let conflict = false;
-      let failure: unknown = null;
+      let failed = false;
+      let failure: unknown;
       for (const key of changedKeys('company')) {
-        const outcome = await writeCompanySetting(key, values[key], companyStored.get(key)).catch((err: unknown) => {
+        try {
+          if ((await writeCompanySetting(key, values[key], companyStored.get(key))) === 'conflict') conflict = true;
+          else written.set(key, values[key]);
+        } catch (err: unknown) {
+          failed = true;
           failure = err;
-          return null;
-        });
-        if (outcome === null) break;
-        if (outcome === 'conflict') conflict = true;
-        else written.set(key, values[key]);
+          break;
+        }
       }
 
       const savedKeys = [...written.keys()];
+      const fields = savedKeys.map((key) => key.replace('company_', '')).join(', ');
       if (savedKeys.length > 0) {
         setCompanyStored((prev) => new Map([...prev, ...written]));
         markSaved(savedKeys);
-        if (profile) {
-          const fields = savedKeys.map((key) => key.replace('company_', '')).join(', ');
-          logActivity({ event: 'settings_updated', description: `Company info updated (${fields})`, performedBy: profile.id });
-        }
+        if (profile) logActivity({ event: 'settings_updated', description: `Company info updated (${fields})`, performedBy: profile.id });
       }
-      const alsoSaved = savedKeys.length > 0 ? ' Your other changes were saved.' : '';
-      if (failure !== null) {
-        toast('error', `${sanitizeError(failure)}${alsoSaved}`);
-      } else if (conflict) {
-        toast('error', `Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.${alsoSaved}`);
+      if (failed || conflict) {
+        const parts = [
+          failed ? sanitizeError(failure) : '',
+          conflict ? 'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.' : '',
+          savedKeys.length > 0 ? `Saved: ${fields}.` : '',
+        ];
+        toast('error', parts.filter(Boolean).join(' '));
       } else if (savedKeys.length > 0) {
         toast('success', 'Company info saved');
       }

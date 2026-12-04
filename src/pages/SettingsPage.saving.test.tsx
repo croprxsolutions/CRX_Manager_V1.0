@@ -172,7 +172,7 @@ describe('SettingsPage — per-part Save', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
       'error',
-      'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again. Your other changes were saved.',
+      'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again. Saved: email.',
     ));
     expect(screen.getByLabelText('Company phone')).toHaveValue('555-0111');
     expect(screen.getByLabelText('Company email')).toHaveValue('new@example.test');
@@ -181,6 +181,32 @@ describe('SettingsPage — per-part Save', () => {
     fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0100' } });
     await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
     expect(mockToast).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows both the conflict and a later write error', async () => {
+    const rows = [
+      { setting_key: 'company_phone', setting_value: '555-0100' },
+      { setting_key: 'company_email', setting_value: 'office@example.test' },
+    ];
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : rows));
+    mockUpdate.mockImplementation((row: { setting_value: string }, settingKey: string) => (
+      settingKey === 'company_phone' ? { data: [], error: null } : { data: null, error: new Error('Network down') }
+    ));
+    mockCheck.mockImplementation((result: { error: unknown }) => {
+      if (result.error) throw result.error;
+    });
+    await renderPage();
+    rows[0] = { setting_key: 'company_phone', setting_value: '555-0199' };
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
+    fireEvent.change(screen.getByLabelText('Company email'), { target: { value: 'new@example.test' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'error',
+      'Network down Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.',
+    ));
+    expect(saveButton('Save company details')).toBeEnabled();
   });
 
   it('reports a refused update (row unchanged) as an error, not a conflict', async () => {

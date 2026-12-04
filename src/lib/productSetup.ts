@@ -15,10 +15,6 @@ const PRODUCT_DETAIL_FIELDS = [
 
 type ProductDetailField = (typeof PRODUCT_DETAIL_FIELDS)[number];
 
-const PRODUCT_DETAIL_TRIMMED_FIELDS = new Set<ProductDetailField>([
-  'product_name', 'sku', 'category', 'vendor', 'manufacturer', 'epa_registration',
-]);
-
 const PRODUCT_PARENT_OWNED_DETAIL_FIELDS = new Set<ProductDetailField>([
   'category', 'use_timings', 'epa_registration',
 ]);
@@ -44,12 +40,16 @@ export function normalizedProductSetupDiff(
 
     const current = draft[field];
     const previous = loaded[field];
-    const same = PRODUCT_DETAIL_TRIMMED_FIELDS.has(field)
-      ? (current === '' || current == null ? null : current) === (previous === '' || previous == null ? null : previous)
-      : current === previous;
+    // Inputs write '' where the row holds null; both mean "blank" for every detail field.
+    const same = (current === '' || current == null ? null : current) === (previous === '' || previous == null ? null : previous);
     if (!same) Object.assign(diff, { [field]: current });
   }
   return diff;
+}
+
+/** The EPA spelling rule clear_product_interval_not_applicable() uses: no whitespace, upper case, blank = none. */
+export function epaRegistrationKey(value: string | null | undefined): string | null {
+  return (value ?? '').replace(/\s/g, '').toUpperCase() || null;
 }
 
 /** Only the normalized non-pricing detail fields changed since this page loaded. */
@@ -58,7 +58,7 @@ export function nonpricingProductPayload(product: Partial<Product>, persisted: P
   if (Object.keys(diff).length === 0) return {};
   const payload: Record<string, unknown> = { ...diff };
   // A new EPA number clears the ticks in the database (a new label needs a fresh review), so none ride along.
-  if ('epa_registration' in diff) {
+  if ('epa_registration' in diff && epaRegistrationKey(diff.epa_registration) !== epaRegistrationKey(persisted.epa_registration)) {
     delete payload.rei_not_applicable;
     delete payload.phi_not_applicable;
   }

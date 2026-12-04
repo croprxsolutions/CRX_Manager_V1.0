@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Product } from '../types';
 import { hasRpcCode, RpcErrorCodes } from './db';
 import {
-  matchReadIntervals, matchReadProductSetup, normalizedProductSetupDiff,
+  matchReadIntervals, matchReadProductSetup, nonpricingProductPayload, normalizedProductSetupDiff,
   epaCoveredProductIds, isSetupIncomplete, missingProductSetup, nearMatchNames, normalizedProductSetup, productSetupValidationMessage, visibleProductCategories,
 } from './productSetup';
 
@@ -195,17 +195,27 @@ describe('Product Detail normalized diff and stale match', () => {
     expect(diff).toEqual({ sku: 'NEW', container_size: 3 });
   });
 
-  it('compares non-identity text exactly as typed', () => {
-    expect(normalizedProductSetupDiff({ notes: '' }, { ...loaded, notes: null })).toEqual({ notes: '' });
+  it('treats a blanked note as unchanged when the row holds null, and a real note edit as changed', () => {
+    expect(normalizedProductSetupDiff({ notes: '' }, { ...loaded, notes: null })).toEqual({});
+    expect(normalizedProductSetupDiff({ internal_notes: '' }, { ...loaded, internal_notes: null })).toEqual({});
+    expect(normalizedProductSetupDiff({ notes: '' }, { ...loaded, notes: 'Call first' })).toEqual({ notes: '' });
   });
 
-  it('ignores null and empty trimmed identity fields but keeps typed notes on a grouped size', () => {
+  it('keeps the not-applicable ticks when an EPA edit only fixes spacing or case', () => {
+    const read = { ...loaded, epa_registration: '524-475 ', rei_hours: null, rei_not_applicable: false } as Product;
+    expect(nonpricingProductPayload({ ...read, epa_registration: '524-475', rei_not_applicable: true }, read))
+      .toMatchObject({ epa_registration: '524-475', rei_not_applicable: true });
+    expect(nonpricingProductPayload({ ...read, epa_registration: '100-1', rei_not_applicable: true }, read))
+      .not.toHaveProperty('rei_not_applicable');
+  });
+
+  it('ignores null and empty fields and parent-owned fields on a grouped size', () => {
     const ungrouped = { ...loaded, sku: null, manufacturer: null, category: null, epa_registration: null, notes: null } as Product;
     expect(normalizedProductSetupDiff({
       ...ungrouped, sku: '', manufacturer: '', notes: '', category: 'Fungicide',
       epa_registration: '100-1234', use_timings: ['pre_emerge'], rate_per_acre: 8, rate_unit: 'qt/acre',
       suggested_rate: '8 qt', container_size: 4,
-    }, ungrouped, true)).toEqual({ container_size: 4, notes: '' });
+    }, ungrouped, true)).toEqual({ container_size: 4 });
   });
 
   it('matches changed identity fields null-safely, set-matches timings and checks the loaded EPA only once', () => {
@@ -227,9 +237,6 @@ describe('Product Detail normalized diff and stale match', () => {
     const { q, calls } = recorder();
     matchReadProductSetup(q, { epa_registration: '100-5678' }, loaded);
     expect(calls).toEqual([['eq', 'epa_registration', '524-475']]);
-    const remote = { ...loaded, epa_registration: '100-1234' };
-    expect(calls.some(([, field, value]) => field === 'epa_registration' && value === remote.epa_registration)).toBe(false);
-    expect(calls.every(([, field, value]) => field !== 'epa_registration' || value === loaded.epa_registration)).toBe(true);
   });
 
   it('matches loaded form, unit and size values null-safely', () => {

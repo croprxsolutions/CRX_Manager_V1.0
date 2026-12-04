@@ -83,7 +83,7 @@ import { PRODUCT_COLUMNS, withAdminCost } from '../lib/costFields';
 import {
   duplicateProductDraft, duplicateProductSource, listProductCategories, missingProductSetup, nonpricingProductPayload,
   nearMatchNames, normalizedProductSetup, normalizedProductSetupDiff, productSetupValidationMessage,
-  updateNonpricingProductDetails, visibleProductCategories, type DuplicateProductSource,
+  updateNonpricingProductDetails, visibleProductCategories, epaRegistrationKey, type DuplicateProductSource,
 } from '../lib/productSetup';
 import { listProductCropOptions, listProductUseTimingOptions } from '../lib/productUseTimings';
 import UseTimingPicker from '../components/products/UseTimingPicker';
@@ -624,7 +624,8 @@ export default function ProductDetail() {
   // A failed refresh keeps the shown product (stale); `fetch*` report whether a fresh read landed.
   const fetchProduct = useCallback(async (): Promise<boolean> => {
     const result = await reloadProduct();
-    return result.status === 'applied' && result.data.product !== null;
+    // Skipped means a newer read took over and installs fresh values itself.
+    return result.status === 'skipped' || (result.status === 'applied' && result.data.product !== null);
   }, [reloadProduct]);
   // Skipped (not an admin, or a newer read took over) is not a failure.
   const fetchCostHistory = useCallback(async () => (await reloadCostHistory()).status !== 'failed', [reloadCostHistory]);
@@ -644,7 +645,7 @@ export default function ProductDetail() {
   }, [id, resetApplyPricingKey, resetPreviewPricingKey]);
 
   // Ticks belong to the saved EPA number; while a new one is unsaved they show off and stay locked (the save drops them).
-  const epaPending = Boolean(persistedProduct) && (product.epa_registration?.trim() || null) !== (persistedProduct?.epa_registration?.trim() || null);
+  const epaPending = Boolean(persistedProduct) && epaRegistrationKey(product.epa_registration) !== epaRegistrationKey(persistedProduct?.epa_registration);
   const reiNotApplicable = Boolean(product.rei_not_applicable) && !epaPending;
   const phiNotApplicable = Boolean(product.phi_not_applicable) && !epaPending;
 

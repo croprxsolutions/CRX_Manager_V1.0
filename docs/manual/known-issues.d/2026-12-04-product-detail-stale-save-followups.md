@@ -3,7 +3,7 @@
 **Severity:** LOW. **Area:** Product editing. **Status:** ACCEPTED.
 **Owner:** unassigned. **Tracked:** #2953.
 
-Product Detail's stale-save check protects current versions of that screen for matched identity and label fields. Only `product_name`, `category`, `sku`, `epa_registration`, `vendor` and `manufacturer` are trimmed before comparison; other text compares as typed. Its accepted last-save-wins fields are `notes`, `internal_notes`, `quoting_notes`, `container_size`, `max_label_rate` and `max_label_rate_unit`. A grouped size's signal-word/RUP check uses the size's own EPA, not its parent's.
+Product Detail's stale-save check protects current versions of that screen for matched identity and label fields. Only `product_name`, `category`, `sku`, `epa_registration`, `vendor` and `manufacturer` are trimmed before comparison; other fields compare as entered, with an empty input equal to a stored blank (null), so clearing a field that was already blank sends nothing. Its accepted last-save-wins fields are `notes`, `internal_notes`, `quoting_notes`, `container_size`, `max_label_rate` and `max_label_rate_unit`. A grouped size's signal-word/RUP check uses the size's own EPA, not its parent's.
 
 Related gaps remain for separate work:
 

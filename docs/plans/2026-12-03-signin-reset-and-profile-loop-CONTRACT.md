@@ -73,7 +73,7 @@ Recovery attempt (supersede item 1 where they differ):
 - 10, 11, 14 → browser proof with a real link and fresh sign-ins of both accounts.
 
 Profile reads and Sign out (supersede item 2 where they differ):
-- **Newest successful result wins.** Each `fetchProfile` call takes one sequence number for all its retries. A successful read applies only if its number is higher than the last applied one; a failure clears the profile only for a non-preserving read that is still the newest started. A same-user tab-focus re-check is not started while a full read is in flight (17, 18, 19, 21).
+- **Newest finished read wins.** Each `fetchProfile` call takes one sequence number for all its retries. A successful read applies only if no newer read (successful or failed) has already finished (Luna round 1); a thrown query counts as a failed try; a failure clears the profile only for a non-preserving read that is still the newest started. A same-user tab-focus re-check is not started while a full read is in flight (17, 18, 19, 21).
 - **Sign out and any identity change advance the sequence,** so every pending read is stale (20).
 - **Only the newest full read ends the global loader;** each profile request has an 8 s timeout (three tries, about 27 s worst case), so the loader cannot hang forever (19, 22).
 - **Try again keeps the current result on failure** (preserving read), so an inactive screen does not flip to "couldn't load" offline (23).

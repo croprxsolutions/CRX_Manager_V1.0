@@ -143,6 +143,8 @@ export default function NewOrder() {
   const { reps: salesReps, load: salesRepsLoad, retry: retrySalesReps } = useActiveSalesReps(picksRep);
   const salesRep = useOrderSalesRep(salesReps);
   const repFilledForRef = useRef('');
+  // The same key as state, so a Create pressed on a render before the fill has run can tell (Sol HIGH 2, 4 Dec).
+  const [repFilledFor, setRepFilledFor] = useState('');
   useEffect(() => {
     if (isFieldStaff) setPriceLater(true);
   }, [isFieldStaff]);
@@ -228,6 +230,7 @@ export default function NewOrder() {
       if (draft.salesRepId !== undefined) {
         salesRep.restore(draft.salesRepId, draft.salesRepFilled ?? null, draft.salesRepFor ?? null);
         repFilledForRef.current = '';  // fill again from the customer against the restored pick
+        setRepFilledFor('');
       }
       setDraftRestored(true);
       toast('info', 'Draft restored — your previous entries have been recovered.');
@@ -398,15 +401,17 @@ export default function NewOrder() {
   const selectedCustomer = customers.find((c) => c.id === customerId);
   // Fill the admin's Sales rep from the customer whenever the customer (picked, restored from a draft or handed in
   // by a link) or the rep list changes; a rep picked by hand is only offered a replacement.
+  // The assigned rep is in the key: a refreshed customer row with a new rep fills again (Luna).
+  const repFillKey = `${customerId}|${selectedCustomer ? 1 : 0}|${selectedCustomer?.assigned_sales_rep ?? ''}|${salesReps.map((r) => r.id).join(',')}`;
+  const repFillPending = picksRep && salesRepsLoad === 'ready' && repFilledFor !== repFillKey;
   useEffect(() => {
     if (!picksRep || salesRepsLoad !== 'ready') return;
-    // The assigned rep is in the key: a refreshed customer row with a new rep fills again (Luna).
-    const key = `${customerId}|${selectedCustomer ? 1 : 0}|${selectedCustomer?.assigned_sales_rep ?? ''}|${salesReps.map((r) => r.id).join(',')}`;
-    if (repFilledForRef.current === key) return;
-    repFilledForRef.current = key;
+    if (repFilledForRef.current === repFillKey) return;
+    repFilledForRef.current = repFillKey;
     if (selectedCustomer) salesRep.applyCustomer(selectedCustomer);
     else if (!customerId) salesRep.clearCustomer();
-  }, [picksRep, salesRepsLoad, customerId, selectedCustomer, salesReps, salesRep]);
+    setRepFilledFor(repFillKey);
+  }, [picksRep, salesRepsLoad, repFillKey, customerId, selectedCustomer, salesRep]);
   const customerTier = selectedCustomer?.assigned_tier || 1;
 
   const handleCustomerChange = useCallback((customer: OrderCustomer | null) => {
@@ -591,6 +596,11 @@ export default function NewOrder() {
     // The customer's rep is only filled once the rep list has loaded: creating before then would quietly miss it (Luna).
     if (picksRep && salesRepsLoad !== 'ready') {
       toast('error', salesRepsLoad === 'failed' ? "The sales reps couldn't load. Retry them under Sales rep, then create the order." : 'The sales reps are still loading. Try again in a moment.');
+      return;
+    }
+    // Nor before the customer's rep is filled: this render's create would carry no rep (Sol HIGH 2, 4 Dec).
+    if (repFillPending) {
+      toast('error', "The sales rep is still being filled from the customer. Try again in a moment.");
       return;
     }
     if (!customerId) {

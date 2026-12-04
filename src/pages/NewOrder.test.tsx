@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import NewOrder from './NewOrder';
 
 const H = vi.hoisted(() => {
   const customer = { id: 'cust-1', name: 'Test Farm', farm_name: 'Test Farm', assigned_tier: 1, assigned_sales_rep: 'rep-1' };
   const reps = [{ id: 'rep-1', full_name: 'Test Rep One' }, { id: 'rep-2', full_name: 'Test Rep Two' }];
+  const calls: Array<{ name: string; args?: unknown }> = [];
   // Chainable, awaitable query stub: customers reads return the link's customer, everything else is empty.
   function builder(rows: unknown[]): unknown {
     const result = { data: rows, error: null, count: rows.length };
@@ -22,8 +23,10 @@ const H = vi.hoisted(() => {
   return {
     supabase: {
       from: (table: string) => builder(table === 'customers' ? [customer] : table === 'profile_public_view' ? reps : []),
-      rpc: () => builder([]),
+      rpc: (name: string, args?: unknown) => { calls.push({ name, args }); return builder([]); },
     },
+    calls,
+    beforeFill: null as null | (() => void),
     toast: { toast: vi.fn() },
     navigate: vi.fn(),
     role: 'admin',
@@ -40,6 +43,20 @@ vi.mock('../lib/db', async (importOriginal) => ({
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'u1', role: H.role, full_name: 'Test Rep One' } }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => H.toast }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadcrumb: vi.fn() } }));
+vi.mock('../hooks/useGuardrails', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  useCreditLimitCheck: () => ({ warning: null, check: () => Promise.resolve(true), dismiss: () => {} }),
+}));
+vi.mock('../lib/orderSalesRep', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/orderSalesRep')>();
+  return {
+    ...actual,
+    useOrderSalesRep: (reps: Parameters<typeof actual.useOrderSalesRep>[0]) => {
+      const rep = actual.useOrderSalesRep(reps);
+      return { ...rep, applyCustomer: (c: Parameters<typeof rep.applyCustomer>[0]) => { H.beforeFill?.(); rep.applyCustomer(c); } };
+    },
+  };
+});
 vi.mock('../hooks/useIsPhone', () => ({ useIsPhone: () => H.isPhone }));
 vi.mock('../lib/openBookings', () => ({
   fetchOpenBookings: () => Promise.resolve([{ id: 'booking-9', quote_number: 'Q-9', status: 'sent' }]),
@@ -63,6 +80,7 @@ describe('NewOrder', () => {
     H.role = 'admin';
     H.isPhone = false;
     localStorage.clear();
+    H.calls.length = 0;
   });
 
   it('the open-booking button opens that booking at /quotes/:id?draw=1', async () => {
@@ -134,5 +152,27 @@ describe('NewOrder', () => {
     renderPage();
     await screen.findByRole('button', { name: 'Create Order' });
     expect(screen.queryByText('Sales rep')).not.toBeInTheDocument();
+  });
+
+  // Sol HIGH 2 (#2838 rebuild, 4 Dec): a submit-ready draft with a customer and no saved rep. The restore and the fill
+  // from the customer commit separately; a Create pressed on the restored form before the fill must not send no rep.
+  it("Create pressed before the customer's rep is filled sends no create without the rep", async () => {
+    localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
+      customerId: 'cust-1', orderName: '', orderDate: '2026-12-01', customerPoNumber: '', notes: '', priceLater: false,
+      items: [{ _key: 'k1', product_id: 'prod-1', product_name: 'Prod', quantity: 2, price_per_unit: 10, unit_cost: 5,
+        unit_size: null, notes: null, profit: 10, net_margin: 50, total_price: 20, price_override: null }],
+    } }));
+    // The fill runs after the restored form is on screen: press Create on that form, just before the fill.
+    H.beforeFill = () => {
+      H.beforeFill = null;
+      (screen.getByRole('button', { name: 'Create Order' }) as HTMLButtonElement).click();
+    };
+    renderPage('/orders/new');
+    await screen.findByText("From Test Farm's assigned rep.");
+    await waitFor(() => expect(H.beforeFill).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    const creates = H.calls.filter((c) => c.name.startsWith('create_'));
+    for (const c of creates) expect((c.args as Record<string, unknown>).p_salesman_id).toBe('rep-1');
+    expect(H.toast.toast).toHaveBeenCalledWith('error', 'The sales rep is still being filled from the customer. Try again in a moment.');
   });
 });

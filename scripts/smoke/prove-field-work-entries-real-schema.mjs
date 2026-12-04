@@ -744,6 +744,13 @@ async function prove() {
   const carrierEdit = unitRow(attempt(USERS.admin, `
     UPDATE public.jobs SET carrier_rate_gpa=2 WHERE id='${X.clean}';
     v:=(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)->0)::text;`));
+  // Codex App P2: a pass saved with no carrier rate keeps the recipe-rate fallback after the office fills in the job's rate (rolled back).
+  const nullCarrier = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
+    UPDATE public.jobs SET carrier_rate_gpa=2 WHERE id='${X.clean}';
+    v:=(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)->0->>'rate_per_acre')||'|'||
+      (SELECT rate_per_acre::text FROM public.field_load_inputs WHERE load_id='${X.loadClean}' AND product_id='${X.productX}' LIMIT 1);`);
+  const nullCarrierParts = nullCarrier.startsWith('ok|') ? nullCarrier.slice(3).split('|').map(Number) : [];
   // Sol r7 HIGH 2: 5 gal carried in from a 10 gal tank holding 1 gal of X is filed too: 1 gal fresh + 0.5 gal carried
   // over (10+5)/1 = 15 acres, so a 10-acre pass files 0.6667 + 0.3333 = 1 gal of X (rolled back).
   const carriedSum = attempt(USERS.admin, `
@@ -765,7 +772,7 @@ async function prove() {
   const proofAtClose = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.clean}'::uuid,'${X.customer}'::uuid)`), 'customer batch proof');
   caseResult(9, 'close blockers and clean legal close',
     'missing field and positive acres without segments block; the open work reader returns the pass weather and crew; clean close stores crew and weather (start/end plus the flat keys the logbook reads) on its legal row and the closed spray reader returns both; a 1 gal load over 10 acres prints 0.4 qt/ac against a qt/ac recipe and 0.1 gal/ac when the recipe unit cannot convert; a catalog EPA change after the job kept EPA-X still writes EPA-X; a later job carrier-rate edit leaves the filed 0.1 gal/ac; 5 gal carried in from a tank with 1 gal of X files 1 gal of X in total; proof records 10 acres',
-    `work_reader_weather=${JSON.stringify(cleanWorkPass?.start_weather)}; work_reader_crew=${JSON.stringify(cleanWorkPass?.crew_member_ids)}; missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; qt_rate=${JSON.stringify(qtRate)}; lb_rate=${JSON.stringify(lbRate)}; kept_epa=${keptEpa}; carrier_edit=${JSON.stringify(carrierEdit)}; carried_sum=${carriedSum}; applicator_snapshot=${applicatorSnapshot}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
+    `null_carrier=${nullCarrier}; work_reader_weather=${JSON.stringify(cleanWorkPass?.start_weather)}; work_reader_crew=${JSON.stringify(cleanWorkPass?.crew_member_ids)}; missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; qt_rate=${JSON.stringify(qtRate)}; lb_rate=${JSON.stringify(lbRate)}; kept_epa=${keptEpa}; carrier_edit=${JSON.stringify(carrierEdit)}; carried_sum=${carriedSum}; applicator_snapshot=${applicatorSnapshot}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
     noPass.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && segmentBlock.includes('FIELD_JOB_CLOSE_SEGMENTS_REQUIRED')
       && missingPassField.includes('FIELD_PASS_FIELD_REQUIRED') && leftoverBlock.includes('FIELD_JOB_CLOSE_LEFTOVER_REQUIRED')
       && noSegmentPass.raw.startsWith('ok|') && cleanClose.startsWith('ok|') && cleanRecordData.startsWith(`1:EPA-X:${cleanPass.result.record_id}`)
@@ -774,6 +781,7 @@ async function prove() {
       && near(lbRate?.rate_per_acre, 0.1) && lbRate?.rate_unit === 'gal/ac' && near(lbRate?.quantity, 1)
       && keptEpa === 'ok|EPA-X:EPA-X'
       && near(carrierEdit?.rate_per_acre, 0.1) && near(carrierEdit?.quantity, 1)
+      && nullCarrierParts.length === 2 && near(nullCarrierParts[0], nullCarrierParts[1]) && !near(nullCarrierParts[0], 0.2)
       && carriedSum === 'ok|1.000000' && applicatorSnapshot === 'true'
       && closedSpray?.crew_members?.some((crew) => crew.member_name === '[UNDO] Work Crew Member')
       && closedSpray?.weather_conditions?.start?.temperature_f === 68

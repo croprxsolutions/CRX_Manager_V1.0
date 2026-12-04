@@ -1321,8 +1321,8 @@ CREATE FUNCTION public._field_work_pass_products(p_record_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   WITH pass AS (
-    SELECT r.id,r.job_id,r.applied_acres,COALESCE(r.carrier_rate_gpa,j.carrier_rate_gpa) AS carrier_rate_gpa FROM public.job_applied_records r
-      JOIN public.jobs j ON j.id=r.job_id WHERE r.id=p_record_id
+    -- The pass snapshot only, even when NULL: a later job carrier-rate edit never changes a saved pass (Codex App P2).
+    SELECT r.id,r.job_id,r.applied_acres,r.carrier_rate_gpa FROM public.job_applied_records r WHERE r.id=p_record_id
   ), per_input AS (
     SELECT s.record_field_id,i.product_id,i.product_name,i.input_unit,i.rate_unit,
            i.source_vendor_id,i.source_vendor_name,i.source_customer_supplied,p.is_rup,

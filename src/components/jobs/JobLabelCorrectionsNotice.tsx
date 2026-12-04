@@ -46,9 +46,8 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
       if (cancelled) return;
       if (error) throw error;
       const kept = await supabase.from('job_product_epa')
-        .select('product_id, epa_registration, recorded_at', { count: 'exact' })
+        .select('product_id, epa_registration, recorded_at, not_recorded', { count: 'exact' })
         .eq('job_id', jobId)
-        .eq('not_recorded', false)
         .in('product_id', ids);
       if (cancelled) return;
       if (kept.error || !kept.data || kept.count !== kept.data.length) {
@@ -62,7 +61,8 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
         values: new Map((data ?? []).map((product) => [product.id, product])),
         keptLabels: new Map(kept.data.map((row) => [row.product_id, {
           epa_registration: row.epa_registration,
-          labelChanged: changes.has(row.product_id),
+          // A sprayed job whose label was not recorded cannot be safely compared: never offer.
+          labelChanged: row.not_recorded || changes.has(row.product_id),
         }])),
       });
     })().catch((error: unknown) => {

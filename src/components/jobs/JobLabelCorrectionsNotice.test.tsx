@@ -20,8 +20,9 @@ function Notice({ mounted = true, ...props }: { rows: Row[]; canEdit: boolean; o
 
 const keptAt = '2027-04-17T09:00:00.123456+00:00';
 
-function mockLabelQueries(products: { select: unknown; in: unknown }, keptEpa: string | null = null) {
-  const data = keptEpa === null ? [] : [{ product_id: row.product_id, epa_registration: keptEpa, recorded_at: keptAt }];
+function mockLabelQueries(products: { select: unknown; in: unknown }, keptEpa: string | null = null, notRecorded = false) {
+  const data = keptEpa === null && !notRecorded ? []
+    : [{ product_id: row.product_id, epa_registration: keptEpa, recorded_at: keptAt, not_recorded: notRecorded }];
   const kept = { select: vi.fn(), eq: vi.fn(), in: vi.fn().mockResolvedValue({ data, count: data.length, error: null }) };
   kept.select.mockReturnValue(kept);
   kept.eq.mockReturnValue(kept);
@@ -74,9 +75,16 @@ describe('JobLabelCorrectionsNotice', () => {
     await act(async () => { render(<Notice rows={[row]} canEdit onApply={vi.fn()} />); });
 
     expect(kept.eq).toHaveBeenCalledWith('job_id', 'job-1');
-    expect(kept.eq).toHaveBeenCalledWith('not_recorded', false);
     expect(kept.in).toHaveBeenCalledWith('product_id', ['product-1']);
     expect(screen.queryByRole('button', { name: 'Update to current label' })).not.toBeInTheDocument();
+  });
+
+  it('suppresses the update on a sprayed job whose EPA was not recorded', async () => {
+    mockLabelQueries(returnLabels(24), '524-475', true);
+    await act(async () => { render(<Notice rows={[row]} canEdit onApply={vi.fn()} />); });
+
+    expect(screen.queryByRole('button', { name: 'Update to current label' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Could not check/)).not.toBeInTheDocument();
   });
 
   it('suppresses the update after a sprayed product changes EPA A to B and back to A', async () => {

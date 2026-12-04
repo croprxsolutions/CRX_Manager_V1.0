@@ -80,3 +80,10 @@ The lookup uses the time KI-195 stored the EPA, which may be later than the phys
 - **MED 8 fixed.** An EPA change clears maximum rate and unit together when both are unchanged. The pair is kept when either changes during the same save. The text test and disposable proof cover both one-sided edits and the unchanged pair.
 - **MED 11 fixed.** Printing and the correction notice share a lookup that requests only the first later history row per product, ordered by `recorded_at` and `id`. Failed history reads still stop the print.
 - **Accepted.** MED 3 spray/correction overlap, MED 4 “Not recorded” reprints, MED 5 Field View and invoice live reads, MED 7 two-admin draft snapshot, MED 9 the EPA-only maximum-rate gap, MED 10 products without EPA numbers, and LOW 12 the SQL mirror of the browser proof are listed in the [known-issues entry](../manual/known-issues.d/2026-12-04-epa-change-label-values-part2-limits.md).
+
+## Luna round 3 settlement
+
+- HIGH (draft values from the wrong label after a concurrent EPA change): refuted as HIGH. It needs two admins editing the same product between lookup and draft creation, which the review severity rules grade MED; Sol graded it MED twice and it is an accepted limit in the part 2 known-issues file.
+- MED (correction notice on "Not recorded" sprayed jobs): fixed. The notice now loads not-recorded kept rows and never offers "Update to current label" for them; a test fails if the fix is reverted.
+- MED (concurrent correction during the first spray save): accepted limit, already in the known-issues file.
+- LOW (tied history timestamps): accepted. clock_timestamp() gives microsecond resolution per statement, so separate corrections do not tie in practice; ordering by id is only a stable tiebreak.

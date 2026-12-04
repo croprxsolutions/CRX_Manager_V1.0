@@ -52,8 +52,10 @@ function serverRead(source: string, all: Row[]): Record<string, unknown> {
 vi.mock('../lib/db', () => ({
   supabase: {
     from: (table: string) => serverRead(table, H.tables[table] ?? []),
-    rpc: (name: string, _args: unknown, options?: { count?: string }) => {
-      const read = serverRead(name, H.functions[name] ?? []);
+    rpc: (name: string, args: { p_group_by?: string } | undefined, options?: { count?: string }) => {
+      // A grouped report answers per grouping when the test gives one: H.functions['get_sales_summary_report:month'].
+      const key = args?.p_group_by && `${name}:${args.p_group_by}` in H.functions ? `${name}:${args.p_group_by}` : name;
+      const read = serverRead(key, H.functions[key] ?? []);
       return (read.select as (c: string, o?: { count?: string }) => unknown)('*', options);
     },
   },
@@ -136,5 +138,32 @@ describe('Sales Reports past the 1,000-row server cap', () => {
     expect(screen.queryByTestId('table-rows')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
+  });
+});
+
+describe('Sales Reports Orders card on the grouped tabs (#2969)', () => {
+  const group = (key: string, orders: number): Row => ({
+    group_key: key, group_id: null, total_quantity: 1, total_revenue: 10, total_cost: null, total_profit: null,
+    margin_pct: null, order_count: orders, line_count: orders,
+  });
+
+  it('counts each order once, not once per product it holds', async () => {
+    // Two orders; one of them holds both products, so the product rows add up to 3.
+    H.functions['get_sales_summary_report:product'] = [group('Roundup', 2), group('Atrazine', 1)];
+    H.functions['get_sales_summary_report:month'] = [group('2026-10', 2)];
+    render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
+
+    await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('2'));
+    expect(card('Orders')).toHaveTextContent(/^Orders2$/);
+  });
+
+  it('shows an error and no totals when the order count read fails', async () => {
+    H.functions['get_sales_summary_report:product'] = [group('Roundup', 2)];
+    H.functions['get_sales_summary_report:month'] = [group('2026-10', 2)];
+    H.failPage = { source: 'get_sales_summary_report:month', from: 0 };
+    render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
+    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
   });
 });

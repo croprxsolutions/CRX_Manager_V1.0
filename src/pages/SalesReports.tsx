@@ -111,6 +111,8 @@ export default function SalesReports() {
   // ── Data state ──
   const [detailData, setDetailData] = useState<SalesDetailRow[]>([]);
   const [summaryData, setSummaryData] = useState<SalesSummaryRow[]>([]);
+  // Distinct orders behind the grouped tabs (#2969): a group's order_count can repeat an order.
+  const [summaryOrderCount, setSummaryOrderCount] = useState(0);
   const [loading, setLoading] = useState(false);
   // The last report load failed: no totals, table or export until a load succeeds.
   const [loadFailed, setLoadFailed] = useState(false);
@@ -262,9 +264,9 @@ export default function SalesReports() {
         by_product: 'product', by_customer: 'customer',
         by_month: 'month', by_sales_rep: 'sales_rep', detail: 'product',
       };
-      const { data, error } = await fetchAllRows<SalesSummaryRow>((from, to) => supabase
+      const readSummary = (groupBy: string) => fetchAllRows<SalesSummaryRow>((from, to) => supabase
         .rpc('get_sales_summary_report', {
-          ...params, p_group_by: groupByMap[tab],
+          ...params, p_group_by: groupBy,
         }, { count: 'exact' })
         // The report's own order (largest revenue first), then every other column (see above).
         .order('total_revenue', { ascending: false })
@@ -277,15 +279,27 @@ export default function SalesReports() {
         .order('order_count')
         .order('line_count')
         .range(from, to));
+      // The Orders card counts each order once (#2969). One order can sit in several product,
+      // customer or rep groups, but in exactly one month (one order date), so the By Month counts
+      // add up to the distinct orders under the same filters.
+      const [groups, months] = await Promise.all([
+        readSummary(groupByMap[tab]),
+        tab === 'by_month' ? null : readSummary('month'),
+      ]);
       if (requestId !== reportRequestId.current) return;
+      const error = groups.error ?? months?.error;
       if (error) {
         setSummaryData([]);
+        setSummaryOrderCount(0);
         setLoadFailed(true);
         toast('error', `Failed to load: ${error.message}`);
         setLoading(false);
         return;
       }
-      setSummaryData(assertRpcResult<SalesSummaryRow[]>(data, 'get_sales_summary_report'));
+      const rows = assertRpcResult<SalesSummaryRow[]>(groups.data, 'get_sales_summary_report');
+      const monthRows = months ? assertRpcResult<SalesSummaryRow[]>(months.data, 'get_sales_summary_report') : rows;
+      setSummaryData(rows);
+      setSummaryOrderCount(monthRows.reduce((s, r) => s + (r.order_count || 0), 0));
       setSummaryForAdmin(forAdmin);
     }
     setLoadFailed(false);
@@ -308,9 +322,9 @@ export default function SalesReports() {
       revenue: summaryData.reduce((s, r) => s + (r.total_revenue || 0), 0),
       profit: summaryData.reduce((s, r) => s + (r.total_profit || 0), 0),
       quantity: summaryData.reduce((s, r) => s + (r.total_quantity || 0), 0),
-      orders: summaryData.reduce((s, r) => s + (r.order_count || 0), 0),
+      orders: summaryOrderCount,
     };
-  }, [tab, detailData, summaryData]);
+  }, [tab, detailData, summaryData, summaryOrderCount]);
 
   const marginPct = totals.revenue > 0 ? (totals.profit / totals.revenue) * 100 : 0;
 

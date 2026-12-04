@@ -217,6 +217,23 @@ BEGIN
      OR has_function_privilege('service_role', v_rpc::oid, 'EXECUTE') IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'ADMIN_UPDATE_PROFILE_POSTFLIGHT: unexpected RPC EXECUTE grants';
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_proc p
+    WHERE p.oid IN (v_rpc, to_regprocedure('public._admin_update_profile_replay_impl_20261015(uuid,text,text,text,boolean,text[],text)'))
+      AND (p.proowner IS DISTINCT FROM 'postgres'::regrole::oid OR p.prosecdef IS DISTINCT FROM true
+           OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'])
+  ) THEN
+    RAISE EXCEPTION 'ADMIN_UPDATE_PROFILE_POSTFLIGHT: unexpected owner, security mode or search_path';
+  END IF;
+  -- The private implementation skips the stale check, so no API role may call it directly.
+  IF has_function_privilege('anon', 'public._admin_update_profile_replay_impl_20261015(uuid,text,text,text,boolean,text[],text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public._admin_update_profile_replay_impl_20261015(uuid,text,text,text,boolean,text[],text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public._admin_update_profile_replay_impl_20261015(uuid,text,text,text,boolean,text[],text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'ADMIN_UPDATE_PROFILE_POSTFLIGHT: private implementation is executable by an API role';
+  END IF;
+  IF (SELECT count(*) FROM pg_proc WHERE proname = 'admin_update_profile' AND pronamespace = 'public'::regnamespace) <> 1 THEN
+    RAISE EXCEPTION 'ADMIN_UPDATE_PROFILE_POSTFLIGHT: admin_update_profile must have exactly one overload';
+  END IF;
   IF to_regprocedure('public.admin_update_profile(uuid,text,text,text,boolean,text[],text)') IS NOT NULL THEN
     RAISE EXCEPTION 'ADMIN_UPDATE_PROFILE_POSTFLIGHT: old RPC overload still exists';
   END IF;

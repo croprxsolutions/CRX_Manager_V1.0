@@ -319,6 +319,40 @@ describe('SettingsPage — concurrent edits and retries', () => {
     }));
   });
 
+  it('does not resend a stored phone that only differs by padding', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? [{ ...USERS[0], phone: ' 555-0100 ' }] : []));
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    fireEvent.change(dialog.getByLabelText('Full Name'), { target: { value: 'Sam Rep Two' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_full_name: 'Sam Rep Two', p_idempotency_key: expect.any(String),
+    }));
+  });
+
+  it('sends only the active flag when deactivating', async () => {
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    fireEvent.click(dialog.getByLabelText('Active (can sign in)'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Deactivate' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_is_active: false, p_idempotency_key: expect.any(String),
+    }));
+  });
+
+  it('keeps the form open when the reply does not confirm success', async () => {
+    mockRpc.mockResolvedValueOnce({ data: {}, error: null });
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    changePhone(dialog, '555-0200');
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to update user'));
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'User updated successfully');
+    expect(screen.getByRole('dialog', { name: /Edit\s*User/ })).toBeInTheDocument();
+  });
+
   it('sends a blank phone and preserves the original key across changed payloads and users', async () => {
     mockRpc.mockRejectedValueOnce(new Error('Lost reply'))
       .mockRejectedValueOnce(new Error('Lost second reply'))

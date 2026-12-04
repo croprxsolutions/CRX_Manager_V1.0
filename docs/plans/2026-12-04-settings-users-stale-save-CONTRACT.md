@@ -67,7 +67,7 @@ Added proof cases (run locally, recorded in the PR):
 12. Prover: old 7-argument request shape through the local API after the migration still saves (F24); reverse script then re-apply succeeds (F25).
 13. Browser: a save whose reply is dropped (fetch intercepted after the server commits), then an edit to another user succeeds, then retrying the first returns success with one write (F21).
 
-## Targeted re-check (Astra, 2026-12-04, 13 findings) — settled, no further challenge
+## Targeted re-check (Astra, 2026-12-04, 13 findings): how each was settled
 
 - Retry promise narrowed (R1, R4, R6): an exact retry is promised from the same open form after a lost reply or error, while the stored receipt lasts. Once the admin closes the form, reopening the user is a check of the current state, not proof of which save landed.
 - Authority (R2, R3): the active-admin check runs before the receipt helper is called, so a refused caller never sees receipt details. Authority is judged at the start of the call, as for every other admin RPC; a revocation that commits while a call waits does not undo that call.

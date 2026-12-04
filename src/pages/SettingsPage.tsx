@@ -848,7 +848,7 @@ export default function SettingsPage() {
   const editChanges = editingUser ? {
     ...(editRole !== editingUser.role && { new_role: editRole }),
     ...(editName !== editingUser.full_name && { new_full_name: editName }),
-    ...(editPhone.trim() !== (editingUser.phone || '') && { new_phone: editPhone.trim() }),
+    ...(editPhone.trim() !== (editingUser.phone || '').trim() && { new_phone: editPhone.trim() }),
     ...(editIsActive !== editingUser.is_active && { new_is_active: editIsActive }),
     ...((editRole !== editingUser.role || JSON.stringify(changedDeniedPages) !== JSON.stringify(originalDeniedPages))
       && { new_denied_pages: editRole === 'admin' ? [] : changedDeniedPages }),
@@ -908,12 +908,12 @@ export default function SettingsPage() {
           ? 'You cannot remove or deactivate the only active admin. Make someone else an active admin first.'
           : sanitizeError(error));
       } else {
-        const updateResult = assertRpcResult<{ code?: string; error?: string }>(data, 'admin_update_profile');
+        const updateResult = assertRpcResult<{ code?: string; error?: string; success?: boolean }>(data, 'admin_update_profile');
         if (updateResult.code === 'PROFILE_CHANGED_SINCE_LOADED' && updateResult.error) {
           setEditConflict(updateResult.error);
           void fetchUsers();
-        } else if (updateResult.error) {
-          toast('error', updateResult.error);
+        } else if (updateResult.error || updateResult.success !== true) {
+          toast('error', updateResult.error || 'Failed to update user');
         } else {
           adminUpdateIdem.resetKeyFor(intent);
           toast('success', 'User updated successfully');
@@ -1568,8 +1568,8 @@ export default function SettingsPage() {
         </div>
       </Modal>
 
-      <Modal open={editModalOpen} onClose={() => { if (!savingUser) setEditModalOpen(false); }} title="Edit" accent="User" size="large">
-        <fieldset disabled={savingUser} className="space-y-4">
+      <Modal open={editModalOpen} onClose={() => { if (!savingUser) setEditModalOpen(false); }} closeDisabled={savingUser} title="Edit" accent="User" size="large">
+        <fieldset disabled={savingUser} className="m-0 min-w-0 space-y-4 border-0 p-0">
           {editingUser && (
             <p className="text-sm text-secondary">
               {editingUser.email}

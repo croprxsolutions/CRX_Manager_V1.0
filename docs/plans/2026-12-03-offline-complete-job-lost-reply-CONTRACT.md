@@ -82,3 +82,7 @@ Extra proof cases:
 ## Open business decisions
 
 None. (Already-stuck review rows are left for the office; the live app is not in real use yet.)
+
+## Luna round 1 (gpt-6-luna xhigh, head 2eace70fa): 0 BLOCKER/HIGH, 1 MED deferred
+
+- **MED (stage retry cannot upgrade an existing `received` receipt).** This is the stage-first race in R1/R2: stage locks the key before the online call, stores `received`, and an exact stage replay returns the stored row. Pre-existing and the safe direction (office review, no duplicate). Upgrading stored receipts changes exact-replay semantics, so it is out of #3008's scope. Deferred: #3045.

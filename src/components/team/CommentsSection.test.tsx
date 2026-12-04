@@ -18,6 +18,7 @@ function makeBuilder(resolveWith: () => { data: unknown[] | null; error: Error |
   b.limit = vi.fn(() => b);
   b.eq = vi.fn(() => b);
   b.is = vi.fn(() => b);
+  b.not = vi.fn(() => b);
   b.in = vi.fn(() => b);
   b.insert = vi.fn(() => ({ select: insertReply }));
   b.update = vi.fn(() => b);
@@ -34,7 +35,14 @@ vi.mock('../../lib/db', () => ({
         return makeBuilder(() => ({ data: profilesData, error: null }));
       }
       // team_note_comments
-      return makeBuilder(() => ({ data: commentsError ? null : commentsData, error: commentsError }));
+      const builder = makeBuilder(() => {
+        // The thread read filters on deleted_at = null; the placeholder read asks for deleted rows by id.
+        const wantsLive = (builder.is as ReturnType<typeof vi.fn>).mock.calls.length > 0;
+        const ids = (builder.in as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as string[] | undefined;
+        const rows = (commentsData as Array<{ id: string; deleted_at: string | null }>).filter((c) => wantsLive === !c.deleted_at && (wantsLive || ids?.includes(c.id)));
+        return { data: commentsError ? null : rows, error: commentsError };
+      });
+      return builder;
     }),
     channel: vi.fn(() => ({
       on: vi.fn().mockReturnThis(),
@@ -220,5 +228,20 @@ describe('CommentsSection', () => {
     await waitFor(() => {
       expect(screen.getByText('Comments (1)')).toBeInTheDocument();
     });
+  });
+
+  it('keeps a deleted comment as a placeholder while its replies show (#2960)', async () => {
+    const base = { note_id: 'n1', mentions: [], updated_at: '2026-01-01T00:00:00Z', created_by: 'user-2' };
+    commentsData = [
+      { ...base, id: 'q', parent_id: null, content: 'SECRET question', created_at: '2026-01-01T00:00:00Z', deleted_at: '2026-01-02T00:00:00Z' },
+      { ...base, id: 'a', parent_id: 'q', content: 'The answer', created_at: '2026-01-01T01:00:00Z', deleted_at: null },
+      { ...base, id: 'gone', parent_id: null, content: 'Lonely deleted', created_at: '2026-01-01T02:00:00Z', deleted_at: '2026-01-02T00:00:00Z' },
+    ];
+    render(<CommentsSection noteId="n1" noteTitle="T" />);
+    expect(await screen.findByText('The answer')).toBeInTheDocument();
+    expect(screen.getByText('Comment deleted')).toBeInTheDocument();
+    expect(screen.queryByText('SECRET question')).not.toBeInTheDocument();
+    expect(screen.queryByText('Lonely deleted')).not.toBeInTheDocument();
+    expect(screen.getByText('Comments (1)')).toBeInTheDocument();
   });
 });

@@ -42,10 +42,10 @@ describe('rig carrier defaults', () => {
     expect(applyRigCarrierDefault('', false, -1)).toEqual({ value: '', autoFilled: false, origin: null });
   });
 
-  it('labels a loaded rate as the rig default when it matches, without inferring overwrite permission', () => {
-    expect(carrierRateSourceLabel('15', 'loaded', 15)).toBe('(rig default)');
-    expect(carrierRateSourceLabel('12', 'loaded', 15)).toBe('(changed for this job)');
-    expect(carrierRateSourceLabel('15', 'manual', 15)).toBe('(changed for this job)');
-    expect(carrierRateSourceLabel('', null, 15)).toBeNull();
+  it('labels only a value auto-filled in this session as the rig default', () => {
+    expect(carrierRateSourceLabel('15', 'rig_default')).toBe('(rig default)');
+    expect(carrierRateSourceLabel('15', 'loaded')).toBe("(this job's rate)");
+    expect(carrierRateSourceLabel('15', 'manual')).toBe("(this job's rate)");
+    expect(carrierRateSourceLabel('', null)).toBeNull();
   });
 });

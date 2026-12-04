@@ -1,0 +1,31 @@
+# Issue #2952 part 2 · An EPA number change clears the old label values (database)
+
+**Contract, 2026-12-04.** Base: `origin/staging` 7610a3fa4. Design history, both Astra challenges and the traced writers: `docs/plans/2026-12-04-epa-change-clears-label-values-CONTRACT.md` (lands with part 1; this file states only what part 2 builds).
+
+## Decisions made (Mason)
+
+- 2026-12-04 07:46, "f clear": when the EPA number changes, clear REI, PHI and max label rate; they must be re-entered from the right label.
+- 2026-12-04 10:25, "2952 A A" (recorded in `mason-desk.md`): (1) clear the old signal word too on every EPA-change path; a word typed in the same save is kept. (2) Label Review and the setup workbook refuse a draft whose label EPA no longer matches the product, and a draft/upload row that both changes the EPA and fills label values, with "save the new EPA number first, then review a fresh draft from that label".
+
+## Rules
+
+1. **Trigger.** Extend `public.clear_product_interval_not_applicable()` in place (sole definition `20270303130000_product_interval_not_applicable.sql`). On an UPDATE whose normalized EPA (`NULLIF(upper(regexp_replace(COALESCE(x,''),'\s','','g')),'')` on OLD and NEW) really changes: set `rei_hours`, `phi_days`, `max_label_rate`, `max_label_rate_unit` to NULL and `rei_not_applicable`, `phi_not_applicable` to false, unconditionally (values supplied in the same write are not kept; staff enter the new label's values in a second save). `signal_word`: cleared when `NEW.signal_word IS NOT DISTINCT FROM OLD.signal_word`; a different word supplied in the same write is kept. INSERTs and spelling-only changes are untouched. The trigger's `BEFORE INSERT OR UPDATE OF …` column list gains `signal_word` only if needed for correctness (it fires on `epa_registration` already). Keep binding, invoker mode, owner, `search_path = public, pg_temp`, and revokes.
+2. **Label Review** (`commit_label_draft` → `_commit_label_draft_replay_impl_20261015`, latest body found by searching all migrations). Before writing anything, the commit is refused (exception, nothing written, no receipt stored as success) when either:
+   - the label's EPA (the draft's proposed EPA if it proposes one, else `label_draft_targets.product_epa_registration` recorded at draft creation; a draft with neither is treated as mismatched) does not match the product's current EPA under the normalized rule, unless the draft itself is changing the EPA to the label's EPA (then the next rule applies); or
+   - the draft both changes the product's EPA and would apply any label value (REI, PHI, the not-applicable flags, max/unit, signal word).
+   Message: "save the new EPA number first, then review a fresh draft from that label". A draft that changes only the EPA (no label values applied) commits as today and the trigger clears. Keep the public signature, access checks, overwrite/force rules, idempotency replay shape.
+3. **Setup workbook** (`apply_product_setup` update mode → `_apply_product_setup_update`). An update row that changes the normalized EPA and also supplies any label value (as above) is refused with the same message; the existing per-row refusal/report pattern is used. A row that only changes EPA applies and the trigger clears. Inserts unchanged. Bulk CSV import (insert-only) unchanged.
+4. **Other writers** need no change: Product Detail (#2953, PR #3074) sends only changed fields and matches the loaded EPA; Label Data Quality (part 1) matches the raw read EPA and keeps sending `signal_word: null`; parent correction and move-size go through the trigger.
+5. **Screens.** Label Review and the workbook already surface an RPC refusal/row error; verify the new message reaches the user readably, change wording only if it does not.
+
+## Delivery
+
+Database PR (this one, Closes #2952) merges only after #3074 (#2953) and #2952 part 1 are merged and deployed (contract delivery order). New migration file with `docs/changelog.d/` record; predecessor-body md5 pins with preflight/postflight like `20270309140000_parent_epa_correction_refuses_open_work.sql`. No backfill: products corrected before this rule keep their values (follow-up). Rollback is a re-emit of the predecessor bodies and does not restore cleared values.
+
+## Proof (local fully migrated database, real authenticated admin; denied sales rep)
+
+Direct admin update A→B clears all six values and the flags and an unchanged signal word, keeps a newly supplied different word, and clears a supplied REI; spelling-only change clears nothing; EPA → NULL clears; INSERT keeps first-label values; sales-rep update denied; parent identity correction clears changed sizes only; workbook EPA-only row applies and clears, EPA+values row refused with the message and nothing written; Label Review: draft created under A, product corrected to B, commit refused with the message and nothing written; draft proposing B with REI refused; draft proposing only B commits and clears; replay of a refused commit stays refused; history rows record the clears with the admin actor; coverage counts the cleared product as missing.
+
+## Accepted limits (known-issues)
+
+Previews do not list values that will be cleared; the server cannot verify re-entered values came from the label; max coverage counts any non-null max; reprinted chemical reports fall back to current product REI/PHI; earlier corrections keep their values (follow-up review list); old open browser tabs during cutover.

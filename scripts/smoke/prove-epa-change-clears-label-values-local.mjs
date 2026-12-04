@@ -1,0 +1,244 @@
+#!/usr/bin/env node
+// Run with Docker: node scripts/smoke/prove-epa-change-clears-label-values-local.mjs
+// Builds a disposable crx-screen- database from the checked-in baseline and migrations,
+// applies the candidate, and removes the database and all fixtures on exit.
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
+const localHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const localUrl = (value) => URL.canParse(value) && localHosts.has(new URL(value).hostname);
+for (const key of ['PGHOST', 'PGHOSTADDR', 'LOCAL_DB_HOST']) {
+  if (process.env[key] && !localHosts.has(process.env[key])) throw new Error(`Refusing non-local ${key}.`);
+}
+for (const key of ['SUPABASE_URL', 'LOCAL_SUPABASE_URL', 'VITE_SUPABASE_URL', 'DATABASE_URL', 'LOCAL_DATABASE_URL']) {
+  if (process.env[key] && !localUrl(process.env[key])) {
+    throw new Error(`Refusing non-local ${key}.`);
+  }
+}
+function localDocker(endpoint) {
+  return /^unix:\/\/\//.test(endpoint) || /^npipe:\/\/\/\/\.\/pipe\//i.test(endpoint)
+    || (endpoint.startsWith('tcp://') && localUrl(endpoint));
+}
+if (process.env.DOCKER_HOST && !localDocker(process.env.DOCKER_HOST)) {
+  throw new Error('Refusing non-local DOCKER_HOST.');
+}
+
+for (const name of [process.env.LOCAL_DB_CONTAINER, process.env.UNDO_PATHS_CONTAINER]) {
+  if (name && !/^crx-screen-[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) {
+    throw new Error('Refusing a Docker container name without the crx-screen- prefix.');
+  }
+}
+process.env.UNDO_PATHS_CONTAINER = process.env.LOCAL_DB_CONTAINER || process.env.UNDO_PATHS_CONTAINER
+  || `crx-screen-epa-${process.pid}-${Date.now().toString(36)}`;
+
+const { buildContainer, removeContainer, seedUsers, claims, psql, scalar, docker, USERS, id, NAME, ROOT } =
+  await import('./undo-paths/harness.mjs');
+const endpoint = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']).stdout.trim();
+if (!localDocker(endpoint)) throw new Error('Refusing a non-local Docker context.');
+
+const migrationDir = path.join(ROOT, 'supabase', 'migrations');
+const candidates = readdirSync(migrationDir).filter((file) => /^\d{14}_epa_change_clears_label_values\.sql$/.test(file));
+assert.equal(candidates.length, 1, 'Expected one EPA label-values candidate migration.');
+const [candidate] = candidates;
+const A = '524-475';
+const B = '100-497-37686';
+const parent = id('e208');
+const message = /save the new EPA number first, then review a fresh draft from that label/;
+const stored = { rei_hours: 12, phi_days: 7, max_label_rate: 2, max_label_rate_unit: 'pt',
+  rei_not_applicable: false, phi_not_applicable: false, signal_word: 'Caution' };
+const empty = { rei_hours: null, phi_days: null, max_label_rate: null, max_label_rate_unit: null,
+  rei_not_applicable: false, phi_not_applicable: false, signal_word: null };
+
+function as(uid, sql) {
+  return docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1'],
+    { input: `BEGIN;\n${claims(uid)}\nSET LOCAL ROLE authenticated;\n${sql}\nCOMMIT;`, allowFailure: true });
+}
+const output = (result) => `${result.stdout}\n${result.stderr}`;
+const lastLine = (result) => result.stdout.trim().split(/\r?\n/).at(-1);
+function admin(sql) {
+  const result = as(USERS.admin, sql);
+  assert.equal(result.status, 0, output(result));
+  return lastLine(result);
+}
+function refused(uid, sql, expected = message) {
+  const result = as(uid, sql);
+  assert.notEqual(result.status, 0, 'Expected the request to raise.');
+  assert.match(output(result), expected);
+}
+const literal = (value) => `'${String(value).replaceAll("'", "''")}'`;
+const json = (value) => `${literal(JSON.stringify(value))}::jsonb`;
+const productState = (product) => scalar(`SELECT to_jsonb(p) FROM public.products p WHERE id = '${product}';`);
+const draftState = (draft) => scalar(`SELECT to_jsonb(d) FROM public.product_label_drafts d WHERE id = '${draft}';`);
+const historyCount = (product) => scalar(`SELECT count(*) FROM public.product_change_history WHERE product_id = '${product}';`);
+const receipts = (key) => scalar(`SELECT count(*) FROM public.idempotency_keys WHERE idempotency_key = ${literal(key)};`);
+const coverage = () => JSON.parse(admin('SELECT public.get_label_coverage_report();'));
+
+function checkProduct(product, epa, values) {
+  const row = JSON.parse(productState(product));
+  assert.equal(row.epa_registration, epa);
+  assert.deepEqual(Object.fromEntries(Object.keys(stored).map((field) => [field, row[field]])), values);
+}
+function update(product, assignments) {
+  assert.equal(admin(`UPDATE public.products SET ${assignments} WHERE id = '${product}' RETURNING id;`), product);
+}
+function rowFor(product, changes) {
+  const fingerprint = admin(`SELECT r->>'setup_fingerprint'
+    FROM jsonb_array_elements(public.get_product_setup_workbook()->'rows') r
+    WHERE r->>'product_id' = '${product}';`);
+  assert.match(fingerprint, /^[0-9a-f]{32}$/);
+  return { product_id: product, setup_fingerprint: fingerprint, changes };
+}
+const workbook = (rows, key) => `SELECT public.apply_product_setup(${json(rows)}, '${USERS.admin}', ${literal(key)});`;
+const createDraft = (product, epa, rei, key) => admin(`SELECT public.create_label_draft(p_product_id => '${product}',
+  p_epa_registration => ${epa === null ? 'NULL' : literal(epa)}, p_rei_hours => ${rei ?? 'NULL'},
+  p_idempotency_key => ${literal(key)});`);
+const commit = (draft, key, decision = 'accepted', edited = '') => `SELECT public.commit_label_draft(
+  p_draft_id => '${draft}', p_decision => '${decision}', p_force_overwrite => true,
+  p_idempotency_key => ${literal(key)}${edited});`;
+
+function checkDraftRefusal(product, draft, key, sql = commit(draft, key)) {
+  const before = [draftState(draft), productState(product), historyCount(product)];
+  assert.equal(JSON.parse(before[0]).status, 'pending');
+  refused(USERS.admin, sql);
+  assert.deepEqual([draftState(draft), productState(product), historyCount(product)], before);
+  assert.equal(receipts(key), '0');
+}
+
+try {
+  buildContainer({ stopBefore: candidate });
+  const sql = readFileSync(path.join(migrationDir, candidate), 'utf8').replaceAll('\r\n', '\n');
+  docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/epa-label-values.sql'], { input: sql });
+  const apply = (singleTransaction) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres',
+    '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...(singleTransaction ? ['-1'] : []), '-f', '/tmp/epa-label-values.sql'],
+  { allowFailure: true });
+  const outside = apply(false);
+  assert.notEqual(outside.status, 0);
+  assert.match(output(outside), /EPA_LABEL_VALUES_NOT_IN_TRANSACTION/);
+  const applied = apply(true);
+  assert.equal(applied.status, 0, output(applied));
+  const repeated = apply(true);
+  assert.notEqual(repeated.status, 0);
+  assert.match(output(repeated), /EPA_LABEL_VALUES_PREFLIGHT/);
+
+  seedUsers();
+  assert.equal(admin('SELECT public.is_admin();'), 't');
+  const rep = as(USERS.rep, 'SELECT public.is_admin();');
+  assert.equal(rep.status, 0, output(rep));
+  assert.equal(lastLine(rep), 'f');
+  const productIds = JSON.parse(admin(`WITH inserted AS (INSERT INTO public.products (
+      product_name, sku, product_form, inventory_unit, category, epa_registration,
+      is_active, rei_hours, phi_days, max_label_rate, max_label_rate_unit, rei_not_applicable, phi_not_applicable, signal_word
+    ) VALUES ${[A, A, A, A, A, A, B].map((epa, index) => {
+      const intervals = index === 1 ? "NULL, NULL, 2, 'pt', true, true" : "12, 7, 2, 'pt', false, false";
+      return `('[EPA PROOF] Product ${index}', 'EPA-PROOF-${index}', 'liquid', 'Gal', 'Herbicide',
+        '${epa}', true, ${intervals}, 'Caution')`;
+    }).join(', ')} RETURNING id, sku) SELECT jsonb_agg(id ORDER BY sku) FROM inserted;`));
+  assert.equal(productIds.length, 7);
+  const [direct, flags, spelling, setup, draftProduct, changedSize, sameSize] = productIds;
+  const storedFlags = { ...stored, rei_hours: null, phi_days: null, rei_not_applicable: true, phi_not_applicable: true };
+  checkProduct(direct, A, stored);
+  checkProduct(flags, A, storedFlags);
+
+  const repBefore = productState(direct);
+  const deniedUpdate = as(USERS.rep, `WITH changed AS (
+    UPDATE public.products SET epa_registration = '${B}' WHERE id = '${direct}' RETURNING id
+  ) SELECT count(*) FROM changed;`);
+  if (deniedUpdate.status === 0) assert.equal(lastLine(deniedUpdate), '0');
+  else assert.match(output(deniedUpdate), /permission denied|row-level security/i);
+  assert.equal(productState(direct), repBefore);
+
+  const beforeCoverage = coverage();
+  update(direct, `epa_registration = '${B}'`);
+  checkProduct(direct, B, empty);
+  const afterCoverage = coverage();
+  for (const field of ['rei_hours', 'phi_days', 'max_label_rate', 'signal_word']) {
+    assert.equal(afterCoverage[field], beforeCoverage[field] - 1, `${field} loses one covered product`);
+  }
+  assert.equal(afterCoverage.total_active_products, beforeCoverage.total_active_products);
+
+  update(flags, `epa_registration = '${B}', rei_hours = 99, signal_word = 'Warning'`);
+  checkProduct(flags, B, { ...empty, signal_word: 'Warning' });
+  const historyClears = JSON.parse(scalar(`SELECT jsonb_object_agg(field_name, old_value)
+    FROM public.product_change_history
+    WHERE product_id = '${direct}' AND change_type = 'updated' AND changed_by = '${USERS.admin}' AND new_value IS NULL;`));
+  assert.deepEqual(historyClears, { rei_hours: '12', phi_days: '7', max_label_rate: '2', max_label_rate_unit: 'pt', signal_word: 'Caution' });
+  assert.equal(scalar(`SELECT count(*) FROM public.product_change_history WHERE product_id = '${flags}'
+    AND changed_by = '${USERS.admin}' AND field_name IN ('rei_not_applicable', 'phi_not_applicable')
+    AND old_value = 'true' AND new_value = 'false';`), '2');
+
+  // Seed legacy formatting. The actual spelling correction is a normal admin save.
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET epa_registration = ' 524 - 475 ' WHERE id = '${spelling}'; COMMIT;`);
+  update(spelling, `epa_registration = '${A}'`);
+  checkProduct(spelling, A, stored);
+  update(spelling, 'epa_registration = NULL');
+  checkProduct(spelling, null, empty);
+  console.log('[EPA] Admin direct edits, sales-rep denial, insert, coverage and product history passed.');
+
+  // Seed a legacy member already on B. The correction itself goes through the public RPC.
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.product_parents
+      (id, name, product_form, category, generic_epa_registration, created_by, updated_by)
+    VALUES ('${parent}', '[EPA PROOF] Parent', 'liquid', 'Herbicide', '${A}', '${USERS.admin}', '${USERS.admin}');
+    INSERT INTO public.product_parent_members (product_id, parent_id, size_role, added_by) VALUES
+      ('${changedSize}', '${parent}', 'package', '${USERS.admin}'),
+      ('${sameSize}', '${parent}', 'bulk', '${USERS.admin}');
+    COMMIT;`);
+  const version = scalar(`SELECT parent_version FROM public.product_parents WHERE id = '${parent}';`);
+  const parentReceipt = JSON.parse(admin(`SELECT public.correct_product_parent_identity('${parent}', ${version},
+    ${json({ generic_epa_registration: B })}, 'incorrect EPA on parent', 'synthetic product label', 'epa-proof-parent');`));
+  assert.equal(parentReceipt.sizes.length, 2);
+  checkProduct(changedSize, B, empty);
+  checkProduct(sameSize, B, stored);
+  console.log('[EPA] Parent correction cleared the changed member and kept the other member’s label values.');
+
+  const setupBefore = [productState(setup), historyCount(setup), productState(direct), historyCount(direct)];
+  const goodRow = rowFor(direct, { notes: 'Would be saved only if the full batch succeeded.' });
+  refused(USERS.rep, `SELECT public.apply_product_setup(${json([goodRow])}, '${USERS.rep}', 'epa-proof-workbook-rep');`,
+    /ADMIN_REQUIRED/);
+  for (const [field, value] of Object.entries({ ...stored, rei_not_applicable: true, phi_not_applicable: true })) {
+    const key = `epa-proof-workbook-${field}`;
+    const badRow = rowFor(setup, { epa_registration: B, [field]: value });
+    refused(USERS.admin, workbook([goodRow, badRow], key),
+      /PRODUCT_SETUP_ROW_REFUSED: \[EPA PROOF\] Product 3: save the new EPA number first, then review a fresh draft from that label/);
+    assert.deepEqual([productState(setup), historyCount(setup), productState(direct), historyCount(direct)], setupBefore);
+    assert.equal(receipts(key), '0');
+  }
+  const setupOnly = workbook([rowFor(setup, { epa_registration: B })], 'epa-proof-workbook-only');
+  assert.equal(JSON.parse(admin(setupOnly)).changed_count, 1);
+  checkProduct(setup, B, empty);
+  console.log('[EPA] Workbook EPA-only save and all mixed-label refusals passed.');
+
+  const stale = createDraft(draftProduct, null, 24, 'epa-proof-create-stale');
+  assert.equal(scalar(`SELECT product_epa_registration FROM public.label_draft_targets WHERE draft_id = '${stale}';`), A);
+  update(draftProduct, `epa_registration = '${B}'`);
+  checkDraftRefusal(draftProduct, stale, 'epa-proof-stale');
+  checkDraftRefusal(draftProduct, stale, 'epa-proof-stale');
+  checkDraftRefusal(draftProduct, stale, 'epa-proof-edited-stale',
+    commit(stale, 'epa-proof-edited-stale', 'edited', `, p_epa_registration => '${B}', p_rei_hours => 24`));
+
+  update(draftProduct, `epa_registration = '${A}'`);
+  update(draftProduct, "rei_hours = 12, phi_days = 7, max_label_rate = 2, max_label_rate_unit = 'pt', signal_word = 'Caution'");
+  const mixed = createDraft(draftProduct, B, 24, 'epa-proof-create-mixed');
+  checkDraftRefusal(draftProduct, mixed, 'epa-proof-mixed');
+  const only = createDraft(draftProduct, B, null, 'epa-proof-create-only');
+  const onlyCommit = commit(only, 'epa-proof-draft-only');
+  refused(USERS.rep, onlyCommit, /PERMISSION_DENIED: admin role required/);
+  const receipt = JSON.parse(admin(onlyCommit));
+  assert.deepEqual(receipt.applied, ['epa_registration']);
+  assert.equal(JSON.parse(draftState(only)).status, 'accepted');
+  checkProduct(draftProduct, B, empty);
+  assert.deepEqual(JSON.parse(admin(onlyCommit)), receipt);
+
+  const fresh = createDraft(draftProduct, null, 24, 'epa-proof-create-fresh');
+  assert.deepEqual(JSON.parse(admin(commit(fresh, 'epa-proof-fresh'))).applied, ['rei_hours']);
+  checkProduct(draftProduct, B, { ...empty, rei_hours: 24 });
+  update(draftProduct, 'epa_registration = NULL');
+  const unidentified = createDraft(draftProduct, null, null, 'epa-proof-create-unidentified');
+  checkDraftRefusal(draftProduct, unidentified, 'epa-proof-unidentified');
+  console.log('[EPA] Label Review stale, mixed, EPA-only, fresh, unidentified and replay cases passed.');
+} finally {
+  removeContainer();
+}
+console.log('EPA_CHANGE_CLEARS_LABEL_VALUES_PROOF_PASS');

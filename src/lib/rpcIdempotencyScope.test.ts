@@ -248,6 +248,12 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // path's idempotency cache and orphan existing receipts, so it is registered
   // here rather than rewritten.
   _create_quick_delivery_intent_impl_20260802: ['create_quick_delivery'],
+  // Same rename shape: 20261114200000 renamed the original commit_label_draft body behind its new
+  // replay-binding wrapper, and 20261107130000 renamed the original apply_product_setup body to
+  // _apply_product_setup_update behind its new wrapper. 20270417095000 (#2952 part 2) re-emits both
+  // bodies under their live names; each keeps its public wrapper's cache namespace, as installed live.
+  _commit_label_draft_replay_impl_20261015: ['commit_label_draft'],
+  _apply_product_setup_update: ['apply_product_setup'],
   // Direct EXECUTE is revoked. Migration 20260812130145 renamed the original
   // cancel_return implementation behind the public cancel_return wrapper, and
   // migration 20260827041500 re-emits that private implementation to preserve

@@ -1,0 +1,543 @@
+-- #2952 part 2: clear prior-label values when a product changes EPA identity.
+-- Written 2026-12-04. STATUS: NOT APPLIED (local candidate). See its migration record for apply status.
+-- Order: after Product Detail #3074 and #2952 part 1 are deployed.
+-- Rollback: re-emit the three predecessor bodies referenced below in a reviewed migration.
+-- Values cleared by later product edits are not restored by rolling back the functions.
+
+SET LOCAL lock_timeout = '5s';
+
+CREATE TEMP TABLE epa_label_values_tx ON COMMIT DROP AS SELECT pg_current_xact_id() AS transaction_id;
+
+DO $preflight$
+DECLARE
+  v_expected record;
+BEGIN
+  IF to_regclass('pg_temp.epa_label_values_tx') IS NULL THEN
+    RAISE EXCEPTION 'EPA_LABEL_VALUES_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.epa_label_values_tx) IS DISTINCT FROM pg_current_xact_id() THEN
+    RAISE EXCEPTION 'EPA_LABEL_VALUES_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+
+  -- The trigger is from 20270303130000. The label and workbook bodies were renamed in
+  -- 20261114200000 and 20261107130000, respectively, with their original bodies intact.
+  FOR v_expected IN SELECT * FROM (VALUES
+    ('public.clear_product_interval_not_applicable()', '7158794eb32704271257d42cd61b28d6'),
+    ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', 'dee9e34de43295efc9b7aa1bf6a8d809'),
+    ('public._apply_product_setup_update(jsonb,uuid,text)', '9c1385aa3c9ce2c40f48415195db79b5')
+  ) AS expected(signature, body_md5) LOOP
+    IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
+         WHERE oid = to_regprocedure(v_expected.signature)) IS DISTINCT FROM v_expected.body_md5 THEN
+      RAISE EXCEPTION 'EPA_LABEL_VALUES_PREFLIGHT: predecessor body changed for %', v_expected.signature;
+    END IF;
+  END LOOP;
+END;
+$preflight$;
+
+-- CREATE OR REPLACE retains each function owner and EXECUTE grants.
+
+CREATE OR REPLACE FUNCTION public.clear_product_interval_not_applicable() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $function$
+BEGIN
+  -- Same spelling rule as _normalize_epa_registration, inlined: this runs as the saving user, who may not call it.
+  IF TG_OP = 'UPDATE' AND NULLIF(upper(regexp_replace(COALESCE(NEW.epa_registration, ''), '\s', '', 'g')), '')
+       IS DISTINCT FROM NULLIF(upper(regexp_replace(COALESCE(OLD.epa_registration, ''), '\s', '', 'g')), '') THEN
+    NEW.rei_hours := NULL;
+    NEW.phi_days := NULL;
+    NEW.max_label_rate := NULL;
+    NEW.max_label_rate_unit := NULL;
+    NEW.rei_not_applicable := false;
+    NEW.phi_not_applicable := false;
+    IF NEW.signal_word IS NOT DISTINCT FROM OLD.signal_word THEN
+      NEW.signal_word := NULL;
+    END IF;
+  END IF;
+  IF NEW.rei_hours IS NOT NULL THEN NEW.rei_not_applicable := false; END IF;
+  IF NEW.phi_days IS NOT NULL THEN NEW.phi_not_applicable := false; END IF;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public._commit_label_draft_replay_impl_20261015(
+  p_draft_id        uuid,
+  p_decision        text,        -- 'accepted' | 'edited' | 'rejected'
+  -- edited values (used only when p_decision = 'edited'; pass NULL to skip a field)
+  p_signal_word          text     DEFAULT NULL,
+  p_rei_hours            integer  DEFAULT NULL,
+  p_phi_days             integer  DEFAULT NULL,
+  p_epa_registration     text     DEFAULT NULL,
+  p_max_label_rate       numeric  DEFAULT NULL,
+  p_max_label_rate_unit  text     DEFAULT NULL,
+  p_force_overwrite  boolean  DEFAULT false,
+  p_idempotency_key  text     DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_user_id  uuid := auth.uid();
+  v_cached   jsonb;
+  v_draft    product_label_drafts%ROWTYPE;
+  v_product  products%ROWTYPE;
+  v_new_sw   text;
+  v_new_rei  integer;
+  v_new_phi  integer;
+  v_new_epa  text;
+  v_new_mlr  numeric;
+  v_new_mlru text;
+  v_current_epa text;
+  v_label_epa text;
+  v_changes_epa boolean;
+  v_has_values boolean;
+  v_skipped  text[] := '{}';
+  v_applied  text[] := '{}';
+  v_result   jsonb;
+BEGIN
+  -- Auth gate
+  IF NOT EXISTS (
+    SELECT 1 FROM profiles WHERE id = v_user_id AND role = 'admin' AND is_active = true
+  ) THEN
+    RAISE EXCEPTION 'PERMISSION_DENIED: admin role required';
+  END IF;
+
+  -- Validate decision
+  IF p_decision NOT IN ('accepted', 'edited', 'rejected') THEN
+    RAISE EXCEPTION 'INVALID_DECISION: must be accepted, edited, or rejected';
+  END IF;
+
+  -- Idempotency
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT result INTO v_cached
+    FROM idempotency_keys
+    WHERE idempotency_key = p_idempotency_key
+      AND operation       = 'commit_label_draft';
+    IF FOUND THEN
+      RETURN v_cached;
+    END IF;
+  END IF;
+
+  -- Load draft (with lock for safety)
+  SELECT * INTO v_draft FROM product_label_drafts WHERE id = p_draft_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'DRAFT_NOT_FOUND: %', p_draft_id;
+  END IF;
+
+  -- Don't re-commit already-decided drafts (unless idempotency key matched above)
+  IF v_draft.status IN ('accepted', 'edited', 'rejected') THEN
+    RAISE EXCEPTION 'DRAFT_ALREADY_DECIDED: draft % has status %', p_draft_id, v_draft.status;
+  END IF;
+
+  -- Load product
+  SELECT * INTO v_product FROM products WHERE id = v_draft.product_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PRODUCT_NOT_FOUND: %', v_draft.product_id;
+  END IF;
+
+  -- For accepted/edited: resolve which values to write
+  IF p_decision IN ('accepted', 'edited') THEN
+    -- Use edited override if provided, else draft value
+    IF p_decision = 'edited' THEN
+      v_new_sw   := p_signal_word;
+      v_new_rei  := p_rei_hours;
+      v_new_phi  := p_phi_days;
+      v_new_epa  := p_epa_registration;
+      v_new_mlr  := p_max_label_rate;
+      v_new_mlru := p_max_label_rate_unit;
+    ELSE
+      v_new_sw   := v_draft.signal_word;
+      v_new_rei  := v_draft.rei_hours;
+      v_new_phi  := v_draft.phi_days;
+      v_new_epa  := v_draft.epa_registration;
+      v_new_mlr  := v_draft.max_label_rate;
+      v_new_mlru := v_draft.max_label_rate_unit;
+    END IF;
+
+    -- Non-negativity guard on the RESOLVED values (authoritative — runs before any
+    -- write to products). A negative regulatory interval/rate is a safety-impossible
+    -- value and must never reach the products table, even via the 'edited' path.
+    IF v_new_rei IS NOT NULL AND v_new_rei < 0 THEN
+      RAISE EXCEPTION 'INVALID_LABEL_VALUE: rei_hours must be >= 0 (got %)', v_new_rei;
+    END IF;
+    IF v_new_phi IS NOT NULL AND v_new_phi < 0 THEN
+      RAISE EXCEPTION 'INVALID_LABEL_VALUE: phi_days must be >= 0 (got %)', v_new_phi;
+    END IF;
+    IF v_new_mlr IS NOT NULL AND v_new_mlr < 0 THEN
+      RAISE EXCEPTION 'INVALID_LABEL_VALUE: max_label_rate must be >= 0 (got %)', v_new_mlr;
+    END IF;
+
+    -- Normalize blank text to NULL so an empty string is treated as "no value" everywhere below
+    -- (skip decision, empty/no-values guards, and what we store). The UI already sends '' as null,
+    -- but this also covers OCR/bulk-created drafts and products carrying a blank string.
+    v_new_sw   := NULLIF(btrim(v_new_sw), '');
+    v_new_epa  := NULLIF(btrim(v_new_epa), '');
+    v_new_mlru := NULLIF(btrim(v_new_mlru), '');
+
+    v_has_values := v_new_sw IS NOT NULL OR v_new_rei IS NOT NULL OR v_new_phi IS NOT NULL
+      OR v_new_epa IS NOT NULL OR v_new_mlr IS NOT NULL OR v_new_mlru IS NOT NULL;
+
+    -- No-overwrite guard: if product field is non-empty and p_force_overwrite=false → skip that field
+    -- signal_word
+    IF v_new_sw IS NOT NULL THEN
+      IF NULLIF(btrim(v_product.signal_word), '') IS NULL OR p_force_overwrite THEN
+        v_applied := array_append(v_applied, 'signal_word');
+      ELSE
+        v_skipped := array_append(v_skipped, 'signal_word');
+        v_new_sw  := v_product.signal_word; -- keep existing
+      END IF;
+    END IF;
+    -- rei_hours
+    IF v_new_rei IS NOT NULL THEN
+      IF v_product.rei_hours IS NULL OR p_force_overwrite THEN
+        v_applied := array_append(v_applied, 'rei_hours');
+      ELSE
+        v_skipped := array_append(v_skipped, 'rei_hours');
+        v_new_rei := v_product.rei_hours;
+      END IF;
+    END IF;
+    -- phi_days
+    IF v_new_phi IS NOT NULL THEN
+      IF v_product.phi_days IS NULL OR p_force_overwrite THEN
+        v_applied := array_append(v_applied, 'phi_days');
+      ELSE
+        v_skipped := array_append(v_skipped, 'phi_days');
+        v_new_phi := v_product.phi_days;
+      END IF;
+    END IF;
+    -- epa_registration
+    IF v_new_epa IS NOT NULL THEN
+      IF NULLIF(btrim(v_product.epa_registration), '') IS NULL OR p_force_overwrite THEN
+        v_applied := array_append(v_applied, 'epa_registration');
+      ELSE
+        v_skipped := array_append(v_skipped, 'epa_registration');
+        v_new_epa := v_product.epa_registration;
+      END IF;
+    END IF;
+    -- max_label_rate + max_label_rate_unit (ATOMIC PAIR — only ever written TOGETHER, from ONE source.
+    -- A one-sided draft (rate without unit, or unit without rate) is never partially applied, so a new
+    -- unit can never glue onto an old rate (or vice versa), even under force-overwrite.)
+    IF v_new_mlr IS NOT NULL OR v_new_mlru IS NOT NULL THEN
+      IF v_new_mlr IS NOT NULL AND v_new_mlru IS NOT NULL
+         AND ((v_product.max_label_rate IS NULL AND v_product.max_label_rate_unit IS NULL) OR p_force_overwrite) THEN
+        -- both sides present AND (target pair empty OR explicit force): apply the pair together
+        v_applied := array_append(v_applied, 'max_label_rate');
+        v_applied := array_append(v_applied, 'max_label_rate_unit');
+      ELSE
+        -- one-sided draft, OR target pair non-empty without force: skip the pair, keep the existing pair intact
+        IF v_new_mlr  IS NOT NULL THEN v_skipped := array_append(v_skipped, 'max_label_rate'); END IF;
+        IF v_new_mlru IS NOT NULL THEN v_skipped := array_append(v_skipped, 'max_label_rate_unit'); END IF;
+        v_new_mlr  := v_product.max_label_rate;       -- revert BOTH to existing so the stored pair stays consistent
+        v_new_mlru := v_product.max_label_rate_unit;
+      END IF;
+    END IF;
+
+    -- Check the draft's label identity even when an edited review omits or overrides its EPA.
+    v_current_epa := public._normalize_epa_registration(v_product.epa_registration);
+    v_label_epa := COALESCE(public._normalize_epa_registration(v_draft.epa_registration),
+      (SELECT public._normalize_epa_registration(t.product_epa_registration)
+       FROM public.label_draft_targets t WHERE t.draft_id = v_draft.id));
+    v_changes_epa := 'epa_registration' = ANY(v_applied)
+      AND (public._normalize_epa_registration(v_new_epa) IS DISTINCT FROM v_current_epa);
+    IF v_label_epa IS NULL
+       OR (v_label_epa IS DISTINCT FROM v_current_epa
+           AND NOT (v_changes_epa AND public._normalize_epa_registration(v_new_epa) IS NOT DISTINCT FROM v_label_epa))
+       OR (v_changes_epa AND v_applied && ARRAY['signal_word', 'rei_hours', 'phi_days',
+                                                     'max_label_rate', 'max_label_rate_unit']) THEN
+      RAISE EXCEPTION 'save the new EPA number first, then review a fresh draft from that label';
+    END IF;
+
+    -- Empty-decision guard: an accept/edit with NO resolved values is a no-op that
+    -- would mark the draft 'decided' while writing nothing. Reject it so a value-less
+    -- draft (e.g. a fresh "New Draft" or a needs_manual row) can't leave the queue
+    -- without the admin actually entering values first.
+    IF NOT v_has_values THEN
+      RAISE EXCEPTION 'NO_VALUES_TO_APPLY: % decision has no values to write — enter values before accepting', p_decision;
+    END IF;
+
+    -- The trigger clears the old values. Do not copy skipped old values into the decided draft.
+    IF v_changes_epa THEN
+      v_new_sw := NULL;
+      v_new_rei := NULL;
+      v_new_phi := NULL;
+      v_new_mlr := NULL;
+      v_new_mlru := NULL;
+    END IF;
+
+    -- Nothing was actually applied (every proposed field was skipped as already-filled, or only a
+    -- one-sided max-rate pair was supplied) -> reject so the draft is NOT closed without writing anything.
+    -- (The earlier empty-decision guard catches a value-less draft; this catches a draft that HAD values
+    -- but where all of them ended up skipped — e.g. a lone rate without a unit.)
+    IF array_length(v_applied, 1) IS NULL THEN
+      RAISE EXCEPTION 'NO_VALUES_TO_APPLY: nothing was applied (all proposed fields were skipped as already-filled, or formed a one-sided max-rate pair) — nothing to accept';
+    END IF;
+
+    -- Write to products
+    UPDATE products
+    SET
+      signal_word         = COALESCE(v_new_sw,   signal_word),
+      rei_hours           = COALESCE(v_new_rei,  rei_hours),
+      phi_days            = COALESCE(v_new_phi,  phi_days),
+      epa_registration    = COALESCE(v_new_epa,  epa_registration),
+      max_label_rate      = COALESCE(v_new_mlr,  max_label_rate),
+      max_label_rate_unit = COALESCE(v_new_mlru, max_label_rate_unit),
+      updated_at          = now()
+    WHERE id = v_draft.product_id;
+  END IF;
+
+  -- Mark draft as decided. For accept/edit store the FINAL resolved values (v_new_*) that reflect what
+  -- the product actually holds now (applied fields = the written value; skipped fields = the existing
+  -- product value) — NEVER the raw proposed edits, so the queue can't display a value as saved when it
+  -- was actually skipped. For 'rejected', leave the drafted values untouched.
+  UPDATE product_label_drafts
+  SET status      = p_decision,
+      reviewed_by  = v_user_id,
+      reviewed_at  = now(),
+      signal_word          = CASE WHEN p_decision = 'rejected' THEN signal_word         ELSE v_new_sw   END,
+      rei_hours            = CASE WHEN p_decision = 'rejected' THEN rei_hours            ELSE v_new_rei  END,
+      phi_days             = CASE WHEN p_decision = 'rejected' THEN phi_days             ELSE v_new_phi  END,
+      epa_registration     = CASE WHEN p_decision = 'rejected' THEN epa_registration     ELSE v_new_epa  END,
+      max_label_rate       = CASE WHEN p_decision = 'rejected' THEN max_label_rate       ELSE v_new_mlr  END,
+      max_label_rate_unit  = CASE WHEN p_decision = 'rejected' THEN max_label_rate_unit  ELSE v_new_mlru END
+  WHERE id = p_draft_id;
+
+  v_result := jsonb_build_object(
+    'draft_id',   p_draft_id,
+    'product_id', v_draft.product_id,
+    'decision',   p_decision,
+    'applied',    to_jsonb(v_applied),
+    'skipped',    to_jsonb(v_skipped)
+  );
+
+  -- Store idempotency
+  IF p_idempotency_key IS NOT NULL THEN
+    INSERT INTO idempotency_keys (idempotency_key, operation, result)
+    VALUES (p_idempotency_key, 'commit_label_draft', v_result)
+    ON CONFLICT (idempotency_key) DO NOTHING;
+  END IF;
+
+  RETURN v_result;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public._apply_product_setup_update(
+  p_rows jsonb,
+  p_performed_by uuid,
+  p_idempotency_key text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+DECLARE
+  c_text text[] := ARRAY['product_name', 'sku', 'category', 'manufacturer', 'container_type',
+    'epa_registration', 'signal_word', 'max_label_rate_unit', 'notes', 'internal_notes', 'quoting_notes'];
+  c_fields text[] := c_text || ARRAY['container_size', 'is_rup', 'rei_hours', 'phi_days',
+    'max_label_rate', 'use_timings'];
+  v_actor uuid := auth.uid();
+  v_existing jsonb;
+  v_request_fp text;
+  v_row jsonb;
+  v_changes jsonb;
+  v_product public.products%ROWTYPE;
+  v_stale text[] := ARRAY[]::text[];
+  v_invalid text[] := ARRAY[]::text[];
+  v_bad_unit text[] := ARRAY[]::text[];
+  v_epa_label_conflicts text[] := ARRAY[]::text[];
+  v_name text;
+  v_version_before bigint;
+  v_version_after bigint;
+  v_results jsonb := '[]'::jsonb;
+  v_result jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
+  IF NOT public.is_admin() THEN RAISE EXCEPTION 'ADMIN_REQUIRED'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
+  END IF;
+  IF p_rows IS NULL OR jsonb_typeof(p_rows) <> 'array' OR jsonb_array_length(p_rows) = 0
+     OR jsonb_array_length(p_rows) > 2000 THEN
+    RAISE EXCEPTION 'PRODUCT_SETUP_ROWS_REQUIRED: send 1 to 2000 rows';
+  END IF;
+
+  v_request_fp := md5(jsonb_build_object('actor_id', v_actor, 'rows', p_rows)::text);
+  v_existing := public.check_idempotency(p_idempotency_key, 'apply_product_setup');
+  IF v_existing IS NOT NULL THEN
+    IF v_existing->>'actor_id' IS DISTINCT FROM v_actor::text
+       OR v_existing->>'request_fingerprint' IS DISTINCT FROM v_request_fp THEN
+      RAISE EXCEPTION 'IDEMPOTENCY_PAYLOAD_MISMATCH';
+    END IF;
+    RETURN v_existing->'response';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_rows) r
+    WHERE jsonb_typeof(r) <> 'object'
+       OR NOT (r ? 'product_id' AND r ? 'setup_fingerprint' AND r ? 'changes')
+       OR (r->>'product_id') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       OR jsonb_typeof(r->'setup_fingerprint') <> 'string'
+       -- CASE, so jsonb_object_keys never sees a non-object (OR does not fix evaluation order).
+       OR CASE WHEN jsonb_typeof(r->'changes') = 'object'
+               THEN NOT EXISTS (SELECT 1 FROM jsonb_object_keys(r->'changes'))
+                    OR EXISTS (SELECT 1 FROM jsonb_object_keys(r->'changes') k
+                               WHERE k <> ALL(c_fields)
+                                 AND NOT (k IN ('rei_not_applicable', 'phi_not_applicable')
+                                          AND r->'changes' ? 'epa_registration'))
+               ELSE true END
+  ) THEN
+    RAISE EXCEPTION 'PRODUCT_SETUP_ROW_SHAPE_INVALID: each row needs product_id, setup_fingerprint and at least one change to a setup field';
+  END IF;
+  IF (SELECT count(DISTINCT lower(r->>'product_id')) FROM jsonb_array_elements(p_rows) r)
+     <> jsonb_array_length(p_rows) THEN
+    RAISE EXCEPTION 'PRODUCT_SETUP_DUPLICATE_PRODUCT: each product may appear once';
+  END IF;
+  IF (SELECT count(*) FROM public.products p
+      WHERE p.id IN (SELECT (r->>'product_id')::uuid FROM jsonb_array_elements(p_rows) r))
+     <> jsonb_array_length(p_rows) THEN
+    RAISE EXCEPTION 'PRODUCT_NOT_FOUND';
+  END IF;
+  PERFORM 1 FROM public.products p
+   WHERE p.id IN (SELECT (r->>'product_id')::uuid FROM jsonb_array_elements(p_rows) r)
+   ORDER BY p.id FOR UPDATE;
+
+  -- Every value's type is checked before anything is written; the table's own checks run on write.
+  FOR v_row IN SELECT r FROM jsonb_array_elements(p_rows) r LOOP
+    SELECT * INTO v_product FROM public.products WHERE id = (v_row->>'product_id')::uuid;
+    v_changes := v_row->'changes';
+    IF v_row->>'setup_fingerprint' IS DISTINCT FROM public._product_setup_fingerprint(v_product) THEN
+      v_stale := v_stale || v_product.product_name;
+    ELSIF v_changes ? 'epa_registration'
+          AND public._normalize_epa_registration(v_changes->>'epa_registration')
+              IS DISTINCT FROM public._normalize_epa_registration(v_product.epa_registration)
+          AND v_changes ?| ARRAY['rei_hours', 'phi_days', 'rei_not_applicable', 'phi_not_applicable',
+                                 'max_label_rate', 'max_label_rate_unit', 'signal_word'] THEN
+      v_epa_label_conflicts := v_epa_label_conflicts || v_product.product_name;
+    ELSIF v_changes ?| ARRAY['rei_not_applicable', 'phi_not_applicable'] THEN
+      -- Update mode still has no workbook columns for these flags.
+      RAISE EXCEPTION 'PRODUCT_SETUP_ROW_SHAPE_INVALID: each row needs product_id, setup_fingerprint and at least one change to a setup field';
+    ELSIF EXISTS (SELECT 1 FROM jsonb_each(v_changes) c
+                  WHERE (c.key = ANY(c_text) AND jsonb_typeof(c.value) NOT IN ('string', 'null'))
+                     OR (c.key = ANY(c_text) AND length(c.value #>> '{}') > 5000)
+                     OR (c.key = 'is_rup' AND jsonb_typeof(c.value) <> 'boolean')
+                     OR (c.key IN ('rei_hours', 'phi_days') AND jsonb_typeof(c.value) <> 'null'
+                         AND (jsonb_typeof(c.value) <> 'number' OR (c.value #>> '{}') !~ '^[0-9]{1,9}$'))
+                     OR (c.key IN ('container_size', 'max_label_rate') AND jsonb_typeof(c.value) <> 'null'
+                         AND (jsonb_typeof(c.value) NOT IN ('number', 'string')
+                              OR btrim(c.value #>> '{}') !~ '^[0-9]{1,12}(\.[0-9]{1,6})?$'))
+                     OR (c.key = 'container_size' AND jsonb_typeof(c.value) <> 'null'
+                         AND CASE WHEN btrim(c.value #>> '{}') ~ '^[0-9]{1,12}(\.[0-9]{1,6})?$'
+                                  THEN btrim(c.value #>> '{}')::numeric <= 0 ELSE true END)
+                     -- CASE, since OR does not promise to skip the array expansion for a non-array.
+                     OR (c.key = 'use_timings' AND CASE WHEN jsonb_typeof(c.value) <> 'array' THEN true
+                         ELSE EXISTS (SELECT 1 FROM jsonb_array_elements(c.value) t
+                                      WHERE jsonb_typeof(t) <> 'string') END)) THEN
+      v_invalid := v_invalid || v_product.product_name;
+    -- A label maximum the field screens cannot compare would hide an over-label application. Judged only
+    -- when the row sets the maximum or its unit, so an older product's unrelated edit still saves.
+    ELSIF (v_changes ? 'max_label_rate' OR v_changes ? 'max_label_rate_unit')
+          AND (CASE WHEN v_changes ? 'max_label_rate' THEN NULLIF(btrim(v_changes->>'max_label_rate'), '') IS NOT NULL
+                ELSE v_product.max_label_rate IS NOT NULL END)
+          AND COALESCE(public.normalize_rate_unit(CASE WHEN v_changes ? 'max_label_rate_unit'
+                THEN v_changes->>'max_label_rate_unit' ELSE v_product.max_label_rate_unit END), '')
+              NOT IN ('oz', 'pt', 'qt', 'gal', 'lb', 'ton', 'g', 'kg', 'l', 'ml') THEN
+      v_bad_unit := v_bad_unit || v_product.product_name;
+    END IF;
+  END LOOP;
+  IF cardinality(v_stale) > 0 THEN
+    RAISE EXCEPTION 'PRODUCT_SETUP_STALE: changed by someone else since you downloaded them; download again: %',
+      array_to_string(v_stale[1:20], ', ');
+  END IF;
+  IF cardinality(v_epa_label_conflicts) > 0 THEN
+    RAISE EXCEPTION 'PRODUCT_SETUP_ROW_REFUSED: %: save the new EPA number first, then review a fresh draft from that label',
+      array_to_string(v_epa_label_conflicts[1:20], ', ');
+  END IF;
+  IF cardinality(v_invalid) > 0 THEN
+    RAISE EXCEPTION 'PRODUCT_SETUP_INVALID: a value has the wrong type (yes/no, whole number, decimal, or a container size above 0): %',
+      array_to_string(v_invalid[1:20], ', ');
+  END IF;
+  IF cardinality(v_bad_unit) > 0 THEN
+    RAISE EXCEPTION 'PRODUCT_SETUP_INVALID: a maximum label rate needs a unit of oz, pt, qt, gal, lb, ton, g, kg, l or ml (per acre): %',
+      array_to_string(v_bad_unit[1:20], ', ');
+  END IF;
+
+  BEGIN
+    FOR v_row IN SELECT r FROM jsonb_array_elements(p_rows) r LOOP
+      v_changes := v_row->'changes';
+      SELECT pricing_version INTO v_version_before FROM public.products WHERE id = (v_row->>'product_id')::uuid;
+      UPDATE public.products p SET
+        product_name = CASE WHEN v_changes ? 'product_name' THEN NULLIF(btrim(v_changes->>'product_name'), '') ELSE p.product_name END,
+        sku = CASE WHEN v_changes ? 'sku' THEN NULLIF(btrim(v_changes->>'sku'), '') ELSE p.sku END,
+        category = CASE WHEN v_changes ? 'category' THEN NULLIF(btrim(v_changes->>'category'), '') ELSE p.category END,
+        manufacturer = CASE WHEN v_changes ? 'manufacturer' THEN NULLIF(btrim(v_changes->>'manufacturer'), '') ELSE p.manufacturer END,
+        container_type = CASE WHEN v_changes ? 'container_type' THEN NULLIF(btrim(v_changes->>'container_type'), '') ELSE p.container_type END,
+        epa_registration = CASE WHEN v_changes ? 'epa_registration' THEN NULLIF(btrim(v_changes->>'epa_registration'), '') ELSE p.epa_registration END,
+        signal_word = CASE WHEN v_changes ? 'signal_word' THEN NULLIF(btrim(v_changes->>'signal_word'), '') ELSE p.signal_word END,
+        max_label_rate_unit = CASE WHEN v_changes ? 'max_label_rate_unit' THEN NULLIF(btrim(v_changes->>'max_label_rate_unit'), '') ELSE p.max_label_rate_unit END,
+        notes = CASE WHEN v_changes ? 'notes' THEN NULLIF(btrim(v_changes->>'notes'), '') ELSE p.notes END,
+        internal_notes = CASE WHEN v_changes ? 'internal_notes' THEN NULLIF(btrim(v_changes->>'internal_notes'), '') ELSE p.internal_notes END,
+        quoting_notes = CASE WHEN v_changes ? 'quoting_notes' THEN NULLIF(btrim(v_changes->>'quoting_notes'), '') ELSE p.quoting_notes END,
+        container_size = CASE WHEN v_changes ? 'container_size' THEN NULLIF(btrim(v_changes->>'container_size'), '')::numeric ELSE p.container_size END,
+        max_label_rate = CASE WHEN v_changes ? 'max_label_rate' THEN NULLIF(btrim(v_changes->>'max_label_rate'), '')::numeric ELSE p.max_label_rate END,
+        rei_hours = CASE WHEN v_changes ? 'rei_hours' THEN (v_changes->>'rei_hours')::integer ELSE p.rei_hours END,
+        phi_days = CASE WHEN v_changes ? 'phi_days' THEN (v_changes->>'phi_days')::integer ELSE p.phi_days END,
+        is_rup = CASE WHEN v_changes ? 'is_rup' THEN (v_changes->>'is_rup')::boolean ELSE p.is_rup END,
+        use_timings = CASE WHEN v_changes ? 'use_timings'
+          THEN ARRAY(SELECT jsonb_array_elements_text(v_changes->'use_timings')) ELSE p.use_timings END,
+        updated_at = now()
+      WHERE p.id = (v_row->>'product_id')::uuid
+      RETURNING p.product_name, p.pricing_version INTO v_name, v_version_after;
+      v_results := v_results || jsonb_build_object('product_id', v_row->>'product_id',
+        'product_name', v_name,
+        -- Notes and use timings move pricing_version (the price workbook's rule); the Rates tab uses these
+        -- to tell its own Setup save from someone else's change.
+        'pricing_version_before', v_version_before, 'pricing_version_after', v_version_after, 'fields', (SELECT jsonb_agg(k ORDER BY k) FROM jsonb_object_keys(v_changes) k));
+    END LOOP;
+  EXCEPTION WHEN OTHERS THEN
+    -- Name the product the table's own check refused; nothing is saved.
+    SELECT product_name INTO v_name FROM public.products WHERE id = (v_row->>'product_id')::uuid;
+    RAISE EXCEPTION 'PRODUCT_SETUP_ROW_REFUSED: %: %', v_name, SQLERRM USING ERRCODE = SQLSTATE;
+  END;
+
+  v_result := jsonb_build_object('changed_count', jsonb_array_length(v_results), 'rows', v_results);
+  PERFORM public.save_idempotency(p_idempotency_key, 'apply_product_setup',
+    jsonb_build_object('actor_id', v_actor, 'request_fingerprint', v_request_fp, 'response', v_result));
+  RETURN v_result;
+END;
+$function$;
+
+DO $postflight$
+DECLARE
+  v_expected record;
+BEGIN
+  FOR v_expected IN SELECT * FROM (VALUES
+    ('public.clear_product_interval_not_applicable()', 'b9c3333b9c3e36fe8120d92b09b86b57', false, 'trigger'::regtype),
+    ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', '7e71ae43c5472c8aa8b2bcf62eadc88f', true, 'jsonb'::regtype),
+    ('public._apply_product_setup_update(jsonb,uuid,text)', '29e29d3213ea219fbe4cf49bddc2aa0a', true, 'jsonb'::regtype)
+  ) AS expected(signature, body_md5, security_definer, result_type) LOOP
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_proc p
+       WHERE p.oid = to_regprocedure(v_expected.signature)
+         AND md5(replace(p.prosrc, chr(13), '')) = v_expected.body_md5
+         AND p.proowner = 'postgres'::regrole AND p.prosecdef = v_expected.security_definer
+         AND p.prokind = 'f' AND p.provolatile = 'v' AND p.prorettype = v_expected.result_type
+         AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
+         AND p.proconfig = ARRAY['search_path=public, pg_temp']
+         AND p.proacl = ARRAY['postgres=X/postgres']::aclitem[]
+    ) THEN
+      RAISE EXCEPTION 'EPA_LABEL_VALUES_POSTFLIGHT: body or attributes changed for %', v_expected.signature;
+    END IF;
+  END LOOP;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t
+     WHERE t.tgrelid = 'public.products'::regclass
+       AND t.tgname = 'trg_clear_product_interval_not_applicable'
+       AND t.tgfoid = 'public.clear_product_interval_not_applicable()'::regprocedure
+       AND t.tgenabled = 'O' AND NOT t.tgisinternal AND t.tgnargs = 0 AND t.tgqual IS NULL
+       AND t.tgtype = 23 -- BEFORE INSERT OR UPDATE FOR EACH ROW
+       AND (SELECT array_agg(a.attname::text ORDER BY a.attname::text) FROM pg_attribute a
+             WHERE a.attrelid = t.tgrelid AND a.attnum = ANY(t.tgattr::smallint[]) AND NOT a.attisdropped)
+           = ARRAY['epa_registration', 'phi_days', 'phi_not_applicable', 'rei_hours', 'rei_not_applicable']
+  ) THEN
+    RAISE EXCEPTION 'EPA_LABEL_VALUES_POSTFLIGHT: the enabled products trigger binding changed';
+  END IF;
+END;
+$postflight$;

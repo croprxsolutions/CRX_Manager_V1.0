@@ -76,10 +76,6 @@ test('inbox keeps older notices, applies live changes and catches up after a dro
         await socket.close({ code: 1011, reason: 'Simulated Realtime outage' });
       }
     });
-    await page.addLocatorHandler(
-      page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
-      async (dialog) => { await dialog.getByRole('button', { name: 'Close' }).click(); },
-    );
     await page.goto('/login');
     await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
     await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);

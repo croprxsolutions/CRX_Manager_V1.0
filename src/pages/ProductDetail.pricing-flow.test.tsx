@@ -1161,15 +1161,16 @@ describe('ProductDetail governed pricing flow', () => {
     expect(mockProductUpdate).not.toHaveBeenCalled();
   });
 
-  it('saves notes without rewriting unchanged invalid legacy identity fields', async () => {
+  it('saves notes without sending unchanged invalid legacy identity fields', async () => {
     productLoadResults.push({ data: { ...product, product_name: '  Legacy  ', sku: '' }, error: null });
     render(<ProductDetail />);
     const notes = await screen.findByLabelText('Quoting Notes');
     fireEvent.change(notes, { target: { value: 'New note' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
-    await waitFor(() => expect(mockProductUpdate).toHaveBeenCalledWith(expect.objectContaining({
-      product_name: '  Legacy  ', sku: '', quoting_notes: 'New note',
-    })));
+    await waitFor(() => expect(mockProductUpdate).toHaveBeenCalledOnce());
+    expect(mockProductUpdate.mock.calls[0][0]).toMatchObject({ quoting_notes: 'New note' });
+    expect(mockProductUpdate.mock.calls[0][0]).not.toHaveProperty('product_name');
+    expect(mockProductUpdate.mock.calls[0][0]).not.toHaveProperty('sku');
   });
 
   it('keeps unrelated unsaved Product details intact by blocking quick pricing review', async () => {

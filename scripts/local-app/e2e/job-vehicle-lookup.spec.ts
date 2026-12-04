@@ -19,8 +19,6 @@ test('Job Detail loads fleet picker and vessel capacity without full register re
       SET LOCAL session_replication_role = replica;
       UPDATE public.profiles SET role = 'sales_rep' WHERE id = '${actor}';
       COMMIT;`);
-    await page.addLocatorHandler(page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),
-      async dialog => { await dialog.getByRole('button', { name: /close|got it/i }).first().click(); });
     await page.goto('/login');
     await page.locator('#email').fill(email);
     await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);

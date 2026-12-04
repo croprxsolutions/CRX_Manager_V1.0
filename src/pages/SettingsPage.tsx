@@ -248,6 +248,40 @@ const GROUP_KEYS = {
 } as const;
 type SettingsGroup = keyof typeof GROUP_KEYS;
 
+const isUniqueViolation = (err: unknown) =>
+  typeof err === 'object' && err !== null && 'code' in err && err.code === '23505';
+
+/**
+ * Writes one company setting only if it still holds `stored` (undefined = no row yet), so a stale screen never
+ * overwrites another admin's change (#2979). Returns 'conflict' when someone else changed or added it; throws on
+ * any other failure, including a refusal (no row updated while the row still holds `stored`).
+ */
+async function writeCompanySetting(key: string, value: string, stored: string | undefined): Promise<'saved' | 'conflict'> {
+  const updatedAt = new Date().toISOString();
+  if (stored === undefined) {
+    const result = await supabase
+      .from('app_settings')
+      .insert({ setting_key: key, setting_value: value, updated_at: updatedAt })
+      .select();
+    if (isUniqueViolation(result.error)) return 'conflict';
+    checkMutationResult(result, `Save setting: ${key}`);
+    return 'saved';
+  }
+  const result = await supabase
+    .from('app_settings')
+    .update({ setting_value: value, updated_at: updatedAt })
+    .eq('setting_key', key)
+    .eq('setting_value', stored)
+    .select();
+  if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
+    // No row matched: a conflict only if the row is visible and holds another value; else a refusal.
+    const now = await supabase.from('app_settings').select('setting_value').eq('setting_key', key);
+    if (!now.error && Array.isArray(now.data) && now.data.length === 1 && now.data[0].setting_value !== stored) return 'conflict';
+  }
+  checkMutationResult(result, `Save setting: ${key}`);
+  return 'saved';
+}
+
 // --- Permissions Panel ---
 
 function UserPermissionsPanel({
@@ -414,6 +448,9 @@ export default function SettingsPage() {
   // True once a settings read has succeeded: until then the forms hold defaults, not saved values.
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const settingsLoadSeqRef = useRef(0);
+  // Each company setting's stored value as last read or written (absent = no row); saves match on it so a
+  // stale screen never overwrites another admin's change (#2979).
+  const [companyStored, setCompanyStored] = useState<ReadonlyMap<string, string>>(new Map());
   // What each setting held when it was loaded or last saved; null until a read succeeds.
   const [savedValues, setSavedValues] = useState<Record<string, string> | null>(null);
 
@@ -442,6 +479,11 @@ export default function SettingsPage() {
     const settings = (data || []) as AppSetting[];
     const map: Record<string, string> = {};
     settings.forEach((s) => { map[s.setting_key] = s.setting_value; });
+    setCompanyStored(new Map(
+      settings
+        .filter((setting) => (GROUP_KEYS.company as readonly string[]).includes(setting.setting_key))
+        .map((setting) => [setting.setting_key, setting.setting_value])
+    ));
     const loaded: SettingsForm = {
       companyName: map['company_name'] || '',
       companyPhone: map['company_phone'] || '',
@@ -528,19 +570,45 @@ export default function SettingsPage() {
   const saveCompanyInfo = async () => {
     setSavingCompany(true);
     try {
-      await Promise.all([
-        saveSetting('company_name', companyName),
-        saveSetting('company_phone', companyPhone),
-        saveSetting('company_email', companyEmail),
-        saveSetting('company_address', companyAddress),
-      ]);
-      markSaved(GROUP_KEYS.company);
-      toast('success', 'Company info saved');
-      if (profile) logActivity({ event: 'settings_updated', description: 'Company info updated', performedBy: profile.id });
+      if (settingsLoadError || !settingsLoaded) throw new Error('Settings did not load. Press Try again before saving.');
+
+      const written = new Map<string, string>();
+      let conflict = false;
+      let failed = false;
+      let failure: unknown;
+      for (const key of changedKeys('company')) {
+        try {
+          if ((await writeCompanySetting(key, values[key], companyStored.get(key))) === 'conflict') conflict = true;
+          else written.set(key, values[key]);
+        } catch (err: unknown) {
+          failed = true;
+          failure = err;
+          break;
+        }
+      }
+
+      const savedKeys = [...written.keys()];
+      const fields = savedKeys.map((key) => key.replace('company_', '')).join(', ');
+      if (savedKeys.length > 0) {
+        setCompanyStored((prev) => new Map([...prev, ...written]));
+        markSaved(savedKeys);
+        if (profile) logActivity({ event: 'settings_updated', description: `Company info updated (${fields})`, performedBy: profile.id });
+      }
+      if (failed || conflict) {
+        const parts = [
+          failed ? sanitizeError(failure) : '',
+          conflict ? 'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.' : '',
+          savedKeys.length > 0 ? `Saved: ${fields}.` : '',
+        ];
+        toast('error', parts.filter(Boolean).join(' '));
+      } else if (savedKeys.length > 0) {
+        toast('success', 'Company info saved');
+      }
     } catch (err: unknown) {
       toast('error', sanitizeError(err));
+    } finally {
+      setSavingCompany(false);
     }
-    setSavingCompany(false);
   };
 
   const saveDefaults = async () => {

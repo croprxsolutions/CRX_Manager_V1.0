@@ -56,6 +56,8 @@ try {
   const once = { stock: 1, ledger: 1, receipts: 1 };
   assert.deepEqual(effects(product.legacy, key.legacy), once);
   assert.equal(add(USERS.rep, product.legacy, key.legacy), success, 'rep receipt replays before migration');
+  // Control for the after-check below: before the change this mismatching retry reaches the receipt lookup.
+  assert.match(add(USERS.rep, product.legacy, key.legacy, { quantity: 6 }), /IDEMPOTENCY_INTENT_MISMATCH/, 'mismatch reaches lookup before migration');
   console.log('[before] The active sales rep added stock once and received a replayable receipt.');
 
   const sql = readFileSync(path.join(ROOT, 'supabase', 'migrations', candidate), 'utf8').replaceAll('\r\n', '\n');

@@ -202,15 +202,19 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
         p_expected_lots: loadedLots.version,
         p_idempotency_key: getKey(),
       });
-      if (loadIdRef.current !== saveLoadId) return;
+      // A save that committed after the editor switched records still refreshes the parent list.
+      if (loadIdRef.current !== saveLoadId) { onSaved?.(); return; }
       resetKey(); // success — next save is a new intent
       toast('success', `Saved ${result.count} lot${result.count !== 1 ? 's' : ''}`);
       onSaved?.();
       onClose();
     } catch (err) {
-      if (loadIdRef.current !== saveLoadId) return;
+      if (loadIdRef.current !== saveLoadId) {
+        Sentry.captureException(err, { tags: { source: 'rpc', action: 'set_application_record_lots' } });
+        return;
+      }
       if (hasRpcCode(err, RpcErrorCodes.APPLICATION_RECORD_LOTS_STALE)) {
-        toast('error', 'Someone else changed these lots. Reloading the newest list - check it and save again.');
+        toast('error', 'These lots changed since you opened them, so your changes were NOT saved. The newest list is shown: re-enter your changes and save again.');
         await load();
         return;
       }

@@ -120,7 +120,7 @@ describe('LotsEditorModal', () => {
     expect(await screen.findByDisplayValue('ADDED-B')).toBeInTheDocument();
     expect(screen.queryByDisplayValue('MY-EDIT')).not.toBeInTheDocument();
     expect(mockToast).toHaveBeenCalledWith(
-      'error', 'Someone else changed these lots. Reloading the newest list - check it and save again.',
+      'error', 'These lots changed since you opened them, so your changes were NOT saved. The newest list is shown: re-enter your changes and save again.',
     );
     expect(mockFetchRecordLots.mock.calls).toEqual([['rec-1'], ['rec-1']]);
     expect(mockSaveRecordLots).toHaveBeenCalledTimes(1);

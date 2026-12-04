@@ -96,7 +96,7 @@ describe('OfficeCockpit overdue AR tile', () => {
   it('reads chemical-sale invoices with the same overdue rule and counts them', async () => {
     render(<OfficeCockpit />);
     expect(await screen.findByText('Overdue AR', {}, { timeout: 5000 })).toBeTruthy();
-    expect(overdueFilters.invoiceTypes).toEqual(['field_application', 'chemical_sale', 'misc_charge']);
+    expect(overdueFilters.invoiceTypes).toEqual(['field_application', 'chemical_sale', 'misc_charge', 'opening_balance']);
     expect(overdueFilters.statuses).toEqual(['posted', 'overdue']);
     // 12 matching invoices, 6 listed.
     expect(screen.getByText('+6 more')).toBeTruthy();

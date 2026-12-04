@@ -10,8 +10,8 @@ import { addDaysToDate, parseLocalDate } from './dateUtils';
 import { formatCents as fmt } from './money';
 import { businessDay, isInClosedMonth, openWindowText, type ClosedPeriod } from './m9Reversals';
 
-export const OPENING_BALANCE_TYPE = 'opening_balance';
-export const OPENING_BALANCE_LABEL = 'Opening balance';
+const OPENING_BALANCE_TYPE = 'opening_balance';
+const OPENING_BALANCE_LABEL = 'Opening balance';
 
 export type OpeningKind = 'owed' | 'credit';
 export interface OpeningBalance {

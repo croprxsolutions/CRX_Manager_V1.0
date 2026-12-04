@@ -23,9 +23,10 @@ import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import { loadClosedPeriods, openWindowText, type ClosedPeriod } from '../../lib/m9Reversals';
 import {
-  dueHelp, earlierInvoiceWarning, loadFirstInvoiceDay, openingErrors, previewText, type OpeningBalance, type OpeningKind,
+  dueHelp, earlierInvoiceWarning, loadFirstInvoiceDay, openingErrors, previewText, type OpeningBalance, type OpeningErrors, type OpeningKind,
 } from '../../lib/openingBalances';
-import { Choice, Field, inputClass, textareaClass } from '../prepay/RefundOrReturnParts';
+import { Choice, Field } from '../prepay/RefundOrReturnParts';
+import { inputClass, textareaClass } from '../prepay/formClasses';
 
 interface Props {
   open: boolean;
@@ -40,6 +41,20 @@ interface Props {
 
 const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const monthName = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'long' });
+/** The server's plain refusals (no Sentry report): role, closed month, bad input, unknown customer. */
+const EXPECTED_REFUSAL = /INSUFFICIENT_ROLE|closed|INVALID_AMOUNT|AS_OF_IN_FUTURE|BAD_VALUE|CUSTOMER_NOT_FOUND/i;
+/** "Nothing was saved. …": the banner at the top of the dialog (design B5). */
+function refusalText(error: { message?: string }, asOf: string): string {
+  return /closed/i.test(error.message ?? '')
+    ? `Nothing was saved. ${monthName(asOf)} was closed on Month-End while this was open. Reopen ${monthName(asOf)} there, or record it in the next open month.`
+    : `Nothing was saved. ${sanitizeError(error)}`;
+}
+/** "2 fields need a fix: Amount owed, As of." */
+function fixLine(errors: OpeningErrors, kind: OpeningKind): string {
+  const keys = Object.keys(errors);
+  const names = keys.map((k) => (k === 'amount' ? (kind === 'owed' ? 'Amount owed' : 'Credit amount') : 'As of'));
+  return `${keys.length} field${keys.length === 1 ? ' needs' : 's need'} a fix: ${names.join(', ')}.`;
+}
 
 export default function OpeningBalanceDialog({ open, onClose, onRecorded, customerId, farmName, existing }: Props) {
   const { profile } = useAuth();
@@ -90,11 +105,8 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
           p_due_date: dueSent ?? undefined, p_note: note.trim() || undefined, p_idempotency_key: key.getKey(),
         });
         if (error) {
-          const msg = error.message ?? '';
-          setRefused(/closed/i.test(msg)
-            ? `Nothing was saved. ${monthName(asOf)} was closed on Month-End while this was open. Reopen ${monthName(asOf)} there, or record it in the next open month.`
-            : `Nothing was saved. ${sanitizeError(error)}`);
-          if (!/INSUFFICIENT_ROLE|closed|INVALID_AMOUNT|AS_OF_IN_FUTURE|BAD_VALUE|CUSTOMER_NOT_FOUND/i.test(msg)) {
+          setRefused(refusalText(error, asOf));
+          if (!EXPECTED_REFUSAL.test(error.message ?? '')) {
             Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
           }
           throw new CriticalActionHandledError('refused');
@@ -124,9 +136,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
       footer={
         <div className="flex w-full flex-col-reverse gap-2.5 md:flex-row md:items-center md:justify-end">
           {tried && errorCount > 0 && (
-            <span role="alert" className="text-center text-[13px] text-red-600 max-md:order-last md:mr-auto md:text-left">
-              {errorCount} field{errorCount === 1 ? ' needs' : 's need'} a fix: {Object.keys(errors).map((k) => (k === 'amount' ? (kind === 'owed' ? 'Amount owed' : 'Credit amount') : 'As of')).join(', ')}.
-            </span>
+            <span role="alert" className="text-center text-[13px] text-red-600 max-md:order-last md:mr-auto md:text-left">{fixLine(errors, kind)}</span>
           )}
           <Button variant="ghost" onClick={close} disabled={saving} className="max-md:order-first max-md:min-h-11">Cancel</Button>
           <Button onClick={record} loading={saving} className="max-md:min-h-11">
@@ -149,47 +159,62 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
               {' '}Add another only for a missing amount. A wrong one is fixed on its invoice.</span>
           </p>
         )}
-        <fieldset>
-          <legend className="mb-2 text-sm font-medium text-secondary">On switch day, this customer…</legend>
-          <div className="grid gap-3 min-[360px]:grid-cols-2">
-            <Choice checked={kind === 'owed'} onPick={() => setKind('owed')} icon={<FilePlus2 className="h-4 w-4" />} title="Owes us" text="Posts an invoice they owe" />
-            <Choice checked={kind === 'credit'} onPick={() => setKind('credit')} icon={<Wallet className="h-4 w-4" />} title="Is in credit" text="Adds prepay they can use" />
-          </div>
-        </fieldset>
-        <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
-          <Field id="m14-amount" label={kind === 'owed' ? 'Amount owed' : 'Credit amount'} required error={err('amount')}>
-            <div className="relative">
-              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-500" aria-hidden="true">$</span>
-              <input id="m14-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!err('amount')}
-                aria-describedby="m14-amount-help" className={`${inputClass(err('amount'))} pl-7 tabular-nums`} data-autofocus />
-            </div>
-          </Field>
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <DatePicker label="As of *" value={asOf} onChange={setAsOf} error={err('asOf')}
-              helper={`Open month only: ${openWindowText(closed, today)}`} />
-          </div>
-          {kind === 'owed' && (
-            <div className="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
-              <DatePicker label="Due date (optional)" value={due ?? asOf} onChange={setDue} helper={dueHelp(dueSent, asOf, today)} />
-            </div>
-          )}
-        </div>
-        {earlier && (
-          <p className="flex flex-wrap items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
-            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 flex-1">{earlier.text}</span>
-            {earlier.useDay && (
-              <Button variant="secondary" size="sm" showChevron={false} onClick={() => setAsOf(earlier.useDay)}>Use {shortDay(earlier.useDay)}</Button>
-            )}
-          </p>
-        )}
-        <Field id="m14-note" label="Note (optional)" helper="Where the figure came from">
-          <textarea id="m14-note" value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={2000} className={textareaClass()} />
-        </Field>
-        <p aria-live="polite" className="rounded-xl border border-gray-200 bg-cream px-3.5 py-3 text-[13px] text-nav-dark">
-          {previewText(kind, farmName, amountCents)}
-        </p>
+        <OpeningFields kind={kind} setKind={setKind} amount={amount} setAmount={setAmount} asOf={asOf} setAsOf={setAsOf}
+          due={due} setDue={setDue} dueSent={dueSent} note={note} setNote={setNote} err={err} closed={closed} today={today}
+          earlier={earlier} preview={previewText(kind, farmName, amountCents)} />
       </div>
     </Modal>
+  );
+}
+
+function OpeningFields({ kind, setKind, amount, setAmount, asOf, setAsOf, due, setDue, dueSent, note, setNote, err, closed, today, earlier, preview }: {
+  kind: OpeningKind; setKind: (k: OpeningKind) => void; amount: string; setAmount: (v: string) => void;
+  asOf: string | null; setAsOf: (v: string | null) => void; due: string | null; setDue: (v: string | null) => void; dueSent: string | null;
+  note: string; setNote: (v: string) => void; err: (k: keyof OpeningErrors) => string | undefined; closed: ClosedPeriod[]; today: string;
+  earlier: ReturnType<typeof earlierInvoiceWarning>; preview: string;
+}) {
+  return (
+    <>
+      <fieldset>
+        <legend className="mb-2 text-sm font-medium text-secondary">On switch day, this customer…</legend>
+        <div className="grid gap-3 min-[360px]:grid-cols-2">
+          <Choice checked={kind === 'owed'} onPick={() => setKind('owed')} icon={<FilePlus2 className="h-4 w-4" />} title="Owes us" text="Posts an invoice they owe" />
+          <Choice checked={kind === 'credit'} onPick={() => setKind('credit')} icon={<Wallet className="h-4 w-4" />} title="Is in credit" text="Adds prepay they can use" />
+        </div>
+      </fieldset>
+      <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+        <Field id="m14-amount" label={kind === 'owed' ? 'Amount owed' : 'Credit amount'} required error={err('amount')}>
+          <div className="relative">
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-500" aria-hidden="true">$</span>
+            <input id="m14-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!err('amount')}
+              aria-describedby="m14-amount-help" className={`${inputClass(err('amount'))} pl-7 tabular-nums`} data-autofocus />
+          </div>
+        </Field>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <DatePicker label="As of *" value={asOf} onChange={setAsOf} error={err('asOf')}
+            helper={`Open month only: ${openWindowText(closed, today)}`} />
+        </div>
+        {kind === 'owed' && (
+          <div className="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
+            <DatePicker label="Due date (optional)" value={due ?? asOf} onChange={setDue} helper={dueHelp(dueSent, asOf, today)} />
+          </div>
+        )}
+      </div>
+      {earlier && (
+        <p className="flex flex-wrap items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{earlier.text}</span>
+          {earlier.useDay && (
+            <Button variant="secondary" size="sm" showChevron={false} onClick={() => setAsOf(earlier.useDay)}>Use {shortDay(earlier.useDay)}</Button>
+          )}
+        </p>
+      )}
+      <Field id="m14-note" label="Note (optional)" helper="Where the figure came from">
+        <textarea id="m14-note" value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={2000} className={textareaClass()} />
+      </Field>
+      <p aria-live="polite" className="rounded-xl border border-gray-200 bg-cream px-3.5 py-3 text-[13px] text-nav-dark">
+        {preview}
+      </p>
+    </>
   );
 }

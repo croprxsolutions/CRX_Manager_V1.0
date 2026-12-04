@@ -22,7 +22,8 @@ import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpc
 import { AR_AGING_LABELS, isPricedAgingRow } from '../lib/arAging';
 import CustomerPrepayCards from '../components/prepay/CustomerPrepayCards';
 import OpeningBalanceDialog from '../components/customers/OpeningBalanceDialog';
-import OpeningBalanceLines, { useOpeningBalances } from '../components/customers/OpeningBalanceLines';
+import OpeningBalanceLines from '../components/customers/OpeningBalanceLines';
+import { useOpeningBalances } from '../components/customers/useOpeningBalances';
 import { isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';

@@ -41,6 +41,7 @@ const SHARED_FILES = [
   'lib/loaderWorksheetFetch.ts',
   'lib/m9Reversals.ts',
   'lib/marginFloors.ts',
+  'lib/openingBalances.ts',
   'lib/ordersPage.ts',
   'lib/paymentDuplicate.ts',
   'lib/paymentsReceived.ts',

@@ -264,21 +264,24 @@ export default function SalesReports() {
         by_product: 'product', by_customer: 'customer',
         by_month: 'month', by_sales_rep: 'sales_rep', detail: 'product',
       };
-      const readSummary = (groupBy: string) => fetchAllRows<SalesSummaryRow>((from, to) => supabase
-        .rpc('get_sales_summary_report', {
-          ...params, p_group_by: groupBy,
-        }, { count: 'exact' })
-        // The report's own order (largest revenue first), then every other column (see above).
-        .order('total_revenue', { ascending: false })
-        .order('group_key')
-        .order('group_id')
-        .order('total_quantity')
-        .order('total_cost')
-        .order('total_profit')
-        .order('margin_pct')
-        .order('order_count')
-        .order('line_count')
-        .range(from, to));
+      const readSummary = async (groupBy: string) => {
+        const { data, error } = await fetchAllRows<SalesSummaryRow>((from, to) => supabase
+          .rpc('get_sales_summary_report', {
+            ...params, p_group_by: groupBy,
+          }, { count: 'exact' })
+          // The report's own order (largest revenue first), then every other column (see above).
+          .order('total_revenue', { ascending: false })
+          .order('group_key')
+          .order('group_id')
+          .order('total_quantity')
+          .order('total_cost')
+          .order('total_profit')
+          .order('margin_pct')
+          .order('order_count')
+          .order('line_count')
+          .range(from, to));
+        return { error, rows: error ? [] : assertRpcResult<SalesSummaryRow[]>(data, 'get_sales_summary_report') };
+      };
       // The Orders card counts each order once (#2969). One order can sit in several product,
       // customer or rep groups, but in exactly one month (one order date), so the By Month counts
       // add up to the distinct orders under the same filters.
@@ -296,10 +299,8 @@ export default function SalesReports() {
         setLoading(false);
         return;
       }
-      const rows = assertRpcResult<SalesSummaryRow[]>(groups.data, 'get_sales_summary_report');
-      const monthRows = months ? assertRpcResult<SalesSummaryRow[]>(months.data, 'get_sales_summary_report') : rows;
-      setSummaryData(rows);
-      setSummaryOrderCount(monthRows.reduce((s, r) => s + (r.order_count || 0), 0));
+      setSummaryData(groups.rows);
+      setSummaryOrderCount((months ?? groups).rows.reduce((s, r) => s + (r.order_count || 0), 0));
       setSummaryForAdmin(forAdmin);
     }
     setLoadFailed(false);

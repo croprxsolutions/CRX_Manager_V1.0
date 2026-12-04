@@ -13,11 +13,11 @@ const monthOf = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US',
 const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const REASON_REQUIRED = 'Add a reason. It shows in the prepay history.';
 
-const inputClass = (error?: string) => `w-full h-11 md:h-10 px-3 text-sm text-nav-dark bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green ${error ? 'border-red-500' : 'border-gray-300'}`;
-const textareaClass = (error?: string) => `${inputClass(error).replace('h-11 md:h-10', 'min-h-18 resize-y')} py-2.5`;
+export const inputClass = (error?: string) => `w-full h-11 md:h-10 px-3 text-sm text-nav-dark bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green ${error ? 'border-red-500' : 'border-gray-300'}`;
+export const textareaClass = (error?: string) => `${inputClass(error).replace('h-11 md:h-10', 'min-h-18 resize-y')} py-2.5`;
 
 /** A form field whose helper line is always there, so an error never makes the form jump. */
-function Field({ id, label, required, helper, error, children }: { id: string; label: string; required?: boolean; helper?: ReactNode; error?: string; children: ReactNode }) {
+export function Field({ id, label, required, helper, error, children }: { id: string; label: string; required?: boolean; helper?: ReactNode; error?: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <label htmlFor={id} className="text-sm font-medium text-secondary">{label}{required && <span className="ml-0.5 text-red-600">*</span>}</label>

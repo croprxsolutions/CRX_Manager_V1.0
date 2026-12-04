@@ -23,7 +23,7 @@ const shortMonth = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-U
 
 export interface ClosedPeriod { period_start: string; period_end: string }
 
-const isInClosedMonth = (ymd: string, closed: ClosedPeriod[]) => closed.some((p) => ymd >= p.period_start && ymd <= p.period_end);
+export const isInClosedMonth = (ymd: string, closed: ClosedPeriod[]) => closed.some((p) => ymd >= p.period_start && ymd <= p.period_end);
 
 /** The first day after the latest closed month that has ended (the open months start there); null if none closed. */
 export function firstOpenDay(closed: ClosedPeriod[], today: string): string | null {
@@ -137,7 +137,7 @@ async function all<T = Row>(query: (from: number, to: number) => PromiseLike<{ d
   return (data ?? []) as T[];
 }
 
-async function loadClosedPeriods(): Promise<ClosedPeriod[]> {
+export async function loadClosedPeriods(): Promise<ClosedPeriod[]> {
   return all<ClosedPeriod>((from, to) => supabase.from('accounting_periods')
     .select('id, period_start, period_end', { count: 'exact' }).eq('status', 'closed').order('id').range(from, to));
 }
@@ -452,6 +452,13 @@ function adjustmentEntry(a: Row, who: Who): HistoryEntry {
 function creditEntry(c: Row, who: Who, audits: Row[] = [], voids: Row[] = []): HistoryEntry {
   const overpayment = c.source_type === 'overpayment';
   const ref = (c.source_reference as string) || (c.reference_number as string) || '';
+  // M14: a balance carried over from Chem Man, not money received.
+  if (c.source_type === 'opening_balance') {
+    return {
+      key: `c-${c.id}`, at: c.created_at as string, day: businessDay(c.created_at as string), kind: 'in', what: 'Opening balance (credit)',
+      sub: 'From Chem Man', ref: '', by: who(c.created_by), cents: initialAmount(c, audits, voids),
+    };
+  }
   return {
     key: `c-${c.id}`, at: c.created_at as string, day: businessDay(c.created_at as string), kind: 'in', what: 'Prepay received',
     sub: overpayment ? 'Left over from a payment' : creditLabel(c),

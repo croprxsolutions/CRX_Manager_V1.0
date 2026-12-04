@@ -1,0 +1,195 @@
+/**
+ * OpeningBalanceDialog — M14 (design approved 3 Dec, canvas page m14 B1–B5): the admin dialog "Opening balance".
+ * Owes us posts an "Opening balance" invoice; Is in credit adds a prepay credit. Two warnings never block (an earlier
+ * opening balance; a CRX invoice dated earlier). The database (record_opening_balance) decides and refuses; a refusal
+ * shows at the top with "Nothing was saved".
+ */
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { AlertTriangle, CircleX, FilePlus2, Wallet } from 'lucide-react';
+import Modal from '../ui/Modal';
+import Button from '../ui/Button';
+import DatePicker from '../ui/DatePicker';
+import { useToast } from '../ui/Toast';
+import { useAuth } from '../../contexts/AuthContext';
+import { supabase, assertRpcResult } from '../../lib/db';
+import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { CriticalActionHandledError, runCriticalAction } from '../../lib/criticalAction';
+import { sanitizeError } from '../../lib/errorSanitizer';
+import { parseDollarsToCents } from '../../lib/parseCents';
+import { formatCents as fmt } from '../../lib/money';
+import { parseLocalDate, todayInBusinessTz } from '../../lib/dateUtils';
+import { Sentry } from '../../lib/sentry';
+import { toSentryError } from '../../lib/sentryError';
+import { loadClosedPeriods, openWindowText, type ClosedPeriod } from '../../lib/m9Reversals';
+import {
+  dueHelp, earlierInvoiceWarning, loadFirstInvoiceDay, openingErrors, previewText, type OpeningBalance, type OpeningKind,
+} from '../../lib/openingBalances';
+import { Choice, Field, inputClass, textareaClass } from '../prepay/RefundOrReturnParts';
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  /** After it was recorded: reload the financials. */
+  onRecorded: () => void;
+  customerId: string;
+  farmName: string;
+  /** The customer's opening balances already recorded (the "Already has" warning). */
+  existing: OpeningBalance[];
+}
+
+const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const monthName = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'long' });
+
+export default function OpeningBalanceDialog({ open, onClose, onRecorded, customerId, farmName, existing }: Props) {
+  const { profile } = useAuth();
+  const { toast } = useToast();
+  const today = todayInBusinessTz();
+  const [kind, setKind] = useState<OpeningKind>('owed');
+  const [amount, setAmount] = useState('');
+  const [asOf, setAsOf] = useState<string | null>(today);
+  const [due, setDue] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const [tried, setTried] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  const [closed, setClosed] = useState<ClosedPeriod[]>([]);
+  const [firstInvoiceDay, setFirstInvoiceDay] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    // Both are previews only: a failed read leaves the hint out and never blocks a save.
+    loadClosedPeriods().then((c) => { if (live) setClosed(c); }).catch((err) => Sentry.captureException(toSentryError(err), { extra: { context: 'm14_closed_periods' } }));
+    loadFirstInvoiceDay(customerId).then((d) => { if (live) setFirstInvoiceDay(d); }).catch((err) => Sentry.captureException(toSentryError(err), { extra: { context: 'm14_first_invoice' } }));
+    return () => { live = false; };
+  }, [open, customerId]);
+
+  const amountCents = parseDollarsToCents(amount);
+  const errors = openingErrors({ amountCents: amount.trim() ? amountCents : 0, asOf, today, closed });
+  const errorCount = Object.keys(errors).length;
+  const err = (k: keyof typeof errors) => (tried ? errors[k] : undefined);
+  const earlier = kind === 'owed' ? earlierInvoiceWarning(firstInvoiceDay, asOf, closed, today) : null;
+  const latest = existing[0];
+  const dueSent = kind === 'owed' && due && due !== asOf ? due : null;
+  // One key per exact entry: a double click or a resend after a lost reply replays it; any change is a new entry.
+  const intent = JSON.stringify([customerId, kind, amountCents, asOf, dueSent, note.trim()]);
+  const key = useIdempotencyKey('record_opening_balance', profile?.id || '', intent);
+
+  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); };
+  const close = () => { if (saving) return; reset(); onClose(); };
+
+  const record = async () => {
+    setTried(true);
+    if (errorCount || amountCents === null || !asOf) return;
+    setRefused(null);
+    const result = await runCriticalAction({
+      action: async () => {
+        const { data, error } = await supabase.rpc('record_opening_balance', {
+          p_customer_id: customerId, p_kind: kind, p_amount_cents: amountCents, p_as_of: asOf,
+          p_due_date: dueSent ?? undefined, p_note: note.trim() || undefined, p_idempotency_key: key.getKey(),
+        });
+        if (error) {
+          const msg = error.message ?? '';
+          setRefused(/closed/i.test(msg)
+            ? `Nothing was saved. ${monthName(asOf)} was closed on Month-End while this was open. Reopen ${monthName(asOf)} there, or record it in the next open month.`
+            : `Nothing was saved. ${sanitizeError(error)}`);
+          if (!/INSUFFICIENT_ROLE|closed|INVALID_AMOUNT|AS_OF_IN_FUTURE|BAD_VALUE|CUSTOMER_NOT_FOUND/i.test(msg)) {
+            Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
+          }
+          throw new CriticalActionHandledError('refused');
+        }
+        return assertRpcResult<{ invoice_id: string | null; invoice_number: string | null }>(data, 'record_opening_balance');
+      },
+      toast,
+      setLoading: setSaving,
+      sentryTag: 'record_opening_balance',
+    });
+    if (!result) return;
+    key.resetKey();
+    toast('success', `Opening balance recorded${result.invoice_number ? ` · ${result.invoice_number}` : ''}`);
+    onRecorded();
+    reset();
+    onClose();
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={close}
+      closeDisabled={saving}
+      title="Opening balance"
+      subtitle={`${farmName} · from Chem Man`}
+      maxWidth="max-w-2xl"
+      footer={
+        <div className="flex w-full flex-col-reverse gap-2.5 md:flex-row md:items-center md:justify-end">
+          {tried && errorCount > 0 && (
+            <span role="alert" className="text-center text-[13px] text-red-600 max-md:order-last md:mr-auto md:text-left">
+              {errorCount} field{errorCount === 1 ? ' needs' : 's need'} a fix: {Object.keys(errors).map((k) => (k === 'amount' ? (kind === 'owed' ? 'Amount owed' : 'Credit amount') : 'As of')).join(', ')}.
+            </span>
+          )}
+          <Button variant="ghost" onClick={close} disabled={saving} className="max-md:order-first max-md:min-h-11">Cancel</Button>
+          <Button onClick={record} loading={saving} className="max-md:min-h-11">
+            {saving ? 'Recording…' : latest ? 'Add another opening balance' : 'Record opening balance'}
+          </Button>
+        </div>
+      }
+    >
+      <div className="flex flex-col gap-3.5">
+        {refused && (
+          <p role="alert" className="flex gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] text-red-700">
+            <CircleX className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span>{refused}</span>
+          </p>
+        )}
+        {latest && (
+          <p className="flex gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span><b>Already has an opening balance of {fmt(latest.cents)} from {shortDay(latest.day)}</b>
+              {latest.invoiceId && <> on <Link to={`/invoices/${latest.invoiceId}`} className="font-semibold text-inherit underline">{latest.invoiceNumber}</Link></>}.
+              {' '}Add another only for a missing amount. A wrong one is fixed on its invoice.</span>
+          </p>
+        )}
+        <fieldset>
+          <legend className="mb-2 text-sm font-medium text-secondary">On switch day, this customer…</legend>
+          <div className="grid gap-3 min-[360px]:grid-cols-2">
+            <Choice checked={kind === 'owed'} onPick={() => setKind('owed')} icon={<FilePlus2 className="h-4 w-4" />} title="Owes us" text="Posts an invoice they owe" />
+            <Choice checked={kind === 'credit'} onPick={() => setKind('credit')} icon={<Wallet className="h-4 w-4" />} title="Is in credit" text="Adds prepay they can use" />
+          </div>
+        </fieldset>
+        <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+          <Field id="m14-amount" label={kind === 'owed' ? 'Amount owed' : 'Credit amount'} required error={err('amount')}>
+            <div className="relative">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-500" aria-hidden="true">$</span>
+              <input id="m14-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!err('amount')}
+                aria-describedby="m14-amount-help" className={`${inputClass(err('amount'))} pl-7 tabular-nums`} data-autofocus />
+            </div>
+          </Field>
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <DatePicker label="As of *" value={asOf} onChange={setAsOf} error={err('asOf')}
+              helper={`Open month only: ${openWindowText(closed, today)}`} />
+          </div>
+          {kind === 'owed' && (
+            <div className="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
+              <DatePicker label="Due date (optional)" value={due ?? asOf} onChange={setDue} helper={dueHelp(dueSent, asOf, today)} />
+            </div>
+          )}
+        </div>
+        {earlier && (
+          <p className="flex flex-wrap items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1">{earlier.text}</span>
+            {earlier.useDay && (
+              <Button variant="secondary" size="sm" showChevron={false} onClick={() => setAsOf(earlier.useDay)}>Use {shortDay(earlier.useDay)}</Button>
+            )}
+          </p>
+        )}
+        <Field id="m14-note" label="Note (optional)" helper="Where the figure came from">
+          <textarea id="m14-note" value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={2000} className={textareaClass()} />
+        </Field>
+        <p aria-live="polite" className="rounded-xl border border-gray-200 bg-cream px-3.5 py-3 text-[13px] text-nav-dark">
+          {previewText(kind, farmName, amountCents)}
+        </p>
+      </div>
+    </Modal>
+  );
+}

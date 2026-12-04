@@ -22112,6 +22112,18 @@ export type Database = {
         }
         Returns: Json
       }
+      record_opening_balance: {
+        Args: {
+          p_amount_cents: number
+          p_as_of: string
+          p_customer_id: string
+          p_due_date?: string
+          p_idempotency_key?: string
+          p_kind: string
+          p_note?: string
+        }
+        Returns: Json
+      }
       record_outside_refund: {
         Args: {
           p_allow_duplicate_reference?: boolean

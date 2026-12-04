@@ -21,6 +21,8 @@ import { useLatestRef } from '../hooks/useLatestRef';
 import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
 import { AR_AGING_LABELS, isPricedAgingRow } from '../lib/arAging';
 import CustomerPrepayCards from '../components/prepay/CustomerPrepayCards';
+import OpeningBalanceDialog from '../components/customers/OpeningBalanceDialog';
+import OpeningBalanceLines, { useOpeningBalances } from '../components/customers/OpeningBalanceLines';
 import { isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';
@@ -301,6 +303,9 @@ export default function CustomerDetail() {
   const [prepayCredits, setPrepayCredits] = useState<PrepayRow[]>([]);
   const [financialsLoading, setFinancialsLoading] = useState(false);
   const financialsFetched = useRef(false);
+  // M14: opening balances carried over from Chem Man (lines for everyone who sees the card; entering is admin only).
+  const [openingDialog, setOpeningDialog] = useState(false);
+  const opening = useOpeningBalances(isNew ? undefined : id, isAdmin, openSections.has('financials'));
 
   // Parent customer (searched in the database; only the chosen parent's name is kept)
   const [parentName, setParentName] = useState('');
@@ -2322,7 +2327,9 @@ export default function CustomerDetail() {
             <>
               {/* Section A: AR Summary */}
               <Card>
-                <CardHeader title="AR" accent="Summary" />
+                <CardHeader title="AR" accent="Summary" action={isAdmin ? (
+                  <Button variant="secondary" size="sm" showChevron={false} onClick={() => setOpeningDialog(true)}>Opening balance…</Button>
+                ) : undefined} />
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-3">
                   <div>
                     <p className="text-xs text-secondary">Outstanding</p>
@@ -2371,7 +2378,18 @@ export default function CustomerDetail() {
                     </div>
                   );
                 })()}
+                {!agingHidden && <OpeningBalanceLines items={opening.items} names={opening.names} isAdmin={isAdmin} />}
               </Card>
+              {isAdmin && (
+                <OpeningBalanceDialog
+                  open={openingDialog}
+                  onClose={() => setOpeningDialog(false)}
+                  onRecorded={() => { opening.reload(); financialsFetched.current = false; void fetchTabData('financials'); }}
+                  customerId={id!}
+                  farmName={customer.farm_name ?? ''}
+                  existing={opening.items}
+                />
+              )}
 
               {/* Section B: Aging Buckets */}
               {aging && aging.total_outstanding > 0 && (

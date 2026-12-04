@@ -2892,7 +2892,7 @@ export interface BlendRecipeItem {
 
 // Phase 2: Billing / Invoices
 
-export type InvoiceType = 'chemical_sale' | 'field_application' | 'misc_charge' | 'credit_memo';
+export type InvoiceType = 'chemical_sale' | 'field_application' | 'misc_charge' | 'credit_memo' | 'opening_balance';
 /** invoice_items.charge_type (CHECK invoice_items_charge_type_check, mig 20261021050000). */
 // 'standing_discount' (billing plan M4b) and 'sales_tax' (M4a) are written only by the database; never offered as types to pick.
 export type InvoiceChargeType = 'freight' | 'application_fee' | 'service' | 'other' | 'standing_discount' | 'sales_tax';

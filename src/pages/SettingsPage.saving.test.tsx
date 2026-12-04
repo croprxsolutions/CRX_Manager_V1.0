@@ -12,10 +12,13 @@ import { RouterProvider, createMemoryRouter } from 'react-router';
 // Same module copy for the page's useNavigate and the hook's useBlocker.
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
-const { mockFrom, mockRpc, mockUpsert, mockToast, mockCheck } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockUpsert, mockUpdate, mockInsert, mockEq, mockToast, mockCheck } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockUpsert: vi.fn(),
+  mockUpdate: vi.fn(),
+  mockInsert: vi.fn(),
+  mockEq: vi.fn(),
   mockToast: vi.fn(),
   mockCheck: vi.fn(),
 }));
@@ -46,6 +49,25 @@ const USERS = [
 function chain(data: unknown) {
   const self: Record<string, unknown> = {};
   for (const m of ['select', 'neq', 'order']) self[m] = () => self;
+  self.update = (row: { setting_value: string; updated_at: string }) => {
+    const mutation: Record<string, unknown> = {};
+    let settingKey = '';
+    mutation.eq = (column: string, value: string) => {
+      mockEq(column, value);
+      if (column === 'setting_key') settingKey = value;
+      return mutation;
+    };
+    mutation.is = (column: string, value: null) => {
+      mockEq(`is:${column}`, value);
+      return mutation;
+    };
+    mutation.select = () => Promise.resolve(mockUpdate(row, settingKey));
+    return mutation;
+  };
+  self.insert = (row: { setting_key: string; setting_value: string; updated_at: string }) => {
+    const result = mockInsert(row) as { data: unknown; error: unknown };
+    return { select: () => Promise.resolve(result) };
+  };
   self.upsert = (row: { setting_key: string }) => {
     mockUpsert(row);
     return { select: () => Promise.resolve({ data: [row], error: null, key: row.setting_key }) };
@@ -70,6 +92,11 @@ describe('SettingsPage — per-part Save', () => {
     vi.clearAllMocks();
     mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : []));
     mockRpc.mockResolvedValue({ data: {}, error: null });
+    mockUpdate.mockImplementation((row: { setting_value: string }, settingKey: string) => ({
+      data: [{ ...row, setting_key: settingKey }],
+      error: null,
+    }));
+    mockInsert.mockImplementation((row: { setting_key: string }) => ({ data: [row], error: null }));
   });
 
   it('turns Save on after an edit and off after a successful save', async () => {
@@ -103,6 +130,106 @@ describe('SettingsPage — per-part Save', () => {
     await waitFor(() => expect(saveButton('Save notices')).toBeDisabled());
     expect(mockUpsert).toHaveBeenCalledTimes(1);
     expect(mockUpsert.mock.calls[0][0].setting_key).toBe('post_application_notice_template');
+  });
+
+  it('updates only the changed company field and matches the loaded value', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
+      { setting_key: 'company_phone', setting_value: '555-0100' },
+    ]));
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ setting_value: '555-0111' }), 'company_phone');
+    expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('setting_key');
+    expect(mockEq.mock.calls).toEqual([
+      ['setting_key', 'company_phone'],
+      ['setting_value', '555-0100'],
+    ]);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+
+  it('keeps a conflicting company field dirty and marks other saved fields clean', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
+      { setting_key: 'company_phone', setting_value: '555-0100' },
+      { setting_key: 'company_email', setting_value: 'office@example.test' },
+    ]));
+    mockUpdate.mockImplementation((row: { setting_value: string }, settingKey: string) => ({
+      data: settingKey === 'company_phone' ? [] : [{ ...row, setting_key: settingKey }],
+      error: null,
+    }));
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
+    fireEvent.change(screen.getByLabelText('Company email'), { target: { value: 'new@example.test' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'error',
+      'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.',
+    ));
+    expect(screen.getByLabelText('Company phone')).toHaveValue('555-0111');
+    expect(screen.getByLabelText('Company email')).toHaveValue('new@example.test');
+    expect(saveButton('Save company details')).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0100' } });
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+    expect(mockToast).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches a stored empty (null) company value with IS NULL', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
+      { setting_key: 'company_email', setting_value: null },
+    ]));
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Company email'), { target: { value: 'new@example.test' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+    expect(mockEq.mock.calls).toEqual([
+      ['setting_key', 'company_email'],
+      ['is:setting_value', null],
+    ]);
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('inserts a company setting that was absent when loaded', async () => {
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Address'), { target: { value: '42 Farm Road' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({
+      setting_key: 'company_address',
+      setting_value: '42 Farm Road',
+    }));
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('matches the new value after saving again in the same visit', async () => {
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
+    fireEvent.click(saveButton('Save company details'));
+    await waitFor(() => expect(mockInsert).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0122' } });
+    fireEvent.click(saveButton('Save company details'));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+
+    expect(mockEq.mock.calls).toEqual([
+      ['setting_key', 'company_phone'],
+      ['setting_value', '555-0111'],
+    ]);
   });
 });
 

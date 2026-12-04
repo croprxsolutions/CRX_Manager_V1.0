@@ -414,6 +414,9 @@ export default function SettingsPage() {
   // True once a settings read has succeeded: until then the forms hold defaults, not saved values.
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const settingsLoadSeqRef = useRef(0);
+  // Each company setting's stored value as last read or written (absent = no row); saves match on it so a
+  // stale screen never overwrites another admin's change (#2979).
+  const [companyStored, setCompanyStored] = useState<ReadonlyMap<string, string | null>>(new Map());
   // What each setting held when it was loaded or last saved; null until a read succeeds.
   const [savedValues, setSavedValues] = useState<Record<string, string> | null>(null);
 
@@ -442,6 +445,11 @@ export default function SettingsPage() {
     const settings = (data || []) as AppSetting[];
     const map: Record<string, string> = {};
     settings.forEach((s) => { map[s.setting_key] = s.setting_value; });
+    setCompanyStored(new Map(
+      settings
+        .filter((setting) => (GROUP_KEYS.company as readonly string[]).includes(setting.setting_key))
+        .map((setting) => [setting.setting_key, setting.setting_value ?? null])
+    ));
     const loaded: SettingsForm = {
       companyName: map['company_name'] || '',
       companyPhone: map['company_phone'] || '',
@@ -528,19 +536,65 @@ export default function SettingsPage() {
   const saveCompanyInfo = async () => {
     setSavingCompany(true);
     try {
-      await Promise.all([
-        saveSetting('company_name', companyName),
-        saveSetting('company_phone', companyPhone),
-        saveSetting('company_email', companyEmail),
-        saveSetting('company_address', companyAddress),
-      ]);
-      markSaved(GROUP_KEYS.company);
-      toast('success', 'Company info saved');
-      if (profile) logActivity({ event: 'settings_updated', description: 'Company info updated', performedBy: profile.id });
+      if (settingsLoadError || !settingsLoaded) throw new Error('Settings did not load. Press Try again before saving.');
+
+      const changed = changedKeys('company');
+      const stored = new Map(companyStored);
+      const saved: string[] = [];
+      const errors: unknown[] = [];
+      let conflict = false;
+
+      for (const key of changed) {
+        const setting = { setting_key: key, setting_value: values[key], updated_at: new Date().toISOString() };
+        try {
+          if (stored.has(key)) {
+            const current = stored.get(key) ?? null;
+            const update = supabase
+              .from('app_settings')
+              .update({ setting_value: setting.setting_value, updated_at: setting.updated_at })
+              .eq('setting_key', key);
+            const result = await (current === null ? update.is('setting_value', null) : update.eq('setting_value', current)).select();
+            if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
+              conflict = true;
+              continue;
+            }
+            checkMutationResult(result, `Save setting: ${key}`);
+          } else {
+            const result = await supabase.from('app_settings').insert(setting).select();
+            try {
+              checkMutationResult(result, `Save setting: ${key}`);
+            } catch (err: unknown) {
+              if (typeof err === 'object' && err !== null && 'code' in err && err.code === '23505') {
+                conflict = true;
+                continue;
+              }
+              throw err;
+            }
+          }
+          stored.set(key, setting.setting_value);
+          saved.push(key);
+        } catch (err: unknown) {
+          errors.push(err);
+          break;
+        }
+      }
+
+      if (saved.length > 0) {
+        setCompanyStored(stored);
+        markSaved(saved);
+        if (profile) logActivity({ event: 'settings_updated', description: 'Company info updated', performedBy: profile.id });
+      }
+      if (errors.length > 0) toast('error', sanitizeError(errors[0]));
+      if (conflict) {
+        toast('error', 'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.');
+      } else if (errors.length === 0 && saved.length > 0) {
+        toast('success', 'Company info saved');
+      }
     } catch (err: unknown) {
       toast('error', sanitizeError(err));
+    } finally {
+      setSavingCompany(false);
     }
-    setSavingCompany(false);
   };
 
   const saveDefaults = async () => {

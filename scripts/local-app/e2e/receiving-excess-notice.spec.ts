@@ -35,9 +35,6 @@ test('A saved excess receipt survives a lost response without sending a second n
     await route.abort('failed');
   });
 
-  await page.addLocatorHandler(page.getByRole('dialog', { name: /what's new/i }), async dialog => {
-    await dialog.getByRole('button', { name: 'Got it' }).click();
-  });
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);

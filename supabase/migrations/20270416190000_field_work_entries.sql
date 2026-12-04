@@ -1080,6 +1080,30 @@ BEGIN
   PERFORM public.recompute_job_applied_acres(p_job_id);
   IF v_acres > 0 AND EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.id=v_record_id AND r.review_decision IS DISTINCT FROM 'removed') THEN
     PERFORM public._field_work_capture_prices(p_job_id,v_spray_date,'first_spray');
+    -- Codex App P2: a product that reached this job only in carried-in mix gets a load-add snapshot dated to the
+    -- receiving load's confirmation, like a product added to a load (the load-add trigger sees only fresh inputs).
+    INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
+      tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
+    SELECT DISTINCT ON (p.id) p_job_id, p.id,
+      CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END,
+      CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END,
+      CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END,
+      t.tier,
+      CASE t.tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
+                  WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
+                  ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
+      (l.confirmed_at AT TIME ZONE 'America/Chicago')::date, 'load_add'
+      FROM public.job_applied_record_fields f
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+      JOIN public.field_loads l ON l.id=s.load_id
+      CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons)) AS c(product_id uuid)
+      JOIN public.products p ON p.id=c.product_id
+      CROSS JOIN LATERAL (SELECT COALESCE((SELECT cu.assigned_tier FROM public.jobs j JOIN public.customers cu ON cu.id=j.customer_id
+                                            WHERE j.id=p_job_id),1) AS tier) t
+     WHERE f.application_record_id=v_record_id AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
+       AND NOT EXISTS(SELECT 1 FROM public.job_chemicals jc WHERE jc.job_id=p_job_id AND jc.product_id=p.id)
+     ORDER BY p.id,l.confirmed_at
+    ON CONFLICT (job_id, product_id) DO NOTHING;
   END IF;
   SELECT jsonb_build_object('success',true,'job_id',p_job_id,'record_id',v_record_id,
     'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=v_record_id),

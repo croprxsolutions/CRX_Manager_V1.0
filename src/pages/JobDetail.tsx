@@ -4945,6 +4945,7 @@ export default function JobDetail() {
               value={vehicleId}
               onChange={(e) => {
                 const nextVehicleId = e.target.value;
+                serviceRigRequestRef.current += 1; // a manual rig choice (or clear) cancels a pending service-rig fill
                 carrierDefaultToApplyRef.current = nextVehicleId || null;
                 if (carrierRateAutoFilledRef.current) {
                   carrierRateAutoFilledRef.current = false;

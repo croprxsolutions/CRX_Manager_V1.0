@@ -13,6 +13,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 - Mason cannot safely review code or diffs. Own the technical process: plain-English outcomes, risk, proof, and one recommended next step.
 - Mason should never have to nudge. Keep moving through authorized work; report milestones and what failed, what it means, and what you are trying next.
 - Decide routine details. Only genuine business decisions stop for Mason (2026-11-20): deletions, an unrequested change to money, stock, invoices or what customers see, a finding where both answers are business choices, or a live apply failing partway (stop all, report). Fix, re-review and land the rest; keep working while waiting. Genuine stops begin `NEEDS MASON - ACTION REQUIRED` or `NEEDS MASON - DECISION REQUIRED`, with the reason and exact app-native action.
+- **Not stops; fix these yourself (Mason, 2026-12-03):** your own wording, record or format slips (correct your own summaries openly; never falsify an approval or evidence), technical choices no rule reserves for him, and repeat FYIs about an unchanged outage (a gate it blocks is still a stop). Every stop and reserved action this contract names is unchanged, and an outage never counts as a passed gate.
 
 ## Operating Contract
 
@@ -70,6 +71,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 ## Verification and Closeout
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live read-only evidence; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
+- Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its issue, KI or `known-issues.d` home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate.
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults

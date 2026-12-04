@@ -405,7 +405,8 @@ export default function NewOrder() {
   const repFillKey = `${customerId}|${selectedCustomer ? 1 : 0}|${selectedCustomer?.assigned_sales_rep ?? ''}|${salesReps.map((r) => r.id).join(',')}`;
   const repFillPending = picksRep && salesRepsLoad === 'ready' && repFilledFor !== repFillKey;
   useEffect(() => {
-    if (!picksRep || salesRepsLoad !== 'ready') return;
+    // A customer id without its row is not filled: Create stays refused until the row is here (Sol fix r1 HIGH).
+    if (!picksRep || salesRepsLoad !== 'ready' || (customerId && !selectedCustomer)) return;
     if (repFilledForRef.current === repFillKey) return;
     repFilledForRef.current = repFillKey;
     if (selectedCustomer) salesRep.applyCustomer(selectedCustomer);

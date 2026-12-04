@@ -170,9 +170,11 @@ describe('NewOrder', () => {
     renderPage('/orders/new');
     await screen.findByText("From Test Farm's assigned rep.");
     await waitFor(() => expect(H.beforeFill).toBeNull());
-    await new Promise((r) => setTimeout(r, 50));
-    const creates = H.calls.filter((c) => c.name.startsWith('create_'));
-    for (const c of creates) expect((c.args as Record<string, unknown>).p_salesman_id).toBe('rep-1');
     expect(H.toast.toast).toHaveBeenCalledWith('error', 'The sales rep is still being filled from the customer. Try again in a moment.');
+    expect(H.calls.filter((c) => c.name.startsWith('create_'))).toHaveLength(0);
+    // Once filled, Create sends the customer's rep.
+    fireEvent.click(screen.getByRole('button', { name: 'Create Order' }));
+    await waitFor(() => expect(H.calls.filter((c) => c.name.startsWith('create_'))).toHaveLength(1));
+    expect(H.calls.find((c) => c.name.startsWith('create_'))?.args).toMatchObject({ p_salesman_id: 'rep-1' });
   });
 });

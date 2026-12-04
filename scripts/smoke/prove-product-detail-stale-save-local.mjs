@@ -353,11 +353,16 @@ async function cleanup(bundleFiles = []) {
     } else {
       const ids = productIds.map(sqlLiteral).join(', ');
       try {
-        runLocalSql([
+        const out = runLocalSql([
           'SET session_replication_role = replica;',
           `DELETE FROM public.product_change_history WHERE product_id IN (${ids});`,
-          `DELETE FROM public.products WHERE id IN (${ids});`,
+          `WITH d AS (DELETE FROM public.products WHERE id IN (${ids}) RETURNING 1) SELECT 'DELETED=' || count(*) FROM d;`,
         ].join('\n'));
+        const deleted = Number(/DELETED=(\d+)/.exec(out)?.[1] ?? -1);
+        // A container from another lane than SUPABASE_URL deletes nothing, so a short count means leftovers elsewhere.
+        if (deleted !== productIds.length) {
+          throw new Error(`deleted ${deleted} of ${productIds.length} products; LOCAL_DB_CONTAINER may not be the lane SUPABASE_URL points at`);
+        }
         console.log(`CLEANUP PASS: removed ${productIds.length} local test products and their history rows.`);
       } catch (error) {
         failures += 1;

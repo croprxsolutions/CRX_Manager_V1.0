@@ -72,3 +72,13 @@ Run against a real local Supabase (PostgREST + Postgres, local Docker, test rows
 - LOW 7 (mocked page tests check query shape): the two assertions that could never fail were removed. The business outcomes (another admin's change survives; a stale same-field edit is refused) are proven against the real migrated database by `scripts/smoke/prove-product-detail-stale-save-local.mjs` (12/12 PASS after this round), which plan-contract requires anyway since a mock does not prove a query.
 - LOW 8 (grouped size unlocked while the parent loads): refuted. `parent` is `undefined` while loading or after a failed read, so `parentOwned = parent !== null` is true and those inputs stay locked (ProductDetail.tsx:313).
 - NIT 9 (duplicate tick-memory reset): declined; harmless and both resets point the same way.
+
+## Sol round 1 settlement (head a260a1777, verdict CLEAN, 0 counted findings)
+
+- MED (EPA lookup preview race, ProductDetail.tsx:550): deferred, logged in the known-issues note. A late lookup reply can replace the preview of a newer lookup; the draft action already refuses a mismatched registration, so no wrong value is saved. Fixing it touches a Sol-list file and is separate work.
+- MED (proof script lane binding, prove-product-detail-stale-save-local.mjs:374): fixed. Cleanup now counts deleted products and fails unless every created product was deleted from `LOCAL_DB_CONTAINER`, so a container from a different lane than `SUPABASE_URL` can no longer print `CLEANUP PASS`.
+- MED (stored name/SKU in the request URL, productSetup.ts:294): deferred, logged. An over-long value makes the next save fail with an error (nothing is overwritten); names and SKUs in use are short.
+- LOW (superseded reload counts as success, ProductDetail.tsx:628): deferred; the stale banner still locks editing and asks for a reload.
+- LOW (activity message uses the old draft's name, ProductDetail.tsx:979): deferred, logged; wording only, the save itself is correct.
+- LOW (timing-order case edits only the SKU, proof :234) and LOW (consecutive-save case reads for itself, proof :335): accepted. Order-insensitive timing filters are covered by `productSetup.test.ts`, the post-save refresh by the page test; the database proof covers what a mock cannot.
+- LOW (12/12 not bound to this head): fixed. Rerun on head a260a1777 plus this proof fix against local lane `crx-screen-b44f410a`: 12/12 PASS, cleanup removed 13 of 13 test products.

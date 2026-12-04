@@ -36,13 +36,21 @@ export async function createTeamNote(id: string, fields: NewTeamNote) {
   return (Object.keys(fields) as (keyof NewTeamNote)[]).every((key) => saved[key] === fields[key]);
 }
 
-/** Save an edit if its version is current, or reconcile the full draft after a retry. */
-export async function updateTeamNote(opened: TeamNote, fields: Omit<NewTeamNote, 'created_by'>): Promise<'saved' | 'conflict' | 'gone'> {
-  const was: Record<string, unknown> = {
-    title: opened.title, content: opened.content || null, note_type: opened.note_type, priority: opened.priority,
-    assigned_to: opened.assigned_to || null, due_date: opened.due_date || null,
-    linked_entity_type: opened.linked_entity_type || null, linked_entity_id: opened.linked_entity_id || null,
+type EditFields = Omit<NewTeamNote, 'created_by'>;
+type EditableRow = Pick<TeamNote, 'title' | 'content' | 'note_type' | 'priority' | 'assigned_to' | 'due_date' | 'linked_entity_type' | 'linked_entity_id'>;
+
+/** The eight form fields, with the form's own empty-to-null normalising. */
+function formFields(row: EditableRow): Record<string, unknown> {
+  return {
+    title: row.title, content: row.content || null, note_type: row.note_type, priority: row.priority,
+    assigned_to: row.assigned_to || null, due_date: row.due_date || null,
+    linked_entity_type: row.linked_entity_type || null, linked_entity_id: row.linked_entity_id || null,
   };
+}
+
+/** Save an edit if its version is current, or reconcile the full draft after a retry. */
+export async function updateTeamNote(opened: TeamNote, fields: EditFields): Promise<'saved' | 'conflict' | 'gone'> {
+  const was = formFields(opened);
   const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== was[key]));
   const hasChanges = Object.keys(changed).length > 0;
   if (hasChanges) {
@@ -53,19 +61,19 @@ export async function updateTeamNote(opened: TeamNote, fields: Omit<NewTeamNote,
       return 'saved';
     }
   }
+  return reconcileEdit(opened, fields, hasChanges);
+}
+
+/** Nothing was written: re-read the task and decide what this save means now. */
+async function reconcileEdit(opened: TeamNote, fields: EditFields, hasChanges: boolean): Promise<'saved' | 'conflict' | 'gone'> {
   const current = await supabase.from('team_notes')
     .select('title, content, note_type, priority, assigned_to, due_date, linked_entity_type, linked_entity_id, deleted_at, updated_at')
     .eq('id', opened.id).maybeSingle();
   if (current.error) throw current.error;
   if (!current.data) throw new Error('This task is no longer available to you');
   if (current.data.deleted_at) return 'gone';
-  const row = current.data;
-  const now: Record<string, unknown> = {
-    title: row.title, content: row.content || null, note_type: row.note_type, priority: row.priority,
-    assigned_to: row.assigned_to || null, due_date: row.due_date || null,
-    linked_entity_type: row.linked_entity_type || null, linked_entity_id: row.linked_entity_id || null,
-  };
+  const now = formFields(current.data as EditableRow);
   if (Object.entries(fields).every(([key, value]) => value === now[key])) return 'saved';
-  if (hasChanges && row.updated_at === opened.updated_at) throw new Error('You can no longer edit this task');
+  if (hasChanges && current.data.updated_at === opened.updated_at) throw new Error('You can no longer edit this task');
   return 'conflict';
 }

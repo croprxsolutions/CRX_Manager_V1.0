@@ -35,6 +35,7 @@ vi.mock('../lib/db', () => ({
     PRODUCT_NOT_ON_RECORD: 'PRODUCT_NOT_ON_RECORD',
     SOURCE_RECEIPT_MISMATCH: 'SOURCE_RECEIPT_MISMATCH',
     APPLICATION_RECORD_LOTS_STALE: 'APPLICATION_RECORD_LOTS_STALE',
+    IDEMPOTENCY_INTENT_MISMATCH: 'IDEMPOTENCY_INTENT_MISMATCH',
     LOT_MISSING_NUMBER: 'LOT_MISSING_NUMBER',
     INSUFFICIENT_ROLE: 'INSUFFICIENT_ROLE',
   },
@@ -132,6 +133,22 @@ describe('LotsEditorModal', () => {
       p_lots: expect.arrayContaining([expect.objectContaining({ lot_number: 'ADDED-B' })]),
     }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it('reloads when an edited retry reuses a lost-reply save key, then saves again', async () => {
+    const savedLot = { ...EXISTING_LOT, id: 'saved-a', lot_number: 'FIRST-SAVE' };
+    mockFetchRecordLots.mockResolvedValueOnce([EXISTING_LOT]).mockResolvedValueOnce([savedLot]);
+    mockSaveRecordLots.mockRejectedValueOnce(new Error('IDEMPOTENCY_INTENT_MISMATCH: different request'));
+    render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+
+    fireEvent.change(await screen.findByDisplayValue('EXIST-1'), { target: { value: 'SECOND-EDIT' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save lots' }));
+
+    expect(await screen.findByDisplayValue('FIRST-SAVE')).toBeInTheDocument();
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('earlier save may already have gone through'));
+    expect(mockFetchRecordLots).toHaveBeenCalledTimes(2); // reload starts a fresh save intent (load resets the key)
+    fireEvent.click(screen.getByRole('button', { name: 'Save lots' }));
+    await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalledTimes(2));
   });
 
   it('carries the receiving_record_id when a suggested lot is chosen', async () => {

@@ -218,6 +218,13 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
         await load();
         return;
       }
+      // An earlier save whose reply was lost may have committed; this edited retry reused its key.
+      // Reload (which starts a fresh key) so the operator sees what is stored before saving again.
+      if (hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_INTENT_MISMATCH)) {
+        toast('error', 'Your earlier save may already have gone through, so these changes were NOT saved. The newest list is shown: check it and save again if needed.');
+        await load();
+        return;
+      }
       // Keep the idempotency key (no resetKey) so a retry deduplicates on the server.
       let msg: string;
       if (hasRpcCode(err, RpcErrorCodes.DUPLICATE_LOT)) msg = 'The same lot is listed more than once for a product.';

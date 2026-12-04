@@ -110,3 +110,4 @@ None block the build. One item is reported to Mason as a follow-up question, not
 - Split Billing is intentionally unchanged: a hand-added service line is the office's deliberate charge.
 - The fuel surcharge is intentionally unchanged (an open business follow-up).
 - `create_order_from_blend_ticket`, `save_invoice` and `compute_application_service_fee` are intentionally unchanged (no automatic fee, or decided by the caller).
+- The service screen already has the "CRX bills" switch and outside-company picker (`src/components/application-services/ApplicationServiceBillingFields.tsx`, wired in `ApplicationServiceDetail.tsx`), hidden by `APPLICATION_SERVICE_BILLING_DB_READY = false` until 2.3 and this migration are live (§2 Rollout). Not a missing screen.

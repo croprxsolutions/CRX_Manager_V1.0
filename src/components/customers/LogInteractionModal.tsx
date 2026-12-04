@@ -13,7 +13,8 @@ import Input from '../ui/Input';
 import Modal from '../ui/Modal';
 import { toSentryError } from '../../lib/sentryError';
 
-interface LogInteractionModalProps { open: boolean; onClose: () => void; customerId: string; userId: string; customerName: string; onLogged?: () => void; }
+// callOnly: Office logs calls only (Taha, 4 Dec; log_customer_interaction refuses Office any other type).
+interface LogInteractionModalProps { open: boolean; onClose: () => void; customerId: string; userId: string; customerName: string; onLogged?: () => void; callOnly?: boolean; }
 const types: InteractionType[] = ['call', 'visit', 'meeting', 'text', 'email', 'voicemail'];
 const directions: InteractionDirection[] = ['outbound', 'inbound'];
 const outcomes: InteractionOutcome[] = ['connected', 'left_voicemail', 'no_answer', 'busy', 'follow_up_needed', 'order_placed', 'resolved', 'other'];
@@ -94,7 +95,7 @@ export default function LogInteractionModal({ open, ...props }: LogInteractionMo
   return open ? <InteractionForm key={JSON.stringify([props.customerId, props.userId])} {...props} /> : null;
 }
 
-function InteractionForm({ onClose, customerId, userId, customerName, onLogged }: Omit<LogInteractionModalProps, 'open'>) {
+function InteractionForm({ onClose, customerId, userId, customerName, onLogged, callOnly }: Omit<LogInteractionModalProps, 'open'>) {
   const { toast } = useToast();
   const savingRef = useRef(false);
   const activeForm = useRef(false);
@@ -266,7 +267,7 @@ function InteractionForm({ onClose, customerId, userId, customerName, onLogged }
             ))}
           </select>
         </label>
-        {chips('Type', types, type, setType)}
+        {chips('Type', callOnly ? ['call'] : types, type, setType)}
         {chips('Direction', directions, direction, setDirection)}
         {chips('Outcome', outcomes, outcome, setOutcome)}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

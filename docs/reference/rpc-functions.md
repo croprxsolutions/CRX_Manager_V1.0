@@ -520,7 +520,7 @@ Migration `20270310140000` limits browser writes to the existing `refresh_watchd
 | `get_call_list_unassigned_accounts` | `20260716214423` | Active customers with no assigned sales rep; only admins get rows (sales reps get none). All five call lists are admin/sales_rep, and a sales rep sees only customers assigned to them. |
 | `get_customer_prep_card` | `20260717112533` | `(p_customer_id)` → jsonb. One customer's call-prep snapshot: contacts, balances, recency, follow-ups, facts, top products, acres, tier. |
 | `get_customer_purchase_summary` | `20260716182318` | `(p_customer_id, p_season)` → jsonb. Seasonal invoiced total, invoice count, and top ten products. |
-| `log_customer_interaction` | `20260717113000` | Logs a customer interaction (call, visit, meeting, text, email, voicemail), optionally creating a follow-up task. Admin, sales rep, and since `20270416050000` (not applied when written) Office (Mason, 3 Dec). |
+| `log_customer_interaction` | `20260717113000` | Logs a customer interaction (call, visit, meeting, text, email, voicemail), optionally creating a follow-up task. Admin, sales rep, and since `20270416050000` (not applied when written) Office for calls only (Mason, 3 Dec; Taha, 4 Dec). |
 | `log_customer_fact` / `review_customer_fact` / `supersede_customer_fact` | `20260807220323` / `20260716181306` / `20260716195012` | Record a customer fact, review a pending one (admin or any sales rep since `20261013220000`), or atomically replace a verified fact with a new one. |
 | `set_primary_customer_contact` | `20260716170559` | `(p_customer_id, p_contact_id)` → jsonb. SECURITY INVOKER; the caller's own RLS decides access. Makes one contact the primary. Takes no idempotency key (see the note at the top of this file). |
 

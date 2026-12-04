@@ -13,6 +13,10 @@
  *     ($0): Bill the rest refuses UNBILLED_ALL_RETURNED (before and after), the dashboard Unbilled list
  *     (get_dashboard_action_items) and Month-End (get_month_end_unbilled) list it before, not after. Control: 2 of 5
  *     returned stays listed for the 3 unreturned on both, Bill the rest drafts the 3, and then it is off both.
+ *   Sol HIGH 1 and 2 on this file (Taha, 4 Dec: fix both): a stale Create Invoice on a delivery recorded as billed
+ *     outside CRX, and on a fully returned Bill Split delivery, is refused by Bill the rest itself before an invoice
+ *     number is drawn (DELIVERY_BILLED_OUTSIDE_CRX, UNBILLED_ALL_RETURNED). Office may log calls only (a visit is
+ *     refused).
  *   Apply: refused under autocommit and on a second run; refused when a pinned body drifted. Rollback: the reverse
  *     brings both defects back, refuses a second run; the file re-applies.
  *
@@ -37,6 +41,7 @@ const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS
 const OFFICE = id('2778a5');
 const FARM = id('2782c1');
 const PRODUCT = id('2782f1');
+const PAYER = id('2782c2');
 const RUN = randomUUID().slice(0, 8);
 
 function seedAll() {
@@ -50,8 +55,8 @@ function seedAll() {
   }
   assert.equal(scalar(`SELECT role || ':' || is_active FROM public.profiles WHERE id = '${OFFICE}';`), 'office:true');
   psql(`SET session_replication_role = replica;
-    INSERT INTO public.customers (id, farm_name, is_active, assigned_sales_rep) VALUES ('${FARM}', '[2782] Farm', true, '${REP}')
-      ON CONFLICT (id) DO NOTHING;
+    INSERT INTO public.customers (id, farm_name, is_active, assigned_sales_rep) VALUES ('${FARM}', '[2782] Farm', true, '${REP}'),
+      ('${PAYER}', '[2782] Landlord', true, '${REP}') ON CONFLICT (id) DO NOTHING;
     INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit, container_unit,
         current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active) VALUES
       ('${PRODUCT}', '[2782] Herbicide', 'P2782-1', 'liquid', 'gal', 'gal', 'oz', 'gal', 24, 30, 30, 30, 1, true)
@@ -66,7 +71,7 @@ function seedAll() {
 }
 
 // ---- #2778: Log call, the arguments LogInteractionModal sends -----------------------------------------------------
-const logCall = (tag, followUp = false) => `public.log_customer_interaction('${FARM}', 'call', 'outbound', now(),
+const logCall = (tag, followUp = false, type = 'call') => `public.log_customer_interaction('${FARM}', '${type}', 'outbound', now(),
   'Called about the balance', NULL, NULL, 'connected', ${followUp ? "'Call back Friday'" : 'NULL'}, NULL, NULL, NULL,
   'p2778-${tag}-${RUN}')`;
 function logCallAs(uid, tag) {
@@ -82,6 +87,8 @@ function officeCases() {
   }
   out.followUp = attempt(OFFICE, `${asUser(`r := ${logCall('fu', true)};`)}
     v := 'note ' || (SELECT title || '/' || (created_by = '${OFFICE}')::text FROM public.team_notes WHERE id = (r->>'follow_up_note_id')::uuid);`);
+  // Taha, 4 Dec: Office logs calls only.
+  out.officeVisit = attempt(OFFICE, `${asUser(`r := ${logCall('visit', false, 'visit')};`)} v := 'saved';`);
   out.insert = attempt(OFFICE, `BEGIN ${asUser(`INSERT INTO public.customer_interactions (customer_id, interaction_type, source, occurred_at, summary, created_by)
       VALUES ('${FARM}', 'call', 'rep', now(), 'direct', '${OFFICE}');`)} v := 'inserted'; EXCEPTION WHEN OTHERS THEN v := 'refused: ' || SQLERRM; END;`);
   out.update = attempt(OFFICE, `u := (${logCall('upd')} ->> 'interaction_id')::uuid;
@@ -92,9 +99,12 @@ function officeCases() {
 
 // ---- #2782: the audit's steps, through the app's calls --------------------------------------------------------------
 // 5 gal ordered and delivered, the draft deleted, p_returned returned, received and credited. Returns
-// "dash=<listed> month=<listed>/<unbilled qty> bill=<Bill the rest outcome> then=<dash>/<month>".
-function unbilledCase(tag, returned) {
+// "return <status> listed <dash>/<month>/<unbilled qty> bill <Bill the rest outcome> seq+<invoice numbers drawn>
+// then <dash>/<month>". `split`: a Bill Split sale (half to a landlord, order_shares). `outside`: recorded as billed
+// outside CRX before the stale Create Invoice click.
+function unbilledCase(tag, returned, { split = false, outside = false } = {}) {
   const t = `${tag}-${RUN}`;
+
   return attempt(ADMIN, `
     INSERT INTO public.orders (order_number, customer_id, order_date, status, salesman_id)
       VALUES ('P2782-${t}', '${FARM}', CURRENT_DATE, 'confirmed', '${ADMIN}') RETURNING id INTO u;
@@ -103,6 +113,8 @@ function unbilledCase(tag, returned) {
       total_units_needed, total_price, quantity_delivered, quantity_remaining)
       VALUES (u, '${PRODUCT}', '[2782] line', 'gal', 46.80, 24, 5, 234.00, 0, 5);
     PERFORM set_config('app.crx_below_cost_operation', '', true);
+    ${split === true ? `INSERT INTO public.order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents, is_primary, sort_order)
+      VALUES (u, '${FARM}', '[2782] Farm', 50, 11700, true, 0), (u, '${PAYER}', '[2782] Landlord', 50, 11700, false, 1);` : ''}
     INSERT INTO public.deliveries (delivery_number, order_id, customer_id, status, scheduled_date, created_by)
       VALUES ('P2782-${t}', u, '${FARM}', 'scheduled', CURRENT_DATE, '${ADMIN}');
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
@@ -114,10 +126,10 @@ function unbilledCase(tag, returned) {
       'p2782-cp-${t}', NULL, 'no_proof', 'Rolled-back proof; #2782');`)}
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
     -- the grower refused the load: the automatic draft is deleted
-    ${asUser(`PERFORM public.delete_invoices(ARRAY(SELECT id FROM public.invoices WHERE delivery_id = t::uuid AND invoice_type <> 'credit_memo'),
+    ${asUser(`PERFORM public.delete_invoices(ARRAY(SELECT id FROM public.invoices WHERE order_id = u AND invoice_type <> 'credit_memo'),
       '${ADMIN}', 'p2782-del-${t}');`)}
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
-    ${asUser(`r := public.create_return(jsonb_build_object('customer_id', '${FARM}', 'order_id', u, 'reason', 'damaged'),
+    ${returned === 0 ? "f0 := 'none';" : `${asUser(`r := public.create_return(jsonb_build_object('customer_id', '${FARM}', 'order_id', u, 'reason', 'damaged'),
       (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', ${returned}, 'condition', 'unopened', 'restock', false))
          FROM public.order_items oi WHERE oi.order_id = u), 'p2782-rt-${t}');`)}
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
@@ -127,18 +139,24 @@ function unbilledCase(tag, returned) {
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
     ${asUser(`PERFORM public.issue_return_credit((r->>'return_id')::uuid, '${ADMIN}', 'p2782-ic-${t}');`)}
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
-    f0 := (SELECT status || '/' || COALESCE(total_credit_cents, 0) FROM public.returns WHERE id = (r->>'return_id')::uuid);
+    f0 := (SELECT status || '/' || COALESCE(total_credit_cents, 0) FROM public.returns WHERE id = (r->>'return_id')::uuid);`}
+    ${split === 'after-return' ? `-- fixture: the sale becomes a Bill Split after the return (a split payer cannot return unbilled units)
+    INSERT INTO public.order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents, is_primary, sort_order)
+      VALUES (u, '${FARM}', '[2782] Farm', 50, 11700, true, 0), (u, '${PAYER}', '[2782] Landlord', 50, 11700, false, 1);` : ''}
+    ${outside ? `INSERT INTO public.delivery_external_billings (delivery_id, reason, recorded_by) VALUES (t::uuid, '[2782] billed in Chem Man', '${ADMIN}');` : ''}
     ${asUser(`r2 := public.get_dashboard_action_items(1000);`)}
     ${asUser(`r3 := public.get_month_end_unbilled(CURRENT_DATE - 1, CURRENT_DATE + 1);`)}
     f1 := (r2->'unbilled_deliveries') @> jsonb_build_array(jsonb_build_object('id', t))
           || '/' || ((r3->'deliveries') @> jsonb_build_array(jsonb_build_object('delivery_id', t)))
           || '/' || COALESCE((SELECT x->>'unbilled_qty' FROM jsonb_array_elements(r3->'deliveries') x WHERE x->>'delivery_id' = t), '-');
+    n := (SELECT last_value FROM public.cs_invoice_number_seq);
     BEGIN
       ${asUser(`r := public.create_invoice_for_unbilled_delivery(t::uuid, '${ADMIN}', 'p2782-bill-${t}');`)}
       SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
       f2 := 'drafted ' || (r->>'total_cents');
     EXCEPTION WHEN OTHERS THEN f2 := split_part(SQLERRM, ':', 1);
     END;
+    f2 := f2 || ' seq+' || ((SELECT last_value FROM public.cs_invoice_number_seq) - n);
     ${asUser(`r2 := public.get_dashboard_action_items(1000);`)}
     ${asUser(`r3 := public.get_month_end_unbilled(CURRENT_DATE - 1, CURRENT_DATE + 1);`)}
     v := 'return ' || f0 || ' listed ' || f1 || ' bill ' || f2 || ' then '
@@ -155,19 +173,29 @@ const BEFORE = {
   followUp: /^P0001\|INTERACTION_ACCESS_DENIED$/,
   insert: /^ok\|refused: new row violates row-level security policy/,
   update: /^P0001\|INTERACTION_ACCESS_DENIED$/,
-  full: /^ok\|return credited\/0 listed true\/true\/5(\.0+)? bill UNBILLED_ALL_RETURNED then true\/true$/,  // #2782: stuck (Month-End counts all 5 unbilled)
-  part: /^ok\|return credited\/0 listed true\/true\/3(\.0+)? bill drafted 14040 then false\/false$/,
+  officeVisit: /^P0001\|INTERACTION_ACCESS_DENIED$/,
+  full: /^ok\|return credited\/0 listed true\/true\/5(\.0+)? bill UNBILLED_ALL_RETURNED seq\+0 then true\/true$/,  // #2782: stuck (Month-End counts all 5 unbilled)
+  part: /^ok\|return credited\/0 listed true\/true\/3(\.0+)? bill drafted 14040 seq\+1 then false\/false$/,
+  // Sol HIGH 2: a fully returned Bill Split delivery reached the split writer (refused only by the order cap, after
+  // drawing an invoice number).
+  splitFull: /^ok\|return credited\/0 listed true\/true\/5(\.0+)? bill ORDER_INVOICE_EXCEEDS_DELIVERED seq\+1 then true\/true$/,
+  // Sol HIGH 1: a delivery recorded as billed outside CRX was refused only by the invoices trigger, after drawing an
+  // invoice number (a gap in the numbering).
+  outside: /^ok\|return none listed false\/false\/- bill DELIVERY_BILLED_OUTSIDE_CRX seq\+1 then false\/false$/,
 };
 const AFTER = {
   ...BEFORE,
   office: /^ok\|saved, reads back 1, by true$/,
   followUp: /^ok\|note Call back Friday\/true$/,
   update: /^ok\|summary Called about the balance$/,
-  full: /^ok\|return credited\/0 listed false\/false\/- bill UNBILLED_ALL_RETURNED then false\/false$/,
+  full: /^ok\|return credited\/0 listed false\/false\/- bill UNBILLED_ALL_RETURNED seq\+0 then false\/false$/,
+  splitFull: /^ok\|return credited\/0 listed false\/false\/- bill UNBILLED_ALL_RETURNED seq\+0 then false\/false$/,
+  outside: /^ok\|return none listed false\/false\/- bill DELIVERY_BILLED_OUTSIDE_CRX seq\+0 then false\/false$/,
 };
 
 function cases(label) {
-  const out = { ...officeCases(), full: unbilledCase(`full-${label}`, 5), part: unbilledCase(`part-${label}`, 2) };
+  const out = { ...officeCases(), full: unbilledCase(`full-${label}`, 5), part: unbilledCase(`part-${label}`, 2),
+    splitFull: unbilledCase(`splitfull-${label}`, 5, { split: 'after-return' }), outside: unbilledCase(`outside-${label}`, 0, { outside: true }) };
   console.log(`[${label}]`, JSON.stringify(out, null, 1));
   return out;
 }

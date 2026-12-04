@@ -48,7 +48,7 @@ END $guard$;
 
 DO $prelock$
 BEGIN
-  IF pg_temp.office_calls_unbilled_fingerprint('public.log_customer_interaction(uuid,text,text,timestamp with time zone,text,uuid,integer,text,text,text,uuid,date,text)') IS DISTINCT FROM '953829f7902f83f381640365d0d33cfb' THEN
+  IF pg_temp.office_calls_unbilled_fingerprint('public.log_customer_interaction(uuid,text,text,timestamp with time zone,text,uuid,integer,text,text,text,uuid,date,text)') IS DISTINCT FROM '9125301eeaf2664a100cb3bc7fd9f5f8' THEN
     RAISE EXCEPTION 'OFFICE_CALLS_UNBILLED_REVERSE_PREFLIGHT: log_customer_interaction is not the forward file''s (checked before the lock) definition (missing, drifted or already replaced)';
   END IF;
   IF pg_temp.office_calls_unbilled_fingerprint('public.get_dashboard_action_items(integer)') IS DISTINCT FROM '7cb0224ac3462d5f176abe2bf1b49f6b' THEN
@@ -57,7 +57,7 @@ BEGIN
   IF pg_temp.office_calls_unbilled_fingerprint('public.get_month_end_unbilled(date,date)') IS DISTINCT FROM 'ea6ec7b8ed7dad3c27e0c1909c28c25f' THEN
     RAISE EXCEPTION 'OFFICE_CALLS_UNBILLED_REVERSE_PREFLIGHT: get_month_end_unbilled is not the forward file''s (checked before the lock) definition (missing, drifted or already replaced)';
   END IF;
-  IF pg_temp.office_calls_unbilled_fingerprint('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)') IS DISTINCT FROM 'a5a40eb203f401cfc8dad032960fb51a' THEN
+  IF pg_temp.office_calls_unbilled_fingerprint('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)') IS DISTINCT FROM 'b66c896a65abf93f6adbd24365464ee5' THEN
     RAISE EXCEPTION 'OFFICE_CALLS_UNBILLED_REVERSE_PREFLIGHT: _create_invoice_for_unbilled_delivery_impl_20260718 is not the forward file''s (checked before the lock) definition (missing, drifted or already replaced)';
   END IF;
   IF pg_temp.office_calls_unbilled_fingerprint('public.is_office()') IS DISTINCT FROM '27f0980ec172264b798cfbe11efbbf38' THEN
@@ -84,7 +84,7 @@ ALTER FUNCTION public._deliveries_all_returned_unbilled_20270416() SET search_pa
 
 DO $preflight$
 BEGIN
-  IF pg_temp.office_calls_unbilled_fingerprint('public.log_customer_interaction(uuid,text,text,timestamp with time zone,text,uuid,integer,text,text,text,uuid,date,text)') IS DISTINCT FROM '953829f7902f83f381640365d0d33cfb' THEN
+  IF pg_temp.office_calls_unbilled_fingerprint('public.log_customer_interaction(uuid,text,text,timestamp with time zone,text,uuid,integer,text,text,text,uuid,date,text)') IS DISTINCT FROM '9125301eeaf2664a100cb3bc7fd9f5f8' THEN
     RAISE EXCEPTION 'OFFICE_CALLS_UNBILLED_REVERSE_PREFLIGHT: log_customer_interaction is not the forward file''s definition (missing, drifted or already replaced)';
   END IF;
   IF pg_temp.office_calls_unbilled_fingerprint('public.get_dashboard_action_items(integer)') IS DISTINCT FROM '7cb0224ac3462d5f176abe2bf1b49f6b' THEN
@@ -93,7 +93,7 @@ BEGIN
   IF pg_temp.office_calls_unbilled_fingerprint('public.get_month_end_unbilled(date,date)') IS DISTINCT FROM 'ea6ec7b8ed7dad3c27e0c1909c28c25f' THEN
     RAISE EXCEPTION 'OFFICE_CALLS_UNBILLED_REVERSE_PREFLIGHT: get_month_end_unbilled is not the forward file''s definition (missing, drifted or already replaced)';
   END IF;
-  IF pg_temp.office_calls_unbilled_fingerprint('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)') IS DISTINCT FROM 'a5a40eb203f401cfc8dad032960fb51a' THEN
+  IF pg_temp.office_calls_unbilled_fingerprint('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)') IS DISTINCT FROM 'b66c896a65abf93f6adbd24365464ee5' THEN
     RAISE EXCEPTION 'OFFICE_CALLS_UNBILLED_REVERSE_PREFLIGHT: _create_invoice_for_unbilled_delivery_impl_20260718 is not the forward file''s definition (missing, drifted or already replaced)';
   END IF;
   IF pg_temp.office_calls_unbilled_fingerprint('public.is_office()') IS DISTINCT FROM '27f0980ec172264b798cfbe11efbbf38' THEN

@@ -7,7 +7,8 @@
 --    log_customer_interaction let only an admin or a sales rep save, so Office's save failed INTERACTION_ACCESS_DENIED
 --    and the note was lost. Office could not read customer_interactions either, so the call history stayed empty.
 --    WHAT THIS DOES: re-creates log_customer_interaction from its newest body (20261013220000) with one change, an
---    active Office user joins the admin branch (`public.is_office()`, any customer, as M8 scopes Office). The row stays
+--    active Office user may log a call (`public.is_office() AND p_interaction_type = 'call'`: calls only, Taha 4 Dec),
+--    on any customer, as M8 scopes Office; the screen offers Office only Call. The row stays
 --    pinned to source 'rep', created_by and owner = the caller; a follow-up note works as for a rep. The row rule
 --    customer_interactions_admin_select gains Office beside the admin (M8's pattern), so Office reads the call history.
 --    NOT CHANGED: no write rule (Office still cannot insert, update or delete rows directly; only through this
@@ -25,6 +26,10 @@
 --    unreturned units; nothing billed, credited or paid changes. Office Cockpit and Integrity Cleanup use the same test
 --    on the same view (src/lib/deliveryInvoiceCoverage.ts fetchAllReturnedDeliveryIds).
 --    The helper is SECURITY INVOKER with no API grant: only these SECURITY DEFINER functions call it.
+--    SOL (4 Dec, Taha: fix both HIGHs here): Bill the rest now refuses a delivery recorded as billed outside CRX
+--    (DELIVERY_BILLED_OUTSIDE_CRX) under the order lock, and runs the all-returned refusal before the Bill Split
+--    branch, both before an invoice number is drawn (before: refused only by the invoices trigger or the order cap,
+--    after a number was drawn, leaving a gap).
 --
 -- NOT CHANGED: every other line of the four re-created bodies (each is its newest staging body, md5 pinned, plus only
 -- the hunks above), their owner, security mode, settings and grants (CREATE OR REPLACE keeps them); the view; rows.
@@ -197,13 +202,14 @@ BEGIN
   -- active admin, or an active sales rep (any customer, Mason 2026-10-13). The row is
   -- always pinned to source = 'rep' and the caller's own identity below, so
   -- AI/web/system provenance is never writable through this path.
-  -- An active Office user logs calls too, on any customer as an admin does (Mason, 3 Dec: billing staff call
-  -- customers about balances; audit on #2778). Office has no direct write on customer_interactions.
+  -- An active Office user logs calls (calls only, Taha 4 Dec) on any customer as an admin does (Mason, 3 Dec: billing
+  -- staff call customers about balances; audit on #2778). Office has no direct write on customer_interactions.
   IF NOT EXISTS (
        SELECT 1 FROM public.profiles p
        WHERE p.id = auth.uid() AND p.is_active
      )
-     OR NOT (public.is_admin() OR public.is_office() OR (public.is_sales_rep() AND EXISTS (
+     OR NOT (public.is_admin() OR (public.is_office() AND p_interaction_type = 'call')
+             OR (public.is_sales_rep() AND EXISTS (
        SELECT 1 FROM public.customers c
        WHERE c.id = p_customer_id
      ))) THEN
@@ -364,6 +370,12 @@ BEGIN
       USING ERRCODE = 'check_violation';
   END IF;
   PERFORM 1 FROM orders WHERE id = v_delivery.order_id FOR UPDATE;
+  -- (Sol HIGH 1 on #2782's fix; Taha, 4 Dec) a delivery recorded as billed outside CRX is never drafted here, checked
+  -- under the order lock the recording takes, before an invoice number is drawn (the invoices trigger refuses too).
+  IF EXISTS (SELECT 1 FROM public.delivery_external_billings b WHERE b.delivery_id = p_delivery_id) THEN
+    RAISE EXCEPTION 'DELIVERY_BILLED_OUTSIDE_CRX: delivery % was billed outside CRX, so CRX will not invoice it again', v_delivery.delivery_number
+      USING ERRCODE = 'check_violation';
+  END IF;
 
   -- CODE-RABBIT FIX: child allocation inserts take a KEY SHARE lock on their
   -- parent item. Lock every item in stable id order before checking OIFA rows.
@@ -454,6 +466,15 @@ BEGIN
         USING ERRCODE = 'check_violation';
     END IF;
   END IF;
+  -- (X9; Sol r1 H1) Units returned before they were billed are not billed by a first invoice either; when every unit
+  -- was returned there is nothing to draft (checked before an invoice number is drawn, and before the Bill Split
+  -- branch: Sol HIGH 2 on #2782's fix, Taha 4 Dec). The test is the one the Unbilled lists use,
+  -- _deliveries_all_returned_unbilled_20270416 (audit 3 Dec on #2782).
+  IF NOT v_rest
+     AND p_delivery_id IN (SELECT a.id FROM public._deliveries_all_returned_unbilled_20270416() AS a(id)) THEN
+    RAISE EXCEPTION 'UNBILLED_ALL_RETURNED: every unit delivery % delivered was returned before it was billed; there is nothing to bill', v_delivery.delivery_number
+      USING ERRCODE = 'check_violation';
+  END IF;
   -- Billing plan M2: a Bill Split sale is drafted per payer, as completing the delivery does.
   IF public._order_has_bill_split(v_delivery.order_id) THEN
     v_invoice_ids := public._create_bill_split_delivery_invoices(
@@ -486,14 +507,6 @@ BEGIN
       PERFORM save_idempotency(p_idempotency_key, 'create_invoice_for_unbilled_delivery', v_result);
     END IF;
     RETURN v_result;
-  END IF;
-  -- (X9; Sol r1 H1) Units returned before they were billed are not billed by a first invoice either; when every unit
-  -- was returned there is nothing to draft (checked before an invoice number is drawn). The test is the one the
-  -- Unbilled lists use, _deliveries_all_returned_unbilled_20270416 (audit 3 Dec on #2782).
-  IF NOT v_rest
-     AND p_delivery_id IN (SELECT a.id FROM public._deliveries_all_returned_unbilled_20270416() AS a(id)) THEN
-    RAISE EXCEPTION 'UNBILLED_ALL_RETURNED: every unit delivery % delivered was returned before it was billed; there is nothing to bill', v_delivery.delivery_number
-      USING ERRCODE = 'check_violation';
   END IF;
   v_invoice_number := next_invoice_number('chemical_sale');
   INSERT INTO invoices (invoice_number, invoice_type, order_id, customer_id, delivery_id,
@@ -923,7 +936,7 @@ $function$;
 
 DO $postflight$
 BEGIN
-  IF pg_temp.office_calls_unbilled_fingerprint('public.log_customer_interaction(uuid,text,text,timestamp with time zone,text,uuid,integer,text,text,text,uuid,date,text)') IS DISTINCT FROM '953829f7902f83f381640365d0d33cfb' THEN
+  IF pg_temp.office_calls_unbilled_fingerprint('public.log_customer_interaction(uuid,text,text,timestamp with time zone,text,uuid,integer,text,text,text,uuid,date,text)') IS DISTINCT FROM '9125301eeaf2664a100cb3bc7fd9f5f8' THEN
     RAISE EXCEPTION 'OFFICE_CALLS_UNBILLED_POSTFLIGHT: log_customer_interaction is not the this file''s definition (missing, drifted or already replaced)';
   END IF;
   IF pg_temp.office_calls_unbilled_fingerprint('public.get_dashboard_action_items(integer)') IS DISTINCT FROM '7cb0224ac3462d5f176abe2bf1b49f6b' THEN
@@ -932,7 +945,7 @@ BEGIN
   IF pg_temp.office_calls_unbilled_fingerprint('public.get_month_end_unbilled(date,date)') IS DISTINCT FROM 'ea6ec7b8ed7dad3c27e0c1909c28c25f' THEN
     RAISE EXCEPTION 'OFFICE_CALLS_UNBILLED_POSTFLIGHT: get_month_end_unbilled is not the this file''s definition (missing, drifted or already replaced)';
   END IF;
-  IF pg_temp.office_calls_unbilled_fingerprint('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)') IS DISTINCT FROM 'a5a40eb203f401cfc8dad032960fb51a' THEN
+  IF pg_temp.office_calls_unbilled_fingerprint('public._create_invoice_for_unbilled_delivery_impl_20260718(uuid,uuid,text,text,bigint,numeric)') IS DISTINCT FROM 'b66c896a65abf93f6adbd24365464ee5' THEN
     RAISE EXCEPTION 'OFFICE_CALLS_UNBILLED_POSTFLIGHT: _create_invoice_for_unbilled_delivery_impl_20260718 is not the this file''s definition (missing, drifted or already replaced)';
   END IF;
   IF pg_temp.office_calls_unbilled_fingerprint('public.is_office()') IS DISTINCT FROM '27f0980ec172264b798cfbe11efbbf38' THEN

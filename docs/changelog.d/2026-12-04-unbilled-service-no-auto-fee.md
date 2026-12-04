@@ -1,0 +1,5 @@
+## 2026-12-04 - No automatic application fee when CRX does not bill the service
+
+When an application service is set to "CRX does not bill" (the switch added with field slice 2.3), the four places that add the per-acre application fee by themselves now leave it off: Scheduling's Transfer to Invoice (one owner or split owners), the blend ticket invoice, the field-application invoice save and that screen's preview. A job keeps the switch as it was when its service was picked, so a later change to the service never re-prices an old job; with no matching job, the service's current switch decides.
+
+When the fee should be charged after all, the office picks a service that bills, adds the service line in Split Billing (priced as before), or adds an "Application fee" charge on a separate invoice. Chemicals, grower all-in field prices, the fuel surcharge, commissions, quotes, bookings and holds are unchanged, and no existing invoice is rewritten. Ships to staging first; not applied to production by this change.

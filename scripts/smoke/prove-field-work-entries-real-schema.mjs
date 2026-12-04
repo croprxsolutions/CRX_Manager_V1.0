@@ -655,9 +655,12 @@ async function prove() {
     v:=COALESCE(public._field_work_extra_payer('${X.noteLink}'::uuid,'${X.fieldExtraIneligible}'::uuid,'2026-06-01'::date)::text,'NULL');`);
   // If the office later plans a field that already has a saved extra, the extra stays on its stored payer's proof (rolled back).
   const laterPlannedProof = attempt(USERS.admin, `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.noteLink}','${X.fieldExtraIneligible}',15,9);
-    ${asUser(`SELECT public.get_job_proof_data('${X.noteLink}'::uuid,'${X.otherCustomer}'::uuid) INTO r;`)} v:=r::text;`);
-  const laterPlannedOk = laterPlannedProof.startsWith('ok|')
-    && JSON.parse(laterPlannedProof.slice(3)).fields.some((f) => f.field_id === X.fieldExtraIneligible && f.acres_source === 'applied');
+    ${asUser(`SELECT jsonb_build_array(public.get_job_proof_data('${X.noteLink}'::uuid,'${X.otherCustomer}'::uuid),
+      public.get_job_proof_data('${X.noteLink}'::uuid,NULL)) INTO r;`)} v:=r::text;`);
+  // Codex App P2: the scoped and the unscoped office proof each show that field once, as the sprayed extra (no planned-acre row).
+  const laterPlannedRows = laterPlannedProof.startsWith('ok|')
+    ? JSON.parse(laterPlannedProof.slice(3)).map((p) => p.fields.filter((f) => f.field_id === X.fieldExtraIneligible).map((f) => f.acres_source).join('+')) : [laterPlannedProof];
+  const laterPlannedOk = laterPlannedRows.join('|') === 'applied|applied';
   const laterPlannedEdit = attempt(USERS.admin, `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.noteLink}','${X.fieldExtraIneligible}',15,9);
     ${asUser(`SELECT ${savePass(X.noteLink, passPayload({ field: X.fieldExtraIneligible, acres: 0 }), 'fw22-later-planned-edit', notePass.result.record_id, 2)} INTO r;`)}
     v:=(SELECT extra_field||':'||extra_added_under_customer_id FROM public.job_applied_record_fields WHERE application_record_id='${notePass.result.record_id}');`);
@@ -693,7 +696,7 @@ async function prove() {
   const noShareData = JSON.stringify(extraChoices).includes('customer_id') || JSON.stringify(extraChoices).includes('share') || JSON.stringify(extraChoices).includes('price');
   caseResult(8, 'extra-field payer eligibility, spray-date fallback, note-only and office link',
     'eligible current payer group field attaches; no split on spray date stores field owner B for an office-linked note; a split naming no job payer stores that split payer, never NULL, so customer proof shows it to B and not job customer A; NULL link version refuses; ineligible and chained crew extras refuse',
-    `planned_split=${plannedPayerSplit}; later_split=${laterTargetSplit}; choices=${JSON.stringify(extraChoices)}; eligible=${eligiblePass.raw}; eligible_stored=${eligibleStored}; ineligible=${ineligiblePass}; note=${notePass.raw}; null_link_version=${nullLinkVersion}; office_link=${officeLink}; linked=${linkedExtra}; owner_proof=${JSON.stringify(linkedCustomerProof.fields)}; job_customer_proof=${JSON.stringify(nonPayerProof.fields)}; chained=${chainedExtra}; split_fallback_payer=${splitFallbackPayer}; later_planned_owner_proof=${laterPlannedOk ? 'kept' : laterPlannedProof.slice(0, 300)}; later_planned_edit=${laterPlannedEdit}; load=${extraLoad}; planned=${plannedExtraPass.raw}; segmented_extra=${eligiblePassWithSegment}; close=${extraClose}; closed_fields=${JSON.stringify(extraCloseState)}; private_fields=${noShareData}`,
+    `planned_split=${plannedPayerSplit}; later_split=${laterTargetSplit}; choices=${JSON.stringify(extraChoices)}; eligible=${eligiblePass.raw}; eligible_stored=${eligibleStored}; ineligible=${ineligiblePass}; note=${notePass.raw}; null_link_version=${nullLinkVersion}; office_link=${officeLink}; linked=${linkedExtra}; owner_proof=${JSON.stringify(linkedCustomerProof.fields)}; job_customer_proof=${JSON.stringify(nonPayerProof.fields)}; chained=${chainedExtra}; split_fallback_payer=${splitFallbackPayer}; later_planned_owner_proof=${laterPlannedOk ? 'kept' : laterPlannedRows.join('|').slice(0, 300)}; later_planned_edit=${laterPlannedEdit}; load=${extraLoad}; planned=${plannedExtraPass.raw}; segmented_extra=${eligiblePassWithSegment}; close=${extraClose}; closed_fields=${JSON.stringify(extraCloseState)}; private_fields=${noShareData}`,
     eligiblePass.raw.startsWith('ok|') && eligibleStored === `${X.fieldExtraEligible}:true:${X.thirdCustomer}` && ineligiblePass.includes('FIELD_EXTRA_NOT_ELIGIBLE')
       && notePass.raw.startsWith('ok|') && nullLinkVersion.includes('FIELD_PASS_CHANGED') && officeLink.startsWith('ok|') && chainedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE')
       && linkedExtra === `${X.fieldExtraIneligible}:true:${X.otherCustomer}` && splitFallbackPayer === `ok|${X.thirdCustomer}` && laterPlannedOk && laterPlannedEdit === `ok|true:${X.otherCustomer}`
@@ -742,6 +745,18 @@ async function prove() {
     UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
     UPDATE public.field_load_inputs SET rate_per_acre=NULL WHERE load_id='${X.loadClean}';
     v:=public.close_field_job('${X.clean}'::uuid,'fw22-no-dose')::text;`);
+  // Codex App P2: a pass across two loads where one load's dose for the product is unknown leaves the summed dose blank (rolled back).
+  const mixedDose = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    INSERT INTO public.job_applied_record_segments(record_field_id,load_id,sprayed_revision_id,applied_acres)
+      SELECT f.id,'${X.loadExtras}',(SELECT i.revision_id FROM public.field_load_inputs i WHERE i.load_id='${X.loadExtras}' LIMIT 1),1
+        FROM public.job_applied_record_fields f WHERE f.application_record_id='${cleanPass.result.record_id}' LIMIT 1;
+    UPDATE public.field_loads SET finished_gallons=0,carried_in_gallons=0 WHERE id='${X.loadExtras}';
+    UPDATE public.field_load_inputs i SET rate_per_acre=NULL,product_name=c.product_name,input_unit=c.input_unit,rate_unit=c.rate_unit,
+        source_vendor_id=c.source_vendor_id,source_vendor_name=c.source_vendor_name,source_customer_supplied=c.source_customer_supplied
+      FROM (SELECT * FROM public.field_load_inputs WHERE load_id='${X.loadClean}' AND product_id='${X.productX}' LIMIT 1) c
+     WHERE i.load_id='${X.loadExtras}';
+    v:=(SELECT count(*)||':'||COALESCE(max(e->>'quantity'),'NULL') FROM jsonb_array_elements(
+      public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)) e WHERE e->>'product_id'='${X.productX}');`);
   // Codex App P2: carried-in mix from a load whose input has no stock-unit conversion blocks close instead of dropping it (rolled back).
   const carriedUnconverted = attempt(USERS.admin, `UPDATE public.field_load_inputs SET stock_amount=NULL,conversion_missing=true WHERE load_id='${X.loadExtras}';
     UPDATE public.field_loads SET carried_in_from_load_id='${X.loadExtras}',carried_in_gallons=5 WHERE id='${X.loadClean}';
@@ -805,7 +820,7 @@ async function prove() {
   const proofAtClose = ok(rpc(USERS.admin, `public.get_job_proof_data('${X.clean}'::uuid,'${X.customer}'::uuid)`), 'customer batch proof');
   caseResult(9, 'close blockers and clean legal close',
     'missing field and positive acres without segments block; the open work reader returns the pass weather and crew; clean close stores crew and weather (start/end plus the flat keys the logbook reads) on its legal row and the closed spray reader returns both; a 1 gal load over 10 acres prints 0.4 qt/ac against a qt/ac recipe and 0.1 gal/ac when the recipe unit cannot convert; a catalog EPA change after the job kept EPA-X still writes EPA-X; a later job carrier-rate edit leaves the filed 0.1 gal/ac; 5 gal carried in from a tank with 1 gal of X files 1 gal of X in total; proof records 10 acres',
-    `filed_ticket_cancel=${filedTicketCancel}; carried_unconverted=${carriedUnconverted}; no_dose=${noDose}; carried_no_rate=${carriedNoRate}; resave_fill=${resaveFill}; null_carrier=${nullCarrier}; work_reader_weather=${JSON.stringify(cleanWorkPass?.start_weather)}; work_reader_crew=${JSON.stringify(cleanWorkPass?.crew_member_ids)}; missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; qt_rate=${JSON.stringify(qtRate)}; lb_rate=${JSON.stringify(lbRate)}; kept_epa=${keptEpa}; carrier_edit=${JSON.stringify(carrierEdit)}; carried_sum=${carriedSum}; applicator_snapshot=${applicatorSnapshot}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
+    `mixed_dose=${mixedDose}; filed_ticket_cancel=${filedTicketCancel}; carried_unconverted=${carriedUnconverted}; no_dose=${noDose}; carried_no_rate=${carriedNoRate}; resave_fill=${resaveFill}; null_carrier=${nullCarrier}; work_reader_weather=${JSON.stringify(cleanWorkPass?.start_weather)}; work_reader_crew=${JSON.stringify(cleanWorkPass?.crew_member_ids)}; missing=${noPass}; segment=${segmentBlock}; no_field=${missingPassField}; leftover=${leftoverBlock}; pass=${noSegmentPass.raw}; clean=${cleanClose}; record=${cleanRecordData}; rup=${legalRup}; stored_crew_weather=${storedLegalSnapshots}; qt_rate=${JSON.stringify(qtRate)}; lb_rate=${JSON.stringify(lbRate)}; kept_epa=${keptEpa}; carrier_edit=${JSON.stringify(carrierEdit)}; carried_sum=${carriedSum}; applicator_snapshot=${applicatorSnapshot}; reader_crew=${JSON.stringify(closedSpray?.crew_members)}; reader_weather=${JSON.stringify(closedSpray?.weather_conditions)}; proof_fields=${JSON.stringify(proofAtClose.fields)}`,
     noPass.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && segmentBlock.includes('FIELD_JOB_CLOSE_SEGMENTS_REQUIRED')
       && missingPassField.includes('FIELD_PASS_FIELD_REQUIRED') && leftoverBlock.includes('FIELD_JOB_CLOSE_LEFTOVER_REQUIRED')
       && noSegmentPass.raw.startsWith('ok|') && cleanClose.startsWith('ok|') && cleanRecordData.startsWith(`1:EPA-X:${cleanPass.result.record_id}`)
@@ -815,7 +830,7 @@ async function prove() {
       && keptEpa === 'ok|EPA-X:EPA-X'
       && near(carrierEdit?.rate_per_acre, 0.1) && near(carrierEdit?.quantity, 1)
       && nullCarrierParts.length === 2 && near(nullCarrierParts[0], nullCarrierParts[1]) && !near(nullCarrierParts[0], 0.2)
-      && /^ok|1(.0+)?$/.test(resaveFill) && filedTicketCancel === 'JOB_HAS_FILED_BLEND_TICKET|JOB_HAS_FILED_BLEND_TICKET' && carriedUnconverted.includes('FIELD_JOB_CLOSE_CARRIED_UNIT') && noDose.includes('FIELD_JOB_CLOSE_DOSE_REQUIRED') && carriedNoRate.includes('FIELD_JOB_CLOSE_CARRIER_RATE_REQUIRED') && carriedSum === 'ok|1.000000' && applicatorSnapshot === 'true'
+      && /^ok|1(.0+)?$/.test(resaveFill) && mixedDose === 'ok|1:NULL' && filedTicketCancel === 'JOB_HAS_FILED_BLEND_TICKET|JOB_HAS_FILED_BLEND_TICKET' && carriedUnconverted.includes('FIELD_JOB_CLOSE_CARRIED_UNIT') && noDose.includes('FIELD_JOB_CLOSE_DOSE_REQUIRED') && carriedNoRate.includes('FIELD_JOB_CLOSE_CARRIER_RATE_REQUIRED') && carriedSum === 'ok|1.000000' && applicatorSnapshot === 'true'
       && closedSpray?.crew_members?.some((crew) => crew.member_name === '[UNDO] Work Crew Member')
       && closedSpray?.weather_conditions?.start?.temperature_f === 68
       && proofAtClose.fields.some((f) => f.field_id === X.fieldClean && f.acres === 10)

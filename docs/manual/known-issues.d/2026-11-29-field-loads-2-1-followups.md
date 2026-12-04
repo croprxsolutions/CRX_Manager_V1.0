@@ -144,7 +144,7 @@ Sol's four HIGHs and the applicator-snapshot MED were fixed in #3027. These were
 - **MED, load-correction retry:** a retried correction that already committed can get the admin-only refusal if a pass linked the load in between (the admin check runs before receipt lookup).
 - **MED, note-only extra acres:** a note-only extra cannot carry the sprayed acres; the office links a zero-acre placeholder.
 - **MED, duplicate warning after "kept":** a new duplicate of a pass already marked kept can lose its warning in the review list.
-- **MED, proof after adding an extra's field to the plan:** proof can show both the planned acres and the extra's sprayed acres for that field.
+- **Fixed in #3027 (Codex App P2), was deferred MED, proof after adding an extra's field to the plan:** a field sprayed only as a saved extra now shows once on the proof, as its sprayed row with the stored payer. Prover case 8 `later_planned_owner_proof` failed first (run42), passes fixed (run45).
 - **MED, late paper entries:** price snapshots read prices on the keyed day but are dated the spray day.
 - **MED, crew catalog removal:** deleting a crew member who appears on a batch pass is refused by the old-path guard (`FIELD_WORK_RPC_REQUIRED`) instead of clearing the live reference.
 - **LOW, note-only label:** `AppliedRecordsManager.tsx` reads `extra_field_note`, but its query omits it.

@@ -724,7 +724,12 @@ BEGIN
         LEFT JOIN LATERAL (SELECT COALESCE(c.acres_closed,0)>=public._field_work_planned_acres(jf.job_id,jf.field_id) AS fully_closed
           FROM public.field_job_acre_closures c WHERE c.job_id=p_job_id AND c.field_id=f.id
           ORDER BY c.closed_at DESC,c.id DESC LIMIT 1) closures ON true
-        WHERE jf.job_id=p_job_id AND (
+        WHERE jf.job_id=p_job_id
+          -- A field sprayed only as a saved extra is shown once, by the extra branch below with its stored payer (Codex App P2).
+          AND (COALESCE(passes.any_pass,false) OR NOT EXISTS(SELECT 1 FROM public.job_applied_records rx
+                 JOIN public.job_applied_record_fields rfx ON rfx.application_record_id=rx.id
+                WHERE rx.job_id=p_job_id AND rfx.field_id=f.id AND rfx.extra_field AND rx.review_decision IS DISTINCT FROM 'removed'))
+          AND (
           p_customer_id IS NULL OR EXISTS(SELECT 1 FROM public.job_field_shares jfs WHERE jfs.job_id=p_job_id AND jfs.field_id=f.id AND jfs.customer_id=p_customer_id)
           OR (NOT EXISTS(SELECT 1 FROM public.job_field_shares jfs2 WHERE jfs2.job_id=p_job_id AND jfs2.field_id=f.id)
             AND (EXISTS(SELECT 1 FROM public.field_billing_defaults fbd WHERE fbd.field_id=f.id AND fbd.customer_id=p_customer_id)
@@ -1381,8 +1386,9 @@ AS $function$
     SELECT *,input_rate*applied_acres AS quantity FROM per_input
   ), grouped AS (
     SELECT product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
-           is_rup,epa_registration,product_form,sum(quantity) AS quantity,
-           sum(quantity)/NULLIF((SELECT applied_acres FROM pass),0) AS input_rate
+           -- Any segment with no computable dose leaves the product's dose NULL, so close refuses it (Codex App P2).
+           is_rup,epa_registration,product_form,CASE WHEN count(*)=count(quantity) THEN sum(quantity) END AS quantity,
+           CASE WHEN count(*)=count(quantity) THEN sum(quantity) END/NULLIF((SELECT applied_acres FROM pass),0) AS input_rate
       FROM amounts GROUP BY product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,
         source_customer_supplied,is_rup,epa_registration,product_form
   ), labeled AS (

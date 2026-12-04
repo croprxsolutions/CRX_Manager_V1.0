@@ -10,11 +10,13 @@ interface Props {
   detail: BelowCostApprovalDetail | null;
   onCancel: () => void;
   onConfirm: (reason: string) => void;
+  /** Decisions 8 + 15: the reason already typed for the price change, for the admin to confirm or edit. */
+  initialReason?: string;
 }
 
-export default function BelowCostApprovalModal({ open, detail, onCancel, onConfirm }: Props) {
-  const [reason, setReason] = useState('');
-  useEffect(() => { if (open) setReason(''); }, [open]);
+export default function BelowCostApprovalModal({ open, detail, onCancel, onConfirm, initialReason = '' }: Props) {
+  const [reason, setReason] = useState(initialReason);
+  useEffect(() => { if (open) setReason(initialReason); }, [open, initialReason]);
 
   const trimmedReason = reason.trim();
   const price = detail?.unit_price_cents;

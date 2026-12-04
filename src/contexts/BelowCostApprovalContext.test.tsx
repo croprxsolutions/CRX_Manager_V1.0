@@ -36,6 +36,33 @@ function Harness() {
   );
 }
 
+// Sol final r1 HIGH 4: a save's screen can leave (another invoice opened); `current` says whether it still owns it.
+let current = true;
+function CurrentHarness() {
+  const { runWithBelowCostApproval } = useBelowCostApproval();
+  const [result, setResult] = useState('idle');
+  return (
+    <>
+      <button
+        onClick={async () => {
+          try {
+            const response = await runWithBelowCostApproval<{ data: unknown; error: unknown }>(
+              (reason) => rpc(withBelowCostReason('save_invoice', { p_invoice: { id: 'inv-a' } }, reason)),
+              { isCurrent: () => current },
+            );
+            if (!response.error) setResult('saved');
+          } catch {
+            setResult('handled');
+          }
+        }}
+      >
+        Save A
+      </button>
+      <span>{result}</span>
+    </>
+  );
+}
+
 function renderHarness() {
   return render(
     <ToastProvider>
@@ -57,7 +84,40 @@ const reasonError = {
 };
 
 describe('BelowCostApprovalProvider', () => {
-  beforeEach(() => { rpc.mockReset(); });
+  beforeEach(() => { rpc.mockReset(); current = true; });
+
+  const renderCurrent = () => render(
+    <ToastProvider>
+      <BelowCostApprovalProvider>
+        <CurrentHarness />
+      </BelowCostApprovalProvider>
+    </ToastProvider>,
+  );
+
+  it('a late answer for a save no longer on screen opens no prompt and never retries (Sol HIGH 4)', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    renderCurrent();
+    fireEvent.click(screen.getByText('Save A'));
+    current = false; // invoice B is opened before invoice A's answer lands
+    answer({ data: null, error: reasonError });
+    await waitFor(() => expect(screen.getByText('handled')).toBeInTheDocument());
+    expect(screen.queryByText('Approve a below-cost price?')).not.toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("an approval confirmed after its save's screen left never retries that save (Sol HIGH 4)", async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: reasonError });
+    renderCurrent();
+    fireEvent.click(screen.getByText('Save A'));
+    expect(await screen.findByText('Approve a below-cost price?')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement));
+    fireEvent.change(screen.getByLabelText('Approval reason (required)'), { target: { value: 'approved' } });
+    current = false;
+    fireEvent.click(screen.getByText('Approve and Retry').closest('button')!);
+    await waitFor(() => expect(screen.getByText('handled')).toBeInTheDocument());
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
 
   it('prompts for a reason and retries the same RPC once with that reason', async () => {
     rpc.mockResolvedValueOnce({ data: null, error: reasonError });

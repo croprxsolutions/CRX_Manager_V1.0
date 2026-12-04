@@ -15,10 +15,6 @@ const below = { id: randomUUID(), name: `Blend Below Cost ${run} (invented)` };
 const free = { id: randomUUID(), name: `Blend Quoted Free ${run} (invented)` };
 
 async function signIn(page: Page) {
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
-    async (dialog) => { await dialog.getByRole('button', { name: 'Close' }).click(); },
-  );
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);

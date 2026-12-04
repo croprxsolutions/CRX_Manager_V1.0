@@ -32,10 +32,6 @@ test('the browser cannot leave this computer, even by IP address', async ({ page
 });
 
 test('signs in, saves a test product, and the save survives a reload, on localhost only', async ({ page }) => {
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
-    async (dialog) => { await dialog.getByRole('button', { name: 'Close' }).click(); },
-  );
   const hosts = new Set<string>();
   page.on('request', (request) => {
     const url = new URL(request.url());

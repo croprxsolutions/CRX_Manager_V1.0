@@ -4386,6 +4386,13 @@ try {
     assert.throws(() => recordReviewReceipt({ dir, kind: "luna", head: "abc", verdict: "clean" }), /40-character head/);
     for (let i = 0; i < 405; i += 1) recordReviewReceipt({ dir, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
     assert.equal(readdirSync(dir).length, 400, "only the newest 400 receipts are kept");
+    // PR #3063 Codex App P2: slow git cannot run past the notice deadline.
+    let fakeNow = 0;
+    const slowGit = (args) => { fakeNow += 4_000; return fakeGit(args); };
+    const timed = prePushReviewNotice({ segment: "git push origin other-branch:a other-branch:b other-branch:c", repoDir: commonDir, runGit: slowGit, clock: () => fakeNow, deadlineMs: 10_000 });
+    assert.equal((timed.match(/bbbbbbbbbbbb/g) || []).length, 2, "two refs checked before the deadline");
+    assert.match(timed, /ran out of time .*The push goes through\.\n$/, "the rest are skipped with a warning");
+    assert.match(prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: fakeGit, clock: () => 5, deadlineMs: 5 }), /^CODEX PUSH WARNING: ran out of time/);
     const broken = prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: () => { throw new Error("git missing"); } });
     assert.match(broken, /^CODEX PUSH WARNING: could not check .*git missing.*The push goes through\.\n$/s, "a failure only warns");
   }

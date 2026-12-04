@@ -875,6 +875,8 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
 // half of the hook's limit so the notices below can still be written. The
 // hard-gate deadline still caps it.
 const CODEX_ADVISORY_BUDGET_MS = 75_000;
+// The pre-push review warning's share, spent only after every gate passed (PR #3063 Codex App P2).
+const REVIEW_NOTICE_BUDGET_MS = 10_000;
 
 // The hard gates' share of this hook (see createHardGateBudget). The timeout
 // mirrors this hook's entry in .codex/hooks.json and the per-call cap mirrors
@@ -1382,6 +1384,8 @@ export function evaluateProductionAction({
   // this same function, on the same hard-gate deadline. Its advisory lookups are
   // carried out to THIS call's allow point, after every hard gate has run.
   const nestedAdvisories = [];
+  // Pushes that cleared their gates; the pre-push review warning runs for them at the allow point.
+  const reviewNoticeRequests = [];
   // Merged PR branches to claim at the allow point (#1948).
   const claimBranches = [];
   if (nestingDepth === 0) {
@@ -1407,6 +1411,7 @@ export function evaluateProductionAction({
         return { ...verdict, reason: `${verdict.reason} [Found in a command run by a nested shell: ${inner.slice(0, 160)}]` };
       }
       nestedAdvisories.push(...(verdict.deferredAdvisories || []));
+      reviewNoticeRequests.push(...(verdict.reviewNoticeRequests || []));
       claimBranches.push(...(verdict.claimBranches || []));
     }
   }
@@ -1601,8 +1606,8 @@ export function evaluateProductionAction({
       if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE", "push"));
       if (result.blocked) return result;
     }
-    // Warn only (Mason, 2026-12-03 "A warn"): unbudgeted, so it can never cost a hard gate its time.
-    process.stderr.write(prePushReviewNotice({ segment, repoDir: pushRepoDir, runGit }));
+    // Warn only (Mason, 2026-12-03 "A warn"): checked at the allow point, after every hard gate.
+    reviewNoticeRequests.push({ segment, repoDir: pushRepoDir });
   }
 
   const productionDeploy =
@@ -1622,7 +1627,7 @@ export function evaluateProductionAction({
   // shared by every lookup so N merges cannot multiply the budget.
   // A nested command hands its cleared merges to the outer call, whose allow
   // point is the only one that comes after EVERY hard gate in the command.
-  if (nestingDepth > 0) return { blocked: false, deferredAdvisories, claimBranches };
+  if (nestingDepth > 0) return { blocked: false, deferredAdvisories, claimBranches, reviewNoticeRequests };
   // On the HARD-gate budget since #973: see the connector route above.
   const advisoryDeadlineMs = Math.min(clock() + CODEX_ADVISORY_BUDGET_MS, hardGateDeadlineMs);
   for (const request of [...nestedAdvisories, ...deferredAdvisories]) {
@@ -1635,18 +1640,29 @@ export function evaluateProductionAction({
     const refusal = claim(claimBranch, action, true);
     if (refusal) return denied(`CODEX PRODUCTION GATE: ${refusal}`);
   }
+  // Every gate has passed, so these advisory lookups cannot starve one; one short shared deadline bounds them.
+  const reviewNoticeDeadlineMs = Math.min(clock() + REVIEW_NOTICE_BUDGET_MS, hardGateDeadlineMs);
+  for (const request of reviewNoticeRequests) {
+    process.stderr.write(prePushReviewNotice({ ...request, runGit, clock, deadlineMs: reviewNoticeDeadlineMs }));
+  }
   return { blocked: false };
 }
 
 // The Codex delivery policy's two pre-push reviews (ship.md): "" when every commit this push sends
 // has both receipts, else a warning per commit. Never blocks; a failure to read the state only warns.
-export function prePushReviewNotice({ segment, repoDir, runGit = defaultRunGit }) {
+export function prePushReviewNotice({ segment, repoDir, runGit = defaultRunGit, clock = () => Date.now(), deadlineMs = Infinity }) {
+  const outOfTime = () => clock() >= deadlineMs;
+  const skipped = "CODEX PUSH WARNING: ran out of time checking the pre-push review receipts; the rest were not checked. The push goes through.\n";
   try {
+    if (outOfTime()) return skipped;
     const dir = receiptDirFor(path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim()));
-    return pushSourceRefs(segment).map((ref) => {
+    let notice = "";
+    for (const ref of pushSourceRefs(segment)) {
+      if (outOfTime()) return notice + skipped;
       const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir)).trim();
-      return prePushReviewWarning(head, missingPrePushReviews({ dir, head }));
-    }).join("") + unnamedRefsNotice(segment, repoDir, runGit);
+      notice += prePushReviewWarning(head, missingPrePushReviews({ dir, head }));
+    }
+    return notice + (outOfTime() ? "" : unnamedRefsNotice(segment, repoDir, runGit));
   } catch (error) {
     return "CODEX PUSH WARNING: could not check the pre-push review receipts (" + (error?.message || error) + "). The push goes through.\n";
   }

@@ -28,6 +28,15 @@ describe('sanitizeError', () => {
     expect(sanitizeError({ message })).toBe(expected);
   });
 
+  it('explains a refused customer save without exposing database details', () => {
+    expect(sanitizeError({ code: '42501', message: 'PAGE_ACCESS_DENIED: customers' }))
+      .toBe('You do not have access to this page. Ask an administrator if you need access');
+    expect(sanitizeError({ code: '42501', message: 'new row violates row-level security policy for table "customer_contacts"' }))
+      .toBe('You do not have permission to save these customer changes');
+    const zeroRows = 'update customer crops failed: no rows were affected. You may not have permission.';
+    expect(sanitizeError(new Error(zeroRows))).toBe(zeroRows);
+  });
+
   it('keeps document-link errors actionable and strips control characters', () => {
     expect(sanitizeError({ message: 'BRAND_DOCUMENT_URL_BLOCKED: Use a manufacturer link.\tChoose another URL.' }))
       .toBe('Use a manufacturer link. Choose another URL.');

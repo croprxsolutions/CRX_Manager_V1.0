@@ -10,7 +10,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_DELETED\b/, 'The selected order was deleted. Choose another order'],
   [/^REBATE_CLAIM_LINKS_CHANGED_RETRY\b/, 'Nothing was saved. Refresh Rebates and select the claim details again'],
   [/^CLAIM_AMOUNT_INVALID\b/, 'Claim amount must be more than $0.00'],
-  [/^PAGE_ACCESS_DENIED$/, 'You do not have access to this page. Ask an administrator if you need access'],
+  [/^PAGE_ACCESS_DENIED(?:: customers)?$/, 'You do not have access to this page. Ask an administrator if you need access'],
   [/^PRODUCT_WEIGHT_REVIEW_NOT_OPEN\b/, 'Nothing was saved. Weight review changed. Check the current Weight card before trying again'],
   // M9 (20270301180000): a Prepayment Manager check's amount is locked; a check with an application is not deleted.
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],
@@ -399,6 +399,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // operator intact.
   [/permission denied for \S/i,
    'You do not have permission to perform this action'],
+  [/^new row violates row-level security policy for table "(?:customers|customer_addresses|customer_contacts)"$/,
+   'You do not have permission to save these customer changes'],
   // PostgREST schema-cache misses name the function, table, column or
   // relationship it could not resolve — e.g. `Could not find the function
   // public.save_job(p_a, p_b) in the schema cache`. Same region approach.

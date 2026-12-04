@@ -18,6 +18,8 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { supabase, assertRpcResult } from '../lib/db';
+import SalesRepField from '../components/orders/SalesRepField';
+import { useActiveSalesReps, useOrderSalesRep } from '../lib/orderSalesRep';
 import { createBelowCostReasonMemo, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
@@ -46,8 +48,8 @@ import type { Product, Customer, InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
 
 // The order prices from the chosen customer's tier, so the picker reads it with the row.
-const ORDER_CUSTOMER_SELECT = `${CUSTOMER_SEARCH_SELECT}, assigned_tier`;
-type OrderCustomer = CustomerSearchResult & Pick<Customer, 'assigned_tier'>;
+const ORDER_CUSTOMER_SELECT = `${CUSTOMER_SEARCH_SELECT}, assigned_tier, assigned_sales_rep`;
+type OrderCustomer = CustomerSearchResult & Pick<Customer, 'assigned_tier' | 'assigned_sales_rep'>;
 
 interface LocalItem {
   _key: string;
@@ -135,6 +137,14 @@ export default function NewOrder() {
   const isAdmin = profile?.role === 'admin';
   // Office (M8) enters priced orders only; a rush order is priced later by an admin or rep.
   const canPriceLater = profile?.role !== 'office';
+  // Week 4 item 5: the sale's rep, saved with the sale by the create (20270416020000). A sales rep's sale is theirs (the
+  // database records it); an admin or Office picks one, filled from the customer's rep (M8 Q5).
+  const picksRep = isAdmin || profile?.role === 'office';
+  const { reps: salesReps, load: salesRepsLoad, retry: retrySalesReps } = useActiveSalesReps(picksRep);
+  const salesRep = useOrderSalesRep(salesReps);
+  const repFilledForRef = useRef('');
+  // The same key as state, so a Create pressed on a render before the fill has run can tell (Sol HIGH 2, 4 Dec).
+  const [repFilledFor, setRepFilledFor] = useState('');
   useEffect(() => {
     if (isFieldStaff) setPriceLater(true);
   }, [isFieldStaff]);
@@ -172,12 +182,14 @@ export default function NewOrder() {
       unit_size: item.unit_size,
     })),
     p_customer_po_number: customerPoNumber.trim() || undefined,
+    p_salesman_id: picksRep ? salesRep.repId ?? undefined : undefined,
   };
   const rushOrderArgs = {
     p_customer_id: customerId,
     p_items: validIntentItems.map((item) => ({ product_id: item.product_id, qty: item.quantity })),
     p_notes: notes || undefined,
     p_customer_po_number: customerPoNumber.trim() || undefined,
+    p_salesman_id: picksRep ? salesRep.repId ?? undefined : undefined,
   };
   // The below-cost reason approved under each retry key is sent again on a retry under that key:
   // without it the retry no longer matches the committed request, the replay is refused, and a
@@ -191,7 +203,8 @@ export default function NewOrder() {
   // a PWA reload when the user switches away on mobile (e.g. to the calculator).
   // Codex round-7 P2: include priceLater so a reload doesn't silently downgrade a
   // rush (price-later) order back to a normal priced order on submit.
-  const draftState = { customerId, orderName, orderDate, customerPoNumber, notes, items, priceLater };
+  // The rep pick is part of the draft, so a reload keeps a hand pick or an explicit "No sales rep" (Sol MED).
+  const draftState = { customerId, orderName, orderDate, customerPoNumber, notes, items, priceLater, salesRepId: salesRep.repId, salesRepFilled: salesRep.filledId, salesRepFor: salesRep.filledFor };
   const { draft, clearDraft, flushLatest: flushLatestDraft } = useFormDraft<typeof draftState>('new-order', draftState);
 
   // Restore draft on mount (runs once after loading completes)
@@ -213,6 +226,11 @@ export default function NewOrder() {
       if (draft.items && draft.items.length > 0) {
         // Re-key items to avoid stale React keys
         setItems(draft.items.map((item) => ({ ...item, _key: nextKey() })));
+      }
+      if (draft.salesRepId !== undefined) {
+        salesRep.restore(draft.salesRepId, draft.salesRepFilled ?? null, draft.salesRepFor ?? null);
+        repFilledForRef.current = '';  // fill again from the customer against the restored pick
+        setRepFilledFor('');
       }
       setDraftRestored(true);
       toast('info', 'Draft restored — your previous entries have been recovered.');
@@ -381,6 +399,20 @@ export default function NewOrder() {
   }, [customerId, rupProductKey, profile?.id]);
 
   const selectedCustomer = customers.find((c) => c.id === customerId);
+  // Fill the admin's Sales rep from the customer whenever the customer (picked, restored from a draft or handed in
+  // by a link) or the rep list changes; a rep picked by hand is only offered a replacement.
+  // The assigned rep is in the key: a refreshed customer row with a new rep fills again (Luna).
+  const repFillKey = `${customerId}|${selectedCustomer ? 1 : 0}|${selectedCustomer?.assigned_sales_rep ?? ''}|${salesReps.map((r) => r.id).join(',')}`;
+  const repFillPending = picksRep && salesRepsLoad === 'ready' && repFilledFor !== repFillKey;
+  useEffect(() => {
+    // A customer id without its row is not filled: Create stays refused until the row is here (Sol fix r1 HIGH).
+    if (!picksRep || salesRepsLoad !== 'ready' || (customerId && !selectedCustomer)) return;
+    if (repFilledForRef.current === repFillKey) return;
+    repFilledForRef.current = repFillKey;
+    if (selectedCustomer) salesRep.applyCustomer(selectedCustomer);
+    else if (!customerId) salesRep.clearCustomer();
+    setRepFilledFor(repFillKey);
+  }, [picksRep, salesRepsLoad, repFillKey, customerId, selectedCustomer, salesRep]);
   const customerTier = selectedCustomer?.assigned_tier || 1;
 
   const handleCustomerChange = useCallback((customer: OrderCustomer | null) => {
@@ -562,6 +594,16 @@ export default function NewOrder() {
   };
 
   const handleSave = async () => {
+    // The customer's rep is only filled once the rep list has loaded: creating before then would quietly miss it (Luna).
+    if (picksRep && salesRepsLoad !== 'ready') {
+      toast('error', salesRepsLoad === 'failed' ? "The sales reps couldn't load. Retry them under Sales rep, then create the order." : 'The sales reps are still loading. Try again in a moment.');
+      return;
+    }
+    // Nor before the customer's rep is filled: this render's create would carry no rep (Sol HIGH 2, 4 Dec).
+    if (repFillPending) {
+      toast('error', "The sales rep is still being filled from the customer. Try again in a moment.");
+      return;
+    }
     if (!customerId) {
       toast('error', customerLoadError ?? 'Please select a customer');
       return;
@@ -868,7 +910,7 @@ export default function NewOrder() {
             </div>
           )}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
+            <div className="max-md:-order-2">
               <label htmlFor="new-order-customer" className="block text-sm font-medium text-nav-dark mb-1">
                 Customer <span className="text-red-500">*</span>
               </label>
@@ -940,6 +982,22 @@ export default function NewOrder() {
               />
               <p className="text-xs text-secondary mt-1">Optional — customer&apos;s purchase order reference</p>
             </div>
+
+            {(picksRep || profile?.role === 'sales_rep') && (
+              <SalesRepField
+                className="max-md:-order-1"
+                selfName={picksRep ? undefined : profile?.full_name ?? ''}
+                reps={salesReps}
+                load={salesRepsLoad}
+                onRetry={retrySalesReps}
+                value={salesRep.repId}
+                note={salesRep.note}
+                onPick={salesRep.pick}
+                onUse={salesRep.takeOffer}
+                onKeep={salesRep.keep}
+                disabled={saving}
+              />
+            )}
           </div>
 
           <div>

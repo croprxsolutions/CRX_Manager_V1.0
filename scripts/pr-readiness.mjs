@@ -61,20 +61,23 @@ export function checkCounts(rollup = []) {
 // Name the runs to re-run so nobody has to dig.
 export function rerunLine(rollup = []) {
   const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
-  const passes = rollup.filter((p) => p.status === "COMPLETED" && p.conclusion === "SUCCESS");
-  const ids = new Set();
+  const at = (c) => Date.parse(c.startedAt ?? "");
+  const runs = new Set();
   let unknown = false;
   for (const c of rollup) {
-    if (c.status !== "COMPLETED" || c.conclusion !== "CANCELLED") continue;
-    const same = passes.filter((p) => key(p) === key(c));
-    // No pass at all: a real gap. A pass that started later: already excused by checkCounts.
-    if (!same.length || (c.startedAt && same.some((p) => p.startedAt && Date.parse(p.startedAt) > Date.parse(c.startedAt)))) continue;
-    const id = /\/actions\/runs\/(\d+)/.exec(c.detailsUrl || "")?.[1];
-    if (id) ids.add(id); else unknown = true;
+    if (c.status !== "COMPLETED" || c.conclusion !== "CANCELLED" || !Number.isFinite(at(c))) continue;
+    const same = rollup.filter((p) => p !== c && key(p) === key(c) && p.status === "COMPLETED" && Number.isFinite(at(p)));
+    // A pass that started later: already excused by checkCounts. Otherwise the newest earlier
+    // non-cancelled result must be a pass (a failure in between is a real failure).
+    if (same.some((p) => p.conclusion === "SUCCESS" && at(p) > at(c))) continue;
+    const prior = same.filter((p) => p.conclusion !== "CANCELLED" && at(p) < at(c)).sort((a, b) => at(b) - at(a))[0];
+    if (prior?.conclusion !== "SUCCESS") continue;
+    const m = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)/.exec(c.detailsUrl || "");
+    if (m) runs.add(` gh run rerun ${m[2]} -R ${m[1]};`); else unknown = true;
   }
-  if (!ids.size && !unknown) return null;
+  if (!runs.size && !unknown) return null;
   return "  cancelled after an earlier pass (not a failure; re-run to clear):"
-    + [...ids].map((id) => ` gh run rerun ${id} -R croprxsolutions/CRX_Manager_V1.0;`).join("")
+    + [...runs].join("")
     + (unknown ? " (a run id is unknown: re-run the cancelled run from the PR's Checks tab)" : "");
 }
 

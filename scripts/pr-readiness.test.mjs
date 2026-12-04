@@ -2,7 +2,7 @@
 // Self-test for pr-readiness's pure helpers with fixture PR views.
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
-import { checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -59,9 +59,18 @@ assert.match(formatBlock(7, { title: "t", statusCheckRollup: lateCancel }, { nod
 // A cancel with no pass anywhere, a real failure, or one already excused gets no re-run hint.
 for (const rollup of [[{ ...run("build", "CANCELLED"), detailsUrl: url(222) }],
   [{ ...run("build", "FAILURE"), detailsUrl: url(222) }, run("build", "SUCCESS")],
-  [{ ...run("build", "CANCELLED"), detailsUrl: url(222) }, run("build", "SUCCESS")]]) {
+  [{ ...run("build", "CANCELLED"), detailsUrl: url(222) }, run("build", "SUCCESS")],
+  // Terra r1: a failure between the pass and the cancel; unknown or equal start times.
+  [run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), run("build", "FAILURE", "CI", "2026-12-01T11:00:00Z"),
+    { ...run("build", "CANCELLED", "CI", "2026-12-01T12:00:00Z"), detailsUrl: url(222) }],
+  [run("build", "SUCCESS", "CI", null), { ...run("build", "CANCELLED", "CI", null), detailsUrl: url(222) }],
+  [run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), { ...run("build", "CANCELLED", "CI", "2026-12-01T10:00:00Z"), detailsUrl: url(222) }]]) {
   assert.doesNotMatch(formatBlock(7, { title: "t", statusCheckRollup: rollup }, { nodes: [] }, "NO SOL NEEDED: x", null), /re-run to clear/);
 }
+// The re-run targets the repository in the run's own URL (Terra r1).
+assert.match(rerunLine([run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"),
+  { ...run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z"), detailsUrl: "https://github.com/other/repo/actions/runs/333/job/1" }]),
+/gh run rerun 333 -R other\/repo;/);
 // A missing run id still says what to do.
 assert.match(formatBlock(7, { title: "t", statusCheckRollup: [run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z")] }, { nodes: [] }, "NO SOL NEEDED: x", null),
   /re-run to clear\): \(a run id is unknown/);

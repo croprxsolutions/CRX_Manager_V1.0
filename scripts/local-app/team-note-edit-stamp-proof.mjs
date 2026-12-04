@@ -68,6 +68,21 @@ async function makeUser(name, role) {
   if (signIn.error) throw signIn.error;
   return { id, client };
 }
+// Removes every invented account and note this proof ever made (this run, and any earlier run that failed midway).
+async function removeProofData() {
+  const users = `SELECT id FROM auth.users WHERE email LIKE '%@edit-stamp-proof.example.test'`;
+  const notes = `SELECT id FROM public.team_notes WHERE created_by IN (${users})`;
+  // Triggers off so the delete is not logged against a missing user; children removed by hand.
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    ${['note_activity_log', 'team_note_attachments', 'team_note_comments', 'team_note_tags', 'team_note_due_reminders']
+      .map(t => `DELETE FROM public.${t} WHERE note_id IN (${notes});`).join(' ')}
+    DELETE FROM public.team_notes WHERE created_by IN (${users});
+    COMMIT;`);
+  for (const id of psql(`${users};`).split(/\s+/).filter(Boolean)) {
+    const { error } = await service.auth.admin.deleteUser(id);
+    if (error) throw error;
+  }
+}
 const alice = await makeUser('alice', 'sales_rep');
 const boss = await makeUser('boss', 'admin');
 const carol = await makeUser('carol', 'sales_rep');
@@ -224,6 +239,7 @@ try {
   check('6 ... and nothing written', stampOf(n6) === before6 && psql(`SELECT title FROM team_notes WHERE id = '${n6}';`) === 'Proof 6');
 } finally {
   rmSync(work, { recursive: true, force: true });
+  await removeProofData();
 }
 
 console.log(failures ? `FAILED ${failures} check(s)` : 'ALL PASS');

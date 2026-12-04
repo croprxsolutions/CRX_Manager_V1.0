@@ -2,6 +2,52 @@
 
 Releases of CRX Manager, newest first.
 
+## v0.3.0 (2026-12-04)
+
+#### ✨ New Features
+* office job screen on the DB 2.1 schema (real RPC names, staging billing rules kept, flags off) (#3029)
+* one local cost line per script-run Codex review (#3020)
+* announcements expire, dated/assigned notes are tasks, due-date reminders (#2715) (#3001)
+
+#### 🐛 Bug Fixes
+* name the run to re-run when a cancel follows a pass (#3039)
+* re-subscribe bell, activity, comments and team board after a Realtime close (#3038)
+* stale edits, 1,000+ notes, deleted-comment replies (#2958 #2959 #2960) (#3037)
+* What's New skips internal "Nothing" notes and the bot footer, shows links as plain text (#2650)
+* stale-tab saves refused; cancelled rate edits not saved (#2964, #2965) (#3034)
+* map credits are not money; below-cost sign-off helpers are Taha's lane (#2804)
+* truthful delete counts, visible lookup and dismissal failures (#2716, #2717) (#2889)
+* Button defaults to type="button" (draft for Taha) (#3004)
+* exports match the loaded filter; RUP Products follows the registration rule (#2966, #2967, #2968) (#2992)
+* fresh job-map picker after field changes, keep typed weather, clear retry wording (#2932, #2933, #2935, #2936) (#3010)
+* print the per-acre rate unit once (#2920) (#3003)
+* stale stamp blocks only the change whose own migration set the bar (#3013)
+* blank acres prompt, queue completions on lost signal, per-job retry keys (#2924, #2926, #2944) (#3009)
+* warn on codex exec with open stdin; local doc-freshness base is staging (#3006)
+* recheck the checkout when the watcher loses track (#2999)
+* inbox catches up after a dropped live connection (#2905) (#2989)
+
+#### 🧹 Refactors & Chore
+* remove four unused commands (usage review phase 4 item 12) (#3043)
+* maps-step1 Roads switch checks fresh tiles, not cached ones (#2990) (#3042)
+* record Mason's yes for the one-Sol + batched-fix trial (#3040)
+* bump transitive dompurify 3.4.17 -> 3.5.1 (unblocks npm-audit-gate) (#3041)
+* back-merge main after 80ae777e6 (#3018)
+* align remaining CodeRabbit wording with the label-only rule (#3035)
+* retire the broken CodeRabbit label-gate workflow; keep the auto-review pin (#3023)
+* warn-only code-health preview at commit (#3024)
+* pm1-dropdowns and orders-paging specs match the current app (#3015)
+* keep the What's new dialog closed in walkthroughs (#3005)
+* second pass - known issues re-checked, build sheets marked built, stamps refreshed (#3000)
+
+#### 🧩 Other
+* Split stock for real products (database half) (#2835)
+* Open Rebates to sales reps (#3036)
+* New Order saves the sale's rep with the sale (create takes the rep) (#2836)
+* Validate rebate claims against billed customers (#2706)
+* Field application 2.1: loads and stock database (batch path, switch off) (#2769)
+* Improve CRM follow-up and Program Tracker handoffs (#2894)
+
 ## v0.2.2 (2026-12-03)
 
 #### ✨ New Features

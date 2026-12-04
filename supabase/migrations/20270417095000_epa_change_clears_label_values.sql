@@ -232,21 +232,6 @@ BEGIN
       END IF;
     END IF;
 
-    -- Check the draft's label identity even when an edited review omits or overrides its EPA.
-    v_current_epa := public._normalize_epa_registration(v_product.epa_registration);
-    v_label_epa := COALESCE(public._normalize_epa_registration(v_draft.epa_registration),
-      (SELECT public._normalize_epa_registration(t.product_epa_registration)
-       FROM public.label_draft_targets t WHERE t.draft_id = v_draft.id));
-    v_changes_epa := 'epa_registration' = ANY(v_applied)
-      AND (public._normalize_epa_registration(v_new_epa) IS DISTINCT FROM v_current_epa);
-    IF v_label_epa IS NULL
-       OR (v_label_epa IS DISTINCT FROM v_current_epa
-           AND NOT (v_changes_epa AND public._normalize_epa_registration(v_new_epa) IS NOT DISTINCT FROM v_label_epa))
-       OR (v_changes_epa AND v_applied && ARRAY['signal_word', 'rei_hours', 'phi_days',
-                                                     'max_label_rate', 'max_label_rate_unit']) THEN
-      RAISE EXCEPTION 'save the new EPA number first, then review a fresh draft from that label';
-    END IF;
-
     -- Empty-decision guard: an accept/edit with NO resolved values is a no-op that
     -- would mark the draft 'decided' while writing nothing. Reject it so a value-less
     -- draft (e.g. a fresh "New Draft" or a needs_manual row) can't leave the queue
@@ -255,13 +240,24 @@ BEGIN
       RAISE EXCEPTION 'NO_VALUES_TO_APPLY: % decision has no values to write — enter values before accepting', p_decision;
     END IF;
 
-    -- The trigger clears the old values. Do not copy skipped old values into the decided draft.
-    IF v_changes_epa THEN
-      v_new_sw := NULL;
-      v_new_rei := NULL;
-      v_new_phi := NULL;
-      v_new_mlr := NULL;
-      v_new_mlru := NULL;
+    -- The private snapshot anchors label identity even if an edited review omits or overrides EPA.
+    v_current_epa := public._normalize_epa_registration(v_product.epa_registration);
+    SELECT COALESCE(public._normalize_epa_registration(t.epa_registration),
+                    public._normalize_epa_registration(t.product_epa_registration))
+      INTO v_label_epa
+      FROM public.label_draft_targets t WHERE t.draft_id = v_draft.id;
+    IF NOT FOUND THEN
+      v_label_epa := public._normalize_epa_registration(v_draft.epa_registration);
+    END IF;
+    v_changes_epa := 'epa_registration' = ANY(v_applied)
+      AND (public._normalize_epa_registration(v_new_epa) IS DISTINCT FROM v_current_epa);
+    -- A skipped label value would still be cleared by the EPA change.
+    IF v_label_epa IS NULL
+       OR (v_label_epa IS DISTINCT FROM v_current_epa
+           AND NOT (v_changes_epa AND public._normalize_epa_registration(v_new_epa) IS NOT DISTINCT FROM v_label_epa))
+       OR (v_changes_epa AND (v_applied || v_skipped) && ARRAY['signal_word', 'rei_hours', 'phi_days',
+                                                             'max_label_rate', 'max_label_rate_unit']) THEN
+      RAISE EXCEPTION 'save the new EPA number first, then review a fresh draft from that label';
     END IF;
 
     -- Nothing was actually applied (every proposed field was skipped as already-filled, or only a
@@ -378,9 +374,7 @@ BEGIN
        OR CASE WHEN jsonb_typeof(r->'changes') = 'object'
                THEN NOT EXISTS (SELECT 1 FROM jsonb_object_keys(r->'changes'))
                     OR EXISTS (SELECT 1 FROM jsonb_object_keys(r->'changes') k
-                               WHERE k <> ALL(c_fields)
-                                 AND NOT (k IN ('rei_not_applicable', 'phi_not_applicable')
-                                          AND r->'changes' ? 'epa_registration'))
+                               WHERE k <> ALL(c_fields))
                ELSE true END
   ) THEN
     RAISE EXCEPTION 'PRODUCT_SETUP_ROW_SHAPE_INVALID: each row needs product_id, setup_fingerprint and at least one change to a setup field';
@@ -407,12 +401,8 @@ BEGIN
     ELSIF v_changes ? 'epa_registration'
           AND public._normalize_epa_registration(v_changes->>'epa_registration')
               IS DISTINCT FROM public._normalize_epa_registration(v_product.epa_registration)
-          AND v_changes ?| ARRAY['rei_hours', 'phi_days', 'rei_not_applicable', 'phi_not_applicable',
-                                 'max_label_rate', 'max_label_rate_unit', 'signal_word'] THEN
+          AND v_changes ?| ARRAY['rei_hours', 'phi_days', 'max_label_rate', 'max_label_rate_unit', 'signal_word'] THEN
       v_epa_label_conflicts := v_epa_label_conflicts || v_product.product_name;
-    ELSIF v_changes ?| ARRAY['rei_not_applicable', 'phi_not_applicable'] THEN
-      -- Update mode still has no workbook columns for these flags.
-      RAISE EXCEPTION 'PRODUCT_SETUP_ROW_SHAPE_INVALID: each row needs product_id, setup_fingerprint and at least one change to a setup field';
     ELSIF EXISTS (SELECT 1 FROM jsonb_each(v_changes) c
                   WHERE (c.key = ANY(c_text) AND jsonb_typeof(c.value) NOT IN ('string', 'null'))
                      OR (c.key = ANY(c_text) AND length(c.value #>> '{}') > 5000)
@@ -509,8 +499,8 @@ DECLARE
 BEGIN
   FOR v_expected IN SELECT * FROM (VALUES
     ('public.clear_product_interval_not_applicable()', 'b9c3333b9c3e36fe8120d92b09b86b57', false, 'trigger'::regtype),
-    ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', '7e71ae43c5472c8aa8b2bcf62eadc88f', true, 'jsonb'::regtype),
-    ('public._apply_product_setup_update(jsonb,uuid,text)', '29e29d3213ea219fbe4cf49bddc2aa0a', true, 'jsonb'::regtype)
+    ('public._commit_label_draft_replay_impl_20261015(uuid,text,text,integer,integer,text,numeric,text,boolean,text)', 'eb1b2a63a506c1c1e997ee0b6b92b69a', true, 'jsonb'::regtype),
+    ('public._apply_product_setup_update(jsonb,uuid,text)', '3eb95d71e697cf62040c2dd6bfbab1a6', true, 'jsonb'::regtype)
   ) AS expected(signature, body_md5, security_definer, result_type) LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_proc p

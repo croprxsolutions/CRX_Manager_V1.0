@@ -93,14 +93,23 @@ const workbook = (rows, key) => `SELECT public.apply_product_setup(${json(rows)}
 const createDraft = (product, epa, rei, key) => admin(`SELECT public.create_label_draft(p_product_id => '${product}',
   p_epa_registration => ${epa === null ? 'NULL' : literal(epa)}, p_rei_hours => ${rei ?? 'NULL'},
   p_idempotency_key => ${literal(key)});`);
-const commit = (draft, key, decision = 'accepted', edited = '') => `SELECT public.commit_label_draft(
-  p_draft_id => '${draft}', p_decision => '${decision}', p_force_overwrite => true,
+const commit = (draft, key, decision = 'accepted', edited = '', forceOverwrite = true) => `SELECT public.commit_label_draft(
+  p_draft_id => '${draft}', p_decision => '${decision}', p_force_overwrite => ${forceOverwrite},
   p_idempotency_key => ${literal(key)}${edited});`;
 
-function checkDraftRefusal(product, draft, key, sql = commit(draft, key)) {
+function checkLabelHistory(product, before, expected) {
+  const changes = JSON.parse(scalar(`SELECT jsonb_agg(
+      jsonb_build_array(field_name, old_value, new_value, changed_by) ORDER BY field_name)
+    FROM (SELECT field_name, old_value, new_value, changed_by
+          FROM public.product_change_history WHERE product_id = '${product}'
+          ORDER BY id OFFSET ${before}) AS changes;`));
+  assert.deepEqual(changes, expected.map((change) => [...change, USERS.admin]));
+}
+
+function checkDraftRefusal(product, draft, key, sql = commit(draft, key), expected = message) {
   const before = [draftState(draft), productState(product), historyCount(product)];
   assert.equal(JSON.parse(before[0]).status, 'pending');
-  refused(USERS.admin, sql);
+  refused(USERS.admin, sql, expected);
   assert.deepEqual([draftState(draft), productState(product), historyCount(product)], before);
   assert.equal(receipts(key), '0');
 }
@@ -200,15 +209,20 @@ try {
   for (const [field, value] of Object.entries({ ...stored, rei_not_applicable: true, phi_not_applicable: true })) {
     const key = `epa-proof-workbook-${field}`;
     const badRow = rowFor(setup, { epa_registration: B, [field]: value });
-    refused(USERS.admin, workbook([goodRow, badRow], key),
-      /PRODUCT_SETUP_ROW_REFUSED: \[EPA PROOF\] Product 3: save the new EPA number first, then review a fresh draft from that label/);
+    const expected = field.endsWith('_not_applicable')
+      ? /PRODUCT_SETUP_ROW_SHAPE_INVALID/
+      : /PRODUCT_SETUP_ROW_REFUSED: \[EPA PROOF\] Product 3: save the new EPA number first, then review a fresh draft from that label/;
+    refused(USERS.admin, workbook([goodRow, badRow], key), expected);
     assert.deepEqual([productState(setup), historyCount(setup), productState(direct), historyCount(direct)], setupBefore);
     assert.equal(receipts(key), '0');
   }
   const setupOnly = workbook([rowFor(setup, { epa_registration: B })], 'epa-proof-workbook-only');
   assert.equal(JSON.parse(admin(setupOnly)).changed_count, 1);
   checkProduct(setup, B, empty);
-  console.log('[EPA] Workbook EPA-only save and all mixed-label refusals passed.');
+  const setupSame = workbook([rowFor(setup, { epa_registration: B, rei_hours: 24 })], 'epa-proof-workbook-same');
+  assert.equal(JSON.parse(admin(setupSame)).changed_count, 1);
+  checkProduct(setup, B, { ...empty, rei_hours: 24 });
+  console.log('[EPA] Workbook EPA-only and same-EPA saves, mixed-label refusals and flag shape checks passed.');
 
   const stale = createDraft(draftProduct, null, 24, 'epa-proof-create-stale');
   assert.equal(scalar(`SELECT product_epa_registration FROM public.label_draft_targets WHERE draft_id = '${stale}';`), A);
@@ -225,19 +239,48 @@ try {
   const only = createDraft(draftProduct, B, null, 'epa-proof-create-only');
   const onlyCommit = commit(only, 'epa-proof-draft-only');
   refused(USERS.rep, onlyCommit, /PERMISSION_DENIED: admin role required/);
+  const beforeOnly = historyCount(draftProduct);
   const receipt = JSON.parse(admin(onlyCommit));
   assert.deepEqual(receipt.applied, ['epa_registration']);
   assert.equal(JSON.parse(draftState(only)).status, 'accepted');
   checkProduct(draftProduct, B, empty);
   assert.deepEqual(JSON.parse(admin(onlyCommit)), receipt);
+  checkLabelHistory(draftProduct, beforeOnly, [
+    ['epa_registration', A, B],
+    ['max_label_rate', '2', null],
+    ['max_label_rate_unit', 'pt', null],
+    ['phi_days', '7', null],
+    ['rei_hours', '12', null],
+    ['signal_word', 'Caution', null],
+  ]);
 
   const fresh = createDraft(draftProduct, null, 24, 'epa-proof-create-fresh');
+  const beforeFresh = historyCount(draftProduct);
   assert.deepEqual(JSON.parse(admin(commit(fresh, 'epa-proof-fresh'))).applied, ['rei_hours']);
   checkProduct(draftProduct, B, { ...empty, rei_hours: 24 });
+  checkLabelHistory(draftProduct, beforeFresh, [['rei_hours', null, '24']]);
+
+  const sameEpa = createDraft(draftProduct, B, 36, 'epa-proof-create-same');
+  const beforeSame = historyCount(draftProduct);
+  assert.deepEqual(JSON.parse(admin(commit(sameEpa, 'epa-proof-same'))).applied, ['rei_hours', 'epa_registration']);
+  assert.equal(JSON.parse(draftState(sameEpa)).status, 'accepted');
+  checkProduct(draftProduct, B, { ...empty, rei_hours: 36 });
+  checkLabelHistory(draftProduct, beforeSame, [['rei_hours', '24', '36']]);
+
   update(draftProduct, 'epa_registration = NULL');
-  const unidentified = createDraft(draftProduct, null, null, 'epa-proof-create-unidentified');
+  const unidentified = createDraft(draftProduct, null, 24, 'epa-proof-create-unidentified');
   checkDraftRefusal(draftProduct, unidentified, 'epa-proof-unidentified');
-  console.log('[EPA] Label Review stale, mixed, EPA-only, fresh, unidentified and replay cases passed.');
+  const valueLess = createDraft(draftProduct, null, null, 'epa-proof-create-value-less');
+  checkDraftRefusal(draftProduct, valueLess, 'epa-proof-value-less', commit(valueLess, 'epa-proof-value-less'),
+    /NO_VALUES_TO_APPLY: accepted decision has no values to write/);
+
+  // With no stored EPA, a non-forced commit would apply the proposed EPA and skip the filled REI.
+  update(draftProduct, 'rei_hours = 12');
+  checkProduct(draftProduct, null, { ...empty, rei_hours: 12 });
+  const skipped = createDraft(draftProduct, B, 24, 'epa-proof-create-skipped');
+  const skippedKey = 'epa-proof-skipped';
+  checkDraftRefusal(draftProduct, skipped, skippedKey, commit(skipped, skippedKey, 'accepted', '', false));
+  console.log('[EPA] Label Review stale, mixed, skipped, EPA-only, fresh, same-EPA, unidentified, empty, replay and admin history cases passed.');
 } finally {
   removeContainer();
 }

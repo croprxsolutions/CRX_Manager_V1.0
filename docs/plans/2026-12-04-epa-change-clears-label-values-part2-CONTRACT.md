@@ -29,3 +29,11 @@ Direct admin update A→B clears all six values and the flags and an unchanged s
 ## Accepted limits (known-issues)
 
 Previews do not list values that will be cleared; the server cannot verify re-entered values came from the label; max coverage counts any non-null max; reprinted chemical reports fall back to current product REI/PHI; earlier corrections keep their values (follow-up review list); old open browser tabs during cutover.
+
+## Review round 1 settlement
+
+- Label Review refuses an EPA-changing save that carries a label value, including values it would skip. Empty accept or edit submissions get the existing no-values message first.
+- Label Review uses the private target’s proposed `epa_registration`, then its `product_epa_registration` snapshot. Only drafts without a target row use the draft’s own EPA.
+- Setup workbook still rejects unsupported not-applicable flags at the original row shape check and reports EPA-plus-value conflicts before value type checks.
+- The migration and workbook smoke pins match the revised bodies. Migration text tests cover the trigger scope, EPA exception, and validation order. The local proof covers skipped values, same-EPA saves, and admin attribution in product history. The migration record lists the live owner and grant check, sweep re-key, and registry refresh.
+- Accepted limits include rejecting and recreating drafts with materially different EPA spelling, saving the first EPA before reviewing a fresh draft, refusing label values when both product and draft lack an EPA, and clearing REI or PHI without a message on an EPA change in Product Detail. See the [known-issues entry](../manual/known-issues.d/2026-12-04-epa-change-label-values-part2-limits.md).

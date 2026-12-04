@@ -8,3 +8,8 @@
 - Reprinted chemical reports fall back to the product’s current REI and PHI, which may be blank after a correction.
 - Products corrected before this change keep their existing values. The review list for those products is a follow-up.
 - Browser tabs already open during cutover can still show the old EPA number and label values until refreshed.
+
+- A Label Review draft whose EPA text differs from the product’s after normalizing whitespace and case must be rejected and recreated. OCR punctuation, an “EPA Reg. No.” prefix, or different dashes can cause a mismatch. The December 4, 2026 production snapshot had 295 decided drafts, zero pending drafts, and zero mismatches.
+- Setting an EPA number for the first time counts as a change. It clears hand-entered REI, PHI, and maximum label rate. To fill the first label, save the EPA number and then create a fresh draft.
+- A product without an EPA number, such as a fertilizer, cannot accept or edit a Label Review draft that also has no EPA number. The December 4, 2026 production snapshot had no drafts in this situation.
+- Saving an EPA change together with REI or PHI in Product Detail clears those values without showing a message.

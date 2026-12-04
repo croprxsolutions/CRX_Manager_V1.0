@@ -81,6 +81,7 @@ describe('NewOrder', () => {
     H.isPhone = false;
     localStorage.clear();
     H.calls.length = 0;
+    H.beforeFill = null;
   });
 
   it('the open-booking button opens that booking at /quotes/:id?draw=1', async () => {

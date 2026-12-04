@@ -180,3 +180,29 @@ No BLOCKER or HIGH. Its other MED and LOW notes repeat the round 7 and round 8 l
 - **MED, substitute misses load-time price capture:** extra Y used as a substitute for recipe product X before the first pass is skipped by the load-add capture.
 - **MED, restored pass can miss a carried price:** removing a pass and editing its segments without changing field, date or acres can leave a carried product without a price snapshot.
 - **MED, retry after the receipt expires:** a phone retrying a committed pass save after the idempotency receipt expires can create a second pass.
+
+## Pre-approval review for Taha on #3027 (slice 2.2, 2026-12-04), MED and LOW findings deferred
+
+Its H1 and H2 were fixed in #3027 (marked above). These were logged with no code change. Items marked "pre-apply count" need a staging and live row count before the migration is applied.
+
+- **MED (M1), gauge carry without the rig lock:** the gauge path in `save_field_work_pass` marks a load carried without 2.1's rig (vehicles) lock, so a load confirmed on that rig at the same moment can orphan the carry (same root as the round 7 "combined pass + gauge write" item).
+- **MED (M7), undecided duplicates at close:** close files passes flagged as duplicates that have no kept/removed decision. Whether close should wait for each decision is a business choice for Mason.
+- **MED (M9), replay after a permission change:** `save_field_work_pass` checks the active applicator and rig, and `correct_field_load` checks admin-only-once-linked, before the replay lookup, so a retry of a committed save can fail instead of returning the saved result (extends the round 7 "load-correction retry" item).
+- **MED (M10), no backfill for pre-2.2 batch rows (pre-apply count):** a pass with zero or two-plus field children gets stuck, and a scheduled batch job that already has a load link cannot be ended unsprayed.
+- **MED (M11), cancel/delete guard narrowed (pre-apply count):** `_refuse_cancel_or_delete_loaded_job` no longer refuses on `jobs.applied_acres > 0`, or on a manual-only record with no field child.
+- **MED (M6), fractional-cent price refusal reaches 2.1 (pre-apply count):** the refusal also rolls back 2.1 `confirm_field_load` and `add_to_field_load` for batch jobs, through any tier, even after a snapshot exists. Count products with non-whole-cent tier prices first.
+- **MED (M4), customer proof:** `'closed'` is missing from the `acres_source` union in `src/lib/proofNotification.ts`, and batch proof products come from the recipe, not the loads.
+- **LOW, shared types:** `JobAppliedRecord` lacks `carrier_rate_gpa`; `FieldWorkMutationResult` lacks `applied_acres` and `extra_field`.
+- **LOW, contract wording:** contract item 16 says the pass carrier rate is never re-read, but a re-save fills a NULL from the job.
+- **LOW, dead check:** the "named extra needs an active pass" check in `save_field_work_pass` can never fire.
+- **LOW, all-zero corrections:** a pass whose inputs were all corrected to zero files `product_data = []`.
+- **LOW, start time:** `start_at` has no time bounds.
+- **LOW, restore by another office user:** an office user other than the remover can restore a removed pass.
+- **LOW, crew and rig not tied:** crew and rig IDs on a pass are not checked against the job's crew or the load's rig.
+- **LOW, restricted-use prompt replay:** `save_restricted_use_state_prompt` has no replay re-check under lock.
+- **LOW, deferred triggers on a move:** the deferred triggers check only the destination parent when a row moves.
+- **LOW, close cost:** `_field_work_pass_products` runs three times per pass at close, and the stock lock is taken even when no status changes.
+- **LOW, error codes:** some idempotency errors lack ERRCODE 22023.
+- **LOW, hard delete:** hard-deleting a batch job with reviews, closures or snapshots fails with a raw error.
+- **LOW, mixer reader:** `get_mixable_jobs` `acres_left` and `rig_last_load` are inaccurate (no caller yet).
+- **LOW, first-pass removal date:** if the first pass is removed, `field_price_captured_on` keeps its date.

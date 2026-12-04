@@ -4366,6 +4366,20 @@ try {
     assert.match(notice("git push origin other-branch:feature"), /Luna xhigh reviewed bbbbbbbbbbbb/, "an unreviewed pushed ref warns even when HEAD is reviewed");
     assert.match(notice("git push origin feature +other-branch:x"), /^CODEX PUSH WARNING: [^\n]*bbbbbbbbbbbb[^\n]*\n$/, "only the unreviewed ref of two warns");
     assert.equal(notice("git push origin :old-branch"), "", "a deletion sends no commit");
+    // Luna round 2: a --delete push sends no commit; pushes that send unnamed refs say so.
+    for (const deletion of ["git push origin --delete old-branch", "git push -d origin old-branch", "git push --del origin x"]) {
+      assert.equal(notice(deletion), "", `a deletion sends no commit: ${deletion}`);
+    }
+    assert.deepEqual(pushSourceRefs("git push -o ci.skip origin feature"), ["feature"], "-o's value is not a delete flag");
+    const unnamed = /this push can send branches or tags it does not name/;
+    for (const wide of ["git push --tags origin", "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'"]) {
+      assert.match(notice(wide), unnamed, `unnamed refs warn: ${wide}`);
+    }
+    assert.doesNotMatch(notice("git push --follow-tags origin feature"), unnamed, "--follow-tags is not --tags");
+    refs["push.default"] = "matching";
+    assert.match(notice("git push"), unnamed, "no refspec under push.default=matching warns");
+    assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec ignores push.default");
+    delete refs["push.default"];
     assert.deepEqual(pushSourceRefs("git push -u origin HEAD:feature"), ["HEAD"]);
     assert.deepEqual(pushSourceRefs("git -C ../x push --force-with-lease=a:b origin refs/heads/a:b c"), ["refs/heads/a", "c"]);
     assert.throws(() => recordReviewReceipt({ dir, kind: "sol", head, verdict: "clean" }), /unknown review kind/);

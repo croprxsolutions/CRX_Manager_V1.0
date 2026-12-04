@@ -628,32 +628,53 @@ export function pushDestinationBranches(cmd, currentBranch) {
     .filter((branch) => branch && !branch.includes("*"));
 }
 
-// The refspecs after the remote, or null when this is not a push.
-function pushRefspecs(cmd) {
+// The refspecs after the remote and the option words before them, or null when this is not a push.
+function pushArgs(cmd) {
   const argsText = String(cmd || "").match(GIT_PUSH_RE)?.groups.args;
   if (argsText == null) return null;
   const tokens = splitShellArgs(argsText);
   const positional = [];
+  const options = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token === "--") { positional.push(...tokens.slice(i + 1)); break; }
     if (!token.startsWith("-")) { positional.push(token); continue; }
+    options.push(token);
     const bare = fullPushOption(token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
     if (!token.includes("=") && PUSH_OPTS_WITH_VALUE.has(bare)) i += 1;
     else if (pushShortClusterTakesNextWord(token)) i += 1;
   }
-  return positional.slice(1);
+  return { options, refspecs: positional.slice(1) };
 }
 
+function pushRefspecs(cmd) {
+  return pushArgs(cmd)?.refspecs ?? null;
+}
+
+// `--delete` (any unambiguous prefix git accepts) or a short `-d` before any value-taking `-o`.
+const isPushDeleteOption = (word) => (word.length > 4 && "--delete".startsWith(word)) || /^-[^-o]*d/.test(word);
+const isWholeSetOption = (word) => ["--all", "--branches", "--mirror", "--tags"]
+  .some((name) => word.length > 3 && name.startsWith(word));
+
 // The local refs this push sends, for the pre-push review warning. Best effort, never used to
-// ALLOW anything: no refspec means HEAD; a deletion (`:branch`) and a wildcard send no single commit.
+// ALLOW anything: no refspec means HEAD; a deletion (`:branch`, `--delete`) and a wildcard send no single commit.
 export function pushSourceRefs(cmd) {
-  const refspecs = pushRefspecs(cmd);
-  if (refspecs == null) return [];
-  if (refspecs.length === 0) return ["HEAD"];
-  return refspecs
+  const args = pushArgs(cmd);
+  if (args == null || args.options.some(isPushDeleteOption)) return [];
+  if (args.refspecs.length === 0) return ["HEAD"];
+  return args.refspecs
     .map((refspec) => (refspec.includes(":") ? refspec.slice(0, refspec.indexOf(":")) : refspec).replace(/^\+/, ""))
     .filter((source) => source && !source.includes("*"));
+}
+
+// True when the push can send commits pushSourceRefs does not name: `--all`/`--branches`/`--mirror`/`--tags`
+// a wildcard refspec, or no refspec under `push.default=matching` (the caller reads that from git config).
+// shortcut: a `remote.<name>.push` config refspec is not read; read it too if Codex pushes ever rely on one.
+export function pushSendsUnnamedRefs(cmd, { pushDefault = "" } = {}) {
+  const args = pushArgs(cmd);
+  if (args == null || args.options.some(isPushDeleteOption)) return false;
+  if (args.refspecs.length === 0 && pushDefault.trim() === "matching") return true;
+  return args.options.some(isWholeSetOption) || args.refspecs.some((refspec) => refspec.includes("*"));
 }
 
 function tokensPushCurrentHeadOnly(tokens, normalizedBranch) {

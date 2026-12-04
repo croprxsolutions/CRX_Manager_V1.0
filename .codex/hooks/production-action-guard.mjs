@@ -36,6 +36,7 @@ import {
   pullRequestReviewBlocked,
   pushContextIsAmbiguous,
   pushIsForced,
+  pushSendsUnnamedRefs,
   pushSourceRefs,
   pushUsesBulkMode,
   pullRequestChecksGreen as sharedPullRequestChecksGreen,
@@ -1645,10 +1646,18 @@ export function prePushReviewNotice({ segment, repoDir, runGit = defaultRunGit }
     return pushSourceRefs(segment).map((ref) => {
       const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir)).trim();
       return prePushReviewWarning(head, missingPrePushReviews({ dir, head }));
-    }).join("");
+    }).join("") + unnamedRefsNotice(segment, repoDir, runGit);
   } catch (error) {
     return "CODEX PUSH WARNING: could not check the pre-push review receipts (" + (error?.message || error) + "). The push goes through.\n";
   }
+}
+
+function unnamedRefsNotice(segment, repoDir, runGit) {
+  let pushDefault = "";
+  try { pushDefault = String(runGit(["config", "--get", "push.default"], repoDir)); } catch { /* unset */ }
+  if (!pushSendsUnnamedRefs(segment, { pushDefault })) return "";
+  return "CODEX PUSH WARNING: this push can send branches or tags it does not name (--all, --branches, --mirror, "
+    + "--tags, a wildcard, or push.default=matching); their pre-push reviews were not checked. The push goes through.\n";
 }
 
 function writeDenial(reason) {

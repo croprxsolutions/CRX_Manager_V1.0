@@ -139,6 +139,20 @@ vi.mock('../components/customers/CustomerDocuments', () => ({ default: () => <di
 vi.mock('../components/team/QuickTaskModal', () => ({ default: () => null }));
 vi.mock('../components/team/RelatedNotes', () => ({ default: () => null }));
 vi.mock('../components/ui/UnsavedChangesModal', () => ({ default: () => null }));
+// The real modal, plus a record of the `onLogged` each customer's render handed it,
+// so a test can fire one captured before a route change (the page's backstop guard).
+const loggedCallbacks = vi.hoisted(() => new Map<string, (() => void) | undefined>());
+vi.mock('../components/customers/LogInteractionModal', async () => {
+  const actual = await vi.importActual<typeof import('../components/customers/LogInteractionModal')>('../components/customers/LogInteractionModal');
+  const Real = actual.default;
+  return {
+    ...actual,
+    default: (props: Parameters<typeof Real>[0]) => {
+      loggedCallbacks.set(props.customerId, props.onLogged);
+      return <Real {...props} />;
+    },
+  };
+});
 
 import CustomerDetail from './CustomerDetail';
 
@@ -1277,10 +1291,11 @@ describe('CustomerDetail stale whole-record save', () => {
  * and the route-change effect bumps that sequence — so a load already in flight
  * for the previous customer stops installing on its own. What a sequence cannot
  * order is a load started AFTER the route moved, from a closure that outlived it.
- * LogInteractionModal captures `onLogged` on an earlier render and invokes it only
- * once its save RPC and activity-log write resolve; that callback still names the
- * previous customer while minting the NEWEST sequence. A sequence-only guard
- * therefore does not miss the stale write — it certifies it.
+ * Such a closure would still name the previous customer while minting the NEWEST
+ * sequence, so a sequence-only guard does not miss the stale write — it certifies
+ * it. LogInteractionModal now remounts per customer and drops a late save's
+ * `onLogged`, so the page's door check is a backstop; the last test here fires a
+ * captured callback directly to keep that backstop covered.
  *
  * These drive the real modal rather than a stand-in, so the closure under test is
  * the one production actually creates.
@@ -1479,6 +1494,32 @@ describe('CustomerDetail tab loads bind to a customer, not only to call order', 
     // The save for customer 1 returns while customer 2's read is still pending.
     savedInteraction.open();
     await waitForPreviousCustomerSave();
+    secondCustomerTimeline.open();
+
+    expect(await screen.findByText('Second Farm timeline entry')).toBeInTheDocument();
+    expect(screen.queryByText('Loading timeline...')).not.toBeInTheDocument();
+  });
+
+  it('refuses an onLogged captured for the previous customer, so the open customer is not stranded loading', async () => {
+    // The modal now remounts per customer, so a late save no longer calls the old
+    // `onLogged`. The page's door check stays as a backstop for any closure that
+    // outlives a route change; this fires such a closure directly.
+    const secondCustomerTimeline = openGate();
+    installTables(async (customerId) => {
+      if (customerId === 'customer-2') await secondCustomerTimeline.reached;
+      return { data: timelineRow(customerId === 'customer-1' ? 'Original Farm timeline entry' : 'Second Farm timeline entry'), error: null };
+    });
+
+    renderDetailWithCustomerSwitch();
+    await screen.findByDisplayValue('Original Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Timeline', expanded: false }));
+    expect(await screen.findByText('Original Farm timeline entry')).toBeInTheDocument();
+    const previousCustomerOnLogged = loggedCallbacks.get('customer-1');
+    if (!previousCustomerOnLogged) throw new Error('the page rendered the interaction modal without onLogged');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to customer 2' }));
+    await screen.findByText('Loading timeline...');
+    act(() => previousCustomerOnLogged());
     secondCustomerTimeline.open();
 
     expect(await screen.findByText('Second Farm timeline entry')).toBeInTheDocument();

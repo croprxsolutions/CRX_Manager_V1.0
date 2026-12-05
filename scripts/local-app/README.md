@@ -14,7 +14,8 @@ it creates that worktree's isolated Docker database, login and storage. Open the
 Later starts reuse that checkout's saved database.
 
 Each worktree gets a stable Docker project and three loopback ports derived from its path (10,000 lane slots),
-so different feature branches can walk through screens side by side. The launcher checks for port conflicts
+so different feature branches can walk through screens side by side. A lane port on the Fetch "bad ports" list
+(such as 10080), which Node's fetch and browsers refuse, moves up to the next allowed port. The launcher checks for port conflicts
 before changing anything and accepts only API/database listeners bound by that checkout's gateway. If its
 saved credentials are missing but Docker data remains, it preserves that data and recommends a fresh lane
 in a uniquely named checkout. If the new path still collides, choose another name. Do not run

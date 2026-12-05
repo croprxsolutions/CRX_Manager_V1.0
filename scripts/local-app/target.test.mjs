@@ -82,6 +82,16 @@ describe('isolated sales profile', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), ['crx-screen-89abcdef', 17967, 31967, 41967, 'crx-screen-89abcdef', '.state/screen-walk']);
   });
+  it('steps a lane past a port that fetch refuses (lane 9ce0ad20 hashes to app port 10080)', async () => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import * as target from ${JSON.stringify(new URL('./target.mjs', import.meta.url).href)};
+      console.log(JSON.stringify([target.APP_PORT, target.API_PORT, target.DB_PORT]));
+    `], { encoding: 'utf8', env: { ...process.env, CRX_LOCAL_APP_PROFILE: 'screen-walk', CRX_LOCAL_APP_LANE: '9ce0ad20' } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), [10081, 24080, 34080]);
+    // Node refuses the original port before connecting, so this stays offline.
+    await assert.rejects(fetch('http://127.0.0.1:10080/'), (error) => /bad port/.test(error.cause?.message ?? ''));
+  });
   it('refuses a walkthrough profile with no checkout identity', () => {
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', `import './scripts/local-app/target.mjs'`], {
       cwd: path.resolve(HERE, '..', '..'), encoding: 'utf8', env: { ...process.env, CRX_LOCAL_APP_PROFILE: 'screen-walk', CRX_LOCAL_APP_LANE: '' },

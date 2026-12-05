@@ -903,6 +903,16 @@ async function prove() {
     PERFORM public.close_field_job('${X.clean}'::uuid,'fw22-extra-payer-close');
     v:=(SELECT string_agg(customer_id::text,',') FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job');`);
   assert.equal(extraPayerRecord, `ok|${X.otherCustomer}`, `extra_payer_record=${extraPayerRecord.slice(0, 300)}`);
+  // Sol r16 HIGH 2: a late paper copy of a kept pass stays flagged, shows a close blocker, and blocks close (rolled back).
+  const lateDuplicate = `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    UPDATE public.job_applied_records SET review_decision='kept',review_by='${USERS.admin}',review_at=now(),review_reason='phone pass' WHERE id='${cleanPass.result.record_id}';
+    ${asUser(`SELECT ${savePass(X.clean, passPayload({ field: X.fieldClean, acres: 0.1, segments: [saveSegment(X.loadClean, 0.1)] }), 'fw22-sol16-late-dup')} INTO r;`)}`;
+  const lateDupFlag = attempt(USERS.admin, `${lateDuplicate} ${asUser(`SELECT public.get_field_job_work('${X.clean}'::uuid) INTO r2;`)}
+    v:=(SELECT p->>'duplicate' FROM jsonb_array_elements(r2->'passes') p WHERE p->>'record_id'=r->>'record_id')||'|'||
+      (r2->'close_blockers' ? 'A pass may duplicate another on the same field and date: keep or remove it first.')::text;`);
+  const lateDupClose = attempt(USERS.admin, `${lateDuplicate} v:=(public.close_field_job('${X.clean}'::uuid,'fw22-sol16-dup-close'))::text;`);
+  assert.equal(lateDupFlag, 'ok|true|true', `late_dup_flag=${lateDupFlag.slice(0, 300)}`);
+  assert.ok(lateDupClose.includes('FIELD_JOB_CLOSE_DUPLICATE'), `late_dup_close=${lateDupClose.slice(0, 300)}`);
   const cleanClose = rpc(USERS.admin, `public.close_field_job('${X.clean}'::uuid,'fw22-clean-close')`, { commit: true });
   // Taha review HIGH 2: once the batch job is closed, its blend ticket cannot be filed as a second spray record (rolled back).
   const ticketAfterClose = attempt(USERS.admin, `INSERT INTO public.blend_tickets(id,ticket_number,uploaded_by,job_id) VALUES ('${u('9f4')}','FW22-BT-AFTER','${USERS.admin}','${X.clean}');
@@ -1065,6 +1075,27 @@ async function prove() {
     `late_rate=${lateRate.slice(0, 160)}; zero_repair=${zeroRepair.slice(0, 160)}; add_filed=${addFiledRefused.slice(0, 200)}; add_control=${addFiledControl.slice(0, 160)}; hidden_per_acre=${hiddenPerAcre.slice(0, 160)}`,
     lateRate === 'ok|true' && /^ok\|5(\.0+)?$/.test(zeroRepair) && addFiledRefused.includes('FIELD_LOAD_CARRY_FILED')
       && addFiledControl === 'ok|added' && hiddenPerAcre.includes('FIELD_LOAD_INPUT_UNIT_TOTAL'));
+  // Sol r16 HIGH 1: a crew sent to one field of a split job (not the job's applicator) writes only that field, only
+  // while the assignment is open, and marks the job ready only when every planned field was theirs (all rolled back).
+  const splitDispatch = (status, both = false) => `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.correction}','${X.fieldExtraIneligible}',15,9);
+    DELETE FROM public.job_location_dispatches WHERE job_id='${X.correction}';
+    INSERT INTO public.job_location_dispatches(job_field_id,job_id,applicator_id,dispatch_status)
+      SELECT jf.id,jf.job_id,'${X.applicator2}','${status}' FROM public.job_fields jf
+       WHERE jf.job_id='${X.correction}' AND jf.field_id IN ('${X.fieldCorrection}'${both ? `,'${X.fieldExtraIneligible}'` : ''});`;
+  const crewSave = (status, field, key) => attempt(X.applicator2, `${splitDispatch(status)}
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field, acres: 0, applicator: X.applicator2 }), key)} INTO r;`)} v:='saved';`);
+  const crewOtherField = crewSave('dispatched', X.fieldExtraIneligible, 'fw22-sol16-other-field');
+  const crewOwnField = crewSave('dispatched', X.fieldCorrection, 'fw22-sol16-own-field');
+  const crewFinished = crewSave('completed', X.fieldCorrection, 'fw22-sol16-finished');
+  const crewDone = (both) => attempt(X.applicator2, `${splitDispatch('dispatched', both)}
+    ${asUser(`SELECT public.set_field_job_done('${X.correction}'::uuid,true,'fw22-sol16-done-${both}') INTO r;`)} v:='done';`);
+  const crewDonePartial = crewDone(false);
+  const crewDoneAll = crewDone(true);
+  caseResult('9e', 'Sol r16 fix: a split-job crew writes only its own open fields and marks ready only when every field was theirs',
+    'a crew dispatched to one field is refused on the other planned field and saves on its own; a finished assignment cannot save; Job done is refused while another field is not theirs and accepted when every field is',
+    `other_field=${crewOtherField.slice(0, 160)}; own_field=${crewOwnField.slice(0, 160)}; finished=${crewFinished.slice(0, 160)}; done_partial=${crewDonePartial.slice(0, 160)}; done_all=${crewDoneAll.slice(0, 160)}; late_dup_flag=${lateDupFlag}; late_dup_close=${lateDupClose.slice(0, 120)}`,
+    crewOtherField.includes('FIELD_WORK_FIELD_SCOPE') && crewOwnField === 'ok|saved' && crewFinished.includes('FIELD_WORK_SCOPE_EXPIRED')
+      && crewDonePartial.includes('FIELD_WORK_DONE_SCOPE') && crewDoneAll === 'ok|done');
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const closedSprayReader = ok(rpc(USERS.admin,
@@ -1379,7 +1410,8 @@ async function prove() {
   assert.ok(saveFirstLoad.startsWith('ok|'), saveFirstLoad);
   const saveFirstBase = createOnePass(X.raceSaveClose2, X.loadRaceSaveClose2, X.fieldRace, 2, 'fw22-save-first-base');
   assert.ok(saveFirstBase.raw.startsWith('ok|'), saveFirstBase.raw);
-  const saveFirstPayload = passPayload({ field: X.fieldRace, acres: 1, at: DATE2, segments: [saveSegment(X.loadRaceSaveClose2, 1)] });
+  // Next day: a same-day second pass with acres is a possible duplicate close refuses (Sol r16 HIGH 2).
+  const saveFirstPayload = passPayload({ field: X.fieldRace, acres: 1, at: '2026-11-21T10:00:00-06:00', segments: [saveSegment(X.loadRaceSaveClose2, 1)] });
   const saveFirstExpr = `SELECT public.save_field_work_pass('${X.raceSaveClose2}'::uuid,${q(JSON.stringify(saveFirstPayload))}::jsonb,NULL,NULL,NULL,'fw22-save-first-race') INTO r;`;
   const closeAfterSaveExpr = `SELECT public.close_field_job('${X.raceSaveClose2}'::uuid,'fw22-close-after-save-race') INTO r;`;
   const saveFirstRace = await raceInOrder(saveFirstExpr, closeAfterSaveExpr, 'save-before-close');

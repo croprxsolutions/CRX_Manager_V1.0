@@ -256,6 +256,20 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_is_office(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Sol r16 HIGH 1: a split-job dispatch to the caller (or an active crew they belong to). p_field_id NULL = any field;
+-- p_active_only limits it to a still-open ('dispatched') assignment, as Field View scopes writes.
+CREATE FUNCTION public._field_work_my_dispatch(p_job_id uuid, p_field_id uuid, p_active_only boolean)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT EXISTS (SELECT 1 FROM public.job_location_dispatches d JOIN public.job_fields jf ON jf.id=d.job_field_id
+    WHERE d.job_id=p_job_id AND (p_field_id IS NULL OR jf.field_id=p_field_id)
+      AND (d.dispatch_status='dispatched' OR (NOT p_active_only AND d.dispatch_status='completed'))
+      AND (d.applicator_id=(SELECT auth.uid()) OR EXISTS (SELECT 1 FROM public.ground_crew_members gcm
+        JOIN public.ground_crews gc ON gc.id=gcm.crew_id
+        WHERE gcm.crew_id=d.crew_id AND gcm.profile_id=(SELECT auth.uid()) AND gcm.is_active AND gc.is_active)))
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_my_dispatch(uuid,uuid,boolean) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public._field_work_assert_access(p_job_id uuid, p_actor uuid, p_write boolean)
 RETURNS public.jobs LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -278,6 +292,10 @@ BEGIN
   IF p_write THEN
     IF v_job.status NOT IN ('scheduled','in_progress') OR v_job.invoice_id IS NOT NULL THEN
       RAISE EXCEPTION 'FIELD_WORK_JOB_CLOSED: This job is closed to new work changes.';
+    END IF;
+    -- Sol r16 HIGH 1: the 7-day completed-dispatch window is for reading only; writing needs an open assignment.
+    IF NOT public._is_job_applicator(p_job_id) AND NOT public._field_work_my_dispatch(p_job_id,NULL,true) THEN
+      RAISE EXCEPTION 'FIELD_WORK_SCOPE_EXPIRED: Your assignment on this job is finished. Ask the office to record more work.';
     END IF;
   ELSIF v_job.status NOT IN ('scheduled','in_progress') AND
         (v_job.completed_at IS NULL OR v_job.completed_at < now() - interval '7 days') THEN
@@ -1101,6 +1119,13 @@ BEGIN
       FROM public.job_applied_record_fields f JOIN public.job_applied_records r ON r.id=f.application_record_id
      WHERE f.application_record_id=p_record_id;
   END IF;
+  -- Sol r16 HIGH 1: a crew sent to one field of a split job records passes on its own open fields only (an unplanned
+  -- extra stays allowed under its open assignment); the job's applicator and the office are not limited.
+  IF NOT public._field_work_is_office(v_actor) AND NOT public._is_job_applicator(p_job_id) AND EXISTS (
+      SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id IN (v_field_id,v_current_field)
+        AND NOT public._field_work_my_dispatch(p_job_id,jf.field_id,true)) THEN
+    RAISE EXCEPTION 'FIELD_WORK_FIELD_SCOPE: This field is not assigned to you on this job.';
+  END IF;
   IF v_field_id IS NOT NULL THEN
     -- Astra r2 #13: split writers hold the field row FOR UPDATE; share-lock the target and planned fields (id order) so
     -- extra eligibility and the stored payer read one committed split.
@@ -1339,6 +1364,11 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'set_field_job_done',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  -- Sol r16 HIGH 1: a split-job crew marks the whole job ready only when every planned field was assigned to it.
+  IF NOT public._field_work_is_office(v_actor) AND NOT public._is_job_applicator(p_job_id) AND EXISTS (
+      SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND NOT public._field_work_my_dispatch(p_job_id,jf.field_id,false)) THEN
+    RAISE EXCEPTION 'FIELD_WORK_DONE_SCOPE: Other fields on this job belong to another crew. Ask the office to mark it ready.';
+  END IF;
   -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
   PERFORM pg_advisory_xact_lock(73492009);
   UPDATE public.jobs SET field_work_done_at=CASE WHEN p_done THEN COALESCE(field_work_done_at,now()) ELSE NULL END,
@@ -1888,6 +1918,14 @@ BEGIN
         AND (f.field_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.record_field_id=f.id))) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_SEGMENTS_REQUIRED: Every positive-acre pass needs a field and at least one load segment.';
   END IF;
+  -- Sol r16 HIGH 2: an unreviewed possible duplicate (same field and date, both with acres) would file its acres twice.
+  IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+          JOIN public.job_applied_records o ON o.job_id=r.job_id AND o.id<>r.id AND o.review_decision IS DISTINCT FROM 'removed'
+          JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=o.id AND ofl.field_id=f.field_id
+        WHERE r.job_id=p_job_id AND r.review_decision IS NULL AND f.applied_acres>0 AND ofl.applied_acres>0
+          AND COALESCE(o.spray_date,o.application_date)=COALESCE(r.spray_date,r.application_date)) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_DUPLICATE: A pass may duplicate another on the same field and date. Keep or remove it first.';
+  END IF;
   -- Codex App P2: with no carrier rate, chemical carried in from the previous tank cannot be dosed; refuse instead of omitting it.
   IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
@@ -2183,8 +2221,9 @@ BEGIN
       r.review_decision IS NULL AND
       EXISTS(SELECT 1 FROM public.job_applied_records other JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=other.id
         JOIN public.job_applied_record_fields thisf ON thisf.application_record_id=r.id
+        -- Sol r16 HIGH 2: a late copy of an already-kept pass stays flagged until the office keeps or removes it.
         WHERE other.job_id=v_job.id AND other.id<>r.id AND other.review_decision IS DISTINCT FROM 'removed'
-          AND other.review_decision IS NULL AND ofl.field_id=thisf.field_id
+          AND ofl.field_id=thisf.field_id
           AND COALESCE(other.spray_date,other.application_date)=COALESCE(r.spray_date,r.application_date)),
       'field',jsonb_build_object('field_id',f.field_id,'extra_field',f.extra_field,'extra_field_note',f.extra_field_note,
         'extra_added_under_customer_id',f.extra_added_under_customer_id,'acres_left',f.acres_left,'resume_note',f.resume_note,
@@ -2236,6 +2275,12 @@ BEGIN
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
           AND public._field_work_load_has_add(s.load_id))
         THEN 'A pass sprayed a load that had product added mid-tank: closing such a job is not supported yet.' END),
+      (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+          JOIN public.job_applied_records o ON o.job_id=r.job_id AND o.id<>r.id AND o.review_decision IS DISTINCT FROM 'removed'
+          JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=o.id AND ofl.field_id=f.field_id
+        WHERE r.job_id=v_job.id AND r.review_decision IS NULL AND f.applied_acres>0 AND ofl.applied_acres>0
+          AND COALESCE(o.spray_date,o.application_date)=COALESCE(r.spray_date,r.application_date))
+        THEN 'A pass may duplicate another on the same field and date: keep or remove it first.' END),
       (CASE WHEN public._field_work_dose_unmeasured(v_job.id)
         THEN 'Every pass needs a carrier rate and every load it sprayed needs its tank gallons: set the job carrier rate and re-save the pass, or correct the load.' END),
       (CASE WHEN public._field_work_load_overdrawn(v_job.id)

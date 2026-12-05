@@ -10,6 +10,6 @@ A negative finance-charge grace period or rate is now refused for every role, on
 
 The shared error formatter explains Customers access refusals and tells Office staff to ask an admin for a sales rep assignment.
 
-Migration `20270417005000_page_access_customers` is an unapplied candidate. `node scripts/smoke/prove-page-access-customers-real-schema.mjs` checks Office and the other roles before and after the migration in disposable PostgreSQL; it printed `PAGE_ACCESS_CUSTOMERS_PROOF_PASS` on 2026-12-04. The migration also pins the prior write-policy texts and sets a 5-second lock timeout.
+Migration `20270417091500_page_access_customers` is an unapplied candidate. `node scripts/smoke/prove-page-access-customers-real-schema.mjs` checks Office and the other roles before and after the migration in disposable PostgreSQL; it printed `PAGE_ACCESS_CUSTOMERS_PROOF_PASS` on 2026-12-04. The migration also pins the prior write-policy texts and sets a 5-second lock timeout.
 
 Customer documents and facts remain a separate follow-up.

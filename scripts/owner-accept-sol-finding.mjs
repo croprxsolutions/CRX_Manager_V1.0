@@ -146,11 +146,11 @@ numbers.sort((a, b) => a - b);
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
 if (!/^[0-9A-Za-z_-]{8,128}$/.test(String(sessionId || ""))) die("run this inside the Claude Code session Mason will reply in (CLAUDE_CODE_SESSION_ID is not set).");
 // Hookless here: his reply in THIS chat would be lost, so refuse unless the agent says it will
-// show the summary in a conversation he does talk to (--show-elsewhere; security review MED).
+// show the summary through a helper session in this checkout (--show-elsewhere; security review MED; 2026-12-04).
 const showElsewhere = process.argv.includes("--show-elsewhere");
 if (!promptHookSeen({ dirs: [stateDir], sessionId })) {
   if (!showElsewhere) die(`${hooklessSessionRefusal({ checkout, sessionId })}
-Then run this again with --show-elsewhere.`);
+Only that helper (or a session already in this checkout that he is reading) may run this again with --show-elsewhere.`);
   console.error(hooklessSessionRefusal({ checkout, sessionId }));
 }
 

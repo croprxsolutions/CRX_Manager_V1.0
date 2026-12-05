@@ -2,6 +2,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,8 +40,59 @@ function assertEntrypointAllowed(payload, label) {
 // command naming one stays refused, plain reads included (a read-only-chain
 // exemption was reverted after Codex and Taha found writes it let through, PR #2396).
 const PROOF = ".claude/session-state/codex-review-f8987ca2e979c16a0fdf4db6ca2f49f41600e7c9.json";
+const PROOF_NAME = PROOF.split("/").pop();
+// 2026-12-04 (Mason): ONE plain read, or ONE plain copy out to an absolute folder
+// outside every `.claude`, is allowed (workers W1-W3 were refused at closeout).
+// The copy target is checked on disk, so these use a fresh temporary folder.
+const OUT = mkdtempSync(path.join(os.tmpdir(), "crx-proof-out-")).replace(/\\/g, "/");
+for (const [tool_name, command] of [
+  ["Bash", `cat /c/CRX_wt/pr-1985/${PROOF}`],
+  ["Bash", `head -n 40 ${PROOF}`],
+  ["Bash", `cp /c/CRX_wt/x/${PROOF} ${OUT}/`],
+  ["Bash", `cp "C:/CRX_wt/x/${PROOF}" "${OUT}/new-folder/${PROOF_NAME}"`],
+  ["PowerShell", `Get-Content C:\\CRX_wt\\x\\${PROOF.replace(/\//g, "\\")}`],
+  ["PowerShell", `Copy-Item -Path C:\\CRX_wt\\x\\${PROOF.replace(/\//g, "\\")} -Destination ${OUT.replace(/\//g, "\\")}\\`],
+  ["PowerShell", `Copy-Item C:/CRX_wt/x/${PROOF} ${OUT}/${PROOF_NAME}`],
+]) assertEntrypointAllowed({ tool_name, tool_input: { command } }, `plain proof read/copy-out: ${command}`);
+// Terra, 2026-12-04: no overwrite of an existing file (or a link already there), and
+// no folder that is a link into a state folder.
+writeFileSync(`${OUT}/${PROOF_NAME}`, "{}");
+mkdirSync(`${OUT}/repo/.claude/session-state`, { recursive: true });
+symlinkSync(`${OUT}/repo/.claude/session-state`, `${OUT}/innocent`, "junction");
 for (const command of [
-  `cat /c/CRX_wt/pr-1985/${PROOF}`,
+  `cp ${PROOF} ${OUT}/`,
+  `cp ${PROOF} ${OUT}/${PROOF_NAME}`,
+  `cp ${PROOF} ${OUT}/innocent/`,
+  `cp ${PROOF} ${OUT}/innocent/${PROOF_NAME}`,
+]) assertEntrypointDenied({ tool_name: "Bash", tool_input: { command } }, /REVIEW PROOF GUARD/, `copy-out never overwrites or follows a link into state: ${command}`);
+rmSync(OUT, { recursive: true, force: true });
+// …and nothing that writes, moves, renames or lands in a state folder.
+for (const [tool_name, command] of [
+  ["Bash", `cp fake.json ${PROOF}`],
+  ["Bash", `cp /c/x/fake.json /c/CRX_wt/x/${PROOF}`],
+  ["Bash", `cp ${PROOF} /c/CRX_wt/y/.claude/session-state/`],
+  ["Bash", `cp ${PROOF} /c/CRX_wt/y/.claude/`],
+  ["Bash", `cp ${PROOF} /c/Claude/x/../../CRX_wt/y/.claude/session-state/`],
+  ["Bash", `cp ${PROOF} /c/Claude/proofs/codex-review-0000000000000000000000000000000000000000.json`],
+  ["Bash", `cp ${PROOF} relative/dir/`],
+  ["Bash", `cp ${PROOF} $HOME/x/`],
+  ["Bash", `cp ${PROOF} /c/Claude/*/`],
+  ["Bash", `cp -path ${PROOF} /c/Claude/x/`],
+  ["Bash", `cp -t /c/Claude/x/ ${PROOF}`],
+  ["Bash", `cp ${PROOF} C:\\Claude\\x\\`],
+  ["Bash", `cp ${PROOF} /c/Claude/x/ && rm -f ${PROOF}`],
+  ["Bash", `cp ${PROOF} /c/Claude/x/; cp fake.json ${PROOF}`],
+  ["Bash", `mv ${PROOF} /c/Claude/x/`],
+  ["Bash", `cat ${PROOF} > /c/Claude/x/${PROOF_NAME}`],
+  ["Bash", `cat /c/Claude/x/${PROOF_NAME}`],
+  ["Bash", `cp '${PROOF}' /c/Claude/x/`],
+  ["PowerShell", `Move-Item ${PROOF} C:/Claude/x/`],
+  ["PowerShell", `Copy-Item C:/x/fake.json C:/CRX_wt/x/${PROOF}`],
+  ["PowerShell", `Copy-Item ${PROOF} C:/Claude/x/ -Force; Remove-Item ${PROOF}`],
+  ["PowerShell", `Copy-Item ${PROOF} $env:TEMP\\`],
+  ["PowerShell", `Set-Content ${PROOF} "{}"`],
+]) assertEntrypointDenied({ tool_name, tool_input: { command } }, /REVIEW PROOF GUARD/, `copy-out exemption stays narrow: ${command}`);
+for (const command of [
   `cat ${PROOF} | head -20`,
   `jq .verdict ${PROOF}`,
   `ls -t .claude/session-state/codex-review-*.json | head -3`,

@@ -53,7 +53,7 @@ describe('ProductChangeHistory', () => {
   it('shows MSRP cents in dollars and a cleared value as blank', async () => {
     returnRows([{ ...changed, field_name: 'msrp_cents', old_value: '123456', new_value: null }]);
     render(<ProductChangeHistory productId="p1" />);
-    expect((await screen.findByText('MSRP')).parentElement).toHaveTextContent('MSRP: $1,234.56 → (blank)');
+    expect((await screen.findByText('MSRP')).parentElement).toHaveTextContent('MSRP: $1,234.56 → blank');
   });
 
   it('points admins to the price and cost history cards, and staff see no pointer', async () => {

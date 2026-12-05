@@ -2204,6 +2204,7 @@ export default function ProductDetail() {
                   value={msrpDraft ?? (product.msrp_cents == null ? '' : centsToDollarInput(product.msrp_cents))}
                   onChange={(e) => setMsrpDraft(e.target.value)}
                   disabled={saving || productReading || reloadRequired}
+                  className={msrpInvalid ? 'border-red-500 focus:ring-red-200 focus:border-red-500' : undefined}
                   aria-invalid={msrpInvalid}
                   aria-describedby={msrpInvalid ? 'product-msrp-error' : undefined}
                 />

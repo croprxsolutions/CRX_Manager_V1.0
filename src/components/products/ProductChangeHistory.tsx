@@ -74,7 +74,7 @@ function parentPrefix(row: ProductChangeHistoryEntry, names: ReadonlyMap<number,
 }
 
 function displayValue(field: string | null, value: string | null): string {
-  if (field === 'msrp_cents') return value === null || value === '' ? '(blank)' : formatMsrp(Number(value));
+  if (field === 'msrp_cents') return value === null || value === '' ? 'blank' : formatMsrp(Number(value));
   if (BOOLEAN_FIELDS.has(field ?? '') && value !== null) return value === 'true' ? 'Yes' : 'No';
   return value === null || value === '' ? 'blank' : value;
 }

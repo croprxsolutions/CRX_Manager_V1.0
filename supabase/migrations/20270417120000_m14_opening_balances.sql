@@ -302,9 +302,11 @@ GRANT EXECUTE ON FUNCTION public.record_opening_balance(uuid, text, bigint, date
 
 -- 3b. The read behind the Financials line, for every role that sees the card --------------------------------------------
 -- Admin and Office: any customer; a rep: an own customer (a recipient in its commission split, the X8 rule of
--- get_customer_ar_aging). Who entered it is named for admins only (design G). Voided ones are left out.
+-- get_customer_ar_aging). Who entered it is named for admins only (design G). One row per recorded entry (its audit row,
+-- as entered); `active` is false once its invoice is voided or deleted, or its credit deleted (the screen shows active ones;
+-- the dialog counts the others so a re-entry after a void is recorded, not replayed).
 CREATE FUNCTION public.get_customer_opening_balances(p_customer_id uuid)
- RETURNS TABLE(kind text, amount_cents bigint, as_of date, invoice_id uuid, invoice_number text, prepay_credit_id uuid, entered_by_name text)
+ RETURNS TABLE(kind text, amount_cents bigint, as_of date, invoice_id uuid, invoice_number text, prepay_credit_id uuid, entered_by_name text, active boolean)
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
  SET search_path = public, pg_temp
@@ -330,17 +332,16 @@ BEGIN
     RAISE EXCEPTION 'CUSTOMER_SCOPE_DENIED';
   END IF;
   RETURN QUERY
-    SELECT 'owed'::text, i.total_amount_cents::bigint, i.invoice_date, i.id, i.invoice_number, NULL::uuid,
-           CASE WHEN v_role = 'admin' THEN (SELECT p.full_name FROM public.profiles p WHERE p.id = i.created_by) END
-      FROM public.invoices i
-     WHERE i.customer_id = p_customer_id AND i.invoice_type = 'opening_balance'
-       AND i.status <> 'voided' AND i.deleted_at IS NULL
-    UNION ALL
-    SELECT 'credit'::text, pc.original_amount_cents::bigint, (pc.created_at AT TIME ZONE 'America/Chicago')::date, NULL::uuid, NULL::text, pc.id,
-           CASE WHEN v_role = 'admin' THEN (SELECT p.full_name FROM public.profiles p WHERE p.id = pc.created_by) END
-      FROM public.prepay_credits pc
-     WHERE pc.customer_id = p_customer_id AND pc.source_type = 'opening_balance' AND pc.original_amount_cents > 0
-     ORDER BY 3 DESC, 1;
+    SELECT f.new_values ->> 'kind', (f.new_values ->> 'amount_cents')::bigint, (f.new_values ->> 'as_of')::date,
+           i.id, i.invoice_number, pc.id,
+           CASE WHEN v_role = 'admin' THEN (SELECT p.full_name FROM public.profiles p WHERE p.id = f.actor_user_id) END,
+           CASE WHEN f.new_values ->> 'kind' = 'owed' THEN COALESCE(i.status <> 'voided' AND i.deleted_at IS NULL, false)
+                ELSE COALESCE(pc.original_amount_cents > 0, false) END
+      FROM public.financial_audit_log f
+      LEFT JOIN public.invoices i ON i.id = (f.new_values ->> 'invoice_id')::uuid AND i.customer_id = p_customer_id
+      LEFT JOIN public.prepay_credits pc ON pc.id = (f.new_values -> 'credit_ids' ->> 0)::uuid AND pc.customer_id = p_customer_id
+     WHERE f.operation_type = 'opening_balance_recorded' AND f.entity_type = 'customer' AND f.entity_id = p_customer_id
+     ORDER BY 3 DESC, f.created_at DESC;
 END;
 $function$;
 ALTER FUNCTION public.get_customer_opening_balances(uuid) OWNER TO postgres;

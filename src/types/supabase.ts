@@ -20537,6 +20537,7 @@ export type Database = {
       get_customer_opening_balances: {
         Args: { p_customer_id: string }
         Returns: {
+          active: boolean
           amount_cents: number
           as_of: string
           entered_by_name: string | null

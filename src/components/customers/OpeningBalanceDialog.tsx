@@ -55,7 +55,7 @@ function refusalText(error: { message?: string }, asOf: string, expected: boolea
 /** "2 fields need a fix: Amount owed, As of." */
 function fixLine(errors: OpeningErrors, kind: OpeningKind): string {
   const keys = Object.keys(errors);
-  const names = keys.map((k) => (k === 'amount' ? (kind === 'owed' ? 'Amount owed' : 'Credit amount') : 'As of'));
+  const names = keys.map((k) => (k === 'amount' ? (kind === 'owed' ? 'Amount owed' : 'Credit amount') : k === 'due' ? 'Due date' : 'As of'));
   return `${keys.length} field${keys.length === 1 ? ' needs' : 's need'} a fix: ${names.join(', ')}.`;
 }
 
@@ -77,6 +77,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   useEffect(() => {
     if (!open) return;
     let live = true;
+    setFirstInvoiceDay(null);
     // Both are previews only: a failed read leaves the hint out and never blocks a save.
     loadClosedPeriods().then((c) => { if (live) setClosed(c); }).catch((err) => Sentry.captureException(toSentryError(err), { extra: { context: 'm14_closed_periods' } }));
     loadFirstInvoiceDay(customerId).then((d) => { if (live) setFirstInvoiceDay(d); }).catch((err) => Sentry.captureException(toSentryError(err), { extra: { context: 'm14_first_invoice' } }));
@@ -84,11 +85,11 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   }, [open, customerId]);
 
   const amountCents = parseDollarsToCents(amount);
-  const errors = openingErrors({ amountCents: amount.trim() ? amountCents : 0, asOf, today, closed });
+  const errors = openingErrors({ amountCents: amount.trim() ? amountCents : 0, asOf, today, closed, due: kind === 'owed' ? due : null });
   const errorCount = Object.keys(errors).length;
   const err = (k: keyof typeof errors) => (tried ? errors[k] : undefined);
   const earlier = kind === 'owed' ? earlierInvoiceWarning(firstInvoiceDay, asOf, closed, today) : null;
-  const latest = existing[0];
+  const latest = existing.find((o) => o.active);
   const dueSent = kind === 'owed' && due && due !== asOf ? due : null;
   // A send whose outcome is unknown may have saved: the form stays as sent (only Record again, or Cancel) until it closes.
   const [uncertain, setUncertain] = useState(false);
@@ -104,7 +105,8 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
     setTried(true);
     if (!existingReady || errorCount || amountCents === null || !asOf || (identical.length > 0 && !secondOk)) return;
     setRefused(null);
-    const sentKey = openingRetryKey({ actorId: profile?.id || '', customerId, kind, amountCents, asOf, due: dueSent, note: note.trim(), copy: secondOk ? identical.length : 0 });
+    const sentKey = openingRetryKey({ actorId: profile?.id || '', customerId, kind, amountCents, asOf, due: dueSent, note: note.trim(), copy: secondOk ? identical.length : 0,
+      voided: identicalEntries(existing, kind, amountCents, asOf, false).length });
     const result = await runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('record_opening_balance', {
@@ -214,7 +216,7 @@ function OpeningFields({ kind, setKind, amount, setAmount, asOf, setAsOf, due, s
         </div>
         {kind === 'owed' && (
           <div className="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
-            <DatePicker label="Due date (optional)" value={due ?? asOf} onChange={setDue} helper={dueHelp(dueSent, asOf, today)} />
+            <DatePicker label="Due date (optional)" value={due ?? asOf} onChange={setDue} error={err('due')} helper={dueHelp(dueSent, asOf, today)} />
           </div>
         )}
       </div>

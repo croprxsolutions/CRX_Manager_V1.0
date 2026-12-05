@@ -186,14 +186,16 @@ const CASES = [
     ${ob(C.c1, 'owed', 80000, NOV)}
     ${refuse(`r2 := public.unpost_invoice((r ->> 'invoice_id')::uuid, '${ADMIN}', 'm14-c10-unpost');`)} f0 := t;
     ${asUser(`PERFORM public.void_invoice((r ->> 'invoice_id')::uuid, 'entered twice', 'm14-c10-void');`)}
+    -- The read keeps the voided entry, marked not active (the dialog keys a re-entry after it apart).
+    f2 := (SELECT (NOT active)::text FROM public.get_customer_opening_balances('${C.c1}') WHERE invoice_id = (r ->> 'invoice_id')::uuid);
     ${refuse(`PERFORM public.void_invoice(${OCT_OB}, 'wrong', 'm14-c10-void-oct');`)} f1 := t;
     ${asUser(`u := public.apply_write_off(${OCT_OB}, 40000, 'too high', '${ADMIN}', 'm14-c10-wo');`)}
     ${ob(C.c7, 'owed', 20000, NOV, `${TODAY} - 40`)}
     UPDATE public.invoices SET status = 'overdue' WHERE id = (r ->> 'invoice_id')::uuid AND status = 'posted';
     ${asUser(`PERFORM public.void_invoice((r ->> 'invoice_id')::uuid, 'overdue void', 'm14-c10-void-overdue');`)}
-    v := concat_ws('|', f0 ~ 'OPENING_BALANCE_LOCKED', COALESCE((SELECT total_outstanding FROM public._get_ar_aging_impl_20270316(${TODAY}, '${C.c1}')), 0),
+    v := concat_ws('|', f0 ~ 'OPENING_BALANCE_LOCKED', f2, COALESCE((SELECT total_outstanding FROM public._get_ar_aging_impl_20270316(${TODAY}, '${C.c1}')), 0),
       f1 ~ 'closed|CLOSED', (SELECT balance_cents FROM public.invoices WHERE id = ${OCT_OB}), ${inv('status')});`,
-    'true|0|true|0|voided'],
+    'true|true|0|true|0|voided'],
   ['11 rep, Office, driver refused; rep reads own customer; Office takes a payment', ADMIN, `
     ${ob(C.c5, 'owed', 30000, NOV)}
     ${signIn(REP)} ${refuse(`r2 := public.record_opening_balance('${C.c5}', 'owed', 100, ${TODAY}, NULL, NULL, 'm14-c11-rep');`)} f0 := t;

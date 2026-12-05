@@ -23,6 +23,8 @@ export interface OpeningBalance {
   invoiceId?: string;
   invoiceNumber?: string;
   creditId?: string;
+  /** False once voided or deleted (kept so a re-entry after a void gets its own retry key). */
+  active: boolean;
 }
 
 const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
@@ -35,14 +37,15 @@ export const daysBetween = (a: string, b: string) => Math.round((parseLocalDate(
  * reply and even after closing the dialog or reloading, replays its receipt instead of recording it twice. The server
  * binds the key to the actor and the exact values, so other values under it are refused, never recorded. `copy` is the
  * number of identical entries already recorded when the admin confirmed a second one (0 otherwise), so only that
- * confirmation records the same entry again.
+ * confirmation records the same entry again. `voided` counts identical entries since voided or deleted, so entering
+ * one again after a void is recorded instead of replaying the voided one.
  */
-export function openingRetryKey(r: { actorId: string; customerId: string; kind: OpeningKind; amountCents: number | null; asOf: string | null; due: string | null; note: string; copy: number }): string {
-  return `record_opening_balance:${r.actorId}:${fingerprintIntentPayload([r.customerId, r.kind, r.amountCents, r.asOf, r.due, r.note, r.copy])}`;
+export function openingRetryKey(r: { actorId: string; customerId: string; kind: OpeningKind; amountCents: number | null; asOf: string | null; due: string | null; note: string; copy: number; voided: number }): string {
+  return `record_opening_balance:${r.actorId}:${fingerprintIntentPayload([r.customerId, r.kind, r.amountCents, r.asOf, r.due, r.note, r.copy, r.voided])}`;
 }
 
-export type OpeningErrors = Partial<Record<'amount' | 'asOf', string>>;
-export function openingErrors(i: { amountCents: number | null; asOf: string | null; today: string; closed: ClosedPeriod[] }): OpeningErrors {
+export type OpeningErrors = Partial<Record<'amount' | 'asOf' | 'due', string>>;
+export function openingErrors(i: { amountCents: number | null; asOf: string | null; today: string; closed: ClosedPeriod[]; due?: string | null }): OpeningErrors {
   const e: OpeningErrors = {};
   if (i.amountCents === null) e.amount = 'Enter an amount with no more than two decimal places.';
   else if (i.amountCents <= 0) e.amount = 'Enter an amount above $0.00.';
@@ -50,6 +53,7 @@ export function openingErrors(i: { amountCents: number | null; asOf: string | nu
   else if (i.asOf < '2000-01-01') e.asOf = 'Check the year: dates before 01/01/2000 are not accepted.';
   else if (i.asOf > i.today) e.asOf = "Can't be after today.";
   else if (isInClosedMonth(i.asOf, i.closed)) e.asOf = `${monthName(i.asOf)} is closed. Use ${openWindowText(i.closed, i.today)}.`;
+  if (i.due && i.due < '2000-01-01') e.due = 'Check the year: dates before 01/01/2000 are not accepted.';
   return e;
 }
 
@@ -92,16 +96,16 @@ export function earlierInvoiceWarning(firstInvoiceDay: string | null, asOf: stri
 export async function loadOpeningBalances(customerId: string): Promise<OpeningBalance[]> {
   const { data, error } = await supabase.rpc('get_customer_opening_balances', { p_customer_id: customerId });
   if (error) throw error;
-  type Row = { kind: OpeningKind; amount_cents: number; as_of: string; invoice_id: string | null; invoice_number: string | null; prepay_credit_id: string | null; entered_by_name: string | null };
+  type Row = { kind: OpeningKind; amount_cents: number; as_of: string; invoice_id: string | null; invoice_number: string | null; prepay_credit_id: string | null; entered_by_name: string | null; active: boolean };
   return assertRpcResult<Row[]>(data, 'get_customer_opening_balances').map((r) => ({
     kind: r.kind, cents: Number(r.amount_cents), day: r.as_of, enteredBy: r.entered_by_name,
-    invoiceId: r.invoice_id ?? undefined, invoiceNumber: r.invoice_number ?? undefined, creditId: r.prepay_credit_id ?? undefined,
+    invoiceId: r.invoice_id ?? undefined, invoiceNumber: r.invoice_number ?? undefined, creditId: r.prepay_credit_id ?? undefined, active: !!r.active,
   }));
 }
 
 /** Opening balances already recorded with the same kind, amount and as-of date (the "second one?" check). */
-export const identicalEntries = (existing: OpeningBalance[], kind: OpeningKind, cents: number | null, asOf: string | null) =>
-  existing.filter((o) => o.kind === kind && o.cents === cents && o.day === asOf);
+export const identicalEntries = (existing: OpeningBalance[], kind: OpeningKind, cents: number | null, asOf: string | null, active = true) =>
+  existing.filter((o) => o.active === active && o.kind === kind && o.cents === cents && o.day === asOf);
 
 /** The customer's earliest posted (not voided) CRX invoice date, opening balances left out; null if none. */
 export async function loadFirstInvoiceDay(customerId: string): Promise<string | null> {

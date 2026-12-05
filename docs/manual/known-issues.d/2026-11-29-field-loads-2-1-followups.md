@@ -128,3 +128,120 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 - No BLOCKER or HIGH. Its 26 MED and 6 LOW notes repeat earlier rounds except these two, both switch-on, mixer-screen work:
   - **MED:** a leftover flagged `LEFTOVER_EXCEEDS_TANK` (for example 120 gallons recorded from a 100-gallon tank) is still claimed in full as carry by the next confirmation and used in its mix; the next load should cap or refuse a flagged carry
   - **MED:** the load converter normalizes `fl. oz` to `fl oz` while the seeded conversion row normalizes to `oz`, so `16 fl. oz` saves with a missing-conversion flag and takes no stock; the mixer screen should send a supported unit, and the converter should treat the spellings alike
+
+## Taha review of #2769, MED 1 screen half (recorded by slice 2.2, 2026-12-03)
+
+- **RESOLVED by #2886 (merged to staging 2026-12-02):** Taha flagged that the dormant job source selector (`src/lib/jobSourcedFrom.ts`) let a line ticked "customer-supplied" pair with a distributor vendor. #2886 made the vendor decide: `customerSuppliedFromSourceVendor` sets the tick from the vendor (only the Customer vendor is $0; CRX stock or any other vendor bills), used by `jobChemicalPayload.ts` and `JobDetail.tsx`. That matches the database half (batch `save_job` and the `job_chemicals` source trigger). Nothing left to do.
+
+## Sol round 7 on #3027 (slice 2.2), MED and LOW findings deferred (2026-12-03)
+
+Sol's four HIGHs and the applicator-snapshot MED were fixed in #3027. These were logged instead (Mason, 2026-11-24: fix real money, stock, data or security bugs; log the rest for follow-up PRs). Everything here is behind the batch switch (`field_batch_stock_enabled` off in production).
+
+- **MED, mixer picker:** the 2.2 mixer job picker needs a job assignment or dispatch; 2.1 listed every open batch job for an active mixer, so a mix-site account with no spray assignment sees none.
+- **MED, mixer previous load:** the reader now returns the chosen job's latest load (full object) instead of the rig's latest load with `rig_last_load.mix`; the first pick on a new job can show no previous load while it shows carried gallons.
+- **MED, mixer acres left:** extra-field spraying reduces the acres the mixer reader proposes for planned fields.
+- **MED, combined pass + gauge write:** skips the rig lock the standalone gauge writer takes before choosing the latest load, and skips its shared-load invoice check.
+- **MED, load-correction retry:** a retried correction that already committed can get the admin-only refusal if a pass linked the load in between (the admin check runs before receipt lookup).
+- **MED, note-only extra acres:** a note-only extra cannot carry the sprayed acres; the office links a zero-acre placeholder.
+- **MED, duplicate warning after "kept":** a new duplicate of a pass already marked kept can lose its warning in the review list.
+- **Fixed in #3027 (Codex App P2), was deferred MED, proof after adding an extra's field to the plan:** a field sprayed only as a saved extra now shows once on the proof, as its sprayed row with the stored payer. Prover case 8 `later_planned_owner_proof` failed first (run42), passes fixed (run45).
+- **MED, late paper entries:** price snapshots read prices on the keyed day but are dated the spray day.
+- **MED, crew catalog removal:** deleting a crew member who appears on a batch pass is refused by the old-path guard (`FIELD_WORK_RPC_REQUIRED`) instead of clearing the live reference.
+- **LOW, note-only label:** `AppliedRecordsManager.tsx` reads `extra_field_note`, but its query omits it.
+- **LOW, prover replay:** the real-schema prover skips later staging migrations whose files are already present locally, so it can pass on an incomplete schema.
+
+## Sol round 8 and Taha's review of #3027 (slice 2.2), MED and LOW findings deferred (2026-12-04)
+
+Sol round 8's four HIGHs, Taha's two HIGHs and his two MEDs were fixed in #3027, as were Sol r8's carried-only price snapshot MED and its loose `resave_fill` prover assertion LOW. Sol r8 MEDs that repeat round 7 (mixer picker, mixer previous load, mixer acres left, combined pass + gauge write, load-correction retry, note-only extra acres, duplicate warning after "kept", late paper entries, crew catalog removal) and the two round 7 LOWs stay listed above. Everything here is behind the batch switch (`field_batch_stock_enabled`, off). New items:
+
+- **MED, proof acreage for a rained-out job:** a loaded job ended unsprayed with no pass and no acre closure can show the field's full acreage on the proof, because the proof reader falls back to field acres; the legacy invoice transfer is blocked for batch jobs, which limits the customer path.
+- **Fixed in #3027 (Sol r10 HIGH 2), was MED, filed ticket vs "Ended unsprayed":** a job whose blend ticket is filed but whose passes were never entered can be ended unsprayed, contradicting the filed ticket.
+- **MED, carry conversion blocker:** when Job A closes with an ingredient missing its stock-unit conversion and Job B uses A's carry, B is told to correct A's load, but load correction refuses loads on completed jobs.
+- **MED, zero carrier rate:** a pass that snapshotted a zero carrier rate keeps it after the job's rate is fixed and the pass re-saved (`COALESCE`), so carried mix still blocks close.
+- **MED, shared load after one job closes:** when two jobs share a load and one closes, adding product to or correcting that load for the job still spraying is refused.
+- **MED, kept pass invalidates a closure:** marking a pass kept updates its timestamp, so an earlier unchanged acre closure is rejected at close while the reader still shows it closed.
+- **MED, zero-acre close message:** a job with no spraying and no confirmed load is told to use Ended unsprayed, which needs a confirmed load; cancellation is the working path.
+- **Fixed in #3027 (Sol r10 HIGH 3), was MED, extra field under another grower:** the legal record for a linked extra field belonging to a different grower is filed under the job's primary customer, so the customer logbook lists it under the wrong grower.
+- **MED, applied-records panel:** `AppliedRecordsManager.tsx` still lists and totals a pass removed in review.
+- **LOW (Taha 5), apply preflight:** the preflight counts overloads but does not md5-pin the seven re-created objects (`correct_field_load`, `get_mixable_jobs`, `_refuse_cancel_or_delete_loaded_job`, `_field_load_carried_mix`, `get_job_proof_data`, `recompute_job_applied_acres`, `jobs_crew`), so a staging change to one before apply would be overwritten; pin them as 2.1 did.
+- **LOW (Taha 6), correction replay and cancel code:** the `correct_field_load` replay no longer re-checks job open/invoiced (no write follows), and the cancel/delete guard now says `JOB_HAS_FIELD_WORK` where the 2.1 prover (`prove-field-loads-and-stock-real-schema.mjs`) still expects `JOB_HAS_SPRAYED_ACRES`; update the 2.1 prover expectation.
+- **LOW (Taha 7), fractional-cent catalog price:** `_field_work_price_cents` refuses a crew pass save when a catalog price has fractions of a cent, which the crew cannot fix from the field.
+
+## Sol round 9 on #3027 (slice 2.2, 2026-12-04, head 611dcbe98, CLEAN), new MED findings deferred
+
+No BLOCKER or HIGH. Its other MED and LOW notes repeat the round 7 and round 8 lists above (and Taha LOW 5 and 6). New items, all behind the batch switch:
+
+- **Fixed in #3027 (pre-approval review H2), was MED, failed unit conversion in the fallback dose:** with no carrier rate, a planned rate whose unit cannot convert to the input's unit (2 lb/ac against a gallon input) falls through as the bare number instead of blocking close.
+- **Fixed in #3027 (pre-approval review H1), was MED, fallback rate across warehouses or vendors:** two input lines for the same product from different warehouses with different input units can still each contribute the planned rate when the pass has no carrier rate.
+- **MED, later add changes an earlier carry:** product added to load A after load B took carry from it changes what B's carry is recorded as containing.
+- **Fixed in #3027 (Sol r10 HIGH 1), was MED, crew edit undoes an office removal:** an applicator who edits a removed pass while the job is open clears the removal.
+- **MED, note linking skips the editor ownership check:** a rep who neither created the job nor entered the note-only pass can link it to a field.
+- **MED, zero-planned-acre field counted as answered:** a planned field saved with zero acres and no pass or closure does not block close.
+- **MED, substitute misses load-time price capture:** extra Y used as a substitute for recipe product X before the first pass is skipped by the load-add capture.
+- **MED, restored pass can miss a carried price:** removing a pass and editing its segments without changing field, date or acres can leave a carried product without a price snapshot.
+- **MED, retry after the receipt expires:** a phone retrying a committed pass save after the idempotency receipt expires can create a second pass.
+
+## Pre-approval review for Taha on #3027 (slice 2.2, 2026-12-04), MED and LOW findings deferred
+
+Its H1 and H2 were fixed in #3027 (marked above). These were logged with no code change. Items marked "pre-apply count" need a staging and live row count before the migration is applied.
+
+- **MED (M1), gauge carry without the rig lock:** the gauge path in `save_field_work_pass` marks a load carried without 2.1's rig (vehicles) lock, so a load confirmed on that rig at the same moment can orphan the carry (same root as the round 7 "combined pass + gauge write" item).
+- **MED (M7), undecided duplicates at close:** close files passes flagged as duplicates that have no kept/removed decision. Whether close should wait for each decision is a business choice for Mason.
+- **MED (M9), replay after a permission change:** `save_field_work_pass` checks the active applicator and rig, and `correct_field_load` checks admin-only-once-linked, before the replay lookup, so a retry of a committed save can fail instead of returning the saved result (extends the round 7 "load-correction retry" item).
+- **MED (M10), no backfill for pre-2.2 batch rows (pre-apply count):** a pass with zero or two-plus field children gets stuck, and a scheduled batch job that already has a load link cannot be ended unsprayed.
+- **MED (M11), cancel/delete guard narrowed (pre-apply count):** `_refuse_cancel_or_delete_loaded_job` no longer refuses on `jobs.applied_acres > 0`, or on a manual-only record with no field child.
+- **MED (M6), fractional-cent price refusal reaches 2.1 (pre-apply count):** the refusal also rolls back 2.1 `confirm_field_load` and `add_to_field_load` for batch jobs, through any tier, even after a snapshot exists. Count products with non-whole-cent tier prices first.
+- **MED (M4), customer proof:** `'closed'` is missing from the `acres_source` union in `src/lib/proofNotification.ts`, and batch proof products come from the recipe, not the loads.
+- **LOW, shared types:** `JobAppliedRecord` lacks `carrier_rate_gpa`; `FieldWorkMutationResult` lacks `applied_acres` and `extra_field`.
+- **LOW, contract wording:** contract item 16 says the pass carrier rate is never re-read, but a re-save fills a NULL from the job.
+- **LOW, dead check:** the "named extra needs an active pass" check in `save_field_work_pass` can never fire.
+- **LOW, all-zero corrections:** a pass whose inputs were all corrected to zero files `product_data = []`.
+- **LOW, start time:** `start_at` has no time bounds.
+- **LOW, restore by another office user:** an office user other than the remover can restore a removed pass.
+- **LOW, crew and rig not tied:** crew and rig IDs on a pass are not checked against the job's crew or the load's rig.
+- **LOW, restricted-use prompt replay:** `save_restricted_use_state_prompt` has no replay re-check under lock.
+- **LOW, deferred triggers on a move:** the deferred triggers check only the destination parent when a row moves.
+- **LOW, close cost:** `_field_work_pass_products` runs three times per pass at close, and the stock lock is taken even when no status changes.
+- **LOW, error codes:** some idempotency errors lack ERRCODE 22023.
+- **LOW, hard delete:** hard-deleting a batch job with reviews, closures or snapshots fails with a raw error.
+- **LOW, mixer reader:** `get_mixable_jobs` `acres_left` and `rig_last_load` are inaccurate (no caller yet).
+- **LOW, first-pass removal date:** if the first pass is removed, `field_price_captured_on` keeps its date.
+- **LOW (Taha delta review 2026-12-04), global status lock on every pass save:** `save_field_work_pass` and `set_field_job_done` always take advisory lock 73492009, even when the job status does not change, so pass saves queue behind receiving and load confirms. Take it only while the job is still `scheduled`, as the load-link trigger does. Slow, not wrong: no money or stock effect.
+
+Astra r1 review of PR #3027 (2026-12-04, e16812062): items checked against the code and left for later. Fixed in this PR: the filed-tank overdraw on a later save or restore, a blank pass rig, one product split into two lines by unit, linking a removed note, and clearing Job done starting a job.
+- **MED, "no leftover" on carried-in mix:** the dry-load `none` leftover choice checks only fresh water, so carried-in mix can go unaccounted for in the tank count. The filed dose is unaffected.
+- **MED, pass before its load:** nothing compares a pass's start time with when its load was first confirmed, so a pass can be dated before its tank was mixed.
+- **MED, restricted-use answer shape:** `rup_values` is only checked to be an array before it is copied to the legal record.
+- **MED, edits re-read crew and clear omitted details:** each edit re-reads crew names from today's roster and refuses inactive members; weather, notes and restricted-use answers left out of an edit are cleared.
+- **MED, proof payer after a split change:** with no `job_field_shares` row, the proof uses today's `field_billing_defaults`, so a later split change moves the field to another customer's proof (same as the live legacy branch).
+- **MED, carried substitute price:** an admin correction that adds a substitute to an upstream tank does not capture a price snapshot for the downstream job; its close can file that product with no frozen price.
+- **MED, closure order:** `closed_at` and `updated_at` are transaction-start times, so a near-simultaneous edit can order an older closure after a newer report.
+- **MED, prompts before the first pass:** crew cannot read restricted-use prompts until a pass exists on the field.
+- **LOW, history depth:** revision and carry-chain lookups stop after 100 steps.
+- **LOW, proof before close:** the proof's no-pass fallback uses the catalog acreage, not the planned acres, and a removed extra does not hide it.
+- **LOW, archived extra field:** crew attach does not check that the extra field is still active (the picker does).
+- **LOW, office-only recheck:** the post-lock recheck uses the general access helper, which also allows the assigned applicator.
+- **LOW, scope leak in validation:** the missing-segments check reads the supplied record before the ownership check.
+- **LOW, carrier rate not in the work reader:** `get_field_job_work` omits the pass carrier rate that drives the close checks.
+- **LOW, blank vs zero acres left:** `reported_acres_left` shows 0 when nobody answered.
+- **LOW, contract proof 15:** the contract still says a dry load closes; the prover already expects the measured-dose refusal.
+
+Astra r2 review of PR #3027 (2026-12-04, 0470c3224): fixed in this PR, in two rounds of fixes: a pass with no carrier rate on a tank a closed job used; closing a job whose load input drew no stock; a per-acre unit on a load input (now refused); close building the product list three times; a tank used only through carry-over left correctable; a planned field turned extra by an edit filing under the job customer; the extra payer read without a lock on the field split; a gauge recorded on another rig's load; a kept review surviving a load, applicator or rig change; a closure larger than the unsprayed planned acres; closures on unplanned fields lowering mixer demand; a job ended unsprayed holding its carry source tank; a service added after the first spray with no frozen rate; the work reader showing catalog acres for unplanned extras; open and filed spray records in different shapes; filed weather mixing start and end readings and dropping sources; a blank legal `total_volume`; non-ISO start times; closed jobs showing close blockers. Mason decided (2026-12-05) that the field's normal billing split decides an extra field's payer and that crew edits keep no history (`docs/manual/decision-log.d/2026-12-05-pr3027-astra-r2-extra-payer.md`). Left as is:
+- **LOW, legal record reads the applicator license and RUP flag at close:** same as the legacy writer (20260707050000); the filing moment is the record's snapshot.
+- **LOW, `latest_mix` shows only the job's own fresh inputs:** by design, it is the job's recipe for the mixer to repeat, not the tank contents.
+- **LOW, the extra payer lock has no two-session race test:** the save share-locks the target and planned field rows that split writers lock FOR UPDATE; proven by reading, not by a race run.
+
+Sol r15 review of PR #3027 (2026-12-05, e95cc17c7). Fixed in this PR: a late paper pass now records its own carrier rate; adding to a tank is refused once a closed job filed a dose from its carry-over; a zero pass rate is repaired on re-save; a per-acre unit hidden by an invisible character is refused; the work reader returns the pass carrier rate. HIGH 1 and 2 (another rep's job) are Mason's business rule (`docs/manual/decision-log.d/2026-12-05-pr3027-sol-round15.md`). Left for later, each checked against the code:
+- **MED, unsprayed or unused loads with a failed unit conversion:** Ended unsprayed, and close for a tank no positive pass used, release the hold without the stock-unit check.
+- **MED, kept duplicates:** a duplicate of a kept pass is not flagged, so close can file both if the tank has room.
+- **MED, late retries:** a retry after the 24-hour receipt expiry saves a second pass; a committed retry can be refused once the load, rig, applicator or plan changed.
+- **MED, office-only recheck after a role change:** the post-lock recheck uses the general access helper.
+- **MED, combined gauge write:** omits the rig lock and shared-load invoice check that the standalone gauge action takes; `none` is accepted with carried-in liquid.
+- **MED, closure timing:** a kept review moves the timestamp a closure is compared with; closure and edit timestamps are transaction-start times.
+- **MED, frozen prices:** a late paper pass freezes today's price with the spray date; a removed first pass keeps its capture; a service changed after first spray keeps the first service's frozen rate; a carried substitute added by correction after the pass can reach close unpriced.
+- **MED, note-only acreage and link editor check:** a note-only pass saves zero acres; office link skips the editor-ownership check (allowed by Mason's Jobs-access rule).
+- **MED, legacy data:** a pre-migration pass with several field rows, a load linked before the status trigger, or a manual-only pass with no field row can strand a batch job.
+- **MED, mixer worklist:** unassigned mixers lose open jobs; an unplanned extra lowers planned-field acres; a first fill shows carried gallons without the prior load's mix.
+- **MED, customer proof:** a rained-out job shows full field acreage; a tank substitute leaves the planned product on the proof.
+- **MED, legacy Applied Records panel:** still shows and counts removed passes.
+- **LOW:** the note-only label omits the note; reader shows 0 for an unanswered acres-left and points a load-less job to Ended unsprayed; mutation response types omit `applied_acres`/`extra_field`; 100-step history cap; deferred checks see only the destination of a moved row; routine saves take the global stock lock; preflight counts overloads without pinning bodies; prover lacks a close-first upstream-add race and does not assert booking balances; the contract still describes the recipe-rate fallback.

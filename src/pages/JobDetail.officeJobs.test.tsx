@@ -230,8 +230,11 @@ describe('JobDetail office job sourcing', () => {
   it('bills a non-Customer vendor normally and shows no vendor-required message', async () => {
     mountJob();
     const suppliedCheckbox = await screen.findByRole('checkbox', { name: /Customer supplied/i }) as HTMLInputElement;
-    expect(suppliedCheckbox.disabled).toBe(true);
-    expect(suppliedCheckbox.checked).toBe(false);
+    // The box turns disabled and unticked only once the line sources finish loading (#3087).
+    await waitFor(() => {
+      expect(suppliedCheckbox.disabled).toBe(true);
+      expect(suppliedCheckbox.checked).toBe(false);
+    });
     expect(screen.queryByText('Choose a vendor for this customer-supplied line on a batch job.')).toBeNull();
     const args = await saveJob();
     expect(args.p_chemicals[0]).toMatchObject({ customer_supplied: false, source_vendor_id: 'vendor-1' });
@@ -244,8 +247,11 @@ describe('JobDetail office job sourcing', () => {
       job_chemicals: [{ ...CHEMICAL, customer_supplied: true, price_per_unit_cents: 2000 }],
     });
     const suppliedCheckbox = await screen.findByRole('checkbox', { name: /Customer supplied/i }) as HTMLInputElement;
-    expect(suppliedCheckbox.disabled).toBe(true);
-    expect(suppliedCheckbox.checked).toBe(false);
+    // The box turns disabled and unticked only once the line sources finish loading (#3087).
+    await waitFor(() => {
+      expect(suppliedCheckbox.disabled).toBe(true);
+      expect(suppliedCheckbox.checked).toBe(false);
+    });
     expect(screen.queryByText('Choose a vendor for this customer-supplied line on a batch job.')).toBeNull();
     const args = await saveJob();
     expect(args.p_chemicals[0]).toMatchObject({ customer_supplied: false, source_vendor_id: null });

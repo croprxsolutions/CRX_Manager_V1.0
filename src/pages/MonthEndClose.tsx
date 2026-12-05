@@ -53,7 +53,7 @@ interface MonthlySummary {
   // M9 (20270301180000): refunds paid outside CRX and returned checks recorded in the month (absent before that is live)
   refunds?: { count: number; total_cents: number };
   returned_checks?: { count: number; total_cents: number };
-  // M14 (20270416190000): opening balances carried over from Chem Man, left out of the invoice figures above
+  // M14 (20270417120000): opening balances carried over from Chem Man, left out of the invoice figures above
   opening_balances?: { owed_count: number; owed_cents: number; credit_count: number; credit_cents: number };
   // #2175: fingerprint of this month's figures; the close is refused unless it still matches (absent before that is live)
   review_token?: string;

@@ -605,8 +605,8 @@ BEGIN
   -- Sol r12 HIGH 5 (Mason "Block all 4 now"): a pass's rig must be the rig that carried every load it sprayed.
   IF EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
-      WHERE r.id=v_record_id AND r.vehicle_id IS NOT NULL AND l.vehicle_id<>r.vehicle_id) THEN
-    RAISE EXCEPTION 'FIELD_PASS_RIG_MISMATCH: The pass rig must be the rig that carried the load it sprayed.';
+      WHERE r.id=v_record_id AND r.vehicle_id IS DISTINCT FROM l.vehicle_id) THEN -- Astra r1 #7: a blank rig is a mismatch too
+    RAISE EXCEPTION 'FIELD_PASS_RIG_MISMATCH: Choose the rig that carried the load this pass sprayed.';
   END IF;
   RETURN NULL;
 END;
@@ -1133,6 +1133,11 @@ BEGIN
       review_flags=CASE WHEN v_exceeds THEN ARRAY(SELECT DISTINCT x FROM unnest(review_flags||ARRAY['LEFTOVER_EXCEEDS_TANK']) x ORDER BY x) ELSE review_flags END
       WHERE id=v_load_id;
   END IF;
+  -- Astra r1 #4: these loads are locked above, so a closed job's filing can no longer be outrun by this save.
+  IF public._field_work_filed_tank_overdrawn(ARRAY(SELECT NULLIF(s->>'load_id','')::uuid FROM jsonb_array_elements(v_segments) s
+      UNION SELECT NULLIF(p_load_finished->>'load_id','')::uuid WHERE p_load_finished IS NOT NULL)) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_FILED_TANK_OVERDRAWN: A closed job already used this tank. This change would spray more from it than it held; correct the acres or leftover.';
+  END IF;
   -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
   PERFORM pg_advisory_xact_lock(73492009);
   UPDATE public.jobs SET status='in_progress' WHERE id=p_job_id AND status='scheduled';
@@ -1197,7 +1202,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(73492009);
   UPDATE public.jobs SET field_work_done_at=CASE WHEN p_done THEN COALESCE(field_work_done_at,now()) ELSE NULL END,
     field_work_done_by=CASE WHEN p_done THEN COALESCE(field_work_done_by,v_actor) ELSE NULL END,
-    status=CASE WHEN status='scheduled' THEN 'in_progress' ELSE status END WHERE id=p_job_id;
+    status=CASE WHEN p_done AND status='scheduled' THEN 'in_progress' ELSE status END WHERE id=p_job_id; -- Astra r1 #31
   v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'field_work_done_at',(SELECT field_work_done_at FROM public.jobs WHERE id=p_job_id));
   PERFORM public.save_idempotency(p_idempotency_key,'set_field_job_done',v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'set_field_job_done',v_fp);
@@ -1244,6 +1249,10 @@ BEGIN
       AND NOT EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=v_job_id AND jf.field_id=f.field_id)) THEN
     RAISE EXCEPTION 'FIELD_PLAN_FIELD_HAS_WORK: Put this field back on the job before restoring the pass.';
   END IF;
+  -- Astra r1 #3: lock the pass's tanks, as a downstream close does, so a restore and that close serialize.
+  PERFORM l.id FROM public.field_loads l WHERE l.id IN (SELECT s.load_id FROM public.job_applied_record_fields f
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)
+    ORDER BY l.id FOR UPDATE;
   PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
   UPDATE public.job_applied_records SET review_decision=CASE WHEN p_decision='clear' THEN NULL ELSE p_decision END,
     review_by=CASE WHEN p_decision='clear' THEN NULL ELSE v_actor END,
@@ -1252,6 +1261,10 @@ BEGIN
     entry_version=entry_version+1 WHERE id=p_record_id;
   INSERT INTO public.job_applied_record_reviews(application_record_id,decision,reason,review_by)
     VALUES(p_record_id,p_decision,NULLIF(btrim(p_reason),''),v_actor);
+  IF p_decision<>'removed' AND public._field_work_filed_tank_overdrawn(ARRAY(SELECT s.load_id FROM public.job_applied_record_fields f
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_FILED_TANK_OVERDRAWN: A closed job already used this tank. Restoring this pass would spray more from it than it held.';
+  END IF;
   PERFORM public.recompute_job_applied_acres(v_job_id);
   v_result:=jsonb_build_object('success',true,'job_id',v_job_id,'record_id',p_record_id,
     'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=p_record_id),
@@ -1288,6 +1301,9 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
   SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
   IF v_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before linking.'; END IF;
+  IF EXISTS (SELECT 1 FROM public.job_applied_records WHERE id=p_record_id AND review_decision='removed') THEN -- Astra r1 #17
+    RAISE EXCEPTION 'FIELD_PASS_REMOVED: Restore this pass before linking it to a field.';
+  END IF;
   IF EXISTS (SELECT 1 FROM public.job_applied_record_fields WHERE application_record_id=p_record_id AND field_id IS NOT NULL) THEN
     RAISE EXCEPTION 'FIELD_PASS_ALREADY_LINKED: This pass already names a field.';
   END IF;
@@ -1528,6 +1544,31 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_load_overdrawn(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Astra r1 #4: one of these tanks, whose mix a closed job sprayed or carried on (down any chain), now has more
+-- gallons sprayed (acres x carrier rate) plus leftover than it held. Callers lock the tanks first.
+CREATE FUNCTION public._field_work_filed_tank_overdrawn(p_load_ids uuid[])
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  WITH RECURSIVE down AS (
+    SELECT l.id AS root,l.id FROM public.field_loads l WHERE l.id=ANY(p_load_ids)
+    UNION
+    SELECT d.root,l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0
+  ), filed AS (
+    SELECT DISTINCT d.root AS id FROM down d JOIN public.field_load_jobs lj ON lj.load_id=d.id
+      JOIN public.jobs j ON j.id=lj.job_id WHERE j.status IN ('completed','invoiced')
+  ), used AS (
+    SELECT s.load_id,sum(s.applied_acres*r.carrier_rate_gpa) AS sprayed
+      FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+      JOIN public.job_applied_records r ON r.id=f.application_record_id
+     WHERE s.load_id IN (SELECT id FROM filed) AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0
+       AND r.carrier_rate_gpa>0
+     GROUP BY s.load_id
+  )
+  SELECT EXISTS(SELECT 1 FROM public.field_loads l JOIN filed fi ON fi.id=l.id LEFT JOIN used u ON u.load_id=l.id
+    WHERE COALESCE(l.leftover_gallons,0)+COALESCE(u.sprayed,0) > l.finished_gallons+l.carried_in_gallons)
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_filed_tank_overdrawn(uuid[]) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public._field_work_pass_products(p_record_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1587,13 +1628,21 @@ AS $function$
       FROM shared GROUP BY segment_id,applied_acres,product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,
         source_customer_supplied,is_rup,epa_registration,product_form
   ), amounts AS (
-    SELECT *,input_rate*applied_acres AS quantity FROM per_segment
+    -- Astra r1 #9: one product and source is one line on the record. A segment entered in another unit is converted to
+    -- the line's unit; one that cannot convert leaves the dose NULL, so close refuses it.
+    SELECT a.*,CASE WHEN a.input_unit IS NOT DISTINCT FROM a.line_unit THEN a.raw_quantity
+             ELSE public._field_load_convert_to_stock(a.raw_quantity,a.input_unit,a.line_unit,a.product_form) END AS quantity
+      FROM (SELECT ps.*,ps.input_rate*ps.applied_acres AS raw_quantity,
+                   min(ps.input_unit) OVER w AS line_unit,min(ps.rate_unit) OVER w AS line_rate_unit,
+                   min(ps.product_name) OVER w AS line_name,min(ps.source_vendor_name) OVER w AS line_vendor_name
+              FROM per_segment ps WINDOW w AS (PARTITION BY ps.product_id,ps.source_vendor_id,ps.source_customer_supplied)) a
   ), grouped AS (
-    SELECT product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
+    SELECT product_id,line_name AS product_name,line_unit AS input_unit,line_rate_unit AS rate_unit,source_vendor_id,
+           line_vendor_name AS source_vendor_name,source_customer_supplied,
            -- Any segment with no computable dose leaves the product's dose NULL, so close refuses it (Codex App P2).
            is_rup,epa_registration,product_form,CASE WHEN count(*)=count(quantity) THEN sum(quantity) END AS quantity,
            CASE WHEN count(*)=count(quantity) THEN sum(quantity) END/NULLIF((SELECT applied_acres FROM pass),0) AS input_rate
-      FROM amounts GROUP BY product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,
+      FROM amounts GROUP BY product_id,line_name,line_unit,line_rate_unit,source_vendor_id,line_vendor_name,
         source_customer_supplied,is_rup,epa_registration,product_form
   ), labeled AS (
     -- Print the rate in the recorded rate unit; if it cannot convert, label it per acre of the input unit instead.

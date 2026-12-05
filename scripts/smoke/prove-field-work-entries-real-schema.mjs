@@ -910,6 +910,52 @@ async function prove() {
   const carryFiledCorrection = attempt(USERS.admin, `UPDATE public.field_loads SET carried_in_from_load_id='${X.loadCorrection}',carried_in_gallons=1 WHERE id='${X.loadClean}';
     v:=(public.correct_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,'after downstream close',${q(JSON.stringify([c(X.productX, 3, 'gal', X.correction)]))}::jsonb,'fw22-carry-filed-correct'))::text;`);
   assert.ok(carryFiledCorrection.includes('FIELD_LOAD_CARRY_FILED'), `carry_filed_correction=${carryFiledCorrection.slice(0, 300)}`);
+  // Astra r1 #4/#3: once closed job Clean took carry from the correction tank, a new pass or a restore that would spray
+  // more from that tank than it held is refused; without the carry link the same save succeeds (all rolled back).
+  const carryFromCorrection = `UPDATE public.field_loads SET carried_in_from_load_id='${X.loadCorrection}',carried_in_gallons=1 WHERE id='${X.loadClean}';`;
+  const bigPass = savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 2, segments: [saveSegment(X.loadCorrection, 2)] }), 'fw22-astra-filed-tank');
+  const filedTankSave = (link) => attempt(USERS.admin, `${link ? carryFromCorrection : ''}
+    UPDATE public.jobs SET carrier_rate_gpa=1000 WHERE id='${X.correction}';
+    ${asUser(`SELECT ${bigPass} INTO r;`)} v:='saved';`);
+  const filedTankSaveRefused = filedTankSave(true);
+  const filedTankSaveControl = filedTankSave(false);
+  const filedTankRestore = attempt(USERS.admin, `${carryFromCorrection}
+    PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET carrier_rate_gpa=1000 WHERE id='${correctionPass.result.record_id}';
+    ${asUser(`SELECT public.review_field_work_pass('${correctionPass.result.record_id}'::uuid,'clear',NULL,
+      (SELECT entry_version FROM public.job_applied_records WHERE id='${correctionPass.result.record_id}'),'fw22-astra-filed-restore') INTO r;`)} v:='restored';`);
+  // Astra r1 #7: a pass with load segments but no rig is a rig mismatch (rolled back).
+  const blankRig = attempt(USERS.admin, `${asUser(`SELECT ${savePass(X.correction, { ...passPayload({ field: X.fieldCorrection, acres: 1, segments: [saveSegment(X.loadCorrection, 1)] }), vehicle_id: null }, 'fw22-astra-blank-rig')} INTO r;`)}
+    SET CONSTRAINTS ALL IMMEDIATE; v:='saved';`);
+  // Astra r1 #9: the same product and source entered in gal and in fl oz files as one line with the summed dose (rolled back).
+  const productLine = `(SELECT count(*)||':'||max(e->>'unit')||':'||round(sum((e->>'quantity')::numeric),4) FROM jsonb_array_elements(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)) e WHERE e->>'product_id'='${X.productX}')`;
+  const unitSplit = attempt(USERS.admin, `v:=${productLine};
+    INSERT INTO public.field_load_inputs SELECT (jsonb_populate_record(i,jsonb_build_object('id',gen_random_uuid(),'input_unit','fl oz','input_amount',i.input_amount*128))).*
+      FROM public.field_load_inputs i WHERE i.load_id='${X.loadClean}' AND i.product_id='${X.productX}' LIMIT 1;
+    v:=v||'|'||${productLine};`);
+  // Astra r1 #17: linking a removed note-only pass is refused until it is restored (rolled back).
+  const linkRemoved = attempt(USERS.admin, `${asUser(`SELECT ${savePass(X.correction, passPayload({ field: null, note: '[UNDO] astra spot', acres: 0 }), 'fw22-astra-note')} INTO r;`)}
+    u:=(r->>'record_id')::uuid;
+    ${asUser(`SELECT public.review_field_work_pass(u,'removed','astra probe',1,'fw22-astra-note-remove') INTO r;`)}
+    ${asUser(`SELECT public.link_field_work_pass_field(u,'${X.fieldCorrection}'::uuid,2,'fw22-astra-note-link') INTO r;`)} v:='linked';`);
+  // Astra r1 #31: clearing Job done on an untouched scheduled job leaves it scheduled (rolled back).
+  const clearDoneScheduled = attempt(USERS.admin, `u:=(SELECT id FROM public.jobs WHERE stock_path='batch' AND status='scheduled' AND deleted_at IS NULL ORDER BY id LIMIT 1);
+    IF u IS NULL THEN RAISE EXCEPTION 'PROBE_NO_SCHEDULED_JOB'; END IF;
+    ${asUser(`SELECT public.set_field_job_done(u,false,'fw22-astra-clear-done') INTO r;`)}
+    v:=(SELECT status FROM public.jobs WHERE id=u);`);
+  const unitParts = unitSplit.startsWith('ok|') ? unitSplit.slice(3).split('|') : [];
+  // Before: one gal line of quantity q. After: one line holding 2q gal, shown in gal or as 256q fl oz.
+  const unitDoseSummed = ([before, after]) => {
+    const q = Number(before.split(':')[2]); const [, unit, qty] = after.split(':');
+    return Math.abs(Number(qty) - (unit === 'gal' ? 2 * q : 256 * q)) < 1e-3;
+  };
+  caseResult('9b', 'Astra r1 fixes: filed-tank overdraw, blank rig, one line per product, removed-note link, clear Job done',
+    'a save or restore that overdraws a tank a closed job took carry from is refused (the same save without the carry link succeeds); a segmented pass with no rig is refused; gal + fl oz of one product file as one line; linking a removed note is refused; clearing Job done leaves a scheduled job scheduled',
+    `filed_tank_save=${filedTankSaveRefused.slice(0, 160)}; filed_tank_control=${filedTankSaveControl.slice(0, 160)}; filed_tank_restore=${filedTankRestore.slice(0, 160)}; blank_rig=${blankRig.slice(0, 160)}; unit_split=${unitSplit}; link_removed=${linkRemoved.slice(0, 160)}; clear_done=${clearDoneScheduled}`,
+    filedTankSaveRefused.includes('FIELD_LOAD_FILED_TANK_OVERDRAWN') && filedTankSaveControl === 'ok|saved'
+      && filedTankRestore.includes('FIELD_LOAD_FILED_TANK_OVERDRAWN') && blankRig.includes('FIELD_PASS_RIG_MISMATCH')
+      && unitParts.length === 2 && unitParts[1].startsWith('1:') && unitDoseSummed(unitParts) && linkRemoved.includes('FIELD_PASS_REMOVED')
+      && clearDoneScheduled === 'ok|scheduled');
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const closedSprayReader = ok(rpc(USERS.admin,

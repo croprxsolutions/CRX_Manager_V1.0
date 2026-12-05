@@ -207,3 +207,21 @@ Its H1 and H2 were fixed in #3027 (marked above). These were logged with no code
 - **LOW, mixer reader:** `get_mixable_jobs` `acres_left` and `rig_last_load` are inaccurate (no caller yet).
 - **LOW, first-pass removal date:** if the first pass is removed, `field_price_captured_on` keeps its date.
 - **LOW (Taha delta review 2026-12-04), global status lock on every pass save:** `save_field_work_pass` and `set_field_job_done` always take advisory lock 73492009, even when the job status does not change, so pass saves queue behind receiving and load confirms. Take it only while the job is still `scheduled`, as the load-link trigger does. Slow, not wrong: no money or stock effect.
+
+Astra r1 review of PR #3027 (2026-12-04, e16812062): items checked against the code and left for later. Fixed in this PR: the filed-tank overdraw on a later save or restore, a blank pass rig, one product split into two lines by unit, linking a removed note, and clearing Job done starting a job.
+- **MED, "no leftover" on carried-in mix:** the dry-load `none` leftover choice checks only fresh water, so carried-in mix can go unaccounted for in the tank count. The filed dose is unaffected.
+- **MED, pass before its load:** nothing compares a pass's start time with when its load was first confirmed, so a pass can be dated before its tank was mixed.
+- **MED, restricted-use answer shape:** `rup_values` is only checked to be an array before it is copied to the legal record.
+- **MED, edits re-read crew and clear omitted details:** each edit re-reads crew names from today's roster and refuses inactive members; weather, notes and restricted-use answers left out of an edit are cleared.
+- **MED, proof payer after a split change:** with no `job_field_shares` row, the proof uses today's `field_billing_defaults`, so a later split change moves the field to another customer's proof (same as the live legacy branch).
+- **MED, carried substitute price:** an admin correction that adds a substitute to an upstream tank does not capture a price snapshot for the downstream job; its close can file that product with no frozen price.
+- **MED, closure order:** `closed_at` and `updated_at` are transaction-start times, so a near-simultaneous edit can order an older closure after a newer report.
+- **MED, prompts before the first pass:** crew cannot read restricted-use prompts until a pass exists on the field.
+- **LOW, history depth:** revision and carry-chain lookups stop after 100 steps.
+- **LOW, proof before close:** the proof's no-pass fallback uses the catalog acreage, not the planned acres, and a removed extra does not hide it.
+- **LOW, archived extra field:** crew attach does not check that the extra field is still active (the picker does).
+- **LOW, office-only recheck:** the post-lock recheck uses the general access helper, which also allows the assigned applicator.
+- **LOW, scope leak in validation:** the missing-segments check reads the supplied record before the ownership check.
+- **LOW, carrier rate not in the work reader:** `get_field_job_work` omits the pass carrier rate that drives the close checks.
+- **LOW, blank vs zero acres left:** `reported_acres_left` shows 0 when nobody answered.
+- **LOW, contract proof 15:** the contract still says a dry load closes; the prover already expects the measured-dose refusal.

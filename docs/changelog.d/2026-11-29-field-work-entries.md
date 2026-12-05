@@ -21,3 +21,5 @@ Codex App fix (2026-12-03): a job cannot close while a pass that sprayed carried
 Codex App fix (2026-12-03): a job cannot close while any product on a pass has no rate; the legal record is never filed with a blank dose.
 
 Codex App fix (2026-12-03): a job cannot close while carried-over mix holds a product whose units could not be converted; correct that load first, so the legal record never leaves it out.
+
+Astra review fix (2026-12-04): a late pass or a restored pass cannot spray more from a tank than it held once a closed job used that tank; a pass from a load must name the load's rig; one chemical files as one line even when entered in different units; a removed pass must be restored before it is linked to a field; clearing "Job done" no longer marks an untouched job started.

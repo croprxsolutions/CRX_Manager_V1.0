@@ -5,6 +5,30 @@
 
 SET LOCAL lock_timeout = '5s';
 
+-- Stop if any function rebuilt below changed since the bodies this file was written from (line endings
+-- ignored), so a migration that landed first is never silently undone; rebase onto it instead.
+DO $preflight$
+DECLARE
+  v_expected record;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.products'::regclass
+              AND attname = 'msrp_cents' AND NOT attisdropped) THEN
+    RAISE EXCEPTION 'PRODUCT_MSRP_PREFLIGHT: products.msrp_cents already exists';
+  END IF;
+  FOR v_expected IN SELECT * FROM (VALUES
+    ('public._product_setup_fingerprint(public.products)', 'ff3660ba6a4d3f7b1528a22f75985cdb'), -- 20261108120000
+    ('public.get_product_setup_workbook()', '219acbf55ec555a29af3fe96250784a7'), -- 20261107080000
+    ('public._apply_product_setup_update(jsonb,uuid,text)', '9c1385aa3c9ce2c40f48415195db79b5'), -- 20261107130000
+    ('public.write_product_change_history()', '4f6ceefe41902fa5aaaf6adef9666f96') -- 20270303130000
+  ) AS expected(signature, body_md5) LOOP
+    IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
+         WHERE oid = to_regprocedure(v_expected.signature)) IS DISTINCT FROM v_expected.body_md5 THEN
+      RAISE EXCEPTION 'PRODUCT_MSRP_PREFLIGHT: predecessor body changed for %', v_expected.signature;
+    END IF;
+  END LOOP;
+END;
+$preflight$;
+
 ALTER TABLE public.products
   ADD COLUMN msrp_cents bigint
   CONSTRAINT products_msrp_cents_range CHECK (msrp_cents IS NULL OR msrp_cents BETWEEN 0 AND 100000000);

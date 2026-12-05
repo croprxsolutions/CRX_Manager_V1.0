@@ -230,3 +230,18 @@ Astra r2 review of PR #3027 (2026-12-04, 0470c3224): fixed in this PR, in two ro
 - **LOW, legal record reads the applicator license and RUP flag at close:** same as the legacy writer (20260707050000); the filing moment is the record's snapshot.
 - **LOW, `latest_mix` shows only the job's own fresh inputs:** by design, it is the job's recipe for the mixer to repeat, not the tank contents.
 - **LOW, the extra payer lock has no two-session race test:** the save share-locks the target and planned field rows that split writers lock FOR UPDATE; proven by reading, not by a race run.
+
+Sol r15 review of PR #3027 (2026-12-05, e95cc17c7). Fixed in this PR: a late paper pass now records its own carrier rate; adding to a tank is refused once a closed job filed a dose from its carry-over; a zero pass rate is repaired on re-save; a per-acre unit hidden by an invisible character is refused; the work reader returns the pass carrier rate. HIGH 1 and 2 (another rep's job) are Mason's business rule (`docs/manual/decision-log.d/2026-12-05-pr3027-sol-round15.md`). Left for later, each checked against the code:
+- **MED, unsprayed or unused loads with a failed unit conversion:** Ended unsprayed, and close for a tank no positive pass used, release the hold without the stock-unit check.
+- **MED, kept duplicates:** a duplicate of a kept pass is not flagged, so close can file both if the tank has room.
+- **MED, late retries:** a retry after the 24-hour receipt expiry saves a second pass; a committed retry can be refused once the load, rig, applicator or plan changed.
+- **MED, office-only recheck after a role change:** the post-lock recheck uses the general access helper.
+- **MED, combined gauge write:** omits the rig lock and shared-load invoice check that the standalone gauge action takes; `none` is accepted with carried-in liquid.
+- **MED, closure timing:** a kept review moves the timestamp a closure is compared with; closure and edit timestamps are transaction-start times.
+- **MED, frozen prices:** a late paper pass freezes today's price with the spray date; a removed first pass keeps its capture; a service changed after first spray keeps the first service's frozen rate; a carried substitute added by correction after the pass can reach close unpriced.
+- **MED, note-only acreage and link editor check:** a note-only pass saves zero acres; office link skips the editor-ownership check (allowed by Mason's Jobs-access rule).
+- **MED, legacy data:** a pre-migration pass with several field rows, a load linked before the status trigger, or a manual-only pass with no field row can strand a batch job.
+- **MED, mixer worklist:** unassigned mixers lose open jobs; an unplanned extra lowers planned-field acres; a first fill shows carried gallons without the prior load's mix.
+- **MED, customer proof:** a rained-out job shows full field acreage; a tank substitute leaves the planned product on the proof.
+- **MED, legacy Applied Records panel:** still shows and counts removed passes.
+- **LOW:** the note-only label omits the note; reader shows 0 for an unanswered acres-left and points a load-less job to Ended unsprayed; mutation response types omit `applied_acres`/`extra_field`; 100-step history cap; deferred checks see only the destination of a moved row; routine saves take the global stock lock; preflight counts overloads without pinning bodies; prover lacks a close-first upstream-add race and does not assert booking balances; the contract still describes the recipe-rate fallback.

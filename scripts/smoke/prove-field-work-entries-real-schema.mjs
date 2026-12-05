@@ -1041,6 +1041,30 @@ async function prove() {
       && mixerParts.length === 2 && mixerParts[0] === mixerParts[1] && Number(mixerParts[0]) > 0
       && lateParts[0] === 'true' && lateParts[1] === '1300' && lateParts[2] === lateParts[3]
       && usDate.includes('FIELD_PASS_TIME_INVALID'));
+
+  // Sol r15 fixes (Mason "Fix both"; all rolled back). HIGH 3: a late paper pass keeps the rate it was sprayed at.
+  const lateRate = attempt(USERS.admin, `UPDATE public.jobs SET carrier_rate_gpa=8 WHERE id='${X.correction}';
+    ${asUser(`SELECT ${savePass(X.correction, { ...passPayload({ field: X.fieldCorrection, acres: 0.1, segments: [saveSegment(X.loadCorrection, 0.1)] }), carrier_rate_gpa: 10 }, 'fw22-sol15-late-rate')} INTO r;`)}
+    v:=(SELECT (carrier_rate_gpa=10)::text FROM public.job_applied_records WHERE id=(r->>'record_id')::uuid);`);
+  // MED: a pass saved with a zero rate takes the job's rate when re-saved.
+  const zeroRepair = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET carrier_rate_gpa=0,review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
+    UPDATE public.jobs SET carrier_rate_gpa=5 WHERE id='${X.correction}';
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 2, segments: [saveSegment(X.loadCorrection, 2, correctionSprayed)] }),
+      'fw22-sol15-zero-repair', correctionRec, `(SELECT entry_version FROM public.job_applied_records WHERE id='${correctionRec}')`)} INTO r;`)}
+    v:=(SELECT carrier_rate_gpa::text FROM public.job_applied_records WHERE id='${correctionRec}');`);
+  // HIGH 4: once closed job Clean took carry from the correction tank, adding to that tank is refused; without the link it adds.
+  const addAfterFiled = (link) => attempt(USERS.admin, `${link ? carryFromCorrection : ''}
+    ${asUser(`SELECT public.add_to_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,${q(JSON.stringify([c(X.productY, 1, 'gal', X.correction)]))}::jsonb,'fw22-sol15-add-filed') INTO r;`)} v:='added';`);
+  const addFiledRefused = addAfterFiled(true);
+  const addFiledControl = addAfterFiled(false);
+  // MED: a per-acre unit hidden by an invisible character is still refused.
+  const hiddenPerAcre = unitCorrection('gal p​er acre');
+  caseResult('9d', 'Sol r15 fixes: late pass keeps its own rate, zero rate repaired on re-save, no addition to a tank a closed job took carry from, hidden per-acre unit',
+    'a pass sent with 10 gal/ac files 10 while the job says 8; a zero-rate pass re-saved takes the job rate 5; an addition to the correction tank is refused once closed Clean took its carry and accepted without the link; gal p<zero-width>er acre is refused',
+    `late_rate=${lateRate.slice(0, 160)}; zero_repair=${zeroRepair.slice(0, 160)}; add_filed=${addFiledRefused.slice(0, 200)}; add_control=${addFiledControl.slice(0, 160)}; hidden_per_acre=${hiddenPerAcre.slice(0, 160)}`,
+    lateRate === 'ok|true' && /^ok\|5(\.0+)?$/.test(zeroRepair) && addFiledRefused.includes('FIELD_LOAD_CARRY_FILED')
+      && addFiledControl === 'ok|added' && hiddenPerAcre.includes('FIELD_LOAD_INPUT_UNIT_TOTAL'));
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const closedSprayReader = ok(rpc(USERS.admin,

@@ -4585,6 +4585,8 @@ export interface FieldWorkPassSegmentInput {
 export interface FieldWorkPassInput {
   applicator_id: string;
   vehicle_id?: string | null;
+  /** Gallons per acre actually sprayed; omit to keep the saved rate or use the job's. */
+  carrier_rate_gpa?: number | null;
   start_at: string;
   end_at?: string | null;
   field_id?: string | null;
@@ -4651,6 +4653,8 @@ export interface FieldWorkJobPassSummary {
   notes: string | null;
   created_by: string | null;
   applied_acres: number | null;
+  /** Gallons per acre this pass was sprayed at; drives the filed dose. */
+  carrier_rate_gpa: number | null;
   /** Same shapes save_field_work_pass takes; send them back on edit, because a save replaces them. */
   start_weather: Json;
   end_weather: Json;

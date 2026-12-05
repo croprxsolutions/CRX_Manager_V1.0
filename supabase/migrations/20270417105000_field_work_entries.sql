@@ -325,13 +325,24 @@ DECLARE
   v_load jsonb;
   v_flags text[] := '{}';
 BEGIN
-  -- Astra r2 #4 (only change from 20270413210000): a load input is a tank total. normalize_rate_unit folds 'gal/ac' to
-  -- 'gal', so a per-acre unit would be stored as a total and draw the wrong stock and dose; refuse any denominator.
+  -- Changes from 20270413210000 (Field 2.2): Astra r2 #4, a load input is a tank total. normalize_rate_unit folds
+  -- 'gal/ac' to 'gal', so a per-acre unit would be stored as a total and draw the wrong stock and dose; refuse any
+  -- denominator, after folding invisible characters as normalize_rate_unit does (Sol r15).
   IF jsonb_typeof(p_inputs)='array' AND EXISTS(SELECT 1 FROM jsonb_array_elements(p_inputs) e
-      WHERE lower(COALESCE(e->>'unit','')) ~ '(/|(^|[^a-z])per([^a-z]|$)|gpa$)') THEN
+      WHERE lower(btrim(public.unit_fold_invisible(COALESCE(e->>'unit','')))) ~ '(/|(^|[^a-z])per([^a-z]|$)|gpa$)') THEN
     RAISE EXCEPTION 'FIELD_LOAD_INPUT_UNIT_TOTAL: Enter the amount put in the tank (for example gal or oz), not a per-acre rate.';
   END IF;
   SELECT l.current_revision_id INTO v_previous FROM public.field_loads l WHERE l.id = p_load_id FOR UPDATE;
+  -- Sol r15 HIGH 4 (Mason "Fix both"): a closed job already filed a dose from this tank's carryover (directly or down a
+  -- chain), so an addition would change the mix that dose came from. Downstream close locks this tank, so this check
+  -- runs after any close in flight commits.
+  IF p_kind = 'add' AND EXISTS(WITH RECURSIVE down AS (
+        SELECT l.id FROM public.field_loads l WHERE l.carried_in_from_load_id=p_load_id AND l.carried_in_gallons>0
+        UNION SELECT l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0)
+      SELECT 1 FROM down JOIN public.field_load_jobs lj ON lj.load_id=down.id JOIN public.jobs j ON j.id=lj.job_id
+       WHERE j.status IN ('completed','invoiced')) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_CARRY_FILED: A job that took carryover from this load is already closed. Adding to this load is not supported yet.';
+  END IF;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
   IF v_previous IS DISTINCT FROM p_expected_revision_id THEN
     RAISE EXCEPTION 'This load has changed since you opened it';
@@ -969,7 +980,7 @@ DECLARE
   v_segment_acres numeric; v_segment_total numeric := 0; v_application_record_field_id uuid;
   v_current_field uuid; v_current_date date; v_current_acres numeric;
   v_member_id uuid; v_member record; v_gauge jsonb; v_gauge_load public.field_loads%ROWTYPE;
-  v_exceeds boolean; v_lock_count integer; v_review_reset boolean;
+  v_exceeds boolean; v_lock_count integer; v_review_reset boolean; v_rate numeric;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before saving field work.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
@@ -1016,6 +1027,10 @@ BEGIN
     RAISE EXCEPTION 'FIELD_PASS_ACRES_INVALID: Applied acres must be zero or greater.';
   END IF;
   IF v_acres_left < 0 THEN RAISE EXCEPTION 'FIELD_PASS_ACRES_INVALID: Acres left must be zero or greater.'; END IF;
+  -- Sol r15 HIGH 3 (Mason "Fix both"): the pass records the rate it was sprayed at; omitted, it keeps its saved rate or
+  -- takes the job's, so a paper pass entered after a job-rate change can carry its own.
+  v_rate := public._field_work_parse_finite_numeric(NULLIF(p_pass->>'carrier_rate_gpa',''));
+  IF v_rate IS NOT NULL AND v_rate <= 0 THEN RAISE EXCEPTION 'FIELD_PASS_RATE_INVALID: Gallons per acre must be greater than zero.'; END IF;
   v_segments := COALESCE(p_pass->'segments','[]'::jsonb);
   -- An edit that omits segments would otherwise delete the pass's load attribution; require them explicitly.
   IF p_record_id IS NOT NULL AND NOT (p_pass ? 'segments') AND EXISTS(SELECT 1 FROM public.job_applied_record_segments s
@@ -1144,7 +1159,7 @@ BEGIN
       NULLIF(p_pass#>>'{end_weather,wind_direction}',''),public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,wind_mph}','')),
       public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,humidity_pct}','')),NULLIF(p_pass#>>'{end_weather,source}',''),
       public._field_work_parse_finite_numeric(NULLIF(p_pass->>'beginning_tach','')),public._field_work_parse_finite_numeric(NULLIF(p_pass->>'end_tach','')),
-      v_job.carrier_rate_gpa)
+      COALESCE(v_rate,v_job.carrier_rate_gpa))
     RETURNING id INTO v_record_id;
   ELSE
     v_record_id := p_record_id; -- v_current_* and v_added_under were read under the row lock above; never re-read here.
@@ -1153,6 +1168,7 @@ BEGIN
       OR v_current_acres IS DISTINCT FROM v_acres
       OR v_existing.applicator_id IS DISTINCT FROM NULLIF(p_pass->>'applicator_id','')::uuid
       OR v_existing.vehicle_id IS DISTINCT FROM NULLIF(p_pass->>'vehicle_id','')::uuid
+      OR (v_rate IS NOT NULL AND v_existing.carrier_rate_gpa IS DISTINCT FROM v_rate)
       OR COALESCE((SELECT jsonb_agg(jsonb_build_array(s.load_id,s.sprayed_revision_id,s.applied_acres) ORDER BY s.load_id,s.sprayed_revision_id,s.applied_acres)
            FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
           WHERE f.application_record_id=p_record_id),'[]'::jsonb)
@@ -1172,7 +1188,8 @@ BEGIN
       end_humidity_pct=public._field_work_parse_finite_numeric(NULLIF(p_pass#>>'{end_weather,humidity_pct}','')),end_weather_source=NULLIF(p_pass#>>'{end_weather,source}',''),
       beginning_tach=public._field_work_parse_finite_numeric(NULLIF(p_pass->>'beginning_tach','')),end_tach=public._field_work_parse_finite_numeric(NULLIF(p_pass->>'end_tach','')),
       entry_version=entry_version+1,
-      carrier_rate_gpa=COALESCE(carrier_rate_gpa,v_job.carrier_rate_gpa), -- a re-save fills a missing snapshot (Codex App P2)
+      -- A re-save fills a missing or zero snapshot (Codex App P2, Sol r15 MED); a sent rate replaces it.
+      carrier_rate_gpa=COALESCE(v_rate,NULLIF(carrier_rate_gpa,0),v_job.carrier_rate_gpa),
       review_decision=CASE WHEN v_review_reset THEN NULL ELSE review_decision END,
       review_by=CASE WHEN v_review_reset THEN NULL ELSE review_by END,
       review_at=CASE WHEN v_review_reset THEN NULL ELSE review_at END,
@@ -2146,7 +2163,7 @@ BEGIN
     'passes',COALESCE((SELECT jsonb_agg(jsonb_build_object('record_id',r.id,'applicator_id',r.applicator_id,'vehicle_id',r.vehicle_id,
       'application_date',r.application_date,'spray_date',COALESCE(r.spray_date,r.application_date),'start_at',r.start_at,'end_at',r.end_at,
       'entry_source',r.entry_source,'entry_version',r.entry_version,'review_decision',r.review_decision,'review_reason',r.review_reason,
-      'notes',r.notes,'created_by',r.created_by,'applied_acres',r.applied_acres,
+      'notes',r.notes,'created_by',r.created_by,'applied_acres',r.applied_acres,'carrier_rate_gpa',r.carrier_rate_gpa,
       -- Same shape save_field_work_pass takes, so an edit can send these back unchanged (it replaces them).
       'start_weather',jsonb_build_object('time',r.start_weather_time,'temp_f',r.start_temp_f,'wind_direction',r.start_wind_direction,
         'wind_mph',r.start_wind_mph,'humidity_pct',r.start_humidity_pct,'source',r.start_weather_source),

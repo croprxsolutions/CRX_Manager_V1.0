@@ -194,11 +194,11 @@ function setupUsersAndData() {
     INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
       ('${X.s4b}','FW22-001','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',228,1,'${USERS.admin}',2026),
       ('${X.duplicate}','FW22-002','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',100,1,'${USERS.admin}',2026),
-      ('${X.extras}','FW22-003','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.extras}','FW22-003','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,0.5,'${USERS.admin}',2026),
       ('${X.noteLink}','FW22-004','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
       ('${X.blockers}','FW22-005','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',20,1,'${USERS.admin}',2026),
       ('${X.clean}','FW22-006','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
-      ('${X.closure}','FW22-007','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',71,1,'${USERS.admin}',2026),
+      ('${X.closure}','FW22-007','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',71,0.1,'${USERS.admin}',2026),
       ('${X.unsprayed}','FW22-008','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026),
       ('${X.done}','FW22-009','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
       ('${X.gauge}','FW22-010','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
@@ -753,7 +753,8 @@ async function prove() {
     UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
     PERFORM ${savePass(X.clean, cleanPass.payload, 'fw22-resave-fill', cleanPass.result.record_id, `(SELECT entry_version FROM public.job_applied_records WHERE id='${cleanPass.result.record_id}')`)};
     v:=(SELECT carrier_rate_gpa::text FROM public.job_applied_records WHERE id='${cleanPass.result.record_id}');`);
-  // Codex App P2: a fresh input with no carrier rate and no recipe rate has no dose; close refuses instead of filing it blank (rolled back).
+  // Codex App P2 and Sol r13: a fresh input with no carrier rate and no recipe rate has no dose; close refuses with the
+  // measured-dose blocker instead of filing it blank (rolled back).
   const noDose = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
     UPDATE public.field_load_inputs SET rate_per_acre=NULL WHERE load_id='${X.loadClean}';
@@ -774,15 +775,15 @@ async function prove() {
   const carriedUnconverted = attempt(USERS.admin, `UPDATE public.field_load_inputs SET stock_amount=NULL,conversion_missing=true WHERE load_id='${X.loadExtras}';
     UPDATE public.field_loads SET carried_in_from_load_id='${X.loadExtras}',carried_in_gallons=5 WHERE id='${X.loadClean}';
     v:=public.close_field_job('${X.clean}'::uuid,'fw22-carried-unconverted')::text;`);
-  // Taha review HIGH 1: with no carrier rate, a second input line for the same product (another job sharing the load) does not
-  // double the recipe-rate fallback (rolled back).
+  // Taha review HIGH 1 and Sol r13 (Mason "Require a real dose"): with no carrier rate there is no recipe-rate guess, so a
+  // second input line for the same product (another job sharing the load) leaves the dose unknown, not doubled (rolled back).
   const sharedLineDose = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
-    v:=(SELECT round(sum((e->>'quantity')::numeric),6) FROM jsonb_array_elements(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)) e WHERE e->>'product_id'='${X.productX}')::text;
+    v:=(SELECT COALESCE(round(sum((e->>'quantity')::numeric),6)::text,'NULL') FROM jsonb_array_elements(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)) e WHERE e->>'product_id'='${X.productX}')::text;
     INSERT INTO public.field_load_inputs SELECT (jsonb_populate_record(i,jsonb_build_object('id',gen_random_uuid(),'originating_job_id','${X.extras}'))).*
       FROM public.field_load_inputs i WHERE i.load_id='${X.loadClean}' AND i.product_id='${X.productX}' LIMIT 1;
-    v:=v||':'||(SELECT round(sum((e->>'quantity')::numeric),6) FROM jsonb_array_elements(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)) e WHERE e->>'product_id'='${X.productX}')::text;`);
-  // Pre-approval review H1: the same product split across two vendors still files one recipe rate, not one per vendor (rolled back).
+    v:=v||':'||(SELECT COALESCE(round(sum((e->>'quantity')::numeric),6)::text,'NULL') FROM jsonb_array_elements(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)) e WHERE e->>'product_id'='${X.productX}')::text;`);
+  // Pre-approval review H1 and Sol r13: with no carrier rate, the same product split across two vendors has no guessed dose (rolled back).
   const sourceSplitDose = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
     v:=(SELECT COALESCE(round(sum((e->>'quantity')::numeric),6)::text,'NULL') FROM jsonb_array_elements(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)) e WHERE e->>'product_id'='${X.productX}');
@@ -860,16 +861,35 @@ async function prove() {
     PERFORM ${savePass(X.clean, { ...cleanPass.payload, vehicle_id: u('9f5') }, 'fw22-rig-mismatch', cleanPass.result.record_id, `(SELECT entry_version FROM public.job_applied_records WHERE id='${cleanPass.result.record_id}')`)};
     SET CONSTRAINTS ALL IMMEDIATE; v:='saved';`);
   assert.ok(rigMismatch.includes('FIELD_PASS_RIG_MISMATCH'), `rig_mismatch=${rigMismatch.slice(0, 300)}`);
-  // Sol r12 HIGH 3 (Mason "Block all 4 now"): a load shared with another job and no carrier rate blocks close (rolled back).
+  // Sol r12 HIGH 3 and r13 (Mason "Require a real dose"): a pass with no carrier rate blocks close, shared load or not (rolled back).
   const sharedNoRate = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
     INSERT INTO public.field_load_jobs(load_id,job_id) VALUES ('${X.loadClean}','${X.extras}') ON CONFLICT DO NOTHING;
     v:=(public.close_field_job('${X.clean}'::uuid,'fw22-shared-no-rate'))::text;`);
-  assert.ok(sharedNoRate.includes('FIELD_JOB_CLOSE_SHARED_NO_RATE'), `shared_no_rate=${sharedNoRate.slice(0, 300)}`);
+  assert.ok(sharedNoRate.includes('FIELD_JOB_CLOSE_MEASURED_DOSE_REQUIRED'), `shared_no_rate=${sharedNoRate.slice(0, 300)}`);
+  const ownNoRate = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
+    v:=(public.close_field_job('${X.clean}'::uuid,'fw22-own-no-rate'))::text;`);
+  assert.ok(ownNoRate.includes('FIELD_JOB_CLOSE_MEASURED_DOSE_REQUIRED'), `own_no_rate=${ownNoRate.slice(0, 300)}`);
+  // Sol r13 HIGH: a tank with no known gallons blocks close instead of guessing a recipe dose (rolled back).
+  const noTankGallons = attempt(USERS.admin, `UPDATE public.field_loads SET finished_gallons=0,carried_in_gallons=0 WHERE id='${X.loadClean}';
+    v:=(public.close_field_job('${X.clean}'::uuid,'fw22-no-tank-gallons'))::text;`);
+  assert.ok(noTankGallons.includes('FIELD_JOB_CLOSE_MEASURED_DOSE_REQUIRED'), `no_tank_gallons=${noTankGallons.slice(0, 300)}`);
   // Sol r12 HIGH 4 (Mason "Block all 4 now"): a leftover that, with the sprayed gallons, is more than the tank blocks close (rolled back).
   const leftoverTooLarge = attempt(USERS.admin, `UPDATE public.field_loads SET leftover_gallons=finished_gallons+carried_in_gallons WHERE id='${X.loadClean}';
     v:=(public.close_field_job('${X.clean}'::uuid,'fw22-leftover-too-large'))::text;`);
   assert.ok(leftoverTooLarge.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE'), `leftover_too_large=${leftoverTooLarge.slice(0, 300)}`);
+  // Sol r13 HIGH: a ran-dry tank whose passes sprayed more than it held blocks close (rolled back).
+  const ranDryOverdraw = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    UPDATE public.field_loads SET leftover_gallons=0 WHERE id='${X.loadClean}';
+    UPDATE public.job_applied_records SET carrier_rate_gpa=1000 WHERE id='${cleanPass.result.record_id}';
+    v:=(public.close_field_job('${X.clean}'::uuid,'fw22-ran-dry-overdraw'))::text;`);
+  assert.ok(ranDryOverdraw.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE'), `ran_dry_overdraw=${ranDryOverdraw.slice(0, 300)}`);
+  // Sol r13 HIGH: a tank this job carried from, whose leftover is more than it held, blocks close (rolled back).
+  const upstreamOverdraw = attempt(USERS.admin, `UPDATE public.field_loads SET carried_in_from_load_id='${X.loadExtras}',carried_in_gallons=5 WHERE id='${X.loadClean}';
+    UPDATE public.field_loads SET leftover_gallons=finished_gallons+carried_in_gallons+1 WHERE id='${X.loadExtras}';
+    v:=(public.close_field_job('${X.clean}'::uuid,'fw22-upstream-overdraw'))::text;`);
+  assert.ok(upstreamOverdraw.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE'), `upstream_overdraw=${upstreamOverdraw.slice(0, 300)}`);
   // Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, not the job's customer (rolled back).
   const extraPayerRecord = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_record_fields SET extra_field=true,extra_added_under_customer_id='${X.otherCustomer}'
@@ -903,13 +923,12 @@ async function prove() {
   const carrierEdit = unitRow(attempt(USERS.admin, `
     UPDATE public.jobs SET carrier_rate_gpa=2 WHERE id='${X.clean}';
     v:=(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)->0)::text;`));
-  // Codex App P2: a pass saved with no carrier rate keeps the recipe-rate fallback after the office fills in the job's rate (rolled back).
+  // Codex App P2 and Sol r13: a pass saved with no carrier rate stays undosed (no recipe guess) after the office fills in the job's rate (rolled back).
   const nullCarrier = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
     UPDATE public.jobs SET carrier_rate_gpa=2 WHERE id='${X.clean}';
-    v:=(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)->0->>'rate_per_acre')||'|'||
+    v:=COALESCE(public._field_work_pass_products('${cleanPass.result.record_id}'::uuid)->0->>'rate_per_acre','NULL')||'|'||
       (SELECT rate_per_acre::text FROM public.field_load_inputs WHERE load_id='${X.loadClean}' AND product_id='${X.productX}' LIMIT 1);`);
-  const nullCarrierParts = nullCarrier.startsWith('ok|') ? nullCarrier.slice(3).split('|').map(Number) : [];
   // Sol r7 HIGH 2: 5 gal carried in from a 10 gal tank holding 1 gal of X is filed too: 1 gal fresh + 0.5 gal carried
   // over (10+5)/1 = 15 acres, so a 10-acre pass files 0.6667 + 0.3333 = 1 gal of X (rolled back).
   const carriedSum = attempt(USERS.admin, `
@@ -940,8 +959,8 @@ async function prove() {
       && near(lbRate?.rate_per_acre, 0.1) && lbRate?.rate_unit === 'gal/ac' && near(lbRate?.quantity, 1)
       && keptEpa === 'ok|EPA-X:EPA-X'
       && near(carrierEdit?.rate_per_acre, 0.1) && near(carrierEdit?.quantity, 1)
-      && nullCarrierParts.length === 2 && near(nullCarrierParts[0], nullCarrierParts[1]) && !near(nullCarrierParts[0], 0.2)
-      && /^ok\|1(\.0+)?$/.test(resaveFill) && sourceSplitDose.startsWith('ok|') && ((p) => p[0] === p[1] && p[0] !== 'NULL' && p[2] === '2')(sourceSplitDose.slice(3).split(':')) && unconvertedFallback === 'ok|NULL' && sharedLineDose.startsWith('ok|') && new Set(sharedLineDose.slice(3).split(':')).size === 1 && ticketAfterClose.includes('BATCH_JOB_CLOSED') && lateRecipePrice === 'ok|true:load_add' && carriedPrice === 'ok|load_add' && carryChain.startsWith('ok|') && new Set(carryChain.slice(3).split(':')).size === 1 && ticketClose.includes('FIELD_JOB_CLOSE_TICKET_FILED') && mixedDose === 'ok|1:NULL' && filedTicketCancel === 'JOB_HAS_FILED_BLEND_TICKET|JOB_HAS_FILED_BLEND_TICKET' && carriedUnconverted.includes('FIELD_JOB_CLOSE_CARRIED_UNIT') && noDose.includes('FIELD_JOB_CLOSE_DOSE_REQUIRED') && carriedNoRate.includes('FIELD_JOB_CLOSE_CARRIER_RATE_REQUIRED') && carriedSum === 'ok|1.000000' && applicatorSnapshot === 'true'
+      && nullCarrier.startsWith('ok|NULL|')
+      && /^ok\|1(\.0+)?$/.test(resaveFill) && sourceSplitDose.startsWith('ok|NULL:NULL:') && unconvertedFallback === 'ok|NULL' && sharedLineDose === 'ok|NULL:NULL' && ticketAfterClose.includes('BATCH_JOB_CLOSED') && lateRecipePrice === 'ok|true:load_add' && carriedPrice === 'ok|load_add' && carryChain.startsWith('ok|') && new Set(carryChain.slice(3).split(':')).size === 1 && ticketClose.includes('FIELD_JOB_CLOSE_TICKET_FILED') && mixedDose === 'ok|1:NULL' && filedTicketCancel === 'JOB_HAS_FILED_BLEND_TICKET|JOB_HAS_FILED_BLEND_TICKET' && carriedUnconverted.includes('FIELD_JOB_CLOSE_CARRIED_UNIT') && noDose.includes('FIELD_JOB_CLOSE_MEASURED_DOSE_REQUIRED') && carriedNoRate.includes('FIELD_JOB_CLOSE_CARRIER_RATE_REQUIRED') && carriedSum === 'ok|1.000000' && applicatorSnapshot === 'true'
       && closedSpray?.crew_members?.some((crew) => crew.member_name === '[UNDO] Work Crew Member')
       && closedSpray?.weather_conditions?.start?.temperature_f === 68
       && proofAtClose.fields.some((f) => f.field_id === X.fieldClean && f.acres === 10)
@@ -1105,23 +1124,22 @@ async function prove() {
       && [jarInsert, jarfInsert, directCrew, directSegment, segmentUpdate].every((v) =>
         v.includes('FIELD_WORK_RPC_REQUIRED') || v.includes('permission denied for table')));
 
-  // 15. S35 office-entered dry load with no water and no-leftover disposition prints through legal data.
+  // 15. S35 office-entered dry load with no water and no-leftover disposition. Sol r13 (Mason "Require a real dose"): with no
+  // tank gallons there is no measured dose, so close refuses it until dry loads are supported.
   const dry = confirmLoad(X.oldPath, X.loadS35, { product: X.productDry, amount: 2, unit: 'oz', finished: 0, water: 0,
     line: u('f5'), leftover: 0, disposition: 'none' });
   const dryPass = createOnePass(X.oldPath, X.loadS35, u('f10'), 10, 'fw22-s35-pass');
   const dryClose = rpc(USERS.admin, `public.close_field_job('${X.oldPath}'::uuid,'fw22-s35-close')`, { commit: true });
-  const dryProduct = JSON.parse(scalar(`SELECT product_data::text FROM public.application_records WHERE source_id='${X.oldPath}'
-    AND source_type='job' AND job_applied_record_id='${dryPass.result?.record_id}';`))[0];
-  // Sol r7 HIGH 4: a dry input corrected to zero files nothing, not the 2 oz/ac recipe rate (rolled back).
+  const dryRecords = scalar(`SELECT count(*) FROM public.application_records WHERE source_id='${X.oldPath}' AND source_type='job';`);
+  // Sol r7 HIGH 4: a dry input corrected to zero computes no product, not the 2 oz/ac recipe rate (rolled back).
   const dryZero = attempt(USERS.admin, `UPDATE public.field_load_inputs SET input_amount=0,stock_amount=0 WHERE load_id='${X.loadS35}';
     v:=public._field_work_pass_products('${dryPass.result?.record_id}'::uuid)::text;`);
   caseResult(15, 'S35 dry product office load with leftover none',
-    'dry load accepted without water; none disposition; positive-acre pass links the exact revision; legal rate falls back to input rate 2 oz/acre and prints 20 oz for 10 acres; the same input corrected to zero files no product',
-    `dry=${dry}; pass=${dryPass.raw}; close=${dryClose}; revision=${revision(X.loadS35)}; product=${JSON.stringify(dryProduct)}; dry_zero=${dryZero}`,
-    dry.startsWith('ok|') && dryPass.raw.startsWith('ok|') && dryClose.startsWith('ok|')
+    'dry load accepted without water; none disposition; positive-acre pass links the exact revision; close refuses with no measured dose and files no legal row; the same input corrected to zero computes no product',
+    `dry=${dry}; pass=${dryPass.raw}; close=${dryClose}; revision=${revision(X.loadS35)}; records=${dryRecords}; dry_zero=${dryZero}`,
+    dry.startsWith('ok|') && dryPass.raw.startsWith('ok|') && dryClose.includes('FIELD_JOB_CLOSE_MEASURED_DOSE_REQUIRED')
       && scalar(`SELECT leftover_disposition FROM public.field_loads WHERE id='${X.loadS35}';`) === 'none'
-      && dryProduct?.product_name === '[UNDO] Work Dry Product'
-      && dryProduct.rate_per_acre === 2 && dryProduct.quantity === 20 && dryZero === 'ok|[]');
+      && dryRecords === '0' && dryZero === 'ok|[]');
 
   // 16. A job already on the batch path finishes after the feature switch is off.
   const flagLoad = confirmLoad(X.flagOff, X.loadFlagOff, { product: X.productX, amount: 1, finished: 10 });
@@ -1142,7 +1160,7 @@ async function prove() {
   const bookedUnsprayed = ok(rpc(USERS.admin,
     `public.create_job_from_quote_section('${X.quote}'::uuid,'${X.quoteUnsprayedSection}'::uuid,'${USERS.admin}'::uuid,'fw22-booked-unsprayed')`, { commit: true }),
     'unsprayed quote booking');
-  psql(`UPDATE public.jobs SET applicator_id='${FIELD_APP}',vehicle_id='${X.vehicle}' WHERE id IN ('${bookedSprayed.job_id}','${bookedUnsprayed.job_id}');
+  psql(`UPDATE public.jobs SET applicator_id='${FIELD_APP}',vehicle_id='${X.vehicle}',carrier_rate_gpa=1 WHERE id IN ('${bookedSprayed.job_id}','${bookedUnsprayed.job_id}');
     INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${bookedSprayed.job_id}','${X.fieldClean}',10,0);
     SELECT public._sync_job_holds('${bookedSprayed.job_id}'::uuid,'${USERS.admin}'::uuid);
     SELECT public._sync_job_holds('${bookedUnsprayed.job_id}'::uuid,'${USERS.admin}'::uuid);`);

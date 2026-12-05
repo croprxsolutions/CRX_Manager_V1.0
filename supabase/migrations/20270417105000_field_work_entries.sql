@@ -1489,35 +1489,42 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_load_has_add(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- Sol r12 HIGH 3 (Mason "Block all 4 now"): a load shared by two or more jobs whose pass dose would come from the
--- recipe-rate fallback (no carrier rate, or no tank gallons) cannot be split between the jobs yet.
-CREATE FUNCTION public._field_work_shared_fallback(p_job_id uuid)
+-- Sol r13 (Mason "Require a real dose"): close files a dose only from measured numbers. A positive-acre pass needs a
+-- carrier rate and every load it sprayed needs known tank gallons; the recipe-rate fallback is gone.
+CREATE FUNCTION public._field_work_dose_unmeasured(p_job_id uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   SELECT EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
     JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
     WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-      AND (COALESCE(r.carrier_rate_gpa,0)<=0 OR l.finished_gallons+l.carried_in_gallons<=0)
-      AND (SELECT count(*) FROM public.field_load_jobs lj WHERE lj.load_id=s.load_id)>1)
+      AND (COALESCE(r.carrier_rate_gpa,0)<=0 OR l.finished_gallons+l.carried_in_gallons<=0))
 $function$;
-REVOKE ALL ON FUNCTION public._field_work_shared_fallback(uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._field_work_dose_unmeasured(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- Sol r12 HIGH 4 (Mason "Block all 4 now"): a load this job sprayed whose recorded leftover plus the gallons its passes
--- sprayed (acres x carrier rate, every job on the load) is more than the tank held. Close would file the whole tank as
--- sprayed while the leftover also carries on; the full reconciliation is slice 2.5.
+-- Sol r12 HIGH 4 and r13 (Mason "Block all 4 now", "Require a real dose"): a tank this job sprayed, or any tank upstream
+-- of one in its carry chain, whose gallons sprayed by every active pass (acres x carrier rate) plus its recorded leftover
+-- is more than it held, ran dry included; or that has an active pass with no carrier rate, so its use is unknown.
+-- The full reconciliation is slice 2.5.
 CREATE FUNCTION public._field_work_load_overdrawn(p_job_id uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
-  SELECT EXISTS(SELECT 1 FROM public.field_loads l
-    WHERE l.id IN (SELECT s.load_id FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
-       WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0)
-      AND COALESCE(l.leftover_gallons,0)>0
-      AND COALESCE(l.leftover_gallons,0)+COALESCE((SELECT sum(s2.applied_acres*r2.carrier_rate_gpa)
-            FROM public.job_applied_record_segments s2 JOIN public.job_applied_record_fields f2 ON f2.id=s2.record_field_id
-            JOIN public.job_applied_records r2 ON r2.id=f2.application_record_id
-           WHERE s2.load_id=l.id AND r2.review_decision IS DISTINCT FROM 'removed' AND r2.carrier_rate_gpa>0),0)
-          > l.finished_gallons+l.carried_in_gallons)
+  WITH RECURSIVE tanks AS (
+    SELECT s.load_id AS id FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+     WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+    UNION
+    SELECT l.carried_in_from_load_id FROM public.field_loads l JOIN tanks t ON t.id=l.id
+     WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
+  ), used AS (
+    SELECT s2.load_id,bool_or(COALESCE(r2.carrier_rate_gpa,0)<=0) AS unrated,sum(s2.applied_acres*r2.carrier_rate_gpa) AS sprayed
+      FROM public.job_applied_record_segments s2 JOIN public.job_applied_record_fields f2 ON f2.id=s2.record_field_id
+      JOIN public.job_applied_records r2 ON r2.id=f2.application_record_id
+     WHERE s2.load_id IN (SELECT id FROM tanks) AND r2.review_decision IS DISTINCT FROM 'removed' AND s2.applied_acres>0
+     GROUP BY s2.load_id
+  )
+  SELECT EXISTS(SELECT 1 FROM public.field_loads l LEFT JOIN used u ON u.load_id=l.id
+    WHERE l.id IN (SELECT id FROM tanks)
+      AND (COALESCE(u.unrated,false) OR COALESCE(l.leftover_gallons,0)+COALESCE(u.sprayed,0) > l.finished_gallons+l.carried_in_gallons))
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_load_overdrawn(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -1534,13 +1541,9 @@ AS $function$
            -- The job's kept EPA number (job_product_epa, a kept NULL too) wins; catalog only for products without one.
            CASE WHEN k.job_id IS NULL THEN public._epa_norm(p.epa_registration) ELSE k.epa_registration END AS epa_registration,
            p.product_form::text AS product_form,l.id AS load_id,s.applied_acres,
-           -- Actual rate in input_unit per acre; the recipe fallback is in rate_unit, so convert it first. A unit that
-           -- cannot convert leaves the dose NULL (close refuses), never the bare number (pre-approval review H2).
-           COALESCE(i.input_amount /
-                  NULLIF((l.finished_gallons+l.carried_in_gallons)/NULLIF(pa.carrier_rate_gpa,0),0),
-             -- Sol r11 HIGH 2 (Mason "Block now"): a substitute's line keeps the replaced product's recipe rate, so it has no fallback.
-             CASE WHEN i.substitute_for IS NULL
-               THEN public._field_load_convert_to_stock(i.rate_per_acre,i.rate_unit,i.input_unit,p.product_form::text) END) AS input_rate,
+           -- Actual rate in input_unit per acre. Sol r13 (Mason "Require a real dose"): no recipe-rate fallback; with no
+           -- carrier rate or tank gallons the dose stays NULL and close refuses it.
+           i.input_amount/NULLIF((l.finished_gallons+l.carried_in_gallons)/NULLIF(pa.carrier_rate_gpa,0),0) AS input_rate,
            i.stock_amount
       FROM pass pa JOIN public.job_applied_record_fields f ON f.application_record_id=pa.id
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
@@ -1550,8 +1553,7 @@ AS $function$
       JOIN public.products p ON p.id=i.product_id
       LEFT JOIN public.job_product_epa k ON k.job_id=pa.job_id AND k.product_id=i.product_id
     UNION ALL
-    -- Sol r7: chemical carried in from the previous tank was sprayed too. Only when the load's acres are known;
-    -- the recipe-rate fallback already stands for the whole dose.
+    -- Sol r7: chemical carried in from the previous tank was sprayed too. Only when the load's acres are known.
     SELECT s.id,true,s.record_field_id,c.product_id,c.product_name,c.unit,c.rate_unit,
            c.source_vendor_id,c.source_vendor_name,c.customer_supplied,p.is_rup,
            CASE WHEN k.job_id IS NULL THEN public._epa_norm(p.epa_registration) ELSE k.epa_registration END,
@@ -1684,11 +1686,11 @@ BEGIN
           AND public._field_work_load_has_add(s.load_id)) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_MID_TANK_ADD: A pass sprayed a load that had product added mid-tank. Closing such a job is not supported yet.';
   END IF;
-  IF public._field_work_shared_fallback(p_job_id) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_SHARED_NO_RATE: A pass sprayed a load shared with another job but has no carrier rate. Set the job carrier rate and re-save the pass.';
+  IF public._field_work_dose_unmeasured(p_job_id) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_MEASURED_DOSE_REQUIRED: Every pass needs a carrier rate and every load it sprayed needs its tank gallons. Set the job carrier rate and re-save the pass, or correct the load.';
   END IF;
   IF public._field_work_load_overdrawn(p_job_id) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE: A load''s leftover plus the gallons its passes sprayed is more than the tank held. Correct the pass acres or the leftover.';
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE: A tank this job sprayed or carried from has more gallons sprayed plus leftover than it held, or a pass with no carrier rate. Correct the pass acres, rate or leftover.';
   END IF;
   -- Sol r8 HIGH 4 (Mason "Block close until filing undone"): a filed blend ticket is already a legal record for this job.
   IF EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
@@ -1997,10 +1999,10 @@ BEGIN
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
           AND public._field_work_load_has_add(s.load_id))
         THEN 'A pass sprayed a load that had product added mid-tank: closing such a job is not supported yet.' END),
-      (CASE WHEN public._field_work_shared_fallback(v_job.id)
-        THEN 'A pass sprayed a load shared with another job but has no carrier rate: set the job carrier rate and re-save the pass.' END),
+      (CASE WHEN public._field_work_dose_unmeasured(v_job.id)
+        THEN 'Every pass needs a carrier rate and every load it sprayed needs its tank gallons: set the job carrier rate and re-save the pass, or correct the load.' END),
       (CASE WHEN public._field_work_load_overdrawn(v_job.id)
-        THEN 'A load''s leftover plus the gallons its passes sprayed is more than the tank held: correct the pass acres or the leftover.' END),
+        THEN 'A tank this job sprayed or carried from has more gallons sprayed plus leftover than it held, or a pass with no carrier rate: correct the pass acres, rate or leftover.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
           WHERE ar.source_type='blend_ticket' AND bt.job_id=v_job.id)
         THEN 'The blend ticket is already filed as a spray record: undo that filing before closing.' END),

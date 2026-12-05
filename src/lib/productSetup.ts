@@ -293,6 +293,10 @@ export function matchReadProductSetup<Q extends ProductSetupFilterable<Q>>(
   for (const field of PRODUCT_DETAIL_IDENTITY_FIELDS) {
     if (field in payload) filtered = matchReadValue(filtered, field, read[field]);
   }
+  // MSRP is per inventory unit, so it saves only over the unit this page showed.
+  if ('msrp_cents' in payload && !('inventory_unit' in payload)) {
+    filtered = matchReadValue(filtered, 'inventory_unit', read.inventory_unit);
+  }
   if ('use_timings' in payload) {
     const timings = read.use_timings ?? [];
     filtered = filtered.contains('use_timings', timings).containedBy('use_timings', timings);

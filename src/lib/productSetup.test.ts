@@ -253,10 +253,10 @@ describe('Product Detail normalized diff and stale match', () => {
   it('saves an MSRP edit only over the MSRP this page loaded, null-safely', () => {
     let { q, calls } = recorder();
     matchReadProductSetup(q, { msrp_cents: 1500 }, { ...loaded, msrp_cents: 1250 } as Product);
-    expect(calls).toEqual([['eq', 'msrp_cents', 1250]]);
+    expect(calls).toEqual([['eq', 'msrp_cents', 1250], ['eq', 'inventory_unit', loaded.inventory_unit]]);
     ({ q, calls } = recorder());
-    matchReadProductSetup(q, { msrp_cents: 1500 }, { ...loaded, msrp_cents: null } as Product);
-    expect(calls).toEqual([['is', 'msrp_cents', null]]);
+    matchReadProductSetup(q, { msrp_cents: 1500 }, { ...loaded, msrp_cents: null, inventory_unit: null } as Product);
+    expect(calls).toEqual([['is', 'msrp_cents', null], ['is', 'inventory_unit', null]]);
   });
 
   it('does not match long notes or unbounded container size', () => {

@@ -93,11 +93,15 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   const dueSent = kind === 'owed' && due && due !== asOf ? due : null;
   // A send whose outcome is unknown may have saved: the form stays as sent (only Record again, or Cancel) until it closes.
   const [uncertain, setUncertain] = useState(false);
-  // Same kind, amount and date as one already recorded: saved only once the admin ticks "record a second one".
-  const [secondOk, setSecondOk] = useState(false);
+  // Same kind, amount and date as one already recorded: saved only once the admin ticks "record a second one". The tick
+  // belongs to the entry it was given for; changing the kind, amount or date takes it back.
   const identical = identicalEntries(existing, kind, amountCents, asOf);
+  const entryId = JSON.stringify([kind, amountCents, asOf, identical.length]);
+  const [secondOkFor, setSecondOkFor] = useState<string | null>(null);
+  const secondOk = secondOkFor === entryId;
+  const setSecondOk = (v: boolean) => setSecondOkFor(v ? entryId : null);
 
-  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); setUncertain(false); setSecondOk(false); };
+  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); setUncertain(false); setSecondOkFor(null); };
   // Closing after an unknown outcome reloads the financials, so a save that did land shows before anyone enters it again.
   const close = () => { if (saving) return; if (uncertain) onRecorded(); reset(); onClose(); };
 

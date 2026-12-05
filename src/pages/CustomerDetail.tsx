@@ -2329,7 +2329,7 @@ export default function CustomerDetail() {
               {/* Section A: AR Summary */}
               <Card>
                 <CardHeader title="AR" accent="Summary" action={isAdmin ? (
-                  <Button variant="secondary" size="sm" showChevron={false} onClick={() => setOpeningDialog(true)}>Opening balance…</Button>
+                  <Button variant="secondary" size="sm" showChevron={false} onClick={() => { opening.reload(); setOpeningDialog(true); }}>Opening balance…</Button>
                 ) : undefined} />
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-3">
                   <div>

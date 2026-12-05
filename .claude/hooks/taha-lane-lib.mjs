@@ -180,7 +180,17 @@ const TAHA_LANE_FUNCTIONS_RE = new RegExp("^_?(?:complete_delivery|start_and_com
   // guard_below_cost_job_transfer and job_transfer_below_cost_* stay Mason's field billing (Taha, 2026-12-01).
   "|below_cost|(?:begin|enforce|raise)_below_cost|guard_below_cost_approval" +
   ")(?=_|$)|^_?get_ar_|accounting_period|credit_memo", "i");
-const isLaneFunction = (name) => TAHA_LANE_FUNCTIONS_RE.test(name) || isLaneName(name);
+// The shared functions that write invoice lines and carry a field word, so isLaneName left them to Mason (Mason,
+// 2026-12-04: field billing is his, but these writers also bill chemicals and are Taha's; a branch re-emitting four
+// of them passed every check). Prefixes, so each one's _impl, _replay_impl and dated versions count too. The other
+// functions that INSERT INTO invoice_items already count by name (save_invoice, complete_delivery, create_quick_delivery…).
+export const TAHA_INVOICE_WRITERS = ["transfer_job_to_invoice", "create_invoice_from_blend_ticket", "save_field_app_invoice",
+  "save_field_app_split_invoice", "preview_field_app_invoice_split"];
+const INVOICE_WRITER_RE = new RegExp(`^_?(?:${TAHA_INVOICE_WRITERS.join("|")})(?=_|$)`, "i");
+const isLaneFunction = (name) => TAHA_LANE_FUNCTIONS_RE.test(name) || INVOICE_WRITER_RE.test(name) || isLaneName(name);
+/** The listed invoice writers this migration SQL creates, replaces, alters, drops or grants on, comments ignored (the commit-time warning). */
+export const tahaInvoiceWritersIn = (sql) =>
+  [...new Set(functionNames(withoutComments(String(sql ?? ""))).filter((n) => INVOICE_WRITER_RE.test(n)).map((n) => n.toLowerCase()))];
 
 // A migration is Taha's when its SQL writes to, locks or changes one of these tables, or creates,
 // replaces, alters or drops a function whose name is in his lane (Taha in Slack, 2026-11-23: #2331

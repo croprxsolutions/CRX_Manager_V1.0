@@ -10,10 +10,11 @@
  *   - Frontend passes a number where RPC expects a string
  *   - Missing required parameters
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, expectTypeOf, beforeAll } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import type { Database } from '../types/supabase';
 import { localCandidateMigrationPathsFromHistory } from '../../.claude/hooks/worktree-awareness-lib.mjs';
 import { readCombinedMigrationHistory } from '../../.claude/hooks/migration-records-lib.mjs';
 import { checkPendingMigrations, migrationSlug } from '../../.claude/hooks/migration-pending-lib.mjs';
@@ -207,12 +208,17 @@ interface DuplicateQuoteParams {
   p_performed_by: string;
 }
 
+// The real argument names (#3088): only target_user_id is required; every new_* field left out
+// stays unchanged, and p_expected_updated_at refuses a save from a form opened before a newer edit.
 interface AdminUpdateProfileParams {
-  p_user_id: string;
-  p_full_name: string;
-  p_phone: string | null;
-  p_role: 'admin' | 'sales_rep' | 'driver';
-  p_is_active: boolean;
+  target_user_id: string;
+  new_full_name?: string;
+  new_phone?: string;
+  new_role?: string;
+  new_is_active?: boolean;
+  new_denied_pages?: string[];
+  p_expected_updated_at?: string;
+  p_idempotency_key?: string;
 }
 
 interface DeletePurchaseOrderParams {
@@ -544,27 +550,34 @@ describe('RPC contract: duplicate_quote', () => {
 });
 
 describe('RPC contract: admin_update_profile', () => {
-  it('accepts valid params', () => {
-    const params = assertShape<AdminUpdateProfileParams>({
-      p_user_id: 'user-uuid',
-      p_full_name: 'New Name',
-      p_phone: '555-9999',
-      p_role: 'sales_rep',
-      p_is_active: true,
-    });
-    expect(params.p_role).toBe('sales_rep');
+  it('matches the generated database signature exactly (type check fails on drift)', () => {
+    expectTypeOf<AdminUpdateProfileParams>()
+      .toEqualTypeOf<Database['public']['Functions']['admin_update_profile']['Args']>();
   });
 
-  it('accepts all role values', () => {
-    for (const role of ['admin', 'sales_rep', 'driver'] as const) {
-      const params = assertShape<AdminUpdateProfileParams>({
-        p_user_id: 'user-uuid',
-        p_full_name: 'Test',
-        p_phone: null,
-        p_role: role,
-        p_is_active: true,
-      });
-      expect(params.p_role).toBe(role);
+  it('accepts a full edit with the version the form opened with', () => {
+    const params = assertShape<AdminUpdateProfileParams>({
+      target_user_id: 'user-uuid',
+      new_full_name: 'New Name',
+      new_phone: '555-9999',
+      new_role: 'sales_rep',
+      new_is_active: true,
+      p_expected_updated_at: '2026-12-01T15:00:00.000000+00:00',
+      p_idempotency_key: 'key-1',
+    });
+    expect(params.new_role).toBe('sales_rep');
+    expect(params.p_expected_updated_at).toBeTruthy();
+  });
+
+  it('accepts a change to one field only', () => {
+    const params = assertShape<AdminUpdateProfileParams>({ target_user_id: 'user-uuid', new_is_active: false });
+    expect(Object.keys(params)).toEqual(['target_user_id', 'new_is_active']);
+  });
+
+  it('accepts each role the Users screen offers', () => {
+    for (const role of ['admin', 'sales_rep', 'driver', 'applicator', 'office']) {
+      const params = assertShape<AdminUpdateProfileParams>({ target_user_id: 'user-uuid', new_role: role });
+      expect(params.new_role).toBe(role);
     }
   });
 });

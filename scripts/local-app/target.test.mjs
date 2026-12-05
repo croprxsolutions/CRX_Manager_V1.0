@@ -16,7 +16,7 @@ import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
   IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT,
   sameComposePath, assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity,
-  denyInsideCheckout,
+  denyInsideCheckout, fetchSafePort,
 } from './target.mjs';
 import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
 import { checkoutRevision, watchCheckout } from './checkout-revision.mjs';
@@ -88,9 +88,20 @@ describe('isolated sales profile', () => {
       console.log(JSON.stringify([target.APP_PORT, target.API_PORT, target.DB_PORT]));
     `], { encoding: 'utf8', env: { ...process.env, CRX_LOCAL_APP_PROFILE: 'screen-walk', CRX_LOCAL_APP_LANE: '9ce0ad20' } });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), [10081, 24080, 34080]);
+    assert.deepEqual(JSON.parse(result.stdout), [20080, 24080, 34080]);
     // Node refuses the original port before connecting, so this stays offline.
     await assert.rejects(fetch('http://127.0.0.1:10080/'), (error) => /bad port/.test(error.cause?.message ?? ''));
+  });
+  it('gives every lane its own ports, and moves only the lane that hit 10080', () => {
+    const seen = new Set();
+    for (let offset = 0; offset < 10000; offset += 1) {
+      for (const base of [10000, 24000, 34000]) {
+        const port = fetchSafePort(base + offset);
+        assert.equal(port, base + offset === 10080 ? 20080 : base + offset);
+        assert.ok(!seen.has(port), `port ${port} is shared by two lanes`);
+        seen.add(port);
+      }
+    }
   });
   it('refuses a walkthrough profile with no checkout identity', () => {
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', `import './scripts/local-app/target.mjs'`], {

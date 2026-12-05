@@ -1,5 +1,0 @@
-## 2026-12-05 — Wording-only guidance PRs get at most two review rounds
-
-**Decision (Mason, 2026-12-05):** Asked in the usage-review orchestrator session whether to cap reviews on wording-only PRs at two rounds, Mason answered, verbatim: "Yes, cap at 2".
-**Why:** A rule-writing PR on 2026-12-04 went eight Terra rounds over wording, and the soft "ask after 2-3 rounds" memory rule did not stop it.
-**What this forbids/implies:** See `.claude/commands/ship.md` Step 8, "Wording-only guidance". A PR whose whole branch diff changes only Markdown prose in agent guidance or docs (no hook, script, test, CI, config, app code, or command that is run) gets at most two Terra or Luna rounds. After that it opens: a confirmed BLOCKER or HIGH is always fixed, never deferred; leftover MED/LOW go in `## Follow-ups` with an issue; `## Proof` names the last reviewed commit and any wording changed after it. The `AGENTS.md` stop rule, reviews a gate requires, Sol, CI and Taha's Approve are unchanged. This decision unlocks no Sol round.

@@ -101,6 +101,7 @@ export default function TeamBoard() {
   const [attachmentRefresh, setAttachmentRefresh] = useState(0);
   const [viewTab, setViewTab] = useState<ViewTab>('board');
   const [isNoteDirty, setIsNoteDirty] = useState(false);
+  const [confirmDiscardNote, setConfirmDiscardNote] = useState(false);
   const modalInitialized = useRef(false);
   const newNoteIdRef = useRef<string | null>(null);
   const [retryingNotes, setRetryingNotes] = useState(false);
@@ -420,6 +421,19 @@ export default function TeamBoard() {
     setIsNoteDirty(false);
     newNoteIdRef.current = null;
     modalInitialized.current = false;
+  };
+
+  const closeNoteForm = () => {
+    setConfirmDiscardNote(false);
+    setModalOpen(false);
+    resetForm();
+  };
+
+  // Closing an edited form (Escape, outside click, the X or Cancel) asks first, so typed text is never dropped by accident.
+  const requestCloseNoteForm = () => {
+    if (saving) return;
+    if (isNoteDirty) setConfirmDiscardNote(true);
+    else closeNoteForm();
   };
 
   const openAddModal = (type: NoteType = 'note', assignee = '') => {
@@ -1374,10 +1388,10 @@ export default function TeamBoard() {
       {/* Create/Edit Modal */}
       <Modal
         open={modalOpen}
-        onClose={() => { setModalOpen(false); resetForm(); }}
+        onClose={requestCloseNoteForm}
         title={editingNote ? 'Edit' : 'Add'}
         accent={noteType === 'todo' ? 'Task' : 'Note'}
-        closeDisabled={saving}
+        closeDisabled={saving || confirmDiscardNote}
       >
         <fieldset disabled={saving} className="space-y-4">
           <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -1435,8 +1449,8 @@ export default function TeamBoard() {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-secondary mb-1">Link to Entity<HelpTip text="Link this note to an order, quote, delivery, or customer. The note will show up on that record's detail page too." className="ml-1" /></label>
-              <select
+              <label htmlFor="team-note-link-type" className="block text-sm font-medium text-secondary mb-1">Link to Entity<HelpTip text="Link this note to an order, quote, delivery, or customer. The note will show up on that record's detail page too." className="ml-1" /></label>
+              <select id="team-note-link-type"
                 value={linkedEntityType}
                 onChange={(e) => { setLinkedEntityType(e.target.value); setLinkedEntityId(''); }}
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
@@ -1464,7 +1478,7 @@ export default function TeamBoard() {
             )}
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" disabled={saving} onClick={() => { setModalOpen(false); resetForm(); }}>Cancel</Button>
+            <Button variant="secondary" disabled={saving} onClick={requestCloseNoteForm}>Cancel</Button>
             <Button onClick={handleSave} loading={saving} disabled={!title.trim()}>
               {editingNote ? 'Save Changes' : noteType === 'todo' ? 'Add Task' : 'Add Note'}
             </Button>
@@ -1590,6 +1604,17 @@ export default function TeamBoard() {
           </div>
         )}
       </Modal>
+
+      <ConfirmModal
+        open={confirmDiscardNote}
+        onClose={() => setConfirmDiscardNote(false)}
+        onConfirm={closeNoteForm}
+        title={editingNote ? 'Discard your edits?' : 'Discard this draft?'}
+        message="What you typed in this form is not saved."
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        variant="warning"
+      />
 
       <ConfirmModal
         open={deleteConfirmId !== null}

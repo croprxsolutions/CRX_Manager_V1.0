@@ -177,8 +177,11 @@ function mountJob(job = JOB) {
 
 async function saveJob() {
   const button = await screen.findByRole('button', { name: 'Save Changes' });
+  // On a busy CI runner the page can still be loading here: wait until Save is enabled, and give the
+  // save more than the default second to reach save_job (#3087).
+  await waitFor(() => expect(button).toBeEnabled(), { timeout: 5000 });
   fireEvent.click(button);
-  await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_job')).toBe(true));
+  await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_job')).toBe(true), { timeout: 5000 });
   return mockRpc.mock.calls.find(([name]) => name === 'save_job')?.[1] as {
     p_chemicals: Array<Record<string, unknown>>;
   };

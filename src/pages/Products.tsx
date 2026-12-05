@@ -25,6 +25,8 @@ import { logActivity } from '../lib/activityLogger';
 import { useRowSelection, createCheckboxColumn } from '../hooks/useRowSelection';
 import { exportToCSV, formatProductMoneyCSV } from '../lib/csvExport';
 import { formatUSD as fmt } from '../lib/money';
+import { formatMsrp } from '../lib/productMsrp';
+import { fetchAllRowsForIds } from '../lib/pagedRead';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { SkeletonTable } from '../components/ui/Skeleton';
 import HelpTip from '../components/ui/HelpTip';
@@ -91,6 +93,8 @@ import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { matchesProductSearch } from '../lib/productSearch';
 import { getProductParents, type ParentSearchIndex, type ProductParent } from '../lib/productParents';
 import { useLoad, type LoadState } from '../hooks/useLoad';
+
+const formatInternalMsrp = (value: unknown) => typeof value === 'number' ? formatMsrp(value) : '-';
 
 const INLINE_PRICING_FIELDS = new Set([
   'pricing_mode',
@@ -489,6 +493,7 @@ export default function Products() {
     const fmtMargin = (v: unknown) => v != null ? `${(Number(v) * 100).toFixed(1)}%` : '';
     const priceCols = [
       { key: 'current_cost', header: 'Cost', format: formatProductMoneyCSV },
+      { key: 'msrp_cents', header: 'MSRP', format: formatInternalMsrp, blankAsDash: true },
       { key: 'cost_updated_date', header: 'Cost As Of', format: formatCostAsOfCSV },
       { key: 'tier1_price', header: 'T1 Price', format: formatProductMoneyCSV },
       { key: 'tier1_margin', header: 'T1 Margin %', format: fmtMargin },
@@ -528,6 +533,7 @@ export default function Products() {
       ];
       const pricePdfCols: ReportPdfColumn[] = [
         { header: 'Cost', key: 'current_cost', align: 'right', format: (v) => v != null ? fmt(Number(v)) : '-' },
+        { header: 'MSRP', key: 'msrp_cents', align: 'right', format: formatInternalMsrp },
         { header: 'T1 Price', key: 'tier1_price', align: 'right', format: (v) => v != null ? fmt(Number(v)) : '-' },
         { header: 'T1 Margin', key: '_t1_margin_str', align: 'right', format: fmtMarginPdf },
         { header: 'T2 Price', key: 'tier2_price', align: 'right', format: (v) => v != null ? fmt(Number(v)) : '-' },
@@ -975,11 +981,21 @@ export default function Products() {
         performedBy: profile.id,
         idempotencyKey: exportPricingIdem.getKeyFor(exportIntent),
       });
+      const { data: msrpRows, error: msrpError } = await fetchAllRowsForIds(
+        pricingExport.rows.map((row) => row.product_id),
+        (ids, from, to) => supabase.from('products')
+          .select('id, msrp_cents', { count: 'exact' })
+          .in('id', ids)
+          .order('id')
+          .range(from, to),
+      );
+      if (msrpError) throw msrpError;
+      const msrpByProduct = new Map((msrpRows ?? []).map((row) => [row.id, row.msrp_cents]));
       const supplierEvidence = await getSupplierMarketEvidence(productIds);
       const blob = await generateProductPricingWorkbookWithSupplierEvidence(
         pricingExport,
         supplierEvidence,
-        { groupedParents: groupedParentNames },
+        { groupedParents: groupedParentNames, msrpByProduct },
       );
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');

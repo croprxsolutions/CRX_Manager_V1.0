@@ -12260,7 +12260,8 @@
       "return_policy",
       "packaging_variant",
       "is_full_tote_only",
-      "use_timings"
+      "use_timings",
+      "msrp_cents"
     ],
     "profile_public_directory": [
       "id",

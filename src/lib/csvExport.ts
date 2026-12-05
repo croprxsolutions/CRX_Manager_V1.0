@@ -23,7 +23,7 @@ export function formatCSVCell(value: unknown): string {
  */
 export function exportToCSV<T extends Record<string, unknown>>(
   data: T[],
-  columns: { key: string; header: string; format?: (value: unknown, row: T) => string }[],
+  columns: { key: string; header: string; format?: (value: unknown, row: T) => string; blankAsDash?: boolean }[],
   filename: string
 ) {
   if (data.length === 0) return;
@@ -36,6 +36,7 @@ export function exportToCSV<T extends Record<string, unknown>>(
     return columns
       .map((col) => {
         const value = row[col.key];
+        if (value == null && col.blankAsDash) return '"-"';
         if (col.format) {
           return quoteCsv(col.format(value, row));
         }

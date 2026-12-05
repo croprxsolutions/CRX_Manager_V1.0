@@ -408,6 +408,9 @@ ${setEpa(X, R_NEW)}`) }));
   assert.notEqual(again.status, 0);
   assert.match(again.output, /SALES_TO_CHECK_DASH_PREFLIGHT/);
   queueCases(1, 'after');
+  // The live smoke chain, against this database.
+  const smoke = probe(lf(path.join(ROOT, 'scripts', 'smoke', 'smoke-sales-to-check-dash.sql')));
+  assert.match(smoke.output, /SMOKE_PASS_ROLLBACK/, smoke.output);
   console.log('JOB_KEPT_NO_EPA_PROOF_PASS');
   console.log('SALES_TO_CHECK_DASH_PROOF_PASS');
 }

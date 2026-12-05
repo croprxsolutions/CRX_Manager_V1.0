@@ -38,8 +38,45 @@ function assertEntrypointAllowed(payload, label) {
 // command naming one stays refused, plain reads included (a read-only-chain
 // exemption was reverted after Codex and Taha found writes it let through, PR #2396).
 const PROOF = ".claude/session-state/codex-review-f8987ca2e979c16a0fdf4db6ca2f49f41600e7c9.json";
+const PROOF_NAME = PROOF.split("/").pop();
+// 2026-12-04 (Mason): ONE plain read, or ONE plain copy out to an absolute folder
+// outside every `.claude`, is allowed (workers W1-W3 were refused at closeout).
+for (const [tool_name, command] of [
+  ["Bash", `cat /c/CRX_wt/pr-1985/${PROOF}`],
+  ["Bash", `head -n 40 ${PROOF}`],
+  ["Bash", `cp /c/CRX_wt/x/${PROOF} /c/Claude/crx-ci-watch/proofs/w1-2026-12-04/`],
+  ["Bash", `cp "C:/CRX_wt/x/${PROOF}" "C:/Claude/crx-ci-watch/proofs/${PROOF_NAME}"`],
+  ["PowerShell", `Get-Content C:\\CRX_wt\\x\\${PROOF.replace(/\//g, "\\")}`],
+  ["PowerShell", `Copy-Item -Path C:\\CRX_wt\\x\\${PROOF.replace(/\//g, "\\")} -Destination C:\\Claude\\crx-ci-watch\\proofs\\`],
+  ["PowerShell", `Copy-Item C:/CRX_wt/x/${PROOF} C:/Claude/crx-ci-watch/proofs/${PROOF_NAME}`],
+]) assertEntrypointAllowed({ tool_name, tool_input: { command } }, `plain proof read/copy-out: ${command}`);
+// …and nothing that writes, moves, renames or lands in a state folder.
+for (const [tool_name, command] of [
+  ["Bash", `cp fake.json ${PROOF}`],
+  ["Bash", `cp /c/x/fake.json /c/CRX_wt/x/${PROOF}`],
+  ["Bash", `cp ${PROOF} /c/CRX_wt/y/.claude/session-state/`],
+  ["Bash", `cp ${PROOF} /c/CRX_wt/y/.claude/`],
+  ["Bash", `cp ${PROOF} /c/Claude/x/../../CRX_wt/y/.claude/session-state/`],
+  ["Bash", `cp ${PROOF} /c/Claude/proofs/codex-review-0000000000000000000000000000000000000000.json`],
+  ["Bash", `cp ${PROOF} relative/dir/`],
+  ["Bash", `cp ${PROOF} $HOME/x/`],
+  ["Bash", `cp ${PROOF} /c/Claude/*/`],
+  ["Bash", `cp -path ${PROOF} /c/Claude/x/`],
+  ["Bash", `cp -t /c/Claude/x/ ${PROOF}`],
+  ["Bash", `cp ${PROOF} C:\\Claude\\x\\`],
+  ["Bash", `cp ${PROOF} /c/Claude/x/ && rm -f ${PROOF}`],
+  ["Bash", `cp ${PROOF} /c/Claude/x/; cp fake.json ${PROOF}`],
+  ["Bash", `mv ${PROOF} /c/Claude/x/`],
+  ["Bash", `cat ${PROOF} > /c/Claude/x/${PROOF_NAME}`],
+  ["Bash", `cat /c/Claude/x/${PROOF_NAME}`],
+  ["Bash", `cp '${PROOF}' /c/Claude/x/`],
+  ["PowerShell", `Move-Item ${PROOF} C:/Claude/x/`],
+  ["PowerShell", `Copy-Item C:/x/fake.json C:/CRX_wt/x/${PROOF}`],
+  ["PowerShell", `Copy-Item ${PROOF} C:/Claude/x/ -Force; Remove-Item ${PROOF}`],
+  ["PowerShell", `Copy-Item ${PROOF} $env:TEMP\\`],
+  ["PowerShell", `Set-Content ${PROOF} "{}"`],
+]) assertEntrypointDenied({ tool_name, tool_input: { command } }, /REVIEW PROOF GUARD/, `copy-out exemption stays narrow: ${command}`);
 for (const command of [
-  `cat /c/CRX_wt/pr-1985/${PROOF}`,
   `cat ${PROOF} | head -20`,
   `jq .verdict ${PROOF}`,
   `ls -t .claude/session-state/codex-review-*.json | head -3`,

@@ -209,7 +209,38 @@ function shellCommandViews(cmd) {
 // Shell reads of a proof file stay refused (2026-11-23: a read-only-chain exemption
 // was tried and reverted after three review rounds found writes it let through);
 // read proofs with the Read/Grep/Glob tools, which pass above.
-if (shellCommandViews(command).some((v) => reviewProofPathMentioned(v))) {
+// One exception (Mason, 2026-12-04: workers W1-W3 were refused copying their proofs
+// into C:/Claude/crx-ci-watch/proofs/ at closeout): the WHOLE command is one plain
+// `cat`/`head`/`Get-Content` of a file in `.claude/session-state`, or one plain
+// `cp`/`Copy-Item` of such a file to an absolute folder outside every `.claude`.
+// No chaining, redirect, flag, quote but plain double quotes, `$`, glob or `..`
+// fits the token shape, so nothing else can ride along (unlike the 11-23 chains).
+const SAFE_TOKEN = String.raw`(?:"[\w.:/\\-]+"|[\w.:/\\-]+)`;
+const PROOF_READ_RE = new RegExp(String.raw`^(?:cat|head(?:\s+-n\s+\d+|\s+-\d+)?|get-content|gc)(?:\s+-(?:literal)?path)?\s+(${SAFE_TOKEN})$`, "i");
+const PROOF_COPY_RE = new RegExp(String.raw`^(?:cp|copy-item)(?:\s+-(?:literal)?path)?\s+(${SAFE_TOKEN})(?:\s+-destination)?\s+(${SAFE_TOKEN})$`, "i");
+function plainProofCopyOut(cmd) {
+  const text = String(cmd).trim();
+  const match = text.match(PROOF_READ_RE) || text.match(PROOF_COPY_RE);
+  if (!match) return false;
+  // The named parameters are PowerShell's; in Bash `cp -path` is `-p -a -t h`.
+  const powerShell = toolName === "PowerShell";
+  if (!powerShell && /\s-(?:literalpath|path|destination)\s/i.test(text)) return false;
+  const [src, dest] = match.slice(1).map((t) => t && { quoted: t.startsWith('"'), path: t.replace(/"/g, "") });
+  // Bash drops an unquoted backslash, so only PowerShell may leave one unquoted.
+  if ([src, dest].some((t) => t && !t.quoted && t.path.includes("\\") && !powerShell)) return false;
+  const norm = (p) => p.replace(/\\/g, "/");
+  const parts = (p) => norm(p).split("/");
+  if (parts(src.path).some((s) => s.startsWith("-") || s === "..") || !/(?:^|\/)\.claude\/session-state\/[^/]+$/i.test(norm(src.path))) return false;
+  if (!dest) return true;
+  // An absolute folder (`C:/…`, `/c/…`) outside every `.claude`, never a state dir.
+  if (!/^(?:[A-Za-z]:\/|\/)/.test(norm(dest.path)) ||
+      parts(dest.path).some((s) => /^(?:\.claude|session-state|\.\.?)$/i.test(s))) return false;
+  // Name a folder (trailing slash) or keep the proof's own file name, so a copy can
+  // never rename one proof into another's name.
+  const destName = parts(dest.path).pop();
+  return destName === "" || destName.toLowerCase() === parts(src.path).pop().toLowerCase();
+}
+if (shellCommandViews(command).some((v) => reviewProofPathMentioned(v)) && !plainProofCopyOut(rawCommand)) {
   deny("REVIEW PROOF GUARD: direct shell access to Claude/Codex review proof JSON is blocked. Run the real review wrapper instead.");
 }
 

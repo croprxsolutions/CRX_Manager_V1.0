@@ -329,7 +329,7 @@ describe('Team Board office workflow', () => {
       fireEvent.click(dialog.getByRole('button', { name: /save|update/i }));
     }
     function enterEntityLink(dialog: ReturnType<typeof within>, id: string) {
-      fireEvent.change(dialog.getAllByRole('combobox').at(-1)!, { target: { value: 'customer' } });
+      fireEvent.change(dialog.getByRole('combobox', { name: /Link to Entity/ }), { target: { value: 'customer' } });
       fireEvent.change(dialog.getByPlaceholderText('Paste entity UUID'), { target: { value: id } });
     }
 

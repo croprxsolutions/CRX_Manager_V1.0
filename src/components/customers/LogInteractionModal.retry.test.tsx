@@ -379,3 +379,26 @@ describe('LogInteractionModal retry-safe logging', () => {
     expect(screen.getByRole('button', { name: 'Log Call' })).toBeDisabled();
   });
 });
+
+// Audit 3 Dec on #2778 (Taha, 4 Dec): Office may log calls only, so its modal offers no other type.
+describe('LogInteractionModal for Office (callOnly)', () => {
+  beforeEach(() => {
+    lookupSpy.mockResolvedValue({ data: [], error: null });
+  });
+  afterEach(() => cleanup());
+
+  it('offers only Call', async () => {
+    render(<LogInteractionModal open {...baseProps} callOnly />);
+    await modalReady();
+    const typeGroup = screen.getByText('Type').closest('fieldset') as HTMLElement;
+    const labels = [...typeGroup.querySelectorAll('button')].map((b) => b.textContent?.trim().toLowerCase());
+    expect(labels).toEqual(['call']);
+  });
+
+  it('offers every type to the other roles', async () => {
+    render(<LogInteractionModal open {...baseProps} />);
+    await modalReady();
+    const typeGroup = screen.getByText('Type').closest('fieldset') as HTMLElement;
+    expect(typeGroup.querySelectorAll('button')).toHaveLength(6);
+  });
+});

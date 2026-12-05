@@ -7,7 +7,7 @@ import { useToast } from '../ui/Toast';
 import Button from '../ui/Button';
 import ConfirmModal from '../ui/ConfirmModal';
 import { Sentry } from '../../lib/sentry';
-import { activeInvoiceCoversDelivery, fetchActiveInvoiceCoveragePages, fetchDeliveryBillingRemainders, unbilledRemainderLabel, type DeliveryBillingRemainder } from '../../lib/deliveryInvoiceCoverage';
+import { activeInvoiceCoversDelivery, fetchActiveInvoiceCoveragePages, fetchAllReturnedDeliveryIds, fetchDeliveryBillingRemainders, unbilledRemainderLabel, type DeliveryBillingRemainder } from '../../lib/deliveryInvoiceCoverage';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useUnresolvedIntent, UNRESOLVED_INTENT_MESSAGE } from '../../hooks/useUnresolvedIntent';
 import { fetchSplitBillingOrderIds, SPLIT_BILLING_BLOCK_REASON } from '../../lib/deliverySplitBilling';
@@ -385,13 +385,15 @@ export default function IntegrityCleanupPanel() {
           // customer twice, so it is not listed. If that list cannot be read, hide
           // the section rather than risk showing those rows.
           // A4: a delivery an invoice bills only in part stays listed, with what is left to bill.
-          const [{ data: invoiceRows, error: coverageError }, externalBillingRes, remaindersRes] = await Promise.all([
+          // #2782: a delivery every unit of which was returned before any was billed has nothing left to bill.
+          const [{ data: invoiceRows, error: coverageError }, externalBillingRes, remaindersRes, allReturnedRes] = await Promise.all([
             fetchActiveInvoiceCoveragePages(orderIds),
             fetchBilledOutsideCrxDeliveryIds(),
             fetchDeliveryBillingRemainders(allCompleted.map((d) => d.id)),
+            fetchAllReturnedDeliveryIds(allCompleted.map((d) => d.id)),
           ]);
           if (isStale()) return;
-          const invoiceCoverageError = coverageError ?? externalBillingRes.error ?? remaindersRes.error;
+          const invoiceCoverageError = coverageError ?? externalBillingRes.error ?? remaindersRes.error ?? allReturnedRes.error;
           if (invoiceCoverageError) {
             Sentry.captureException(invoiceCoverageError);
             toast('error', 'Failed to verify invoice coverage. Unbilled delivery results are hidden; refresh to try again.');
@@ -400,7 +402,7 @@ export default function IntegrityCleanupPanel() {
             setSplitBillingOrderIds(new Set());
           } else {
             const invRows = invoiceRows || [];
-            const billedOutsideCrx = externalBillingRes.data ?? new Set<string>();
+            const billedOutsideCrx = new Set([...(externalBillingRes.data ?? []), ...(allReturnedRes.data ?? [])]);
             const remainders = remaindersRes.data ?? new Map<string, DeliveryBillingRemainder>();
             const covered = (d: { id: string; order_id: string }) => invRows.some((invoice) =>
               activeInvoiceCoversDelivery(invoice, d.id, d.order_id));

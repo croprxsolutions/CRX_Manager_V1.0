@@ -1632,8 +1632,17 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_job',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
-  PERFORM l.id FROM public.field_loads l JOIN public.field_load_jobs lj ON lj.load_id=l.id
-    WHERE lj.job_id=p_job_id ORDER BY l.id FOR UPDATE OF l;
+  -- Codex App P2 (after Sol r13): lock the job's loads and every tank upstream in their carry chains, in id order, so an
+  -- addition to a source tank (add_to_field_load locks that load) waits for this close instead of landing between the
+  -- mid-tank-add check and the carried-mix dose.
+  PERFORM l.id FROM public.field_loads l WHERE l.id IN (
+      WITH RECURSIVE chain AS (
+        SELECT lj.load_id AS id FROM public.field_load_jobs lj WHERE lj.job_id=p_job_id
+        UNION
+        SELECT up.carried_in_from_load_id FROM public.field_loads up JOIN chain c ON c.id=up.id
+         WHERE up.carried_in_from_load_id IS NOT NULL AND up.carried_in_gallons>0)
+      SELECT id FROM chain)
+    ORDER BY l.id FOR UPDATE;
   PERFORM pg_advisory_xact_lock(hashtext('next_application_record_number'));
   -- Every planned field needs a kept/active pass, unless an office closure accounts for all planned acres.
   IF EXISTS (

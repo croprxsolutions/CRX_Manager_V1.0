@@ -206,3 +206,4 @@ Its H1 and H2 were fixed in #3027 (marked above). These were logged with no code
 - **LOW, hard delete:** hard-deleting a batch job with reviews, closures or snapshots fails with a raw error.
 - **LOW, mixer reader:** `get_mixable_jobs` `acres_left` and `rig_last_load` are inaccurate (no caller yet).
 - **LOW, first-pass removal date:** if the first pass is removed, `field_price_captured_on` keeps its date.
+- **LOW (Taha delta review 2026-12-04), global status lock on every pass save:** `save_field_work_pass` and `set_field_job_done` always take advisory lock 73492009, even when the job status does not change, so pass saves queue behind receiving and load confirms. Take it only while the job is still `scheduled`, as the load-link trigger does. Slow, not wrong: no money or stock effect.

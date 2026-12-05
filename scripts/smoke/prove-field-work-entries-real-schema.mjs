@@ -39,7 +39,7 @@ const X = {
   oldPath: u('dc'), cancelPlain: u('dd'), cancelLoad: u('de'), cancelAcres: u('df'),
   raceSaveClose: u('d10'), raceCorrect: u('d11'), raceConfirm: u('d12'), raceLeftover: u('d13'),
   raceDone: u('d14'), raceCancel: u('d15'), raceSharedA: u('d16'), raceSharedB: u('d17'), raceLegacy: u('d18'), raceDelete: u('d21'), raceDeleteFirst: u('d22'),
-  retry: u('d19'), raceSaveClose2: u('d1b'), raceSaveClose3: u('d1e'), raceCarryA: u('d23'), raceCarryB: u('d24'),
+  retry: u('d19'), raceSaveClose2: u('d1b'), raceSaveClose3: u('d1e'), raceCarryA: u('d23'), raceCarryB: u('d24'), raceAddA: u('d25'), raceAddB: u('d26'),
   correction: u('d1c'), cascade: u('d1d'), legacyRollup: u('d20'),
   loadA: u('201'), loadB: u('202'), loadUnsprayed: u('203'), loadGauge: u('204'), loadCancel: u('205'),
   loadRaceCorrect: u('206'), loadRaceLeftover: u('207'), loadRaceDone: u('208'), loadRaceShared: u('209'),
@@ -47,7 +47,7 @@ const X = {
   loadBlocker: u('210'), loadClosure: u('211'), loadJobDone: u('212'), loadClean: u('213'), loadRain: u('214'),
   loadPaper: u('215'), loadS35: u('216'), loadRaceConfirm: u('217'), loadRaceCancel: u('218'),
   loadRaceLegacy: u('219'), loadRetry: u('21a'), loadLeftoverBlocker: u('21b'),
-  loadRaceSaveClose2: u('220'), loadRaceSaveClose3: u('221'), loadRaceCarryA: u('222'), loadRaceCarryB: u('223'),
+  loadRaceSaveClose2: u('220'), loadRaceSaveClose3: u('221'), loadRaceCarryA: u('222'), loadRaceCarryB: u('223'), loadRaceAddA: u('224'), loadRaceAddB: u('225'),
   loadBooking: u('21c'), loadBookingUnsprayed: u('21d'),
   loadCorrection: u('21e'), loadExtras: u('21f'),
   lineX: u('f1'), lineY: u('f2'), lineDup: u('f3'), linePrice: u('f4'), lineCorrection: u('f6'),
@@ -225,7 +225,9 @@ function setupUsersAndData() {
       ('${X.correction}','FW22-033','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
       ('${X.raceSaveClose3}','FW22-035','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
       ('${X.raceCarryA}','FW22-039','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
-      ('${X.raceCarryB}','FW22-040','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026);
+      ('${X.raceCarryB}','FW22-040','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceAddA}','FW22-041','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceAddB}','FW22-042','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026);
     INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
       ('${X.cascade}','FW22-034','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026);
     UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';
@@ -251,7 +253,8 @@ function setupUsersAndData() {
       ('${X.raceLegacy}','${X.fieldRace}',10,0),('${X.oldPath}','${u('f10')}',10,0),('${X.retry}','${u('f11')}',10,0),
       ('${X.leftoverBlocker}','${X.fieldLeftoverBlocker}',10,0),('${X.raceSaveClose2}','${X.fieldRace}',10,0),
       ('${X.correction}','${X.fieldCorrection}',10,0),('${X.cascade}','${X.fieldCascade}',1,0),
-      ('${X.raceSaveClose3}','${X.fieldRace}',10,0),('${X.raceCarryA}','${X.fieldRace}',10,0),('${X.raceCarryB}','${X.fieldRace}',10,0);
+      ('${X.raceSaveClose3}','${X.fieldRace}',10,0),('${X.raceCarryA}','${X.fieldRace}',10,0),('${X.raceCarryB}','${X.fieldRace}',10,0),
+      ('${X.raceAddA}','${X.fieldRace}',10,0),('${X.raceAddB}','${X.fieldRace}',10,0);
     INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,source_vendor_id,
         cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse) VALUES
       ('${X.lineX}','${X.s4b}','${X.productX}',1,'gal',0.25,'gal',false,NULL,500,4137,0,'${MAIN}'),
@@ -273,7 +276,7 @@ function setupUsersAndData() {
       ('${X.quote}','${X.quoteUnsprayedSection}','${X.productX}',0,23.45,5,5,'gal',10,0.5,'gal'),
       ('${X.quote}','${X.quoteDoneSection}','${X.productX}',0,23.45,5,5,'gal',10,0.5,'gal');
     SET LOCAL session_replication_role=origin;`);
-  const newBatchFixtures = [X.retry,X.leftoverBlocker,X.raceSaveClose2,X.correction,X.raceSaveClose3,X.cascade,X.raceCarryA,X.raceCarryB];
+  const newBatchFixtures = [X.retry,X.leftoverBlocker,X.raceSaveClose2,X.correction,X.raceSaveClose3,X.cascade,X.raceCarryA,X.raceCarryB,X.raceAddA,X.raceAddB];
   assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE stock_path='batch' AND id IN (${newBatchFixtures.map((x) => `'${x}'`).join(',')});`), String(newBatchFixtures.length));
   assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${u('ef')}';`), 'at_completion');
   assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${X.legacyRollup}';`), 'at_completion');
@@ -1267,6 +1270,32 @@ async function prove() {
       && !carryNotices.some((x) => x.includes('deadlock')) && carryNotices[0].startsWith('ok|')
       && carryNotices[1].includes('FIELD_LOAD_CARRY_FILED') && carryFinal === 'completed:1');
 
+  // Codex App P2 (after Sol r13): an addition to an upstream carry tank and the downstream job's close serialize; when the
+  // addition holds its locks first, the close waits for the source tank and then refuses FIELD_JOB_CLOSE_MID_TANK_ADD
+  // instead of filing a dose read before the addition committed.
+  const addA = confirmLoad(X.raceAddA, X.loadRaceAddA, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(addA.startsWith('ok|'), addA);
+  const addB = confirmLoad(X.raceAddB, X.loadRaceAddB, { product: X.productX, amount: 1, finished: 10 });
+  assert.ok(addB.startsWith('ok|'), addB);
+  scalar(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.field_loads SET carried_in_from_load_id='${X.loadRaceAddA}',carried_in_gallons=1 WHERE id='${X.loadRaceAddB}';
+    UPDATE public.field_loads SET carried_in_taken_by_load_id='${X.loadRaceAddB}' WHERE id='${X.loadRaceAddA}';
+    COMMIT; SELECT 1;`);
+  const addBPass = createOnePass(X.raceAddB, X.loadRaceAddB, X.fieldRace, 2, 'fw22-upstream-add-base');
+  assert.ok(addBPass.raw.startsWith('ok|'), addBPass.raw);
+  const upCloseExpr = `SELECT public.close_field_job('${X.raceAddB}'::uuid,'fw22-upstream-add-close') INTO r;`;
+  const upAddExpr = `SELECT public.add_to_field_load('${X.loadRaceAddA}'::uuid,'${revision(X.loadRaceAddA)}'::uuid,${q(JSON.stringify([c(X.productY, 1, 'gal', X.raceAddA)]))}::jsonb,'fw22-upstream-add') INTO r;`;
+  const upRace = await raceInOrder(upAddExpr, upCloseExpr, 'upstream-add-close');
+  const upNotices = raceNotices(upRace.results);
+  const upFinal = scalar(`SELECT (SELECT status FROM public.jobs WHERE id='${X.raceAddB}')||':'||(SELECT count(*) FROM public.application_records ar,
+      jsonb_array_elements(ar.product_data) e WHERE ar.source_id='${X.raceAddB}' AND ar.source_type='job' AND e->>'product_id'='${X.productY}');`);
+  caseResult('18k', 'upstream carry-tank addition races with the downstream close',
+    'the source-tank addition holds first; the close waits for the source tank lock, then refuses FIELD_JOB_CLOSE_MID_TANK_ADD; the job stays open and files nothing',
+    `held=${upRace.firstHeldLocks}; waited=${upRace.secondWaitedForLock}; notices=${upNotices}; final=${upFinal}`,
+    upRace.results.every((x) => x.code === 0) && upRace.firstHeldLocks && upRace.secondWaitedForLock
+      && !upNotices.some((x) => x.includes('deadlock')) && upNotices[0].startsWith('ok|')
+      && upNotices[1].includes('FIELD_JOB_CLOSE_MID_TANK_ADD') && upFinal === 'in_progress:0');
+
   // pass save vs correction: correction may win, then stale observed revision refuses; otherwise segment remains r1.
   const corrLoad = confirmLoad(X.raceCorrect, X.loadRaceCorrect, { product: X.productX, amount: 1, finished: 10 });
   assert.ok(corrLoad.startsWith('ok|'), corrLoad);
@@ -1366,7 +1395,7 @@ async function prove() {
     deleteRaceWhole);
 
   // Shared load race: one pass on X versus close Y locks both jobs in sorted order before load.
-  const sharedLoad = rpc(USERS.admin, `public.confirm_field_load('${X.loadRaceShared}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,0,'ran_dry',ARRAY['${X.raceSharedA}'::uuid,'${X.raceSharedB}'::uuid],${q(JSON.stringify([c(X.productX,1,'gal',X.raceSharedA)]))}::jsonb,'fw22-shared-load')`, { commit: true });
+  const sharedLoad = rpc(USERS.admin, `public.confirm_field_load('${X.loadRaceShared}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',20,0,0,'ran_dry',ARRAY['${X.raceSharedA}'::uuid,'${X.raceSharedB}'::uuid],${q(JSON.stringify([c(X.productX,1,'gal',X.raceSharedA)]))}::jsonb,'fw22-shared-load')`, { commit: true });
   assert.ok(sharedLoad.startsWith('ok|'), sharedLoad);
   const sharedPassY = createOnePass(X.raceSharedB, X.loadRaceShared, X.fieldClean, 10, 'fw22-shared-y-base');
   const sharedPassExpr = `SELECT public.save_field_work_pass('${X.raceSharedA}'::uuid,${q(JSON.stringify(passPayload({ field: X.fieldRace, acres: 1, segments: [saveSegment(X.loadRaceShared,1)] })))}::jsonb,NULL,NULL,NULL,'fw22-shared-pass-race') INTO r;`;

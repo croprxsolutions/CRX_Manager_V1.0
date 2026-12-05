@@ -778,6 +778,9 @@ async function prove() {
   const carriedUnconverted = attempt(USERS.admin, `UPDATE public.field_load_inputs SET stock_amount=NULL,conversion_missing=true WHERE load_id='${X.loadExtras}';
     UPDATE public.field_loads SET carried_in_from_load_id='${X.loadExtras}',carried_in_gallons=5 WHERE id='${X.loadClean}';
     v:=public.close_field_job('${X.clean}'::uuid,'fw22-carried-unconverted')::text;`);
+  // Astra r2 #3: a sprayed load's own input with no stock-unit conversion drew no stock, so close refuses (rolled back).
+  const freshUnconverted = attempt(USERS.admin, `UPDATE public.field_load_inputs SET stock_amount=NULL,conversion_missing=true WHERE load_id='${X.loadClean}';
+    v:=public.close_field_job('${X.clean}'::uuid,'fw22-fresh-unconverted')::text;`);
   // Taha review HIGH 1 and Sol r13 (Mason "Require a real dose"): with no carrier rate there is no recipe-rate guess, so a
   // second input line for the same product (another job sharing the load) leaves the dose unknown, not doubled (rolled back).
   const sharedLineDose = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
@@ -919,6 +922,13 @@ async function prove() {
     ${asUser(`SELECT ${bigPass} INTO r;`)} v:='saved';`);
   const filedTankSaveRefused = filedTankSave(true);
   const filedTankSaveControl = filedTankSave(false);
+  // Astra r2 #1: a pass with no carrier rate on that tank is refused too, as close would refuse it (rolled back).
+  const unratedPass = savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 1, segments: [saveSegment(X.loadCorrection, 1)] }), 'fw22-astra-unrated');
+  const filedTankUnrated = (link) => attempt(USERS.admin, `${link ? carryFromCorrection : ''}
+    UPDATE public.jobs SET carrier_rate_gpa=NULL WHERE id='${X.correction}';
+    ${asUser(`SELECT ${unratedPass} INTO r;`)} v:='saved';`);
+  const filedTankUnratedRefused = filedTankUnrated(true);
+  const filedTankUnratedControl = filedTankUnrated(false);
   const filedTankRestore = attempt(USERS.admin, `${carryFromCorrection}
     PERFORM set_config('crx.field_work_entry','${X.correction}',true);
     UPDATE public.job_applied_records SET carrier_rate_gpa=1000 WHERE id='${correctionPass.result.record_id}';
@@ -950,12 +960,13 @@ async function prove() {
     return Math.abs(Number(qty) - (unit === 'gal' ? 2 * q : 256 * q)) < 1e-3;
   };
   caseResult('9b', 'Astra r1 fixes: filed-tank overdraw, blank rig, one line per product, removed-note link, clear Job done',
-    'a save or restore that overdraws a tank a closed job took carry from is refused (the same save without the carry link succeeds); a segmented pass with no rig is refused; gal + fl oz of one product file as one line; linking a removed note is refused; clearing Job done leaves a scheduled job scheduled',
-    `filed_tank_save=${filedTankSaveRefused.slice(0, 160)}; filed_tank_control=${filedTankSaveControl.slice(0, 160)}; filed_tank_restore=${filedTankRestore.slice(0, 160)}; blank_rig=${blankRig.slice(0, 160)}; unit_split=${unitSplit}; link_removed=${linkRemoved.slice(0, 160)}; clear_done=${clearDoneScheduled}`,
+    'a save or restore that overdraws, or leaves unrated, a tank a closed job took carry from is refused (the same saves without the carry link succeed); a segmented pass with no rig is refused; gal + fl oz of one product file as one line; linking a removed note is refused; clearing Job done leaves a scheduled job scheduled; a sprayed load input that drew no stock blocks close',
+    `filed_tank_save=${filedTankSaveRefused.slice(0, 160)}; filed_tank_control=${filedTankSaveControl.slice(0, 160)}; filed_tank_unrated=${filedTankUnratedRefused.slice(0, 160)}; filed_tank_unrated_control=${filedTankUnratedControl.slice(0, 160)}; filed_tank_restore=${filedTankRestore.slice(0, 160)}; blank_rig=${blankRig.slice(0, 160)}; unit_split=${unitSplit}; link_removed=${linkRemoved.slice(0, 160)}; clear_done=${clearDoneScheduled}; fresh_unconverted=${freshUnconverted.slice(0, 160)}`,
     filedTankSaveRefused.includes('FIELD_LOAD_FILED_TANK_OVERDRAWN') && filedTankSaveControl === 'ok|saved'
+      && filedTankUnratedRefused.includes('FIELD_LOAD_FILED_TANK_OVERDRAWN') && filedTankUnratedControl === 'ok|saved'
       && filedTankRestore.includes('FIELD_LOAD_FILED_TANK_OVERDRAWN') && blankRig.includes('FIELD_PASS_RIG_MISMATCH')
       && unitParts.length === 2 && unitParts[1].startsWith('1:') && unitDoseSummed(unitParts) && linkRemoved.includes('FIELD_PASS_REMOVED')
-      && clearDoneScheduled === 'ok|scheduled');
+      && clearDoneScheduled === 'ok|scheduled' && freshUnconverted.includes('FIELD_JOB_CLOSE_STOCK_UNIT'));
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const closedSprayReader = ok(rpc(USERS.admin,

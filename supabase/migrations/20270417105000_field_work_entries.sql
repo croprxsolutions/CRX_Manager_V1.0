@@ -1136,7 +1136,7 @@ BEGIN
   -- Astra r1 #4: these loads are locked above, so a closed job's filing can no longer be outrun by this save.
   IF public._field_work_filed_tank_overdrawn(ARRAY(SELECT NULLIF(s->>'load_id','')::uuid FROM jsonb_array_elements(v_segments) s
       UNION SELECT NULLIF(p_load_finished->>'load_id','')::uuid WHERE p_load_finished IS NOT NULL)) THEN
-    RAISE EXCEPTION 'FIELD_LOAD_FILED_TANK_OVERDRAWN: A closed job already used this tank. This change would spray more from it than it held; correct the acres or leftover.';
+    RAISE EXCEPTION 'FIELD_LOAD_FILED_TANK_OVERDRAWN: A closed job already used this tank. This change would spray more from it than it held, or has no carrier rate; set the job rate, or correct the acres or leftover.';
   END IF;
   -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
   PERFORM pg_advisory_xact_lock(73492009);
@@ -1263,7 +1263,7 @@ BEGIN
     VALUES(p_record_id,p_decision,NULLIF(btrim(p_reason),''),v_actor);
   IF p_decision<>'removed' AND public._field_work_filed_tank_overdrawn(ARRAY(SELECT s.load_id FROM public.job_applied_record_fields f
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)) THEN
-    RAISE EXCEPTION 'FIELD_LOAD_FILED_TANK_OVERDRAWN: A closed job already used this tank. Restoring this pass would spray more from it than it held.';
+    RAISE EXCEPTION 'FIELD_LOAD_FILED_TANK_OVERDRAWN: A closed job already used this tank. Restoring this pass would spray more from it than it held, or it has no carrier rate.';
   END IF;
   PERFORM public.recompute_job_applied_acres(v_job_id);
   v_result:=jsonb_build_object('success',true,'job_id',v_job_id,'record_id',p_record_id,
@@ -1545,7 +1545,8 @@ $function$;
 REVOKE ALL ON FUNCTION public._field_work_load_overdrawn(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Astra r1 #4: one of these tanks, whose mix a closed job sprayed or carried on (down any chain), now has more
--- gallons sprayed (acres x carrier rate) plus leftover than it held. Callers lock the tanks first.
+-- gallons sprayed (acres x carrier rate) plus leftover than it held, or a pass with no carrier rate, so its use is
+-- unknown (the same test close applies). Callers lock the tanks first.
 CREATE FUNCTION public._field_work_filed_tank_overdrawn(p_load_ids uuid[])
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1557,15 +1558,14 @@ AS $function$
     SELECT DISTINCT d.root AS id FROM down d JOIN public.field_load_jobs lj ON lj.load_id=d.id
       JOIN public.jobs j ON j.id=lj.job_id WHERE j.status IN ('completed','invoiced')
   ), used AS (
-    SELECT s.load_id,sum(s.applied_acres*r.carrier_rate_gpa) AS sprayed
+    SELECT s.load_id,bool_or(COALESCE(r.carrier_rate_gpa,0)<=0) AS unrated,sum(s.applied_acres*r.carrier_rate_gpa) AS sprayed
       FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
       JOIN public.job_applied_records r ON r.id=f.application_record_id
      WHERE s.load_id IN (SELECT id FROM filed) AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0
-       AND r.carrier_rate_gpa>0
      GROUP BY s.load_id
   )
   SELECT EXISTS(SELECT 1 FROM public.field_loads l JOIN filed fi ON fi.id=l.id LEFT JOIN used u ON u.load_id=l.id
-    WHERE COALESCE(l.leftover_gallons,0)+COALESCE(u.sprayed,0) > l.finished_gallons+l.carried_in_gallons)
+    WHERE COALESCE(u.unrated,false) OR COALESCE(l.leftover_gallons,0)+COALESCE(u.sprayed,0) > l.finished_gallons+l.carried_in_gallons)
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_filed_tank_overdrawn(uuid[]) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -1737,6 +1737,14 @@ BEGIN
           AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
           AND public._field_work_carried_unconverted(l.carried_in_from_load_id)) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_CARRIED_UNIT: A pass sprayed carried-in mix holding a product with no stock-unit conversion. Correct that load first.';
+  END IF;
+  -- Astra r2 #3: a load input with no stock-unit conversion drew no stock (2.1); closing would release the job's hold
+  -- with that chemical still counted on hand, so close refuses until the load is corrected to a unit that converts.
+  IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+        WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+          AND public._field_work_carried_unconverted(s.load_id)) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_STOCK_UNIT: A load this job sprayed holds a product with no stock-unit conversion, so no stock was taken. Correct that load first.';
   END IF;
   IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
@@ -2052,6 +2060,11 @@ BEGIN
           AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
           AND public._field_work_carried_unconverted(l.carried_in_from_load_id))
         THEN 'Carried-in mix holds a product with no stock-unit conversion: correct that load first.' END),
+      (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+        WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+          AND public._field_work_carried_unconverted(s.load_id))
+        THEN 'A load holds a product with no stock-unit conversion, so no stock was taken: correct that load first.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0

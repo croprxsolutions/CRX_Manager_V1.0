@@ -225,3 +225,16 @@ Astra r1 review of PR #3027 (2026-12-04, e16812062): items checked against the c
 - **LOW, carrier rate not in the work reader:** `get_field_job_work` omits the pass carrier rate that drives the close checks.
 - **LOW, blank vs zero acres left:** `reported_acres_left` shows 0 when nobody answered.
 - **LOW, contract proof 15:** the contract still says a dry load closes; the prover already expects the measured-dose refusal.
+
+Astra r2 review of PR #3027 (2026-12-04, 0470c3224): items checked against the code and left for later. Fixed in this PR: a pass with no carrier rate on a tank a closed job used, and closing a job whose load input drew no stock (no stock-unit conversion; this makes the logged `fl. oz` item above block close instead of releasing the hold).
+- **MED, per-acre load units (worse than logged above):** a `gal/ac` input stored as a tank total also files a wrong legal dose, not only wrong stock. Refuse rate units in the 2.1 load-input writer before any mixer screen sends inputs.
+- **MED, close builds the product list three times:** a catalog edit committed between close's checks and its insert could file a NULL dose. Build once, check, and insert that value.
+- **MED, carry-only source stays correctable by any mixer:** `work_ever_linked_at` is stamped only on loads a segment names, so a tank used only through carry can be corrected by a non-admin while the downstream job is open (audited, and blocked once it closes).
+- **MED, planned field turned extra by an edit:** if a zero-acre planned pass's field leaves the plan and the pass is then edited with acres, the extra payer is not resolved, so it files under the job customer.
+- **MED, extra payer race:** crew extra eligibility and the chosen payer are read in separate statements without a lock on the split.
+- **MED, picker vs job shares:** the extra-field picker uses field split versions, while the proof gives `job_field_shares` precedence (Mason to confirm which rule wins).
+- **MED, edits keep no before-and-after:** a crew member can zero their own pass before close with no version history (Mason to decide whether edits need history).
+- **MED, gauge on another rig:** the optional gauge write is not checked against the pass rig.
+- **MED, unsprayed downstream counts as filed:** a downstream job ended unsprayed still triggers the filed-tank refusal wording.
+- **MED, other Astra r2 items:** a kept review survives a load or applicator change; a closure can exceed the field's remaining acres; a removed closed field still reduces mixer demand; service added after first spray has no frozen rate; the work reader shows catalog acres for unplanned extras; `latest_mix` shows only the job's fresh inputs; open and filed spray-record shapes differ; filed weather mixes start and end readings and drops sources; the legal row leaves `total_volume` blank; the legal record reads the current license and RUP flag at close.
+- **LOW:** the start time accepts non-ISO dates; closed jobs still show open-job close blockers.

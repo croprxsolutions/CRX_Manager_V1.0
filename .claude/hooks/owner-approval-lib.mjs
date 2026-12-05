@@ -690,7 +690,7 @@ export function hooklessSessionRefusal({ checkout, sessionId }) {
     `in ${path.join(checkout, ".claude", "session-state")}), so his reply HERE may not be heard.`,
     // 2026-12-04 (#3083): the Mason Desk and other-folder chats failed; a helper in the checkout worked first time.
     `Start a helper session for him: start_session with initiation "user_asked", cwd "${checkout}" and use_worktree: false,`,
-    "briefed to run this same command there, make the summary it prints, word for word, the whole last message of its turn,",
+    "briefed to run this same command there (adding --show-elsewhere if it prints this note there too), make the summary it prints, word for word, the whole last message of its turn,",
     "and wait for his reply there. Do not show it in the Mason Desk or a chat in another folder: the app adds a hint to",
     "messages there, so his reply is never a lone line, and that folder's hook may not record it. Never send Mason to a terminal for this.",
   ].join("\n");

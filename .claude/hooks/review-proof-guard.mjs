@@ -245,6 +245,8 @@ function plainProofCopyOut(cmd) {
 // The text can hide a link (Terra HIGH, 2026-12-04): the target file must not exist
 // yet (no overwrite, no hard or symbolic link already there), and the real folder
 // it lands in, links resolved, must sit outside every `.claude` and state folder.
+// A second process swapping the folder between this check and the copy is the
+// deliberate-hiding residual every command-text rule here has (see the honest scope).
 function freshCopyTarget(dest, appendName) {
   let p = dest;
   if (process.platform === "win32" && p.startsWith("/")) {

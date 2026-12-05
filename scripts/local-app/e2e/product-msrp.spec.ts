@@ -128,4 +128,16 @@ test('MSRP edits, history, internal exports and setup workbook round trip', asyn
   await page.reload();
   await expect(msrp).toHaveValue('');
   await page.screenshot({ path: test.info().outputPath('4-cleared.png'), fullPage: true });
+
+  // Another admin's MSRP change after this page loaded is not overwritten.
+  await page.evaluate(async (productId) => {
+    const { supabase } = await import(/* @vite-ignore */ '/src/lib/db.ts');
+    const { error } = await supabase.from('products').update({ msrp_cents: 999 }).eq('id', productId);
+    if (error) throw new Error(error.message);
+  }, id);
+  await msrp.fill('20');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(page.getByText(/changed after this page loaded/)).toBeVisible();
+  expect(await storedMsrp(page, id)).toBe(999);
+  await page.screenshot({ path: test.info().outputPath('5-stale-refused.png'), fullPage: true });
 });

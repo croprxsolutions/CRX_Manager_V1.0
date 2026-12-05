@@ -250,6 +250,15 @@ describe('Product Detail normalized diff and stale match', () => {
     ]);
   });
 
+  it('saves an MSRP edit only over the MSRP this page loaded, null-safely', () => {
+    let { q, calls } = recorder();
+    matchReadProductSetup(q, { msrp_cents: 1500 }, { ...loaded, msrp_cents: 1250 } as Product);
+    expect(calls).toEqual([['eq', 'msrp_cents', 1250]]);
+    ({ q, calls } = recorder());
+    matchReadProductSetup(q, { msrp_cents: 1500 }, { ...loaded, msrp_cents: null } as Product);
+    expect(calls).toEqual([['is', 'msrp_cents', null]]);
+  });
+
   it('does not match long notes or unbounded container size', () => {
     const { q, calls } = recorder();
     matchReadProductSetup(q, { notes: 'new note', container_size: 3 }, loaded);

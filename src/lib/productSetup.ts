@@ -266,7 +266,7 @@ type ProductSetupFilterable<Q> = IntervalFilterable<Q> & {
 
 const PRODUCT_DETAIL_IDENTITY_FIELDS = [
   'product_name', 'sku', 'manufacturer', 'category', 'vendor', 'container_type', 'unit_size',
-  'product_form', 'inventory_unit', 'container_unit', 'signal_word', 'is_rup',
+  'product_form', 'inventory_unit', 'container_unit', 'signal_word', 'is_rup', 'msrp_cents',
 ] as const satisfies ReadonlyArray<keyof Product>;
 
 function matchReadValue<Q extends IntervalFilterable<Q>>(query: Q, field: string, value: unknown): Q {

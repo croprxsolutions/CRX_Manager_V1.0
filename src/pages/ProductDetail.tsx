@@ -43,7 +43,8 @@ import { logActivity } from '../lib/activityLogger';
 import { sanitizeError, assertRpcResult, hasRpcCode, RpcErrorCodes, supabase, supabaseUntyped } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { BUSINESS_TIMEZONE, localToday } from '../lib/dateUtils';
-import { formatExactUSD } from '../lib/money';
+import { centsToDollarInput, formatExactUSD } from '../lib/money';
+import { MSRP_INPUT_ERROR, parseMsrpCents } from '../lib/productMsrp';
 import { costBasisSourceLabel, sourceLabel } from '../lib/sellPriceHistory';
 import { getProductPriceHistory } from '../lib/supplierPricing';
 import { lookupEpaRegistration } from '../lib/epaLookupClient';
@@ -533,14 +534,22 @@ export default function ProductDetail() {
 
   // Track dirty state for unsaved changes warning
   const [isDirty, setIsDirty] = useState(Boolean(duplicateSource));
+  const [msrpDraft, setMsrpDraft] = useState<string | null>(null);
+  const msrpInputRef = useRef<HTMLInputElement>(null);
+  const canEditMsrp = isAdmin && !isNew;
+  const msrpCents = canEditMsrp && msrpDraft !== null ? parseMsrpCents(msrpDraft) : undefined;
+  const msrpInvalid = canEditMsrp && msrpDraft !== null && msrpCents === undefined;
+  const msrpChanged = msrpInvalid || (msrpCents !== undefined && msrpCents !== (persistedProduct?.msrp_cents ?? null));
+  const hasUnsavedProductChanges = isDirty || msrpChanged;
   // The margin floor card saves on its own, so its unsaved edit is tracked apart from the form.
   const [marginFloorDirty, setMarginFloorDirty] = useState(false);
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
-  const blocker = useUnsavedChanges(isDirty || marginFloorDirty, skipUnsavedPromptRef);
+  const blocker = useUnsavedChanges(hasUnsavedProductChanges || marginFloorDirty, skipUnsavedPromptRef);
 
   const resetProductSetupDraft = (nextProduct: Product) => {
     setProduct(nextProduct);
+    setMsrpDraft(null);
     setNameRequired(false);
     setUnitRequired(false);
     setReiDraft(nextProduct.rei_hours == null ? '' : String(nextProduct.rei_hours));
@@ -661,6 +670,7 @@ export default function ProductDetail() {
       throw new Error('Reload this Product before saving details.');
     }
     const normalized = normalizedProductSetup(product, reiDraft, phiDraft, persistedProduct);
+    if (msrpChanged && msrpCents !== undefined) normalized.msrp_cents = msrpCents;
     const payload = nonpricingProductPayload(normalized, persistedProduct, parentOwned);
     return updateNonpricingProductDetails(payload, persistedProduct);
   };
@@ -671,7 +681,7 @@ export default function ProductDetail() {
       throw new Error('Reload this Product before making another change.');
     }
     if (!profile || !persistedProduct) throw new Error('Reload this Product before changing pricing.');
-    if (productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned)) {
+    if (msrpChanged || productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned)) {
       throw new Error('Save or discard the unsaved Product details before reviewing a pricing change.');
     }
     if (pricingMode !== 'margin_driven' && pricingMode !== 'price_driven') {
@@ -768,7 +778,7 @@ export default function ProductDetail() {
     if (costBasisWorkspace.product.pricing_version !== persistedProduct.pricing_version) {
       throw new Error('Product pricing changed while this cost-basis workspace loaded. Reload before selecting a cost basis.');
     }
-    if (isDirty || productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned)
+    if (hasUnsavedProductChanges || productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned)
         || pricingChanged(product, persistedProduct, pricingMoneyDrafts)) {
       throw new Error('Save or discard unsaved Product changes before selecting a cost basis.');
     }
@@ -836,6 +846,11 @@ export default function ProductDetail() {
       toast('error', 'Wait for this Product to finish loading before saving.');
       return;
     }
+    if (msrpInvalid) {
+      revealPhoneSection('information');
+      msrpInputRef.current?.focus();
+      return;
+    }
     for (const [field, label] of [
       ['tier1_price', 'Tier 1 price'],
       ['tier2_price', 'Tier 2 price'],
@@ -859,7 +874,8 @@ export default function ProductDetail() {
     }
 
     const hasPricingChanges = !isNew && pricingChanged(product, persistedProduct, pricingMoneyDrafts);
-    const hasProductDetailChanges = !isNew && productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned);
+    const hasProductDetailChanges = msrpChanged
+      || (!isNew && productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned));
     if (hasPricingChanges && hasProductDetailChanges) {
       toast('error', 'Fix and save the product details first, then change the price.');
       revealPhoneSection('information');
@@ -971,6 +987,10 @@ export default function ProductDetail() {
         return;
       }
       const productReloaded = await fetchProduct();
+      if (!productReloaded && msrpChanged && msrpCents !== undefined) {
+        setProduct((current) => ({ ...current, msrp_cents: msrpCents }));
+        setMsrpDraft(null);
+      }
       setPriceHistoryReloadToken((current) => current + 1);
       setIsDirty(false);
       toast(productReloaded ? 'success' : 'info', productReloaded
@@ -1495,7 +1515,7 @@ export default function ProductDetail() {
               cropOptions={cropOptions}
               rateUnitOptions={rateUnitOptionsForProduct(unitConversions, parent.product_form, product.inventory_unit).map((uc) => uc.unit)}
               // Its edit windows offer these pick lists, so they wait for them too.
-              busy={isDirty || reloadRequired || saving || !unitsReady || !categoriesReady || !timingsReady || !cropsReady}
+              busy={hasUnsavedProductChanges || reloadRequired || saving || !unitsReady || !categoriesReady || !timingsReady || !cropsReady}
               onStockChanged={() => setStockReload((n) => n + 1)}
               onChanged={() => {
                 setParentReload((current) => current + 1);
@@ -1511,7 +1531,7 @@ export default function ProductDetail() {
               productId={id!}
               isAdmin={isAdmin}
               profileId={profile.id}
-              busy={isDirty || reloadRequired || saving}
+              busy={hasUnsavedProductChanges || reloadRequired || saving}
               reloadKey={JSON.stringify([persistedProduct.updated_at, persistedProduct.product_form, persistedProduct.inventory_unit,
                 persistedProduct.container_size, persistedProduct.container_unit, persistedProduct.container_type, persistedProduct.unit_size,
                 parent?.id ?? null, parent?.parent_version ?? null, weightReviewReload])}
@@ -1527,7 +1547,7 @@ export default function ProductDetail() {
               weightReviewRevision={weightReviewReload}
               isAdmin={isAdmin}
               profileId={profile.id}
-              busy={isDirty || reloadRequired || saving}
+              busy={hasUnsavedProductChanges || reloadRequired || saving}
             />
           )}
           {!isNew && parent === null && (
@@ -2082,8 +2102,8 @@ export default function ProductDetail() {
                 <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-secondary" data-testid="product-rates-locked">
                   <span>Rates are locked. {rateLockSummary(rateLock)}</span>
                   {isAdmin && !isNew && persistedProduct && parent === null && (
-                    <Button size="sm" variant="secondary" onClick={() => setCorrectingRates(true)} disabled={isDirty || !unitsReady}
-                      title={isDirty ? 'Save or discard your other changes first' : undefined}>
+                    <Button size="sm" variant="secondary" onClick={() => setCorrectingRates(true)} disabled={hasUnsavedProductChanges || !unitsReady}
+                      title={hasUnsavedProductChanges ? 'Save or discard your other changes first' : undefined}>
                       Correct rates
                     </Button>
                   )}
@@ -2173,6 +2193,24 @@ export default function ProductDetail() {
               />
             </div>
 
+            {canEditMsrp && (
+              <div className="mt-4 max-w-xs">
+                <Input
+                  ref={msrpInputRef}
+                  id="product-msrp"
+                  name="msrp"
+                  label={`MSRP per ${product.inventory_unit || 'inventory unit'}`}
+                  inputMode="decimal"
+                  value={msrpDraft ?? (product.msrp_cents == null ? '' : centsToDollarInput(product.msrp_cents))}
+                  onChange={(e) => setMsrpDraft(e.target.value)}
+                  disabled={saving || productReading || reloadRequired}
+                  aria-invalid={msrpInvalid}
+                  aria-describedby={msrpInvalid ? 'product-msrp-error' : undefined}
+                />
+                {msrpInvalid && <p id="product-msrp-error" role="alert" className="mt-1 text-xs text-red-600">{MSRP_INPUT_ERROR}</p>}
+              </div>
+            )}
+
             {/* Quoting Notes */}
             <div className="border-t border-gray-100 pt-4 mt-4">
               <label htmlFor="quoting-notes" className="block text-sm font-medium text-secondary mb-1">Quoting Notes</label>
@@ -2205,7 +2243,7 @@ export default function ProductDetail() {
                 onVendorChanged={() => void reloadProduct()}
                 onVendorSaving={setVendorSaving}
                 // The margin floor card keeps its own draft across a product re-read, so it does not count here.
-                lockedReason={vendorLockReason(saving || productReading, isDirty
+                lockedReason={vendorLockReason(saving || productReading, hasUnsavedProductChanges
                   || productDetailsChanged(product, persistedProduct, reiDraft, phiDraft, parentOwned)
                   || pricingChanged(product, persistedProduct, pricingMoneyDrafts))}
               />

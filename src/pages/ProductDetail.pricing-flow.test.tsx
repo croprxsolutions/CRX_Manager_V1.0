@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MSRP_INPUT_ERROR } from '../lib/productMsrp';
 
 const {
   mockApplyPricing,
@@ -42,6 +43,7 @@ const product = {
   phi_days: null,
   product_form: 'liquid',
   current_cost: 50,
+  msrp_cents: 1234 as number | null,
   cost_updated_date: null,
   tier1_price: 62.5,
   tier1_margin: 0.2,
@@ -69,6 +71,7 @@ const product = {
 
 let routeProductId = product.id;
 let routeState: unknown = null;
+let detailRole = 'admin';
 
 let productLoadResults: Array<{ data: typeof product | null; error: unknown }> = [];
 let costHistoryLoadResult: { data: unknown[] | null; error: unknown } = { data: [], error: null };
@@ -219,7 +222,7 @@ vi.mock('../components/products/ProductPriceHistory', () => ({
 
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
-    role: 'admin',
+    role: detailRole,
     profile: { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', full_name: 'Test Admin' },
   }),
 }));
@@ -268,6 +271,7 @@ describe('ProductDetail governed pricing flow', () => {
     mockLoadRateLock.mockResolvedValue(ratesOpen);
     routeProductId = product.id;
     routeState = null;
+    detailRole = 'admin';
     productLoadResults = [];
     costHistoryLoadResult = { data: [], error: null };
     mockGetProductPriceHistory.mockResolvedValue({ product_id: product.id, points: [] });
@@ -384,6 +388,52 @@ describe('ProductDetail governed pricing flow', () => {
     // RT-4b: the database refuses direct rate writes, so a details save never sends a rate key.
     for (const key of ['rate_per_acre', 'rate_unit', 'suggested_rate']) expect(mockProductUpdate.mock.calls[0][0]).not.toHaveProperty(key);
     expect(mockProductEq).toHaveBeenCalledWith('pricing_version', product.pricing_version);
+  });
+
+  it.each([['73.05', 7305], ['', null]])('saves an MSRP draft of %j through details and reloads it', async (value, cents) => {
+    render(<ProductDetail />);
+    const msrp = await screen.findByLabelText('MSRP per gal');
+    expect(msrp).toHaveValue('12.34');
+    productLoadResults.push({ data: { ...product, msrp_cents: cents }, error: null });
+    fireEvent.change(msrp, { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mockProductUpdate).toHaveBeenCalledWith({ msrp_cents: cents, updated_at: expect.any(String) }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    expect(screen.getByLabelText('MSRP per gal')).toHaveValue(value);
+    expect(screen.queryByLabelText('Source')).not.toBeInTheDocument();
+    expect(mockPreviewPricing).not.toHaveBeenCalled();
+    expect(mockApplyPricing).not.toHaveBeenCalled();
+  });
+
+  it('omits an untouched MSRP from details saves and refreshes a concurrent MSRP change', async () => {
+    render(<ProductDetail />);
+    expect(await screen.findByLabelText('MSRP per gal')).toHaveValue('12.34');
+    productLoadResults.push({ data: { ...product, msrp_cents: 9900 }, error: null });
+    fireEvent.change(screen.getByLabelText('Quoting Notes'), { target: { value: 'Updated notes' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mockProductUpdate).toHaveBeenCalledWith({ quoting_notes: 'Updated notes', updated_at: expect.any(String) }));
+    await waitFor(() => expect(screen.getByLabelText('MSRP per gal')).toHaveValue('99.00'));
+  });
+
+  it('shows an inline error and refuses the ordinary save for an invalid MSRP', async () => {
+    render(<ProductDetail />);
+    const msrp = await screen.findByLabelText('MSRP per gal');
+    fireEvent.change(msrp, { target: { value: '12.345' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(screen.getByText(MSRP_INPUT_ERROR)).toBeInTheDocument();
+    expect(msrp).toHaveAccessibleDescription(MSRP_INPUT_ERROR);
+    expect(mockProductUpdate).not.toHaveBeenCalled();
+    expect(mockPreviewPricing).not.toHaveBeenCalled();
+  });
+
+  it('gives a sales rep no MSRP input', async () => {
+    detailRole = 'sales_rep';
+    render(<ProductDetail />);
+    await screen.findByLabelText('Quoting Notes');
+    expect(screen.queryByLabelText(/MSRP per/)).not.toBeInTheDocument();
   });
 
   it('labels a migration baseline as unverified current provenance when legacy cost history is empty', async () => {

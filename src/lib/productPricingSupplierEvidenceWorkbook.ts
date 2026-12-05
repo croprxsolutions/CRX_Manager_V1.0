@@ -1,9 +1,11 @@
 import type { Worksheet } from 'exceljs';
 import type { PricingWorkbookExport } from './productPricing';
 import {
+  addPricingMsrpColumn,
   generateProductPricingWorkbook,
   loadPricingWorkbook,
   parseLoadedPricingWorkbook,
+  PRICING_MSRP_HEADER,
   PRICING_WORKBOOK_HEADERS,
   PRICING_WORKBOOK_MIME,
   PRICING_WORKBOOK_SHEET,
@@ -85,14 +87,6 @@ function addMarketEvidenceColumns(
       cell.numFmt = '@';
     });
   });
-
-  worksheet.autoFilter = {
-    from: { row: 1, column: 1 },
-    to: {
-      row: Math.max(1, pricingExport.rows.length + 1),
-      column: PRICING_WORKBOOK_HEADERS.length + PRICING_MARKET_EVIDENCE_HEADERS.length,
-    },
-  };
 }
 
 function styleEvidenceSheet(worksheet: Worksheet, rowCount: number): void {
@@ -129,7 +123,7 @@ export async function generateProductPricingWorkbookWithSupplierEvidence(
   evidence: SupplierMarketEvidence[],
   options: PricingWorkbookOptions = {},
 ): Promise<Blob> {
-  const baseWorkbook = await generateProductPricingWorkbook(pricingExport, options);
+  const baseWorkbook = await generateProductPricingWorkbook(pricingExport, { groupedParents: options.groupedParents });
   const ExcelJS = await loadExcelJs();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await baseWorkbook.arrayBuffer());
@@ -138,6 +132,11 @@ export async function generateProductPricingWorkbookWithSupplierEvidence(
   const pricingSheet = workbook.getWorksheet(PRICING_WORKBOOK_SHEET);
   if (!pricingSheet) throw new Error(`Missing ${PRICING_WORKBOOK_SHEET} worksheet.`);
   addMarketEvidenceColumns(pricingSheet, pricingExport, evidenceByProduct);
+  if (options.msrpByProduct) addPricingMsrpColumn(pricingSheet, pricingExport.rows, options.msrpByProduct);
+  pricingSheet.autoFilter = {
+    from: { row: 1, column: 1 },
+    to: { row: Math.max(1, pricingExport.rows.length + 1), column: pricingSheet.getRow(1).cellCount },
+  };
   const sheet = workbook.addWorksheet(PRICING_SUPPLIER_EVIDENCE_SHEET);
   sheet.addRow([...EVIDENCE_HEADERS]);
   let rowCount = 0;
@@ -215,11 +214,12 @@ export async function parseProductPricingWorkbookWithSupplierEvidence(
   if (!worksheet) {
     throw new PricingWorkbookFormatError(`Missing required worksheet ${PRICING_WORKBOOK_SHEET}.`);
   }
-  const expectedHeaders = [...PRICING_WORKBOOK_HEADERS, ...PRICING_MARKET_EVIDENCE_HEADERS];
+  const expectedHeaders: string[] = [...PRICING_WORKBOOK_HEADERS, ...PRICING_MARKET_EVIDENCE_HEADERS];
   const actualHeaders = Array.from(
     { length: worksheet.getRow(1).cellCount },
     (_, index) => worksheet.getCell(1, index + 1).value,
   );
+  if (actualHeaders[expectedHeaders.length] === PRICING_MSRP_HEADER) expectedHeaders.push(PRICING_MSRP_HEADER);
   if (actualHeaders.length !== expectedHeaders.length
     || expectedHeaders.some((header, index) => actualHeaders[index] !== header)) {
     throw new PricingWorkbookFormatError(
@@ -227,5 +227,5 @@ export async function parseProductPricingWorkbookWithSupplierEvidence(
     );
   }
 
-  return parseLoadedPricingWorkbook(workbook, PRICING_MARKET_EVIDENCE_HEADERS.length);
+  return parseLoadedPricingWorkbook(workbook, expectedHeaders.length - PRICING_WORKBOOK_HEADERS.length);
 }

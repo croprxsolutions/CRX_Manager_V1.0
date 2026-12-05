@@ -2,6 +2,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,15 +43,29 @@ const PROOF = ".claude/session-state/codex-review-f8987ca2e979c16a0fdf4db6ca2f49
 const PROOF_NAME = PROOF.split("/").pop();
 // 2026-12-04 (Mason): ONE plain read, or ONE plain copy out to an absolute folder
 // outside every `.claude`, is allowed (workers W1-W3 were refused at closeout).
+// The copy target is checked on disk, so these use a fresh temporary folder.
+const OUT = mkdtempSync(path.join(os.tmpdir(), "crx-proof-out-")).replace(/\\/g, "/");
 for (const [tool_name, command] of [
   ["Bash", `cat /c/CRX_wt/pr-1985/${PROOF}`],
   ["Bash", `head -n 40 ${PROOF}`],
-  ["Bash", `cp /c/CRX_wt/x/${PROOF} /c/Claude/crx-ci-watch/proofs/w1-2026-12-04/`],
-  ["Bash", `cp "C:/CRX_wt/x/${PROOF}" "C:/Claude/crx-ci-watch/proofs/${PROOF_NAME}"`],
+  ["Bash", `cp /c/CRX_wt/x/${PROOF} ${OUT}/`],
+  ["Bash", `cp "C:/CRX_wt/x/${PROOF}" "${OUT}/new-folder/${PROOF_NAME}"`],
   ["PowerShell", `Get-Content C:\\CRX_wt\\x\\${PROOF.replace(/\//g, "\\")}`],
-  ["PowerShell", `Copy-Item -Path C:\\CRX_wt\\x\\${PROOF.replace(/\//g, "\\")} -Destination C:\\Claude\\crx-ci-watch\\proofs\\`],
-  ["PowerShell", `Copy-Item C:/CRX_wt/x/${PROOF} C:/Claude/crx-ci-watch/proofs/${PROOF_NAME}`],
+  ["PowerShell", `Copy-Item -Path C:\\CRX_wt\\x\\${PROOF.replace(/\//g, "\\")} -Destination ${OUT.replace(/\//g, "\\")}\\`],
+  ["PowerShell", `Copy-Item C:/CRX_wt/x/${PROOF} ${OUT}/${PROOF_NAME}`],
 ]) assertEntrypointAllowed({ tool_name, tool_input: { command } }, `plain proof read/copy-out: ${command}`);
+// Terra, 2026-12-04: no overwrite of an existing file (or a link already there), and
+// no folder that is a link into a state folder.
+writeFileSync(`${OUT}/${PROOF_NAME}`, "{}");
+mkdirSync(`${OUT}/repo/.claude/session-state`, { recursive: true });
+symlinkSync(`${OUT}/repo/.claude/session-state`, `${OUT}/innocent`, "junction");
+for (const command of [
+  `cp ${PROOF} ${OUT}/`,
+  `cp ${PROOF} ${OUT}/${PROOF_NAME}`,
+  `cp ${PROOF} ${OUT}/innocent/`,
+  `cp ${PROOF} ${OUT}/innocent/${PROOF_NAME}`,
+]) assertEntrypointDenied({ tool_name: "Bash", tool_input: { command } }, /REVIEW PROOF GUARD/, `copy-out never overwrites or follows a link into state: ${command}`);
+rmSync(OUT, { recursive: true, force: true });
 // …and nothing that writes, moves, renames or lands in a state folder.
 for (const [tool_name, command] of [
   ["Bash", `cp fake.json ${PROOF}`],

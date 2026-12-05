@@ -5,7 +5,7 @@
 // both agents. The wrappers write internally and never name the proof path in
 // their tool command, so legitimate proof creation still works.
 
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -238,7 +238,31 @@ function plainProofCopyOut(cmd) {
   // Name a folder (trailing slash) or keep the proof's own file name, so a copy can
   // never rename one proof into another's name.
   const destName = parts(dest.path).pop();
-  return destName === "" || destName.toLowerCase() === parts(src.path).pop().toLowerCase();
+  const srcName = parts(src.path).pop();
+  if (destName !== "" && destName.toLowerCase() !== srcName.toLowerCase()) return false;
+  return freshCopyTarget(norm(dest.path), destName === "" ? srcName : "");
+}
+// The text can hide a link (Terra HIGH, 2026-12-04): the target file must not exist
+// yet (no overwrite, no hard or symbolic link already there), and the real folder
+// it lands in, links resolved, must sit outside every `.claude` and state folder.
+function freshCopyTarget(dest, appendName) {
+  let p = dest;
+  if (process.platform === "win32" && p.startsWith("/")) {
+    const drive = p.match(/^\/([A-Za-z])(\/.*)?$/);  // Git Bash `/c/…`
+    if (!drive) return false;
+    p = `${drive[1]}:${drive[2] || "/"}`;
+  }
+  const file = appendName ? path.join(p, appendName) : p;
+  try { lstatSync(file); return false; } catch (error) { if (error?.code !== "ENOENT") return false; }
+  let dir = path.dirname(file);
+  for (;;) {
+    try { dir = realpathSync(dir); break; } catch (error) {
+      const up = path.dirname(dir);
+      if (error?.code !== "ENOENT" || up === dir) return false;
+      dir = up;
+    }
+  }
+  return !dir.replace(/\\/g, "/").split("/").some((s) => /^(?:\.claude|session-state)$/i.test(s));
 }
 if (shellCommandViews(command).some((v) => reviewProofPathMentioned(v)) && !plainProofCopyOut(rawCommand)) {
   deny("REVIEW PROOF GUARD: direct shell access to Claude/Codex review proof JSON is blocked. Run the real review wrapper instead.");

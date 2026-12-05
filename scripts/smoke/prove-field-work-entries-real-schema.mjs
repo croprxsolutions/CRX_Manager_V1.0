@@ -967,6 +967,80 @@ async function prove() {
       && filedTankRestore.includes('FIELD_LOAD_FILED_TANK_OVERDRAWN') && blankRig.includes('FIELD_PASS_RIG_MISMATCH')
       && unitParts.length === 2 && unitParts[1].startsWith('1:') && unitDoseSummed(unitParts) && linkRemoved.includes('FIELD_PASS_REMOVED')
       && clearDoneScheduled === 'ok|scheduled' && freshUnconverted.includes('FIELD_JOB_CLOSE_STOCK_UNIT'));
+
+  // Astra r2 fixes (all rolled back). #4: a per-acre unit on a load input is refused; a tank-total unit is accepted.
+  const unitCorrection = (unit) => attempt(USERS.admin, `v:=(public.correct_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,'astra2 unit',${q(JSON.stringify([c(X.productX, 3, unit, X.correction)]))}::jsonb,${q(`fw22-astra2-unit-${unit}`)}))::text;`);
+  const perAcreUnit = unitCorrection('gal/ac');
+  const perAcreControl = unitCorrection('gal');
+  // #10: a gauge on a load another rig carried is refused; the same gauge from the load's rig saves.
+  const gaugeRig = (rig) => attempt(USERS.admin, `INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${u('9f6')}','[UNDO] Gauge Rig','ground','active');
+    UPDATE public.field_loads SET leftover_recorded_revision_id=NULL,leftover_disposition=NULL,leftover_gallons=NULL WHERE id='${X.loadCorrection}';
+    ${asUser(`SELECT ${savePass(X.correction, { ...passPayload({ field: X.fieldCorrection, acres: 0 }), vehicle_id: rig }, 'fw22-astra2-gauge-rig', null, null,
+      { load_id: X.loadCorrection, observed_revision_id: revision(X.loadCorrection), leftover_gallons: 0, disposition: 'ran_dry' })} INTO r;`)} v:='saved';`);
+  const gaugeOtherRig = gaugeRig(u('9f6'));
+  const gaugeSameRig = gaugeRig(X.vehicle);
+  // #12: a zero-acre planned pass whose field leaves the plan, then edited with acres, files under the field's payer.
+  const plannedToExtra = attempt(USERS.admin, `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.correction}','${X.fieldExtraIneligible}',15,9);
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldExtraIneligible, acres: 0 }), 'fw22-astra2-planned-zero')} INTO r;`)}
+    u:=(r->>'record_id')::uuid;
+    DELETE FROM public.job_fields WHERE job_id='${X.correction}' AND field_id='${X.fieldExtraIneligible}';
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldExtraIneligible, acres: 1 }), 'fw22-astra2-planned-edit', '00000000-0000-0000-0000-000000000000', 1).replace("'00000000-0000-0000-0000-000000000000'::uuid", 'u')} INTO r;`)}
+    v:=(SELECT extra_field||':'||COALESCE(extra_added_under_customer_id::text,'none') FROM public.job_applied_record_fields WHERE application_record_id=u)
+      ||'|'||COALESCE(public._field_work_extra_payer('${X.correction}'::uuid,'${X.fieldExtraIneligible}'::uuid,'2026-11-20'::date)::text,'none');`);
+  // A kept review is cleared when the pass's applicator changes.
+  const correctionRec = correctionPass.result.record_id;
+  const correctionSprayed = scalar(`SELECT s.sprayed_revision_id::text FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id='${correctionRec}' LIMIT 1;`);
+  const keptReset = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET review_decision='kept',review_by='${USERS.admin}',review_at=now() WHERE id='${correctionRec}';
+    ${asUser(`SELECT ${savePass(X.correction, { ...passPayload({ field: X.fieldCorrection, acres: 2, segments: [saveSegment(X.loadCorrection, 2, correctionSprayed)] }), applicator_id: X.applicator2 },
+      'fw22-astra2-kept-reset', correctionRec, `(SELECT entry_version FROM public.job_applied_records WHERE id='${correctionRec}')`)} INTO r;`)}
+    v:=COALESCE((SELECT review_decision FROM public.job_applied_records WHERE id='${correctionRec}'),'cleared');`);
+  // #8: a tank used only through carry-over is marked as used by work when a pass sprays the tank it fed.
+  const upstreamStamp = attempt(USERS.admin, `UPDATE public.field_loads SET work_ever_linked_at=NULL WHERE id='${X.loadExtras}';
+    UPDATE public.field_loads SET carried_in_from_load_id='${X.loadExtras}',carried_in_gallons=1 WHERE id='${X.loadCorrection}';
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0.1, segments: [saveSegment(X.loadCorrection, 0.1)] }), 'fw22-astra2-upstream')} INTO r;`)}
+    v:=(SELECT (work_ever_linked_at IS NOT NULL)::text FROM public.field_loads WHERE id='${X.loadExtras}');`);
+  // Closed job Clean: its legal row carries the spray volume (acres x carrier rate) and both weather sources.
+  const filedVolume = scalar(`SELECT (ar.total_volume IS NOT NULL AND ar.total_volume=ar.total_acres*r.carrier_rate_gpa)::text||':'||COALESCE(ar.total_volume_unit,'none')
+    ||':'||(ar.weather_conditions->'start' ? 'source')::text FROM public.application_records ar JOIN public.job_applied_records r ON r.id=ar.job_applied_record_id
+    WHERE ar.job_applied_record_id='${cleanPass.result.record_id}';`);
+  // A closed job shows no open-job close blockers, even when a load would block an open one.
+  const closedBlockers = attempt(USERS.admin, `UPDATE public.field_loads SET leftover_recorded_revision_id=NULL WHERE id='${X.loadClean}';
+    ${asUser(`SELECT public.get_field_job_work('${X.clean}'::uuid) INTO r;`)} v:=jsonb_array_length(r->'close_blockers')::text;`);
+  // An unplanned extra shows no planned acres on the work reader.
+  const extraPlanned = extraCloseState.find((f) => f.field_id === X.fieldExtraEligible)?.planned_acres;
+  // A closure cannot exceed the field's planned acres less its sprayed acres.
+  const closureCap = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
+    ${asUser(`SELECT public.close_field_remaining_acres('${X.correction}'::uuid,'${X.fieldCorrection}'::uuid,
+      10,'astra2 cap','fw22-astra2-closure-cap') INTO r;`)} v:='closed';`); // 10 = the field's planned acres (fixture)
+  // The mixer screen ignores a closure on a field that is not planned on the job.
+  const mixerClosure = attempt(USERS.admin, `${asUser(`SELECT (SELECT acres_left FROM public.get_mixable_jobs() WHERE job_id='${X.correction}') INTO v;`)}
+    INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by) VALUES ('${X.correction}','${X.fieldExtraIneligible}',1,'astra2 unplanned','${USERS.admin}');
+    ${asUser(`SELECT v||'|'||(SELECT acres_left FROM public.get_mixable_jobs() WHERE job_id='${X.correction}') INTO v;`)}`);
+  // A service added after the first spray still gets its rate frozen.
+  const lateService = attempt(USERS.admin, `INSERT INTO public.application_services(id,name,default_rate_per_acre_cents) VALUES ('${u('9f7')}','[UNDO] Late Service',1300);
+    DELETE FROM public.field_job_service_rate_snapshots WHERE job_id='${X.correction}';
+    UPDATE public.jobs SET application_service_id='${u('9f7')}' WHERE id='${X.correction}';
+    PERFORM public._field_work_capture_prices('${X.correction}'::uuid,current_date,'first_spray');
+    v:=(SELECT field_price_captured_on IS NOT NULL FROM public.jobs WHERE id='${X.correction}')::text||':'||
+      COALESCE((SELECT rate_per_acre_cents||':'||captured_on FROM public.field_job_service_rate_snapshots WHERE job_id='${X.correction}'),'none')||':'||
+      (SELECT field_price_captured_on FROM public.jobs WHERE id='${X.correction}');`);
+  // LOW: a start time not in ISO form is refused (the old check let a US date through).
+  const usDate = attempt(USERS.admin, `${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0, at: '11/20/2026 09:00-06:00' }), 'fw22-astra2-us-date')} INTO r;`)} v:='saved';`);
+  const mixerParts = mixerClosure.startsWith('ok|') ? mixerClosure.slice(3).split('|') : [];
+  const lateParts = lateService.startsWith('ok|') ? lateService.slice(3).split(':') : [];
+  caseResult('9c', 'Astra r2 fixes: per-acre load units, gauge rig, planned-to-extra payer, kept review reset, carry-only tank stamp, filed volume and weather, closed blockers, extra planned acres, closure cap, mixer closures, late service rate, ISO start time',
+    'a gal/ac load input is refused and gal saves; a gauge from another rig is refused and from the load rig saves; a planned zero-acre pass moved off the plan files under the field payer; changing the applicator clears a kept review; the carry source tank is stamped as worked; the legal row has gallons = acres x rate and both weather sources; a closed job lists no close blockers; an unplanned extra shows 0 planned acres; closing all planned acres after 2 sprayed is refused; a closure on an unplanned field leaves mixer acres unchanged; a late service gets a frozen rate dated to the first spray; a US-format start time is refused',
+    `per_acre_unit=${perAcreUnit.slice(0, 160)}; per_acre_control=${perAcreControl.slice(0, 160)}; gauge_other_rig=${gaugeOtherRig.slice(0, 160)}; gauge_same_rig=${gaugeSameRig.slice(0, 160)}; planned_to_extra=${plannedToExtra.slice(0, 200)}; kept_reset=${keptReset.slice(0, 160)}; upstream_stamp=${upstreamStamp.slice(0, 160)}; filed_volume=${filedVolume}; closed_blockers=${closedBlockers.slice(0, 160)}; extra_planned=${extraPlanned}; closure_cap=${closureCap.slice(0, 160)}; mixer_closure=${mixerClosure.slice(0, 160)}; late_service=${lateService.slice(0, 200)}; us_date=${usDate.slice(0, 160)}`,
+    perAcreUnit.includes('FIELD_LOAD_INPUT_UNIT_TOTAL') && perAcreControl.startsWith('ok|')
+      && gaugeOtherRig.includes('FIELD_PASS_RIG_MISMATCH') && gaugeSameRig === 'ok|saved'
+      && /^ok\|true:([0-9a-f-]{36})\|\1$/.test(plannedToExtra) && !plannedToExtra.includes(`true:${X.customer}|`)
+      && keptReset === 'ok|cleared' && upstreamStamp === 'ok|true' && filedVolume === 'true:gal:true'
+      && closedBlockers === 'ok|0' && Number(extraPlanned) === 0 && closureCap.includes('FIELD_WORK_CLOSURE_TOO_LARGE')
+      && mixerParts.length === 2 && mixerParts[0] === mixerParts[1] && Number(mixerParts[0]) > 0
+      && lateParts[0] === 'true' && lateParts[1] === '1300' && lateParts[2] === lateParts[3]
+      && usDate.includes('FIELD_PASS_TIME_INVALID'));
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const closedSprayReader = ok(rpc(USERS.admin,
@@ -1098,6 +1172,16 @@ async function prove() {
       && acresDelete.status !== 0 && activeAcres.raw.startsWith('ok|')
       && endRain.startsWith('ok|') && rainLeftover.startsWith('ok|') && rainStatus === 'completed:true' && noRainRecords === '0'
       && stockBeforeRainEnd === stockUnchanged && legacyTransfer.includes('BATCH') && sprayedTransfer.includes('BATCH'));
+  // Astra r2: a downstream job ended unsprayed filed no doses, so it does not hold the tank it took carry from (rolled back).
+  const unsprayedCarry = (link) => attempt(USERS.admin, `${link ? `UPDATE public.field_loads SET carried_in_from_load_id='${X.loadCorrection}',carried_in_gallons=1 WHERE id='${X.loadRain}';` : ''}
+    UPDATE public.jobs SET carrier_rate_gpa=1000 WHERE id='${X.correction}';
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 2, segments: [saveSegment(X.loadCorrection, 2)] }), 'fw22-astra2-unsprayed-carry')} INTO r;`)} v:='saved';`);
+  const unsprayedLinked = unsprayedCarry(true);
+  const unsprayedControl = unsprayedCarry(false);
+  caseResult('11b', 'a job ended unsprayed does not hold the tank it took carry from',
+    'with the rained-out job taking carry from the correction tank, an overdrawing pass on that tank still saves (as it does without the link)',
+    `unsprayed_linked=${unsprayedLinked.slice(0, 200)}; control=${unsprayedControl.slice(0, 200)}`,
+    unsprayedLinked === 'ok|saved' && unsprayedControl === 'ok|saved');
 
   // 12. Ready marker is not a status, a real booking hold remains held, and office can clear it.
   const doneBooking = ok(rpc(USERS.admin,

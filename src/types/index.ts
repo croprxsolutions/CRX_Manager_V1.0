@@ -4705,6 +4705,9 @@ export interface FieldSprayRecord {
   vehicle_id: string | null;
   total_acres?: number;
   acres?: number;
+  /** Gallons sprayed: acres x the pass carrier rate. */
+  total_volume?: number | null;
+  total_volume_unit?: string | null;
   product_data: Json;
   weather_conditions: Json | null;
   crew_members: FieldWorkCrewMemberSnapshot[] | null;

@@ -155,7 +155,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
       setup_fingerprint: 'fp', changes, display: [{ field: 'msrp_cents', before, after }] }], stale: [], invalid: [] });
     await upload(await setupMembershipHash([SIZE], [parent]), []);
 
-    expect(screen.getByRole('cell', { name: 'MSRP' })).toBeInTheDocument();
+    expect(await screen.findByRole('cell', { name: 'MSRP' })).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: before })).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: after })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Setup tab' }));

@@ -1461,6 +1461,23 @@ async function prove() {
       && !upNotices.some((x) => x.includes('deadlock')) && upNotices[0].startsWith('ok|')
       && upNotices[1].includes('FIELD_JOB_CLOSE_MID_TANK_ADD') && upFinal === 'in_progress:0');
 
+  // Codex App P2 (after Sol r15): a pass save that marks the rig's latest tank 'carried' and the rig's next load confirm
+  // serialize on the rig lock, so the confirm waits and then takes the carry instead of missing it.
+  psql(`UPDATE public.field_loads SET leftover_recorded_revision_id=NULL,leftover_disposition=NULL,leftover_gallons=NULL WHERE id='${X.loadRaceAddB}';`);
+  const gaugeRaceLatest = scalar(`SELECT id::text FROM public.field_loads WHERE vehicle_id='${X.vehicle}' ORDER BY confirmed_at DESC,id DESC LIMIT 1;`);
+  const gaugeSaveExpr = `SELECT ${savePass(X.raceAddB, passPayload({ field: X.fieldRace, acres: 1, segments: [saveSegment(X.loadRaceAddB, 1)] }), 'fw22-gauge-carry-race', null, null,
+    { load_id: X.loadRaceAddB, observed_revision_id: revision(X.loadRaceAddB), leftover_gallons: 2, disposition: 'carried' })} INTO r;`;
+  const nextConfirmExpr = `SELECT public.confirm_field_load('${u('226')}'::uuid,'${X.vehicle}'::uuid,'[UNDO] Applicator',10,0,0,'ran_dry',ARRAY['${X.raceAddA}'::uuid],${q(JSON.stringify([c(X.productX, 1, 'gal', X.raceAddA)]))}::jsonb,'fw22-gauge-next-confirm') INTO r;`;
+  const gaugeRace = await raceInOrder(gaugeSaveExpr, nextConfirmExpr, 'gauge-carry-confirm');
+  const gaugeNotices = raceNotices(gaugeRace.results);
+  const gaugeFinal = scalar(`SELECT COALESCE(carried_in_from_load_id::text,'none')||':'||carried_in_gallons FROM public.field_loads WHERE id='${u('226')}';`);
+  caseResult('18l', 'a carried gauge in a pass save races with the rig\'s next load confirm',
+    'the pass save holds the rig lock first; the next-load confirm waits for it, then takes 2 gal carried from that tank',
+    `latest_before=${gaugeRaceLatest === X.loadRaceAddB}; held=${gaugeRace.firstHeldLocks}; waited=${gaugeRace.secondWaitedForLock}; notices=${gaugeNotices}; final=${gaugeFinal}`,
+    gaugeRaceLatest === X.loadRaceAddB && gaugeRace.results.every((x) => x.code === 0) && gaugeRace.firstHeldLocks && gaugeRace.secondWaitedForLock
+      && !gaugeNotices.some((x) => x.includes('deadlock')) && gaugeNotices[0].startsWith('ok|') && gaugeNotices[1].startsWith('ok|')
+      && /^[0-9a-f-]{36}:2(\.0+)?$/.test(gaugeFinal) && gaugeFinal.startsWith(X.loadRaceAddB));
+
   // pass save vs correction: correction may win, then stale observed revision refuses; otherwise segment remains r1.
   const corrLoad = confirmLoad(X.raceCorrect, X.loadRaceCorrect, { product: X.productX, amount: 1, finished: 10 });
   assert.ok(corrLoad.startsWith('ok|'), corrLoad);

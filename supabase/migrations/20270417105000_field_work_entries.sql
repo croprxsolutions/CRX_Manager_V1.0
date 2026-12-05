@@ -3,6 +3,7 @@
 -- ROLLBACK: stop creating batch-path jobs by leaving field_batch_stock_enabled off. Existing batch
 -- jobs must finish through these RPCs; removing this migration would lose the only safe close path.
 -- No legacy rows are backfilled. New columns stay nullable where legacy records have no equivalent.
+-- actor-binding-check: exempt (p_actor only on the re-emitted private helper _field_load_create_revision, revoked from every API role; its public callers bind auth.uid())
 
 SET LOCAL lock_timeout = '5s';
 
@@ -1051,6 +1052,12 @@ BEGIN
     RETURN v_replay->'result';
   END IF;
 
+  -- Codex App P2: a gauge takes the gauge load's rig lock first, like record_field_load_leftover and confirm_field_load
+  -- (rig, then jobs, then loads), so a 'carried' gauge and the rig's next load confirm serialize.
+  IF p_load_finished IS NOT NULL THEN
+    PERFORM 1 FROM public.vehicles v WHERE v.id=(SELECT l.vehicle_id FROM public.field_loads l
+      WHERE l.id=NULLIF(p_load_finished->>'load_id','')::uuid) FOR NO KEY UPDATE;
+  END IF;
   -- Lock every job affected by this pass or by a shared segment/gauge load, then all loads by id.
   PERFORM j.id FROM public.jobs j WHERE j.id = p_job_id OR j.id IN (
     SELECT lj.job_id FROM public.field_load_jobs lj WHERE lj.load_id IN (

@@ -13,6 +13,9 @@
  *             posted through the real post_invoice; a dash line's restricted-use Yes survives the re-save after a catalog
  *             correction, and posting writes its restricted-use sales record (without the keep: no record).
  *
+ *   #3033:    then 20270417110000_sales_to_check_ignores_dash is applied on top: a posted dash line is no longer listed in
+ *             Sales to check as not reviewed; a real unreviewed number and every restricted-use reason still are.
+ *
  * Run: node scripts/smoke/prove-job-invoice-kept-no-epa-real-schema.mjs   (needs Docker)
  * Prints JOB_KEPT_NO_EPA_PROOF_PASS on success. CRX_PROVER_KEEP_CONTAINER=1 keeps the container.
  */
@@ -26,6 +29,7 @@ import { buildContainer, removeContainer, docker, psql, scalar, ROOT, NAME } fro
 const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const CANDIDATE = path.join(MIGRATIONS, '20270416213000_job_invoice_kept_no_epa_prints_dash.sql');
+const QUEUE_FIX = path.join(MIGRATIONS, '20270417110000_sales_to_check_ignores_dash.sql');
 const LIVE_UNIT_ROWS = "('3f5c3827-8523-4b42-9913-ad479588ff95'::uuid, 'Dry oz', 1, 'dry', '1 dry ounce'), ('5ed18e4b-c4d9-42fc-b85e-22babd3fc098'::uuid, 'Ea', 1, 'both', 'Each / unit'), ('f9e10e66-5027-464e-bb9e-ed9800875256'::uuid, 'fl oz', 1, 'liquid', '1 fluid ounce'), ('4406cacd-a7fe-42db-8c84-694e61bb937b'::uuid, 'g', 0.03527396, 'dry', '1 gram = 0.03527396 dry ounces (1000 mg)'), ('29d05e43-cb40-461b-a969-88ee299faca8'::uuid, 'Gal', 128, 'liquid', '1 gallon = 128 fluid ounces'), ('53997e31-d152-4ab6-b768-d1aa81b657bf'::uuid, 'Lb', 16, 'dry', '1 pound = 16 dry ounces'), ('fc5d349f-b58c-48f1-991d-fa0161fd3d01'::uuid, 'LB', 16, 'dry', '1 pound (capitalized alias)'), ('ddde7daf-8090-492b-aed9-c0b7f8ecfd34'::uuid, 'MG', 0.00003527396, 'dry', '1 milligram = 0.00003527396 dry ounces'), ('438d5f7b-f015-4319-b2b7-4f9a672cb350'::uuid, 'oz', 1, 'liquid', '1 fluid ounce (alias for fl oz)'), ('b69ddac6-68ed-4f1d-8e09-e63a7fa6635a'::uuid, 'Oz', 1, 'liquid', '1 fluid ounce (capitalized alias)'), ('a31f95a0-df80-4025-977f-f1fb4e5c8d53'::uuid, 'Pt', 16, 'liquid', '1 pint = 16 fluid ounces'), ('35532f45-2fd0-4400-87d8-3509a58377c0'::uuid, 'qt', 32, 'liquid', '1 quart lowercase (alias for Qt)'), ('915f25ff-8876-4a49-a375-940047e38313'::uuid, 'Qt', 32, 'liquid', '1 quart = 32 fluid ounces'), ('722e8d86-8e68-47d8-a940-209fad38c70e'::uuid, 'Unit', 1, 'both', 'Each / unit (alias for Ea)')";
 
 function psqlArgs(user = 'postgres') { return ['exec', '-i', NAME, 'psql', '-U', user, '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1']; }
@@ -121,9 +125,9 @@ function seed() {
       INSERT INTO job_product_epa (job_id, product_id, epa_registration, not_recorded)
         SELECT p_job, product_id, NULL, true FROM job_chemicals WHERE job_id = p_job $f$;
     -- The registrations screen marks a number restricted use (seed fact; the catalog itself changes through Product Details).
-    CREATE FUNCTION kx.mark_rup(p_epa text, p_signal text) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+    CREATE FUNCTION kx.mark_rup(p_epa text, p_signal text, p_status text DEFAULT 'yes') RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
       INSERT INTO epa_registrations (epa_registration, rup_status, signal_word, created_by, updated_by)
-      VALUES (p_epa, 'yes', p_signal, auth.uid(), auth.uid()) $f$;
+      VALUES (p_epa, p_status, p_signal, auth.uid(), auth.uid()) $f$;
     -- Every line of the job's invoices: farm:product:line number/captured number, ordered.
     CREATE FUNCTION kx.epas(p_job uuid) RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
       SELECT COALESCE(string_agg(format('%s:%s:%s/%s', right(c.farm_name, 1), COALESCE(right(p.sku, 1), 'supplied'),
@@ -274,6 +278,36 @@ const CASES = {
 };
 const plainLine = `${asAdmin}${setEpa(NONE, NONE_NEW)} SELECT kx.plain_invoice_line('${NONE}', NULL);`;
 
+// #3033: a posted job invoice's rows in Sales to check, as reason:saved number/captured number, read as the admin.
+const queue = `SELECT COALESCE(string_agg(format('%s:%s/%s', e->>'reason', COALESCE(e->>'saved_number', '-'), COALESCE(e->>'epa_registration', '-')), ' '), '-')
+  FROM jsonb_array_elements(public.get_epa_sales_to_check()) e WHERE (e->>'invoice_id')::uuid = kx.invoice((SELECT id FROM j));`;
+// Sprayed with no number, invoiced and posted; `between` runs before Create Invoice, `draft` before posting.
+const posted = ({ product = NONE, between = '', draft = '', after = '' }) => `${asAdmin}
+CREATE TEMP TABLE j AS SELECT kx.job('${G}', ARRAY['${product}']::uuid[], false) AS id;
+SELECT kx.spray((SELECT id FROM j));
+${between}
+SELECT public.transfer_job_to_invoice((SELECT id FROM j), '${ADMIN}', ${key()});
+${draft}
+${postIt}
+${after}
+${queue}`;
+// case -> [queue before the #3033 migration, after it]
+const QUEUE_CASES = {
+  noNumberAnywhere: [posted({}), [`not_reviewed:${DASH}/-`, '-']],
+  laterNumberReviewedNo: [posted({ between: setEpa(NONE, NONE_NEW), after: `SELECT kx.mark_rup('${NONE_NEW}', 'Caution', 'no');` }), [`not_reviewed:${DASH}/${NONE_NEW}`, '-']],
+  laterNumberUnreviewed: [posted({ between: setEpa(NONE, NONE_NEW) }), [`not_reviewed:${DASH}/${NONE_NEW}`, `not_reviewed:${DASH}/${NONE_NEW}`]],
+  restrictedNoNumber: [posted({ product: Y }), [`no_epa_number:${DASH}/-`, `no_epa_number:${DASH}/-`]],
+  restrictedAfterPosting: [posted({ after: `${setEpa(NONE, UNREVIEWED)} SELECT kx.mark_rup('${UNREVIEWED}', 'Danger');` }), [`now_restricted_use:${DASH}/-`, `now_restricted_use:${DASH}/-`]],
+  typedUnreviewed: [posted({ draft: typeNumber }), ['not_reviewed:100-5555/-', 'not_reviewed:100-5555/-']],
+};
+function queueCases(i, label) {
+  for (const [k, [sql, want]] of Object.entries(QUEUE_CASES)) {
+    const got = okProbe(sql);
+    console.log(`[queue ${label}] ${k}: ${got}`);
+    assert.equal(got, want[i], `queue ${label}: ${k}`);
+  }
+}
+
 async function main() {
   buildCandidateBase();
   assert.equal(md5Of(IMPL), OLD_IMPL, 'the replayed transfer body is the one the candidate pins');
@@ -362,7 +396,20 @@ ${setEpa(X, R_NEW)}`) }));
   assert.equal(md5(newCap.replace("  v_keep record;\n", "").replace(keepRead, "")), OLD_CAPTURE,
     "apart from the dash-line keep, the capture is byte-for-byte the pinned one");
   console.log('[after] transfer body = pinned body with only the two EPA reads changed; line fill = pinned body plus one early return; capture = pinned body plus the dash-line keep read (the keep is written by its own trigger)');
+  // #3033: the queue before and after its own migration.
+  const QUEUE = 'public.get_epa_sales_to_check()';
+  const queueMeta = meta(QUEUE);
+  queueCases(0, 'before');
+  stageText('queue.sql', lf(QUEUE_FIX));
+  const applied = apply('queue.sql');
+  assert.equal(applied.status, 0, applied.output);
+  assert.equal(meta(QUEUE), queueMeta, 'queue owner, settings and grants unchanged');
+  const again = apply('queue.sql');
+  assert.notEqual(again.status, 0);
+  assert.match(again.output, /SALES_TO_CHECK_DASH_PREFLIGHT/);
+  queueCases(1, 'after');
   console.log('JOB_KEPT_NO_EPA_PROOF_PASS');
+  console.log('SALES_TO_CHECK_DASH_PROOF_PASS');
 }
 
 try { await main(); }

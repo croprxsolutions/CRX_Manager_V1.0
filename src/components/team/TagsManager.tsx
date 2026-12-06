@@ -30,6 +30,11 @@ const TAG_COLORS = [
   '#84cc16', // lime
   '#6366f1', // indigo
 ];
+// Spoken names for the colour swatches, so a screen reader can tell them apart.
+const TAG_COLOR_NAMES: Record<string, string> = {
+  '#3b82f6': 'blue', '#10b981': 'green', '#f59e0b': 'amber', '#ef4444': 'red', '#8b5cf6': 'purple',
+  '#ec4899': 'pink', '#06b6d4': 'cyan', '#f97316': 'orange', '#84cc16': 'lime', '#6366f1': 'indigo',
+};
 
 export default function TagsManager({ noteId, onTagsChange }: TagsManagerProps) {
   const { profile } = useAuth();
@@ -174,6 +179,7 @@ export default function TagsManager({ noteId, onTagsChange }: TagsManagerProps) 
             <button
               onClick={() => removeTagFromNote(tag.id)}
               className="hover:opacity-70"
+              aria-label={`Remove tag ${tag.name}`}
             >
               <X className="w-3 h-3" />
             </button>
@@ -227,6 +233,7 @@ export default function TagsManager({ noteId, onTagsChange }: TagsManagerProps) 
                   <button
                     key={tag.id}
                     onClick={() => applied ? removeTagFromNote(tag.id) : addTagToNote(tag.id)}
+                    aria-pressed={applied}
                     className="w-full flex items-center justify-between px-3 py-2 rounded-lg hover:bg-gray-50 transition-colors text-left"
                   >
                     <div className="flex items-center gap-2">
@@ -258,6 +265,7 @@ export default function TagsManager({ noteId, onTagsChange }: TagsManagerProps) 
                 value={newTagName}
                 onChange={(e) => setNewTagName(e.target.value)}
                 placeholder="Tag name"
+                aria-label="New tag name"
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                 onKeyDown={(e) => e.key === 'Enter' && createTag()}
               />
@@ -268,6 +276,8 @@ export default function TagsManager({ noteId, onTagsChange }: TagsManagerProps) 
                     <button
                       key={color}
                       onClick={() => setNewTagColor(color)}
+                      aria-label={`Tag color ${TAG_COLOR_NAMES[color] ?? color}`}
+                      aria-pressed={newTagColor === color}
                       className={`w-6 h-6 rounded-full transition-transform ${
                         newTagColor === color ? 'ring-2 ring-offset-2 ring-gray-400 scale-110' : ''
                       }`}

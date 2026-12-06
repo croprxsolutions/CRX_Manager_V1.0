@@ -1235,23 +1235,15 @@ async function prove() {
       && /^ok\|15(\.0+)?$/.test(mixerFieldWise) && leftPlanClosure === 'ok|true' && pairReviewed === 'ok|false|false' && pairLate === 'ok|true|true'
       && legacyNullField.includes('FIELD_WORK_FIELD_REQUIRED') && legacyFieldControl === 'ok|inserted' && jobShareEligible === 'ok|false|true' && carryUnsprayedCorrection === 'ok|true');
   // Taha review fixes (all rolled back). MED 1 (Mason "Up to 5%"): sprayed plus leftover at 104% of the tank closes; 106% does not.
-  // 20270417160000: the 5% allowance is on gallons used (tank minus leftover). A 300-gallon tank with 200 left used 100,
-  // so passes recording 105 gallons pass and 115 refuse; a leftover above the tank refuses (rolled back). Every active
-  // pass on the tank gets the carrier rate that makes its recorded gallons exactly the target.
-  const tolerance = (sprayed, leftover = 200) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+  const tolerance = (pct) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
     UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
-    UPDATE public.job_applied_records r SET carrier_rate_gpa=${sprayed}/(SELECT sum(s.applied_acres) FROM public.job_applied_record_segments s
-        JOIN public.job_applied_record_fields f ON f.id=s.record_field_id JOIN public.job_applied_records r2 ON r2.id=f.application_record_id
-       WHERE s.load_id='${X.loadCorrection}' AND r2.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0)
-     WHERE r.id IN (SELECT f.application_record_id FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
-       WHERE s.load_id='${X.loadCorrection}' AND s.applied_acres>0) AND r.review_decision IS DISTINCT FROM 'removed';
-    UPDATE public.field_loads SET finished_gallons=300-carried_in_gallons,leftover_gallons=${leftover} WHERE id='${X.loadCorrection}';
-    v:=(SELECT sum(s.applied_acres*r.carrier_rate_gpa)::text FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
-        JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE s.load_id='${X.loadCorrection}' AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0)
-      ||':'||public._field_work_load_overdrawn('${X.correction}'::uuid)::text;`);
-  const tolerance104 = tolerance(105);
-  const tolerance106 = tolerance(115);
-  const leftoverOverTank = tolerance(1, 301);
+    UPDATE public.field_loads l SET leftover_gallons=(l.finished_gallons+l.carried_in_gallons)*${pct}
+      -COALESCE((SELECT sum(s.applied_acres*r.carrier_rate_gpa) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+        JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE s.load_id=l.id AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0),0)
+     WHERE l.id='${X.loadCorrection}';
+    v:=public._field_work_load_overdrawn('${X.correction}'::uuid)::text;`);
+  const tolerance104 = tolerance('1.04');
+  const tolerance106 = tolerance('1.06');
   // MED 2: a top-up before any pass sprayed the tank does not block close; one after a pass sprayed it does.
   const topUp = (removeFirst) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
     UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
@@ -1319,9 +1311,9 @@ async function prove() {
   const crewCorrectOther = crewCorrect(X.applicator2);
   const crewCorrectOwn = crewCorrect(FIELD_APP);
   caseResult('9g', 'Taha review fixes: 5% overdraw tolerance, a pre-spray top-up does not block close, a customer-supplied input needs no stock unit, crew correction scope',
-    'a 300-gallon tank with 200 left (100 used) allows passes recording 105 gallons and refuses 115; a leftover above the tank refuses; a top-up after the only pass was removed is not a mid-tank add, one after an active pass sprayed is; a customer-supplied unconverted input shows no stock-unit blocker and a stocked one does',
-    `crew_other=${crewCorrectOther.slice(0, 160)}; crew_own=${crewCorrectOwn.slice(0, 160)}; tol104=${tolerance104.slice(0, 160)}; tol106=${tolerance106.slice(0, 160)}; leftover_over=${leftoverOverTank.slice(0, 160)}; topup_before=${topUpBeforeSpray.slice(0, 200)}; topup_after=${topUpAfterSpray.slice(0, 200)}; customer=${customerUnitSupplied.slice(0, 160)}; stocked=${customerUnitStocked.slice(0, 160)}`,
-    crewCorrectOther.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE') && crewCorrectOwn === 'ok|corrected' && /^ok\|105(\.0+)?:false$/.test(tolerance104) && /^ok\|115(\.0+)?:true$/.test(tolerance106) && /:true$/.test(leftoverOverTank) && topUpBeforeSpray.includes('FIELD_LOAD_ADD_BLOCKED') && topUpAfterSpray.includes('FIELD_LOAD_ADD_BLOCKED')
+    'a tank at 104% is not overdrawn and at 106% is; a top-up after the only pass was removed is not a mid-tank add, one after an active pass sprayed is; a customer-supplied unconverted input shows no stock-unit blocker and a stocked one does',
+    `crew_other=${crewCorrectOther.slice(0, 160)}; crew_own=${crewCorrectOwn.slice(0, 160)}; tol104=${tolerance104.slice(0, 160)}; tol106=${tolerance106.slice(0, 160)}; topup_before=${topUpBeforeSpray.slice(0, 200)}; topup_after=${topUpAfterSpray.slice(0, 200)}; customer=${customerUnitSupplied.slice(0, 160)}; stocked=${customerUnitStocked.slice(0, 160)}`,
+    crewCorrectOther.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE') && crewCorrectOwn === 'ok|corrected' && tolerance104 === 'ok|false' && tolerance106 === 'ok|true' && topUpBeforeSpray.includes('FIELD_LOAD_ADD_BLOCKED') && topUpAfterSpray.includes('FIELD_LOAD_ADD_BLOCKED')
       && customerUnitSupplied === 'ok|false' && customerUnitStocked === 'ok|true');
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);

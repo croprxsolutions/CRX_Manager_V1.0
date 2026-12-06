@@ -16,6 +16,10 @@ describe('M14 opening balance rules', () => {
     });
     expect(openingErrors({ amountCents: 80000, asOf: today, today, closed })).toEqual({});
     expect(openingErrors({ amountCents: 80000, asOf: '0026-12-14', today, closed }).asOf).toBe('Check the year: dates before 01/01/2000 are not accepted.');
+    // An opening credit is dated in the current month; an owed balance may be backdated in an open month.
+    expect(openingErrors({ amountCents: 15000, asOf: '2026-11-20', today, closed: [], kind: 'credit' }).asOf).toBe('An opening credit is dated in this month.');
+    expect(openingErrors({ amountCents: 15000, asOf: '2026-11-20', today, closed: [], kind: 'owed' })).toEqual({});
+    expect(openingErrors({ amountCents: 100_000_000_001, asOf: today, today, closed }).amount).toBe('Enter at most $1,000,000,000.00.');
   });
 
   it('says how far past due an old due date is', () => {

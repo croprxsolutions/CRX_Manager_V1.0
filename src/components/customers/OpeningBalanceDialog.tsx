@@ -104,7 +104,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   }, [open, customerId]);
 
   const amountCents = parseDollarsToCents(amount);
-  const errors = openingErrors({ amountCents: amount.trim() ? amountCents : 0, asOf, today, closed, due: kind === 'owed' ? due : null });
+  const errors = openingErrors({ amountCents: amount.trim() ? amountCents : 0, asOf, today, closed, due: kind === 'owed' ? due : null, kind });
   const errorCount = Object.keys(errors).length;
   const err = (k: keyof typeof errors) => (tried ? errors[k] : undefined);
   const earlier = kind === 'owed' ? earlierInvoiceWarning(firstInvoiceDay, asOf, closed, today) : null;
@@ -119,7 +119,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   useEffect(() => { setSecondOkFor(null); setRefused(null); }, [entryId]);
   // A reply that lands after this dialog is gone (another customer opened on the page) never acts on the new screen.
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const duplicate = duplicateFor === entryId;
   const secondOk = duplicate && secondOkFor === entryId;
   // One retry key per exact send: a double click or a resend after a lost reply replays it; the database's duplicate
@@ -230,7 +230,7 @@ function OpeningFields({ kind, setKind, amount, setAmount, asOf, setAsOf, due, s
           )}
         </p>
       )}
-      <Field id="m14-note" label="Note (optional)" helper="Where the figure came from">
+      <Field id="m14-note" label="Note (optional)" helper="Where the figure came from. It shows on the customer's detailed statement.">
         <textarea id="m14-note" value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={2000} className={textareaClass()} />
       </Field>
       <p aria-live="polite" className="rounded-xl border border-gray-200 bg-cream px-3.5 py-3 text-[13px] text-nav-dark">

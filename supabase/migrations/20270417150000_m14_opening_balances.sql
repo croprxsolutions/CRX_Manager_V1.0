@@ -97,6 +97,12 @@ CREATE FUNCTION public._guard_opening_balance_invoice_20270416()
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.invoice_type = 'opening_balance' AND OLD.status NOT IN ('draft', 'unposted') THEN
+      RAISE EXCEPTION 'OPENING_BALANCE_LOCKED: an opening balance can''t be deleted. Void it in an open month, or write it off.';
+    END IF;
+    RETURN OLD;
+  END IF;
   IF TG_OP = 'INSERT' THEN
     -- Only record_opening_balance creates one: it runs as its owner (postgres) and marks the customer for this insert.
     IF NEW.invoice_type = 'opening_balance'
@@ -116,6 +122,9 @@ BEGIN
           OR NEW.customer_id IS DISTINCT FROM OLD.customer_id
           OR NEW.invoice_date IS DISTINCT FROM OLD.invoice_date
           OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at
+          OR NEW.due_date IS DISTINCT FROM OLD.due_date
+          OR NEW.header_notes IS DISTINCT FROM OLD.header_notes
+          OR (OLD.status = 'voided' AND NEW.status IS DISTINCT FROM 'voided')
           OR (NEW.total_amount_cents IS DISTINCT FROM OLD.total_amount_cents
               AND NOT (OLD.status <> 'voided' AND NEW.status = 'voided' AND NEW.total_amount_cents = 0))) THEN
     RAISE EXCEPTION 'OPENING_BALANCE_LOCKED: an opening balance can''t be unposted or edited. Too high? Write off the extra. Too low? Add the missing part as another opening balance.';
@@ -126,7 +135,7 @@ $function$;
 ALTER FUNCTION public._guard_opening_balance_invoice_20270416() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._guard_opening_balance_invoice_20270416() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER guard_opening_balance_invoice
-  BEFORE INSERT OR UPDATE OF invoice_type, status, total_amount_cents, customer_id, invoice_date, deleted_at ON public.invoices
+  BEFORE INSERT OR DELETE OR UPDATE OF invoice_type, status, total_amount_cents, customer_id, invoice_date, deleted_at, due_date, header_notes ON public.invoices
   FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_invoice_20270416();
 
 CREATE FUNCTION public._guard_opening_balance_lines_20270416()
@@ -250,6 +259,11 @@ BEGIN
   END IF;
   IF p_as_of > v_today THEN
     RAISE EXCEPTION 'AS_OF_IN_FUTURE: as-of date % is after today (%) in Central time', p_as_of, v_today;
+  END IF;
+  -- An opening credit is dated in the current month (Taha 6 Dec): its record date, Month-End month and prepay history
+  -- agree, and the normal closed-month lock covers deleting it.
+  IF p_kind = 'credit' AND date_trunc('month', p_as_of) <> date_trunc('month', v_today::timestamp) THEN
+    RAISE EXCEPTION 'BAD_VALUE: an opening credit is dated in the current month';
   END IF;
   IF p_due_date IS NOT NULL AND (p_kind = 'credit' OR NOT isfinite(p_due_date)) THEN
     RAISE EXCEPTION 'BAD_VALUE: a due date is only for an amount owed, and must be a real date';

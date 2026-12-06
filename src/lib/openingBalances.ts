@@ -32,14 +32,16 @@ const monthName = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US
 export const daysBetween = (a: string, b: string) => Math.round((parseLocalDate(b).getTime() - parseLocalDate(a).getTime()) / 86_400_000);
 
 export type OpeningErrors = Partial<Record<'amount' | 'asOf' | 'due', string>>;
-export function openingErrors(i: { amountCents: number | null; asOf: string | null; today: string; closed: ClosedPeriod[]; due?: string | null }): OpeningErrors {
+export function openingErrors(i: { amountCents: number | null; asOf: string | null; today: string; closed: ClosedPeriod[]; due?: string | null; kind?: OpeningKind }): OpeningErrors {
   const e: OpeningErrors = {};
   if (i.amountCents === null) e.amount = 'Enter an amount with no more than two decimal places.';
   else if (i.amountCents <= 0) e.amount = 'Enter an amount above $0.00.';
+  else if (i.amountCents > 100_000_000_000) e.amount = 'Enter at most $1,000,000,000.00.';
   if (!i.asOf) e.asOf = 'Pick the as-of date.';
   else if (i.asOf < '2000-01-01') e.asOf = 'Check the year: dates before 01/01/2000 are not accepted.';
   else if (i.asOf > i.today) e.asOf = "Can't be after today.";
   else if (isInClosedMonth(i.asOf, i.closed)) e.asOf = `${monthName(i.asOf)} is closed. Use ${openWindowText(i.closed, i.today)}.`;
+  else if (i.kind === 'credit' && i.asOf.slice(0, 7) !== i.today.slice(0, 7)) e.asOf = 'An opening credit is dated in this month.';
   if (i.due && i.due < '2000-01-01') e.due = 'Check the year: dates before 01/01/2000 are not accepted.';
   return e;
 }

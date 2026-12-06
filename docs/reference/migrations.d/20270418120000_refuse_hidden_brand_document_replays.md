@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270414010000_refuse_hidden_brand_document_replays.sql` (SQL sha256: `47f3977d27a27b9f073db7f1b3134180253c1720cd1ba8d9182ce38a122fbb3f`) refuses a document create retry when an admin has since hidden that brand's normalized web address.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270418120000_refuse_hidden_brand_document_replays.sql` (SQL sha256: `4ea9de391f70acab817903bf9594aa278558ff1c03be4a1b0df1e496cb340222`) refuses a document create retry when an admin has since hidden that brand's normalized web address.
 
 The write still checks the signed-in actor, permission, receipt key and exact request. By design, a later hide of any document at the same normalized web address on that brand causes the server to refuse the replay. New receipts remember which matching links were already hidden when the original create finished. An intentional create with a fresh key still works. An unchanged retry still returns its original response.
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { buildContainer, claims, id, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
 const preserveReports = '20270307220000_preserve_brand_document_reports.sql';
-const refuseHiddenReplays = '20270414010000_refuse_hidden_brand_document_replays.sql';
+const refuseHiddenReplays = '20270418120000_refuse_hidden_brand_document_replays.sql';
 const brandId = id('2552');
 const sameAddress = 'https://manufacturer.example/followup';
 const create = [{ action: 'save', kind: 'sds', url: 'HTTPS://Manufacturer.example:443/followup' }];

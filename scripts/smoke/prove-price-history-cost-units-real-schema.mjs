@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { asUser, attempt, buildContainer, id, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
-const MIGRATION = '20270414020000_check_price_history_cost_units.sql';
+const MIGRATION = '20270418100000_check_price_history_cost_units.sql';
 const COUNT_PRODUCT = id('259801');
 const DRY_PRODUCT = id('259802');
 const ORDER = id('259803');

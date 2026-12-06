@@ -142,7 +142,7 @@ const OPEN_DELIVERY = {
 
 const COMPLETE_RESULT = { success: true, delivery_id: 'del-1' };
 
-function setRole(role: 'admin' | 'sales_rep' | 'driver') {
+function setRole(role: 'admin' | 'sales_rep' | 'driver' | 'office') {
   auth.role = role;
   auth.profile = { id: 'user-1', role };
 }
@@ -826,6 +826,15 @@ describe('Email Confirmation and the server receipt queue', () => {
     await renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/could not check whether a new receipt was queued/)));
+  });
+
+  it('hides Email Confirmation from office staff, whose send the server always refuses (#2927)', async () => {
+    setRole('office');
+    await renderPage();
+    expect(await screen.findByRole('button', { name: /Receipt PDF/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Email Confirmation/ })).not.toBeInTheDocument();
+    expect(closeCalls()).toEqual([]);
+    expect(mockSendEmail).not.toHaveBeenCalled();
   });
 
   it('with no receipt queued when the send started, closes nothing afterwards (#2251)', async () => {

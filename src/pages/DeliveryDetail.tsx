@@ -2311,7 +2311,8 @@ export default function DeliveryDetail() {
             >
               Receipt PDF
             </Button>
-            {delivery.status === 'completed' && customer?.email && role && role !== 'applicator' && (
+            {/* Office can't send it: its first step (close_delivery_receipt) allows only admin and sales rep (#2927). */}
+            {delivery.status === 'completed' && customer?.email && role && role !== 'applicator' && role !== 'office' && (
               <Button
                 variant="secondary"
                 size="sm"

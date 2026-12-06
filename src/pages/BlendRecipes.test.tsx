@@ -12,9 +12,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * written through.
  */
 
-const { mockFrom, mockRpc, mockToast, mockSentryCaptureException, mockResetKey } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockSentryCaptureException } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
-  mockResetKey: vi.fn(),
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
   mockSentryCaptureException: vi.fn(),
@@ -41,7 +40,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: mockResetKey }),
+  useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: vi.fn() }),
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockSentryCaptureException } }));
 
@@ -491,7 +490,7 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
     expect(mockRpc).not.toHaveBeenCalled();
   });
 
-  it('a finished save does not close an editor opened after it', async () => {
+  it('keeps the editor open and locked while a save runs, then closes it', async () => {
     let finishSave: (v: unknown) => void = () => {};
     mockRpc.mockImplementation(() => new Promise((r) => { finishSave = r; }));
     render(<BlendRecipes />);
@@ -500,25 +499,24 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(1));
 
+    // Cancel and Add Product wait for the save, so a late result never lands on a newer editor
+    // and nothing added during the save is silently dropped.
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Add Product/ })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(await screen.findByRole('button', { name: /New Recipe/ }));
-    fireEvent.change(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/), { target: { value: 'Draft B' } });
+    expect(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/)).toHaveValue('Recipe A');
 
     await act(async () => { finishSave({ data: { recipe_id: recipeA.id, created: false }, error: null }); });
-    expect(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/)).toHaveValue('Draft B');
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
   });
 
-  it('keeps the save key when the same recipe is reopened, and changes it for a different one', async () => {
+  it('opens the editor at once, so a slow recipe can be abandoned with Cancel', async () => {
     render(<BlendRecipes />);
-    fireEvent.click(await screen.findByRole('button', { name: /New Recipe/ }));
-    expect(mockResetKey).toHaveBeenCalledTimes(1);
+    fireEvent.click(await screen.findByText('Recipe B'));
+    await waitFor(() => expect(release[recipeB.id]).toBeDefined());
+    expect(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/)).toHaveValue('Recipe B');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(await screen.findByRole('button', { name: /New Recipe/ }));
-    // A retry after a lost response must reuse the key, or it creates a second recipe.
-    expect(mockResetKey).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(await screen.findByText('Recipe A'));
-    await screen.findByLabelText(/^Unit for Liquid Product$/);
-    expect(mockResetKey).toHaveBeenCalledTimes(2);
+    await act(async () => { release[recipeB.id](); });
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
   });
 });

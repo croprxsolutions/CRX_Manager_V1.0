@@ -506,6 +506,24 @@ describe('SettingsPage — concurrent edits and retries', () => {
     }));
   });
 
+  it('refuses a blank or spaces-only full name before saving (#3064)', async () => {
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    const name = dialog.getByLabelText('Full Name');
+    fireEvent.change(name, { target: { value: '   ' } });
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(dialog.getByText('Enter a full name.')).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    expect(mockRpc).not.toHaveBeenCalled();
+
+    fireEvent.change(name, { target: { value: 'Sam Reed' } });
+    expect(name).toHaveAttribute('aria-invalid', 'false');
+    expect(dialog.queryByText('Enter a full name.')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', expect.objectContaining({ new_full_name: 'Sam Reed' })));
+  });
+
   it('sends only the active flag when deactivating', async () => {
     await renderPage();
     const dialog = openUser('Sam Rep');

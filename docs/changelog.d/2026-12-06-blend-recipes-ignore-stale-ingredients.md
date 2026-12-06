@@ -10,6 +10,6 @@ What changed: opening a recipe loads its ingredients after the name and details 
 
 Proof: six tests in `src/pages/BlendRecipes.test.tsx` cover this: out-of-order ingredient replies, a reply after Cancel, Save and Add Product blocked while loading, a failed read, the editor locked during a save, and Cancel on a slow open. The four new ones fail on the branch's first fix and pass now; all 19 tests in the file pass. Type check and lint are clean.
 
-Deferred: a retry after a lost save response can still create a duplicate recipe (pre-existing, #3136).
+Deferred (pre-existing, Mason 2026-12-06): a retry after a lost save response can still create a duplicate recipe (#3136); fields edited during a save are dropped, and a rejected ingredient read leaves the editor loading (#3139).
 
 Not verified: not tried on staging in a browser.

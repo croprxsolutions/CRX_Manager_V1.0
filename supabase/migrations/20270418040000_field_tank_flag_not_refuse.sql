@@ -131,6 +131,8 @@ DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before accepting a tank mismatch.'; END IF;
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can accept a tank mismatch.'; END IF;
+  -- Sol r2 HIGH: accepting clears a close gate on any job, so it is admin-only (closing stays an office action).
+  IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin') THEN RAISE EXCEPTION 'FIELD_TANK_ADMIN_ONLY: Only an admin can accept a tank mismatch.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
   IF p_load_id IS NULL OR NULLIF(btrim(p_state_hash),'') IS NULL THEN RAISE EXCEPTION 'FIELD_TANK_STATE_CHANGED: Reload the job and review the tank again.'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
@@ -141,12 +143,12 @@ BEGIN
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'accept_field_tank_mismatch',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
-  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can accept a tank mismatch.'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin') THEN RAISE EXCEPTION 'FIELD_TANK_ADMIN_ONLY: Only an admin can accept a tank mismatch.'; END IF;
   -- Lock the job's tanks in id order (as close does), then read the state: it is what the office is accepting.
   PERFORM l.id FROM public.field_loads l WHERE l.id IN (SELECT load_id FROM public._field_work_tank_state(p_job_id)) ORDER BY l.id FOR UPDATE;
   -- Access can be revoked while waiting on the locks above: check again now that they are held.
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
-  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can accept a tank mismatch.'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin') THEN RAISE EXCEPTION 'FIELD_TANK_ADMIN_ONLY: Only an admin can accept a tank mismatch.'; END IF;
   SELECT * INTO v_t FROM public._field_work_tank_state(p_job_id) t WHERE t.load_id=p_load_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_TANK_NOT_ON_JOB: This tank is not part of this job.'; END IF;
   IF v_t.state_hash IS DISTINCT FROM p_state_hash THEN

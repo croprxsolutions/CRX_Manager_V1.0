@@ -32,7 +32,9 @@ BEGIN
   -- Luna r17 MED 3: a batch job already holding sprayed passes would have no load segments and could never close.
   IF EXISTS(SELECT 1 FROM public.jobs j JOIN public.job_applied_records r ON r.job_id=j.id
        JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-     WHERE j.stock_path='batch' AND j.deleted_at IS NULL AND j.status IN ('scheduled','in_progress') AND f.applied_acres>0) THEN -- Taha 12-06 LOW: open jobs only
+     WHERE j.stock_path='batch' AND j.deleted_at IS NULL AND j.status IN ('scheduled','in_progress') -- Taha 12-06 LOW: open jobs only
+       -- Luna r22 MED 4: a 2.2 pass holds exactly one field row, so a legacy pass with several is refused too.
+       AND (f.applied_acres>0 OR (SELECT count(*) FROM public.job_applied_record_fields f2 WHERE f2.application_record_id=r.id)>1)) THEN
     RAISE EXCEPTION 'FIELD_WORK_ENTRIES_PREFLIGHT: a batch job already has sprayed passes from before slice 2.2';
   END IF;
 END
@@ -1327,7 +1329,9 @@ BEGIN
         WHERE f.application_record_id=p_record_id AND f.field_id=v_field_id AND f.extra_field) THEN
       v_extra := true;
     ELSIF NOT EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=v_field_id) THEN
-      IF public._field_work_is_office(v_actor) OR public._field_work_extra_eligible(p_job_id,v_field_id,v_spray_date) THEN
+      -- Luna r22 LOW 7: a crew's newly named extra must still be an active field, as the picker shows.
+      IF public._field_work_is_office(v_actor) OR (EXISTS(SELECT 1 FROM public.fields fa WHERE fa.id=v_field_id AND fa.is_active)
+          AND public._field_work_extra_eligible(p_job_id,v_field_id,v_spray_date)) THEN
         v_extra := true;
       ELSE
         RAISE EXCEPTION 'FIELD_EXTRA_NOT_ELIGIBLE: This field is not available for the job payer group.';
@@ -2607,6 +2611,12 @@ BEGIN
           AND r.applied_acres>0 AND EXISTS(SELECT 1 FROM jsonb_array_elements(public._field_work_pass_products(r.id)) e
         WHERE jsonb_typeof(e->'quantity') IS DISTINCT FROM 'number' OR jsonb_typeof(e->'rate_per_acre') IS DISTINCT FROM 'number'))
         THEN 'A product on a pass has no rate: set the job carrier rate and re-save the pass, or correct the load.' END),
+      -- Luna r22 MED 6: mirror close's FIELD_JOB_CLOSE_RUP_PRODUCT check.
+      (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+        WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+          AND EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(f.rup_values,'[]'::jsonb)) e WHERE NULLIF(e->>'product_id','') IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(public._field_work_pass_products(r.id)) pr WHERE pr->>'product_id'=e->>'product_id')))
+        THEN 'A pass has a restricted-use answer for a product it did not spray: correct that pass first.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
@@ -2724,6 +2734,10 @@ BEGIN
     VALUES(p_state,btrim(p_field_key),btrim(p_label),COALESCE(p_sort_order,0),COALESCE(p_is_active,true))
     ON CONFLICT(state,field_key) DO UPDATE SET label=EXCLUDED.label,sort_order=EXCLUDED.sort_order,is_active=EXCLUDED.is_active
     RETURNING id INTO v_id;
+  -- Luna r22 LOW 8: re-check the admin role after any wait on the prompt row, as the office actions do (Luna r19).
+  IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin') THEN
+    RAISE EXCEPTION 'FIELD_WORK_PROMPT_ADMIN: Only an active admin can edit restricted-use prompts.';
+  END IF;
   v_result:=jsonb_build_object('success',true,'prompt_id',v_id,'state',p_state,'field_key',btrim(p_field_key));
   PERFORM public.save_idempotency(p_idempotency_key,'save_restricted_use_state_prompt',v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'save_restricted_use_state_prompt',v_fp);

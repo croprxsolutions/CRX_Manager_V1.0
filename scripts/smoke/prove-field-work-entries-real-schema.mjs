@@ -670,6 +670,9 @@ async function prove() {
   const eligiblePass = createPass(X.extras, X.fieldExtraEligible, 2, [], 'fw22-extra-eligible');
   const eligibleStored = scalar(`SELECT field_id||':'||extra_field||':'||extra_added_under_customer_id FROM public.job_applied_record_fields WHERE application_record_id='${eligiblePass.result.record_id}';`);
   const ineligiblePass = refuseRpc(FIELD_APP, savePass(X.extras, passPayload({ field: X.fieldExtraIneligible, acres: 2 }), 'fw22-extra-ineligible'), 'FIELD_EXTRA_NOT_ELIGIBLE');
+  // Luna r22 LOW 7: a crew cannot newly name an archived eligible extra (rolled back; X.extras is still open here).
+  const archivedExtra = attempt(FIELD_APP, `UPDATE public.fields SET is_active=false WHERE id='${X.fieldExtraEligible}';
+    ${asUser(`SELECT ${savePass(X.extras, passPayload({ field: X.fieldExtraEligible, acres: 1 }), 'fw22-luna22-archived-extra')} INTO r;`)} v:=r::text;`);
   const notePass = createPass(X.noteLink, null, 0, [], 'fw22-note-only', FIELD_APP, { note: 'north corner by paper map' });
   const nullLinkVersion = refuseRpc(USERS.admin,
     `public.link_field_work_pass_field('${notePass.result.record_id}'::uuid,'${X.fieldExtraIneligible}'::uuid,NULL,'fw22-note-link-null-version')`,
@@ -1034,6 +1037,17 @@ async function prove() {
   // A closed job shows no open-job close blockers, even when a load would block an open one.
   const closedBlockers = attempt(USERS.admin, `UPDATE public.field_loads SET leftover_recorded_revision_id=NULL WHERE id='${X.loadClean}';
     ${asUser(`SELECT public.get_field_job_work('${X.clean}'::uuid) INTO r;`)} v:=jsonb_array_length(r->'close_blockers')::text;`);
+  // Luna r22: the work reader lists close's restricted-use product refusal; a crew cannot newly name an archived extra field (both rolled back).
+  const rupReaderBlocker = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
+    UPDATE public.job_applied_record_fields SET rup_values='[{"product_id":"${u('9fe')}","value":"x"}]'::jsonb,applied_acres=GREATEST(applied_acres,1)
+     WHERE application_record_id='${correctionRec}';
+    ${asUser(`SELECT public.get_field_job_work('${X.correction}'::uuid) INTO r;`)}
+    v:=(r->'close_blockers' ? 'A pass has a restricted-use answer for a product it did not spray: correct that pass first.')::text;`);
+  caseResult('22r', 'Luna r22: reader shows the restricted-use product blocker; an archived extra field is refused',
+    'get_field_job_work lists the restricted-use product blocker; a crew save naming an archived eligible extra refuses FIELD_EXTRA_NOT_ELIGIBLE',
+    `rup_blocker=${rupReaderBlocker.slice(0, 200)}; archived_extra=${archivedExtra.slice(0, 200)}`,
+    rupReaderBlocker === 'ok|true' && archivedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE'));
   // An unplanned extra shows no planned acres on the work reader.
   const extraPlanned = extraCloseState.find((f) => f.field_id === X.fieldExtraEligible)?.planned_acres;
   // A closure cannot exceed the field's planned acres less its sprayed acres.

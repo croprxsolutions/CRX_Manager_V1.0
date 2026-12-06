@@ -11,7 +11,7 @@ import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
 import { proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
-import { useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
+import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
   confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadRecipe,
@@ -34,7 +34,6 @@ export default function MixerTablet() {
   const { profile } = useAuth();
   const { toast } = useToast();
   const actor = profile?.id ?? 'signed-out';
-  const confirmKeys = useIdempotencyKey('confirm_field_load', actor);
   const correctKeys = useIdempotencyKey('correct_field_load', actor);
   const leftoverKeys = useIdempotencyKey('record_field_load_leftover', actor);
   const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = useMixerJobs();
@@ -67,8 +66,10 @@ export default function MixerTablet() {
         return;
       }
       const note = 'Amounts are sized to the acres left. Change them to what really goes in.';
-      // After a lost reply the next tank reuses that load id: the database keeps one load per id, so stock can never be taken twice.
-      setView({ kind: 'mix', loadId: unsettledLoadId ?? crypto.randomUUID(), jobs: picked, rows, acres, note });
+      // The tank's id is kept on the tablet from now until the database confirms it (mt-b).
+      const tankId = unsettledLoadId ?? crypto.randomUUID();
+      setUnsettledLoadId(tankId);
+      setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, acres, note });
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
     } finally {
@@ -81,14 +82,21 @@ export default function MixerTablet() {
     try {
       const load = await loadFieldLoad(loadId);
       setUnsettledLoadId(null);
-      confirmKeys.resetKeyFor(loadId);
       toast('info', 'Your earlier load was saved. Here it is; nothing was taken twice.');
       setView({ kind: 'load', load });
       void refresh();
       return true;
     } catch (error) {
-      if (!((error as { message?: string } | null)?.message ?? '').startsWith('FIELD_LOAD_NOT_FOUND')) throw error;
-      return false;
+      const message = ((error as { message?: string } | null)?.message ?? '').trim();
+      if (message.startsWith('FIELD_LOAD_NOT_FOUND')) return false;
+      // Any other database refusal means the tank exists but this login can no longer open it (for example, billed):
+      // it was saved, so start a fresh tank instead of blocking every later one (Sol r2 MED).
+      if (/^[A-Z][A-Z0-9_]+(:|$)/.test(message) && !['AUTH_REQUIRED', 'INSUFFICIENT_ROLE'].some((code) => message.startsWith(code))) {
+        setUnsettledLoadId(null);
+        toast('info', 'Your earlier tank was saved, but it can no longer be opened here. Ask the office to check it.');
+        return false;
+      }
+      throw error;
     }
   }
 
@@ -119,15 +127,13 @@ export default function MixerTablet() {
   async function confirm(request: ConfirmLoadRequest) {
     setSaving(true);
     try {
-      const load = await confirmLoad(request, confirmKeys.getKeyFor(request.loadId));
-      confirmKeys.resetKeyFor(request.loadId);
+      const load = await confirmLoad(request, tankConfirmKey(request.loadId));
       setUnsettledLoadId(null);
       toast('success', 'Load confirmed. CRX stock was taken from the confirmed amounts.');
       setSelected(new Set());
       setView({ kind: 'load', load });
       void refresh();
     } catch (error) {
-      setUnsettledLoadId(request.loadId);
       toast('error', mixerErrorMessage(error, 'The load may not have been confirmed. Tap Confirm load again; it will not be saved twice.'));
     } finally {
       setSaving(false);

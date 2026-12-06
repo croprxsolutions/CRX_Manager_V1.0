@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 
 /**
- * A confirm whose reply never came may still have saved. Its load id is kept on the tablet per login (so a page
- * reload keeps it) until a lookup settles it; the next tank reuses it, and the database keeps one load per id, so the
- * same tank's stock can never be taken twice (Luna r1/r2 HIGH, Sol r1 HIGH 3).
+ * One ID per tank (Mason, 2026-12-06, "mt-b yes"): made when the tank's form opens and kept on the tablet per login
+ * until the database confirms that tank. Every retry, reload or back-out reuses it as both the load id and the retry
+ * key, and the database keeps one load per id, so one tank's stock can never be taken twice, even after the retry
+ * receipt has expired.
  */
 export function useUnsettledLoadId(profileId: string | undefined): [string | null, (loadId: string | null) => void] {
   const storageKey = profileId ? `crx-mixer-unsettled-load:${profileId}` : null;
@@ -16,3 +17,6 @@ export function useUnsettledLoadId(profileId: string | undefined): [string | nul
   };
   return [loadId, set];
 }
+
+/** The confirm retry key for a tank: fixed by its load id, so a reload or a new screen sends the same key. */
+export const tankConfirmKey = (loadId: string) => `mixer-tank:${loadId}`;

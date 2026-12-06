@@ -190,16 +190,16 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
     await page.getByRole('button', { name: 'None (dry load)' }).click();
   };
   await fillDryLoad();
-  // Luna r1 HIGH 2 / r2 HIGH 1: the reply is lost while the save is still on its way. The screen finds no load yet,
-  // the save then lands late, and the mixer taps Confirm again: there must still be one load and one stock deduction.
+  // mt-b (Mason 12-06): one id per tank, kept on the tablet from the moment its form opens. The save is still on its way
+  // when the tablet is reloaded (Sol r2 HIGH 1); the save lands late, its retry receipt then expires (2.2's 24-hour
+  // gap), and the mixer taps Confirm again: there must still be one load and one stock deduction.
   let lateSave: { url: string; headers: Record<string, string>; body: string | null } | null = null;
   await page.route('**/rest/v1/rpc/confirm_field_load', async (route) => {
     lateSave = { url: route.request().url(), headers: await route.request().allHeaders(), body: route.request().postData() };
-    await route.abort('failed');
+    // Never answered: the reload below cuts it off mid-flight.
   }, { times: 1 });
   await page.getByRole('button', { name: 'Confirm load' }).click();
-  await expect(page.getByText(/The load may not have been confirmed/)).toBeVisible({ timeout: 20_000 });
-  // Sol r1 HIGH 3: the tablet is reloaded before trying again; the pending load id must survive that.
+  await expect.poll(() => lateSave !== null).toBe(true);
   await page.reload();
   await page.getByLabel(`Mix for ${job2}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
@@ -207,10 +207,12 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   expect(lateSave).not.toBeNull();
   const late = lateSave!;
   expect((await page.request.post(late.url, { headers: late.headers, data: late.body ?? '' })).ok()).toBe(true);
+  const tankId = (JSON.parse(late.body ?? '{}') as { p_load_id: string }).p_load_id;
+  expect(localSql(`DELETE FROM public.idempotency_keys WHERE idempotency_key LIKE '%${tankId}%' RETURNING 1`)).toBe('1');
   await fillDryLoad();
   await page.getByRole('button', { name: 'Confirm load' }).click();
   await expect(page.getByText('Leftover: None (dry load)')).toBeVisible({ timeout: 20_000 });
-  await shot(page, info, '08-office-dry-load-after-lost-reply');
+  await shot(page, info, '08-office-dry-load-after-reload-and-expired-receipt');
   expect(localSql(`SELECT count(*) FROM public.field_load_jobs WHERE job_id = ${id('j2')}`)).toBe('1');
   expect(stockRows()).toContain(`Invented Granule ${tag} Main Warehouse 500.00`);
   expect(stockRows().match(/Invented Granule/g)).toHaveLength(1);

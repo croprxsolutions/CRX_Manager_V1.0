@@ -20,6 +20,7 @@ import {
   mayMerge,
   readableCall,
   superviseGuard,
+  timingLine,
 } from "./merge-guard-launcher.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -427,6 +428,16 @@ ok(KILL_AFTER_MS > GUARD_BUDGET_MS, "the launcher waits longer than the guard's 
 ok(HARNESS_TIMEOUT_S * 1000 - KILL_AFTER_MS >= 5_000, "the launcher answers at least 5s before the harness would kill it");
 ok(!/from\s+["'](?!node:)/.test(source) && !/import\s*\(/.test(source),
   "the launcher imports only node built-ins, so a broken library cannot silence it");
+
+// The timing line carries the duration, tool and outcome, never the command text.
+{
+  const call = JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 5 --squash secret-ish-text" } });
+  const line = JSON.parse(timingLine({ startedAtMs: 1000, nowMs: 7600, input: call, stdout: DENY_JSON }));
+  ok(line.ms === 6600 && line.tool === "Bash" && line.mergeShaped === true && line.outcome === "deny", "timing line records ms, tool, merge shape and outcome");
+  ok(!JSON.stringify(line).includes("secret-ish-text"), "timing line leaves out the command text");
+  const quiet = JSON.parse(timingLine({ startedAtMs: 0, nowMs: 5, input: null, stdout: "" }));
+  ok(quiet.tool === "?" && quiet.mergeShaped === false && quiet.outcome === "allow", "an unreadable call still logs safely");
+}
 
 rmSync(tmp, { recursive: true, force: true });
 console.log(`merge-guard-launcher: ${pass} assertions passed`);

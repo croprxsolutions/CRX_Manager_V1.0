@@ -28,7 +28,8 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -304,22 +305,46 @@ function readInput(deadlineMs) {
   });
 }
 
+// One line per run, so the slow-hook question (2026-12-06 usage review: a Bash
+// pre-hook averaging ~6.6 s, not reproduced locally) is answered from data. Written
+// only AFTER the verdict is flushed, so it can never delay or change one (Sol,
+// 2026-12-06); outside the repo, so it never touches review state; no command text,
+// only the tool name, whether the call looked merge-shaped, and the outcome. Stops
+// at 2 MB; delete the file to restart it.
+export const TIMING_LOG = path.join(os.tmpdir(), "crx-hook-timing", "merge-guard-launcher.jsonl");
+export function timingLine({ startedAtMs, nowMs, input, stdout }) {
+  let tool = "?";
+  try { tool = String(JSON.parse(String(input ?? "")).tool_name || "?"); } catch { /* unreadable call */ }
+  const outcome = !String(stdout || "").trim() ? "allow" : "deny";
+  return `${JSON.stringify({ at: new Date(nowMs).toISOString(), ms: nowMs - startedAtMs, tool, mergeShaped: input !== null && mayMerge(input), outcome })}\n`;
+}
+function recordTiming(fields) {
+  try {
+    mkdirSync(path.dirname(TIMING_LOG), { recursive: true });
+    if (existsSync(TIMING_LOG) && statSync(TIMING_LOG).size > 2 * 1024 * 1024) return;
+    appendFileSync(TIMING_LOG, timingLine({ ...fields, nowMs: Date.now() }));
+  } catch { /* timing is best effort */ }
+}
+
 async function main() {
   const startedAtMs = Date.now() - Math.round(process.uptime() * 1000);
   const deadlineMs = startedAtMs + KILL_AFTER_MS;
   let input = null;
+  const answer = ({ stdout, stderr }) => {
+    if (stderr) process.stderr.write(stderr);
+    process.stdout.write(stdout, () => {
+      recordTiming({ startedAtMs, input, stdout });
+      process.exit(0);
+    });
+  };
   try {
     input = await readInput(deadlineMs);
     const guardPath = path.resolve(process.argv[2] || "");
-    const result = guardPathAllowed(guardPath)
+    answer(guardPathAllowed(guardPath)
       ? await superviseGuard({ guardPath, input, deadlineMs })
-      : failureVerdict(input, `no guard file next to the launcher at "${process.argv[2] || ""}"`);
-    if (result.stderr) process.stderr.write(result.stderr);
-    process.stdout.write(result.stdout, () => process.exit(0));
+      : failureVerdict(input, `no guard file next to the launcher at "${process.argv[2] || ""}"`));
   } catch (error) {
-    const verdict = failureVerdict(input, `the launcher failed: ${error?.message || error}`);
-    if (verdict.stderr) process.stderr.write(verdict.stderr);
-    process.stdout.write(verdict.stdout, () => process.exit(0));
+    answer(failureVerdict(input, `the launcher failed: ${error?.message || error}`));
   }
 }
 

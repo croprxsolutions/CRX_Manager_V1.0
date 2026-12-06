@@ -28,7 +28,7 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { appendFile, existsSync, lstatSync, mkdir, realpathSync, stat } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -312,18 +312,29 @@ function readInput(deadlineMs) {
 // only the tool name, whether the call looked merge-shaped, and the outcome. Stops
 // at 2 MB; delete the file to restart it.
 export const TIMING_LOG = path.join(os.tmpdir(), "crx-hook-timing", "merge-guard-launcher.jsonl");
-export function timingLine({ startedAtMs, nowMs, input, stdout }) {
+// `ms` comes from process.uptime(), a monotonic clock, so a wall-clock change cannot
+// skew it (Luna, 2026-12-06); the tool name is capped so one line stays small.
+export function timingLine({ ms, nowMs, input, stdout }) {
   let tool = "?";
-  try { tool = String(JSON.parse(String(input ?? "")).tool_name || "?"); } catch { /* unreadable call */ }
+  try { tool = String(JSON.parse(String(input ?? "")).tool_name || "?").slice(0, 80); } catch { /* unreadable call */ }
   const outcome = !String(stdout || "").trim() ? "allow" : "deny";
-  return `${JSON.stringify({ at: new Date(nowMs).toISOString(), ms: nowMs - startedAtMs, tool, mergeShaped: input !== null && mayMerge(input), outcome })}\n`;
+  return `${JSON.stringify({ at: new Date(nowMs).toISOString(), ms, tool, mergeShaped: input !== null && mayMerge(input), outcome })}\n`;
 }
-function recordTiming(fields) {
+// Asynchronous and capped at 200 ms, so a stalled temp folder cannot hold up the
+// tool call (Luna, 2026-12-06); `done` exits the launcher either way.
+export const TIMING_WAIT_MS = 200;
+function recordTiming(fields, done) {
+  const timer = setTimeout(done, TIMING_WAIT_MS);
+  const finish = () => { clearTimeout(timer); done(); };
   try {
-    mkdirSync(path.dirname(TIMING_LOG), { recursive: true });
-    if (existsSync(TIMING_LOG) && statSync(TIMING_LOG).size > 2 * 1024 * 1024) return;
-    appendFileSync(TIMING_LOG, timingLine({ ...fields, nowMs: Date.now() }));
-  } catch { /* timing is best effort */ }
+    const line = timingLine({ ...fields, ms: Math.round(process.uptime() * 1000), nowMs: Date.now() });
+    mkdir(path.dirname(TIMING_LOG), { recursive: true }, () => {
+      stat(TIMING_LOG, (error, info) => {
+        if (!error && info.size > 2 * 1024 * 1024) return finish();
+        appendFile(TIMING_LOG, line, finish);
+      });
+    });
+  } catch { finish(); }
 }
 
 async function main() {
@@ -332,10 +343,7 @@ async function main() {
   let input = null;
   const answer = ({ stdout, stderr }) => {
     if (stderr) process.stderr.write(stderr);
-    process.stdout.write(stdout, () => {
-      recordTiming({ startedAtMs, input, stdout });
-      process.exit(0);
-    });
+    process.stdout.write(stdout, () => recordTiming({ input, stdout }, () => process.exit(0)));
   };
   try {
     input = await readInput(deadlineMs);

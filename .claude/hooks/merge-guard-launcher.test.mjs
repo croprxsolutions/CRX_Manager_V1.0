@@ -432,11 +432,13 @@ ok(!/from\s+["'](?!node:)/.test(source) && !/import\s*\(/.test(source),
 // The timing line carries the duration, tool and outcome, never the command text.
 {
   const call = JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 5 --squash secret-ish-text" } });
-  const line = JSON.parse(timingLine({ startedAtMs: 1000, nowMs: 7600, input: call, stdout: DENY_JSON }));
+  const line = JSON.parse(timingLine({ ms: 6600, nowMs: 7600, input: call, stdout: DENY_JSON }));
   ok(line.ms === 6600 && line.tool === "Bash" && line.mergeShaped === true && line.outcome === "deny", "timing line records ms, tool, merge shape and outcome");
   ok(!JSON.stringify(line).includes("secret-ish-text"), "timing line leaves out the command text");
-  const quiet = JSON.parse(timingLine({ startedAtMs: 0, nowMs: 5, input: null, stdout: "" }));
+  const quiet = JSON.parse(timingLine({ ms: 5, nowMs: 5, input: null, stdout: "" }));
   ok(quiet.tool === "?" && quiet.mergeShaped === false && quiet.outcome === "allow", "an unreadable call still logs safely");
+  const huge = timingLine({ ms: 1, nowMs: 1, input: JSON.stringify({ tool_name: "x".repeat(3_000_000), tool_input: {} }), stdout: "" });
+  ok(huge.length < 400, "a huge tool name cannot grow the log line");
 }
 
 rmSync(tmp, { recursive: true, force: true });

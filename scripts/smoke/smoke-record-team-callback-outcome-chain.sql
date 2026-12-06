@@ -145,7 +145,7 @@ BEGIN
   -- Exact replay returns the receipt and writes nothing; edited replay refused
   v_res2 := record_team_callback_outcome(v_note, v_snap, 'left_voicemail', 'Left a message', v_today + 2, v_key);
   IF v_res2->>'interaction_id' IS DISTINCT FROM v_res->>'interaction_id' THEN RAISE EXCEPTION 'SMOKE_FAIL: replay returned %', v_res2; END IF;
-  SELECT count(*) INTO v_n FROM team_notes WHERE linked_entity_id = v_customer AND title = '[SMOKE] callback ' || v_suffix;
+  SELECT count(*) INTO v_n FROM team_notes WHERE linked_entity_id = v_customer AND title = '[SMOKE] callback ' || v_suffix AND id <> v_note_d;
   IF v_n <> 2 THEN RAISE EXCEPTION 'SMOKE_FAIL: replay wrote tasks (% total)', v_n; END IF;
   BEGIN
     PERFORM record_team_callback_outcome(v_note, v_snap, 'connected', 'Left a message', v_today + 2, v_key);

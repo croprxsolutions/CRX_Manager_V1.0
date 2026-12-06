@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import PageHeader from '../components/ui/PageHeader';
 import PinnedAction from '../components/ui/PinnedAction';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -12,13 +12,13 @@ import MixerLoadView from '../components/field-app/MixerLoadView';
 import { proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import { useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
+import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
-  confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadMixableJobs, loadMixerNames, loadProducts, loadRecipe,
-  loadRigs, loadWarehouses, mixerErrorMessage, recordLeftover,
-  type Choice, type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob,
+  confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadRecipe,
+  mixerErrorMessage, recordLeftover,
+  type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob,
 } from '../components/field-app/mixerTabletApi';
 
-interface Choices { rigs: Choice[]; warehouses: Choice[]; products: Choice[]; mixerNames: string[] }
 type View =
   | { kind: 'list' }
   | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; acres: number; note: string | null }
@@ -37,36 +37,11 @@ export default function MixerTablet() {
   const confirmKeys = useIdempotencyKey('confirm_field_load', actor);
   const correctKeys = useIdempotencyKey('correct_field_load', actor);
   const leftoverKeys = useIdempotencyKey('record_field_load_leftover', actor);
-  const [jobs, setJobs] = useState<MixableJob[]>([]);
-  const [choices, setChoices] = useState<Choices | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = useMixerJobs();
   const [view, setView] = useState<View>({ kind: 'list' });
   const [saving, setSaving] = useState(false);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
   const [unsettledLoadId, setUnsettledLoadId] = useUnsettledLoadId(profile?.id);
-
-
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    setLoadFailed(false);
-    try {
-      const [mixable, rigs, warehouses, products, mixerNames] = await Promise.all([
-        loadMixableJobs(), loadRigs(), loadWarehouses(), loadProducts(), loadMixerNames(),
-      ]);
-      setJobs(mixable);
-      setChoices({ rigs, warehouses, products, mixerNames });
-      setSelected((current) => new Set([...current].filter((id) => mixable.some((job) => job.job_id === id))));
-    } catch (error) {
-      setLoadFailed(true);
-      toast('error', mixerErrorMessage(error, 'Could not load the jobs to mix. Try again.'));
-    } finally {
-      setLoading(false);
-    }
-  }, [toast]);
-
-  useEffect(() => { void refresh(); }, [refresh]);
 
   function toggle(jobId: string) {
     setSelected((current) => {

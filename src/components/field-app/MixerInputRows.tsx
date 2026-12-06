@@ -44,7 +44,16 @@ export default function MixerInputRows({ rows, onChange, products, warehouses, j
               </div>
               {/* Upright tablet: product on its own line so long names show; landscape: one line per product. */}
               <div className="grid gap-3 md:grid-cols-[7rem_6rem_minmax(0,1fr)_auto] md:items-end lg:grid-cols-[minmax(0,3fr)_7rem_6rem_minmax(0,2fr)_auto]">
-                <div className="md:col-span-4 lg:col-span-1">
+                <div
+                  className="md:col-span-4 lg:col-span-1"
+                  onBlur={(event) => {
+                    // A name typed but never picked from the list would snap back to the old product and be saved as
+                    // it (Sol r5 HIGH 2): clear it instead, so Save asks for a pick.
+                    const typed = (event.target as HTMLInputElement).value.trim();
+                    const current = products.find((p) => p.id === row.product_id)?.name ?? row.product_name;
+                    if (typed && typed !== current) update(row.key, (r) => ({ ...r, product_id: '', product_name: '' }));
+                  }}
+                >
                   <SearchableSelect
                     id={`mixer-product-${index}`}
                     label="Product"

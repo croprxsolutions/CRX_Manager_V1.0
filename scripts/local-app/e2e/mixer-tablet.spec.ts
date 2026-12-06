@@ -263,9 +263,19 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await recipeRead;
   const substituteRow = await correctionRow('4');
   await expect(substituteRow.getByText('Source: (customer)')).toHaveCount(0);
+  // Sol r5 HIGH 2: a name typed but not picked from the list is never saved as the old product.
+  await substituteRow.getByRole('combobox', { name: 'Product' }).fill(`Invented Granule ${tag}`);
+  await page.getByLabel('Reason for the correction').fill('Customer adjuvant arrived');
+  await page.getByRole('button', { name: 'Save correction' }).click();
+  await expect(page.getByText(/pick a product/)).toBeVisible();
   await swapTo(substituteRow, `Invented Adjuvant ${tag}`);
   await expect(substituteRow.getByText('Source: (customer)')).toBeVisible();
   await shot(page, info, '11-correction-restores-planned-product');
+  // Saved: the herbicide substitute's 4 gal go back; the Customer-supplied adjuvant takes no CRX stock.
+  await page.getByRole('button', { name: 'Save correction' }).click();
+  await expect(page.getByText('Load corrected. Stock was adjusted to match.')).toBeVisible({ timeout: 20_000 });
+  expect(stockRows().endsWith(`Invented Herbicide ${tag} Main Warehouse 4.00; Invented Herbicide ${tag} +Main Warehouse 4.00`)).toBe(true);
+  expect(stockRows()).not.toContain('Invented Adjuvant');
 });
 
 /** Types a tank amount into the product row whose plan hint contains `hint` (rows keep the last load's order). */

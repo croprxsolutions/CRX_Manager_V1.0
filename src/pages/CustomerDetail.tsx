@@ -2392,6 +2392,7 @@ export default function CustomerDetail() {
                   customerId={id!}
                   farmName={customer.farm_name ?? ''}
                   existing={opening.items}
+                  existingState={opening.failed ? 'failed' : opening.ready ? 'ready' : 'loading'}
                 />
               )}
 

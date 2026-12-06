@@ -38,6 +38,8 @@ interface Props {
   farmName: string;
   /** The customer's opening balances already recorded (the "Already has" warning; the database is the authority). */
   existing: OpeningBalance[];
+  /** Whether `existing` has been read for this opening: Record waits while it loads; a failed read is said, never blocks. */
+  existingState: 'loading' | 'ready' | 'failed';
 }
 
 const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
@@ -80,7 +82,7 @@ async function sendOpeningBalance(params: SendParams): Promise<SendResult> {
 const recordLabel = (saving: boolean, secondOk: boolean, hasEarlier: boolean) =>
   saving ? 'Recording…' : secondOk ? 'Record a second one' : hasEarlier ? 'Add another opening balance' : 'Record opening balance';
 
-export default function OpeningBalanceDialog({ open, onClose, onRecorded, customerId, farmName, existing }: Props) {
+export default function OpeningBalanceDialog({ open, onClose, onRecorded, customerId, farmName, existing, existingState }: Props) {
   const { profile } = useAuth();
   const { toast } = useToast();
   const today = todayInBusinessTz();
@@ -136,14 +138,15 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
 
   const record = async () => {
     setTried(true);
-    if (amountCents === null || !asOf || (!uncertain && (errorCount || (duplicate && !secondOk)))) return;
+    if (amountCents === null || !asOf || existingState === 'loading' || (!uncertain && (errorCount || (duplicate && !secondOk)))) return;
     setRefused(null);
     const params: SendParams = { p_customer_id: customerId, p_kind: kind, p_amount_cents: amountCents, p_as_of: asOf,
       p_due_date: dueSent ?? undefined, p_note: note.trim() || undefined, p_idempotency_key: key.getKey(), p_allow_duplicate: secondOk };
     const result = await runCriticalAction({
       action: async () => {
         const r = await sendOpeningBalance(params).catch((e: unknown) => { setUncertain(true); throw e; });
-        if (r.kind === 'duplicate') setDuplicateFor(entryId);
+        // A duplicate is a definite answer (this key saved nothing): it ends an unknown outcome, so the tick is usable.
+        if (r.kind === 'duplicate') { setDuplicateFor(entryId); setUncertain(false); }
         if (r.kind === 'refused') { setRefused(r.text); setUncertain(r.unknown); if (r.replayVoided) key.resetKey(); }
         if (r.kind !== 'ok') throw new CriticalActionHandledError(r.kind);
         return r;
@@ -174,13 +177,19 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
             <span role="alert" className="text-center text-[13px] text-red-600 max-md:order-last md:mr-auto md:text-left">{fixLine(errors, kind)}</span>
           )}
           <Button variant="ghost" onClick={close} disabled={saving} className="max-md:order-first max-md:min-h-11">Cancel</Button>
-          <Button onClick={record} loading={saving} disabled={duplicate && !secondOk} className="max-md:min-h-11">
+          <Button onClick={record} loading={saving} disabled={(duplicate && !secondOk) || existingState === 'loading'} className="max-md:min-h-11">
             {recordLabel(saving, secondOk, !!latest)}
           </Button>
         </div>
       }
     >
       <div className="flex flex-col gap-3.5">
+        {existingState === 'failed' && (
+          <p className="flex gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Couldn't check this customer's earlier opening balances. Look at Financials before adding one.</span>
+          </p>
+        )}
         <Notices refused={refused} latest={latest} duplicate={duplicate} amountCents={amountCents} asOf={asOf} kind={kind}
           secondOk={secondOk} onSecondOk={(v) => setSecondOkFor(v ? entryId : null)} saving={saving} locked={uncertain} />
         <fieldset disabled={saving || uncertain} className="m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0">

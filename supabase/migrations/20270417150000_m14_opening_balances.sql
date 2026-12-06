@@ -115,7 +115,7 @@ BEGIN
   IF (OLD.invoice_type IS NOT DISTINCT FROM 'opening_balance') <> (NEW.invoice_type IS NOT DISTINCT FROM 'opening_balance') THEN
     RAISE EXCEPTION 'OPENING_BALANCE_TYPE_LOCKED: an invoice cannot become, or stop being, an opening balance';
   END IF;
-  -- Posted (or later): never back to draft or unposted; its customer, date and amount are the ones entered and it is
+  -- Posted (or later): never back to draft or unposted; its customer, date, season, posting stamp and amount are the ones entered and it is
   -- never deleted (void_invoice zeroes the total in the one update that voids it).
   IF OLD.invoice_type = 'opening_balance' AND OLD.status NOT IN ('draft', 'unposted')
      AND (NEW.status IN ('draft', 'unposted')
@@ -124,6 +124,9 @@ BEGIN
           OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at
           OR NEW.due_date IS DISTINCT FROM OLD.due_date
           OR NEW.header_notes IS DISTINCT FROM OLD.header_notes
+          OR NEW.season IS DISTINCT FROM OLD.season
+          OR NEW.posted_at IS DISTINCT FROM OLD.posted_at
+          OR NEW.posted_by IS DISTINCT FROM OLD.posted_by
           OR (OLD.status = 'voided' AND NEW.status IS DISTINCT FROM 'voided')
           OR (NEW.total_amount_cents IS DISTINCT FROM OLD.total_amount_cents
               AND NOT (OLD.status <> 'voided' AND NEW.status = 'voided' AND NEW.total_amount_cents = 0))) THEN
@@ -135,7 +138,7 @@ $function$;
 ALTER FUNCTION public._guard_opening_balance_invoice_20270416() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._guard_opening_balance_invoice_20270416() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER guard_opening_balance_invoice
-  BEFORE INSERT OR DELETE OR UPDATE OF invoice_type, status, total_amount_cents, customer_id, invoice_date, deleted_at, due_date, header_notes ON public.invoices
+  BEFORE INSERT OR DELETE OR UPDATE OF invoice_type, status, total_amount_cents, customer_id, invoice_date, deleted_at, due_date, header_notes, season, posted_at, posted_by ON public.invoices
   FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_invoice_20270416();
 
 CREATE FUNCTION public._guard_opening_balance_lines_20270416()
@@ -162,13 +165,19 @@ CREATE TRIGGER guard_opening_balance_lines
   FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_lines_20270416();
 
 -- An opening credit's amount is the one entered, as the owed side's is: no edit up or down. Deleting an unused one
--- (delete_prepay_credit zeroes it) stays allowed; too low is fixed by another opening balance.
+-- (delete_prepay_credit zeroes it) stays allowed; the row itself is never removed. Too low is fixed by another opening balance.
 CREATE FUNCTION public._guard_opening_balance_credit_20270416()
  RETURNS trigger
  LANGUAGE plpgsql
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.source_type = 'opening_balance' THEN
+      RAISE EXCEPTION 'OPENING_BALANCE_LOCKED: an opening credit can''t be removed. Delete an unused one with Delete on the credit (it goes to $0), or write it off.';
+    END IF;
+    RETURN OLD;
+  END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.source_type = 'opening_balance'
        AND (current_user <> 'postgres'
@@ -196,7 +205,7 @@ $function$;
 ALTER FUNCTION public._guard_opening_balance_credit_20270416() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._guard_opening_balance_credit_20270416() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER guard_opening_balance_credit
-  BEFORE INSERT OR UPDATE OF original_amount_cents, balance_cents, source_type, customer_id, created_at, allocation_set_id ON public.prepay_credits
+  BEFORE INSERT OR DELETE OR UPDATE OF original_amount_cents, balance_cents, source_type, customer_id, created_at, allocation_set_id ON public.prepay_credits
   FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_credit_20270416();
 
 -- 3. The writer -----------------------------------------------------------------------------------------------------------

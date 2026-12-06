@@ -247,7 +247,7 @@ const CASES = [
     ${asUser(`t := (SELECT (x ->> 'ok') FROM jsonb_array_elements(public.get_prepay_balance_check('${C.c8}')) x);`)}
     v := concat_ws('|', (SELECT prepay_balance_cents FROM public.customers WHERE id = '${C.c8}'), t, f0 ~ 'OPENING_BALANCE_LOCKED');`,
     '15000|true|true'],
-  ['17 guards: line edit, direct insert, type change and bad inputs refused', ADMIN, `
+  ['17 guards: line edit, direct insert, type change, season/posting stamp, credit delete and bad inputs refused', ADMIN, `
     ${ob(C.c1, 'owed', 80000, NOV)}
     BEGIN UPDATE public.invoice_items SET extended_cents = 1 WHERE invoice_id = (r ->> 'invoice_id')::uuid; f0 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f0 := SQLERRM; END;
     BEGIN INSERT INTO public.invoices (customer_id, invoice_type, status, invoice_date, created_by) VALUES ('${C.c1}', 'opening_balance', 'draft', ${TODAY}, '${ADMIN}'); f1 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f1 := SQLERRM; END;
@@ -260,6 +260,12 @@ const CASES = [
     BEGIN INSERT INTO public.prepay_credits (customer_id, original_amount_cents, balance_cents, season, source_type, created_by) VALUES ('${C.c1}', 100, 100, 2027, 'opening_balance', '${ADMIN}'); f1 := f1 || ' / NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f1 := f1 || ' / ' || SQLERRM; END;
     v := concat_ws('|', f0 ~ 'OPENING_BALANCE_LOCKED', f1 ~ '^OPENING_BALANCE_RECORD_ONLY.* / OPENING_BALANCE_RECORD_ONLY', (f2 ~ '^OPENING_BALANCE_TYPE_LOCKED[^/]* / OPENING_BALANCE_LOCKED[^/]* / OPENING_BALANCE_LOCKED[^/]* / ' AND f2 !~ 'NOT REFUSED'),
       t2 ~ 'OPENING_BALANCE_LOCKED', t ~ 'OPENING_BALANCE_LOCKED');
+    BEGIN UPDATE public.invoices SET season = season - 1 WHERE id = (r ->> 'invoice_id')::uuid; t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
+    BEGIN UPDATE public.invoices SET posted_at = posted_at - interval '40 days' WHERE id = (r ->> 'invoice_id')::uuid; t := t || ' / NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := t || ' / ' || SQLERRM; END;
+    v := v || '|' || (t ~ '^OPENING_BALANCE_LOCKED[^/]* / OPENING_BALANCE_LOCKED');
+    ${ob(C.c1, 'credit', 100, TODAY)}
+    BEGIN DELETE FROM public.prepay_credits WHERE id = (r ->> 'prepay_credit_id')::uuid; t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
+    v := v || '|' || (t ~ 'OPENING_BALANCE_LOCKED');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 0, ${TODAY}, NULL, NULL, 'm14-c17-zero');`)} v := v || '|' || (t ~ 'INVALID_AMOUNT');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'gift', 100, ${TODAY}, NULL, NULL, 'm14-c17-kind');`)} v := v || '|' || (t ~ 'BAD_VALUE');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 100, ${TODAY} + 1, NULL, NULL, 'm14-c17-future');`)} v := v || '|' || (t ~ 'AS_OF_IN_FUTURE');
@@ -269,7 +275,7 @@ const CASES = [
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'credit', 100, ${NOV}, NULL, NULL, 'm14-c17-credit-last-month');`)} v := v || '|' || (t ~ 'current month');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 100, ${TODAY}, DATE '1999-12-31', NULL, 'm14-c17-olddue');`)} v := v || '|' || (t ~ 'BAD_VALUE');
     ${refuse(`r2 := public.record_opening_balance('${id('ff')}', 'owed', 100, ${TODAY}, NULL, NULL, 'm14-c17-nocust');`)} v := v || '|' || (t ~ 'CUSTOMER_NOT_FOUND');`,
-    'true|true|true|true|true|true|true|true|true|true|true|true|true|true'],
+    'true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true'],
   ['18 purchase and spend reads leave an opening balance out (year-end: invoiced and count)', ADMIN, `
     ${asUser(`r2 := public.get_customer_purchase_summary('${C.c3}', NULL) - 'top_products';
       t := (SELECT this_season_cents::text FROM public.get_rep_customer_purchase_flags(NULL) WHERE customer_id = '${C.c3}');

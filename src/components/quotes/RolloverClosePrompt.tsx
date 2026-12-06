@@ -42,9 +42,17 @@ interface Props {
  * booking it came from; a reminder stays on the new booking until that one closes. On the old booking, a line says
  * which booking replaced it.
  */
-export default function RolloverClosePrompt({ quoteId, quoteNumber, status, userId }: Props) {
+export default function RolloverClosePrompt(props: Props) {
+  // A fresh prompt per booking (Luna r2): moving to another booking drops the open dialog, the status this screen saw
+  // and any close still running, so neither a late reload nor a status change from the last booking reaches this one.
+  return <RolloverClosePromptFor key={props.quoteId ?? ''} {...props} />;
+}
+
+function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props) {
   const { toast } = useToast();
   const navigate = useNavigate();
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // Each read keeps the booking it was for; only the newest read for the booking on screen is shown (Luna r1).
   const [data, setData] = useState<{ quoteId: string; state: RolloverCloseState } | null>(null);
   const readSeq = useRef(0);
@@ -120,8 +128,11 @@ export default function RolloverClosePrompt({ quoteId, quoteNumber, status, user
         setOpen(false);
       }
     } finally {
-      setClosing(false);
-      await load();
+      // Moved to another booking meanwhile: that screen reads its own state; nothing to reload here.
+      if (mounted.current) {
+        setClosing(false);
+        await load();
+      }
     }
   };
 

@@ -277,7 +277,7 @@ try {
       SELECT '${n5}', s.id, '${P.atz}', 0, 'units_direct', 100, 12.00, 3.00 FROM s; COMMIT;`);
   const r5 = trySend(n5);
   refused(r5, /ROLLOVER_SOURCE_CHANGED/, 'a Firm section re-created under a new id with the copied quantity');
-  assert.match(r5.out, /has 70 Gal Firm left, but this booking still holds the 100 it copied/);
+  assert.match(r5.out, /now has 70 Gal Firm left \(drawn on or changed since you rolled it over\), but this booking still holds the 100 it copied/);
   setFirmQty(n5, 'atz', 70);
   send(n5);
 
@@ -296,7 +296,7 @@ try {
   psql(`UPDATE public.quote_sections SET confidence = 'maybe' WHERE quote_id = '${s6b}';`);
   const r6b = trySend(n6b);
   refused(r6b, /ROLLOVER_SOURCE_CHANGED/, 'a copy whose source Firm section became Maybe');
-  assert.match(r6b.out, /has 0 Gal Firm left, but this booking still holds the 100 it copied/);
+  assert.match(r6b.out, /now has 0 Gal Firm left \(drawn on or changed since you rolled it over\), but this booking still holds the 100 it copied/);
   setFirmQty(n6b, 'atz', 0);
   send(n6b);
 
@@ -320,6 +320,13 @@ try {
   asAdmin(`UPDATE public.profiles SET is_active = true, role = 'sales_rep' WHERE id = '${REP2}';`);
   assert.equal(state(REP2, nRe).state, 'none', 'another rep is not offered a close they cannot make');
   assert.equal(state(ADMIN, nRe).state, 'ready');
+  // Luna r2 MED 1: the old booking's "replaced" line too, and the close refuses another rep before naming open work.
+  assert.equal(state(REP2, sRe).state, 'none', 'another rep is not told the old booking waits on their close');
+  const ordRe = openOrder(sRe);
+  const r2 = close(REP2, nRe, key('rep2'));
+  refused(r2, /BOOKING_NOT_YOURS: booking [^ ]+ is another rep's/, 'another rep closing the old booking');
+  assert.ok(!r2.out.includes(ordRe), 'the refusal does not name the open order');
+  asAdmin(`UPDATE public.orders SET status = 'cancelled' WHERE order_number = '${ordRe}';`);
   // Attack run MED: a deleted draft brought back through the API cannot make a second live successor send.
   const sUd = book('undelete', [firm(40)]);
   const nUd = roll(sUd).quote_id;
@@ -330,7 +337,7 @@ try {
   refused(trySend(nUd), /ROLLOVER_ALREADY_ROLLED/, 'the brought-back draft too');
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${nUd}';`);
   send(nUd2);
-  console.log('[close] attack fixes: a later return to sent is not re-checked; accepted keeps the prompt; only the owner rep or an admin is offered it; two live successors cannot send');
+  console.log('[close] attack fixes: a later return to sent is not re-checked; accepted keeps the prompt; only the owner rep or an admin is offered it or may close it; two live successors cannot send');
 
   const s7 = book('dated', [firm(40, 'atz', null)]);
   const n7 = roll(s7).quote_id;

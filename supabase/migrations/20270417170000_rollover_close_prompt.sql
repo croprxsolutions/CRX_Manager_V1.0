@@ -175,7 +175,7 @@ BEGIN
    ORDER BY p.product_name
    LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'ROLLOVER_SOURCE_CHANGED: Check %: last season''s booking was drawn on since you rolled it over and has % % Firm left, but this booking still holds the % it copied. Change the Firm quantity, then send.',
+    RAISE EXCEPTION 'ROLLOVER_SOURCE_CHANGED: Check %: last season''s booking now has % % Firm left (drawn on or changed since you rolled it over), but this booking still holds the % it copied. Change the Firm quantity, then send.',
       v_bad.product_name, trim_scale(v_bad.left_now), v_bad.unit, trim_scale(v_bad.copied)
       USING ERRCODE = 'P0001';
   END IF;
@@ -530,6 +530,8 @@ BEGIN
    WHERE r.source_quote_id = p_quote_id AND q.deleted_at IS NULL AND q.sent_at IS NOT NULL
      AND q.status IN ('sent', 'revised', 'accepted', 'closed_short', 'closed_by_application')
      AND s.deleted_at IS NULL AND s.status IN ('sent', 'revised')
+     -- Only to whoever may close it, as on the new booking.
+     AND (s.created_by = v_actor OR EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND role = 'admin'))
    ORDER BY r.created_at
    LIMIT 1;
   IF FOUND THEN
@@ -599,6 +601,12 @@ BEGIN
   END IF;
   IF v_src.id IS NULL OR v_src.deleted_at IS NOT NULL THEN
     RAISE EXCEPTION 'ROLLOVER_SOURCE_NOT_OPEN: the booking this came from was removed';
+  END IF;
+  -- Owner first, before naming any open work: the same rule and words as the quotes close guard
+  -- (_enforce_booking_live_job_rules), which still runs on the close itself.
+  IF NOT public.is_admin() AND (NOT public.is_sales_rep() OR v_src.created_by IS DISTINCT FROM v_actor) THEN
+    RAISE EXCEPTION 'BOOKING_NOT_YOURS: booking % is another rep''s, so only that rep or an admin can close it short.',
+      v_src.quote_number USING ERRCODE = 'P0001';
   END IF;
   -- A retry after a close that committed: close_quote_as_short replays it, or answers already_closed.
   IF v_src.status NOT IN ('sent', 'revised', 'closed_short') THEN

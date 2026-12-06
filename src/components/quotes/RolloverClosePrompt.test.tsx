@@ -124,6 +124,35 @@ describe('RolloverClosePrompt', () => {
     expect(screen.getByTestId('rollover-banner').textContent).not.toContain('Q-2026-0118');
   });
 
+  it('does not open the dialog by itself when the screen moves from a draft to another, sent booking', async () => {
+    server([READY]);
+    const { rerender } = view('draft');
+    rerender(<MemoryRouter><RolloverClosePrompt quoteId="new-2" quoteNumber="Q-2027-0043" status="sent" userId="u1" /></MemoryRouter>);
+    expect((await screen.findByTestId('rollover-banner')).textContent).toContain('Q-2026-0118 is still open.');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('drops the open dialog and a late close reload when the screen moves to another booking', async () => {
+    const OTHER: RolloverCloseState = { ...READY, source: { ...SOURCE, id: 'src-b', quote_number: 'Q-2026-0999' } };
+    let finishClose: (v: unknown) => void = () => undefined;
+    H.rpc.mockImplementation((name: string, args: { p_quote_id?: string }) => {
+      if (name === 'close_rolled_over_source') return new Promise((r) => { finishClose = r; });
+      return Promise.resolve({ data: args.p_quote_id === 'new-1' ? READY : OTHER, error: null });
+    });
+    const { rerender } = view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Close the rest' }));
+    rerender(<MemoryRouter><RolloverClosePrompt quoteId="new-2" quoteNumber="Q-2027-0043" status="sent" userId="u1" /></MemoryRouter>);
+    expect((await screen.findByTestId('rollover-banner')).textContent).toContain('Q-2026-0999 is still open.');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    const reads = H.rpc.mock.calls.filter(([n]) => n === 'get_rollover_close_state').length;
+    finishClose({ data: { status: 'closed_short' }, error: null });
+    await new Promise((r) => setTimeout(r, 0));
+    // The old booking's close finished: no reload for it, and the banner still shows the booking on screen.
+    expect(H.rpc.mock.calls.filter(([n]) => n === 'get_rollover_close_state').length).toBe(reads);
+    expect(screen.getByTestId('rollover-banner').textContent).toContain('Q-2026-0999 is still open.');
+  });
+
   it('keeps the reminder on a new booking drawn on in full, without opening the dialog by itself', async () => {
     server([READY]);
     view('accepted');

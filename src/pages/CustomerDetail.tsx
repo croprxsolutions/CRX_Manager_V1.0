@@ -145,8 +145,9 @@ const withoutSection = (sections: ReadonlySet<CustomerSection>, section: Custome
   new Set([...sections].filter((s) => s !== section));
 
 /** Removed addresses still present after the post-save re-read: the server keeps any a delivery uses (#3099). */
+// null when the re-read failed: we cannot tell whether a removed address was kept.
 function keptAddresses(removed: Partial<CustomerAddress>[], reread: Partial<CustomerAddress>[] | false) {
-  return reread ? removed.filter((gone) => reread.some((addr) => addr.id === gone.id)) : [];
+  return reread ? removed.filter((gone) => reread.some((addr) => addr.id === gone.id)) : null;
 }
 
 function keptAddressesMessage(kept: Partial<CustomerAddress>[]) {
@@ -1293,7 +1294,8 @@ export default function CustomerDetail() {
           const reread = fetchAddresses();
           // Say plainly when a removed address came back, instead of a bare "Customer updated".
           const kept = removedAddresses.length > 0 ? keptAddresses(removedAddresses, await reread) : [];
-          if (kept.length > 0) toast('warning', keptAddressesMessage(kept));
+          if (!kept) toast('warning', 'Customer updated, but the addresses could not be reloaded. Reload the page to check whether a removed address was kept.');
+          else if (kept.length > 0) toast('warning', keptAddressesMessage(kept));
           else if (rowVersionResult.kind !== 'recovery') toast('success', 'Customer updated');
         }
       }

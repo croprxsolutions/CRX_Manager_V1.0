@@ -1850,7 +1850,7 @@ describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
   const eastFarm = { id: 'addr-1', customer_id: 'customer-1', label: 'East Farm', address_line: '1 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
   const westFarm = { id: 'addr-2', customer_id: 'customer-1', label: 'West Farm', address_line: '2 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
 
-  function setup(addressesAfterSave: unknown[]) {
+  function setup(addressesAfterSave: unknown[] | null, afterSaveError: unknown = null) {
     vi.clearAllMocks();
     customerIdempotencyState.reset();
     let addressReads = 0;
@@ -1858,7 +1858,7 @@ describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
       if (table === 'customers') return customerQuery(() => original);
       if (table === 'customer_addresses') {
         addressReads += 1;
-        return query({ data: addressReads === 1 ? [eastFarm, westFarm] : addressesAfterSave, error: null });
+        return query(addressReads === 1 ? { data: [eastFarm, westFarm], error: null } : { data: addressesAfterSave, error: afterSaveError });
       }
       return query({ data: [], error: null });
     });
@@ -1887,5 +1887,16 @@ describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Customer updated'));
     expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('was kept'));
+  });
+
+  it('does not say a plain "Customer updated" when the addresses cannot be re-read', async () => {
+    setup(null, { message: 'network down' });
+    renderDetail();
+    await screen.findByDisplayValue('East Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('could not be reloaded')));
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'Customer updated');
   });
 });

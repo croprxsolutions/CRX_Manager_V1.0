@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -12,8 +12,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * written through.
  */
 
-const { mockFrom, mockRpc, mockToast, mockSentryCaptureException } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockSentryCaptureException, mockResetKey } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
+  mockResetKey: vi.fn(),
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
   mockSentryCaptureException: vi.fn(),
@@ -40,7 +41,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: vi.fn() }),
+  useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: mockResetKey }),
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockSentryCaptureException } }));
 
@@ -396,15 +397,15 @@ describe('BlendRecipes editor open order (#2918)', () => {
     fireEvent.click(await screen.findByText('Recipe B'));
     await waitFor(() => expect(release[recipeB.id]).toBeDefined());
 
-    release[recipeB.id]();
+    await act(async () => { release[recipeB.id](); });
     await screen.findByLabelText(/^Unit for Dry Product$/);
-    release[recipeA.id]();
+    await act(async () => { release[recipeA.id](); });
 
     // Recipe A's late reply used to replace Recipe B's ingredients under Recipe B's name,
     // so a save wrote Recipe A's products onto Recipe B.
-    await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByLabelText(/^Unit for Liquid Product$/)).toBeNull();
     expect(screen.getByLabelText(/^Unit for Dry Product$/)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/)).toHaveValue('Recipe B');
   });
 
   it('does not reopen the editor when a recipe\'s ingredients arrive after Cancel', async () => {
@@ -429,8 +430,95 @@ describe('BlendRecipes editor open order (#2918)', () => {
     await waitFor(() => expect(release.items).toBeDefined());
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    release.items();
-    await new Promise((r) => setTimeout(r, 0));
+    await act(async () => { release.items(); });
     expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+  });
+});
+
+describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', () => {
+  const recipeA = { ...BLANK_UNIT_RECIPE, id: 'recipe-a', name: 'Recipe A' };
+  const recipeB = { ...BLANK_UNIT_RECIPE, id: 'recipe-b', name: 'Recipe B' };
+  const itemA = {
+    id: 'item-a', product_id: LIQUID_PRODUCT.id, quantity: 1, unit: 'Gal', rate_per_acre: 1,
+    price_per_unit_cents: null, sort_order: 0, notes: null, product: { product_name: LIQUID_PRODUCT.product_name },
+  };
+  let release: Record<string, (reply?: { data: unknown; error: unknown }) => void>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    release = {};
+    mockTables({ recipes: [recipeA, recipeB] });
+    const baseFrom = mockFrom.getMockImplementation()!;
+    // Recipe A's ingredients arrive at once; Recipe B's wait until the test releases them.
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'blend_recipe_items') return baseFrom(table);
+      let recipeId = '';
+      const chain: Record<string, unknown> = {};
+      chain.select = () => chain;
+      chain.eq = (_col: string, value: string) => { recipeId = value; return chain; };
+      chain.order = () => (recipeId === recipeA.id
+        ? Promise.resolve({ data: [itemA], error: null })
+        : new Promise((resolve) => { release[recipeId] = (reply) => resolve(reply ?? { data: [], error: null }); }));
+      return chain;
+    });
+  });
+
+  async function openAThenB() {
+    render(<BlendRecipes />);
+    fireEvent.click(await screen.findByText('Recipe A'));
+    await screen.findByLabelText(/^Unit for Liquid Product$/);
+    fireEvent.click(screen.getByText('Recipe B'));
+    await waitFor(() => expect(release[recipeB.id]).toBeDefined());
+  }
+
+  it('shows no ingredients and blocks Save and Add Product while the opened recipe loads', async () => {
+    await openAThenB();
+    expect(screen.queryByLabelText(/^Unit for Liquid Product$/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Add Product/ })).toBeDisabled();
+    expect(mockRpc).not.toHaveBeenCalled();
+
+    await act(async () => { release[recipeB.id](); });
+    expect(screen.getByRole('button', { name: 'Save Changes' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: /Add Product/ })).not.toBeDisabled();
+  });
+
+  it('closes the editor when the opened recipe\'s ingredients fail to load', async () => {
+    await openAThenB();
+    await act(async () => { release[recipeB.id]({ data: null, error: { message: 'timeout' } }); });
+    expect(mockToast).toHaveBeenCalledWith('error', 'Failed to load recipe items: timeout');
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('a finished save does not close an editor opened after it', async () => {
+    let finishSave: (v: unknown) => void = () => {};
+    mockRpc.mockImplementation(() => new Promise((r) => { finishSave = r; }));
+    render(<BlendRecipes />);
+    fireEvent.click(await screen.findByText('Recipe A'));
+    await screen.findByLabelText(/^Unit for Liquid Product$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByRole('button', { name: /New Recipe/ }));
+    fireEvent.change(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/), { target: { value: 'Draft B' } });
+
+    await act(async () => { finishSave({ data: { recipe_id: recipeA.id, created: false }, error: null }); });
+    expect(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/)).toHaveValue('Draft B');
+  });
+
+  it('keeps the save key when the same recipe is reopened, and changes it for a different one', async () => {
+    render(<BlendRecipes />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Recipe/ }));
+    expect(mockResetKey).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByRole('button', { name: /New Recipe/ }));
+    // A retry after a lost response must reuse the key, or it creates a second recipe.
+    expect(mockResetKey).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByText('Recipe A'));
+    await screen.findByLabelText(/^Unit for Liquid Product$/);
+    expect(mockResetKey).toHaveBeenCalledTimes(2);
   });
 });

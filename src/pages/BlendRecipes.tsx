@@ -102,6 +102,12 @@ export default function BlendRecipes() {
   // Each editor open (or close) takes a new number; a recipe's ingredients that arrive after the
   // user opened another recipe, or closed the editor, are dropped (#2918).
   const editorOpenSeq = useRef(0);
+  // While a saved recipe's ingredients load, the editor shows none and Save and Add Product wait,
+  // so nothing typed or shown can belong to the previously opened recipe (#2918).
+  const [itemsLoading, setItemsLoading] = useState(false);
+  // The recipe the current save key was issued for ('new' or its id). Reopening the same target
+  // keeps the key, so a retry after a lost response replays instead of creating a second recipe.
+  const saveKeyTarget = useRef<string | null>(null);
 
   const fetchRecipes = useCallback(async () => {
     setLoading(true);
@@ -198,18 +204,24 @@ export default function BlendRecipes() {
   // Open editor for new or existing recipe
   const closeEditor = () => {
     editorOpenSeq.current += 1;
+    setItemsLoading(false);
     setShowEditor(false);
   };
 
   const openEditor = async (recipe?: RecipeRow) => {
-    // Codex P2 fix (PR #59, 2026-05-16): reset saveRecipeIdem on every editor
-    // open. The page-scoped key was shared across all recipes; if save A
-    // succeeded but the response was lost, opening the editor for recipe B
-    // and submitting would replay A's cached success without mutating B.
-    saveRecipeIdem.resetKey();
+    // Codex P2 fix (PR #59, 2026-05-16): a new key whenever the editor opens on a different
+    // recipe, so recipe B never replays recipe A's cached success. The same target keeps its
+    // key (Sol r1 on #2918): a save whose response was lost then replays rather than duplicating.
+    const target = recipe?.id ?? 'new';
+    if (saveKeyTarget.current !== target) {
+      saveRecipeIdem.resetKey();
+      saveKeyTarget.current = target;
+    }
     const seq = ++editorOpenSeq.current;
     if (recipe) {
       setEditId(recipe.id);
+      setEditItems([]);
+      setItemsLoading(true);
       setForm({
         name: recipe.name,
         description: recipe.description || '',
@@ -227,8 +239,10 @@ export default function BlendRecipes() {
       if (seq !== editorOpenSeq.current) return;
       if (itemsErr) {
         toast('error', 'Failed to load recipe items: ' + itemsErr.message);
+        closeEditor();
         return;
       }
+      setItemsLoading(false);
       setEditItems(
         ((data || []) as RecipeItemDbRow[]).map((item) => ({
           id: item.id,
@@ -244,6 +258,7 @@ export default function BlendRecipes() {
       );
     } else {
       setEditId(null);
+      setItemsLoading(false);
       setForm({ name: '', description: '', recipe_type: 'generic', crop_type: '', timing: '' });
       setEditItems([]);
     }
@@ -251,6 +266,10 @@ export default function BlendRecipes() {
   };
 
   const handleSave = async () => {
+    if (itemsLoading) {
+      toast('error', 'The recipe is still loading. Try again in a moment.');
+      return;
+    }
     if (productsFailed) {
       toast('error', PRODUCTS_FAILED_MESSAGE);
       return;
@@ -330,6 +349,7 @@ export default function BlendRecipes() {
       return;
     }
 
+    const saveSeq = editorOpenSeq.current;
     await runCriticalAction({
       action: async () => {
         // Audit #34: atomic save — recipe + items in one transaction. Update
@@ -356,14 +376,16 @@ export default function BlendRecipes() {
         });
         if (error) throw error;
         assertRpcResult<{ recipe_id: string; created: boolean }>(data, 'save_blend_recipe');
-        saveRecipeIdem.resetKey();
+        // Confirmed: the next open on any recipe gets a fresh key.
+        saveKeyTarget.current = null;
       },
       toast,
       setLoading: setSaving,
       successMessage: editId ? 'Recipe updated' : 'Recipe created',
       sentryTag: editId ? 'update_recipe' : 'create_recipe',
       onSuccess: () => {
-        closeEditor();
+        // Close only the editor this save came from, never one opened since (Sol r1 on #2918).
+        if (saveSeq === editorOpenSeq.current) closeEditor();
         fetchRecipes();
       },
     });
@@ -707,7 +729,7 @@ export default function BlendRecipes() {
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="text-sm font-medium text-gray-700">Products</label>
-              <Button size="sm" variant="secondary" onClick={addItem} disabled={productsFailed || productsLoading}>
+              <Button size="sm" variant="secondary" onClick={addItem} disabled={productsFailed || productsLoading || itemsLoading}>
                 <Plus className="w-3 h-3" /> Add Product
               </Button>
             </div>
@@ -793,7 +815,7 @@ export default function BlendRecipes() {
 
           <div className="flex justify-end gap-2 pt-2 border-t">
             <Button variant="secondary" onClick={closeEditor}>Cancel</Button>
-            <Button onClick={handleSave} loading={saving} disabled={productsFailed || productsLoading}>
+            <Button onClick={handleSave} loading={saving} disabled={productsFailed || productsLoading || itemsLoading}>
               {editId ? 'Save Changes' : 'Create Recipe'}
             </Button>
           </div>

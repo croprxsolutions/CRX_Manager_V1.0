@@ -73,7 +73,6 @@ describe('RT-4a rate cut-over modal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('type an over-label reason');
     const box = screen.getByLabelText(/Over-label reason/);
-    expect(box).toHaveAttribute('maxLength', '500');
     fireEvent.change(box, { target: { value: ' trial plot ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     await screen.findByTestId('rate-cutover-table');
@@ -88,6 +87,31 @@ describe('RT-4a rate cut-over modal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Switch to approved rate' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(mockCommit).toHaveBeenCalledWith(above, 'pilot', expect.any(String));
+  });
+
+  it('shows a size maximum and counts the trimmed reason in Unicode code points', async () => {
+    const limit = `a${'🌱'.repeat(499)}`;
+    mockPreview
+      .mockResolvedValueOnce({ parent_id: 'par1', direction: 'promote', eligible: false,
+        refusal: 'PRODUCT_PARENT_CUTOVER_OVER_LABEL: type an over-label reason to switch' })
+      .mockResolvedValueOnce({ ...eligible, over_label_reason: limit, label_check: { status: 'above',
+        above: [{ product_name: 'Smart Test 10 lb', max_label_rate: '1', max_label_rate_unit: 'Lb/acre' }] } });
+    open();
+    const previewButton = screen.getByRole('button', { name: 'Preview' });
+    fireEvent.click(previewButton);
+    const box = await screen.findByLabelText(/Over-label reason/);
+    expect(box).not.toHaveAttribute('maxLength');
+    fireEvent.change(box, { target: { value: `${limit}b` } });
+    expect(previewButton).toBeDisabled();
+    expect(screen.getByText('Keep the reason to 500 characters.')).toBeInTheDocument();
+
+    fireEvent.change(box, { target: { value: `\u200b${limit}\u200d` } });
+    expect(previewButton).toBeEnabled();
+    fireEvent.click(previewButton);
+    expect(await screen.findByTestId('rate-cutover-label-max'))
+      .toHaveTextContent('Above the label maximum: Product size Smart Test 10 lb allows 1 Lb/acre.');
+    fireEvent.change(screen.getByLabelText('Reason (required)'), { target: { value: 'pilot' } });
+    expect(screen.getByRole('button', { name: 'Switch to approved rate' })).toBeEnabled();
   });
 
   it('shows the label maximum exactly as the server sent it, unrounded (Sol r2 MED)', async () => {

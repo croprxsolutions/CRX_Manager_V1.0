@@ -428,6 +428,8 @@ export default function NewDelivery() {
         .eq('order_id', selectedOrderId)
         .in('status', ['scheduled', 'in_progress']);
       if (dupCheckErr) throw dupCheckErr;
+      // A missing result is not "no duplicates": only an array (even empty) clears the check.
+      if (!Array.isArray(data)) throw new Error('Duplicate check returned no result');
       existingDels = data;
     } catch {
       toast('error', 'Failed to check for existing deliveries');

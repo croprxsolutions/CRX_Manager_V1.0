@@ -11,10 +11,11 @@ type Row = Record<string, unknown>;
 
 const H = vi.hoisted(() => ({
   tables: {} as Record<string, Row[]>,
-  failing: new Map<string, 'error' | 'nodata'>(),
+  failing: new Map<string, 'error' | 'nodata' | 'reject'>(),
   toast: vi.fn(),
   rpc: vi.fn(),
-  holdDeliveries: null as null | { release: (v: unknown) => void },
+  holdDeliveries: false,
+  pendingLookup: null as null | (() => void),
 }));
 
 function query(table: string): Record<string, unknown> {
@@ -28,13 +29,14 @@ function query(table: string): Record<string, unknown> {
   const q: Record<string, unknown> = new Proxy({}, {
     get(_t, prop) {
       if (prop === 'then') {
-        return (resolve: (v: unknown) => unknown) => {
+        return (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) => {
+          const settle = () => (H.failing.get(table) === 'reject' ? reject(new Error('network down')) : resolve(reply(false)));
           // Hold the duplicate lookup open until the test releases it.
           if (table === 'deliveries' && H.holdDeliveries) {
-            H.holdDeliveries.release = () => resolve(reply(false));
+            H.pendingLookup = settle;
             return;
           }
-          return resolve(reply(false));
+          return settle();
         };
       }
       if (prop === 'maybeSingle' || prop === 'single') return () => Promise.resolve(reply(true));
@@ -61,10 +63,13 @@ vi.mock('../hooks/useIdempotencyKey', () => ({ useIdempotencyKey: () => ({ getKe
 
 import NewDelivery from './NewDelivery';
 
+const notesField = () => screen.getByPlaceholderText('Special instructions, gate codes, etc.');
+
 beforeEach(() => {
   vi.clearAllMocks();
   H.failing = new Map();
-  H.holdDeliveries = null;
+  H.holdDeliveries = false;
+  H.pendingLookup = null;
   H.rpc.mockResolvedValue({ data: 'd1', error: null });
   H.tables = {
     orders: [{ id: 'o1', order_number: 'ORD-5', status: 'confirmed', customer_id: 'c1', deleted_at: null, customer: { farm_name: 'Big Farm' } }],
@@ -78,41 +83,61 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+/** Press Schedule Delivery once the form is ready, and wait until the duplicate lookup is held open. */
 async function pressSchedule() {
   render(<MemoryRouter initialEntries={['/deliveries/new?order=o1']}><NewDelivery /></MemoryRouter>);
-  expect(await screen.findByText('Test Chem')).toBeInTheDocument();
-  await new Promise((r) => setTimeout(r, 200));
-  H.holdDeliveries = { release: () => {} };
-  fireEvent.click(screen.getByRole('button', { name: 'Schedule Delivery' }));
+  const button = await screen.findByRole('button', { name: 'Schedule Delivery' });
+  await waitFor(() => expect(button).not.toBeDisabled());
+  H.holdDeliveries = true;
+  fireEvent.click(button);
+  await waitFor(() => expect(H.pendingLookup).not.toBeNull());
+}
+
+async function releaseLookup() {
+  await act(async () => { H.pendingLookup!(); });
 }
 
 describe('New Delivery duplicate check (#2925)', () => {
-  it('locks the form while the duplicate lookup is still running', async () => {
+  it('locks the form during the lookup and keeps it locked while the create request runs', async () => {
+    let finishCreate: (v: unknown) => void = () => {};
+    H.rpc.mockImplementation(() => new Promise((r) => { finishCreate = r; }));
     await pressSchedule();
-    const notes = screen.getByPlaceholderText('Special instructions, gate codes, etc.');
-    await waitFor(() => expect(notes).toBeDisabled());
+    expect(notesField()).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Scheduling...' })).toBeDisabled();
     expect(H.rpc).not.toHaveBeenCalled();
 
-    await act(async () => { H.holdDeliveries!.release(undefined); });
+    await releaseLookup();
     await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('create_delivery_with_items', expect.anything()));
+    // The create request is still open: the form must stay locked through the hand-off.
+    expect(notesField()).toBeDisabled();
+    await act(async () => { finishCreate({ data: 'd1', error: null }); });
+    expect(H.rpc).toHaveBeenCalledTimes(1);
   });
 
-  it('unlocks the form when the order already has an active delivery, so the warning can be answered', async () => {
+  it('unlocks for the duplicate warning, and confirming it creates exactly one delivery', async () => {
     H.tables.deliveries = [{ delivery_number: 'DEL-9', status: 'scheduled' }];
     await pressSchedule();
-    await act(async () => { H.holdDeliveries!.release(undefined); });
+    await releaseLookup();
     expect(await screen.findByText(/already has 1 active delivery/)).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Special instructions, gate codes, etc.')).not.toBeDisabled();
+    expect(notesField()).not.toBeDisabled();
     expect(H.rpc).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Delivery' }));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('create_delivery_with_items', expect.anything()));
+    expect(H.rpc).toHaveBeenCalledTimes(1);
   });
 
-  it('unlocks the form when the duplicate lookup fails', async () => {
-    H.failing.set('deliveries', 'error');
+  it.each([
+    ['returns an error', 'error'],
+    ['returns no result at all', 'nodata'],
+    ['rejects', 'reject'],
+  ] as const)('unlocks the form and creates nothing when the lookup %s', async (_label, mode) => {
+    H.failing.set('deliveries', mode);
     await pressSchedule();
-    await act(async () => { H.holdDeliveries!.release(undefined); });
+    await releaseLookup();
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'Failed to check for existing deliveries'));
-    expect(screen.getByPlaceholderText('Special instructions, gate codes, etc.')).not.toBeDisabled();
+    expect(notesField()).not.toBeDisabled();
     expect(screen.getByRole('button', { name: 'Schedule Delivery' })).not.toBeDisabled();
+    expect(H.rpc).not.toHaveBeenCalled();
   });
 });

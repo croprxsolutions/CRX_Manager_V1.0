@@ -13,7 +13,10 @@ test.afterAll(() => {
 });
 
 test('#2980 clearing a spaces-only phone saves and stores no phone', async ({ page }) => {
-  original = localSql(phoneSql());
+  const saved = localSql(phoneSql());
+  // No row means no test admin profile: stop here with one clear failure and nothing to restore (#3172).
+  expect(saved, 'local test admin has a profile row').not.toBe('');
+  original = saved;
   localSql(`UPDATE public.profiles SET phone = '   ' WHERE id = ${me()};`);
 
   await page.goto('/login');

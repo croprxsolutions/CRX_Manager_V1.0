@@ -312,7 +312,9 @@ function readInput(deadlineMs) {
 // only the tool name, whether the call looked merge-shaped, and the outcome. A soft
 // 2 MB cap: no line is added once the file is past it (a run already under way, or
 // several at once, can each add one more); delete the file to restart it.
-export const TIMING_LOG = path.join(os.tmpdir(), "crx-hook-timing", "merge-guard-launcher.jsonl");
+// CRX_HOOK_TIMING_DIR moves the folder (the test suite points it at its own temp
+// folder, which CI requires to be cleaned up).
+export const TIMING_LOG = path.join(process.env.CRX_HOOK_TIMING_DIR || path.join(os.tmpdir(), "crx-hook-timing"), "merge-guard-launcher.jsonl");
 // A call larger than this is logged without being parsed or scanned, so timing never
 // spends real time on a huge input after the verdict (Luna round 2).
 export const TIMING_SCAN_MAX_BYTES = 1024 * 1024;

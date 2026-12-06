@@ -195,6 +195,8 @@ ok(decisionOf(failureVerdict('{"tool_name":"Bash","tool_input":{"command":"npm r
 
 // ── the supervisor, against guards that misbehave on purpose ─────────────────
 const tmp = tempDir("merge-guard-launcher-");
+// Launchers started below log their timing here, inside the folder this test removes.
+process.env.CRX_HOOK_TIMING_DIR = path.join(tmp, "timing");
 const fake = (name, source) => {
   const file = path.join(tmp, name);
   writeFileSync(file, source);

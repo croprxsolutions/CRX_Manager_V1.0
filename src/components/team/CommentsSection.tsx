@@ -31,9 +31,11 @@ interface Profile {
 interface CommentsSectionProps {
   noteId: string;
   noteTitle: string;
+  /** Called with the task's live comment count after each successful read, so the board's count stays current (#2715). */
+  onCountChange?: (noteId: string, count: number) => void;
 }
 
-export default function CommentsSection({ noteId }: CommentsSectionProps) {
+export default function CommentsSection({ noteId, onCountChange }: CommentsSectionProps) {
   const { profile } = useAuth();
   const { toast } = useToast();
   const [comments, setComments] = useState<Comment[]>([]);
@@ -49,6 +51,8 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   const pendingComment = useRef<{ key: string; id: string } | null>(null);
   const commentsRequest = useRef(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  // Which task the shown comments belong to, so a count is never reported against the wrong task.
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
 
   const fetchProfiles = async () => {
     // PR-07 follow-up: profile_public_view exposes only id/full_name/role/is_active.
@@ -131,6 +135,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
         creator: c.created_by ? creatorMap[c.created_by] : undefined,
       })) as Comment[],
     );
+    setLoadedFor(noteId);
     setLoading(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteId]);
@@ -280,6 +285,10 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   };
 
   const liveCount = comments.filter(c => !c.deleted_at).length;
+
+  useEffect(() => {
+    if (loadedFor) onCountChange?.(loadedFor, liveCount);
+  }, [loadedFor, liveCount, onCountChange]);
   const topLevelComments = comments.filter(c => !c.parent_id);
   const getReplies = (parentId: string) => comments.filter(c => c.parent_id === parentId);
 

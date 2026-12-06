@@ -710,6 +710,14 @@ export default function TeamBoard() {
     setDetailModalOpen(true);
   }, []);
 
+  // Keep the board's comment count in step with the open task's comments after a post or delete (#2715).
+  const updateCommentCount = useCallback((noteId: string, count: number) => {
+    setNotes((prev) => (prev.some((n) => n.id === noteId && n.comment_count !== count)
+      ? prev.map((n) => (n.id === noteId ? { ...n, comment_count: count } : n))
+      : prev));
+    setSelectedNote((prev) => (prev && prev.id === noteId && prev.comment_count !== count ? { ...prev, comment_count: count } : prev));
+  }, []);
+
   const handleDeleteNote = useCallback((noteId: string) => {
     setDeleteConfirmId(noteId);
   }, []);
@@ -1598,7 +1606,7 @@ export default function TeamBoard() {
               </div>
               <div className="mt-4">
                 {activeTab === 'comments' ? (
-                  <CommentsSection noteId={selectedNote.id} noteTitle={selectedNote.title} />
+                  <CommentsSection noteId={selectedNote.id} noteTitle={selectedNote.title} onCountChange={updateCommentCount} />
                 ) : (
                   <ActivityFeed noteId={selectedNote.id} />
                 )}

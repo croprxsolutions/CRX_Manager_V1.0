@@ -58,7 +58,7 @@ describe('draftFromInputs', () => {
 
   it('next tank: this job and off-plan products only, amounts blank in the rate unit, products taken out stay out (Sol r3 HIGH 2)', () => {
     const rows = draftFromInputs([input(), input({ originating_job_id: 'job-2' }), input({ product_id: 'p-x', originating_job_id: null, originating_job_chemical_id: null }),
-      input({ product_id: 'p-zero', amount: 0 })], warehouses, { jobId: 'job-1', acres: 20 });
+      input({ product_id: 'p-zero', amount: 0 })], warehouses, { jobId: 'job-1', acres: 20, offPlan: true });
     expect(rows.map((r) => r.product_id)).toEqual(['p-1', 'p-x']);
     expect(rows[0]).toMatchObject({ amount: '', unit: 'pt', job_chemical_id: 'line-1', plan_hint: 'Plan: 1 pt/ac × 20 ac = 20 pt' });
   });
@@ -128,5 +128,24 @@ describe('proposeRows', () => {
     // The customer's planned product is back: picking it restores the line and its Customer source (Sol r3 HIGH 3).
     const restored = changeProduct(proposeRows([job({ rig_last_load: lastLoad })], [line({ customer_supplied: true })], warehouses).rows[0], { id: 'p-1', name: 'Herbicide' });
     expect(restored).toMatchObject({ job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
+  });
+
+  it('a job whose last load took every product out does not fall back to the plan (Luna r6 MED 2)', () => {
+    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 2, inputs: [{
+      product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 0, unit: 'fl oz', source_label: null,
+      customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
+      originating_job_chemical_id: 'line-1', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
+    expect(proposeRows([job({ rig_last_load: lastLoad })], [line()], warehouses)).toEqual({ rows: [], noPlan: [] });
+  });
+
+  it('an off-plan product on a load shared by two picked jobs is listed once (Luna r6 MED 3)', () => {
+    const input = (patch: object) => ({ product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 1, rate_unit: 'gal/ac', amount: 5, unit: 'gal',
+      source_label: null, customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
+      originating_job_chemical_id: 'line-1', substitute_for: null, ...patch });
+    const shared = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [
+      input({}), input({ originating_job_id: 'job-2', originating_job_chemical_id: 'line-2' }),
+      input({ product_id: 'p-x', originating_job_id: null, originating_job_chemical_id: null })] }] } as unknown as MixableJob['rig_last_load'];
+    const { rows } = proposeRows([job({ rig_last_load: shared }), job({ job_id: 'job-2', job_number: 'J-2', rig_last_load: shared })], [], warehouses);
+    expect(rows.map((r) => r.product_id).sort()).toEqual(['p-1', 'p-1', 'p-x']);
   });
 });

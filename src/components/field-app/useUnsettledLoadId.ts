@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react';
  * One ID per tank (Mason, 2026-12-06, "mt-b yes"): made when the tank's form opens and kept on the tablet per login
  * until the database confirms that tank. Every retry, reload or back-out reuses it as both the load id and the retry
  * key, and the database keeps one load per id, so one tank's stock can never be taken twice, even after the retry
- * receipt has expired.
+ * receipt has expired. If a reload reopens the form while the first save is still on its way and different amounts
+ * are typed, the database refuses whichever arrives second (same id and key, other contents), so the one saved load
+ * and its stock always agree; the screen then sends the mixer to open that load.
  */
 export function useUnsettledLoadId(profileId: string | undefined): [string | null, (loadId: string | null) => void] {
   const storageKey = profileId ? `crx-mixer-unsettled-load:${profileId}` : null;

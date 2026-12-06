@@ -78,9 +78,9 @@ export function draftFromRecipe(lines: RecipeLine[], acres: number, warehouses: 
  * ones. For the next tank (`next`) the amounts start blank with the plan as a hint; inputs of other jobs are left out,
  * a product added off the plan stays in, and one corrected to 0 (taken out of the mix) stays out (Sol r3 HIGH 2).
  */
-export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], next?: { jobId: string; acres: number }): DraftInput[] {
+export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], next?: { jobId: string; acres: number; offPlan: boolean }): DraftInput[] {
   return inputs
-    .filter((input) => !next || ((input.originating_job_id == null || input.originating_job_id === next.jobId) && input.amount > 0))
+    .filter((input) => !next || ((input.originating_job_id == null ? next.offPlan : input.originating_job_id === next.jobId) && input.amount > 0))
     .map((input) => {
       const planUnit = input.rate_per_acre != null && input.rate_unit != null;
       return {
@@ -117,15 +117,21 @@ export function currentInputs(load: FieldLoad): MixInput[] {
 export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses: Choice[]): { rows: DraftInput[]; noPlan: string[] } {
   const rows: DraftInput[] = [];
   const noPlan: string[] = [];
+  const sharedLoads = new Set<string>();
   for (const job of jobs) {
     // The last confirmed mix wins over the original plan, so a substitute the crew switched to carries on (Sol r2
     // HIGH 6); the plan is only for a job's first load.
     const lines = recipe.filter((line) => line.job_id === job.job_id);
-    const fromLast = job.rig_last_load
-      ? draftFromInputs(currentInputs(job.rig_last_load), warehouses, { jobId: job.job_id, acres: job.acres_left })
-        .map((row) => withPlannedProduct(row, lines))
-      : [];
-    if (fromLast.length > 0) rows.push(...fromLast);
+    const last = job.rig_last_load;
+    const lastInputs = last ? currentInputs(last) : [];
+    // Off-plan products of a load shared by several picked jobs are listed once, not once per job (Luna r6 MED 3).
+    const offPlan = last != null && !sharedLoads.has(last.load_id);
+    if (last) sharedLoads.add(last.load_id);
+    const fromLast = draftFromInputs(lastInputs, warehouses, { jobId: job.job_id, acres: job.acres_left, offPlan })
+      .map((row) => withPlannedProduct(row, lines));
+    // A job with a last load follows it, even when the crew took every product out; the plan is for a first load only
+    // (Luna r6 MED 2).
+    if (lastInputs.some((input) => input.originating_job_id === job.job_id)) rows.push(...fromLast);
     else if (lines.length > 0) rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
     else noPlan.push(job.job_number);
   }

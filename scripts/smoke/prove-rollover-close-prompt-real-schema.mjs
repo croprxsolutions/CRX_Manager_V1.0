@@ -14,7 +14,8 @@
  *   send check        ROLLOVER_FIRM_NEEDS_DATE; ROLLOVER_SOURCE_CHANGED per product (also for a Firm section
  *                     re-created under a new id, and editing another product does not clear it); a changed
  *                     quantity or level sends.
- *   draw order        draws come off Firm lines first.
+ *   draw order        draws come off Firm lines first, also when what is left exceeds the Firm lines and the
+ *                     draws come from an order and from jobs in mixed statuses.
  *   one successor     a sent successor deleted, a draft successor rolled over again and deleted, and a fulfilled
  *                     successor deleted all stay refused; a never-sent draft deleted can be redone.
  *   apply / rollback  refused in autocommit; a second apply refused; the rollback drops the close and restores
@@ -125,6 +126,14 @@ function activeJob(src) {
   return n;
 }
 
+/** A job draw on the booking, on a job in the given status (every status counts as drawn, #2788). */
+function jobDraw(q, prod, n, jobStatus) {
+  const job = randomUUID();
+  asAdmin(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, quote_id, status)
+      SELECT '${job}', 'JRC-${RUN}-${(keyN += 1)}', customer_id, DATE '2027-03-10', id, '${jobStatus}' FROM public.quotes WHERE id = '${q}';
+    INSERT INTO public.job_product_draws (job_id, quote_id, product_id, quantity_drawn) VALUES ('${job}', '${q}', '${P[prod]}', ${n});`);
+}
+
 /** The four gaps, read back as facts (true = the gap is closed). */
 function gaps(tag) {
   const out = {};
@@ -139,6 +148,19 @@ function gaps(tag) {
   const n2 = roll(s2).quote_id;
   out.order = sections(n2) === 'M=maybe|100,F=firm|0';
   out.orderSections = sections(n2);
+  // Draw order, mixed: Firm lines (40 + 30) smaller than what is left (310 - 100), drawn by an order and by jobs
+  // in three statuses. Firm first: both Firm lines are used up and only the last 30 comes off Maybe.
+  const m = book(`${tag}-mixed`, [{ name: 'M', conf: 'maybe', needed: '2027-05-01', items: [['atz', 200]] },
+    { ...firm(40), name: 'F1' }, { ...firm(30), name: 'F2' }]);
+  draw(m, 'atz', 45);
+  jobDraw(m, 'atz', 25, 'completed');
+  jobDraw(m, 'atz', 20, 'in_progress');
+  jobDraw(m, 'atz', 10, 'cancelled');
+  const nm = roll(m).quote_id;
+  out.mixedSections = sections(nm);
+  out.mixed = out.mixedSections === 'M=maybe|170,F1=firm|0,F2=firm|0';
+  out.mixedCopied = scalar(`SELECT COALESCE(to_jsonb(r)->>'copied_firm', 'null') FROM public.quote_rollover_sources r WHERE r.quote_id = '${nm}';`);
+  out.mixedSends = trySend(nm).ok;
   // Undated Firm.
   const s3 = book(`${tag}-undated`, [firm(40, 'atz', null)]);
   const n3 = roll(s3).quote_id;
@@ -162,6 +184,8 @@ try {
   assert.deepEqual([before.stale, before.order, before.undated, before.deleted], [false, false, false, false],
     `BEFORE every gap must be open: ${JSON.stringify(before)}`);
   assert.equal(before.orderSections, 'M=maybe|0,F=firm|100', 'BEFORE draws come off the Maybe line first');
+  assert.equal(before.mixedSections, 'M=maybe|100,F1=firm|40,F2=firm|30', 'BEFORE mixed draws come off Maybe first');
+  assert.equal(before.mixed, false);
   console.log('[close] BEFORE: a stale level sends, the Firm remainder is too large, an undated Firm sends, a deleted sent successor rolls again');
 
   // ---- The candidate.
@@ -182,6 +206,12 @@ try {
   const after = gaps('after');
   assert.deepEqual([after.stale, after.order, after.undated, after.deleted], [true, true, true, true],
     `AFTER every gap must be closed: ${JSON.stringify(after)}`);
+  assert.equal(after.mixedSections, 'M=maybe|170,F1=firm|0,F2=firm|0',
+    'AFTER draws by an order and by completed, in-progress and cancelled jobs come off both Firm lines first');
+  // A used-up Firm line is not copied, so the snapshot is empty: carried, with no Firm to compare at Send.
+  assert.deepEqual(JSON.parse(after.mixedCopied), {}, 'the snapshot records the Firm it copied: none');
+  assert.equal(after.mixedSends, true, 'a used-up Firm copy sends (nothing stale to refuse)');
+  console.log('[close] draw order: order + job draws in mixed statuses use up the Firm lines first; the rest comes off Maybe');
 
   // ---- Close the rest.
   const src = book('ready', [firm(150), { name: 'M', conf: 'maybe', needed: '2027-05-01', items: [['ams', 80]] }]);

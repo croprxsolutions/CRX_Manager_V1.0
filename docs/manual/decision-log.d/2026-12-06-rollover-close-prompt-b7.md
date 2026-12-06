@@ -8,4 +8,4 @@
 
 **Decision (Taha, 2026-12-06):** A rolled-over booking can't be sent while a Firm section has no need date, or while a product's copied Firm quantity is more than what is now left on the old booking and the rep hasn't changed it.
 
-- The draw-order gap is closed by taking draws off Firm lines first when rolling over, so the copied Firm remainder is never larger than what is left. This change was made during the build; Taha's OK is pending (see the PR).
+- The draw-order gap is closed by taking draws off Firm lines first when rolling over, so the copied Firm remainder is never larger than what is left. Taha approved it on 2026-12-06 ("draw-order: Firm first OK"), in place of a Send refusal. It fits the #2788 rule: draws count for every status, and only an open source carries levels.

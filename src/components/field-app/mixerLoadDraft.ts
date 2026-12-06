@@ -129,9 +129,9 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
     if (last) sharedLoads.add(last.load_id);
     const fromLast = draftFromInputs(lastInputs, warehouses, { jobId: job.job_id, acres: job.acres_left, offPlan })
       .map((row) => withPlannedProduct(row, lines));
-    // A job with a last load follows it, even when the crew took every product out; the plan is for a first load only
-    // (Luna r6 MED 2).
-    if (lastInputs.some((input) => input.originating_job_id === job.job_id)) rows.push(...fromLast);
+    // A job with a last load follows it, even when the crew took every product out or used only off-plan products; the
+    // plan is for a first load only (Luna r6 MED 2, Codex App P2).
+    if (last) rows.push(...fromLast);
     else if (lines.length > 0) rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
     else noPlan.push(job.job_number);
   }

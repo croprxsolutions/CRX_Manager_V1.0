@@ -54,7 +54,8 @@ export default function MixerTablet() {
     if (picked.length === 0) return;
     setSaving(true);
     try {
-      if (unsettledLoadId && await showIfSaved(unsettledLoadId)) return;
+      const earlier = unsettledLoadId ? await showIfSaved(unsettledLoadId) : 'free';
+      if (earlier === 'shown') return;
       const recipe = await loadRecipe(picked.map((job) => job.job_id));
       const { rows, noPlan } = proposeRows(picked, recipe, choices.warehouses);
       // A first load needs the plan; the office or the job's own applicator enters it (Luna r3 MED).
@@ -64,7 +65,8 @@ export default function MixerTablet() {
       }
       const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.';
       // The tank's id is kept on the tablet from now until the database confirms it (mt-b).
-      const tankId = unsettledLoadId ?? crypto.randomUUID();
+      // A saved tank that can no longer be opened is retired, so this tank gets a fresh id (Codex App P2).
+      const tankId = earlier === 'free' && unsettledLoadId ? unsettledLoadId : crypto.randomUUID();
       setUnsettledLoadId(tankId);
       setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, note });
     } catch (error) {
@@ -74,24 +76,24 @@ export default function MixerTablet() {
     }
   }
 
-  /** True when the earlier load was saved (and is now shown); false when it never saved. Throws when unknown. */
-  async function showIfSaved(loadId: string): Promise<boolean> {
+  /** 'shown': saved and now on screen; 'free': never saved, so its id may be reused; 'retired': saved but not openable. Throws when unknown. */
+  async function showIfSaved(loadId: string): Promise<'shown' | 'free' | 'retired'> {
     try {
       const load = await loadFieldLoad(loadId);
       setUnsettledLoadId(null);
       toast('info', 'Your earlier load was saved. Here it is; nothing was taken twice.');
       setView({ kind: 'load', load });
       void refresh();
-      return true;
+      return 'shown';
     } catch (error) {
       const message = ((error as { message?: string } | null)?.message ?? '').trim();
-      if (message.startsWith('FIELD_LOAD_NOT_FOUND')) return false;
+      if (message.startsWith('FIELD_LOAD_NOT_FOUND')) return 'free';
       // Another field-load refusal means the tank exists but this login can no longer open it (for example, billed):
       // it was saved, so start a fresh tank instead of blocking every later one (Sol r2 MED).
       if (message.startsWith('FIELD_LOAD_') || message.startsWith('FIELD_JOB_')) {
         setUnsettledLoadId(null);
         toast('info', 'Your earlier tank was saved, but it can no longer be opened here. Ask the office to check it.');
-        return false;
+        return 'retired';
       }
       throw error;
     }

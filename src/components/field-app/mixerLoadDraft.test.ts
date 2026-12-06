@@ -138,6 +138,14 @@ describe('proposeRows', () => {
     expect(proposeRows([job({ rig_last_load: lastLoad })], [line()], warehouses)).toEqual({ rows: [], noPlan: [] });
   });
 
+  it('a last load of off-plan products only is followed, not replaced by the plan (Codex App P2)', () => {
+    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
+      product_id: 'p-x', product_name: 'Other', rate_per_acre: null, rate_unit: null, amount: 3, unit: 'gal', source_label: null,
+      customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: null,
+      originating_job_chemical_id: null, substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
+    expect(proposeRows([job({ rig_last_load: lastLoad })], [line()], warehouses).rows.map((r) => r.product_id)).toEqual(['p-x']);
+  });
+
   it('an off-plan product on a load shared by two picked jobs is listed once (Luna r6 MED 3)', () => {
     const input = (patch: object) => ({ product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 1, rate_unit: 'gal/ac', amount: 5, unit: 'gal',
       source_label: null, customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',

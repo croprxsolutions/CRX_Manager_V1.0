@@ -207,9 +207,9 @@ async function main() {
   const one = scenario([[FA, 100]], [{ field_id: FA, acres_applied: 80 }], { service: true });
   assert.equal(one.bills, 'A|80|80|120000|80|40000|80|160000', one.bills);
   assert.equal(one.stock, 80);
-  const pd = scalar(`SELECT e->>'quantity' || '/' || (e->>'planned_quantity') || '/' || (e->>'stock_claim') || '/' || (e->>'stock_deducted') || '/' || (e->>'stock_unit') || '/' || ar.planned_acres || '/' || ar.sprayed_revision
+  const pd = scalar(`SELECT (e->>'quantity')::numeric::float8 || '/' || (e->>'planned_quantity') || '/' || (e->>'stock_claim')::numeric::float8 || '/' || (e->>'stock_deducted')::numeric::float8 || '/' || (e->>'stock_unit') || '/' || ar.planned_acres || '/' || ar.sprayed_revision
     FROM public.application_records ar, jsonb_array_elements(ar.product_data) e WHERE ar.source_type = 'job' AND ar.source_id = '${one.j}';`);
-  assert.equal(pd, '80.000000/100/80.000000/80.000000/Gal/100/1', 'the record keeps the sprayed and planned quantities and the stock claim');
+  assert.equal(pd, '80/100/80/80/Gal/100/1', 'the record keeps the sprayed and planned quantities and the stock claim');
   console.log(`[case 4] planned 100 sprayed 80: ${one.bills}; stock ${one.stock}; record line ${pd}`);
   // 5. Over the plan.
   const over = scenario([[FA, 100]], [{ field_id: FA, acres_applied: 110 }]);
@@ -322,6 +322,21 @@ async function main() {
   const bookingAfter = bookingRun();
   assert.equal(bookingAfter, 'drawn 80, booking still holds 20, stock 80', bookingAfter);
   console.log(`[case 18] booking of 100, job sprayed 80 of 100: ${bookingAfter} (before: ${bookingBefore})`);
+
+  // 19. A spray record missing a job field's row, or a second sprayed record, stops Transfer (nothing billed).
+  const gap = job([[FA, 60], [FB, 40]]);
+  complete(gap.job, byField(30, 40));
+  seed(`DELETE FROM public.application_record_fields WHERE field_id = '${FB}' AND application_record_id =
+    (SELECT id FROM public.application_records WHERE source_type = 'job' AND source_id = '${gap.job}');`);
+  refused(USERS.admin, `SELECT public.transfer_job_to_invoice('${gap.job}', '${USERS.admin}', '${key()}');`, /JOB_CHANGED_AFTER_COMPLETION/);
+  const twice = job([[FA, 100]]);
+  complete(twice.job, [{ field_id: FA, acres_applied: 80 }]);
+  seed(`INSERT INTO public.application_records SELECT (jsonb_populate_record(NULL::public.application_records,
+      to_jsonb(ar) || jsonb_build_object('id', gen_random_uuid(), 'created_at', now()))).*
+    FROM public.application_records ar WHERE ar.source_type = 'job' AND ar.source_id = '${twice.job}';`);
+  refused(USERS.admin, `SELECT public.transfer_job_to_invoice('${twice.job}', '${USERS.admin}', '${key()}');`, /JOB_CHANGED_AFTER_COMPLETION/);
+  assert.equal(bills(gap.job) + ' / ' + bills(twice.job), 'none / none');
+  console.log('[case 19] a record missing a field row, or a second sprayed record, stops Transfer; nothing billed');
 
   console.log('JOB_SPRAYED_ACRES_PROOF_PASS');
 }

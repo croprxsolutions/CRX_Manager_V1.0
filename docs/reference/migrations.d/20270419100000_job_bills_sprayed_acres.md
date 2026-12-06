@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270419100000_job_bills_sprayed_acres.sql` (LF-normalized SQL sha256: `5a872e94113953b56487776ba013eae2ea1b58983e9995563c8a7e5abd42b4d8`). KI-185 (#2176, HIGH; decision 33 and
+**LOCAL CANDIDATE — NOT APPLIED.** `20270419100000_job_bills_sprayed_acres.sql` (LF-normalized SQL sha256: `c2f0beb4b715d7aa5b2e4833856835e7e1d5688e02968cd1a90f1b03138d3342`). KI-185 (#2176, HIGH; decision 33 and
 Mason's 2026-11-22 answers 1-4). Contract: `docs/plans/2026-11-22-job-bills-sprayed-acres-CONTRACT.md`. Adds
 `application_records.sprayed_revision` and `planned_acres`; seven private helpers (`_job_sprayed_qty_20270418`, `_job_field_sprayed_20270418`,
 `_job_sprayed_record_20270418`, `_job_sprayed_total_20270418`, `_job_line_sprayed_qty_20270418`,

@@ -133,7 +133,7 @@ COMMENT ON COLUMN public.application_records.sprayed_revision IS
 COMMENT ON COLUMN public.application_records.planned_acres IS
   'KI-185: the job''s planned acres at completion (each job field''s acres_to_treat, else the field''s acres); with the field rows'' sprayed acres it fixes each line''s sprayed quantity.';
 
--- Each line's sprayed quantity: planned quantity x sprayed / planned (exactly the plan when nothing changed or nothing was planned).
+-- Each line's sprayed quantity: planned quantity x sprayed / planned, to 4 decimals (exactly the plan when nothing changed or nothing was planned).
 CREATE FUNCTION public._job_sprayed_qty_20270418(p_quantity numeric, p_planned numeric, p_sprayed numeric)
  RETURNS numeric
  LANGUAGE sql
@@ -143,7 +143,7 @@ AS $fn$
   SELECT CASE
            WHEN p_quantity IS NULL OR p_planned IS NULL OR p_sprayed IS NULL THEN p_quantity
            WHEN p_sprayed = p_planned OR p_planned <= 0 THEN p_quantity
-           ELSE round(p_quantity * p_sprayed / p_planned, 6)
+           ELSE round(p_quantity * p_sprayed / p_planned, 4)  -- the invoice line's precision, so bill and stock agree
          END;
 $fn$;
 
@@ -248,6 +248,12 @@ BEGIN
         EXCEPT ALL
         SELECT (e->>'product_id')::uuid, (e->>'planned_quantity')::numeric, e->>'unit', COALESCE((e->>'customer_supplied')::boolean, false)
           FROM public.application_records ar, jsonb_array_elements(ar.product_data) e WHERE ar.id = v_rec))
+     OR (SELECT count(*) FROM public.application_records ar
+          WHERE ar.source_type = 'job' AND ar.source_id = p_job_id
+            AND ar.job_applied_record_id IS NULL AND ar.sprayed_revision IS NOT NULL) > 1
+     OR EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id = p_job_id
+                 AND NOT EXISTS (SELECT 1 FROM public.application_record_fields arf
+                                  WHERE arf.application_record_id = v_rec AND arf.field_id = jf.field_id))
      OR EXISTS (SELECT 1 FROM public.application_record_fields arf
                  WHERE arf.application_record_id = v_rec AND arf.acres > 0
                    AND NOT EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id = p_job_id AND jf.field_id = arf.field_id)) THEN

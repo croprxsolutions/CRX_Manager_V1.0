@@ -170,11 +170,26 @@ BEGIN
   v_snap2 := v_snap || jsonb_build_object('due_date', to_char(v_today + 2, 'YYYY-MM-DD'));
   v_res := record_team_callback_outcome(v_note2, v_snap2, 'connected', NULL, NULL, NULL);
   IF v_res->>'follow_up_note_id' IS NOT NULL
-     OR (SELECT summary FROM customer_interactions WHERE id = (v_res->>'interaction_id')::uuid) <> 'Callback recorded.' THEN
+     OR (SELECT summary FROM customer_interactions WHERE id = (v_res->>'interaction_id')::uuid) IS DISTINCT FROM 'Callback recorded.' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: no-date admin save returned %', v_res;
   END IF;
 
-  -- Browser role cannot attach or move the link
+  -- Browser role cannot attach or move the link. An admin passes the insert and update RLS, so only the
+  -- guard trigger can refuse a forged link on a new row.
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    INSERT INTO customer_interactions (customer_id, interaction_type, direction, occurred_at, summary, source, created_by, callback_note_id)
+    VALUES (v_customer, 'call', 'outbound', now(), '[SMOKE] forged link', 'rep', v_admin, v_note_d);
+    RESET ROLE;
+    RAISE EXCEPTION 'SMOKE_FAIL: browser role inserted a forged callback_note_id';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RESET ROLE; RAISE; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_LINK_MANAGED_BY_TEAM_BOARD%' THEN
+      RESET ROLE;
+      RAISE EXCEPTION 'SMOKE_FAIL: forged link insert expected CALLBACK_LINK_MANAGED_BY_TEAM_BOARD, got %: %', SQLSTATE, SQLERRM;
+    END IF;
+  END;
+  RESET ROLE;
   SET LOCAL ROLE authenticated;
   BEGIN
     UPDATE customer_interactions SET callback_note_id = NULL WHERE id = (v_res->>'interaction_id')::uuid;

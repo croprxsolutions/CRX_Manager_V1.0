@@ -81,6 +81,8 @@ export default function CallbackOutcomeModal({ task, userId, onClose }: Callback
   const [nextDate, setNextDate] = useState('');
   const [saving, setSaving] = useState(false);
   const [target, setTarget] = useState<Target>({ state: 'loading' });
+  // Fixed when the form opens, so a retry after midnight is not blocked before the database can answer.
+  const [minDate] = useState(localToday);
 
   useEffect(() => {
     let current = true;
@@ -117,8 +119,9 @@ export default function CallbackOutcomeModal({ task, userId, onClose }: Callback
     } catch (error: unknown) {
       const closedProblem = closedProblems.find(([code]) => hasRpcCode(error, code));
       if (closedProblem) {
+        // Keep the form open so the rep's notes are not lost; only saving is blocked.
         toast('warning', closedProblem[1]);
-        onClose();
+        setTarget({ state: 'blocked', message: `${closedProblem[1]} Your notes are kept here to copy.` });
       } else if (hasRpcCode(error, RpcErrorCodes.CALLBACK_DATE_IN_PAST)) {
         toast('error', 'Choose today or a future follow-up date.');
       } else {
@@ -133,7 +136,7 @@ export default function CallbackOutcomeModal({ task, userId, onClose }: Callback
   return (
     <Modal open closeDisabled={saving} onClose={onClose} title="Record callback outcome" subtitle={task.title}>
       <form onSubmit={(event) => void save(event)}>
-        <fieldset disabled={saving || target.state !== 'ready'} className="space-y-4">
+        <fieldset disabled={saving} className="space-y-4">
           <p className="text-sm text-secondary" role={target.state === 'blocked' ? 'alert' : undefined}>
             {target.state === 'loading' && 'Loading customer…'}
             {target.state === 'ready' && <>Call is filed under <span className="font-medium text-nav-dark">{target.customerName}</span>.</>}
@@ -153,12 +156,12 @@ export default function CallbackOutcomeModal({ task, userId, onClose }: Callback
             <textarea id={`${id}-notes`} value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} maxLength={2000}
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-base text-nav-dark focus-visible:ring-2 focus-visible:ring-crx-green" />
           </div>
-          <Input id={`${id}-next-date`} label="Next follow-up date (optional)" type="date" min={localToday()}
+          <Input id={`${id}-next-date`} label="Next follow-up date (optional)" type="date" min={minDate}
             value={nextDate} onChange={(event) => setNextDate(event.target.value)} className="min-h-11 !text-base" />
           <p className="text-sm text-secondary">Saving completes this task. Adding a date creates a new Team Board task.</p>
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="secondary" className="min-h-11" onClick={onClose}>Cancel</Button>
-            <Button type="submit" className="min-h-11" loading={saving}>Save outcome</Button>
+            <Button type="submit" className="min-h-11" loading={saving} disabled={target.state !== 'ready'}>Save outcome</Button>
           </div>
         </fieldset>
       </form>

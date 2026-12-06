@@ -456,6 +456,18 @@ async function prove() {
   const passC = createOnePass(X.s4b, X.loadB, X.fieldC, 69, 'fw22-s4b-c');
   const bSegments = scalar(`SELECT count(*)||':'||sum(s.applied_acres) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id='${passB.result.record_id}';`);
   const activeS4b = scalar(`SELECT applied_acres FROM public.jobs WHERE id='${X.s4b}';`);
+  // Mason 2026-12-06 ("One price: first spray day"): close re-prices every snapshot from price history at the first spray
+  // day, so a catalog change after that day does not reach this job. (Rolled back; the real close follows.)
+  const closeRepriced = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.s4b}',true);
+    UPDATE public.job_applied_records SET spray_date=spray_date-1,application_date=application_date-1,
+      start_at=start_at-interval '1 day',end_at=end_at-interval '1 day' WHERE job_id='${X.s4b}';
+    INSERT INTO public.cost_history(product_id,changed_by,change_source,old_tier1_price,new_tier1_price,old_tier2_price,new_tier2_price,
+      old_tier3_price,new_tier3_price,changed_at)
+      VALUES ('${X.productY}','${USERS.admin}','product_page',11.11,99.99,11.11,99.99,11.11,99.99,now());
+    ${asUser(`SELECT public.close_field_job('${X.s4b}'::uuid,'fw22-s4b-reprice') INTO r;`)}
+    v:=(SELECT unit_price_cents||'|'||(captured_on=(SELECT min(spray_date) FROM public.job_applied_records WHERE job_id='${X.s4b}'))::text
+          FROM public.field_job_price_snapshots WHERE job_id='${X.s4b}' AND product_id='${X.productY}');`);
+  assert.ok(closeRepriced === 'ok|1111|true', `close_repriced=${closeRepriced.slice(0, 400)}`);
   const closeS4b = rpc(USERS.admin, `public.close_field_job('${X.s4b}'::uuid,'fw22-s4b-close')`, { commit: true });
   assert.ok(closeS4b.startsWith('ok|'), closeS4b);
   const legalB = scalar(`SELECT jsonb_agg(jsonb_build_object('product_name',x->>'product_name','amount',x->>'quantity') ORDER BY x->>'product_name')::text
@@ -507,7 +519,10 @@ async function prove() {
   const loadPaper = confirmLoad(X.noteLink, X.loadPaper, { product: X.productX, amount: 1, finished: 10 });
   assert.ok(loadPaper.startsWith('ok|'), loadPaper);
   const paperR1 = revision(X.loadPaper);
-  const add = rpc(USERS.admin, `public.add_to_field_load('${X.loadPaper}'::uuid,'${paperR1}'::uuid,${q(JSON.stringify([c(X.productY,1,'gal',X.noteLink)]))}::jsonb,'fw22-paper-add')`, { commit: true });
+  // Mason 2026-12-06 ("Block adds after mixing"): adding to a mixed tank is refused; a correction makes r2 instead.
+  const paperAdd = refuseRpc(USERS.admin, `public.add_to_field_load('${X.loadPaper}'::uuid,'${paperR1}'::uuid,${q(JSON.stringify([c(X.productY,1,'gal',X.noteLink)]))}::jsonb,'fw22-paper-add')`, 'FIELD_LOAD_ADD_BLOCKED');
+  assert.ok(paperAdd.includes('FIELD_LOAD_ADD_BLOCKED'), paperAdd);
+  const add = rpc(USERS.admin, `public.correct_field_load('${X.loadPaper}'::uuid,'${paperR1}'::uuid,'paper r2',${q(JSON.stringify([c(X.productX,1,'gal',X.noteLink),c(X.productY,1,'gal',X.noteLink)]))}::jsonb,'fw22-paper-correct')`, { commit: true });
   assert.ok(add.startsWith('ok|'), add);
   const paperR2 = revision(X.loadPaper);
   const paperOk = createPass(X.noteLink, X.fieldNoteLink, 2, [{ load_id: X.loadPaper, sprayed_revision_id: paperR1, observed_revision_id: paperR2, applied_acres: 2 }], 'fw22-paper-current', USERS.admin);
@@ -1075,8 +1090,8 @@ async function prove() {
   caseResult('9d', 'Sol r15 fixes: late pass keeps its own rate, zero rate repaired on re-save, no addition to a tank a closed job took carry from, hidden per-acre unit',
     'a pass sent with 10 gal/ac files 10 while the job says 8; a zero-rate pass re-saved takes the job rate 5; an addition to the correction tank is refused once closed Clean took its carry and accepted without the link; gal p<zero-width>er acre is refused',
     `late_rate=${lateRate.slice(0, 160)}; zero_repair=${zeroRepair.slice(0, 160)}; add_filed=${addFiledRefused.slice(0, 200)}; add_control=${addFiledControl.slice(0, 160)}; hidden_per_acre=${hiddenPerAcre.slice(0, 160)}`,
-    lateRate === 'ok|true' && /^ok\|5(\.0+)?$/.test(zeroRepair) && addFiledRefused.includes('FIELD_LOAD_CARRY_FILED')
-      && addFiledControl === 'ok|added' && hiddenPerAcre.includes('FIELD_LOAD_INPUT_UNIT_TOTAL'));
+    lateRate === 'ok|true' && /^ok\|5(\.0+)?$/.test(zeroRepair) && addFiledRefused.includes('FIELD_LOAD_ADD_BLOCKED')
+      && addFiledControl.includes('FIELD_LOAD_ADD_BLOCKED') && hiddenPerAcre.includes('FIELD_LOAD_INPUT_UNIT_TOTAL'));
   // Sol r16 HIGH 1: a crew sent to one field of a split job (not the job's applicator) writes only that field, only
   // while the assignment is open, and marks the job ready only when every planned field was theirs (all rolled back).
   const splitDispatch = (status, both = false) => `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.correction}','${X.fieldExtraIneligible}',15,9);
@@ -1215,12 +1230,36 @@ async function prove() {
   // Mason 2026-12-06: an active applicator with no assignment on the job still sees it in the mixer list.
   const mixerUnassigned = attempt(X.applicator2, `${asUser(`SELECT EXISTS(SELECT 1 FROM public.get_mixable_jobs() WHERE job_id='${X.correction}')::text INTO v;`)}`);
   assert.ok(mixerUnassigned === 'ok|true', `mixer_unassigned=${mixerUnassigned.slice(0, 300)}`);
+  // Astra r4 #18: marking done keeps its own receipt, so a retry after the 24-hour receipt is gone replays the same answer.
+  const doneLateRetry = attempt(FIELD_APP, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
+    ${asUser(`SELECT public.set_field_job_done('${X.correction}'::uuid,true,'fw22-done-late-retry') INTO r;`)}
+    DELETE FROM public.idempotency_keys WHERE idempotency_key='fw22-done-late-retry';
+    ${asUser(`SELECT public.set_field_job_done('${X.correction}'::uuid,true,'fw22-done-late-retry') INTO r2;`)}
+    v:=(r=r2)::text||'|'||(SELECT count(*) FROM public.field_work_pass_receipts WHERE idempotency_key='fw22-done-late-retry' AND operation='set_field_job_done')::text;`);
+  assert.ok(doneLateRetry === 'ok|true|1', `done_late_retry=${doneLateRetry.slice(0, 300)}`);
+  // Astra r4 #7: proof acres follow the payer split in force on the pass's spray date. A split from 2026-01-01 names
+  // the third customer: a pass sprayed after it is theirs; the same pass dated before it stays the job customer's.
+  const payerOnDate = (backdate) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
+    ${backdate ? `UPDATE public.job_applied_records SET spray_date='2025-12-31',application_date='2025-12-31',
+      start_at='2025-12-31 15:00:00+00',end_at='2025-12-31 16:00:00+00' WHERE job_id='${X.correction}';` : ''}
+    r:=public._set_field_billing_split_20270303('${X.fieldCorrection}'::uuid,'2026-01-01'::date,
+      ${q(JSON.stringify([{ customer_id: X.thirdCustomer, product_share_micro_pct: 100000000, application_share_micro_pct: 100000000 }]))}::jsonb,NULL,'payer date probe','${USERS.admin}'::uuid,true);
+    ${asUser(`SELECT jsonb_build_array(public.get_job_proof_data('${X.correction}'::uuid,'${X.thirdCustomer}'::uuid),
+      public.get_job_proof_data('${X.correction}'::uuid,'${X.customer}'::uuid)) INTO r;`)}
+    v:=(SELECT string_agg(COALESCE((SELECT (f->>'acres')::numeric>0 FROM jsonb_array_elements(p->'fields') f WHERE f->>'field_id'='${X.fieldCorrection}')::text,'absent'),'|' ORDER BY o)
+          FROM jsonb_array_elements(r) WITH ORDINALITY x(p,o));`);
+  const payerAfterSplit = payerOnDate(false);
+  const payerBeforeSplit = payerOnDate(true);
+  assert.ok(payerAfterSplit === 'ok|true|absent' && payerBeforeSplit === 'ok|absent|true',
+    `payer_after=${payerAfterSplit.slice(0, 300)}; payer_before=${payerBeforeSplit.slice(0, 300)}`);
   const crewCorrectOther = crewCorrect(X.applicator2);
   const crewCorrectOwn = crewCorrect(FIELD_APP);
   caseResult('9g', 'Taha review fixes: 5% overdraw tolerance, a pre-spray top-up does not block close, a customer-supplied input needs no stock unit, crew correction scope',
     'a tank at 104% is not overdrawn and at 106% is; a top-up after the only pass was removed is not a mid-tank add, one after an active pass sprayed is; a customer-supplied unconverted input shows no stock-unit blocker and a stocked one does',
     `crew_other=${crewCorrectOther.slice(0, 160)}; crew_own=${crewCorrectOwn.slice(0, 160)}; tol104=${tolerance104.slice(0, 160)}; tol106=${tolerance106.slice(0, 160)}; topup_before=${topUpBeforeSpray.slice(0, 200)}; topup_after=${topUpAfterSpray.slice(0, 200)}; customer=${customerUnitSupplied.slice(0, 160)}; stocked=${customerUnitStocked.slice(0, 160)}`,
-    crewCorrectOther.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE') && crewCorrectOwn === 'ok|corrected' && tolerance104 === 'ok|false' && tolerance106 === 'ok|true' && topUpBeforeSpray === 'ok|false' && topUpAfterSpray === 'ok|true'
+    crewCorrectOther.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE') && crewCorrectOwn === 'ok|corrected' && tolerance104 === 'ok|false' && tolerance106 === 'ok|true' && topUpBeforeSpray.includes('FIELD_LOAD_ADD_BLOCKED') && topUpAfterSpray.includes('FIELD_LOAD_ADD_BLOCKED')
       && customerUnitSupplied === 'ok|false' && customerUnitStocked === 'ok|true');
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
@@ -1629,16 +1668,13 @@ async function prove() {
   assert.ok(addBPass.raw.startsWith('ok|'), addBPass.raw);
   const upCloseExpr = `SELECT public.close_field_job('${X.raceAddB}'::uuid,'fw22-upstream-add-close') INTO r;`;
   const upAddExpr = `SELECT public.add_to_field_load('${X.loadRaceAddA}'::uuid,'${revision(X.loadRaceAddA)}'::uuid,${q(JSON.stringify([c(X.productY, 1, 'gal', X.raceAddA)]))}::jsonb,'fw22-upstream-add') INTO r;`;
-  const upRace = await raceInOrder(upAddExpr, upCloseExpr, 'upstream-add-close');
-  const upNotices = raceNotices(upRace.results);
-  const upFinal = scalar(`SELECT (SELECT status FROM public.jobs WHERE id='${X.raceAddB}')||':'||(SELECT count(*) FROM public.application_records ar,
-      jsonb_array_elements(ar.product_data) e WHERE ar.source_id='${X.raceAddB}' AND ar.source_type='job' AND e->>'product_id'='${X.productY}');`);
-  caseResult('18k', 'upstream carry-tank addition races with the downstream close',
-    'the source-tank addition holds first; the close waits for the source tank lock, then refuses FIELD_JOB_CLOSE_MID_TANK_ADD; the job stays open and files nothing',
-    `held=${upRace.firstHeldLocks}; waited=${upRace.secondWaitedForLock}; notices=${upNotices}; final=${upFinal}`,
-    upRace.results.every((x) => x.code === 0) && upRace.firstHeldLocks && upRace.secondWaitedForLock
-      && !upNotices.some((x) => x.includes('deadlock')) && upNotices[0].startsWith('ok|')
-      && upNotices[1].includes('FIELD_JOB_CLOSE_MID_TANK_ADD') && upFinal === 'in_progress:0');
+  // Mason 2026-12-06 ("Block adds after mixing"): the upstream tank addition is refused outright, so there is no race left.
+  const upAdd = rpc(USERS.admin, upAddExpr.replace(/^SELECT /, '').replace(/ INTO r;$/, ''));
+  const upFinal = scalar(`SELECT (SELECT status FROM public.jobs WHERE id='${X.raceAddB}')||':'||(SELECT count(*) FROM public.field_load_revisions WHERE load_id='${X.loadRaceAddA}');`);
+  caseResult('18k', 'adding product to a mixed carry tank is refused',
+    'the source-tank addition returns FIELD_LOAD_ADD_BLOCKED; the tank keeps one revision and the downstream job stays open',
+    `add=${upAdd.slice(0, 200)}; final=${upFinal}`,
+    upAdd.includes('FIELD_LOAD_ADD_BLOCKED') && upFinal === 'in_progress:1');
 
   // Codex App P2 (after Sol r15): a pass save that marks the rig's latest tank 'carried' and the rig's next load confirm
   // serialize on the rig lock, so the confirm waits and then takes the carry instead of missing it.
@@ -1838,12 +1874,12 @@ async function prove() {
       && historyGuardEdit.includes('FIELD_WORK_REVIEW_HISTORY_APPEND_ONLY'));
 
   const loadAddJob = doneBooking.job_id;
-  const addLoad = rpc(USERS.admin, `public.add_to_field_load('${X.loadJobDone}'::uuid,'${revision(X.loadJobDone)}'::uuid,${q(JSON.stringify([c(X.productY,1,'gal',loadAddJob)]))}::jsonb,'fw22-load-add-snapshot')`, { commit: true });
+  const addLoad = rpc(USERS.admin, `public.add_to_field_load('${X.loadJobDone}'::uuid,'${revision(X.loadJobDone)}'::uuid,${q(JSON.stringify([c(X.productY,1,'gal',loadAddJob)]))}::jsonb,'fw22-load-add-snapshot')`);
   const loadAddSnapshot = scalar(`SELECT source||':'||customer_tier||':'||unit_price_cents FROM public.field_job_price_snapshots WHERE job_id='${loadAddJob}' AND product_id='${X.productY}';`);
-  caseResult('S5', 'load-add substitute captures customer-tier cents at confirmation',
-    'non-recipe product on a load add creates one source=load_add snapshot at tier 2 price 2002 cents',
-    `add=${addLoad}; snapshot=${loadAddSnapshot}`,
-    addLoad.startsWith('ok|') && loadAddSnapshot === 'load_add:2:2002');
+  caseResult('S5', 'a load add is refused and captures no price',
+    'adding a non-recipe product to a mixed tank returns FIELD_LOAD_ADD_BLOCKED and writes no load_add snapshot',
+    `add=${addLoad.slice(0, 200)}; snapshot=${loadAddSnapshot}`,
+    addLoad.includes('FIELD_LOAD_ADD_BLOCKED') && loadAddSnapshot === '');
 
   const captureDate = scalar(`SELECT field_price_captured_on::text FROM public.jobs WHERE id='${X.s4b}';`);
   psql(`DO $pricing$

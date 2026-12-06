@@ -32,7 +32,7 @@ BEGIN
   -- Luna r17 MED 3: a batch job already holding sprayed passes would have no load segments and could never close.
   IF EXISTS(SELECT 1 FROM public.jobs j JOIN public.job_applied_records r ON r.job_id=j.id
        JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-     WHERE j.stock_path='batch' AND f.applied_acres>0) THEN
+     WHERE j.stock_path='batch' AND j.deleted_at IS NULL AND j.status IN ('scheduled','in_progress') AND f.applied_acres>0) THEN -- Taha 12-06 LOW: open jobs only
     RAISE EXCEPTION 'FIELD_WORK_ENTRIES_PREFLIGHT: a batch job already has sprayed passes from before slice 2.2';
   END IF;
 END
@@ -213,12 +213,16 @@ ALTER TABLE public.field_job_service_rate_snapshots ENABLE ROW LEVEL SECURITY;
 CREATE TABLE public.field_work_pass_receipts (
   actor_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
   idempotency_key text NOT NULL CHECK (length(btrim(idempotency_key)) > 0),
+  -- Astra r4 #18: mark done, review, note link and remaining-acres closure keep theirs too, so an expired retry cannot
+  -- reverse a newer office decision.
+  operation text NOT NULL CHECK (operation IN ('save_field_work_pass','set_field_job_done','review_field_work_pass',
+    'link_field_work_pass_field','close_field_remaining_acres')),
   fingerprint text NOT NULL,
-  record_id uuid NOT NULL REFERENCES public.job_applied_records(id) ON DELETE CASCADE,
+  record_id uuid REFERENCES public.job_applied_records(id) ON DELETE CASCADE,
   result jsonb NOT NULL CHECK (jsonb_typeof(result) = 'object'),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (actor_id, idempotency_key)
+  PRIMARY KEY (actor_id, operation, idempotency_key)
 );
 CREATE INDEX field_work_pass_receipts_record_idx ON public.field_work_pass_receipts(record_id);
 ALTER TABLE public.field_work_pass_receipts ENABLE ROW LEVEL SECURITY;
@@ -228,6 +232,23 @@ REVOKE ALL ON TABLE public.field_work_pass_receipts FROM PUBLIC, anon, authentic
 GRANT SELECT ON TABLE public.field_work_pass_receipts TO authenticated;
 CREATE TRIGGER set_field_work_pass_receipts_updated_at BEFORE UPDATE ON public.field_work_pass_receipts
   FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+
+-- The saved result of this caller's earlier request with this key, or NULL; a different body under the key is refused.
+CREATE FUNCTION public._field_work_receipt(p_key text, p_operation text, p_fingerprint text)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_row public.field_work_pass_receipts%ROWTYPE;
+BEGIN
+  SELECT * INTO v_row FROM public.field_work_pass_receipts
+   WHERE actor_id = auth.uid() AND operation = p_operation AND idempotency_key = p_key;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  IF v_row.fingerprint IS DISTINCT FROM p_fingerprint THEN
+    RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY_REUSED: This retry key was already used for different work.';
+  END IF;
+  RETURN v_row.result;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_receipt(text,text,text) FROM PUBLIC, anon, authenticated, service_role;
 
 ALTER TABLE public.restricted_use_state_prompts ENABLE ROW LEVEL SECURITY;
 
@@ -380,6 +401,11 @@ BEGIN
     RAISE EXCEPTION 'FIELD_LOAD_INPUT_UNIT_TOTAL: Enter the amount put in the tank (for example gal or oz), not a per-acre rate.';
   END IF;
   SELECT l.current_revision_id INTO v_previous FROM public.field_loads l WHERE l.id = p_load_id FOR UPDATE;
+  -- Mason 2026-12-06 ("Block adds after mixing"): a confirmed tank takes no added product; mix a new tank instead (its
+  -- leftover carries in). Corrections still work. The checks below stay for rows written before this rule.
+  IF p_kind = 'add' THEN
+    RAISE EXCEPTION 'FIELD_LOAD_ADD_BLOCKED: Product cannot be added to a mixed tank. Mix a new tank instead; its leftover carries in.';
+  END IF;
   -- Sol r15 HIGH 4 (Mason "Fix both"): a closed job already filed a dose from this tank's carryover (directly or down a
   -- chain), so an addition would change the mix that dose came from. Downstream close locks this tank, so this check
   -- runs after any close in flight commits.
@@ -553,6 +579,18 @@ AS $function$
   ) x ORDER BY x.pick, x.at DESC, x.id DESC LIMIT 1
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_price_on(uuid,date) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Astra r4 #7 / Luna r21 HIGH 2: whether a customer pays on a field on a date (the split in force then; with no split,
+-- the job's customer). The proof counts each pass's acres only for its own date's payers.
+CREATE FUNCTION public._field_work_pays_on(p_field_id uuid, p_customer_id uuid, p_on date, p_fallback uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT CASE WHEN v.vid IS NULL THEN p_customer_id = p_fallback
+    ELSE EXISTS (SELECT 1 FROM public.field_billing_split_payers sp WHERE sp.version_id = v.vid AND sp.customer_id = p_customer_id
+                  AND (sp.product_share_micro_pct > 0 OR sp.application_share_micro_pct > 0)) END
+    FROM (SELECT public._field_split_in_force_20270303(p_field_id, p_on) AS vid) v
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_pays_on(uuid,uuid,date,uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION public._field_work_price_cents(p_price numeric)
 RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT SET search_path = pg_catalog
@@ -977,10 +1015,11 @@ BEGIN
         SELECT f.id AS field_id,f.field_name,f.county,f.state,
           -- Luna r17 MED 9: a job ended unsprayed shows no applied acres for a field with no pass.
           CASE WHEN passes.any_pass THEN greatest(COALESCE(passes.active_acres,0),0)
-               WHEN closures.fully_closed OR v_job.field_ended_unsprayed_at IS NOT NULL THEN 0
+               -- Astra r4 #15: once the job is closed, a field with no pass was not sprayed.
+               WHEN closures.fully_closed OR v_job.field_ended_unsprayed_at IS NOT NULL OR v_job.status IN ('completed','invoiced') THEN 0
                ELSE greatest(COALESCE(f.override_acres,f.measured_acres,f.total_acres,0),0) END AS acres,
           CASE WHEN passes.any_pass THEN 'applied' WHEN closures.fully_closed THEN 'closed'
-               WHEN v_job.field_ended_unsprayed_at IS NOT NULL THEN 'unsprayed'
+               WHEN v_job.field_ended_unsprayed_at IS NOT NULL OR v_job.status IN ('completed','invoiced') THEN 'unsprayed'
                WHEN f.override_acres IS NOT NULL THEN 'override' WHEN f.measured_acres IS NOT NULL THEN 'measured'
                WHEN f.total_acres IS NOT NULL THEN 'total' ELSE NULL END AS acres_source,
           ST_AsGeoJSON(f.centroid)::text AS centroid_geojson,
@@ -992,7 +1031,10 @@ BEGIN
         FROM public.job_fields jf JOIN public.fields f ON f.id=jf.field_id
         -- Luna r18 MED: a field whose only passes were removed counts as having no pass.
         LEFT JOIN LATERAL (SELECT bool_or(r.review_decision IS DISTINCT FROM 'removed') AS any_pass,
-          sum(CASE WHEN r.review_decision IS DISTINCT FROM 'removed' THEN rf.applied_acres ELSE 0 END) AS active_acres
+          sum(CASE WHEN r.review_decision IS DISTINCT FROM 'removed' AND (p_customer_id IS NULL
+                OR EXISTS(SELECT 1 FROM public.job_field_shares js WHERE js.job_id=p_job_id AND js.field_id=f.id)
+                OR public._field_work_pays_on(f.id,p_customer_id,COALESCE(r.spray_date,r.application_date),v_primary_customer_id))
+               THEN rf.applied_acres ELSE 0 END) AS active_acres
           FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
           WHERE r.job_id=p_job_id AND rf.field_id=f.id AND NOT rf.extra_field) passes ON true
         LEFT JOIN LATERAL (SELECT COALESCE(c.acres_closed,0)>=public._field_work_planned_acres(jf.job_id,jf.field_id) AS fully_closed
@@ -1014,10 +1056,7 @@ BEGIN
                  WHERE sr.job_id=p_job_id AND srf.field_id=f.id AND sr.review_decision IS DISTINCT FROM 'removed'
                 UNION ALL
                 SELECT COALESCE(v_job.job_date,current_date) WHERE NOT COALESCE(passes.any_pass,false)) dd
-              CROSS JOIN LATERAL (SELECT public._field_split_in_force_20270303(f.id,dd.d) AS vid) sv
-              WHERE (sv.vid IS NOT NULL AND EXISTS(SELECT 1 FROM public.field_billing_split_payers sp WHERE sp.version_id=sv.vid
-                       AND sp.customer_id=p_customer_id AND (sp.product_share_micro_pct>0 OR sp.application_share_micro_pct>0)))
-                 OR (sv.vid IS NULL AND p_customer_id=v_primary_customer_id)))
+              WHERE public._field_work_pays_on(f.id,p_customer_id,dd.d,v_primary_customer_id)))
         )
         UNION ALL
         SELECT f.id,f.field_name,f.county,f.state,greatest(sum(rf.applied_acres),0),'applied',
@@ -1113,7 +1152,7 @@ DECLARE
   v_current_field uuid; v_current_date date; v_current_acres numeric;
   v_member_id uuid; v_member record; v_gauge jsonb; v_gauge_load public.field_loads%ROWTYPE;
   v_exceeds boolean; v_lock_count integer; v_review_reset boolean; v_rate numeric;
-  v_rup jsonb; v_rup_count bigint; v_receipt public.field_work_pass_receipts%ROWTYPE;
+  v_rup jsonb; v_rup_count bigint; v_receipt jsonb;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before saving field work.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
@@ -1183,13 +1222,8 @@ BEGIN
     IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY_RESULT: Saved retry result is invalid.'; END IF;
     RETURN v_replay->'result';
   END IF;
-  SELECT * INTO v_receipt FROM public.field_work_pass_receipts WHERE actor_id=v_actor AND idempotency_key=p_idempotency_key;
-  IF FOUND THEN
-    IF v_receipt.fingerprint IS DISTINCT FROM v_fingerprint THEN
-      RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY_REUSED: This retry key was already used for different work.';
-    END IF;
-    RETURN v_receipt.result;
-  END IF;
+  v_receipt := public._field_work_receipt(p_idempotency_key,'save_field_work_pass',v_fingerprint);
+  IF v_receipt IS NOT NULL THEN RETURN v_receipt; END IF;
 
   -- Codex App P2: a gauge takes the gauge load's rig lock first, like record_field_load_leftover and confirm_field_load
   -- (rig, then jobs, then loads), so a 'carried' gauge and the rig's next load confirm serialize.
@@ -1208,16 +1242,15 @@ BEGIN
   v_job := public._field_work_assert_access(p_job_id,v_actor,false);
   v_replay := public.check_idempotency_intent(p_idempotency_key,'save_field_work_pass',v_actor,v_fingerprint);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
-  SELECT * INTO v_receipt FROM public.field_work_pass_receipts WHERE actor_id=v_actor AND idempotency_key=p_idempotency_key;
-  IF FOUND THEN
-    IF v_receipt.fingerprint IS DISTINCT FROM v_fingerprint THEN
-      RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY_REUSED: This retry key was already used for different work.';
-    END IF;
-    RETURN v_receipt.result;
-  END IF;
+  v_receipt := public._field_work_receipt(p_idempotency_key,'save_field_work_pass',v_fingerprint);
+  IF v_receipt IS NOT NULL THEN RETURN v_receipt; END IF;
   v_job := public._field_work_assert_access(p_job_id,v_actor,true);
   -- Astra r3 #11 / Luna r18 MED: applicator and rig are checked after the replay lookup and the lock wait, so a
   -- retry of a committed save still gets its receipt after either is deactivated.
+  -- Astra r4 #17: so is the crew's own-name rule, in case the caller's role changed while waiting.
+  IF NOT public._field_work_is_office(v_actor) AND (p_pass->>'applicator_id')::uuid IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_SCOPE: You can only save work under your own applicator name.';
+  END IF;
   IF NULLIF(p_pass->>'applicator_id','') IS NULL OR NOT EXISTS(SELECT 1 FROM public.profiles p
       WHERE p.id=(p_pass->>'applicator_id')::uuid AND p.role='applicator' AND (p.is_active OR public._field_work_is_office(v_actor))) THEN
     RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_INVALID: Choose an active applicator for the pass.';
@@ -1495,12 +1528,13 @@ BEGIN
       FROM public.job_applied_record_fields f
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
       JOIN public.field_loads l ON l.id=s.load_id
-      CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons)) AS c(product_id uuid)
+      CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons)) AS c(product_id uuid, amount numeric)
       JOIN public.products p ON p.id=c.product_id
       CROSS JOIN LATERAL public._field_work_price_on(p.id,(l.confirmed_at AT TIME ZONE 'America/Chicago')::date) pp
       CROSS JOIN LATERAL (SELECT COALESCE((SELECT cu.assigned_tier FROM public.jobs j JOIN public.customers cu ON cu.id=j.customer_id
                                             WHERE j.id=p_job_id),1) AS tier) t
      WHERE f.application_record_id=v_record_id AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
+       AND c.amount>0 -- Astra r4 #14: a carried product corrected to zero gets no price.
      ORDER BY p.id,l.confirmed_at
     ON CONFLICT (job_id, product_id) DO NOTHING;
   END IF;
@@ -1515,8 +1549,8 @@ BEGIN
   PERFORM public.save_idempotency(p_idempotency_key,'save_field_work_pass',v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'save_field_work_pass',v_fingerprint);
   IF p_record_id IS NULL THEN
-    INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,fingerprint,record_id,result)
-      VALUES (v_actor,p_idempotency_key,v_fingerprint,v_record_id,v_result);
+    INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,operation,fingerprint,record_id,result)
+      VALUES (v_actor,p_idempotency_key,'save_field_work_pass',v_fingerprint,v_record_id,v_result);
   END IF;
   RETURN v_result;
 END;
@@ -1539,6 +1573,8 @@ BEGIN
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'set_field_job_done',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_replay:=public._field_work_receipt(p_idempotency_key,'set_field_job_done',v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
   -- Luna r19 HIGH: the office role is re-checked after the lock wait.
   IF NOT p_done AND NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_DONE_OFFICE: Only the office can clear Ready for review.'; END IF;
@@ -1554,6 +1590,8 @@ BEGIN
     status=CASE WHEN p_done AND status='scheduled' THEN 'in_progress' ELSE status END WHERE id=p_job_id; -- Astra r1 #31
   v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'field_work_done_at',(SELECT field_work_done_at FROM public.jobs WHERE id=p_job_id));
   PERFORM public.save_idempotency(p_idempotency_key,'set_field_job_done',v_result);
+  INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,operation,fingerprint,result)
+    VALUES (v_actor,p_idempotency_key,'set_field_job_done',v_fp,v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'set_field_job_done',v_fp);
   RETURN v_result;
 END;
@@ -1582,6 +1620,8 @@ BEGIN
   v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'review_field_work_pass',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_replay:=public._field_work_receipt(p_idempotency_key,'review_field_work_pass',v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
   v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
   -- Luna r19 HIGH: the office role is re-checked after the lock wait.
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
@@ -1621,6 +1661,8 @@ BEGIN
     'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=p_record_id),
     'applied_acres',(SELECT applied_acres FROM public.jobs WHERE id=v_job_id));
   PERFORM public.save_idempotency(p_idempotency_key,'review_field_work_pass',v_result);
+  INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,operation,fingerprint,result)
+    VALUES (v_actor,p_idempotency_key,'review_field_work_pass',v_fp,v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'review_field_work_pass',v_fp);
   RETURN v_result;
 END;
@@ -1647,6 +1689,8 @@ BEGIN
   v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'link_field_work_pass_field',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_replay:=public._field_work_receipt(p_idempotency_key,'link_field_work_pass_field',v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
   v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
   -- Luna r19 HIGH: the office role is re-checked after the lock wait.
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_LINK_ROLE: Only the office can link a note-only pass to a field.'; END IF;
@@ -1679,6 +1723,8 @@ BEGIN
   v_result:=jsonb_build_object('success',true,'job_id',v_job_id,'record_id',p_record_id,
     'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=p_record_id),'field_id',p_field_id,'extra_field',v_extra);
   PERFORM public.save_idempotency(p_idempotency_key,'link_field_work_pass_field',v_result);
+  INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,operation,fingerprint,result)
+    VALUES (v_actor,p_idempotency_key,'link_field_work_pass_field',v_fp,v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'link_field_work_pass_field',v_fp);
   RETURN v_result;
 END;
@@ -1706,6 +1752,8 @@ BEGIN
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_remaining_acres',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_replay:=public._field_work_receipt(p_idempotency_key,'close_field_remaining_acres',v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
   -- Luna r19 HIGH: the office role is re-checked after the lock wait.
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can close reported acres.'; END IF;
@@ -1731,6 +1779,8 @@ BEGIN
     VALUES(p_job_id,p_field_id,p_acres,btrim(p_reason),v_actor,clock_timestamp()) RETURNING id INTO v_id;
   v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'field_id',p_field_id,'closure_id',v_id,'acres_closed',p_acres);
   PERFORM public.save_idempotency(p_idempotency_key,'close_field_remaining_acres',v_result);
+  INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,operation,fingerprint,result)
+    VALUES (v_actor,p_idempotency_key,'close_field_remaining_acres',v_fp,v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'close_field_remaining_acres',v_fp);
   RETURN v_result;
 END;
@@ -2220,16 +2270,50 @@ BEGIN
     FROM public.job_applied_record_fields f
     JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
     JOIN public.field_loads l ON l.id=s.load_id
-    CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons)) AS c(product_id uuid)
+    CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons)) AS c(product_id uuid, amount numeric)
     JOIN public.products p ON p.id=c.product_id
     CROSS JOIN LATERAL public._field_work_price_on(p.id,(l.confirmed_at AT TIME ZONE 'America/Chicago')::date) pp
     CROSS JOIN LATERAL (SELECT COALESCE((SELECT cu.assigned_tier FROM public.jobs j JOIN public.customers cu ON cu.id=j.customer_id
                                           WHERE j.id=p_job_id),1) AS tier) t
     JOIN public.job_applied_records r ON r.id=f.application_record_id
    WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-     AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
+     AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND c.amount>0
    ORDER BY p.id,l.confirmed_at
   ON CONFLICT (job_id, product_id) DO NOTHING;
+  -- Mason 2026-12-06 ("One price: first spray day"): every product is priced from price history at the first spray
+  -- day it was used on this job (recipe products at the job's first spray day), whenever its row was written, so a late
+  -- paper pass with an earlier date or a same-day catalog change cannot leave a different price.
+  UPDATE public.field_job_price_snapshots sn
+     SET tier1_price_cents=CASE WHEN pp.tier1_price=round(pp.tier1_price,2) THEN (pp.tier1_price*100)::bigint END,
+         tier2_price_cents=CASE WHEN pp.tier2_price=round(pp.tier2_price,2) THEN (pp.tier2_price*100)::bigint END,
+         tier3_price_cents=CASE WHEN pp.tier3_price=round(pp.tier3_price,2) THEN (pp.tier3_price*100)::bigint END,
+         unit_price_cents=CASE sn.customer_tier
+           WHEN 1 THEN CASE WHEN pp.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier1_price) END
+           WHEN 2 THEN CASE WHEN pp.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier2_price) END
+           ELSE CASE WHEN pp.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier3_price) END END,
+         captured_on=fd.d
+    FROM (SELECT x.product_id, min(x.d) AS d FROM (
+            SELECT jc.product_id, (SELECT min(COALESCE(r0.spray_date,r0.application_date)) FROM public.job_applied_records r0
+                WHERE r0.job_id=p_job_id AND r0.review_decision IS DISTINCT FROM 'removed' AND r0.applied_acres>0) AS d
+              FROM public.job_chemicals jc WHERE jc.job_id=p_job_id
+            UNION ALL
+            SELECT i.product_id, COALESCE(r1.spray_date,r1.application_date)
+              FROM public.job_applied_records r1 JOIN public.job_applied_record_fields f1 ON f1.application_record_id=r1.id
+              JOIN public.job_applied_record_segments s1 ON s1.record_field_id=f1.id
+              JOIN public.field_loads l1 ON l1.id=s1.load_id
+              JOIN public.field_load_inputs i ON i.revision_id=l1.current_revision_id AND i.input_amount>0
+             WHERE r1.job_id=p_job_id AND r1.review_decision IS DISTINCT FROM 'removed' AND f1.applied_acres>0
+            UNION ALL
+            SELECT c2.product_id, COALESCE(r2.spray_date,r2.application_date)
+              FROM public.job_applied_records r2 JOIN public.job_applied_record_fields f2 ON f2.application_record_id=r2.id
+              JOIN public.job_applied_record_segments s2 ON s2.record_field_id=f2.id
+              JOIN public.field_loads l2 ON l2.id=s2.load_id
+              CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l2.carried_in_from_load_id,l2.carried_in_gallons)) AS c2(product_id uuid, amount numeric)
+             WHERE r2.job_id=p_job_id AND r2.review_decision IS DISTINCT FROM 'removed' AND f2.applied_acres>0
+               AND l2.carried_in_from_load_id IS NOT NULL AND l2.carried_in_gallons>0 AND c2.amount>0
+          ) x WHERE x.d IS NOT NULL GROUP BY x.product_id) fd
+    CROSS JOIN LATERAL public._field_work_price_on(fd.product_id, fd.d) pp
+   WHERE sn.job_id=p_job_id AND sn.product_id=fd.product_id;
   FOR v_record IN SELECT r.id,r.applicator_id,r.vehicle_id,r.spray_date,r.application_date,r.start_at,r.end_at,
         r.notes,r.applied_acres,r.start_weather_time,r.start_temp_f,r.start_wind_direction,r.start_wind_mph,r.start_humidity_pct,
         r.end_weather_time,r.end_temp_f,r.end_wind_direction,r.end_wind_mph,r.end_humidity_pct,r.carrier_rate_gpa,
@@ -2243,6 +2327,12 @@ BEGIN
   LOOP
     -- Astra r2 #7: build the product list once, so the checked list is the filed list.
     v_products:=public._field_work_pass_products(v_record.id);
+    -- Astra r4 #4: a product-specific restricted-use answer must name a product this pass actually sprayed.
+    IF EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(v_record.rup_values,'[]'::jsonb)) e
+        WHERE NULLIF(e->>'product_id','') IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(v_products) pr WHERE pr->>'product_id'=e->>'product_id')) THEN
+      RAISE EXCEPTION 'FIELD_JOB_CLOSE_RUP_PRODUCT: A pass has a restricted-use answer for a product it did not spray. Correct that pass first.';
+    END IF;
     IF v_products IS NULL THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_PRODUCTS: Product details could not be built for a pass.'; END IF;
     -- Codex App P2: never file a product with no computable dose (no carrier rate and no recipe rate).
     IF EXISTS(SELECT 1 FROM jsonb_array_elements(v_products) e

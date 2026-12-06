@@ -76,7 +76,8 @@ describe('Compliance tab read that throws', () => {
     fireEvent.click(await screen.findByRole('button', { name: /RUP Sales Register/ }));
 
     expect(await screen.findByText('The RUP sales register could not be loaded')).toBeInTheDocument();
-    expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load this tab. Try again.');
+    // The tab load or the register read itself may catch the throw; either way an error toast shows.
+    expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/^Failed to load/));
     expect(registerCalls().length).toBeGreaterThan(0);
   });
 

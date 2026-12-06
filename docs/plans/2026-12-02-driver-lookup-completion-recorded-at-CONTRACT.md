@@ -1,6 +1,6 @@
 # #2395 Driver farm lookup: back-dated ticket window + Chicago "yesterday" — Behavior contract v2
 
-**Implemented in the local candidate. Docker prover, browser verification, and deployment are pending.** Revision 2 follows the Astra cold challenge to `2395-driver-farm-lookup-plan.md` (`runs/2395-astra.out`, NEEDS-WORK 18). The review checked each finding against `origin/staging` at `8eecdc28f` (2026-12-02). See the 17 accepted findings and one refuted finding at the end.
+**Implemented. Docker prover passed (2026-12-06); browser check P13 recorded on PR #3179; deployment pending.** Revision 2 follows the Astra cold challenge to `2395-driver-farm-lookup-plan.md` (`runs/2395-astra.out`, NEEDS-WORK 18). The review checked each finding against `origin/staging` at `8eecdc28f` (2026-12-02). See the 17 accepted findings and one refuted finding at the end.
 Mason's decision (2026-12-02, relayed): YES to one migration that (1) adds a server-written "completion recorded at" time on deliveries and uses it in the driver's farm lookup, and (2) switches the lookup's "yesterday" from UTC to Chicago time.
 
 ---
@@ -16,10 +16,10 @@ Mason's decision (2026-12-02, relayed): YES to one migration that (1) adds a ser
 
 **How access works (unchanged rule, worth knowing).** Access is per **farm**, not per stop: the driver sees a farm's contacts while **any** of their stops at that farm qualifies. So if the same driver also has another open or upcoming stop at that farm, they keep the contacts longer; voiding one stop does not hide a farm another stop still qualifies for. This is today's rule (Mason/#2388) and this change keeps it.
 
-**What does NOT change.** The ticket date stays the delivery date and invoice date (accounting, month-end, receipts, reports). No screen changes. In particular the driver's **"Done today" list keeps listing stops by ticket date**, so a back-dated stop still will not appear there (it does appear on My Route/stop detail with its phone). Who may see farm details is unchanged: only the assigned, active driver, only name/phone/email/addresses, nothing financial.
+**What does NOT change.** The ticket date stays the delivery date and invoice date (accounting, month-end, receipts, reports). No screen changes. In particular the driver's **"Done today" list keeps listing stops by ticket date**, so a back-dated stop still will not appear there (the driver reaches it from Deliveries or by opening the stop directly, where the phone shows; it is not in the My Route lists). Who may see farm details is unchanged: only the assigned, active driver, only name/phone/email/addresses, nothing financial.
 
 **What drivers notice on go-live day (honest effects).**
-- The switch to Chicago "yesterday" moves the cut-off at once. Late in the Chicago day, stops completed yesterday evening stop vanishing early (the fix). In the middle of the day, a stop whose ticket time falls between about 6–7 pm and midnight Chicago **two days ago** drops off a few hours sooner than it would have under the UTC rule (it is now correctly "older than yesterday").
+- The switch to Chicago "yesterday" moves the cut-off at once. Late in the Chicago day, stops completed yesterday before about 6–7 pm stop vanishing early: at 8 pm the old UTC cut-off was 6 pm yesterday, so a noon-yesterday stop was already hidden (the fix). In the middle of the day, a stop whose ticket time falls between about 6–7 pm and midnight Chicago **two days ago** drops off a few hours sooner than it would have under the UTC rule (it is now correctly "older than yesterday").
 - Stops completed **before** go-live have no recorded time; for them the lookup uses the ticket time, so a back-dated ticket recorded in the day or two before go-live is still missing its phone (as today). From go-live on, every completion is recorded.
 
 ---
@@ -46,7 +46,7 @@ Assumption to verify read-only at build: live `deliveries` triggers and policies
 One migration, `supabase/migrations/<stamp>_driver_lookup_completion_recorded_at.sql` (stamp from `scripts/next-migration-stamp.mjs` at build; must sort after every open-PR stamp, currently `20270414000000`).
 
 Statement order (keeps the exclusive lock on `deliveries` short; finding 15):
-1. `SET LOCAL lock_timeout = '5s';` — **first line**, before anything that locks.
+1. `SET LOCAL lock_timeout = '1s';` (was 5s; lowered to match recent migrations after review on PR #3179) — **first line**, before anything that locks.
 2. ON COMMIT DROP transaction marker + preflight DO block (catalog reads only, no table lock): lookup md5 = `d0750901…`, definer, authenticated EXECUTE; column, trigger, trigger function and helper all absent (re-apply refused).
 3. `ALTER TABLE public.deliveries ADD COLUMN completion_recorded_at timestamptz;` — nullable, no default, metadata-only (takes ACCESS EXCLUSIVE until commit).
 4. `COMMENT ON COLUMN` describes the server-written stamp, its use in the driver farm lookup window, its visibility in Deliveries reads, and the rule that clients cannot write it. It also documents legacy NULLs and retention after voiding (finding 18).

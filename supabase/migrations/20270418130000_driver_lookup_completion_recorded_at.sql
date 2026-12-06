@@ -1,4 +1,4 @@
-SET LOCAL lock_timeout = '5s';
+SET LOCAL lock_timeout = '1s';
 
 -- #2395. Keep driver farm contacts available through Chicago's next calendar day
 -- when a driver completes a stop using an older paper ticket.

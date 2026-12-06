@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const rpc = vi.fn();
@@ -26,6 +26,11 @@ vi.mock('../lib/db', () => ({
       const q: Record<string, unknown> = {
         order: () => q,
         range: () => q,
+        throwOnError: async () => {
+          const result = await rpc(...args);
+          if (result.error) throw result.error;
+          return result;
+        },
         then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
           Promise.resolve(rpc(...args)).then((x: { data: unknown }) => resolve({ ...x, count: Array.isArray(x?.data) ? x.data.length : null }), reject),
       };
@@ -71,6 +76,7 @@ describe('Fields — the refresh contract the bulk import depends on', () => {
   beforeEach(() => {
     rpc.mockReset();
     fromSelect.mockReset();
+    mockToast.mockClear();
     capturedOnSuccess = null;
     fromSelect.mockResolvedValue({ data: [], error: null });
   });
@@ -149,6 +155,79 @@ describe('Fields — the refresh contract the bulk import depends on', () => {
 
     expect(screen.getByText('East corner')).toBeInTheDocument();
     expect(screen.queryByText('North Forty')).not.toBeInTheDocument();
+  });
+
+  it('only offers an existing parent as the destination when it is selected with an ungrouped field', async () => {
+    const [parent, child] = groupedFields();
+    rpc.mockResolvedValue({ data: [parent, child, { ...parent, id: 'other', field_name: 'West Forty', child_count: 0 }], error: null });
+    render(<MemoryRouter><Fields /></MemoryRouter>);
+
+    for (const name of ['North Forty', 'West Forty']) {
+      const row = (await screen.findByText(name)).closest('tr')!;
+      fireEvent.click(within(row).getByRole('checkbox'));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Group Fields' }));
+
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByRole('radio', { name: /North Forty/ })).toBeChecked();
+    expect(dialog.queryByRole('radio', { name: /West Forty/ })).not.toBeInTheDocument();
+  });
+
+  it('explains how to change the selection when two parent fields are selected', async () => {
+    const [parent, child] = groupedFields();
+    const otherParent = { ...parent, id: 'other', field_name: 'West Forty' };
+    const otherChild = { ...child, id: 'other-child', parent_field_id: otherParent.id };
+    rpc.mockResolvedValue({ data: [parent, child, otherParent, otherChild], error: null });
+    render(<MemoryRouter><Fields /></MemoryRouter>);
+
+    const firstRow = (await screen.findByText('North Forty')).closest('tr')!;
+    const secondRow = screen.getByText('West Forty').closest('tr')!;
+    fireEvent.click(within(firstRow).getByRole('checkbox'));
+    fireEvent.click(within(secondRow).getByRole('checkbox'));
+
+    expect(screen.getByText(/select a top-level field as the parent/i)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Group Fields' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(secondRow).getByRole('checkbox'));
+    expect(screen.queryByText(/select a top-level field as the parent/i)).not.toBeInTheDocument();
+  });
+
+  it('refreshes the list after the server refuses to group a field that gained sub-fields', async () => {
+    const [parent, child] = groupedFields();
+    const other = { ...parent, id: 'other', field_name: 'West Forty', child_count: 0 };
+    const newChild = { ...child, id: 'other-child', parent_field_id: other.id };
+    rpc
+      .mockResolvedValueOnce({ data: [parent, child, other], error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'FIELD_GROUP_CHILD_HAS_SUBFIELDS' } })
+      .mockResolvedValueOnce({ data: [parent, child, { ...other, child_count: 1 }, newChild], error: null });
+    render(<MemoryRouter><Fields /></MemoryRouter>);
+
+    for (const name of ['North Forty', 'West Forty']) {
+      const row = (await screen.findByText(name)).closest('tr')!;
+      fireEvent.click(within(row).getByRole('checkbox'));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Group Fields' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Group Fields' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('already has sub-fields')));
+    expect(await screen.findByRole('button', { name: 'Sub-fields of West Forty' })).toBeVisible();
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual([
+      'get_fields_with_geojson', 'link_fields_to_parent', 'get_fields_with_geojson',
+    ]);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByText(/select a top-level field as the parent/i)).toBeVisible();
+  });
+
+  it('keeps a legacy nested field reachable by expanding both of its parents', async () => {
+    const [parent, child] = groupedFields();
+    const grandchild = { ...child, id: 'grandchild', field_name: 'East corner strip', parent_field_id: child.id };
+    rpc.mockResolvedValue({ data: [parent, { ...child, child_count: 1 }, grandchild], error: null });
+    render(<MemoryRouter><Fields /></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Sub-fields of North Forty' }));
+    expect(screen.queryByText('East corner strip')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sub-fields of East corner' }));
+    expect(screen.getByText('East corner strip')).toBeInTheDocument();
   });
 });
 

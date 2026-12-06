@@ -68,11 +68,13 @@ $$;
 Copy that shape: a pinned `search_path` and the `is_active = true` check are both required.
 
 **PostGIS exception (KI-07, recorded 2026-11-05).** The rule is `SET search_path = public, pg_temp`, or an
-exactly empty path with fully-qualified names. Field-map `SECURITY DEFINER` functions instead use
+exactly empty path with fully-qualified names. Some field-map `SECURITY DEFINER` functions use
 `public, extensions, pg_temp`, because their PostGIS calls (`ST_*`, `geography`, `geometry`) live in the
-`extensions` schema. Live 2026-11-05 (read-only), sixteen: the twelve named in KI-07,
+`extensions` schema. Migration `20270415210100` qualifies the PostGIS calls in
+`get_fields_with_geojson` and moves it to the standard `public, pg_temp` path.
+The other functions listed in the 2026-11-05 live check are
 `fields_acre_authority_guard`, `find_overlapping_fields`, `get_field_dashboard`, `get_field_geojson`,
-`get_fields_geojson_by_ids`, `get_fields_with_geojson`, `get_job_fields_with_geojson`, `get_job_proof_data`,
+`get_fields_geojson_by_ids`, `get_job_fields_with_geojson`, `get_job_proof_data`,
 `save_field_geometry`, `save_field_polygons`, `set_field_boundary`, `set_field_override_acres`, plus the four
 internal helpers behind the last four, `_save_field_geometry_replay_impl_20261015`,
 `_save_field_polygons_replay_impl_20261015`, `_set_field_boundary_replay_impl_20261015` and
@@ -343,8 +345,8 @@ to show was stale: live also pins the actor.
 | profiles | Own/Admin | Own/Admin | Own/Admin | - |
 | products | All authenticated | Admin | Admin | Admin |
 | cost_history | Admin | - (no INSERT policy) | - | - |
-| customers | Admin / Sales Rep / Office (M8, `20270405130000`) / Driver (recent delivery) / Applicator (recent job) / dispatched to a job location | Admin / Sales Rep (assigned to themselves); Office creates through `save_customer` only, stored with no sales rep. Non-admins also need Customers enabled in Page Access (`caller_page_allowed('customers')`, `20270417091500`) | Admin / Sales Rep / Office (any customer), non-admins only while Customers is enabled in Page Access. For a sales rep or Office user (admins skip these checks), `customers_guard_rep_edit_20261013` refuses reassignment, any default commission split change, a price tier or credit limit change, deactivating a customer with a posted or overdue invoice (`CUSTOMER_HAS_OPEN_INVOICES`), and a direct `prepay_balance_cents` change (`PREPAY_BALANCE_SERVER_ONLY`). For every role, `customers_finance_charge_nonnegative` refuses a negative finance-charge grace period or a negative or non-finite rate when it is set or changed or finance charges are turned on (`FINANCE_CHARGE_NEGATIVE`) | Admin |
-| customer_addresses | All authenticated | Admin / Sales Rep / Office by policy (non-admins only while Customers is enabled in Page Access), but `authenticated` holds no INSERT grant (`save_customer` writes addresses) | Same as INSERT, and no UPDATE grant either | Admin |
+| customers | Admin / Sales Rep / Driver (recent delivery) / Applicator (recent job) / dispatched to a job location | Admin / Sales Rep (assigned to themselves) | Admin / Sales Rep (any customer). For a sales rep only (admins skip these checks), `customers_guard_rep_edit_20261013` refuses reassignment, a default commission split change unless they are the assigned rep, deactivating a customer with a posted or overdue invoice (`CUSTOMER_HAS_OPEN_INVOICES`), and a direct `prepay_balance_cents` change (`PREPAY_BALANCE_SERVER_ONLY`) | Admin |
+| customer_addresses | All authenticated | Admin / Sales Rep by policy, but `authenticated` holds no INSERT grant (`save_customer` writes addresses) | Admin / Sales Rep by policy, but no UPDATE grant either | Admin |
 | quotes | Admin / Sales Rep | Admin / Sales Rep (own), not `expires_at` (`20261101100000`: definer-rights code only) | Admin / Sales Rep (own), not `expires_at` (same) | Admin |
 | quote_sections | All authenticated | Admin / Sales Rep (quote owner) | Admin / Sales Rep (quote owner) | Admin / Sales Rep (quote owner) |
 | quote_items | Admin / Sales Rep | - (RPC only, since `20260812115236` dropped `qitems_insert`/`qitems_update`/`qitems_delete`) | - (RPC only) | - (RPC only) |

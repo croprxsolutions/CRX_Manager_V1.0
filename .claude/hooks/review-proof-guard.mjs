@@ -1210,9 +1210,14 @@ if (shellTool) {
   const OUTPUT_FLAG_RE = /^(?:-o|-O|--output|--output-file|--out-file|--out|--dest|--destination|--to|--write-to)$/i;
   // Does this segment write somewhere relative: a writer program, a redirect, or an
   // output flag (`sort -o pre-push`, `git diff --output=pre-push`; Terra, 2026-12-06)?
+  // Quoted text is consumed first, so a `>` inside a search pattern (`grep -n "=>"`)
+  // is not a redirect (Codex App, PR #3134); a quoted redirect TARGET still counts.
+  // Judged on the command as written: the quote-stripped views would turn that `>`
+  // back into a redirect.
+  const redirectsRelative = [...String(command).matchAll(/"[^"]*"|'[^']*'|>>?\|?\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)]
+    .some((m) => m[1] !== undefined && relativeTarget(m[1]));
   const writesRelative = (seg) => {
     if (segmentObviouslyWrites(seg)) return true;
-    if ([...seg.matchAll(/>>?\|?\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)].some((m) => relativeTarget(m[1]))) return true;
     const tokens = seg.match(/(?:"[^"]*"|'[^']*'|\S)+/g) || [];
     const oIsValueless = MATCH_ONLY_O_HEADS.has(segmentHead(seg));
     return tokens.some((token, i) => {
@@ -1233,7 +1238,7 @@ if (shellTool) {
   const entersGuardFolder = cdEntersRepoClaude ||
     cdTargetsSeen.some((t) => isGuardFolder(t.replace(/["']/g, "").replace(/\\/g, "/"))) ||
     (cdTargetsSeen.some((t) => UNREADABLE_RE.test(t)) && destructiveViews.some(namesEnforcementSurface));
-  if (entersGuardFolder && destructiveViews.some((v) => enforcementSegments(v).some(writesRelative))) {
+  if (entersGuardFolder && (redirectsRelative || destructiveViews.some((v) => enforcementSegments(v).some(writesRelative)))) {
     deny("REVIEW PROOF GUARD: a command that cds into a guard folder (.claude, .husky, .github, .codex) may not also write anything — the guard cannot see which file a write lands on. Run the write from the repo root with the full path as its own command, or change the file with Edit/Write. Reading there (ls, cat, grep, node --test) stays allowed.");
   }
   if (!plainRead && destructiveViews.some((v) =>

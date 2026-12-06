@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockFrom, mockToast, mockSentryCaptureException } = vi.hoisted(() => ({
+const { mockFrom, mockSplitFrom, mockSplitRpc, mockToast, mockSentryCaptureException } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
+  mockSplitFrom: vi.fn(),
+  mockSplitRpc: vi.fn(),
   mockToast: vi.fn(),
   mockSentryCaptureException: vi.fn(),
 }));
@@ -40,7 +42,7 @@ function recordingChain(table: string, result: { data: unknown; error: unknown }
 
 vi.mock('../lib/db', async () => ({
   supabase: { from: mockFrom, rpc: vi.fn() },
-  supabaseUntyped: { from: vi.fn(), rpc: vi.fn() },
+  supabaseUntyped: { from: mockSplitFrom, rpc: mockSplitRpc },
   assertRpcResult: vi.fn((value) => value),
   // The REAL sanitizeError, never a stub. The previous stub was typed
   // `(error: Error) => error.message`, which misrepresents the null, string and
@@ -50,14 +52,13 @@ vi.mock('../lib/db', async () => ({
   sanitizeError: (await vi.importActual<typeof import('../lib/errorSanitizer')>(
     '../lib/errorSanitizer',
   )).sanitizeError,
+  RpcErrorCodes: { IDEMPOTENCY_PAYLOAD_CONFLICT: 'IDEMPOTENCY_PAYLOAD_CONFLICT' },
+  hasRpcCode: (error: { message?: string } | null, code: string) => error?.message === code,
 }));
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ profile: { id: 'actor-1' }, role: 'admin' }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
-vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: vi.fn() }),
-}));
 vi.mock('../lib/productParents', () => {
   const empty = { parents: [], byProduct: new Map(), index: new Map() };
   return { useProductParents: () => empty, searchProductParents: async () => [] };
@@ -209,6 +210,83 @@ async function addFieldWithAcres() {
   fireEvent.click(screen.getByRole('button', { name: /^Add$/ }));
   fireEvent.change(await screen.findByLabelText(/Applied acres/), { target: { value: '40' } });
 }
+
+describe('FieldAppSplitInvoiceEditor save retries', () => {
+  afterEach(() => {
+    mockSplitRpc.mockReset();
+  });
+
+  it.each([1, 2])('recovers the committed draft after %i unanswered saves and applies the correction', async (unansweredSaves) => {
+    vi.clearAllMocks();
+    mockTables();
+    mockSplitFrom.mockImplementation(() => buildChain({ data: [], error: null }));
+    type SplitSaveArgs = {
+      p_billing_set_id: string | null;
+      p_idempotency_key: string;
+      p_lines: Array<{ source_flat_cents: number }>;
+    };
+    const receipt = { billing_set_id: 'set-1', invoice_group_id: 'group-1', invoice_ids: ['inv-1'] };
+    let initialAttempts = 0;
+    let committed: SplitSaveArgs | undefined;
+    let correctionLost = false;
+    mockSplitRpc.mockImplementation(async (name: string, args: SplitSaveArgs) => {
+      if (name === 'resolve_line_split_vector') {
+        return { data: [{ customer_id: 'cust-1', micro_pct: 100_000_000 }], error: null };
+      }
+      if (initialAttempts < unansweredSaves) {
+        initialAttempts += 1;
+        if (initialAttempts === unansweredSaves) committed = args;
+        return { data: null, error: { message: 'The connection was lost' } };
+      }
+      if (args.p_idempotency_key === committed?.p_idempotency_key
+        && JSON.stringify(args) !== JSON.stringify(committed)) {
+        return { data: null, error: { code: 'P0001', message: 'IDEMPOTENCY_PAYLOAD_CONFLICT' } };
+      }
+      if (unansweredSaves === 2 && args.p_billing_set_id === 'set-1' && !correctionLost) {
+        correctionLost = true;
+        return { data: null, error: { message: 'The correction reply was lost too' } };
+      }
+      return { data: receipt, error: null };
+    });
+
+    render(<MemoryRouter><FieldAppSplitInvoiceEditor /></MemoryRouter>);
+    await addFieldWithAcres();
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve default split' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Default split resolved for 1 customer.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Flat fee' }));
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Setup charge' } });
+    const amount = screen.getByLabelText('Amount ($)');
+    for (let attempt = 1; attempt <= unansweredSaves; attempt += 1) {
+      fireEvent.change(amount, { target: { value: String(attempt * 10) } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save Draft' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(attempt + 1));
+      expect(mockToast).toHaveBeenLastCalledWith('error', 'The connection was lost');
+      expect(screen.getByRole('button', { name: 'Post' })).toBeDisabled();
+    }
+
+    fireEvent.change(amount, { target: { value: String((unansweredSaves + 1) * 10) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Draft' }));
+    if (unansweredSaves === 2) {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The correction reply was lost too'));
+      expect(screen.getByRole('button', { name: 'Post' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Re-save Draft' }));
+    }
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Draft split invoice saved.'));
+
+    const saves = mockSplitRpc.mock.calls.filter(([name]) => name === 'save_field_app_split_invoice')
+      .map(([, args]) => args as SplitSaveArgs);
+    const calls = saves.map((args) => [args.p_billing_set_id, args.p_lines[0].source_flat_cents]);
+    expect(calls).toEqual(unansweredSaves === 1
+      ? [[null, 1000], [null, 2000], [null, 1000], ['set-1', 2000]]
+      : [[null, 1000], [null, 2000], [null, 3000], [null, 1000], [null, 2000], ['set-1', 3000], ['set-1', 3000]]);
+    const createCalls = saves.filter((args) => args.p_billing_set_id === null);
+    const updateCalls = saves.filter((args) => args.p_billing_set_id === 'set-1');
+    expect(createCalls.every((args) => args.p_idempotency_key === saves[0].p_idempotency_key)).toBe(true);
+    expect(updateCalls.every((args) => args.p_idempotency_key === updateCalls[0].p_idempotency_key)).toBe(true);
+    expect(updateCalls[0].p_idempotency_key).not.toBe(saves[0].p_idempotency_key);
+    expect(screen.getByRole('button', { name: 'Re-save Draft' })).toBeEnabled();
+  });
+});
 
 describe('FieldAppSplitInvoiceEditor rate unit picker', () => {
   beforeEach(() => {

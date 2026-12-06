@@ -13,6 +13,7 @@ type ServiceRow = {
   default_rate_per_acre_cents: number;
   is_active: boolean;
   sort_order: number;
+  updated_at: string;
 };
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (reason?: unknown) => void };
@@ -83,6 +84,7 @@ function routeRow(id: string, name: string, rate: number, isActive: boolean, sor
     default_rate_per_acre_cents: rate,
     is_active: isActive,
     sort_order: sortOrder,
+    updated_at: '2026-12-01T13:30:15.123456+00:00',
   };
 }
 
@@ -483,6 +485,7 @@ describe('ApplicationServiceDetail route changes', () => {
       p_vehicle_id: null,
       p_cost_per_acre_cents: 800,
       p_service_id: 'service-b',
+      p_expected_updated_at: '2026-12-01T13:30:15.123456+00:00',
     }, {
       billsCustomer: null, outsideVendorId: null, clearOutsideVendor: false,
     }, 'retry-key-service-b', true));

@@ -1,0 +1,1 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270415180100_application_service_save_version.sql` (SQL sha256: `70e43e118d523ebfb3dab85dc532418c5173619c747d31156eb4b12791aed774`). Checks the version read by the updated application service form under the row lock and returns the saved version.

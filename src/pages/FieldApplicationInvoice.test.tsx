@@ -17,7 +17,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor, within } from '@testing-library/react';
 import FieldApplicationInvoice from './FieldApplicationInvoice';
 import FieldApplicationInvoiceRoute from '../components/FieldApplicationInvoiceRoute';
 import { readFileSync } from 'node:fs';
@@ -65,13 +65,15 @@ vi.mock('../lib/db', () => ({
     INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED: 'INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED',
     INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED: 'INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED',
     FIELD_APP_PAYER_CHANGED: 'FIELD_APP_PAYER_CHANGED',
+    FIELD_APP_DRAFT_CHANGED: 'FIELD_APP_DRAFT_CHANGED',
+    FIELD_APP_CHEMICAL_RATE_REQUIRED: 'FIELD_APP_CHEMICAL_RATE_REQUIRED',
   },
   rpcCodeDetail: (err: unknown, code: string) => {
     const m = err instanceof Error ? err.message : String((err as { message?: string } | null)?.message ?? err ?? '');
     return m === code ? '' : m.startsWith(`${code}:`) ? m.slice(code.length + 1).trim() : null;
   },
   hasRpcCode: (err: unknown, code: string) => {
-    const m = err instanceof Error ? err.message : String(err ?? '');
+    const m = err instanceof Error ? err.message : String((err as { message?: string } | null)?.message ?? err ?? '');
     return m === code || m.startsWith(`${code}:`) || m.startsWith(`${code} `);
   },
 }));
@@ -137,6 +139,15 @@ vi.mock('../components/field-app/SelectLocationsModal', () => ({
           }
         >
           pick field
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelect([{
+            id: 'field-2', field_name: 'South 40', crop_type: 'corn', total_acres: 40,
+            measured_acres: 40, override_acres: null, customer_name: 'Farm B',
+          }])}
+        >
+          pick South 40
         </button>
         {/* Clearing every location is a real operator action and its own code path:
             deriveShares returns early on an empty list, so it is the case where a
@@ -238,7 +249,10 @@ async function renderPage() {
 describe('FieldApplicationInvoice — new invoice (no id)', () => {
   beforeEach(() => {
     mockUseParams.mockReturnValue({ id: undefined });
-    mockFrom.mockImplementation(makeFromMock({}));
+    mockFrom.mockImplementation(makeFromMock({
+      invoices: { data: [{ id: 'new-inv-1', customer_id: 'cust-A' }] },
+    }));
+    mockRpc.mockResolvedValue({ data: { success: true }, error: null });
   });
 
   it('renders the New Field Application Invoice header and tabs', async () => {
@@ -253,6 +267,13 @@ describe('FieldApplicationInvoice — new invoice (no id)', () => {
     await renderPage();
     expect(screen.getByRole('button', { name: /^Save$/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Post$/i })).not.toBeInTheDocument();
+  });
+
+  it('shows that a new invoice number will be generated and does not offer an edit', async () => {
+    await renderPage();
+    const invoiceNumber = screen.getByPlaceholderText('Auto-generated');
+    expect(invoiceNumber).toHaveValue('');
+    expect(invoiceNumber).toHaveAttribute('readonly');
   });
 
   it('mounts the ApplicationServicePicker dropdown (Phase 1: drives service fee)', async () => {
@@ -331,7 +352,7 @@ describe('FieldApplicationInvoice — new invoice (no id)', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/invoices/field-app/new-inv-1', { replace: true }));
   });
 
-  it('navigates to the new invoice URL after Save returns invoice_ids', async () => {
+  it('navigates to the new invoice URL after the invoice and details save', async () => {
     mockRpc.mockResolvedValueOnce({
       data: { invoice_ids: ['new-inv-1'], invoice_group_id: null },
       error: null,
@@ -794,6 +815,52 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
     });
   });
 
+  it('keeps the latest field payers when the previous lookup arrives last', async () => {
+    const originalFrom = mockFrom.getMockImplementation()!;
+    const productsFrom = makeFromMock({ products: { data: [{
+      id: 'prod-1', product_name: 'Tier-priced treatment', product_form: 'liquid',
+      inventory_unit: 'Gal', rate_unit: 'oz', rate_per_acre: 4,
+      tier1_price: 5, tier2_price: 7.5, tier3_price: 9.25,
+    }] } });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'products' ? productsFrom(table) : originalFrom(table),
+    );
+    await renderPage();
+    const routeRpc = mockRpc.getMockImplementation()!;
+    const lookupReply = (name: string, tier: number) => ({
+      data: { customers: [{
+        customer_id: name, customer_name: name, is_primary: true, total_share_acres: 40,
+        overall_split_pct: 100, tier,
+      }] },
+      error: null,
+    });
+    let resolveNorth!: (reply: ReturnType<typeof lookupReply>) => void;
+    mockRpc.mockImplementation((name: string, args: { p_field_ids?: string[] }) => {
+      if (name !== 'derive_customer_shares_from_fields') return routeRpc(name, args);
+      if (args.p_field_ids?.[0] === 'field-1') {
+        return new Promise((resolve) => { resolveNorth = resolve; });
+      }
+      return Promise.resolve(lookupReply('South Payer', 3));
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    fireEvent.click(screen.getByRole('button', { name: /Change Locations/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'pick South 40' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Customers/i }));
+    expect(await screen.findByText('South Payer', { selector: 'td' })).toBeInTheDocument();
+
+    await act(async () => { resolveNorth(lookupReply('North Payer', 2)); });
+    expect(screen.queryByText('North Payer')).not.toBeInTheDocument();
+    expect(screen.getByText('South Payer', { selector: 'td' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Add Chemical/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Search product/i), { target: { value: 'Tier' } });
+    fireEvent.click(await screen.findByText('Tier-priced treatment'));
+    expect(screen.getByDisplayValue('9.25')).toBeInTheDocument();
+  });
+
   it('discards a rendered preview when share derivation fails', async () => {
     // The catch branch is the other non-success exit. A failed derivation left the old prices up.
     await renderPage();
@@ -855,6 +922,152 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
         invoice_shares: { data: [] },
       }),
     );
+  });
+
+  it('sends the loaded draft version and tells staff to reload after a stale save', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const locationsFrom = makeFromMock({
+      field_app_locations: { data: [{ id: 'location-1', field_id: 'field-1', applied_acres: 20 }] },
+    });
+    mockFrom.mockImplementation((table: string) => table === 'field_app_locations' ? locationsFrom(table) : existingFrom(table));
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: { message: 'FIELD_APP_DRAFT_CHANGED: This draft changed. Reload the invoice before saving again.' },
+    });
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    const notes = screen.getByPlaceholderText('Printed at top of invoice');
+    fireEvent.change(notes, { target: { value: 'My unsaved changes' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({
+      p_invoice: expect.objectContaining({ expected_location_ids: ['location-1'] }),
+    }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Save failed: This draft changed. Reload the invoice before saving again.');
+    expect(notes).toHaveValue('My unsaved changes');
+    expect(mockRpc.mock.calls.some(([name]) => name === 'update_field_app_invoice_billing')).toBe(false);
+  });
+
+  it('omits an untouched chemical row when saving', async () => {
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'save_field_app_invoice'
+        ? { invoice_ids: ['inv-solo'], invoice_group_id: null, saved_location_ids: [] }
+        : { success: true },
+      error: null,
+    }));
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    fireEvent.click(screen.getByRole('button', { name: /^Chemicals/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Chemical' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({ p_chemicals: [] }));
+  });
+
+  it.each([
+    { rate: null, productId: null, description: 'Example chemical', expectedName: 'Example chemical' },
+    { rate: 0, productId: null, description: 'Example chemical', expectedName: 'Example chemical' },
+    { rate: null, productId: 'product-1', description: '', expectedName: 'the unnamed chemical' },
+  ])('names $expectedName with a missing or zero rate ($rate) and skips the save RPC', async ({ rate, productId, description, expectedName }) => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [{
+        id: 'chem-without-rate', product_id: productId, description, rate_per_acre: rate, rate_unit: 'oz',
+        quantity: 0, unit_size: 'oz', unit_price_cents: 100, extended_cents: 0, cost_cents: 0, sort_order: 0,
+      }] },
+      products: { data: [{ id: 'product-1', inventory_unit: 'oz' }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'invoice_items' || table === 'products' ? linesFrom(table) : existingFrom(table),
+    );
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockToast).toHaveBeenCalledWith('error', `Enter a rate greater than 0 for "${expectedName}", or remove it.`);
+    expect(mockRpc.mock.calls.some(([name]) => name === 'save_field_app_invoice')).toBe(false);
+  });
+
+  it('displays the assigned invoice number as read-only on an editable draft', async () => {
+    await renderPage();
+    const invoiceNumber = await screen.findByDisplayValue('INV-1001');
+    expect(invoiceNumber).toHaveAttribute('readonly');
+  });
+
+  it.each(['update_field_app_applied_info', 'update_field_app_invoice_billing'])(
+    'keeps the typed PO and retries the same invoice after %s fails',
+    async (failingRpc) => {
+      const originalFrom = mockFrom.getMockImplementation()!;
+      const ownersFrom = makeFromMock({ invoices: { data: [{ id: 'inv-solo', customer_id: 'cust-A' }] } });
+      let fail = true;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = originalFrom(table);
+        if (table === 'invoices') chain.in = () => ownersFrom('invoices');
+        return chain;
+      });
+      mockRpc.mockImplementation((name: string) => {
+        if (name === 'save_field_app_invoice') {
+          return Promise.resolve({ data: { invoice_ids: ['inv-solo'], invoice_group_id: null }, error: null });
+        }
+        if (fail && name === failingRpc) {
+          return Promise.resolve({ data: null, error: new Error('details write failed') });
+        }
+        return Promise.resolve({ data: { success: true, customers: [] }, error: null });
+      });
+      await renderPage();
+      await screen.findByDisplayValue('INV-1001');
+      fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+      fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+      fireEvent.change(screen.getByPlaceholderText('Customer PO #'), { target: { value: 'PO for retry' } });
+      const save = () => screen.getByRole('button', { name: /^Save$/i });
+      fireEvent.click(save());
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/did not persist/i)));
+      await waitFor(() => expect(save()).toBeEnabled());
+      expect(screen.getByPlaceholderText('Customer PO #')).toHaveValue('PO for retry');
+
+      fail = false;
+      fireEvent.click(save());
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Invoice saved'));
+      expect(mockRpc.mock.calls.filter(([name]) => name === 'save_field_app_invoice').map(([, args]) => args.p_invoice_id))
+        .toEqual(['inv-solo', 'inv-solo']);
+      expect(mockRpc).toHaveBeenLastCalledWith('update_field_app_invoice_billing', expect.objectContaining({
+        p_purchase_order_ref: 'PO for retry',
+      }));
+    },
+  );
+
+  it('shows the saved applied amount and its gallon equivalent alongside the sold unit', async () => {
+    const originalFrom = mockFrom.getMockImplementation()!;
+    const item = {
+      product_id: 'product-gal', unit_size: 'Gal', rate_per_acre: 16, rate_unit: 'oz',
+      product_form: 'liquid', unit_price_cents: 1000, extended_cents: 1000,
+    };
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [
+        { ...item, id: 'chem-1', description: 'Liquid treatment', quantity: 1,
+          total_applied: 128, total_applied_unit: 'oz' },
+        { ...item, id: 'chem-2', description: 'Legacy liquid treatment', quantity: 256,
+          total_applied: null, total_applied_unit: null },
+        { ...item, id: 'chem-3', description: 'Liquid treatment without a saved rate unit', quantity: 3,
+          rate_unit: null, total_applied: 3, total_applied_unit: 'Gal' },
+      ] },
+      products: { data: [{ id: 'product-gal', inventory_unit: 'Gal' }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      ['invoice_items', 'products'].includes(table) ? linesFrom(table) : originalFrom(table),
+    );
+    await renderPage();
+    await screen.findByDisplayValue('INV-1001');
+    fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+    const row = (await screen.findByRole('button', { name: 'Liquid treatment' })).closest('tr')!;
+    expect(within(row).getByText('= 1 gal')).toBeInTheDocument();
+    expect(row).toHaveTextContent('128.00 oz');
+    expect(within(row).getByDisplayValue('10.00')).toBeInTheDocument();
+    const legacyRow = screen.getByRole('button', { name: 'Legacy liquid treatment' }).closest('tr')!;
+    expect(legacyRow).toHaveTextContent('256.00 oz');
+    const missingRateUnit = screen.getByRole('button', { name: 'Liquid treatment without a saved rate unit' }).closest('tr')!;
+    expect(missingRateUnit).toHaveTextContent('3.00 Gal');
+    expect(within(missingRateUnit).getByRole('combobox')).toHaveValue('oz');
   });
 
   it('discards loaded invoice fields and its confirmation when the production route opens a new invoice', async () => {
@@ -1168,6 +1381,23 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
 });
 
 describe('FieldApplicationInvoice — invoice load ownership', () => {
+  it('refuses to open an editor if split group membership changes while its locations load', async () => {
+    const fallback = makeFromMock({});
+    mockFrom.mockImplementation((table: string) => {
+      const chain = fallback(table) as Record<string, unknown>;
+      if (table === 'invoices') {
+        const row = { invoice_type: 'field_application', job_id: null, blend_ticket_id: null, invoice_group_id: null };
+        chain.maybeSingle = vi.fn().mockResolvedValue({ data: row, error: null });
+        chain.single = vi.fn().mockResolvedValue({ data: { ...row, invoice_group_id: 'group-1' }, error: null });
+      }
+      return chain;
+    });
+    mockUseParams.mockReturnValue({ id: 'inv-a' });
+    await renderPage();
+    expect(await screen.findByText('This invoice could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Save$/i })).not.toBeInTheDocument();
+  });
+
   it('reports an unexpected current header rejection as could not be loaded, without installing controls', async () => {
     const fallback = makeFromMock({});
     mockFrom.mockImplementation((table: string) => {
@@ -1300,6 +1530,7 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
       status: 'draft',
       application_service_id: 'svc-1',
       invoice_group_id: 'grp-xyz',
+      customer_id: 'cust-1',
       total_amount_cents: 100000,
       invoice_post_version: 'v1:header',
     };
@@ -1312,14 +1543,17 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
       status: s,
       invoice_post_version: `v1:sibling-${i + 1}`,
     }));
-    mockFrom.mockImplementation(
-      makeFromMock({
-        invoices: { data: [invoiceRow, ...siblings] },
-        field_app_locations: { data: [] },
-        invoice_items: { data: [] },
-        invoice_shares: { data: [] },
-      }),
-    );
+    const groupFrom = makeFromMock({ invoices: { data: siblings } });
+    const headerFrom = makeFromMock({ invoices: { data: invoiceRow } });
+    mockFrom.mockImplementation((table: string) => {
+      const chain = groupFrom(table);
+      if (table === 'invoices') {
+        const header = headerFrom(table);
+        chain.single = header.single;
+        chain.maybeSingle = header.maybeSingle;
+      }
+      return chain;
+    });
     mockUseParams.mockReturnValue({ id: 'inv-grp-1' });
   }
 
@@ -1366,6 +1600,47 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     setupGroup(['draft', 'draft']);
     await renderPage();
     await waitFor(() => expect(screen.getByText(/part of a/i)).toBeInTheDocument());
+  });
+
+  it('shows total applied across both owners without changing the saved member quantity', async () => {
+    setupGroup(['draft', 'draft']);
+    const groupFrom = mockFrom.getMockImplementation()!;
+    const treatment = {
+      description: 'Shared field treatment', rate_per_acre: 16, rate_unit: 'oz',
+      quantity: 6.25, total_applied: 800, total_applied_unit: 'oz', unit_size: 'Gal', product_form: 'liquid',
+    };
+    const memberLines = ['inv-grp-1', 'inv-grp-2'].map((invoiceId) => ({
+      ...treatment, id: `line-${invoiceId}`, invoice_id: invoiceId,
+    }));
+    const locationsFrom = makeFromMock({
+      field_app_locations: { data: [{ field_id: 'shared-field', applied_acres: 100 }] },
+    });
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'field_app_locations') return locationsFrom(table);
+      if (table !== 'invoice_items') return groupFrom(table);
+      return {
+        select: () => ({
+          eq: (column: string, value: string) => ({
+            order: () => Promise.resolve({ data: memberLines.filter((line) => column === 'invoice_id' && line.invoice_id === value), error: null }),
+          }),
+        }),
+      };
+    });
+    mockRpc.mockImplementation(async (name: string) => name === 'save_field_app_invoice'
+      ? { data: { invoice_ids: ['inv-grp-1', 'inv-grp-2'], invoice_group_id: 'grp-xyz' }, error: null }
+      : { data: { success: true }, error: null });
+
+    await renderPage();
+    await screen.findByDisplayValue('INV-2001');
+    fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+    const row = (await screen.findByDisplayValue(treatment.description)).closest('tr')!;
+    expect(row).toHaveTextContent('1600.00 oz');
+    expect(within(row).getByText('= 12.5 gal')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({
+      p_chemicals: [expect.objectContaining({ quantity: 800, rate_per_acre: 16, rate_unit: 'oz' })],
+    })));
   });
 
   it('Post button labels itself "Post Group (...)" and routes through post_invoice_group when group_id is set', async () => {

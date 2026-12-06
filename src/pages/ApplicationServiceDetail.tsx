@@ -41,7 +41,8 @@ import { computeSeason } from '../utils/season';
 // one `authenticated` DB role. A `select('*')` here would now fail outright with
 // "permission denied for column"; admins reach the cost through the two
 // admin-gated RPCs below instead.
-const SERVICE_COLUMNS = 'id, name, vehicle_id, default_rate_per_acre_cents, is_active, sort_order';
+const SERVICE_COLUMNS = 'id, name, vehicle_id, default_rate_per_acre_cents, is_active, sort_order, updated_at';
+const RELOAD_SERVICE_MESSAGE = 'This service changed. Reload it before saving again.';
 const EMPTY_FORM = {
   name: '', vehicle_id: '', default_rate_per_acre: '', cost_per_acre: '', is_active: true, sort_order: '0',
   bills_customer: true, outside_vendor_id: '',
@@ -118,6 +119,7 @@ export default function ApplicationServiceDetail() {
   const initialLoadDone = useRef(false);
   // initialLoadDone's timer can fire before the effect below sees a read, and a read is not an edit.
   const loadedFormRef = useRef<typeof form | null>(null);
+  const loadedVersionRef = useRef<string | null>(null);
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
   const blocker = useUnsavedChanges(hasUnsavedServiceChanges(isDirty, saving, newOverride), skipUnsavedPromptRef);
@@ -197,6 +199,7 @@ export default function ApplicationServiceDetail() {
       outside_vendor_id: billingForm.outsideVendorId,
     };
     loadedFormRef.current = loaded;
+    loadedVersionRef.current = data.updated_at;
     setForm(loaded);
     setTimeout(() => { if (isCurrent()) initialLoadDone.current = true; }, 0);
   }, [id, toast, navigate, isAdmin]);
@@ -224,6 +227,7 @@ export default function ApplicationServiceDetail() {
     routeGenerationRef.current += 1;
     initialLoadDone.current = false;
     loadedFormRef.current = null;
+    loadedVersionRef.current = null;
     setLoading(!isNew && Boolean(id));
     setSaving(false);
     setIsDirty(false);
@@ -278,7 +282,7 @@ export default function ApplicationServiceDetail() {
       const billing = billingControlsAvailable ? changedBillingWrite(form, loadedFormRef.current ?? EMPTY_FORM) : null;
       return saveApplicationService(args, billing, saveIdem.getKeyFor(serviceScope), APPLICATION_SERVICE_BILLING_DB_READY);
     };
-    let result: { success: boolean; service_id: string; created: boolean };
+    let result: Awaited<ReturnType<typeof saveApplicationService>>;
     try {
       result = await attempt();
     } catch (err: unknown) {
@@ -309,6 +313,17 @@ export default function ApplicationServiceDetail() {
       result = await attempt();
     }
     saveIdem.resetKeyFor(serviceScope);
+    // Record the save even if the user has already left this service.
+    if (profile) {
+      const action = args.p_service_id === null ? 'created' : 'updated';
+      logActivity({
+        event: `app_service_${action}`,
+        description: `Application service "${form.name}" ${action}`,
+        performedBy: profile.id,
+        entityType: 'application_service',
+        entityId: args.p_service_id ?? result.service_id,
+      });
+    }
     return result;
   };
 
@@ -316,6 +331,9 @@ export default function ApplicationServiceDetail() {
     if (saving) return;
     if (!form.name.trim()) { toast('error', 'Service name is required'); return; }
     if (!isAdmin) { toast('error', 'Only admins can manage application services'); return; }
+    const expectedUpdatedAt = loadedVersionRef.current;
+    if (!isNew && !expectedUpdatedAt) { toast('error', RELOAD_SERVICE_MESSAGE); return; }
+    const routeGeneration = routeGenerationRef.current;
     // Both money fields are refused (null) on more than two decimals. Neither may
     // reach the RPC as 0: that would reprice the service to $0/acre.
     const defaultRateCents = parseDollarsToCents(form.default_rate_per_acre);
@@ -342,20 +360,21 @@ export default function ApplicationServiceDetail() {
         p_vehicle_id: form.vehicle_id || null,
         p_cost_per_acre_cents: costCents,
         p_service_id: isNew ? null : id!,
+        ...(!isNew && expectedUpdatedAt ? { p_expected_updated_at: expectedUpdatedAt } : {}),
       });
-      // The audit entry is written even if the user has already left this service.
-      if (isNew) {
-        if (profile) logActivity({ event: 'app_service_created', description: `Application service "${form.name}" created`, performedBy: profile.id, entityType: 'application_service', entityId: saved.service_id });
-      } else {
-        if (profile) logActivity({ event: 'app_service_updated', description: `Application service "${form.name}" updated`, performedBy: profile.id, entityType: 'application_service', entityId: id! });
-      }
       if (isNew) {
         toast('success', 'Application service created'); setIsDirty(false); skipUnsavedPromptRef.current = true; navigate(`/application-services/${saved.service_id}`);
       } else {
+        if (routeGeneration !== routeGenerationRef.current) return;
         loadedFormRef.current = form;
+        loadedVersionRef.current = saved.updated_at ?? null;
         toast('success', costKnown ? 'Service saved' : 'Service saved — cost/acre left unchanged (it could not be loaded)'); setIsDirty(false);
       }
     } catch (err: unknown) {
+      if (hasRpcCode(err, RpcErrorCodes.APPLICATION_SERVICE_CHANGED)) {
+        toast('error', RELOAD_SERVICE_MESSAGE);
+        return;
+      }
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_application_service' } });
       toast('error', sanitizeError(err));
     } finally {

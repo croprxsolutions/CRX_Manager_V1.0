@@ -10,6 +10,7 @@ const SERVICE_ROW = {
   default_rate_per_acre_cents: 1200,
   is_active: true,
   sort_order: 0,
+  updated_at: '2026-12-01T13:30:15.123456+00:00',
 };
 
 const mocks = vi.hoisted(() => ({
@@ -91,7 +92,7 @@ beforeEach(() => {
       return Promise.resolve({ data: [{ service_id: 'service-1', cost_per_acre_cents: '650' }], error: null });
     }
     return Promise.resolve({
-      data: { success: true, service_id: 'service-1', created: false },
+      data: { success: true, service_id: 'service-1', created: false, updated_at: '2026-12-01T13:31:24.654321+00:00' },
       error: null,
     });
   });
@@ -131,6 +132,7 @@ describe('ApplicationServiceDetail billing fields', () => {
       p_vehicle_id: null,
       p_cost_per_acre_cents: 650,
       p_service_id: 'service-1',
+      p_expected_updated_at: SERVICE_ROW.updated_at,
       p_idempotency_key: 'retry-key-1',
     });
     expect(mocks.toast).toHaveBeenCalledWith('success', 'Service saved');
@@ -174,7 +176,27 @@ describe('ApplicationServiceDetail billing fields', () => {
       p_outside_vendor_id: null,
       p_clear_outside_vendor: true,
       p_idempotency_key: 'retry-key-1',
+      p_expected_updated_at: '2026-12-01T13:31:24.654321+00:00',
     }));
+  });
+
+  it('keeps an unsaved edit when the service changed after opening the form', async () => {
+    const rpc = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation((name: string, args: unknown) => name === 'admin_save_application_service'
+      ? Promise.resolve({ data: null, error: { message: 'APPLICATION_SERVICE_CHANGED: This service changed. Reload it before saving again.' } })
+      : rpc(name, args));
+
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    render(<ApplicationServiceDetail />, { wrapper });
+    const sortOrder = await screen.findByLabelText('Sort Order');
+    fireEvent.change(sortOrder, { target: { value: '42' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'This service changed. Reload it before saving again.'));
+    expect(mocks.rpc).toHaveBeenCalledWith('admin_save_application_service', expect.objectContaining({
+      p_expected_updated_at: SERVICE_ROW.updated_at,
+    }));
+    expect(sortOrder).toHaveValue(42);
   });
 
   it('keeps billing settings when saving an unrelated service edit', async () => {

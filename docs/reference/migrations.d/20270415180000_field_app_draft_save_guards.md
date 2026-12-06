@@ -1,0 +1,1 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270415180000_field_app_draft_save_guards.sql` (SQL sha256: `b1cb85d6536a11e1bf88ddff3131a0edda2e5dabeaa5a44975601a9ddb5d9b12`). Refuses stale field invoice rebuilds from the updated editor and requires positive, finite chemical rates on draft saves.

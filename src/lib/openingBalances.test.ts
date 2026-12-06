@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { daysBetween, dueHelp, earlierInvoiceWarning, openingErrors, openingLineText, openingRetryKey, previewText } from './openingBalances';
+import { daysBetween, dueHelp, earlierInvoiceWarning, openingErrors, openingLineText, previewText } from './openingBalances';
 
 const closed = [{ period_start: '2026-11-01', period_end: '2026-11-30' }];
 const today = '2026-12-14';
@@ -44,15 +44,4 @@ describe('M14 opening balance rules', () => {
     expect(earlierInvoiceWarning(null, today, closed, today)).toBeNull();
   });
 
-  it('keys a retry by the entry itself, so a resend after a lost reply replays it', () => {
-    const entry = { actorId: 'a1', customerId: 'c1', kind: 'owed' as const, amountCents: 80000, asOf: today, due: null, note: 'Test ledger', copy: 0, voided: 0 };
-    expect(openingRetryKey(entry)).toBe(openingRetryKey({ ...entry }));
-    expect(openingRetryKey(entry)).toMatch(/^record_opening_balance:a1:[0-9a-f]{16}$/);
-    expect(openingRetryKey({ ...entry, amountCents: 90000 })).not.toBe(openingRetryKey(entry));
-    expect(openingRetryKey({ ...entry, actorId: 'a2' })).not.toBe(openingRetryKey(entry));
-    // Only a confirmed second identical entry gets its own key.
-    expect(openingRetryKey({ ...entry, copy: 1 })).not.toBe(openingRetryKey(entry));
-    // Re-entered after the first was voided: its own key, so it is recorded rather than replayed.
-    expect(openingRetryKey({ ...entry, voided: 1 })).not.toBe(openingRetryKey(entry));
-  });
 });

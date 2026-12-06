@@ -41,7 +41,7 @@ $tx$;
 DO $preflight$
 DECLARE v_bad text;
 BEGIN
-  IF to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text)') IS NOT NULL THEN
+  IF to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)') IS NOT NULL THEN
     RAISE EXCEPTION 'M14_PREFLIGHT: already applied';
   END IF;
   SELECT string_agg(f.sig, ', ') INTO v_bad
@@ -66,7 +66,9 @@ BEGIN
    WHERE (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = f.name) <> 1
       OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = f.name) IS DISTINCT FROM f.md5;
   IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_PREFLIGHT: purchase read drifted: %', v_bad; END IF;
-  IF to_regproc('public.get_customer_opening_balances') IS NOT NULL THEN RAISE EXCEPTION 'M14_PREFLIGHT: get_customer_opening_balances exists'; END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'get_customer_opening_balances') THEN
+    RAISE EXCEPTION 'M14_PREFLIGHT: get_customer_opening_balances exists';
+  END IF;
   IF (SELECT md5(pg_get_constraintdef(oid)) FROM pg_constraint WHERE conname = 'invoices_invoice_type_check' AND conrelid = 'public.invoices'::regclass)
        IS DISTINCT FROM 'd8ba2cd2a035c0cfd68ec20f6fdab95e'
      OR (SELECT md5(pg_get_constraintdef(oid)) FROM pg_constraint WHERE conname = 'financial_audit_log_operation_type_check' AND conrelid = 'public.financial_audit_log'::regclass)
@@ -105,11 +107,15 @@ BEGIN
   IF (OLD.invoice_type = 'opening_balance') IS DISTINCT FROM (NEW.invoice_type = 'opening_balance') THEN
     RAISE EXCEPTION 'OPENING_BALANCE_TYPE_LOCKED: an invoice cannot become, or stop being, an opening balance';
   END IF;
-  -- Posted (or later): never back to draft or unposted, and its amount is the one entered (void_invoice zeroes the
-  -- total in the same update that voids it).
+  -- Posted (or later): never back to draft or unposted; its customer, date and amount are the ones entered and it is
+  -- never deleted (void_invoice zeroes the total in the one update that voids it).
   IF OLD.invoice_type = 'opening_balance' AND OLD.status NOT IN ('draft', 'unposted')
      AND (NEW.status IN ('draft', 'unposted')
-          OR (NEW.total_amount_cents IS DISTINCT FROM OLD.total_amount_cents AND NEW.status IS DISTINCT FROM 'voided')) THEN
+          OR NEW.customer_id IS DISTINCT FROM OLD.customer_id
+          OR NEW.invoice_date IS DISTINCT FROM OLD.invoice_date
+          OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at
+          OR (NEW.total_amount_cents IS DISTINCT FROM OLD.total_amount_cents
+              AND NOT (OLD.status <> 'voided' AND NEW.status = 'voided' AND NEW.total_amount_cents = 0))) THEN
     RAISE EXCEPTION 'OPENING_BALANCE_LOCKED: an opening balance can''t be unposted or edited. Too high? Write off the extra. Too low? Add the missing part as another opening balance.';
   END IF;
   RETURN NEW;
@@ -118,7 +124,7 @@ $function$;
 ALTER FUNCTION public._guard_opening_balance_invoice_20270416() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._guard_opening_balance_invoice_20270416() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER guard_opening_balance_invoice
-  BEFORE INSERT OR UPDATE OF invoice_type, status, total_amount_cents ON public.invoices
+  BEFORE INSERT OR UPDATE OF invoice_type, status, total_amount_cents, customer_id, invoice_date, deleted_at ON public.invoices
   FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_invoice_20270416();
 
 CREATE FUNCTION public._guard_opening_balance_lines_20270416()
@@ -162,8 +168,14 @@ BEGIN
   IF (OLD.source_type = 'opening_balance') IS DISTINCT FROM (NEW.source_type = 'opening_balance') THEN
     RAISE EXCEPTION 'OPENING_BALANCE_TYPE_LOCKED: a prepay credit cannot become, or stop being, an opening balance';
   END IF;
+  IF OLD.source_type = 'opening_balance'
+     AND (NEW.customer_id IS DISTINCT FROM OLD.customer_id OR NEW.created_at IS DISTINCT FROM OLD.created_at
+          OR NEW.allocation_set_id IS DISTINCT FROM OLD.allocation_set_id) THEN
+    RAISE EXCEPTION 'OPENING_BALANCE_LOCKED: an opening credit''s customer and date can''t be changed';
+  END IF;
+  -- Its amount never changes, except to $0 together with its balance when an unused one is deleted.
   IF OLD.source_type = 'opening_balance' AND NEW.original_amount_cents IS DISTINCT FROM OLD.original_amount_cents
-     AND NOT (NEW.original_amount_cents = 0 AND OLD.balance_cents = OLD.original_amount_cents) THEN
+     AND NOT (NEW.original_amount_cents = 0 AND NEW.balance_cents = 0 AND OLD.balance_cents = OLD.original_amount_cents) THEN
     RAISE EXCEPTION 'OPENING_BALANCE_LOCKED: an opening credit''s amount can''t be edited. Too high and unused? Delete it and enter it again. Too low? Add the missing part as another opening balance.';
   END IF;
   RETURN NEW;
@@ -172,7 +184,7 @@ $function$;
 ALTER FUNCTION public._guard_opening_balance_credit_20270416() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._guard_opening_balance_credit_20270416() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER guard_opening_balance_credit
-  BEFORE INSERT OR UPDATE OF original_amount_cents, source_type ON public.prepay_credits
+  BEFORE INSERT OR UPDATE OF original_amount_cents, balance_cents, source_type, customer_id, created_at, allocation_set_id ON public.prepay_credits
   FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_credit_20270416();
 
 -- 3. The writer -----------------------------------------------------------------------------------------------------------
@@ -183,7 +195,8 @@ CREATE FUNCTION public.record_opening_balance(
   p_as_of date,
   p_due_date date DEFAULT NULL::date,
   p_note text DEFAULT NULL::text,
-  p_idempotency_key text DEFAULT NULL::text
+  p_idempotency_key text DEFAULT NULL::text,
+  p_allow_duplicate boolean DEFAULT false
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -213,7 +226,7 @@ BEGIN
 
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor, 'customer_id', p_customer_id, 'kind', p_kind, 'amount_cents', p_amount_cents,
-    'as_of', p_as_of, 'due_date', p_due_date, 'note', v_note));
+    'as_of', p_as_of, 'due_date', p_due_date, 'note', v_note, 'allow_duplicate', COALESCE(p_allow_duplicate, false)));
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'record_opening_balance', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL THEN
     IF jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
@@ -244,6 +257,21 @@ BEGIN
   PERFORM public.check_period_open(p_as_of);
   SELECT farm_name INTO v_farm FROM public.customers WHERE id = p_customer_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'CUSTOMER_NOT_FOUND: %', p_customer_id; END IF;
+  -- One entry per balance (Taha 5–6 Dec): the same kind, amount and as-of date as an active entry of this customer is
+  -- refused unless the admin confirmed a second one. Checked under the customer lock above, so two admins entering the
+  -- same balance at once see each other.
+  IF NOT COALESCE(p_allow_duplicate, false) AND EXISTS (
+       SELECT 1 FROM public.financial_audit_log f
+         LEFT JOIN public.invoices i ON i.id = (f.new_values ->> 'invoice_id')::uuid
+         LEFT JOIN public.prepay_credits pc ON pc.id = (f.new_values -> 'credit_ids' ->> 0)::uuid
+        WHERE f.operation_type = 'opening_balance_recorded' AND f.entity_type = 'customer' AND f.entity_id = p_customer_id
+          AND f.new_values ->> 'kind' = p_kind AND (f.new_values ->> 'amount_cents')::bigint = p_amount_cents
+          AND (f.new_values ->> 'as_of')::date = p_as_of
+          AND CASE WHEN p_kind = 'owed' THEN COALESCE(i.status <> 'voided' AND i.deleted_at IS NULL, false)
+                   ELSE COALESCE(pc.original_amount_cents > 0, false) END) THEN
+    RAISE EXCEPTION 'OPENING_BALANCE_DUPLICATE: this customer already has an opening balance of $% % as of %; confirm it is a second one to record it',
+      round(p_amount_cents / 100.0, 2), CASE WHEN p_kind = 'owed' THEN 'owed' ELSE 'in credit' END, to_char(p_as_of, 'MM/DD/YYYY');
+  END IF;
   v_label := 'Opening balance from Chem Man (as of ' || to_char(p_as_of, 'MM/DD/YYYY') || ')' || COALESCE(' · ' || v_note, '');
 
   IF p_kind = 'owed' THEN
@@ -260,15 +288,16 @@ BEGIN
     VALUES (v_invoice_id, 'Opening balance', 1, p_amount_cents, p_amount_cents, 0, 0, v_label, 'other');
     PERFORM public.post_invoice(v_invoice_id, public._invoice_post_version(v_invoice_id),
                                 'record_opening_balance:' || p_idempotency_key);
-    SELECT invoice_number INTO v_number FROM public.invoices WHERE id = v_invoice_id;
+    SELECT invoice_number INTO v_number FROM public.invoices WHERE id = v_invoice_id AND status IN ('posted', 'overdue');
+    IF NOT FOUND THEN RAISE EXCEPTION 'OPENING_BALANCE_NOT_POSTED: the opening balance did not post; nothing was saved'; END IF;
   ELSE
     PERFORM set_config('crx.m14_opening_balance_insert', p_customer_id::text, true);
     INSERT INTO public.prepay_credits (customer_id, original_amount_cents, balance_cents, season, payment_method,
                                        source_type, bucket_label, notes, created_by, created_at)
     VALUES (p_customer_id, p_amount_cents, p_amount_cents, public.compute_season(p_as_of), 'opening_balance',
             'opening_balance', 'Opening balance', v_label, v_actor,
-            -- Dated on its as-of day, as the owed invoice is (noon Central, or now when it is today).
-            CASE WHEN p_as_of = v_today THEN now() ELSE (p_as_of + time '12:00') AT TIME ZONE 'America/Chicago' END)
+            -- Recorded when entered, as the owed invoice is posted when entered; its as-of date is in the audit row.
+            now())
     RETURNING id INTO v_credit_id;
     PERFORM set_config('crx.m14_opening_balance_insert', '', true);
     UPDATE public.customers
@@ -296,9 +325,9 @@ BEGIN
   RETURN v_result;
 END;
 $function$;
-ALTER FUNCTION public.record_opening_balance(uuid, text, bigint, date, date, text, text) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.record_opening_balance(uuid, text, bigint, date, date, text, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.record_opening_balance(uuid, text, bigint, date, date, text, text) TO authenticated, service_role;
+ALTER FUNCTION public.record_opening_balance(uuid, text, bigint, date, date, text, text, boolean) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.record_opening_balance(uuid, text, bigint, date, date, text, text, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_opening_balance(uuid, text, bigint, date, date, text, text, boolean) TO authenticated, service_role;
 
 -- 3b. The read behind the Financials line, for every role that sees the card --------------------------------------------
 -- Admin and Office: any customer; a rep: an own customer (a recipient in its commission split, the X8 rule of
@@ -319,6 +348,8 @@ BEGIN
   SELECT p.role INTO v_role FROM public.profiles p WHERE p.id = v_actor AND p.is_active = true;
   IF v_role IS NULL OR v_role NOT IN ('admin', 'office', 'sales_rep') THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
   IF p_customer_id IS NULL THEN RAISE EXCEPTION 'CUSTOMER_REQUIRED'; END IF;
+  -- Settings > Page Access: a role with Customers hidden reads none of it (admins always may).
+  IF NOT public.caller_page_allowed('customers') THEN RAISE EXCEPTION 'PAGE_ACCESS_DENIED: customers'; END IF;
   IF v_role = 'sales_rep' AND NOT EXISTS (
     SELECT 1
       FROM public.customers c
@@ -593,6 +624,8 @@ BEGIN
                              OR (pc.source_type = 'opening_balance' AND pc.allocation_set_id IS NULL
                                  AND (SELECT count(*) FROM public.financial_audit_log fal
                                        WHERE fal.operation_type = 'opening_balance_recorded' AND fal.entity_id = pc.customer_id
+                                         AND fal.new_values ->> 'kind' = 'credit'
+                                         AND ((fal.new_values ->> 'amount_cents')::bigint = pc.original_amount_cents OR pc.original_amount_cents = 0)
                                          AND jsonb_typeof(fal.new_values -> 'credit_ids') = 'array' AND fal.new_values -> 'credit_ids' @> jsonb_build_array(pc.id::text)) = 1)))
       THEN 'CREDIT_SOURCE_UNKNOWN'
     -- every Prepayment Manager entry naming one of the customer's check credits is one whole receipt of this
@@ -1213,7 +1246,7 @@ BEGIN
     FROM (VALUES
       ('public._month_close_figures_20270208(date,date)', '9af53bb7c6aecfcf3a13a7b52d40afdb'),
       ('public._get_bottom_line_pnl_cost_impl_20261019(date,date)', 'c4ba135be8bdfd0bbaecd70f111f79ca'),
-      ('public._m9_check_records_20270225(uuid,uuid,uuid[],uuid[],uuid[],bigint)', 'b74b7eb1392a42b5bac30cc5630ff488')) AS f(sig, md5)
+      ('public._m9_check_records_20270225(uuid,uuid,uuid[],uuid[],uuid[],bigint)', '35adadca56bf928cd603cb868a5c2523')) AS f(sig, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.md5;
   IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_POSTFLIGHT: not the expected body: %', v_bad; END IF;
   SELECT string_agg(f.name, ', ') INTO v_bad
@@ -1228,9 +1261,9 @@ BEGIN
   IF (SELECT array_agg(g.who ORDER BY g.who) FROM (
         SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS who
           FROM pg_proc p, aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
-         WHERE p.oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text)')
+         WHERE p.oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')
            AND a.privilege_type = 'EXECUTE') g) IS DISTINCT FROM ARRAY['authenticated', 'postgres', 'service_role']::text[]
-     OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text)')) THEN
+     OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) THEN
     RAISE EXCEPTION 'M14_POSTFLIGHT: record_opening_balance grants or security differ';
   END IF;
 END;

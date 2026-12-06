@@ -22127,6 +22127,7 @@ export type Database = {
       }
       record_opening_balance: {
         Args: {
+          p_allow_duplicate?: boolean
           p_amount_cents: number
           p_as_of: string
           p_customer_id: string

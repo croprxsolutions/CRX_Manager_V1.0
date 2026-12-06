@@ -307,6 +307,8 @@ export default function CustomerDetail() {
   // M14: opening balances carried over from Chem Man (lines for everyone who sees the card; entering is admin only).
   const [openingDialog, setOpeningDialog] = useState(false);
   const opening = useOpeningBalances(isNew ? undefined : id, openSections.has('financials'));
+  // Another customer on the same page: the dialog (and any reply still out for the last customer) never carries over.
+  useEffect(() => { setOpeningDialog(false); }, [id]);
 
   // Parent customer (searched in the database; only the chosen parent's name is kept)
   const [parentName, setParentName] = useState('');
@@ -2383,13 +2385,13 @@ export default function CustomerDetail() {
               </Card>
               {isAdmin && (
                 <OpeningBalanceDialog
+                  key={id}
                   open={openingDialog}
                   onClose={() => setOpeningDialog(false)}
                   onRecorded={() => { opening.reload(); financialsFetched.current = false; void fetchTabData('financials'); }}
                   customerId={id!}
                   farmName={customer.farm_name ?? ''}
                   existing={opening.items}
-                  existingReady={opening.ready}
                 />
               )}
 

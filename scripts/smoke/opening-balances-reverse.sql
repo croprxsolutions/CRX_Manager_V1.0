@@ -8,7 +8,7 @@ BEGIN
   END IF;
 END;
 $guard$;
-DROP FUNCTION public.record_opening_balance(uuid, text, bigint, date, date, text, text);
+DROP FUNCTION public.record_opening_balance(uuid, text, bigint, date, date, text, text, boolean);
 DROP FUNCTION public.get_customer_opening_balances(uuid);
 DROP TRIGGER guard_opening_balance_invoice ON public.invoices;
 DROP TRIGGER guard_opening_balance_lines ON public.invoice_items;

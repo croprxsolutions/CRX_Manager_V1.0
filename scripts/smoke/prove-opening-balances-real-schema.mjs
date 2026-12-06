@@ -59,6 +59,7 @@ const C = Object.fromEntries(['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'].ma
 const SALE2 = id('d2'), SALE3 = id('d3');
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const NOV = "DATE '2026-11-10'";
+const TODAY_YMD = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
 const BODIES = ['public._month_close_figures_20270208(date,date)', 'public._get_bottom_line_pnl_cost_impl_20261019(date,date)',
   'public._m9_check_records_20270225(uuid,uuid,uuid[],uuid[],uuid[],bigint)', 'public.get_customer_purchase_summary(uuid,text)',
   'public.get_rep_customer_purchase_flags(text)', 'public.get_call_list_prepay_prospects(uuid,bigint)', 'public.get_customer_prep_card(uuid)',
@@ -141,14 +142,14 @@ const CASES = [
                            FROM public.prepay_credits WHERE id = (r ->> 'prepay_credit_id')::uuid),
       (SELECT prepay_balance_cents FROM public.customers WHERE id = '${C.c6}'),
       COALESCE((SELECT prepay_balance_cents::text FROM public._get_ar_aging_impl_20270316(${TODAY}, '${C.c6}')), 'no aging row'), t);`,
-    'opening_balance:opening_balance:Opening balance:15000:15000:2026-11-10|15000|no aging row|true'],
+    `opening_balance:opening_balance:Opening balance:15000:15000:${TODAY_YMD}|15000|no aging row|true`],
   ['3 Month-End: invoices and receipt leave it out; opening figure; payments unchanged', ADMIN, `
     r2 := public._month_close_figures_20270208(DATE '2026-11-01', DATE '2026-11-30');
     ${ob(C.c1, 'owed', 80000, NOV)} ${ob(C.c6, 'credit', 15000, NOV)}
     r3 := public._month_close_figures_20270208(DATE '2026-11-01', DATE '2026-11-30');
     v := concat_ws('|', (r3 -> 'invoices') = (r2 -> 'invoices'), (r3 -> 'close_receipt') = (r2 -> 'close_receipt'),
       (r3 -> 'payments') = (r2 -> 'payments'), (r3 -> 'opening_balances')::text);`,
-    'true|true|true|{"owed_cents": 80000, "owed_count": 1, "credit_cents": 15000, "credit_count": 1}'],
+    'true|true|true|{"owed_cents": 80000, "owed_count": 1, "credit_cents": 0, "credit_count": 0}'],
   ['4 P&L leaves it out of revenue', ADMIN, `
     t := (SELECT amount::text FROM public._get_bottom_line_pnl_cost_impl_20261019(DATE '2026-11-01', DATE '2026-11-30') WHERE line_item = 'Revenue');
     ${ob(C.c1, 'owed', 80000, NOV)}
@@ -211,8 +212,16 @@ const CASES = [
     ${refuse(`r3 := public.record_opening_balance('${C.c1}', 'owed', 80001, ${NOV}, NULL, NULL, 'm14-c12');`)}
     v := concat_ws('|', r = r2, t ~ 'IDEMPOTENCY', (SELECT count(*) FROM public.invoices WHERE customer_id = '${C.c1}' AND invoice_type = 'opening_balance'));
     ${ob(C.c1, 'owed', 3500, NOV, 'NULL', null, 'm14-c12-b')}
-    v := v || '|' || (SELECT count(*) FROM public.invoices WHERE customer_id = '${C.c1}' AND invoice_type = 'opening_balance');`,
-    'true|true|1|2'],
+    v := v || '|' || (SELECT count(*) FROM public.invoices WHERE customer_id = '${C.c1}' AND invoice_type = 'opening_balance');
+    -- The same balance again with a new key: refused unless confirmed (OPENING_BALANCE_DUPLICATE); confirmed: recorded.
+    ${refuse(`r3 := public.record_opening_balance('${C.c1}', 'owed', 80000, ${NOV}, NULL, 'other note', 'm14-c12-dup');`)} v := v || '|' || (t ~ 'OPENING_BALANCE_DUPLICATE');
+    ${asUser(`r3 := public.record_opening_balance('${C.c1}', 'owed', 80000, ${NOV}, NULL, NULL, 'm14-c12-dup-ok', true);`)}
+    v := v || '|' || (SELECT count(*) FROM public.invoices WHERE customer_id = '${C.c1}' AND invoice_type = 'opening_balance');
+    -- Once the earlier ones are voided, the same balance is recorded without confirming.
+    ${asUser(`PERFORM public.void_invoice((r2 ->> 'invoice_id')::uuid, 'v', 'm14-c12-v1'); PERFORM public.void_invoice((r3 ->> 'invoice_id')::uuid, 'v', 'm14-c12-v2');`)}
+    ${ob(C.c1, 'owed', 80000, NOV, 'NULL', null, 'm14-c12-after-void')}
+    v := v || '|' || (r ->> 'invoice_id' IS NOT NULL);`,
+    'true|true|1|2|true|3|true'],
   ['13 no commission, tax, discount or early-pay', ADMIN, `
     n := (SELECT earned_cents FROM public._report_commission_cents_20270203(DATE '2026-11-01', DATE '2026-11-30'));
     ${ob(C.c1, 'owed', 80000, NOV)}
@@ -241,8 +250,9 @@ const CASES = [
     BEGIN UPDATE public.invoices SET invoice_type = 'misc_charge' WHERE id = (r ->> 'invoice_id')::uuid; f2 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f2 := SQLERRM; END;
     BEGIN UPDATE public.invoices SET total_amount_cents = 800000 WHERE id = (r ->> 'invoice_id')::uuid; t2 := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t2 := SQLERRM; END;
     BEGIN UPDATE public.invoice_items SET notes = 'edited' WHERE invoice_id = (r ->> 'invoice_id')::uuid; t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
+    BEGIN UPDATE public.invoices SET customer_id = '${C.c2}' WHERE id = (r ->> 'invoice_id')::uuid; f2 := f2 || ' / NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f2 := f2 || ' / ' || SQLERRM; END;
     BEGIN INSERT INTO public.prepay_credits (customer_id, original_amount_cents, balance_cents, season, source_type, created_by) VALUES ('${C.c1}', 100, 100, 2027, 'opening_balance', '${ADMIN}'); f1 := f1 || ' / NOT REFUSED'; EXCEPTION WHEN OTHERS THEN f1 := f1 || ' / ' || SQLERRM; END;
-    v := concat_ws('|', f0 ~ 'OPENING_BALANCE_LOCKED', f1 ~ '^OPENING_BALANCE_RECORD_ONLY.* / OPENING_BALANCE_RECORD_ONLY', f2 ~ 'OPENING_BALANCE_TYPE_LOCKED',
+    v := concat_ws('|', f0 ~ 'OPENING_BALANCE_LOCKED', f1 ~ '^OPENING_BALANCE_RECORD_ONLY.* / OPENING_BALANCE_RECORD_ONLY', f2 ~ '^OPENING_BALANCE_TYPE_LOCKED.* / OPENING_BALANCE_LOCKED',
       t2 ~ 'OPENING_BALANCE_LOCKED', t ~ 'OPENING_BALANCE_LOCKED');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 0, ${TODAY}, NULL, NULL, 'm14-c17-zero');`)} v := v || '|' || (t ~ 'INVALID_AMOUNT');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'gift', 100, ${TODAY}, NULL, NULL, 'm14-c17-kind');`)} v := v || '|' || (t ~ 'BAD_VALUE');

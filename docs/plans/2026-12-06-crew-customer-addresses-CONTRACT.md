@@ -153,3 +153,5 @@ exact queries).
    every address on their own deliveries, past ones included; applicators see none (no applicator screen uses them);
    (b) keep the 2026-11-08 acceptance and close this PR. Recommendation: (a), because it keeps exactly what the 2026-11-08
    decision protected (the driver's overdue stop) and removes the rest.
+   **Answer (Mason, 2026-12-06): (a), "yes, narrow the address reads".** Covers landing under the normal gates; the live
+   apply needs its own yes.

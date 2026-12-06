@@ -147,7 +147,7 @@ export default function QuickTaskModal({
     'w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green';
 
   return (
-    <Modal open={open} onClose={() => { if (!saving) onClose(); }} title={callbackOnly ? 'Schedule callback' : 'Quick Task'} accent={callbackOnly ? undefined : 'Note'}>
+    <Modal open={open} closeDisabled={saving} onClose={() => { if (!saving) onClose(); }} title={callbackOnly ? 'Schedule callback' : 'Quick Task'} accent={callbackOnly ? undefined : 'Note'}>
       <fieldset className="space-y-4" disabled={saving}>
         {/* Entity badge */}
         <div className="flex items-center gap-2 px-3 py-2 bg-gray-50 rounded-lg text-sm text-secondary">

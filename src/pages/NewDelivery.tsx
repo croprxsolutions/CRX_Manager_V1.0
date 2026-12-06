@@ -426,7 +426,9 @@ export default function NewDelivery() {
         .from('deliveries')
         .select('delivery_number, status')
         .eq('order_id', selectedOrderId)
-        .in('status', ['scheduled', 'in_progress']);
+        .in('status', ['scheduled', 'in_progress'])
+        // The form is locked while this runs: a stalled read must fail and unlock it, not hang.
+        .abortSignal(AbortSignal.timeout(15_000));
       if (dupCheckErr) throw dupCheckErr;
       // A missing result is not "no duplicates": only an array (even empty) clears the check.
       if (!Array.isArray(data)) throw new Error('Duplicate check returned no result');

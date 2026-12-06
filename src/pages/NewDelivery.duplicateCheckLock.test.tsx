@@ -16,6 +16,7 @@ const H = vi.hoisted(() => ({
   rpc: vi.fn(),
   holdDeliveries: false,
   pendingLookup: null as null | (() => void),
+  deliveryFilters: [] as unknown[][],
 }));
 
 function query(table: string): Record<string, unknown> {
@@ -40,6 +41,9 @@ function query(table: string): Record<string, unknown> {
         };
       }
       if (prop === 'maybeSingle' || prop === 'single') return () => Promise.resolve(reply(true));
+      if (table === 'deliveries' && (prop === 'eq' || prop === 'in' || prop === 'abortSignal')) {
+        return (...args: unknown[]) => { H.deliveryFilters.push([prop, ...args]); return q; };
+      }
       return () => q;
     },
   });
@@ -70,6 +74,7 @@ beforeEach(() => {
   H.failing = new Map();
   H.holdDeliveries = false;
   H.pendingLookup = null;
+  H.deliveryFilters = [];
   H.rpc.mockResolvedValue({ data: 'd1', error: null });
   H.tables = {
     orders: [{ id: 'o1', order_number: 'ORD-5', status: 'confirmed', customer_id: 'c1', deleted_at: null, customer: { farm_name: 'Big Farm' } }],
@@ -105,6 +110,11 @@ describe('New Delivery duplicate check (#2925)', () => {
     expect(notesField()).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Scheduling...' })).toBeDisabled();
     expect(H.rpc).not.toHaveBeenCalled();
+    // The lookup asks only about this order's open deliveries, and has a deadline so a stalled
+    // read fails and unlocks the form instead of hanging.
+    expect(H.deliveryFilters).toEqual([
+      ['eq', 'order_id', 'o1'], ['in', 'status', ['scheduled', 'in_progress']], ['abortSignal', expect.any(AbortSignal)],
+    ]);
 
     await releaseLookup();
     await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('create_delivery_with_items', expect.anything()));
@@ -122,8 +132,11 @@ describe('New Delivery duplicate check (#2925)', () => {
     expect(notesField()).not.toBeDisabled();
     expect(H.rpc).not.toHaveBeenCalled();
 
+    // A note typed after the warning is the one saved.
+    fireEvent.change(notesField(), { target: { value: 'Gate code 4411' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create Delivery' }));
-    await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('create_delivery_with_items', expect.anything()));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('create_delivery_with_items',
+      expect.objectContaining({ p_order_id: 'o1', p_delivery_notes: 'Gate code 4411' })));
     expect(H.rpc).toHaveBeenCalledTimes(1);
   });
 

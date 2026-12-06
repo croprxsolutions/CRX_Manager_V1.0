@@ -16,6 +16,7 @@ vi.mock('../../lib/db', async (importOriginal) => ({
 }));
 vi.mock('../../lib/reportPdf', () => ({ downloadReportPdf }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
+vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 const row = (record_number: string) => ({ record_id: record_number, record_number, application_date: '2026-11-02' });
 const changeDate = (side: 'start' | 'end', value: string) => fireEvent.change(screen.getByLabelText(`Report ${side} date`), { target: { value } });
@@ -103,4 +104,17 @@ it('discards an older customer response and keeps exports unavailable after a ne
   expectExportsUnavailable();
   expect(screen.queryByText('Late record')).not.toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent('This list could not be loaded');
+});
+
+it('shows a toast as well as Try again when the logbook read throws (#3022)', async () => {
+  render(<LogbookReport />);
+  await screen.findByRole('option', { name: 'Farm A' });
+  changeCustomer('farm-a');
+  rpc.mockImplementation(() => { throw new Error('socket hang up'); });
+  changeDate('start', '2026-11-01');
+  changeDate('end', '2026-11-30');
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('This list could not be loaded');
+  expect(toast).toHaveBeenCalledWith('error', 'Failed to load logbook. Try again.');
+  expectExportsUnavailable();
 });

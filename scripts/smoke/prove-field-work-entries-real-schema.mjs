@@ -176,6 +176,8 @@ function setupUsersAndData() {
         ('${X.fieldCorrection}','${X.customer}','[UNDO] Correction Field',10,true,'IA'),
         ('${X.fieldFullClosure}','${X.customer}','[UNDO] Fully Closed Field',10,true,'IA'),
         ('${X.fieldCascade}','${X.customer}','[UNDO] Cascade Field',1,true,'IA');
+      INSERT INTO public.restricted_use_state_prompts(id,state,field_key,label) VALUES
+        ('${u('9fc')}','IA','fw22_wind','[UNDO] Wind direction'),('${u('9fd')}','NE','fw22_ne','[UNDO] Nebraska only');
       INSERT INTO public.products(id,product_name,product_form,unit_size,inventory_unit,rate_unit,
           current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup,epa_registration) VALUES
         ('${X.productX}','[UNDO] Work Product X','liquid','Gal','Gal','gal',5,12.34,23.45,34.56,true,false,'EPA-X'),
@@ -286,7 +288,7 @@ function passPayload({ field = X.fieldClean, acres, segments = [], at = DATE1, n
   applicator = FIELD_APP, start_weather = null, end_weather = null } = {}) {
   return { applicator_id: applicator, vehicle_id: X.vehicle, start_at: at, end_at: at,
     field_id: field, extra_field_note: field === null ? note : null, applied_acres: acres, notes: null, crew_member_ids: crew, segments,
-    acres_left: left, resume_note: resume, rup_values: [{ field_key: 'wind', value: 'north' }], start_weather, end_weather };
+    acres_left: left, resume_note: resume, rup_values: field === null ? [] : [{ prompt_id: u('9fc'), field_key: 'phone-sent', value: 'north' }], start_weather, end_weather };
 }
 function savePass(job, payload, key, recordId = null, version = null, gauge = null) {
   return `public.save_field_work_pass('${job}'::uuid,${q(JSON.stringify(payload))}::jsonb,${recordId ? `'${recordId}'::uuid` : 'NULL'},${version ?? 'NULL'},${gauge ? `${q(JSON.stringify(gauge))}::jsonb` : 'NULL'},${q(key)})`;
@@ -1248,7 +1250,7 @@ async function prove() {
     noPass.includes('FIELD_JOB_CLOSE_MISSING_FIELD') && segmentBlock.includes('FIELD_JOB_CLOSE_SEGMENTS_REQUIRED')
       && missingPassField.includes('FIELD_PASS_FIELD_REQUIRED') && leftoverBlock.includes('FIELD_JOB_CLOSE_LEFTOVER_REQUIRED')
       && noSegmentPass.raw.startsWith('ok|') && cleanClose.startsWith('ok|') && cleanRecordData.startsWith(`1:EPA-X:${cleanPass.result.record_id}`)
-      && legalRup.includes('wind') && storedLegalSnapshots === '[UNDO] Work Crew Member:68:68:5:50'
+      && legalRup.includes('fw22_wind') && !legalRup.includes('phone-sent') && storedLegalSnapshots === '[UNDO] Work Crew Member:68:68:5:50'
       && near(qtRate?.rate_per_acre, 0.4) && qtRate?.rate_unit === 'qt/ac' && near(qtRate?.quantity, 1) && qtRate?.unit === 'gal'
       && near(lbRate?.rate_per_acre, 0.1) && lbRate?.rate_unit === 'gal/ac' && near(lbRate?.quantity, 1)
       && keptEpa === 'ok|EPA-X:EPA-X'
@@ -1317,6 +1319,9 @@ async function prove() {
      FROM public.field_loads l WHERE l.id='${X.loadRain}' AND i.revision_id=l.current_revision_id;
     v:=(public.end_field_job_unsprayed('${X.unsprayed}'::uuid,'rained out','fw22-rain-unit'))::text;`);
   assert.ok(unsprayedUnit.includes('FIELD_JOB_UNSPRAYED_STOCK_UNIT'), `unsprayed_unit=${unsprayedUnit.slice(0, 300)}`);
+  // Luna r18 HIGH: a restricted-use answer for another state's prompt is refused (rolled back); the stored label comes from the prompt.
+  const rupOtherState = attempt(USERS.admin, `${asUser(`SELECT ${savePass(X.unsprayed, { ...passPayload({ field: X.fieldClean, acres: 0 }), rup_values: [{ prompt_id: u('9fd'), value: 'x' }] }, 'fw22-rup-other-state')} INTO r;`)} v:='saved';`);
+  assert.ok(rupOtherState.includes('FIELD_PASS_RUP_INVALID'), `rup_other_state=${rupOtherState.slice(0, 300)}`);
   const endRain = rpc(USERS.admin, `public.end_field_job_unsprayed('${X.unsprayed}'::uuid,'rained out after mixing','fw22-rain-end')`, { commit: true });
   const rainRev = revision(X.loadRain);
   const rainLeftover = rpc(USERS.admin, `public.record_field_load_leftover('${X.loadRain}'::uuid,'${rainRev}'::uuid,4,'carried','fw22-rain-leftover')`, { commit: true });

@@ -938,7 +938,8 @@ BEGIN
              ORDER BY fch.season DESC NULLS LAST,fch.harvest_date DESC LIMIT 1) AS harvest_date,
           jf.sort_order
         FROM public.job_fields jf JOIN public.fields f ON f.id=jf.field_id
-        LEFT JOIN LATERAL (SELECT bool_or(true) AS any_pass,
+        -- Luna r18 MED: a field whose only passes were removed counts as having no pass.
+        LEFT JOIN LATERAL (SELECT bool_or(r.review_decision IS DISTINCT FROM 'removed') AS any_pass,
           sum(CASE WHEN r.review_decision IS DISTINCT FROM 'removed' THEN rf.applied_acres ELSE 0 END) AS active_acres
           FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
           WHERE r.job_id=p_job_id AND rf.field_id=f.id AND NOT rf.extra_field) passes ON true
@@ -1050,6 +1051,7 @@ DECLARE
   v_current_field uuid; v_current_date date; v_current_acres numeric;
   v_member_id uuid; v_member record; v_gauge jsonb; v_gauge_load public.field_loads%ROWTYPE;
   v_exceeds boolean; v_lock_count integer; v_review_reset boolean; v_rate numeric;
+  v_rup jsonb; v_rup_count bigint;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before saving field work.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
@@ -1078,16 +1080,11 @@ BEGIN
   IF v_end IS NOT NULL AND v_end < v_start THEN RAISE EXCEPTION 'FIELD_PASS_TIME_INVALID: End time cannot be before start time.'; END IF;
   -- Astra r3 #6: a late office paper entry names who really sprayed, with what rig and crew, even if since deactivated
   -- or retired; crew saving their own work must be active.
-  IF NULLIF(p_pass->>'applicator_id','') IS NULL OR NOT EXISTS(SELECT 1 FROM public.profiles p
-      WHERE p.id=(p_pass->>'applicator_id')::uuid AND p.role='applicator' AND (p.is_active OR public._field_work_is_office(v_actor))) THEN
+  IF NULLIF(p_pass->>'applicator_id','') IS NULL THEN
     RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_INVALID: Choose an active applicator for the pass.';
   END IF;
   IF NOT public._field_work_is_office(v_actor) AND (p_pass->>'applicator_id')::uuid IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_SCOPE: You can only save work under your own applicator name.';
-  END IF;
-  IF NULLIF(p_pass->>'vehicle_id','') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.vehicles v
-      WHERE v.id=(p_pass->>'vehicle_id')::uuid AND (v.status='active' OR public._field_work_is_office(v_actor))) THEN
-    RAISE EXCEPTION 'FIELD_PASS_RIG_INVALID: Choose an active rig for the pass.';
   END IF;
   v_spray_date := (v_start AT TIME ZONE 'America/Chicago')::date;
   v_field_id := NULLIF(p_pass->>'field_id','')::uuid;
@@ -1114,6 +1111,26 @@ BEGIN
   IF jsonb_typeof(v_segments) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'FIELD_PASS_SEGMENTS_INVALID: Segments must be a JSON array.'; END IF;
   IF p_pass ? 'rup_values' AND jsonb_typeof(p_pass->'rup_values') IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: Restricted-use answers must be an array.';
+  END IF;
+  -- Luna r18 HIGH: each answer must name an active prompt for the field's state (and, if given, a restricted-use
+  -- product), once, with a text value; the stored prompt key and label come from the prompt, not the phone.
+  IF EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(p_pass->'rup_values','[]'::jsonb)) e
+      WHERE jsonb_typeof(e) IS DISTINCT FROM 'object' OR jsonb_typeof(e->'value') IS DISTINCT FROM 'string'
+        OR COALESCE(e->>'prompt_id','') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        OR (NULLIF(e->>'product_id','') IS NOT NULL AND e->>'product_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')) THEN
+    RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: Each restricted-use answer needs a prompt and a text value.';
+  END IF;
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('prompt_id',rp.id,'field_key',rp.field_key,'label',rp.label,
+      'product_id',NULLIF(x.e->>'product_id','')::uuid,'value',x.e->>'value') ORDER BY x.ord),'[]'::jsonb), count(*)
+    INTO v_rup, v_rup_count
+    FROM jsonb_array_elements(COALESCE(p_pass->'rup_values','[]'::jsonb)) WITH ORDINALITY x(e,ord)
+    JOIN public.fields fld ON fld.id=v_field_id
+    JOIN public.restricted_use_state_prompts rp ON rp.id=(x.e->>'prompt_id')::uuid AND rp.is_active AND rp.state=fld.state
+   WHERE NULLIF(x.e->>'product_id','') IS NULL
+      OR EXISTS(SELECT 1 FROM public.products pr WHERE pr.id=(x.e->>'product_id')::uuid AND pr.is_rup);
+  IF v_rup_count<>jsonb_array_length(COALESCE(p_pass->'rup_values','[]'::jsonb))
+     OR (SELECT count(*) FROM (SELECT DISTINCT e->>'prompt_id',COALESCE(e->>'product_id','') FROM jsonb_array_elements(v_rup) e) d)<>v_rup_count THEN
+    RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: A restricted-use answer names a prompt not active for this field''s state, a product that is not restricted-use, or repeats an answer.';
   END IF;
 
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
@@ -1143,9 +1160,14 @@ BEGIN
   v_replay := public.check_idempotency_intent(p_idempotency_key,'save_field_work_pass',v_actor,v_fingerprint);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job := public._field_work_assert_access(p_job_id,v_actor,true);
-  -- Astra r3 #11: a crew's rig is re-checked after the lock wait (the caller is, in the access check above).
-  IF NOT public._field_work_is_office(v_actor) AND NULLIF(p_pass->>'vehicle_id','') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.vehicles v
-      WHERE v.id=(p_pass->>'vehicle_id')::uuid AND v.status='active') THEN
+  -- Astra r3 #11 / Luna r18 MED: applicator and rig are checked after the replay lookup and the lock wait, so a
+  -- retry of a committed save still gets its receipt after either is deactivated.
+  IF NULLIF(p_pass->>'applicator_id','') IS NULL OR NOT EXISTS(SELECT 1 FROM public.profiles p
+      WHERE p.id=(p_pass->>'applicator_id')::uuid AND p.role='applicator' AND (p.is_active OR public._field_work_is_office(v_actor))) THEN
+    RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_INVALID: Choose an active applicator for the pass.';
+  END IF;
+  IF NULLIF(p_pass->>'vehicle_id','') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.vehicles v
+      WHERE v.id=(p_pass->>'vehicle_id')::uuid AND (v.status='active' OR public._field_work_is_office(v_actor))) THEN
     RAISE EXCEPTION 'FIELD_PASS_RIG_INVALID: Choose an active rig for the pass.';
   END IF;
   -- Astra r2 #8: the tanks upstream in their carry chains too (as close locks them), since this save stamps them.
@@ -1295,7 +1317,7 @@ BEGIN
     extra_field_note,extra_added_under_customer_id,acres_left,resume_note,rup_values)
   VALUES (v_record_id,v_field_id,v_acres,v_extra,v_field_note,
     CASE WHEN v_extra THEN COALESCE(v_added_under,v_job.customer_id) END,
-    v_acres_left,NULLIF(p_pass->>'resume_note',''),COALESCE(p_pass->'rup_values','[]'::jsonb))
+    v_acres_left,NULLIF(p_pass->>'resume_note',''),v_rup)
   RETURNING id INTO v_application_record_field_id;
   INSERT INTO public.job_applied_record_segments(record_field_id,load_id,sprayed_revision_id,applied_acres)
   SELECT v_application_record_field_id,NULLIF(s->>'load_id','')::uuid,NULLIF(s->>'sprayed_revision_id','')::uuid,
@@ -1342,7 +1364,8 @@ BEGIN
        OR COALESCE(p_load_finished->>'disposition','') NOT IN ('ran_dry','carried','to_tote','none') THEN
       RAISE EXCEPTION 'FIELD_LOAD_LEFTOVER_INVALID: Enter a valid leftover amount and disposition.';
     END IF;
-    IF (p_load_finished->>'disposition'='none' AND (v_gauge_load.water_gallons<>0 OR v_segment_acres<>0))
+    -- Luna r18 MED: carried-in mix is liquid in the tank too, so 'none' needs neither water nor carry.
+    IF (p_load_finished->>'disposition'='none' AND (v_gauge_load.water_gallons<>0 OR v_gauge_load.carried_in_gallons<>0 OR v_segment_acres<>0))
        OR (p_load_finished->>'disposition'='ran_dry' AND v_segment_acres<>0)
        OR (p_load_finished->>'disposition' IN ('carried','to_tote') AND v_segment_acres=0) THEN
       RAISE EXCEPTION 'FIELD_LOAD_LEFTOVER_INVALID: The leftover amount does not match its disposition.';
@@ -1407,9 +1430,11 @@ BEGIN
   SELECT jsonb_build_object('success',true,'job_id',p_job_id,'record_id',v_record_id,
     'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=v_record_id),
     'applied_acres',v_acres,'spray_date',v_spray_date,
-    'duplicate',EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-      WHERE r.job_id=p_job_id AND r.id<>v_record_id AND r.review_decision IS DISTINCT FROM 'removed'
-        AND f.field_id=v_field_id AND r.spray_date=v_spray_date)) INTO v_result;
+    -- Luna r18 LOW: same rule as the reader and close (both passes with acres, this one undecided).
+    'duplicate',v_acres>0 AND (SELECT review_decision FROM public.job_applied_records WHERE id=v_record_id) IS NULL
+      AND EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      WHERE r.job_id=p_job_id AND r.id<>v_record_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+        AND f.field_id=v_field_id AND COALESCE(r.spray_date,r.application_date)=v_spray_date)) INTO v_result;
   PERFORM public.save_idempotency(p_idempotency_key,'save_field_work_pass',v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'save_field_work_pass',v_fingerprint);
   RETURN v_result;

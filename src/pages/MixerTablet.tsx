@@ -86,9 +86,12 @@ export default function MixerTablet() {
       const acres = Math.round(picked.reduce((sum, job) => sum + job.acres_left, 0) * 100) / 100;
       const recipe = await loadRecipe(picked.map((job) => job.job_id));
       const { rows, noPlan } = proposeRows(picked, recipe, choices.warehouses);
-      const note = noPlan.length > 0
-        ? `No plan is visible to you for ${noPlan.join(', ')}. Its first load must be entered by the office or the job's own applicator.`
-        : 'Amounts are sized to the acres left. Change them to what really goes in.';
+      // A first load needs the plan; the office or the job's own applicator enters it (Luna r3 MED).
+      if (noPlan.length > 0) {
+        toast('error', `No plan is visible to you for ${noPlan.join(', ')}. Its first load must be entered by the office or the job's own applicator.`);
+        return;
+      }
+      const note = 'Amounts are sized to the acres left. Change them to what really goes in.';
       // After a lost reply the next tank reuses that load id: the database keeps one load per id, so stock can never be taken twice.
       setView({ kind: 'mix', loadId: unsettledLoadId ?? crypto.randomUUID(), jobs: picked, rows, acres, note });
     } catch (error) {

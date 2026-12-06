@@ -109,6 +109,7 @@ describe('mixerErrorMessage', () => {
     expect(mixerErrorMessage({ message: 'This load has changed since you opened it' }, 'x')).toBe('This load has changed since you opened it');
     expect(mixerErrorMessage({ message: 'SOMETHING_NEW' }, 'Not saved.')).toBe('Not saved. (SOMETHING_NEW)');
     expect(mixerErrorMessage(null, 'Not saved.')).toBe('Not saved.');
+    expect(mixerErrorMessage({ message: 'IDEMPOTENCY_ARGUMENT_MISMATCH' }, 'x')).not.toMatch(/Nothing was saved/);
     expect(mixerErrorMessage({ message: 'TypeError: Failed to fetch' }, 'May not be saved.')).toBe('May not be saved.');
   });
 });

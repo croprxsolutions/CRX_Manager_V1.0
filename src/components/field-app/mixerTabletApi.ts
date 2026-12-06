@@ -120,7 +120,7 @@ export async function loadFieldLoad(loadId: string): Promise<FieldLoad> {
 
 export interface JobLoadSummary { load_id: string; confirmed_at: string }
 
-/** Loads on one job, newest first. Office or the job's own crew only; the database refuses anyone else. */
+/** Loads on one job, newest first (the database lists oldest first). Office or the job's own crew only; the database refuses anyone else. */
 export async function loadJobLoads(jobId: string): Promise<JobLoadSummary[]> {
   const { data, error } = await supabaseUntyped.rpc('get_job_field_loads', { p_job_id: jobId });
   if (error) throw error;
@@ -267,7 +267,9 @@ export function mixerErrorMessage(error: unknown, fallback: string): string {
   const match = /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/s.exec(raw.trim());
   if (!match) return raw.trim();
   const [, code, detail] = match;
-  if (REFUSALS[code]) return `${REFUSALS[code]} Nothing was saved.`;
+  // These two mean an earlier save may exist, so never add "Nothing was saved" to them (Luna r3 MED).
+  if (REFUSALS[code]) return code === 'IDEMPOTENCY_ARGUMENT_MISMATCH' || code === 'FIELD_LOAD_ID_REQUEST_MISMATCH'
+    ? REFUSALS[code] : `${REFUSALS[code]} Nothing was saved.`;
   if (detail && /\s/.test(detail)) return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
   return `${fallback} (${code})`;
 }

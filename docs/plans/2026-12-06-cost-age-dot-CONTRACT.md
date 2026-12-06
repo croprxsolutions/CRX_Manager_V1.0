@@ -63,7 +63,7 @@ Read at `origin/staging` 3239ca406 (2026-12-06).
 
 ## Open business decisions
 
-1. 40–60 days: orange (recommended: a visible step between yellow and red) or yellow as written.
+1. 40–60 days: orange. **Settled: Mason, 2026-12-06, "orange is fine for 40-60".**
 2. Who sees it: admin, sales reps and office (recommended); drivers, applicators and statement recipients do not.
 3. Where: in the product search list while picking a product, and as a "Cost as of" column on the Products list (recommended). Not on lines already added to a quote/order/invoice (could follow later).
 4. The admin Stale Costs report keeps its own 90-day default; the dot turns red at 61 days (recommended: leave the report as is).
@@ -75,4 +75,4 @@ Read at `origin/staging` 3239ca406 (2026-12-06).
 - migration-drift-reviewer: 0 BLOCKER/HIGH; migrations.d record added; ordering re-checked by the apply script.
 - typescript-types-drift-reviewer: no drift; an unknown product id now hides the dot instead of showing "No cost date".
 - compliance-reviewer: 0 BLOCKER/HIGH. Visible "(old)" added on orange/red so colour is not the only cue; orphan comment removed. Deferred: the dot on the Products phone layout (`ProductsMobileList`), issue #3162. The sweep gap (rls L3) is issue #3163.
-- Local browser check (rep, local stack built from this change): Products list, quote product search and New Order product search show the right colour and date for 10/30/50/90-day and undated products; picking a product still works; one batched request returning dates only.
+- Local browser check (rep, local stack built from the database change plus the screen branches `ship/cost-age-dot` and `ship/cost-age-dot-orders`; the screens are not in the database PR): Products list, quote product search and New Order product search show the right colour and date for 10/30/50/90-day and undated products; picking a product still works; one batched request returning dates only.

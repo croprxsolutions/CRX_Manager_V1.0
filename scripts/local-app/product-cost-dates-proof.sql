@@ -47,8 +47,8 @@ BEGIN
     SET LOCAL ROLE authenticated;
     got := public.get_product_cost_dates(ARRAY[dated,undated,missing]);
     -- Late evening Central is still that Central day (03:00 UTC Nov 2 = 21:00 CST Nov 1); all-unknown is {}.
-    IF public.get_product_cost_dates(ARRAY[other]) <> jsonb_build_object(other::text,'2026-11-01')
-       OR public.get_product_cost_dates(ARRAY[missing]) <> '{}'::jsonb THEN
+    IF public.get_product_cost_dates(ARRAY[other]) IS DISTINCT FROM jsonb_build_object(other::text,'2026-11-01')
+       OR public.get_product_cost_dates(ARRAY[missing]) IS DISTINCT FROM '{}'::jsonb THEN
       RAISE EXCEPTION 'Central date or unknown-id result wrong';
     END IF;
     RESET ROLE;
@@ -65,7 +65,7 @@ BEGIN
     END IF;
     -- Case 5: empty and null give {}.
     SET LOCAL ROLE authenticated;
-    IF public.get_product_cost_dates(ARRAY[]::uuid[]) <> '{}'::jsonb OR public.get_product_cost_dates(NULL) <> '{}'::jsonb THEN
+    IF public.get_product_cost_dates(ARRAY[]::uuid[]) IS DISTINCT FROM '{}'::jsonb OR public.get_product_cost_dates(NULL) IS DISTINCT FROM '{}'::jsonb THEN
       RAISE EXCEPTION 'Empty input did not return {}';
     END IF;
     RESET ROLE;

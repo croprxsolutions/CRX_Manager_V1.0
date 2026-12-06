@@ -163,6 +163,13 @@ try {
   assert.match(save(BILLED, { ...productLine(products[2]), rate_unit: 'MG', rate_per_acre: 100000000 }),
     /^P0001\|FIELD_APP_QUANTITY_TOO_LARGE: The applied amount for "Proof chemical" is too large to record in MG\./,
     'an applied amount that cannot be stored is refused in plain words, not a numeric overflow');
+  // Sol round 2: a positive rate or sold quantity that would round to zero is refused, never dropped or billed at $0.
+  assert.match(save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.00004 }),
+    /^P0001\|FIELD_APP_UNIT_AMOUNT_TOO_SMALL: The rate for "Proof chemical" is too small to record/,
+    'a positive metric rate that rounds to zero is refused, not silently dropped');
+  assert.match(save(BILLED, { ...productLine(products[2]), rate_unit: 'MG', rate_per_acre: 20 }),
+    /^P0001\|FIELD_APP_UNIT_AMOUNT_TOO_SMALL: The quantity for "Proof chemical" is too small to record in /,
+    'a positive applied amount that rounds to zero in the sold unit is refused, not billed at $0');
   assert.match(save(BILLED, { ...productLine(products[1]), manual_override: true, unit_price_cents: 0.4 }),
     subcent, 'a positive sub-cent price refuses through the authenticated writer');
   assert.match(save(BILLED, { ...productLine(products[1]), cost_cents: 0.4 }),

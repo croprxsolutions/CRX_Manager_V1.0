@@ -421,6 +421,10 @@ BEGIN
         IF (v_chem->>'product_id') IS NOT NULL
            AND (lower(btrim(COALESCE(v_inv_unit, ''))) IN ('g', 'gram', 'grams', 'mg', 'milligram', 'milligrams')
              OR lower(btrim(COALESCE(v_ta_unit, ''))) IN ('g', 'gram', 'grams', 'mg', 'milligram', 'milligrams')) THEN
+          -- Sol round 2: a positive rate that the four-place rounding would erase is refused, never dropped.
+          IF v_rate > 0 AND ROUND(v_rate, 4) = 0 THEN
+            RAISE EXCEPTION 'FIELD_APP_UNIT_AMOUNT_TOO_SMALL: The rate for "%" is too small to record at four decimal places. Enter it in a smaller unit.', v_line_name;
+          END IF;
           v_rate := ROUND(v_rate, 4);
         END IF;
 
@@ -617,6 +621,10 @@ BEGIN
           END IF;
           -- Round once to the stored precision so quantity x unit_price == extended_cents
           -- (the invoice line stays internally consistent on any later re-compute).
+          -- Sol round 2: a positive applied amount that rounds to zero in the sold unit is refused, not billed at $0.
+          IF v_priced_qty > 0 AND ROUND(v_priced_qty, 4) = 0 THEN
+            RAISE EXCEPTION 'FIELD_APP_UNIT_AMOUNT_TOO_SMALL: The quantity for "%" is too small to record in %. Use a smaller sold unit for this product.', v_line_name, COALESCE(v_inv_unit, v_ta_unit, 'the selected unit');
+          END IF;
           v_priced_qty := ROUND(v_priced_qty, 4);
           IF v_priced_qty >= 100000000 THEN
             RAISE EXCEPTION 'FIELD_APP_QUANTITY_TOO_LARGE: The quantity for "%" is too large to fit on an invoice line in %. Check the applied rate, acres and sold unit.', v_line_name, COALESCE(v_inv_unit, v_ta_unit, 'the selected unit');
@@ -838,7 +846,7 @@ DECLARE
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._save_field_app_invoice_impl_20260714(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'))
-     IS DISTINCT FROM '7e05587f17d5ef46c784bc4d4751da06' THEN
+     IS DISTINCT FROM 'c17cefe9ab2ec5bb611dc05cd6683ed6' THEN
     RAISE EXCEPTION 'FIELD_APP_UNIT_GAPS_POSTFLIGHT: the installed field application invoice writer does not match the reviewed body';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_helper_oid)

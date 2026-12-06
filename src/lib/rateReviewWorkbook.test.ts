@@ -444,4 +444,13 @@ describe('rate review workbook', () => {
     };
     expect(labelCheckText(check)).toBe('ABOVE label: Product size Atrazine 4L 2.5 gal max 1 qt/acre (needs a reason)');
   });
+
+  it('names a product size whose label maximum cannot be compared (Mason 2026-12-06)', () => {
+    const check: Rate['label_check'] = {
+      status: 'above', above: [{ product_id: P1, product_name: 'Atrazine 4L 2.5 gal', why: 'max_unit_not_comparable',
+        max_label_rate: 0.05, max_label_rate_unit: 'ton/acre' }], not_checked: [], reason_missing: true,
+    };
+    expect(labelCheckText(check))
+      .toBe('ABOVE label: Product size Atrazine 4L 2.5 gal max 0.05 ton/acre cannot be compared (needs a reason)');
+  });
 });

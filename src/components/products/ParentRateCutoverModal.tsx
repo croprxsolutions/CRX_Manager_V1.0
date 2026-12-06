@@ -42,7 +42,7 @@ function OverLabelMaximums({ plan }: { plan: Eligible }) {
   return (
     <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900" data-testid="rate-cutover-label-max">
       {`Above the label maximum: ${(plan.label_check?.above ?? [])
-        .map((max) => `${max.product_name ? `Product size ${max.product_name}` : `EPA ${max.epa_registration}`} allows ${max.max_label_rate} ${max.max_label_rate_unit}`).join('; ')}.`}
+        .map((max) => `${max.product_name ? `Product size ${max.product_name}` : `EPA ${max.epa_registration}`} allows ${max.max_label_rate} ${max.max_label_rate_unit}${max.why ? ' (this unit cannot be compared with the rate)' : ''}`).join('; ')}.`}
     </p>
   );
 }

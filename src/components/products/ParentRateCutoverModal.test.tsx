@@ -128,6 +128,21 @@ describe('RT-4a rate cut-over modal', () => {
       .toHaveTextContent('Above the label maximum: EPA 100-1 allows 39.999999999999999999 fl oz/acre.');
   });
 
+  it('asks for a reason and names a size whose label maximum cannot be compared (Mason 2026-12-06)', async () => {
+    mockPreview
+      .mockResolvedValueOnce({ parent_id: 'par1', direction: 'promote', eligible: false,
+        refusal: 'PRODUCT_PARENT_CUTOVER_OVER_LABEL: the label maximum on product size "Smart Test 50 lb" (0.05 ton/acre) cannot be compared with the approved rate of "Smart Test"; fix its unit in Product Setup or type an over-label reason to switch' })
+      .mockResolvedValueOnce({ ...eligible, over_label_reason: 'checked label', label_check: { status: 'above',
+        above: [{ product_name: 'Smart Test 50 lb', max_label_rate: '0.05', max_label_rate_unit: 'ton/acre', why: 'max_unit_not_comparable' }] } });
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('product size "Smart Test 50 lb"');
+    fireEvent.change(screen.getByLabelText(/Over-label reason/), { target: { value: 'checked label' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(await screen.findByTestId('rate-cutover-label-max'))
+      .toHaveTextContent('Above the label maximum: Product size Smart Test 50 lb allows 0.05 ton/acre (this unit cannot be compared with the rate).');
+  });
+
   it('a rate to re-approve is shown as the refusal, with no reason box (#1813)', async () => {
     mockPreview.mockResolvedValue({ parent_id: 'par1', direction: 'promote', eligible: false,
       refusal: 'PRODUCT_PARENT_CUTOVER_REAPPROVE: the form or rate basis of "Smart Test" changed since its rate was approved (label per_100_gal: basis not confirmed); re-approve this rate in Rate Review' });

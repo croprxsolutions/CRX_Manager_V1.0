@@ -40,6 +40,7 @@ DECLARE
   v_all_sizes_checked boolean;
   v_above jsonb := '[]';
   v_unchecked jsonb := '[]';
+  v_unreadable jsonb := '[]';
 BEGIN
   IF p_source = 'label' THEN RETURN jsonb_build_object('status', 'not_applicable'); END IF;
   IF p_basis = 'per_unit' THEN RETURN jsonb_build_object('status', 'not_checked', 'why', 'basis_has_no_label_max'); END IF;
@@ -83,6 +84,14 @@ BEGIN
       'max_label_rate_unit', v_limit.max_label_rate_unit);
     -- Fold pasted invisible characters first, as Product Setup and the field app do (Sol r2).
     v_max := public._product_rate_max_unit(public.unit_fold_invisible(v_limit.max_label_rate_unit), v_unit.kind);
+    -- A size maximum whose unit or per-area basis cannot be read or compared with the rate's unit needs an over-label
+    -- reason like an exceeded one
+    -- (Mason, 2026-12-06, "2428-unit A"). A readable maximum on another basis, or an EPA entry, stays not_checked.
+    IF v_limit.product_id IS NOT NULL AND (v_max->>'basis' IS NULL
+        OR (v_max->>'basis' = p_basis AND NOT EXISTS (SELECT 1 FROM public.product_rate_units u WHERE u.code = v_max->>'unit'))) THEN
+      v_unreadable := v_unreadable || (v_entry || jsonb_build_object('why', 'max_unit_not_comparable'));
+      CONTINUE;
+    END IF;
     IF v_max->>'basis' IS DISTINCT FROM p_basis THEN
       v_unchecked := v_unchecked || (v_entry || jsonb_build_object('why', 'max_basis_differs'));
       CONTINUE;
@@ -116,9 +125,11 @@ BEGIN
       FROM jsonb_array_elements(v_unchecked) WITH ORDINALITY AS entries(entry, position)
      WHERE entry->>'why' NOT IN ('registration_missing', 'no_label_max');
   END IF;
-  IF v_strictest_above IS NOT NULL THEN
+  -- An exceeded maximum comes first (the messages name above[0]); unreadable size maxima follow.
+  IF v_strictest_above IS NOT NULL OR jsonb_array_length(v_unreadable) > 0 THEN
     RETURN jsonb_build_object('status', 'above',
-      'above', CASE WHEN v_size_checked THEN jsonb_build_array(v_strictest_above) ELSE v_above END,
+      'above', CASE WHEN v_strictest_above IS NULL THEN '[]'::jsonb
+                    WHEN v_size_checked THEN jsonb_build_array(v_strictest_above) ELSE v_above END || v_unreadable,
       'not_checked', v_unchecked, 'reason_missing', p_reason IS NULL);
   ELSIF jsonb_array_length(v_unchecked) > 0 THEN
     RETURN jsonb_build_object('status', 'not_checked', 'why', 'max_not_comparable', 'not_checked', v_unchecked);
@@ -221,7 +232,10 @@ BEGIN
   -- Label check on the proposed values (a save confirms the basis). Warns, never blocks, once a reason is given.
   v_check := public._product_rate_check_values(p_parent_id, p_source, p_basis, v_unit.code, p_low, p_recommended, p_high,
     true, v_reason);
-  IF v_check->>'status' = 'above' AND v_reason IS NULL THEN
+  IF v_check->>'status' = 'above' AND v_reason IS NULL AND v_check->'above'->0 ? 'why' THEN
+    RAISE EXCEPTION 'PRODUCT_RATE_ABOVE_LABEL_REASON_REQUIRED: the label maximum % % on product size "%" cannot be compared with this rate; fix its unit in Product Setup or give a reason to save it',
+      v_check->'above'->0->>'max_label_rate', v_check->'above'->0->>'max_label_rate_unit', v_check->'above'->0->>'product_name';
+  ELSIF v_check->>'status' = 'above' AND v_reason IS NULL THEN
     RAISE EXCEPTION 'PRODUCT_RATE_ABOVE_LABEL_REASON_REQUIRED: % % is above the label maximum % % on %; give a reason to save it',
       greatest(p_low, p_recommended, p_high), v_unit.label, v_check->'above'->0->>'max_label_rate',
       v_check->'above'->0->>'max_label_rate_unit', COALESCE('EPA ' || (v_check->'above'->0->>'epa_registration'), 'product size "' || (v_check->'above'->0->>'product_name') || '"');
@@ -286,7 +300,10 @@ BEGIN
   END IF;
   v_check := public._product_rate_check_values(v_old.parent_id, v_old.source, v_old.basis, v_old.unit, v_old.low,
     v_old.recommended, v_old.high, v_old.basis_confirmed, v_old.over_label_reason);
-  IF v_check->>'status' = 'above' AND v_old.over_label_reason IS NULL THEN
+  IF v_check->>'status' = 'above' AND v_old.over_label_reason IS NULL AND v_check->'above'->0 ? 'why' THEN
+    RAISE EXCEPTION 'PRODUCT_RATE_ABOVE_LABEL_REASON_REQUIRED: the label maximum % % on product size "%" cannot be compared with this rate; fix its unit in Product Setup or save the rate with a reason first',
+      v_check->'above'->0->>'max_label_rate', v_check->'above'->0->>'max_label_rate_unit', v_check->'above'->0->>'product_name';
+  ELSIF v_check->>'status' = 'above' AND v_old.over_label_reason IS NULL THEN
     RAISE EXCEPTION 'PRODUCT_RATE_ABOVE_LABEL_REASON_REQUIRED: above the label maximum on %; save it with a reason or a lower rate first',
       COALESCE('EPA ' || (v_check->'above'->0->>'epa_registration'), 'product size "' || (v_check->'above'->0->>'product_name') || '"');
   END IF;
@@ -350,9 +367,13 @@ BEGIN
     -- Each maximum as text, so the screen shows the exact maximum the reason covers (a JSON number may be rounded).
     v_check := v_check || jsonb_build_object('above', (SELECT COALESCE(jsonb_agg(a || jsonb_build_object('max_label_rate',
         a->>'max_label_rate') ORDER BY o), '[]'::jsonb) FROM jsonb_array_elements(COALESCE(v_check->'above', '[]'::jsonb)) WITH ORDINALITY x(a, o)));
-    -- Only 'above' needs a reason. 'not_checked' (a maximum whose unit or basis cannot be compared) passes without
+    -- Only 'above' (which includes a size maximum that cannot be compared, Mason 2026-12-06) needs a reason. 'not_checked'
+    -- (an EPA maximum, or a size maximum on another basis, that cannot be compared) passes without
     -- one, as Rate Review's approval does: Mason, 2026-11-24, "No, keep as is".
-    IF v_check->>'status' = 'above' AND v_reason IS NULL THEN
+    IF v_check->>'status' = 'above' AND v_reason IS NULL AND v_check->'above'->0 ? 'why' THEN
+      RAISE EXCEPTION 'PRODUCT_PARENT_CUTOVER_OVER_LABEL: the label maximum on product size "%" (% %) cannot be compared with the approved rate of "%"; fix its unit in Product Setup or type an over-label reason to switch',
+        v_check->'above'->0->>'product_name', v_check->'above'->0->>'max_label_rate', v_check->'above'->0->>'max_label_rate_unit', p_plan->>'name';
+    ELSIF v_check->>'status' = 'above' AND v_reason IS NULL THEN
       RAISE EXCEPTION 'PRODUCT_PARENT_CUTOVER_OVER_LABEL: the approved rate of "%" (% %/acre) is above the current label maximum on % (% %); type an over-label reason to switch',
         p_plan->>'name', trim_scale(v_rate.recommended), p_plan->'target'->>'rate_unit',
         COALESCE('EPA ' || (v_check->'above'->0->>'epa_registration'), 'product size "' || (v_check->'above'->0->>'product_name') || '"'), v_check->'above'->0->>'max_label_rate', v_check->'above'->0->>'max_label_rate_unit';

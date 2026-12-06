@@ -4,11 +4,11 @@
 
 - The EPA registry side keeps today's parent-wide rule: `_product_rate_epa_numbers` gathers every number linked to the group (parent, any member size including inactive ones, brands, legacy brands), each must have a comparable maximum, and each applies to every size. Mapping registrations to individual sizes is not part of this change (follow-up decision).
 - Product Setup saves `products.max_label_rate` and `products.max_label_rate_unit`. The field application screen reads those same columns and only lists active products. The rate check follows `product_parent_members` and uses the saved maxima of active sizes. Nonpositive size maxima are treated as absent. The saved unit is free text; invisible pasted characters are folded with `unit_fold_invisible` first, as Product Setup and the field app do. The parser checks whether it can compare the unit and basis, while the saved maximum's accuracy against the label is unverified.
-- Compare the maxima on the same basis using the existing rate-unit factors. The lowest comparable maximum controls. When at least one size maximum is comparable, an above-limit result lists only the strictest maximum. EPA registry gaps (a missing registration, a registration with no maximum, no registration at all, or an unseeded registry) are dropped only when every active size has a comparable saved maximum; if any active size has none, it rests on the registry alone, so a registry gap keeps the group `not_checked` and the group never reads `within` on a partial size check. An incompatible unit or basis is recorded as unchecked. A confirmed exceedance requires a reason. Otherwise an incompatible recorded maximum leaves the result `not_checked`, and the action can proceed.
+- Compare the maxima on the same basis using the existing rate-unit factors. The lowest comparable maximum controls. When at least one size maximum is comparable, an above-limit result lists only the strictest maximum. EPA registry gaps (a missing registration, a registration with no maximum, no registration at all, or an unseeded registry) are dropped only when every active size has a comparable saved maximum; if any active size has none, it rests on the registry alone, so a registry gap keeps the group `not_checked` and the group never reads `within` on a partial size check. A size maximum whose unit or per-area basis cannot be read or compared with the rate's unit (lb on a liquid, `ton/acre`, `L/acre`, `fl oz/hectare`) is listed under `above` with `why: max_unit_not_comparable`, after any exceeded maximum, and needs an over-label reason; the messages and screens name that size (Mason, 2026-12-06, "2428-unit A"). A readable size maximum on another basis (for example per 100 gal against a per-acre rate) and an EPA maximum that cannot be compared stay `not_checked`, and the action can proceed (Mason, 2026-11-24). A confirmed exceedance requires a reason.
 - Rate Review continues to check the highest value in the draft. The switch continues to check the approved default's recommended value. Both keep the existing authorization and their existing action, retry and price logic. The switch still compares the current check with the preview before writing. Its over-label reason uses the same boundary trimming as Rate Review.
 - A previously approved rate can now fail the Rate Review outcome re-check if a size maximum puts it over the limit and it has no saved reason. Reopen the rate and save it with a reason, or lower it, then reapprove it and reconfirm the outcome. A switch to an above-limit approved default requires the switch's own reason.
 
-Claude can prove both action paths in the local Docker database with `node scripts/smoke/prove-rate-check-size-label-max-real-schema.mjs`. Success prints `RATE_CHECK_SIZE_LABEL_MAX_PROOF_PASS (25 cases)`.
+Claude can prove both action paths in the local Docker database with `node scripts/smoke/prove-rate-check-size-label-max-real-schema.mjs`. Success prints `RATE_CHECK_SIZE_LABEL_MAX_PROOF_PASS (27 cases)`.
 
 ## Proof cases
 
@@ -16,7 +16,8 @@ Each table case runs Rate Review preview and commit, then the switch preview and
 
 - When a size maximum is stricter than the registry, or the only maximum, then the draft needs a reason and the refusal names the product size (SizeOnly, SizeStricter, StrictestSizeWins).
 - When the registry maximum is stricter, then the refusal names the EPA number (EpaOnly, EpaStricter).
-- When a size maximum's unit or basis cannot be compared (lb on a liquid, dry oz on fl oz) and no comparable maximum is exceeded, then the result is `not_checked` and no reason is needed (Incompatible, IncompatibleWithEpa, DryOuncesOnLiquid; Mason 2026-11-24 "keep as is"). A comparable registry maximum the rate exceeds still gives `above` (IncompatibleSizeEpaAbove).
+- When a size maximum's unit or basis cannot be read or compared (lb on a liquid, dry oz on fl oz, L/acre, fl oz/hectare), then the result is `above` naming that size, and Rate Review and the switch need a reason (Incompatible, IncompatibleWithEpa, DryOuncesOnLiquid, LitreNotComparable, UnknownAreaUnit; Mason 2026-12-06 "2428-unit A"). A comparable registry maximum the rate exceeds comes first, the size second (IncompatibleSizeEpaAbove).
+- When a readable size maximum is on another basis (qt/100 gal against a per-acre rate), then the result stays `not_checked` and no reason is needed (OtherBasisReadable; Mason 2026-11-24).
 - When every active size has a comparable maximum and the rate is at or below each, then a registry gap does not stop `within` (EqualSizeMissingEpaMax, InactiveSizeIgnored, AllSizesCoverEpaGap).
 - When only some active sizes have a maximum, then the group reads `not_checked` if the parent has no registration, its number is not in the registry, or the registry has no maximum (PartialSizesNoEpa, PartialSizesEpaUnregistered, PartialSizesEpaNoMax), `within` only if the registry covers the rest (PartialSizesEpaCovers), and `above` if a checked size is exceeded (PartialSizesAbove).
 - When a size maximum is zero, negative or the size is inactive, then it is ignored (ZeroMaxIgnored, NegativeMaxIgnored, InactiveSizeIgnored).
@@ -27,7 +28,7 @@ Each table case runs Rate Review preview and commit, then the switch preview and
 
 ## Before applying live
 
-Run this read-only query against the pre-migration definitions. It counts approved rates and distinct parents whose current check is `within` or `not_checked` and whose highest Rate Review value or recommended switch value exceeds a comparable active size maximum. The switch columns cover approved quoting defaults on active parents. These are label-check counts, regardless of any saved reason or other prerequisites for the action.
+Run this read-only query against the pre-migration definitions. It counts approved rates and distinct parents whose current check is `within` or `not_checked` and whose highest Rate Review value or recommended switch value exceeds a comparable active size maximum. The switch columns cover approved quoting defaults on active parents. These are label-check counts, regardless of any saved reason or other prerequisites for the action. A second query below counts approved rates on active parents that have an active size whose saved maximum cannot be compared; those also need a reason after the apply.
 
 ```sql
 BEGIN READ ONLY;
@@ -69,6 +70,22 @@ SELECT count(*) FILTER (WHERE path = 'rate_review') AS rate_review_rates,
        count(DISTINCT parent_id) FILTER (WHERE path = 'switch') AS switch_parents
   FROM flips;
 
+COMMIT;
+```
+
+```sql
+BEGIN READ ONLY;
+SELECT count(DISTINCT r.id) AS approved_rates, count(DISTINCT r.parent_id) AS parents
+  FROM public.product_rates r
+  JOIN public.product_parents pp ON pp.id = r.parent_id AND pp.is_active
+  JOIN public.product_rate_units u ON u.code = r.unit
+  JOIN public.product_parent_members m ON m.parent_id = r.parent_id
+  JOIN public.products p ON p.id = m.product_id AND p.is_active
+  CROSS JOIN LATERAL (SELECT public._product_rate_max_unit(public.unit_fold_invisible(p.max_label_rate_unit), u.kind) AS parsed) mu
+ WHERE r.status = 'approved' AND r.source = 'house_standard' AND r.basis_confirmed AND r.basis <> 'per_unit'
+   AND p.max_label_rate > 0 AND p.max_label_rate < 'Infinity'::numeric
+   AND (mu.parsed->>'basis' IS NULL
+        OR (mu.parsed->>'basis' = r.basis AND NOT EXISTS (SELECT 1 FROM public.product_rate_units x WHERE x.code = mu.parsed->>'unit')));
 COMMIT;
 ```
 

@@ -43,14 +43,18 @@ const CASES = [
   { name: 'EpaOnly', epa: ['100-2', '32'], status: 'above', winner: 'epa' },
   { name: 'SizeStricter', size: ['1', 'qt/acre'], epa: ['100-3', '36'], status: 'above', winner: 'size' },
   { name: 'EpaStricter', size: ['1', 'qt/acre'], epa: ['100-4', '24'], status: 'above', winner: 'epa' },
-  { name: 'Incompatible', size: ['1', 'lb/acre'], status: 'not_checked' },
-  { name: 'IncompatibleWithEpa', size: ['1', 'lb/acre'], epa: ['100-6', '64'], status: 'not_checked' },
+  // A size maximum that cannot be compared needs a reason like an exceeded one (Mason, 2026-12-06, "2428-unit A").
+  { name: 'Incompatible', size: ['1', 'lb/acre'], status: 'above', winner: 'unreadable' },
+  { name: 'IncompatibleWithEpa', size: ['1', 'lb/acre'], epa: ['100-6', '64'], status: 'above', winner: 'unreadable' },
   { name: 'EqualSizeMissingEpaMax', size: ['1.25', 'qt/acre'], epa: ['100-7', null], status: 'within' },
   { name: 'InactiveSizeIgnored', size: ['48', 'fl oz/acre'], extraSize: ['12', 'fl oz/acre', false], status: 'within' },
   { name: 'ZeroMaxIgnored', size: ['0', 'fl oz/acre'], epa: ['100-8', '64'], status: 'within' },
   { name: 'NegativeMaxIgnored', size: ['-1', 'fl oz/acre'], epa: ['100-9', '64'], status: 'within' },
   { name: 'StrictestSizeWins', size: ['1', 'qt/acre'], extraSize: ['36', 'fl oz/acre', true], status: 'above', winner: 'size' },
-  { name: 'DryOuncesOnLiquid', size: ['1', 'dry oz/acre'], status: 'not_checked' },
+  { name: 'DryOuncesOnLiquid', size: ['1', 'dry oz/acre'], status: 'above', winner: 'unreadable' },
+  { name: 'UnknownAreaUnit', size: ['32', 'fl oz/hectare'], status: 'above', winner: 'unreadable' },
+  // A readable size maximum on another basis is not a label check for this rate: not_checked, no reason.
+  { name: 'OtherBasisReadable', size: ['1', 'qt/100 gal'], status: 'not_checked', sizeGap: 'max_basis_differs' },
   // Only one of two active sizes has a maximum: the size with none rests on the registry alone (Codex HIGH).
   { name: 'PartialSizesNoEpa', size: ['48', 'fl oz/acre'], extraSize: [null, null, true], status: 'not_checked', why: 'no_registration' },
   { name: 'PartialSizesEpaNoMax', size: ['48', 'fl oz/acre'], extraSize: [null, null, true], epa: ['100-11', null],
@@ -60,14 +64,14 @@ const CASES = [
   { name: 'PartialSizesEpaUnregistered', size: ['48', 'fl oz/acre'], extraSize: [null, null, true], epa: ['100-15', null],
     unregistered: true, status: 'not_checked', epaGap: 'registration_missing' },
   // An uncomparable size maximum does not hide a comparable registry maximum the rate exceeds.
-  { name: 'IncompatibleSizeEpaAbove', size: ['1', 'lb/acre'], epa: ['100-14', '32'], status: 'above', winner: 'epa' },
+  { name: 'IncompatibleSizeEpaAbove', size: ['1', 'lb/acre'], epa: ['100-14', '32'], status: 'above', winner: 'epa', alsoUnreadable: true },
   // Rate Review checks the highest value (48); the switch checks the recommended value (40).
   { name: 'HighAboveRecommendedWithin', size: ['44', 'fl oz/acre'], high: '48', status: 'above', winner: 'size', switchStatus: 'within' },
   // Product Setup's free-text spellings the field app reads as fluid ounces (Sol r1); a unit it cannot map stays not_checked.
   { name: 'FlozSpelling', size: ['32', 'floz/acre'], status: 'above', winner: 'size' },
   { name: 'FluidOuncesPerAcre', size: ['32', 'Fluid Ounces per acre'], status: 'above', winner: 'size' },
   { name: 'ZeroWidthInsideFloz', size: ['32', 'fl\u200boz/acre'], status: 'above', winner: 'size' },
-  { name: 'LitreNotComparable', size: ['1', 'L/acre'], status: 'not_checked' },
+  { name: 'LitreNotComparable', size: ['1', 'L/acre'], status: 'above', winner: 'unreadable' },
   { name: 'AllSizesCoverEpaGap', size: ['48', 'fl oz/acre'], extraSize: ['1.5', 'qt/acre', true], epa: ['100-13', null], status: 'within' },
 ];
 
@@ -140,12 +144,20 @@ function checkLabel(group, check, status = group.status) {
     assert.equal(check.why, 'max_not_comparable');
     assert.ok(check.not_checked.some((entry) => group.epaGap
       ? entry.epa_registration === group.epa[0] && entry.why === group.epaGap
-      : entry.product_id === group.product && entry.why === 'max_unit_not_comparable'), JSON.stringify(check));
+      : entry.product_id === group.product && entry.why === (group.sizeGap ?? 'max_unit_not_comparable')), JSON.stringify(check));
   }
   if (status === 'above') {
-    assert.equal(check.above.length, 1);
+    assert.equal(check.above.length, group.alsoUnreadable ? 2 : 1, JSON.stringify(check));
     const [winner] = check.above;
-    if (group.winner === 'size') {
+    if (group.alsoUnreadable) {
+      assert.equal(check.above[1].product_id, group.product);
+      assert.equal(check.above[1].why, 'max_unit_not_comparable');
+    }
+    if (group.winner === 'unreadable') {
+      assert.equal(winner.product_id, group.product);
+      assert.equal(winner.why, 'max_unit_not_comparable');
+      assert.equal(String(winner.max_label_rate), group.size[0]);
+    } else if (group.winner === 'size') {
       assert.equal(winner.product_id, group.product);
       assert.equal(winner.product_name, group.productName);
       assert.equal(String(winner.max_label_rate), group.size[0]);
@@ -158,7 +170,7 @@ function checkLabel(group, check, status = group.status) {
 
 function proveGroup(group, priorPlan) {
   const above = group.status === 'above';
-  const source = group.winner === 'size' ? `product size "${group.productName}"` : `EPA ${group.epa?.[0]}`;
+  const source = group.winner === 'size' || group.winner === 'unreadable' ? `product size "${group.productName}"` : `EPA ${group.epa?.[0]}`;
   const review = ok(call(reviewRpc(group, null)));
   if (above) {
     assert.equal(review.rates[0].status, 'invalid');

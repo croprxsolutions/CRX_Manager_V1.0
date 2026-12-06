@@ -1224,29 +1224,33 @@ if (shellTool) {
     });
   };
   const CD_SEGMENT_RE = /^(?:cd|chdir|pushd|set-location|push-location|sl)(?:\s+\/d)?(?:\s+-(?:Path|LiteralPath)\b)?\s+("[^"]*"|'[^']*'|\S+)/i;
-  // Walk each view's segments IN ORDER, following the working folder, so only a write
-  // that runs while inside a guard folder counts (Terra, 2026-12-06: a write before a
-  // later cd into one was denied). An unreadable target counts as inside when the
+  // Walk each view's segments IN ORDER, so a write BEFORE the command enters a guard
+  // folder is not denied (Terra, 2026-12-06). Once it has entered one, every later
+  // write counts, whatever cd, pushd or popd follows: a cd can fail and leave the shell
+  // where it was, and popd returns without naming the folder (Terra round 2), so
+  // leaving is never trusted. An unreadable target counts as entering when the
   // command names a guarded path anywhere (fail closed). A cd form this walk cannot
   // read, but the full cd scan above saw entering a guard folder, judges every
   // segment, as before.
   const writesInsideGuardFolder = (v) => {
     let where = "";
-    let inside = false;
+    let entered = false;
     let sawCd = false;
     for (const seg of enforcementSegments(v)) {
       const cd = seg.match(CD_SEGMENT_RE);
       if (cd) {
         sawCd = true;
         const target = cd[1].replace(/["']/g, "").replace(/\\/g, "/");
-        if (UNREADABLE_RE.test(target)) inside = destructiveViews.some(namesEnforcementSurface) || inside;
+        if (UNREADABLE_RE.test(target)) entered ||= destructiveViews.some(namesEnforcementSurface);
         else {
           where = resolveDotSegments(isAbsolute(target) || !where ? target : `${where}/${target}`);
-          inside = isGuardFolder(where);
+          entered ||= isGuardFolder(where);
         }
         continue;
       }
-      if (inside && writesRelative(seg)) return true;
+      // A writer counts even with an absolute target once inside (`cp x.mjs /tmp/b`
+      // is an accepted over-block); writesRelative covers redirects and output flags.
+      if (entered && writesRelative(seg)) return true;
     }
     const scanSawGuard = cdEntersRepoClaude || cdTargetsSeen.some((t) => isGuardFolder(t.replace(/["']/g, "")));
     return !sawCd && scanSawGuard && enforcementSegments(v).some(writesRelative);

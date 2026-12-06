@@ -496,10 +496,13 @@ export function pushContextIsAmbiguous(cmd) {
 // review: ~150 refusals in two weeks, many retried unchanged): `cd <dir> && git push …`
 // and nothing else. `;` is left out on purpose: after a failed `cd` the shell runs the
 // push in the original folder, so the two are not the same command (Sol, 2026-12-06).
-// Anything with quotes inside, variables, or more commands gets no hint.
+// Anything with quotes inside, variables, or more commands gets no hint, and neither
+// does a relative folder: `CDPATH` can send `cd project` somewhere `git -C project`
+// would not go (Terra, 2026-12-06), so only an absolute path is offered.
 export function pushRewriteHint(cmd) {
-  const m = String(cmd || "").match(/^\s*cd\s+("[^-"$`\\][^"$`\\]*"|'[^-'][^']*'|[^-\s;&|$`"'\\()<>][^\s;&|$`"'\\()<>]*)\s*&&\s*git\s+push((?:\s+[^\s;&|$`"'\\()<>]+)*)\s*$/);
-  return m ? ` Ready to use: git -C ${m[1]} push${m[2]}` : "";
+  const m = String(cmd || "").match(/^\s*cd\s+("[^"$`\\]*"|'[^']*'|[^\s;&|$`"'\\()<>]+)\s*&&\s*git\s+push((?:\s+[^\s;&|$`"'\\()<>]+)*)\s*$/);
+  if (!m || !/^["']?(?:[A-Za-z]:[\\/]|\/)/.test(m[1])) return "";
+  return ` Ready to use: git -C ${m[1]} push${m[2]}`;
 }
 
 export function reviewProofPathMentioned(value) {

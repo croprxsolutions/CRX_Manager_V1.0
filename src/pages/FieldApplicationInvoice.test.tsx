@@ -17,7 +17,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor, within } from '@testing-library/react';
 import FieldApplicationInvoice from './FieldApplicationInvoice';
 import FieldApplicationInvoiceRoute from '../components/FieldApplicationInvoiceRoute';
 import { readFileSync } from 'node:fs';
@@ -115,28 +115,34 @@ vi.mock('react-router-dom', () => ({
 // test does, so the mock exposes a button that fires onSelect with a single field
 // (a real Field shape) when the modal is open. Backward compatible — tests that
 // never open the modal never see the button.
-vi.mock('../components/field-app/SelectLocationsModal', () => ({
-  default: ({ isOpen, onSelect }: { isOpen: boolean; onSelect: (fields: unknown[]) => void }) =>
-    isOpen ? (
+vi.mock('../components/field-app/SelectLocationsModal', () => {
+  const field = {
+    id: 'field-1',
+    field_name: 'North 80',
+    crop_type: 'corn',
+    total_acres: 40,
+    measured_acres: 40,
+    override_acres: null,
+    customer_name: 'Farm A',
+  };
+  function MockSelectLocations({ isOpen, onSelect }: { isOpen: boolean; onSelect: (fields: unknown[]) => void }) {
+    return isOpen ? (
       <>
         <button
           type="button"
           data-testid="mock-select-one-field"
-          onClick={() =>
-            onSelect([
-              {
-                id: 'field-1',
-                field_name: 'North 80',
-                crop_type: 'corn',
-                total_acres: 40,
-                measured_acres: 40,
-                override_acres: null,
-                customer_name: 'Farm A',
-              },
-            ])
-          }
+          onClick={() => onSelect([field])}
         >
           pick field
+        </button>
+        <button
+          type="button"
+          data-testid="mock-select-two-fields"
+          onClick={() => onSelect([field, {
+            ...field, id: 'field-2', field_name: 'South 20', total_acres: 20, measured_acres: 20,
+          }])}
+        >
+          pick both fields
         </button>
         {/* Clearing every location is a real operator action and its own code path:
             deriveShares returns early on an empty list, so it is the case where a
@@ -149,8 +155,10 @@ vi.mock('../components/field-app/SelectLocationsModal', () => ({
           clear fields
         </button>
       </>
-    ) : null,
-}));
+    ) : null;
+  }
+  return { default: MockSelectLocations };
+});
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -311,6 +319,17 @@ describe('FieldApplicationInvoice — new invoice (no id)', () => {
     expect(args.p_invoice).toBeDefined();
     expect(Array.isArray(args.p_locations)).toBe(true);
     expect(Array.isArray(args.p_chemicals)).toBe(true);
+  });
+
+  it.each([
+    ['FIELD_APP_UNIT_UNCONVERTIBLE', 'Set the unit for "Dry product" before saving its cost.'],
+    ['FIELD_APP_UNIT_AMOUNT_TOO_SMALL', 'The price per unit for "Dry product" rounds to zero cents.'],
+    ['FIELD_APP_QUANTITY_TOO_LARGE', 'The quantity for "Dry product" is too large to fit on an invoice line in MG.'],
+  ])('shows the field invoice save refusal %s in plain English', async (code, detail) => {
+    mockRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: `${code}: ${detail}` } });
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining(`Nothing was saved. ${detail}`)));
   });
 
   it('disables invoice inputs while Save is in flight', async () => {
@@ -1122,6 +1141,121 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(byName('Recorded product')).toMatchObject({ rate_unit: 'oz', unit_size: 'Gal' });
     expect(byName('Bare product')).toMatchObject({ rate_unit: 'oz', unit_size: 'Gal' });
     expect(byName('Hand-typed line')).toMatchObject({ rate_unit: 'oz', unit_size: 'oz' });
+  });
+
+  async function openMetricChemical(unit: string, unitPrice: number) {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      products: { data: [{ id: 'metric-product', inventory_unit: unit }] },
+      invoice_items: { data: [{
+        id: 'metric-chemical', product_id: 'metric-product', description: 'Dry metric chemical',
+        rate_per_acre: 1, rate_unit: 'Dry oz', quantity: 1, unit_size: unit, product_form: 'dry',
+        unit_price_cents: unitPrice, extended_cents: 0, cost_cents: 0, sort_order: 0,
+      }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      ['invoice_items', 'products'].includes(table) ? linesFrom(table) : existingFrom(table),
+    );
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+    return (await screen.findByRole('button', { name: 'Dry metric chemical' })).closest('tr')!;
+  }
+
+  it.each([
+    ['g', 402, '$113.96'],
+    ['MG', 3, '$850.49'],
+  ])('estimates an edited dry-ounce rate for a product sold in %s', async (unit, unitPrice, expected) => {
+    const row = await openMetricChemical(unit, unitPrice);
+    const [rate] = within(row).getAllByRole('spinbutton');
+    fireEvent.change(rate, { target: { value: '0.025' } }); // 40 acres at 0.025 dry oz/acre
+    expect(within(row).getByText(expected)).toBeInTheDocument();
+    fireEvent.change(rate, { target: { value: '0' } });
+    expect(within(row).getByText('$0.00')).toBeInTheDocument();
+  });
+
+  it('re-estimates a metric line when applied acres or selected locations change', async () => {
+    const row = await openMetricChemical('g', 402);
+    fireEvent.change(within(row).getAllByRole('spinbutton')[0], { target: { value: '0.025' } });
+    expect(within(row).getByText('$113.96')).toBeInTheDocument();
+
+    const openLocations = () => fireEvent.click(screen.getByRole('button', { name: /^Locations/i }));
+    const expectEstimate = (expected: string) => {
+      fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+      const currentRow = screen.getByRole('button', { name: 'Dry metric chemical' }).closest('tr')!;
+      expect(within(currentRow).getByText(expected)).toBeInTheDocument();
+    };
+
+    openLocations();
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '80' } });
+    expectEstimate('$227.93');
+
+    openLocations();
+    fireEvent.click(screen.getByRole('button', { name: /Change Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-two-fields'));
+    expectEstimate('$170.95'); // Selecting the fields sets their default acreages to 40 + 20.
+
+    openLocations();
+    fireEvent.click(screen.getByRole('button', { name: /Change Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    expectEstimate('$113.96');
+  });
+
+  it('rounds a metric quantity halfway between four-place decimals before rounding cents', async () => {
+    const row = await openMetricChemical('g', 402);
+    // 0.00011080432685 × 40 / 0.03527396 is exactly 0.12565 grams.
+    // Save rounds to 0.1257 g (51¢). Binary float rounds down to 0.1256 g (50¢).
+    fireEvent.change(within(row).getAllByRole('spinbutton')[0], { target: { value: '0.00011080432685' } });
+    expect(within(row).getByText('$0.51')).toBeInTheDocument();
+  });
+
+  it('counts unpriced metric lines beside the Preview totals', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const lines = [
+      { id: 'grams', unit: 'g', rateUnit: 'oz', qty: 28.3495, price: 402 },
+      { id: 'milligrams', unit: 'MG', rateUnit: 'Dry oz', qty: 28349.5247, price: 3 },
+      { id: 'pounds', unit: 'Lb', rateUnit: 'Dry oz', qty: 0.0625, price: 1600 },
+      { id: 'gram-rate', unit: 'g', rateUnit: 'g', qty: 1, price: 400 },
+      { id: 'zero-rate-grams', unit: 'g', rateUnit: 'oz', qty: 0, price: 402, rate: 0 },
+    ];
+    const linesFrom = makeFromMock({
+      products: { data: lines.map(({ id, unit }) => ({ id, inventory_unit: unit })) },
+      invoice_items: { data: lines.map(({ id, unit, rateUnit, qty, price, rate = 0.025 }, index) => ({
+        id, product_id: id, description: id, rate_per_acre: rate, rate_unit: rateUnit,
+        quantity: qty, unit_size: unit, product_form: 'dry', unit_price_cents: price,
+        extended_cents: 0, cost_cents: 0, sort_order: index,
+      })) },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      ['invoice_items', 'products'].includes(table) ? linesFrom(table) : existingFrom(table),
+    );
+    mockRpc.mockImplementation(async (name: string) => name === 'preview_field_app_invoice_split'
+      ? {
+          data: {
+            per_customer: [{ customer_id: 'cust-A', customer_name: 'Farm A', is_primary: true, tier: 1, total_cents: 500, lines: [] }],
+            grand_total_cents: 500,
+            customer_count: 1,
+            shares_detail: { rows: [], customers: [], total_applied_acres: 40, field_count: 1, fallback_used_field_ids: [] },
+          },
+          error: null,
+        }
+      : { data: null, error: null });
+
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    expect(screen.queryByText(/will be priced on Save/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
+    expect(await screen.findByText('2 lines in g/mg will be priced on Save.')).toBeVisible();
+    expect(screen.getByText(/Grand Total:/)).toHaveTextContent('$5.00');
+
+    const dateInput = screen.getByText('Transaction Date').parentElement?.querySelector('input[type="date"]');
+    fireEvent.change(dateInput as HTMLInputElement, { target: { value: '2026-04-30' } });
+    expect(screen.queryByText(/will be priced on Save/)).not.toBeInTheDocument();
   });
 
   it('a reopened draft loads only its chemical lines: the fee and fuel surcharge lines are left for Save to rebuild (Taha, 2026-12-01)', async () => {

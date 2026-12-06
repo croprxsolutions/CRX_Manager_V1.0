@@ -935,8 +935,14 @@ if (shellTool) {
     if (flagValueNamesEnforcementSurface(segment)) return false;
     return true;
   };
+  // `grep`/`rg` `-o` means "print only the match" and takes no value, so the token
+  // after it is the search PATTERN, not an output file. `grep -o '.claude/hooks/[a-z]+'`
+  // was denied 2026-11 to 12 as a write (Opus review 2026-12-06). Only these readers;
+  // `sort -o`, `curl -o`, `git grep -O` (runs a pager) keep the output-flag reading.
+  const MATCH_ONLY_O_HEADS = new Set(["grep", "egrep", "fgrep", "rg"]);
   const flagValueNamesEnforcementSurface = (segment) => {
     const tokens = String(segment).match(/(?:"[^"]*"|'[^']*'|\S)+/g) || [];
+    const oIsValueless = MATCH_ONLY_O_HEADS.has(segmentHead(segment));
     for (let i = 0; i < tokens.length; i += 1) {
       const token = tokens[i].replace(/["']/g, "");
       if (!token.startsWith("-")) continue;
@@ -953,6 +959,7 @@ if (shellTool) {
       // flag on an unlisted head is already refused by the head check.
       // @proven-by review-proof-guard.test.mjs (the "git diff --output" deny cases
       // and the "git diff --stat"/"grep -o" allow cases pin both directions).
+      if (oIsValueless && token === "-o") continue;
       if (/^(?:-o|-O|--output|--output-file|--out-file|--out|--dest|--destination|--to|--write-to)$/i.test(token)) {
         const next = tokens[i + 1];
         if (next && namesEnforcementSurface(next.replace(/["']/g, ""))) return true;
@@ -1114,9 +1121,11 @@ if (shellTool) {
     }
     return tokens.slice(i).join(" ");
   };
+  const segmentHead = (segment) =>
+    ((unwrapCommand(segment).match(/^([\w.:\\/-]+)/) || [])[1] || "").replace(/^.*[/\\]/, "").toLowerCase();
   const segmentObviouslyWrites = (segment) => {
     const s = unwrapCommand(segment);
-    const head = ((s.match(/^([\w.:\\/-]+)/) || [])[1] || "").replace(/^.*[/\\]/, "").toLowerCase();
+    const head = segmentHead(segment);
     if (WRITER_HEADS.has(head)) return true;
     if ((head === "sed" || head === "perl") && /(?:^|\s)(?:-[A-Za-z]*i|--in-place)/.test(s)) return true;
     if (head === "find" && /(?:^|\s)-(?:delete|exec|execdir|ok|okdir)\b/.test(s)) return true;
@@ -1181,6 +1190,60 @@ if (shellTool) {
     (!plainRead && enforcementSegments(v).some((seg) => namesEnforcementSurface(seg) &&
       (segmentObviouslyWrites(seg) || flagValueNamesEnforcementSurface(seg)))))) {
     deny("REVIEW PROOF GUARD: shell commands that WRITE to .husky, .github/workflows, .claude/hooks, .codex/hooks, or .coderabbit.yaml are blocked — these decide whether the commit, push, CI, and review gates run at all. Reading them is always allowed. Change one deliberately through Edit/Write.");
+  }
+  // A WRITE after cd into a guard folder (Opus review 2026-12-06). The cd rule above
+  // covers rm/mv-class verbs in `.claude` only, so `cd .claude/hooks && cp /tmp/x y.mjs`,
+  // a redirect, `tee` or `sed -i` there named no protected path and passed, and the
+  // folders outside `.claude` had no cd rule at all. The cd target now carries the
+  // protection for every obvious writer; an unreadable target counts when the command
+  // names a guarded path anywhere (fail closed, as the rule above does).
+  const GUARD_PARENT_RE = /(?:^|[/\\])\.(?:husky|github|codex)(?:[/\\]|$)/i;
+  const UNREADABLE_RE = /[$%`*?[\]{}]/;
+  const isGuardFolder = (p) => namesRepoClaude(p) || namesEnforcementSurface(p) || GUARD_PARENT_RE.test(p);
+  const isAbsolute = (p) => /^(?:~|[/\\]|[A-Za-z]:[/\\])/.test(p);
+  // A relative output target: an absolute one (`> /tmp/out.txt`) is already judged by
+  // name above; only a relative one lands inside the folder the cd entered.
+  const relativeTarget = (raw) => {
+    const p = String(raw || "").replace(/["']/g, "");
+    return Boolean(p) && !isAbsolute(p) && !/^(?:&\d*|nul|\$null)$/i.test(p);
+  };
+  const OUTPUT_FLAG_RE = /^(?:-o|-O|--output|--output-file|--out-file|--out|--dest|--destination|--to|--write-to)$/i;
+  // Does this segment write somewhere relative: a writer program, a redirect, or an
+  // output flag (`sort -o pre-push`, `git diff --output=pre-push`; Terra, 2026-12-06)?
+  // Quoted text is consumed first, so a `>` inside a search pattern (`grep -n "=>"`)
+  // is not a redirect (Codex App, PR #3134); a quoted redirect TARGET still counts.
+  // Judged on the command as written: the quote-stripped views would turn that `>`
+  // back into a redirect.
+  const redirectsRelative = [...String(command).matchAll(/"[^"]*"|'[^']*'|>>?\|?\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)]
+    .some((m) => m[1] !== undefined && relativeTarget(m[1]));
+  const writesRelative = (seg) => {
+    if (segmentObviouslyWrites(seg)) return true;
+    const tokens = seg.match(/(?:"[^"]*"|'[^']*'|\S)+/g) || [];
+    const oIsValueless = MATCH_ONLY_O_HEADS.has(segmentHead(seg));
+    return tokens.some((token, i) => {
+      const t = token.replace(/["']/g, "");
+      const inline = t.match(/^(--?[\w-]+)=(.*)$/);
+      if (inline) return OUTPUT_FLAG_RE.test(inline[1]) && relativeTarget(inline[2]);
+      if (!OUTPUT_FLAG_RE.test(t) || (oIsValueless && t === "-o")) return false;
+      return relativeTarget(tokens[i + 1]);
+    });
+  };
+  // WHOLE-COMMAND, not step by step (Mason, 2026-12-06): an ordered walk that tracked
+  // the working folder drew a new Terra HIGH in each of three rounds (a failed cd,
+  // popd, `cd --`/`cd -P`), so it was replaced by the rule the `.claude` rm/mv check
+  // above already uses. If the hardened cd scan saw the command enter a guard folder
+  // anywhere (or an unreadable cd in a command naming a guarded path), any write in
+  // the command is denied. Accepted over-block: a write that runs BEFORE the cd, or a
+  // writer with an absolute target (`cp x.mjs /tmp/b`); split such a command in two.
+  const entersGuardFolder = cdEntersRepoClaude ||
+    cdTargetsSeen.some((t) => isGuardFolder(t.replace(/["']/g, "").replace(/\\/g, "/"))) ||
+    (cdTargetsSeen.some((t) => UNREADABLE_RE.test(t)) && destructiveViews.some(namesEnforcementSurface));
+  // A command the quote-aware plain-read check vouches for (every segment a listed
+  // reader, double quotes only) cannot write, so a quoted `|` in a search pattern
+  // (`grep -nE "echo|tee"`) is not read as a pipe into `tee` (Codex App, PR #3134).
+  if (entersGuardFolder && (redirectsRelative ||
+    (!plainRead && destructiveViews.some((v) => enforcementSegments(v).some(writesRelative))))) {
+    deny("REVIEW PROOF GUARD: a command that cds into a guard folder (.claude, .husky, .github, .codex) may not also write anything — the guard cannot see which file a write lands on. Run the write from the repo root with the full path as its own command, or change the file with Edit/Write. Reading there (ls, cat, grep, node --test) stays allowed.");
   }
   if (!plainRead && destructiveViews.some((v) =>
     ((REDEFINES_COMMANDS_RE.test(v) || NESTED_EXECUTION_RE.test(v) || COMMAND_RESOLUTION_RE.test(v)) &&

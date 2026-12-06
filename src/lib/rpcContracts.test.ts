@@ -2955,6 +2955,16 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'add_to_field_load',
   'correct_field_load',
   'record_field_load_leftover',
+  // 20270417120000 (field work entries, local candidate): keyed work-entry RPCs are not in generated live types yet.
+  // Prune each entry once the generated types cover its current signature.
+  'close_field_job',
+  'close_field_remaining_acres',
+  'end_field_job_unsprayed',
+  'link_field_work_pass_field',
+  'review_field_work_pass',
+  'save_field_work_pass',
+  'save_restricted_use_state_prompt',
+  'set_field_job_done',
   // Private batch save implementation shares save_job's keyed receipt across stock paths.
   '_save_job_cost_step2_batch_impl',
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.
@@ -2983,6 +2993,14 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  // 20270417120000 field-work helpers: private capture/status triggers execute only within protected work RPCs;
+  // each helper's API-role EXECUTE is revoked in the candidate migration.
+  _field_work_advance_on_load_link:
+    'private first-load status trigger called by the protected load-link insert; API-role EXECUTE is revoked',
+  _field_work_capture_load_add:
+    'private load-add price-snapshot trigger called by load confirmation; API-role EXECUTE is revoked',
+  _field_work_capture_prices:
+    'private price-snapshot helper called within keyed work mutations; API-role EXECUTE is revoked',
   bump_cycle_count_item_revision:
     'BEFORE row trigger on cycle_count_items with API-role EXECUTE revoked; updates the revision in the count writer transaction. PostgreSQL refuses direct calls of a trigger function.',
   _order_create_set_rep_20270412:

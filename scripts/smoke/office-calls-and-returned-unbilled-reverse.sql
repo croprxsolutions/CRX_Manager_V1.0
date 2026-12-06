@@ -1,4 +1,4 @@
--- Rollback of 20270416150000_office_calls_and_returned_unbilled.sql (its own reviewed migration, run as one
+-- Rollback of 20270417140000_office_calls_and_returned_unbilled.sql (its own reviewed migration, run as one
 -- transaction: psql -1 -v ON_ERROR_STOP=1 or the apply script).
 -- Puts back log_customer_interaction (20261013220000), get_dashboard_action_items (20270311010000),
 -- get_month_end_unbilled (20270319130000) and _create_invoice_for_unbilled_delivery_impl_20260718 (20270409120000)

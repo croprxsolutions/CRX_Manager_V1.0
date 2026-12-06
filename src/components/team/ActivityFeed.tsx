@@ -23,6 +23,43 @@ interface ActivityFeedProps {
   limit?: number;
 }
 
+// Pure display helpers, kept outside the component so it stays under the function-size limit.
+function getActionIcon(actionType: string) {
+  switch (actionType) {
+    case 'created':
+      return <Plus className="w-4 h-4 text-blue-500" />;
+    case 'completed':
+      return <CheckCircle2 className="w-4 h-4 text-green-500" />;
+    case 'reopened':
+      return <XCircle className="w-4 h-4 text-amber-500" />;
+    case 'updated':
+      return <Edit className="w-4 h-4 text-gray-500" />;
+    case 'commented':
+      return <MessageCircle className="w-4 h-4 text-purple-500" />;
+    case 'assigned':
+      return <UserPlus className="w-4 h-4 text-cyan-500" />;
+    case 'deleted':
+      return <Trash className="w-4 h-4 text-red-500" />;
+    default:
+      return <Activity className="w-4 h-4 text-gray-400" />;
+  }
+}
+
+function formatTime(timestamp: string) {
+  const date = new Date(timestamp);
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  const diffMins = Math.floor(diffMs / 60000);
+  const diffHours = Math.floor(diffMs / 3600000);
+  const diffDays = Math.floor(diffMs / 86400000);
+
+  if (diffMins < 1) return 'just now';
+  if (diffMins < 60) return `${diffMins}m ago`;
+  if (diffHours < 24) return `${diffHours}h ago`;
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return date.toLocaleDateString();
+}
+
 export default function ActivityFeed({ noteId, limit = 20 }: ActivityFeedProps) {
   const [activities, setActivities] = useState<ActivityEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -92,27 +129,6 @@ export default function ActivityFeed({ noteId, limit = 20 }: ActivityFeedProps) 
   }, [fetchActivities]);
 
   useRealtimeActivity(noteId, fetchActivities);
-
-  const getActionIcon = (actionType: string) => {
-    switch (actionType) {
-      case 'created':
-        return <Plus className="w-4 h-4 text-blue-500" />;
-      case 'completed':
-        return <CheckCircle2 className="w-4 h-4 text-green-500" />;
-      case 'reopened':
-        return <XCircle className="w-4 h-4 text-amber-500" />;
-      case 'updated':
-        return <Edit className="w-4 h-4 text-gray-500" />;
-      case 'commented':
-        return <MessageCircle className="w-4 h-4 text-purple-500" />;
-      case 'assigned':
-        return <UserPlus className="w-4 h-4 text-cyan-500" />;
-      case 'deleted':
-        return <Trash className="w-4 h-4 text-red-500" />;
-      default:
-        return <Activity className="w-4 h-4 text-gray-400" />;
-    }
-  };
 
   const getActionText = (activity: ActivityEntry) => {
     const userName = activity.user?.full_name || 'Someone';
@@ -196,21 +212,6 @@ export default function ActivityFeed({ noteId, limit = 20 }: ActivityFeedProps) 
           </>
         );
     }
-  };
-
-  const formatTime = (timestamp: string) => {
-    const date = new Date(timestamp);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMs / 3600000);
-    const diffDays = Math.floor(diffMs / 86400000);
-
-    if (diffMins < 1) return 'just now';
-    if (diffMins < 60) return `${diffMins}m ago`;
-    if (diffHours < 24) return `${diffHours}h ago`;
-    if (diffDays < 7) return `${diffDays}d ago`;
-    return date.toLocaleDateString();
   };
 
   if (loading) {

@@ -60,6 +60,24 @@ function fixLine(errors: OpeningErrors, kind: OpeningKind): string {
   return `${keys.length} field${keys.length === 1 ? ' needs' : 's need'} a fix: ${names.join(', ')}.`;
 }
 
+type SendParams = { p_customer_id: string; p_kind: OpeningKind; p_amount_cents: number; p_as_of: string; p_due_date?: string; p_note?: string; p_idempotency_key: string; p_allow_duplicate: boolean };
+type SendResult = { kind: 'ok'; invoiceNumber: string | null } | { kind: 'duplicate' } | { kind: 'refused'; text: string };
+/** One save: the database's answer sorted into recorded, "already recorded" (the tick), or a refusal banner. */
+async function sendOpeningBalance(params: SendParams): Promise<SendResult> {
+  const { data, error } = await supabase.rpc('record_opening_balance', params);
+  if (!error) {
+    return { kind: 'ok', invoiceNumber: assertRpcResult<{ invoice_number: string | null }>(data, 'record_opening_balance').invoice_number };
+  }
+  const msg = error.message ?? '';
+  if (DUPLICATE.test(msg)) return { kind: 'duplicate' };
+  const expected = EXPECTED_REFUSAL.test(msg);
+  if (!expected) Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
+  return { kind: 'refused', text: refusalText(error, params.p_as_of, expected) };
+}
+
+const recordLabel = (saving: boolean, secondOk: boolean, hasEarlier: boolean) =>
+  saving ? 'Recording…' : secondOk ? 'Record a second one' : hasEarlier ? 'Add another opening balance' : 'Record opening balance';
+
 export default function OpeningBalanceDialog({ open, onClose, onRecorded, customerId, farmName, existing }: Props) {
   const { profile } = useAuth();
   const { toast } = useToast();
@@ -110,24 +128,15 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
     setTried(true);
     if (errorCount || amountCents === null || !asOf || (duplicate && !secondOk)) return;
     setRefused(null);
+    const params: SendParams = { p_customer_id: customerId, p_kind: kind, p_amount_cents: amountCents, p_as_of: asOf,
+      p_due_date: dueSent ?? undefined, p_note: note.trim() || undefined, p_idempotency_key: key.getKey(), p_allow_duplicate: secondOk };
     const result = await runCriticalAction({
       action: async () => {
-        const { data, error } = await supabase.rpc('record_opening_balance', {
-          p_customer_id: customerId, p_kind: kind, p_amount_cents: amountCents, p_as_of: asOf,
-          p_due_date: dueSent ?? undefined, p_note: note.trim() || undefined, p_idempotency_key: key.getKey(),
-          p_allow_duplicate: secondOk,
-        });
-        if (error) {
-          const msg = error.message ?? '';
-          if (DUPLICATE.test(msg)) { setDuplicateFor(entryId); throw new CriticalActionHandledError('duplicate'); }
-          const expected = EXPECTED_REFUSAL.test(msg);
-          setRefused(refusalText(error, asOf, expected));
-          if (!expected) {
-            Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
-          }
-          throw new CriticalActionHandledError('refused');
-        }
-        return assertRpcResult<{ invoice_id: string | null; invoice_number: string | null }>(data, 'record_opening_balance');
+        const r = await sendOpeningBalance(params);
+        if (r.kind === 'duplicate') setDuplicateFor(entryId);
+        if (r.kind === 'refused') setRefused(r.text);
+        if (r.kind !== 'ok') throw new CriticalActionHandledError(r.kind);
+        return r;
       },
       toast,
       setLoading: setSaving,
@@ -135,7 +144,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
     });
     if (!result) return;
     key.resetKey();
-    toast('success', `Opening balance recorded${result.invoice_number ? ` · ${result.invoice_number}` : ''}`);
+    toast('success', `Opening balance recorded${result.invoiceNumber ? ` · ${result.invoiceNumber}` : ''}`);
     onRecorded();
     reset();
     onClose();
@@ -156,31 +165,14 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
           )}
           <Button variant="ghost" onClick={close} disabled={saving} className="max-md:order-first max-md:min-h-11">Cancel</Button>
           <Button onClick={record} loading={saving} disabled={duplicate && !secondOk} className="max-md:min-h-11">
-            {saving ? 'Recording…' : secondOk ? 'Record a second one' : latest ? 'Add another opening balance' : 'Record opening balance'}
+            {recordLabel(saving, secondOk, !!latest)}
           </Button>
         </div>
       }
     >
       <div className="flex flex-col gap-3.5">
-        {refused && (
-          <p role="alert" className="flex gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] text-red-700">
-            <CircleX className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span>{refused}</span>
-          </p>
-        )}
-        {latest && (
-          <p className="flex gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span><b>Already has an opening balance of {fmt(latest.cents)} from {shortDay(latest.day)}</b>
-              {latest.invoiceId && <> on <Link to={`/invoices/${latest.invoiceId}`} className="font-semibold text-inherit underline">{latest.invoiceNumber}</Link></>}.
-              {' '}Add another only for a missing amount. A wrong one is fixed on its invoice.</span>
-          </p>
-        )}
-        {duplicate && amountCents !== null && asOf && (
-          <label className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
-            <input type="checkbox" checked={secondOk} onChange={(e) => setSecondOkFor(e.target.checked ? entryId : null)} disabled={saving} className="mt-0.5 h-4 w-4 shrink-0 accent-crx-green" />
-            <span><b>The same opening balance is already recorded</b> ({fmt(amountCents)} {kind === 'owed' ? 'owed' : 'in credit'}, as of {shortDay(asOf)}). Tick to record a second, separate one.</span>
-          </label>
-        )}
+        <Notices refused={refused} latest={latest} duplicate={duplicate} amountCents={amountCents} asOf={asOf} kind={kind}
+          secondOk={secondOk} onSecondOk={(v) => setSecondOkFor(v ? entryId : null)} saving={saving} />
         <fieldset disabled={saving} className="m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0">
         <OpeningFields kind={kind} setKind={setKind} amount={amount} setAmount={setAmount} asOf={asOf} setAsOf={setAsOf}
           due={due} setDue={setDue} dueSent={dueSent} note={note} setNote={setNote} err={err} closed={closed} today={today}
@@ -239,6 +231,35 @@ function OpeningFields({ kind, setKind, amount, setAmount, asOf, setAsOf, due, s
       <p aria-live="polite" className="rounded-xl border border-gray-200 bg-cream px-3.5 py-3 text-[13px] text-nav-dark">
         {preview}
       </p>
+    </>
+  );
+}
+
+function Notices({ refused, latest, duplicate, amountCents, asOf, kind, secondOk, onSecondOk, saving }: {
+  refused: string | null; latest: OpeningBalance | undefined; duplicate: boolean; amountCents: number | null; asOf: string | null;
+  kind: OpeningKind; secondOk: boolean; onSecondOk: (v: boolean) => void; saving: boolean;
+}) {
+  return (
+    <>
+      {refused && (
+        <p role="alert" className="flex gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] text-red-700">
+          <CircleX className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span>{refused}</span>
+        </p>
+      )}
+      {latest && (
+        <p className="flex gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span><b>Already has an opening balance of {fmt(latest.cents)} from {shortDay(latest.day)}</b>
+            {latest.invoiceId && <> on <Link to={`/invoices/${latest.invoiceId}`} className="font-semibold text-inherit underline">{latest.invoiceNumber}</Link></>}.
+            {' '}Add another only for a missing amount. A wrong one is fixed on its invoice.</span>
+        </p>
+      )}
+      {duplicate && amountCents !== null && asOf && (
+        <label className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
+          <input type="checkbox" checked={secondOk} onChange={(e) => onSecondOk(e.target.checked)} disabled={saving} className="mt-0.5 h-4 w-4 shrink-0 accent-crx-green" />
+          <span><b>The same opening balance is already recorded</b> ({fmt(amountCents)} {kind === 'owed' ? 'owed' : 'in credit'}, as of {shortDay(asOf)}). Tick to record a second, separate one.</span>
+        </label>
+      )}
     </>
   );
 }

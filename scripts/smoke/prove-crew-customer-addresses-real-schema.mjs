@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270417140000_crew_customer_addresses.sql (contract: docs/plans/2026-12-06-crew-customer-addresses-CONTRACT.md §4).
+ * Real-schema proof for 20270417180000_crew_customer_addresses.sql (contract: docs/plans/2026-12-06-crew-customer-addresses-CONTRACT.md §4).
  * Builds a network-disabled Postgres from the migrations up to (not including) the candidate, seeds the crew read-path
  * fixture (applicators A and D, driver K, admin, rep) plus an office user, a second driver K2 and a deactivated driver KX,
  * then addresses and deliveries:
@@ -32,7 +32,7 @@ const K2 = id('d2');
 const KX = id('d3');
 const ACTORS = { A, D, K, K2, KX, admin: USERS.admin, rep: USERS.rep, office: OFFICE };
 
-const CANDIDATE = '20270417140000_crew_customer_addresses.sql';
+const CANDIDATE = '20270417180000_crew_customer_addresses.sql';
 const candidate = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const ROLLBACK = 'ALTER POLICY addresses_select ON public.customer_addresses USING ((SELECT public.is_active_profile()));';
 const run = (sql, flags) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags],

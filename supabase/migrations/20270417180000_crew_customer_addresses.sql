@@ -1,6 +1,6 @@
 -- Migration: crew customer addresses
 -- STATUS: NOT APPLIED
--- Record: docs/reference/migrations.d/20270417140000_crew_customer_addresses.md
+-- Record: docs/reference/migrations.d/20270417180000_crew_customer_addresses.md
 -- Contract: docs/plans/2026-12-06-crew-customer-addresses-CONTRACT.md (follows #3142; KI-73 address bullet, To-Do 11.7).
 --
 -- WHAT: addresses_select on customer_addresses stops letting every active account read every customer's addresses.

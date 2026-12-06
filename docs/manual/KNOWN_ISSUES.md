@@ -1299,7 +1299,7 @@ overwrite each other (one settings record). Fix depends on who owns crop program
 **HIGH · PARTIAL · security · Mason approval to narrow permissions**
 - `team_notes` admits every active profile, so the Team Board shows field roles every note; Mason decided 2026-10-23 to keep that for now (To-Do row 11.11, `DECISION_LOG.md`).
 - Every active account reads every `customer_addresses` row (To-Do row 11.7). Fix pending (2026-12-06, NOT APPLIED; Mason approved
-  narrowing the acceptance below on 2026-12-06, "yes, narrow the address reads"): `20270417140000_crew_customer_addresses.sql` keeps admin/office/sales rep and
+  narrowing the acceptance below on 2026-12-06, "yes, narrow the address reads"): `20270417180000_crew_customer_addresses.sql` keeps admin/office/sales rep and
   gives everyone else only the addresses of deliveries assigned to them, any date, so overdue stops stay readable; applicators
   read none. ACCEPTED AS IS by Mason, 2026-11-08: drivers
   keep the delivery address (FieldStop) even past the delivery date, and applicators keep theirs; no later change. Taken out of

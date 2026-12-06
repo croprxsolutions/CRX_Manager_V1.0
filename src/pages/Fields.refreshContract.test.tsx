@@ -242,6 +242,27 @@ describe('Fields — the refresh contract the bulk import depends on', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Grouped 1')));
   });
 
+  it('uses a fresh request key for a second grouping after the first succeeds', async () => {
+    const [parent] = groupedFields();
+    const names = ['North Forty', 'West Forty', 'East Forty', 'South Forty'];
+    const rows = names.map((field_name, i) => ({ ...parent, id: `f${i}`, field_name, child_count: 0 }));
+    rpc.mockImplementation(async (name: string) => ({ data: name === 'get_fields_with_geojson' ? rows : null, error: null }));
+    render(<MemoryRouter><Fields /></MemoryRouter>);
+
+    for (const pair of [names.slice(0, 2), names.slice(2)]) {
+      for (const name of pair) {
+        const row = (await screen.findByText(name)).closest('tr')!;
+        fireEvent.click(within(row).getByRole('checkbox'));
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Group Fields' }));
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Group Fields' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    }
+    const keys = rpc.mock.calls.filter(([name]) => name === 'link_fields_to_parent').map(([, args]) => args.p_idempotency_key);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
   it('keeps a legacy nested field reachable by expanding both of its parents', async () => {
     const [parent, child] = groupedFields();
     const grandchild = { ...child, id: 'grandchild', field_name: 'East corner strip', parent_field_id: child.id };

@@ -10,3 +10,4 @@ Both migrations are compatible with today's screens and can reach the database b
 ## Settled for Luna
 
 - Luna round 2 HIGH (a sub-field used as the parent still nests): refuted. `link_fields_to_parent` calls `_link_fields_to_parent_replay_impl_20261015`, the original body renamed unchanged in `20261114200000`, which raises `Cannot use a child field as a parent` after the new row lock; the prover asserts this refusal.
+- Luna rounds 1 and 3 MED (a successful grouping keeps its request key): refuted. `handleGroupFields` calls `groupIdem.resetKey()` right after the RPC succeeds; `Fields.refreshContract.test.tsx` shows two groupings in a row send different keys.

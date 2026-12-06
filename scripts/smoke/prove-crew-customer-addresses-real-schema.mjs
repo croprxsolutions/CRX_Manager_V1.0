@@ -10,7 +10,7 @@
  *   Z1 -> K, soft-deleted delivery
  * and compares, per user, every address row (full JSON payload) read before and after.
  *
- * Expected: before, every active user reads all seven; after, admin, office and rep read all seven unchanged, K reads
+ * Expected: before, every active user reads all eight; after, admin, office and rep read all seven unchanged, K reads
  * exactly A1, C1, E1 (same payloads), K2 reads B1, E1, applicators read none, KX and anon read none before and after;
  * FieldStop's and DeliveryDetail's exact reads return the same row for K; reassigning a delivery moves its address;
  * the write rules are unchanged; autocommit, an unknown or changed read rule and re-apply are refused; the rollback in

@@ -123,7 +123,7 @@ export default function RolloverClosePrompt({ quoteId, quoteNumber, status, user
       <RolloverBanner s={s} held={held} onOpen={() => setOpen(true)} />
       <CloseDialog s={s} held={held} quoteNumber={quoteNumber} open={open} closing={closing}
         onClose={() => { if (!closing) setOpen(false); }} onCloseRest={closeRest}
-        onOpenSource={() => navigate(`/quotes/${s.source.id}/edit`)} />
+        onOpenSource={() => navigate(`/quotes/${s.source.id}`)} />
     </>
   );
 }
@@ -132,7 +132,7 @@ function ReplacedLine({ successor }: { successor: { id: string; quote_number: st
   return (
     <p className="flex flex-wrap items-center gap-1.5 text-sm text-secondary" data-testid="rollover-replaced">
       Replaced by{' '}
-      <Link to={`/quotes/${successor.id}/edit`} className="font-semibold text-crx-green underline-offset-2 hover:underline">
+      <Link to={`/quotes/${successor.id}`} className="font-semibold text-crx-green underline-offset-2 hover:underline">
         {successor.quote_number}
       </Link>
       <span aria-hidden="true">·</span> still holding stock until you close the rest.

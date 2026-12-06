@@ -111,7 +111,7 @@ describe('RolloverClosePrompt', () => {
     server([{ role: 'source', state: 'replaced', successor: { id: 'new-9', quote_number: 'Q-2027-0042' } }]);
     view('sent');
     const line = await screen.findByTestId('rollover-replaced');
-    expect(within(line).getByRole('link', { name: 'Q-2027-0042' }).getAttribute('href')).toBe('/quotes/new-9/edit');
+    expect(within(line).getByRole('link', { name: 'Q-2027-0042' }).getAttribute('href')).toBe('/quotes/new-9');
   });
 
   it('reads nothing for a draft and shows nothing when the read fails', async () => {

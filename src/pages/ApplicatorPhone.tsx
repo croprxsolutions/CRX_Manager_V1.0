@@ -27,10 +27,11 @@ export default function ApplicatorPhone() {
 
   const reloadJobs = useCallback(async () => {
     const read = ++latestRead.current;
+    if (!profile?.id) return;
     setLoading(true);
     setLoadError(false);
     try {
-      const rows = await loadApplicatorPhoneJobs();
+      const rows = await loadApplicatorPhoneJobs(profile.id);
       if (read !== latestRead.current) return;
       setJobs(rows);
       setSelectedJobId((current) => current && rows.some((job) => job.id === current) ? current : null);
@@ -41,7 +42,7 @@ export default function ApplicatorPhone() {
     } finally {
       if (read === latestRead.current) setLoading(false);
     }
-  }, [toast]);
+  }, [profile?.id, toast]);
 
   useEffect(() => {
     void reloadJobs();

@@ -120,6 +120,20 @@ describe('ApplicatorPhone', () => {
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
   });
 
+  it('reads only the signed-in applicator\'s jobs and retries failed load choices without leaving the form', async () => {
+    mocks.loadApplicatorLoadChoices.mockRejectedValueOnce(new Error('network dropped'));
+    renderPhone();
+    await openField();
+    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledWith('applicator-1');
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await chooseLoad();
+    // The answer typed before the retry is still there.
+    expect((screen.getByLabelText('Certification number') as HTMLInputElement).value).toBe('IA-123');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save work entry' })).not.toBeDisabled());
+    expect(mocks.loadApplicatorLoadChoices).toHaveBeenCalledTimes(2);
+  });
+
   it('lets an added load segment be removed so the entry can still be saved', async () => {
     renderPhone();
     await openField();

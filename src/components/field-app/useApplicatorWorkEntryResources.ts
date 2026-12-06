@@ -11,6 +11,7 @@ import type { ResourceState } from './applicatorPhoneFormUtils';
 export default function useApplicatorWorkEntryResources(job: ApplicatorPhoneJob, field: ApplicatorPhoneField) {
   const [loadChoices, setLoadChoices] = useState<ApplicatorLoadChoice[]>([]);
   const [loadsState, setLoadsState] = useState<ResourceState>('loading');
+  const [loadsAttempt, setLoadsAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -23,7 +24,7 @@ export default function useApplicatorWorkEntryResources(job: ApplicatorPhoneJob,
       if (active) setLoadsState('failed');
     });
     return () => { active = false; };
-  }, [job.id]);
+  }, [job.id, loadsAttempt]);
 
   return {
     // Saved entries, prompts and the proposal come with the job's field work, read when the job list loads.
@@ -34,5 +35,7 @@ export default function useApplicatorWorkEntryResources(job: ApplicatorPhoneJob,
     nextLoadProposal: nextLoadProposalFor(job, field),
     loadChoices,
     loadsState,
+    // Re-reads the load choices without leaving the form, so a draft survives a dropped connection.
+    retryLoads: () => setLoadsAttempt((attempt) => attempt + 1),
   };
 }

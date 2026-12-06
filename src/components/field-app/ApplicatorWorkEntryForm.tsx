@@ -98,6 +98,7 @@ export default function ApplicatorWorkEntryForm({
     nextLoadProposal,
     loadsState,
     restrictedState,
+    retryLoads,
   } = useApplicatorWorkEntryResources(job, field);
 
   const loadOptions: DropdownOption[] = useMemo(
@@ -181,6 +182,7 @@ export default function ApplicatorWorkEntryForm({
         segmentAcresDisplay={segmentAcresDisplay}
         onAddSegment={() => setSegments((current) => [...current, { choiceIndex: '', acres: '' }])}
         onRemoveSegment={(index) => setSegments((current) => current.filter((_, segmentIndex) => segmentIndex !== index))}
+        onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
       <GaugeSection gaugeOutcome={gaugeOutcome} gallonsLeft={gallonsLeft} onGaugeOutcomeChange={setGaugeOutcome} onGallonsLeftChange={setGallonsLeft} />

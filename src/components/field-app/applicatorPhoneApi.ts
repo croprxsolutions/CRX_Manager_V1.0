@@ -226,12 +226,15 @@ async function loadBilledCustomerNames(jobIds: string[]): Promise<Map<string, st
   return names;
 }
 
-export async function loadApplicatorPhoneJobs(): Promise<ApplicatorPhoneJob[]> {
+/** The signed-in applicator's own scheduled and in-progress jobs. */
+export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<ApplicatorPhoneJob[]> {
   // "Ready for review" is in_progress plus field_work_done_at (2.2 contract D5c), not a stored status.
   const { data, error } = await supabaseUntyped
     .from('jobs_crew')
     .select('id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres')
     .in('status', ['scheduled', 'in_progress'])
+    // The view also shows admins every job and crews the jobs they are dispatched to; this phone saves only as the job's applicator.
+    .eq('applicator_id', applicatorId)
     .order('job_date', { ascending: true, nullsFirst: true });
   if (error) throw error;
 

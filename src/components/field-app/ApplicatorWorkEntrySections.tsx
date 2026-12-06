@@ -60,6 +60,7 @@ export function LoadSegmentsSection({
   segmentAcresDisplay,
   onAddSegment,
   onRemoveSegment,
+  onRetryLoads,
   onSegmentChange,
 }: {
   segments: SegmentInput[];
@@ -68,6 +69,7 @@ export function LoadSegmentsSection({
   segmentAcresDisplay: string | null;
   onAddSegment: () => void;
   onRemoveSegment: (index: number) => void;
+  onRetryLoads: () => void;
   onSegmentChange: (index: number, patch: Partial<SegmentInput>) => void;
 }) {
   return (
@@ -110,7 +112,12 @@ export function LoadSegmentsSection({
         ))}
       </div>
       {segmentAcresDisplay && <p className="border-t border-gray-100 px-4 py-3 text-sm text-secondary">Acres sprayed (total of the loads above): <strong className="tabular-nums text-nav-dark">{segmentAcresDisplay}</strong></p>}
-      {loadsState !== 'ready' && <p className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{helperFor(loadsState, '', 'Load and revision choices are not available yet. Entries stay unsaved until they can be linked.', 'Load and revision choices could not be loaded. Retry after the connection is restored.')}</p>}
+      {loadsState !== 'ready' && (
+        <div className="flex items-center justify-between gap-3 border-t border-amber-200 bg-amber-50 px-4 py-3">
+          <p className="text-sm text-amber-800">{helperFor(loadsState, '', 'Load and revision choices are not available yet. Entries stay unsaved until they can be linked.', 'Load and revision choices could not be loaded. Retry after the connection is restored.')}</p>
+          {loadsState === 'failed' && <Button variant="secondary" className="min-h-11 shrink-0" onClick={onRetryLoads}>Retry</Button>}
+        </div>
+      )}
     </section>
   );
 }

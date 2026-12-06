@@ -31,6 +31,7 @@ interface QueryResult {
 class MockQueryBuilder implements PromiseLike<QueryResult> {
   readonly select = vi.fn((_columns: string) => this);
   readonly in = vi.fn((_column: string, _values: string[]) => this);
+  readonly eq = vi.fn((_column: string, _value: string) => this);
   readonly order = vi.fn((_column: string, _options: { ascending: boolean; nullsFirst?: boolean }) => this);
 
   constructor(private readonly result: QueryResult) {}
@@ -89,9 +90,11 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('reads jobs through the crew view and each job\'s fields and passes through get_field_job_work', async () => {
-    const jobs = await loadApplicatorPhoneJobs();
+    const jobs = await loadApplicatorPhoneJobs('applicator-1');
 
     expect(mocks.from).toHaveBeenCalledWith('jobs_crew');
+    // Only the signed-in applicator's own jobs, even for a user the view shows more.
+    expect(mocks.from.mock.results[0].value.eq).toHaveBeenCalledWith('applicator_id', 'applicator-1');
     expect(mocks.from).toHaveBeenCalledTimes(1);
     expect(mocks.rpc).toHaveBeenCalledWith('get_jobs_billed_customers', { p_job_ids: ['job-1'] });
     expect(mocks.untypedRpc).toHaveBeenCalledWith('get_field_job_work', { p_job_id: 'job-1' });
@@ -111,21 +114,21 @@ describe('applicatorPhoneApi', () => {
 
   it('keeps restricted-use prompts null when the reader predates the per-field prompts, so saving stays closed', async () => {
     mocks.untypedRpc.mockResolvedValue({ data: { ...fieldWork, fields: [{ field_id: 'field-1', field_name: 'North 40', planned_acres: 40 }] }, error: null });
-    const [job] = await loadApplicatorPhoneJobs();
+    const [job] = await loadApplicatorPhoneJobs('applicator-1');
     expect(job.fields?.[0]).toMatchObject({ state: null, restrictedUsePrompts: null });
   });
 
   it('treats an unreadable restricted-use prompt as unknown questions, so saving stays closed', async () => {
     mocks.untypedRpc.mockResolvedValue({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0],
       rup_prompts: [{ prompt_id: 'prompt-1', label: 'Certification number' }, { label: 'No id' }] }] }, error: null });
-    const [job] = await loadApplicatorPhoneJobs();
+    const [job] = await loadApplicatorPhoneJobs('applicator-1');
     expect(job.fields?.[0].restrictedUsePrompts).toBeNull();
   });
 
   it('still lists a job when its field work or grower lookup fails', async () => {
     mocks.rpc.mockResolvedValue({ data: null, error: new Error('dropped') });
     mocks.untypedRpc.mockResolvedValue({ data: null, error: new Error('FIELD_WORK_AUTH: Sign in to view field work.') });
-    const jobs = await loadApplicatorPhoneJobs();
+    const jobs = await loadApplicatorPhoneJobs('applicator-1');
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ jobNumber: 'J-101', billedCustomerNames: [], fields: null, entries: [] });
   });

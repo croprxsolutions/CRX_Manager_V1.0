@@ -501,3 +501,46 @@ describe('Team Board office workflow', () => {
     });
   });
 });
+
+describe('Team Board activity log (#2715)', () => {
+  function mockActivity(notes: ReturnType<typeof task>[], activity: unknown[]) {
+    const activityFilters: Array<[string, unknown]> = [];
+    db.from.mockImplementation((table: string) => {
+      const reply = table === 'team_notes' ? { data: notes, error: null, count: notes.length }
+        : table === 'note_activity_log' ? { data: activity, error: null } : { data: [], error: null, count: 0 };
+      const chain: Record<string, unknown> = {};
+      for (const m of ['select', 'is', 'neq', 'order', 'in', 'range', 'gte', 'lt', 'limit']) chain[m] = vi.fn(() => chain);
+      chain.eq = vi.fn((column: string, value: unknown) => { if (table === 'note_activity_log') activityFilters.push([column, value]); return chain; });
+      chain.then = (resolve: (r: unknown) => void) => Promise.resolve(reply).then(resolve);
+      return chain;
+    });
+    return activityFilters;
+  }
+  const entry = (id: string, noteId: string, action: string) => ({
+    id, note_id: noteId, user_id: 'office', action_type: action, changes: null, created_at: '2026-10-20T15:00:00Z',
+  });
+
+  it('filters on edited and deleted comments', async () => {
+    const filters = mockActivity([task('Fix gate')], [entry('a1', 'Fix gate', 'comment_edited')]);
+    mount();
+    await act(async () => {});
+    fireEvent.click(screen.getByText('Full audit log'));
+    const actionFilter = await screen.findByDisplayValue('All Actions');
+    expect(within(actionFilter).getByRole('option', { name: 'Edited a comment' })).toBeInTheDocument();
+    expect(within(actionFilter).getByRole('option', { name: 'Deleted a comment' })).toBeInTheDocument();
+    await act(async () => { fireEvent.change(actionFilter, { target: { value: 'comment_deleted' } }); });
+    expect(filters).toContainEqual(['action_type', 'comment_deleted']);
+  });
+
+  it('shows a row for a task no longer on the board as plain text, not a button', async () => {
+    mockActivity([task('Fix gate')], [entry('a1', 'Fix gate', 'updated'), entry('a2', 'gone-note', 'deleted')]);
+    mount();
+    await act(async () => {});
+    fireEvent.click(screen.getByText('Full audit log'));
+    expect(await screen.findByText('No longer on the board')).toBeInTheDocument();
+    const rows = screen.getAllByText(/^(updated|deleted)$/).map((text) => text.closest('div.px-5'));
+    expect(rows[0]).toHaveAttribute('role', 'button');
+    expect(rows[1]).not.toHaveAttribute('role');
+    expect(rows[1]).not.toHaveAttribute('tabindex');
+  });
+});

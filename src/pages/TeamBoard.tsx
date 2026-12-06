@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, useRef , useCallback } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   Plus, CheckSquare, Square, Pin, Clock, Pencil, Trash2,
   MessageCircle, Activity, LayoutGrid, User, Users, History, ListChecks,
@@ -1285,6 +1286,8 @@ export default function TeamBoard() {
                   <option value="updated">Updated</option>
                   <option value="assigned">Assigned</option>
                   <option value="commented">Commented</option>
+                  <option value="comment_edited">Edited a comment</option>
+                  <option value="comment_deleted">Deleted a comment</option>
                   <option value="deleted">Deleted</option>
                 </select>
               </div>
@@ -1325,20 +1328,19 @@ export default function TeamBoard() {
               <div className="divide-y divide-gray-50">
                 {globalActivities.map(a => {
                   const { user, action } = getActivityText(a);
+                  // A row whose task is no longer on the board (deleted) has nothing to open, so it is not a button.
+                  const note = notes.find(n => n.id === a.note_id);
+                  const openNote = () => { if (note) { setSelectedNote(note); setDetailModalOpen(true); } };
                   return (
                     <div
                       key={a.id}
-                      className="px-5 py-3 flex items-start gap-3 hover:bg-gray-50/50 transition-colors cursor-pointer"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        const note = notes.find(n => n.id === a.note_id);
-                        if (note) {
-                          setSelectedNote(note);
-                          setDetailModalOpen(true);
-                        }
-                      }}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); const note = notes.find(n => n.id === a.note_id); if (note) { setSelectedNote(note); setDetailModalOpen(true); } } }}
+                      className={`px-5 py-3 flex items-start gap-3 ${note ? 'hover:bg-gray-50/50 transition-colors cursor-pointer' : ''}`}
+                      {...(note ? {
+                        role: 'button',
+                        tabIndex: 0,
+                        onClick: openNote,
+                        onKeyDown: (e: ReactKeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openNote(); } },
+                      } : {})}
                     >
                       <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center shrink-0 mt-0.5">
                         {getActivityIcon(a.action_type)}
@@ -1363,6 +1365,7 @@ export default function TeamBoard() {
                             &ldquo;{String(((a.changes as Record<string, unknown>).comment as Record<string, unknown>).content)}&rdquo;
                           </p>
                         ) : null}
+                        {!note && <p className="text-xs text-gray-400 mt-0.5">No longer on the board</p>}
                       </div>
                       <div className="text-xs text-gray-400 shrink-0 text-right">
                         <p>{formatDateTime(a.created_at)}</p>

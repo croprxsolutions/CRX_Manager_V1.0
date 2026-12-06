@@ -162,9 +162,10 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: browser role moved callback_note_id';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RESET ROLE; RAISE; END IF;
-    IF SQLERRM NOT LIKE 'CALLBACK_LINK_MANAGED_BY_TEAM_BOARD%' AND SQLSTATE <> '42501' THEN
+    -- Admin claims pass customer_interactions_admin_update RLS, so only the guard trigger can refuse this.
+    IF SQLERRM NOT LIKE 'CALLBACK_LINK_MANAGED_BY_TEAM_BOARD%' THEN
       RESET ROLE;
-      RAISE EXCEPTION 'SMOKE_FAIL: browser link change expected guard or 42501, got %: %', SQLSTATE, SQLERRM;
+      RAISE EXCEPTION 'SMOKE_FAIL: browser link change expected CALLBACK_LINK_MANAGED_BY_TEAM_BOARD, got %: %', SQLSTATE, SQLERRM;
     END IF;
   END;
   RESET ROLE;

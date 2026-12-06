@@ -45,4 +45,21 @@ describe('Callback outcome form', () => {
     expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
     expect(logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ entityId: 'interaction', customerId: 'farm' }));
   });
+
+  it('closes with a warning when the task changed, and stays open for a past date', async () => {
+    rpc.mockReset();
+    toast.mockReset();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'CALLBACK_DATE_IN_PAST' } })
+      .mockResolvedValueOnce({ data: null, error: { message: 'CALLBACK_TASK_CHANGED' } });
+    const onClose = vi.fn();
+    render(<CallbackOutcomeModal task={task} userId="rep" onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'connected' } });
+    const save = screen.getByRole('button', { name: 'Save outcome' });
+    fireEvent.click(save);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Choose today or a future follow-up date.'));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(toast).toHaveBeenLastCalledWith('warning', expect.stringContaining('This task changed'));
+  });
 });

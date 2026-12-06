@@ -52,10 +52,11 @@ test('logging a callback outcome completes the task, writes history and schedule
   expect(localSql(`SELECT is_completed FROM public.team_notes WHERE id = '${noteId}';`)).toBe('t');
   expect(localSql(`SELECT count(*) || '|' || min(due_date)::text || '|' || bool_and(linked_entity_id = ${customer})
     FROM public.team_notes WHERE title = '${title}' AND id <> '${noteId}' AND NOT is_completed AND deleted_at IS NULL;`))
-    .toBe(`1|${next}|t`);
+    .toBe(`1|${next}|true`);
 
-  // After a reload the board shows the new open task, and the old one no longer offers the button.
+  // After a reload the board shows the new open task, and it offers the button for the next call.
   await page.reload();
-  await expect(page.getByRole('heading', { level: 4, name: title }).first()).toBeVisible();
+  await page.getByRole('heading', { level: 4, name: title }).first().click();
+  await expect(page.getByRole('button', { name: 'Log callback outcome' })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('callback-outcome-after-reload.png'), fullPage: true });
 });

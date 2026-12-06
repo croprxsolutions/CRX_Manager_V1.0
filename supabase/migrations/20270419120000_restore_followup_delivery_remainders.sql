@@ -11,9 +11,27 @@ SELECT pg_current_xact_id()::text AS transaction_id;
 DO $preflight$
 DECLARE
   v_fn record;
+  v_broken text;
 BEGIN
   IF (SELECT transaction_id FROM pg_temp.followup_remainders_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'FOLLOWUP_REMAINDERS_TRANSACTION_REQUIRED';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'FOLLOWUP_REMAINDERS_PREFLIGHT: apply under READ COMMITTED so the chain check sees what the lock waited for';
+  END IF;
+  -- Newest first (Mason 2026-11-22) follows remainder links. Hold remainder writers until commit, and refuse while a
+  -- live follow-up has lost its link (the old void deleted it), since the walk could not see that trip.
+  LOCK TABLE public.delivery_remainders IN SHARE ROW EXCLUSIVE MODE;
+  v_broken := (
+       SELECT string_agg(coalesce(nullif(btrim(g.delivery_number), ''), g.id::text), ', ') FROM public.deliveries g
+        WHERE g.status NOT IN ('cancelled', 'voided') AND g.deleted_at IS NULL
+          AND (g.delivery_notes LIKE 'Follow-up for %'
+               OR EXISTS (SELECT 1 FROM public.activity_feed a
+                           WHERE a.event_type = 'delivery_created' AND a.related_entity_type = 'delivery'
+                             AND a.related_entity_id = g.id AND a.description LIKE 'Follow-up delivery %'))
+          AND NOT EXISTS (SELECT 1 FROM public.delivery_remainders dr WHERE dr.followup_delivery_id = g.id));
+  IF v_broken IS NOT NULL THEN
+    RAISE EXCEPTION 'FOLLOWUP_REMAINDERS_BROKEN_CHAIN: live follow-up deliveries with no remainder link: %; reconcile them before applying', v_broken;
   END IF;
   IF to_regprocedure('public._followup_reversal_quantities(uuid,uuid,text)') IS NOT NULL THEN
     RAISE EXCEPTION 'FOLLOWUP_REMAINDERS_PREFLIGHT: unexpected reversal helper';
@@ -103,7 +121,7 @@ DECLARE
   v_result jsonb;
   v_quick_scheduled_exclusive boolean := false; v_prebooked_released integer := 0;
   v_qd_item record; v_release_qty numeric; v_actor_role text; v_paid_commissions integer := 0;
-  v_prebooked_before numeric;
+  v_prebooked_before numeric; v_newer_followups text;
 BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'authentication required'; END IF;
   IF p_performed_by IS NOT NULL AND auth.uid() IS DISTINCT FROM p_performed_by THEN RAISE EXCEPTION 'ACTOR_MISMATCH: actor mismatch'; END IF;
@@ -161,6 +179,21 @@ BEGIN
       )
   ) THEN
     RAISE EXCEPTION 'DELIVERY_HAS_RECEIVED_RETURN';
+  END IF;
+
+  -- Mason 2026-11-22 (KI-188, "cancel newest first"): a later delivery in this one's follow-up chain is still live.
+  -- Undoing this one first would strand the short items that delivery carries, so staff undo the newest trip first.
+  v_newer_followups := (WITH RECURSIVE chain(id) AS (
+          SELECT dr.followup_delivery_id FROM delivery_remainders dr
+           WHERE dr.original_delivery_id = p_delivery_id AND dr.followup_delivery_id IS NOT NULL
+          UNION
+          SELECT dr.followup_delivery_id FROM chain c JOIN delivery_remainders dr ON dr.original_delivery_id = c.id
+           WHERE dr.followup_delivery_id IS NOT NULL)
+        SELECT string_agg(DISTINCT coalesce(nullif(btrim(g.delivery_number), ''), g.id::text), ', ')
+          FROM chain c JOIN deliveries g ON g.id = c.id
+         WHERE g.id <> p_delivery_id AND g.status NOT IN ('cancelled', 'voided') AND g.deleted_at IS NULL);
+  IF v_newer_followups IS NOT NULL THEN
+    RAISE EXCEPTION 'FOLLOWUP_STILL_OPEN: cancel or void the newer follow-up delivery % first', v_newer_followups;
   END IF;
 
   PERFORM set_config('app.admin_override', 'true', true);
@@ -355,6 +388,7 @@ DECLARE
   v_existing jsonb;
   v_result jsonb;
   -- DELTA-IDEM END
+  v_newer_followups text;
 BEGIN
   -- Strict actor pattern (codex audit F1)
   v_actor := auth.uid();
@@ -444,6 +478,21 @@ BEGIN
       )
   ) THEN
     RAISE EXCEPTION 'DELIVERY_HAS_RECEIVED_RETURN';
+  END IF;
+
+  -- Mason 2026-11-22 (KI-188, "cancel newest first"): a later delivery in this one's follow-up chain is still live.
+  -- Undoing this one first would strand the short items that delivery carries, so staff undo the newest trip first.
+  v_newer_followups := (WITH RECURSIVE chain(id) AS (
+          SELECT dr.followup_delivery_id FROM delivery_remainders dr
+           WHERE dr.original_delivery_id = p_delivery_id AND dr.followup_delivery_id IS NOT NULL
+          UNION
+          SELECT dr.followup_delivery_id FROM chain c JOIN delivery_remainders dr ON dr.original_delivery_id = c.id
+           WHERE dr.followup_delivery_id IS NOT NULL)
+        SELECT string_agg(DISTINCT coalesce(nullif(btrim(g.delivery_number), ''), g.id::text), ', ')
+          FROM chain c JOIN deliveries g ON g.id = c.id
+         WHERE g.id <> p_delivery_id AND g.status NOT IN ('cancelled', 'voided') AND g.deleted_at IS NULL);
+  IF v_newer_followups IS NOT NULL THEN
+    RAISE EXCEPTION 'FOLLOWUP_STILL_OPEN: cancel or void the newer follow-up delivery % first', v_newer_followups;
   END IF;
 
   -- A void reverses the completed delivery's accounting event, so period
@@ -882,8 +931,8 @@ BEGIN
   FOR v_fn IN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
-        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '0269f8293f74951618c61b16101cb7dc', true),
-        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '90f662d7f0f03ad9def6078d52d93a9d', true),
+        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '632549e10263c5f4ed9b7b486c7ee5cd', true),
+        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '500b76b41f57ab1d74d6079e5ed98678', true),
         ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '4282f5d9ffd624ef8dec4c6667a0d0fa', true),
         ('public._followup_reversal_quantities(uuid,uuid,text)', '93ec95a5ccfadf7fc129982cce21082f', false)
     ) AS e(signature, body_md5, is_definer)

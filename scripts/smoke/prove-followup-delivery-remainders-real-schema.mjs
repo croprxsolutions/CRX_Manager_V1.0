@@ -164,9 +164,15 @@ function completedVoid({ before = false, partial = false, successorScheduled = f
     ${complete(followupId, partial ? 2 : null, tag + '-complete')}
     ${pending(order, followupId, partial ? 1 : 0, partial ? 2 : 0)}
     ${successorScheduled ? asUser(`u := (${createFollowup(followupId, tag + '-successor')}->>'delivery_id')::uuid;`) : ''}
-    ${voidDelivery(followupId, tag + '-reverse')}
-    ${expect(`(SELECT status = 'voided' FROM public.deliveries WHERE id = ${followupId})`, 'follow-up was not voided')}
-    ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`, 'void did not restore the order quantity')}
+    ${!before && successorScheduled ? `
+      ${refuse(`r3 := public.void_delivery(${followupId}, 'Prover reversal', '${ADMIN}', '${tag}-reverse');`)}
+      ${expect("t LIKE 'FOLLOWUP_STILL_OPEN%'", 'voided an older trip while a newer follow-up was live')}
+      ${expect(`(SELECT status = 'completed' FROM public.deliveries WHERE id = ${followupId})`, 'refused void changed the delivery')}
+    ` : `
+      ${voidDelivery(followupId, tag + '-reverse')}
+      ${expect(`(SELECT status = 'voided' FROM public.deliveries WHERE id = ${followupId})`, 'follow-up was not voided')}
+      ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`, 'void did not restore the order quantity')}
+    `}
     ${before ? `
       ${remainderStatus(origin, lines[0], 'fulfilled', followupId)}
       ${pending(order, null, 0, 0)}
@@ -177,7 +183,7 @@ function completedVoid({ before = false, partial = false, successorScheduled = f
         ${cancel('u', tag + '-cancel-successor')}
         ${pending(order, null, 0, 0)}
       ` : ''}
-    ` : pending(order, null, 1, 4)}
+    ` : successorScheduled ? '' : pending(order, null, 1, 4)}
     ${!before && !successorScheduled ? `
       f0 := r3::text;
       ${replacement(data, 4, tag + '-replacement')}
@@ -190,11 +196,13 @@ function completedVoid({ before = false, partial = false, successorScheduled = f
     ` : ''}
     ${!before && successorScheduled ? `
       ${items('u', 1, lines[0], 2)}
-      ${asUser(`r2 := ${createFollowup(origin, tag + '-replacement')};`)}
-      ${items(replacementId, 1, lines[0], 2)}
-      ${pending(order, null, 0, 0)}
+      ${expect(`(SELECT status = 'scheduled' FROM public.deliveries WHERE id = u)`, 'newer successor was touched')}
       ${cancel('u', tag + '-cancel-successor')}
       ${pending(order, followupId, 1, 2)}
+      ${voidDelivery(followupId, tag + '-reverse-after-successor')}
+      ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`, 'void did not restore the order quantity')}
+      ${pending(order, null, 1, 4)}
+      ${remainderStatus(origin, lines[0], 'pending')}
     ` : ''}`);
 }
 
@@ -442,6 +450,25 @@ function tinyAvailable(before = false) {
   `);
 }
 
+function cancelRemainingThenVoid() {
+  const { order, origin, lines, seed } = fixture('cancel-remaining');
+  check('Cancel Remaining then voiding the follow-up reopens only what the line owes (4, not the follow-up 6)', `
+    ${seed}
+    ${complete(origin, 4, 'cr-original')}
+    ${asUser(`r := ${createFollowup(origin, 'cr-followup')};`)}
+    ${items(followupId, 1, lines[0], 6)}
+    ${complete(followupId, 4, 'cr-complete')}
+    ${pending(order, followupId, 1, 2)}
+    ${asUser(`r2 := public.cancel_order('${order}', '${ADMIN}', 'cr-cancel-remaining');`)}
+    ${expect(`(SELECT quantity_remaining = 0 FROM public.order_items WHERE id = '${lines[0]}')`, 'Cancel Remaining left an amount owed')}
+    ${pending(order, null, 0, 0)}
+    ${voidDelivery(followupId, 'cr-void')}
+    ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`, 'void did not give back the 4 delivered')}
+    ${pending(order, null, 1, 4)}
+    ${asUser(`r2 := ${createFollowup(origin, 'cr-replacement')};`)}
+    ${items(replacementId, 1, lines[0], 4)}`);
+}
+
 function codexGuards() {
   const { order, origin, lines, seed } = fixture('codex-guards');
   const softDelete = (id, on) => `UPDATE public.deliveries SET deleted_at = ${on ? 'now()' : 'NULL'} WHERE id = ${id};`;
@@ -452,6 +479,9 @@ function codexGuards() {
     BEGIN ${softDelete(origin, true)} t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
     ${expect("t LIKE 'DELIVERY_COMPLETED_SOURCE_IMMUTABLE%'", 'a completed delivery could be soft-deleted')}
     ${asUser(`r := ${createFollowup(origin, 'guards-followup')};`)}
+    ${refuse(`r3 := public.void_delivery(${origin}, 'Prover reversal', '${ADMIN}', 'guards-void-older');`)}
+    ${expect("t LIKE 'FOLLOWUP_STILL_OPEN%'", 'voided the original trip while its follow-up was live')}
+    ${expect(`(SELECT status = 'completed' FROM public.deliveries WHERE id = ${origin})`, 'refused void changed the original')}
     ${softDelete(followupId, true)}
     ${refuse(`r3 := public.cancel_delivery(${followupId}, 'Prover cancellation', '${ADMIN}', 'guards-cancel-deleted');`)}
     ${expect("t LIKE '%not found%'", 'cancel reversed a soft-deleted follow-up')}
@@ -550,6 +580,17 @@ try {
     COMMIT;`, { allowFailure: true });
   assert.notEqual(drift.status, 0, 'preflight accepted a changed prior body');
   assert.match(drift.stderr, /FOLLOWUP_REMAINDERS_PREFLIGHT: public\._cancel_delivery_replay_impl_20261015/);
+  const lostOrder = randomUUID();
+  const brokenChain = psql(`BEGIN;
+    INSERT INTO public.orders (id, order_number, customer_id, status)
+      VALUES ('${lostOrder}', 'PROOF-FU-BROKEN-ORDER', '${CUSTOMER}', 'confirmed');
+    INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, status, scheduled_date, created_by, delivery_notes)
+      VALUES (gen_random_uuid(), 'PROOF-FU-BROKEN', '${lostOrder}', '${CUSTOMER}', 'scheduled', ${TODAY}, '${ADMIN}', 'Follow-up for PROOF-FU-LOST');
+    ${migration}
+    COMMIT;`, { allowFailure: true });
+  assert.notEqual(brokenChain.status, 0, 'preflight accepted a live follow-up with no remainder link');
+  assert.match(brokenChain.stderr, /FOLLOWUP_REMAINDERS_BROKEN_CHAIN: live follow-up deliveries with no remainder link: PROOF-FU-BROKEN/);
+  console.log('[followup] PASS preflight refuses a live follow-up that lost its remainder link');
   psql(`BEGIN;\n${migration}\nCOMMIT;`);
   assert.equal(security(), beforeSecurity, 'modified function signatures, security settings or grants');
   assert.equal(scalar(`SELECT count(*) FROM pg_proc
@@ -577,6 +618,7 @@ try {
   changedProduct();
   tinyAvailable();
   codexGuards();
+  cancelRemainingThenVoid();
   await busyOrderLine();
 
   const reverse = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'followup-delivery-remainders-reverse.sql'), 'utf8');
@@ -584,7 +626,7 @@ try {
   assert.equal(security(), beforeSecurity, 'rollback changed the prior functions’ security contracts');
   scheduledCancel(true);
   differentLine({ before: true });
-  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 17 corrected cases, 4 migration checks, 3 rollback checks)');
+  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 18 corrected cases incl. newest-first, 5 migration checks, 3 rollback checks)');
 } finally {
   removeContainer();
 }

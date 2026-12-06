@@ -8,7 +8,7 @@ The reversal and remainder update run in one transaction. The order lock seriali
 
 The isolated Docker prover uses the real schema and authenticated RPC calls. It covers the old partial-completion and successor failures, same-key cancel and void retries, zero owed, a newer reversal beside an older stale row, oldest-first allocation, multiple rows on a line, and the minimum quantity. It checks that reversing a follow-up while an ordinary load covers a sibling remainder leaves both rows pending, and that cancelling the ordinary load leaves the full amount owed in the queue. It also checks refusal when all rows are unavailable, an order line is locked by another session, or a load would exceed the amount ordered. The rollback re-emits the three prior definitions and drops the private helper. Already recorded delivery and remainder changes stay recorded.
 
-Follow-up issue. Voiding an ordinary delivery still deletes its child remainder rows, including rows linked to a live follow-up. That legacy path can lose the successor's queue link.
+Resolved 2026-12-06 by the newest-first decision below: voiding a delivery with a live follow-up is refused, so its link is never deleted.
 
 Follow-up issue. When all rows are stale, scheduling raises `NO_PENDING_REMAINDERS` and the attempted cleanup rolls back, leaving the rows pending. Map this error to a clear message or return a successful “nothing to schedule” result that commits the cleanup. PR #2537 owns `src/lib/errorSanitizer.ts`.
 
@@ -21,3 +21,9 @@ Facts read on `origin/staging` 3300bfafa. The three re-emitted bodies were last 
 - **Stock restore row count (fixed).** Completion always takes stock from the `Main Warehouse` row (creating it if missing), so that is the right row. Cancel and void now refuse with `INVENTORY_ROW_MISSING` if the row has gone, rolling back the whole reversal instead of writing a ledger entry with no stock change. Cancel's receipt now counts the lines whose reservation it restored (`prebooked_reincremented`), which was always zero.
 
 Proof case added: "When a scheduled follow-up is soft-deleted, cancel refuses and changes nothing, and a completed delivery cannot be soft-deleted at all; when the Main Warehouse row is gone, void refuses and leaves the delivery completed, the order owed nothing, no ledger row and no queue row" (prover `codexGuards`).
+
+## Decision: newest first (Mason, 2026-11-22; reconfirmed 2026-12-06)
+
+Cancel and void refuse with `FOLLOWUP_STILL_OPEN`, naming the newer trip, while any later delivery in this one's follow-up chain (walked through every level of `delivery_remainders` links) is still live: not cancelled, voided or soft-deleted. Staff undo the newest trip first, and each undo then returns its owed quantity to the queue. The check runs after the order lock, which every follow-up scheduler and reversal on that order also takes, so a new follow-up cannot appear between the check and the reversal. This also closes the earlier follow-up issue where voiding an ordinary delivery deleted the link to a live follow-up: that void is now refused.
+
+Proof cases: "When the original trip is voided while its follow-up is scheduled, then the void is refused and nothing changes"; "When a follow-up with a scheduled successor is voided, then it is refused; once the successor is cancelled, the void succeeds and the queue holds exactly what is owed" (prover `codexGuards`, `completedVoid` scheduled-successor).

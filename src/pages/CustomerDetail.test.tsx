@@ -1845,3 +1845,47 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
     expect(within(card).queryByRole('button', { name: 'Save discount' })).not.toBeInTheDocument();
   });
 });
+
+describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
+  const eastFarm = { id: 'addr-1', customer_id: 'customer-1', label: 'East Farm', address_line: '1 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
+  const westFarm = { id: 'addr-2', customer_id: 'customer-1', label: 'West Farm', address_line: '2 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
+
+  function setup(addressesAfterSave: unknown[]) {
+    vi.clearAllMocks();
+    customerIdempotencyState.reset();
+    let addressReads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return customerQuery(() => original);
+      if (table === 'customer_addresses') {
+        addressReads += 1;
+        return query({ data: addressReads === 1 ? [eastFarm, westFarm] : addressesAfterSave, error: null });
+      }
+      return query({ data: [], error: null });
+    });
+    mockRpc.mockResolvedValue({ data: { customer_id: 'customer-1', row_version: 5 }, error: null });
+  }
+
+  it('says the address was kept instead of a bare "Customer updated"', async () => {
+    setup([eastFarm, westFarm]);
+    renderDetail();
+    await screen.findByDisplayValue('East Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning',
+      'Customer updated, but the address "East Farm" was kept because a delivery uses it. Change the delivery\'s address first to remove it.'));
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'Customer updated');
+    expect(await screen.findByDisplayValue('East Farm')).toBeInTheDocument();
+  });
+
+  it('still says "Customer updated" when the removed address is really gone', async () => {
+    setup([westFarm]);
+    renderDetail();
+    await screen.findByDisplayValue('East Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Customer updated'));
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('was kept'));
+  });
+});

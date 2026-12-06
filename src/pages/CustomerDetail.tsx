@@ -361,7 +361,7 @@ export default function CustomerDetail() {
     const loadedAddresses = (data || []) as Partial<CustomerAddress>[];
     loadedAddressesRef.current = loadedAddresses;
     setAddresses(loadedAddresses);
-    return true;
+    return loadedAddresses;
   }, [id, toast]);
 
   const fetchCustomerSnapshot = useCallback(async (requireStableRowVersion = false): Promise<boolean> => {
@@ -1165,6 +1165,10 @@ export default function CustomerDetail() {
         default_application_service_id: customer.default_application_service_id || null,
       };
 
+      // Saved addresses taken off the form in this save. The server keeps any a delivery still uses (#3099).
+      const removedAddresses = (loadedAddressesRef.current || [])
+        .filter((saved) => saved.id && !addresses.some((addr) => addr.id === saved.id));
+
       const addressesPayload = addresses.map((addr) => ({
         id: addr.id || undefined,
         label: addr.label,
@@ -1275,8 +1279,20 @@ export default function CustomerDetail() {
           skipUnsavedPromptRef.current = true;
           navigate(`/customers/${result.customer_id}`, { replace: true });
         } else {
-          if (rowVersionResult.kind !== 'recovery') toast('success', 'Customer updated');
-          fetchAddresses();
+          if (removedAddresses.length === 0) {
+            if (rowVersionResult.kind !== 'recovery') toast('success', 'Customer updated');
+            fetchAddresses();
+          } else {
+            // Say plainly when a removed address came back, instead of a bare "Customer updated".
+            const reread = await fetchAddresses();
+            const kept = reread ? removedAddresses.filter((gone) => reread.some((addr) => addr.id === gone.id)) : [];
+            if (kept.length > 0) {
+              const names = kept.map((addr) => `"${addr.label?.trim() || addr.address_line?.trim() || 'Unnamed address'}"`).join(', ');
+              toast('warning', `Customer updated, but ${kept.length === 1 ? `the address ${names} was` : `the addresses ${names} were`} kept because a delivery uses ${kept.length === 1 ? 'it' : 'them'}. Change the delivery's address first to remove ${kept.length === 1 ? 'it' : 'them'}.`);
+            } else if (rowVersionResult.kind !== 'recovery') {
+              toast('success', 'Customer updated');
+            }
+          }
         }
       }
     } catch (err: unknown) {
@@ -1928,7 +1944,7 @@ export default function CustomerDetail() {
                   <div key={addr.id || idx} className="p-4 border border-gray-100 rounded-lg space-y-3">
                     <div className="flex justify-between items-center">
                       <span className="text-sm font-medium text-secondary">Address {idx + 1}</span>
-                      <button onClick={() => setAddresses((a) => a.filter((_, i) => i !== idx))} className="text-gray-400 hover:text-red-500">
+                      <button type="button" aria-label={`Remove address ${idx + 1}`} onClick={() => setAddresses((a) => a.filter((_, i) => i !== idx))} className="text-gray-400 hover:text-red-500">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>

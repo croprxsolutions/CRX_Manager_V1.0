@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270417170000_field_application_services (slice 2.3).
+ * Disposable real-schema proof for 20270419110000_field_application_services (slice 2.3).
  * Builds the schema from the checked-in baseline plus every earlier migration (no remote
  * database), seeds fixtures, runs every case BEFORE the candidate (each rule must fail there), applies
  * the candidate, and runs every case again (each must pass). Set F23_REUSE=1 with
@@ -14,7 +14,7 @@ import {
   asUser, attempt, buildContainer, docker, id, NAME, psql, refuse, removeContainer, ROOT, scalar, seedUsers, signIn, USERS,
 } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270417170000_field_application_services.sql';
+const CANDIDATE = '20270419110000_field_application_services.sql';
 const REUSE = process.env.F23_REUSE === '1';
 const SQL = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 
@@ -436,7 +436,7 @@ try {
     assert.equal(shape, 'none public.ecr.aws/supabase/postgres:17.6.1.143', `F23_REUSE refuses ${NAME}: not a disposable proof container (${shape})`);
     restoreOrSnapshot();
   }
-  assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270417170000_field_application_services';"), '0',
+  assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270419110000_field_application_services';"), '0',
     'the candidate must not be applied yet');
   psql('DROP SCHEMA IF EXISTS f23 CASCADE;');
   seedFixtures();

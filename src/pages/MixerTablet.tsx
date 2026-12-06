@@ -187,9 +187,9 @@ export default function MixerTablet() {
       {loadFailed && !choices && <LoadFailedState onRetry={() => void refresh()} />}
       {choices && view.kind === 'list' && (
         <>
-          <MixerJobList jobs={jobs} selected={selected} onToggle={toggle} onOpenLoad={(id) => void openLoad(id)} onListLoads={(job) => void listLoads(job)} busy={saving} />
+          <MixerJobList jobs={jobs} selected={selected} onToggle={toggle} onOpenLoad={(id) => void openLoad(id)} onListLoads={(job) => void listLoads(job)} busy={saving || loading} />
           {jobs.length > 0 && (
-            <PinnedAction onClick={() => void startMix()} disabled={selected.size === 0} loading={saving}>{mixLabel(selected.size)}</PinnedAction>
+            <PinnedAction onClick={() => void startMix()} disabled={selected.size === 0 || loading} loading={saving}>{mixLabel(selected.size)}</PinnedAction>
           )}
         </>
       )}

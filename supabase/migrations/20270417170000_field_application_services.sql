@@ -1,4 +1,4 @@
--- 20270416110000: field application slice 2.3, application services.
+-- 20270417170000: field application slice 2.3, application services.
 -- Plan: docs/plans/field-application/BUILD-PLAN.md (Application services row), SPEC.md stage 1.8,
 -- CONTRACT-field-billing.md B15, SCENARIOS.md S32-S34.
 -- WHAT:
@@ -55,7 +55,7 @@ ALTER TABLE public.application_services
 CREATE INDEX application_services_outside_vendor_idx
   ON public.application_services (outside_vendor_id) WHERE outside_vendor_id IS NOT NULL;
 COMMENT ON COLUMN public.application_services.bills_customer IS
-  'Whether CRX bills the customer for this service. Copied onto a job when the service is picked (20270416110000).';
+  'Whether CRX bills the customer for this service. Copied onto a job when the service is picked (20270417170000).';
 COMMENT ON COLUMN public.application_services.outside_vendor_id IS
   'The outside company (an existing vendor) that does the work for a custom applicator service. Copied onto a job when picked.';
 
@@ -358,9 +358,11 @@ $function$;
 ALTER FUNCTION public._field_report_office_caller() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._field_report_office_caller() FROM PUBLIC, anon, authenticated, service_role;
 
--- Season acres (S34): one row per work-entry field with sprayed acres, on the season's jobs that are
--- neither deleted nor cancelled, optionally one service. billed_by_crx is the job's copied flag.
--- No price or cost column.
+-- Season acres (S34): one row per work-entry field with sprayed acres (plus 2.2 note-only passes, no field and
+-- no acres), on the season's jobs that are neither deleted nor cancelled, optionally one service. Passes the
+-- office removed in review are left out. The date is the pass's spray day when set. products lists what was in
+-- the tank for that pass, from its load segments (2.2); a pass with no segments lists none. billed_by_crx is the
+-- job's copied flag. No price or cost column.
 CREATE OR REPLACE FUNCTION public.get_field_season_acres_report(
   p_season integer,
   p_application_service_id uuid DEFAULT NULL
@@ -379,9 +381,10 @@ BEGIN
   IF p_season IS NULL THEN RAISE EXCEPTION 'SEASON_REQUIRED'; END IF;
 
   WITH entry AS (
-    SELECT jar.id AS record_id, jarf.id AS record_field_id, jar.application_date,
+    SELECT jar.id AS record_id, jarf.id AS record_field_id, COALESCE(jar.spray_date, jar.application_date) AS application_date,
            j.id AS job_id, j.job_number, j.customer_id AS grower_id, c.farm_name AS grower_name,
-           jarf.field_id, f.field_name, jarf.applied_acres AS acres,
+           jarf.field_id, f.field_name, jarf.extra_field_note AS note, jarf.applied_acres AS acres,
+           public._field_work_pass_products(jar.id) AS products,
            j.application_service_id, s.name AS application_service_name,
            j.application_service_vendor_id AS outside_vendor_id, vn.name AS outside_vendor_name,
            COALESCE(j.application_service_bills_customer, false) AS billed_by_crx  -- no service: no application fee
@@ -395,7 +398,8 @@ BEGIN
      -- a legacy job with no stored season counts in the season of its date (the season calendar's rule)
      WHERE COALESCE(j.season, public.compute_season(COALESCE(j.job_date, j.created_at::date))) = p_season AND j.deleted_at IS NULL AND j.status <> 'cancelled'
        AND (p_application_service_id IS NULL OR j.application_service_id = p_application_service_id)
-       AND jarf.applied_acres > 0
+       AND jar.review_decision IS DISTINCT FROM 'removed'
+       AND (jarf.applied_acres > 0 OR jarf.field_id IS NULL)
   )
   SELECT jsonb_build_object(
     'season', p_season,
@@ -421,7 +425,8 @@ GRANT EXECUTE ON FUNCTION public.get_field_season_acres_report(integer, uuid) TO
 -- Blend report (S34): one row per load, product, unit and source from each load's current mix
 -- (carried-in rows are counted on the load they were mixed in), for loads confirmed in the Central
 -- date range that carried at least one job of the season. A shared load lists all its jobs and
--- growers in one row, so its amount is never repeated.
+-- growers in one row, so its amount is never repeated. work lists the passes that sprayed from the load (2.2
+-- segments; review-removed passes and cancelled or deleted jobs left out), so a load with no work shows [].
 CREATE OR REPLACE FUNCTION public.get_field_blend_report(
   p_season integer,
   p_from date DEFAULT NULL,
@@ -475,6 +480,17 @@ BEGIN
                    FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
                    JOIN public.customers c ON c.id = j.customer_id
                   WHERE lj.load_id = ln.load_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'),
+        'work', COALESCE((SELECT jsonb_agg(jsonb_build_object('record_id', r.id, 'job_id', j.id, 'job_number', j.job_number,
+                    'spray_date', COALESCE(r.spray_date, r.application_date), 'field_id', rf.field_id,
+                    'field_name', f.field_name, 'acres', sg.applied_acres)
+                    ORDER BY COALESCE(r.spray_date, r.application_date), j.job_number, f.field_name, sg.id)
+                   FROM public.job_applied_record_segments sg
+                   JOIN public.job_applied_record_fields rf ON rf.id = sg.record_field_id
+                   JOIN public.job_applied_records r ON r.id = rf.application_record_id
+                   JOIN public.jobs j ON j.id = r.job_id
+                   LEFT JOIN public.fields f ON f.id = rf.field_id
+                  WHERE sg.load_id = ln.load_id AND r.review_decision IS DISTINCT FROM 'removed'
+                    AND j.deleted_at IS NULL AND j.status <> 'cancelled'), '[]'::jsonb),
         'product_id', ln.product_id, 'product_name', ln.product_name, 'amount', ln.amount, 'unit', ln.unit,
         'sourced_from', ln.sourced_from, 'source_vendor_id', ln.source_vendor_id,
         'customer_supplied', ln.customer_supplied)

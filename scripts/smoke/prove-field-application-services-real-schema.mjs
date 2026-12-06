@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270416110000_field_application_services (slice 2.3).
+ * Disposable real-schema proof for 20270417170000_field_application_services (slice 2.3).
  * Builds the schema from the checked-in baseline plus every earlier migration (no network, no remote
  * database), seeds fixtures, runs every case BEFORE the candidate (each rule must fail there), applies
  * the candidate, and runs every case again (each must pass). Set F23_REUSE=1 with
@@ -13,7 +13,7 @@ import {
   asUser, attempt, buildContainer, docker, id, NAME, psql, refuse, removeContainer, ROOT, scalar, seedUsers, signIn, USERS,
 } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270416110000_field_application_services.sql';
+const CANDIDATE = '20270417170000_field_application_services.sql';
 const REUSE = process.env.F23_REUSE === '1';
 const SQL = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 
@@ -24,6 +24,8 @@ const X = {
   fieldA: u('cb'), fieldB: u('cc'), jobOld: u('d1'), jobCancelled: u('d2'), jobShared: u('d3'),
   rec1: u('e1'), rec2: u('e2'), load1: u('f1'), load2: u('f2'), rev1: u('f3'), rev2: u('f4'),
   jobLegacy: u('d4'), rec3: u('e3'), load3: u('f5'), rev3: u('f6'),
+  fieldC: u('cd'), jobBatch: u('d5'), rec4: u('e4'), rec5: u('e5'), rec6: u('e6'),
+  rf4: u('e7'), rf5: u('e8'), rf6: u('e9'), load4: u('f7'), rev4: u('f8'),
 };
 const PRODUCT_X = `'${u('b1')}'::uuid`;
 const PRODUCT_Z = `'${u('b2')}'::uuid`;
@@ -101,6 +103,33 @@ function seedFixtures() {
   // Older jobs can carry no season; the save path always stamps one, so clear it with triggers off.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
     UPDATE public.jobs SET season = NULL WHERE id = '${X.jobLegacy}'; COMMIT;`);
+  // 2.2 batch-path passes on their own load (triggers off; 2.2's own proof covers its pass writers): a kept pass
+  // sprayed on 04-15 but dated 04-01, a pass the office removed in review, and a note-only pass with no field.
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+  INSERT INTO public.fields (id, customer_id, field_name) VALUES ('${X.fieldC}', '${X.grower2}', '[F23] Field C');
+  INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status, stock_path, carrier_rate_gpa) VALUES
+    ('${X.jobBatch}', 'F23-1005', '${X.grower2}', '2027-04-01', 2027, 'in_progress', 'batch', 20);
+  INSERT INTO public.field_loads (id, vehicle_id, mixed_by_name, confirmed_by, confirmed_at, finished_gallons,
+      water_gallons, carried_in_gallons, confirmation_fingerprint) VALUES
+    ('${X.load4}', '${X.rig1}', 'Mixer', '${USERS.admin}', '2027-04-15 15:00+00', 3480, 3412, 0, 'f23-4');
+  INSERT INTO public.field_load_revisions (id, load_id, revision_number, kind, performed_by) VALUES
+    ('${X.rev4}', '${X.load4}', 1, 'confirm', '${USERS.admin}');
+  UPDATE public.field_loads SET current_revision_id = '${X.rev4}' WHERE id = '${X.load4}';
+  INSERT INTO public.field_load_jobs (load_id, job_id) VALUES ('${X.load4}', '${X.jobBatch}');
+  INSERT INTO public.field_load_inputs (load_id, revision_id, product_id, product_name, input_amount, input_unit,
+      stock_amount, source_customer_supplied, source_vendor_id, source_vendor_name, is_carried_in) VALUES
+    ('${X.load4}', '${X.rev4}', ${PRODUCT_X}, 'X', 58, 'gal', 58, false, NULL, NULL, false);
+  INSERT INTO public.job_applied_records (id, job_id, application_date, spray_date, start_at, carrier_rate_gpa, applied_acres,
+      review_decision, review_by, review_at) VALUES
+    ('${X.rec4}', '${X.jobBatch}', '2027-04-01', '2027-04-15', '2027-04-15 14:00+00', 20, 49, NULL, NULL, NULL),
+    ('${X.rec5}', '${X.jobBatch}', '2027-04-15', '2027-04-15', '2027-04-15 16:00+00', 20, 12, 'removed', '${USERS.admin}', now()),
+    ('${X.rec6}', '${X.jobBatch}', '2027-04-16', '2027-04-16', '2027-04-16 14:00+00', 20, 0, NULL, NULL, NULL);
+  INSERT INTO public.job_applied_record_fields (id, application_record_id, field_id, applied_acres, extra_field_note) VALUES
+    ('${X.rf4}', '${X.rec4}', '${X.fieldC}', 49, NULL), ('${X.rf5}', '${X.rec5}', '${X.fieldC}', 12, NULL),
+    ('${X.rf6}', '${X.rec6}', NULL, 0, 'Ditch by the road');
+  INSERT INTO public.job_applied_record_segments (record_field_id, load_id, sprayed_revision_id, applied_acres) VALUES
+    ('${X.rf4}', '${X.load4}', '${X.rev4}', 49), ('${X.rf5}', '${X.load4}', '${X.rev4}', 12);
+  COMMIT;`);
 }
 
 const save = (args) => `r := public.admin_save_application_service(${args});`;
@@ -282,6 +311,24 @@ const CASES = [
     SELECT string_agg(j->>'job_id', ',') INTO v FROM jsonb_array_elements(r->'rows') e, jsonb_array_elements(e->'jobs') j
      WHERE e->>'load_id' = '${X.load3}';
     ${expect(`v = '${X.jobLegacy}'`, 'v')}` },
+  { name: 'R20 season acres from 2.2 passes: spray day, tank products, note-only kept, review-removed left out', uid: USERS.rep, body: `
+    ${asUser('r := public.get_field_season_acres_report(2027);')}
+    SELECT string_agg(coalesce(e->>'field_name', '-') || '|' || (e->>'application_date') || '|' || (e->>'acres') || '|' || coalesce(e->>'note', '-'),
+      ',' ORDER BY e->>'application_date') INTO v FROM jsonb_array_elements(r->'rows') e WHERE e->>'job_id' = '${X.jobBatch}';
+    ${expect("v = '[F23] Field C|2027-04-15|49|-,-|2027-04-16|0|Ditch by the road'", 'v')}
+    -- 58 gal in a 3480 gal tank at 20 gal/ac covers 174 ac, so 49 ac carried 16.33 gal of X.
+    SELECT (p->>'product_id') || '|' || round((p->>'quantity')::numeric, 2) INTO v FROM jsonb_array_elements(r->'rows') e,
+      jsonb_array_elements(e->'products') p WHERE e->>'record_id' = '${X.rec4}';
+    ${expect(`v = '${u('b1')}|16.33'`, 'v')}
+    SELECT e->>'acres' INTO v FROM jsonb_array_elements(r->'totals_by_grower') e WHERE e->>'grower_id' = '${X.grower2}';
+    ${expect("v = '56'", 'v')}` },
+  { name: 'R21 blend report lists the linked work of each load; a load with none shows an empty list', uid: USERS.admin, body: `
+    ${asUser("r := public.get_field_blend_report(2027, '2027-04-01', '2027-04-30');")}
+    SELECT string_agg(DISTINCT (w->>'record_id') || '|' || (w->>'spray_date') || '|' || (w->>'acres') || '|' || (w->>'field_name'), ',') INTO v
+      FROM jsonb_array_elements(r->'rows') e, jsonb_array_elements(e->'work') w WHERE e->>'load_id' = '${X.load4}';
+    ${expect(`v = '${X.rec4}|2027-04-15|49|[F23] Field C'`, 'v')}
+    SELECT count(*) INTO n FROM jsonb_array_elements(r->'rows') e WHERE e->>'load_id' = '${X.load1}' AND e->'work' = '[]'::jsonb;
+    ${expect('n = 2', 'n')}` },
   { name: 'R18 billing settings are part of the edit retry key', uid: USERS.admin, body: `
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}
@@ -330,7 +377,7 @@ try {
     assert.equal(shape, 'none public.ecr.aws/supabase/postgres:17.6.1.143', `F23_REUSE refuses ${NAME}: not a disposable proof container (${shape})`);
     restoreOrSnapshot();
   }
-  assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270416110000_field_application_services';"), '0',
+  assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270417170000_field_application_services';"), '0',
     'the candidate must not be applied yet');
   psql('DROP SCHEMA IF EXISTS f23 CASCADE;');
   seedFixtures();

@@ -16,6 +16,11 @@ describe('CrewCustomerContact', () => {
     expect(screen.getByText(/12 County Rd 4/)).toBeTruthy();
   });
 
+  it('keeps an extension out of the dialed number', () => {
+    render(<CrewCustomerContact customer={{ phone: '+1 (555) 123-4567 ext. 89' }} />);
+    expect(screen.getByRole('link').getAttribute('href')).toBe('tel:+15551234567,89');
+  });
+
   it('leaves blank fields out and never prints null', () => {
     const { container } = render(<CrewCustomerContact customer={{ contact_name: '  ', phone: null, shipping_address: 'Farm Lane' }} />);
     expect(container.textContent).toContain('Farm Lane');

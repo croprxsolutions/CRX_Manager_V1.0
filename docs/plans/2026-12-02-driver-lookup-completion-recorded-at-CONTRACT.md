@@ -177,8 +177,12 @@ Q1. Should this fix leave the screens exactly as they are? Effect: a back-dated 
 
 ## Implementation and proof notes (2026-12-02)
 
-- The reserved migration is `20270418130000_driver_lookup_completion_recorded_at.sql`. The code follows the reviewed lookup and stamp design. The release captain owns the smoke registration and generated database types. See the [migration record](../reference/migrations.d/20270418130000_driver_lookup_completion_recorded_at.md).
+- The reserved migration is `20270418130000_driver_lookup_completion_recorded_at.sql`. The code follows the reviewed lookup and stamp design. This PR (2026-12-06 rebuild) adds the generated `deliveries` types and the smoke registration. See the [migration record](../reference/migrations.d/20270418130000_driver_lookup_completion_recorded_at.md).
 - The current offline processor supplies a date without evidence, and the evidence guard requires evidence for any fresh completion. P2 uses the real offline calls to check `needs_review`, refusal on retry, and zero completion effects. A successful fresh offline completion requires a separate writer change.
 - The existing evidence trigger refuses direct admin writes into completed status, including inserts. P5 asserts these refusals. The scratch-table check exercises the stamp trigger's completed-insert branch with the real trigger function.
 - P12 runs existing undo, void replay, and completion notice chains on the final schema and exercises current driver and Fix Delivery guarantees there. Earlier migration pins run at their own replay checkpoints.
 - Claude owns the Docker run, browser P13, and comparison of live trigger definitions, enablement, and policy hashes. The Docker prover compares the disposable database catalog before and after applying this migration.
+
+## Settled for Luna
+
+- Luna 2026-12-06 MED (prover `pageFor` six-day window excludes ten-day-old fixtures): refuted. `get_deliveries_keyset_page(p_today, p_week_start, ...)` uses those two dates only for summary counts; the date filter is `p_date_from`/`p_date_to`, left NULL, so the fixtures are returned. The Docker prover run passes `pageFor`.

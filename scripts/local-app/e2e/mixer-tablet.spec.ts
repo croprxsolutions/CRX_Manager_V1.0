@@ -240,6 +240,32 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.goto('/mixer');
   await expect(page.getByText(`${job1} · Invented Mixer Farm ${tag}`)).toBeVisible({ timeout: 20_000 });
   await shot(page, info, '10-landscape-job-list');
+
+  // 8. Codex App P2: a correction of a load that already holds a substitute can put the planned product back, and its
+  //    planned source (Customer) returns. The office first saves the adjuvant line swapped for the herbicide.
+  const correctionRow = async (amount: string) => {
+    const index = await page.getByLabel('Tank amount').evaluateAll((els, want) => els.findIndex((e) => (e as HTMLInputElement).value === want), amount);
+    expect(index).toBeGreaterThanOrEqual(0);
+    return page.getByRole('listitem').filter({ has: page.getByLabel('Tank amount') }).nth(index);
+  };
+  const swapTo = async (row: Awaited<ReturnType<typeof correctionRow>>, product: string) => {
+    await row.getByRole('combobox', { name: 'Product' }).fill(product);
+    await page.getByRole('option', { name: product }).click();
+  };
+  await page.getByRole('listitem').filter({ hasText: `${job1} · ` }).getByRole('button', { name: 'Latest load' }).click();
+  await page.getByRole('button', { name: 'Correct load' }).click();
+  await swapTo(await correctionRow('4'), `Invented Herbicide ${tag}`);
+  await page.getByLabel('Reason for the correction').fill('Adjuvant had not arrived');
+  await page.getByRole('button', { name: 'Save correction' }).click();
+  await expect(page.getByText('Load corrected. Stock was adjusted to match.')).toBeVisible({ timeout: 20_000 });
+  const recipeRead = page.waitForResponse((r) => r.url().includes('/rest/v1/job_chemicals_crew'));
+  await page.getByRole('button', { name: 'Correct load' }).click();
+  await recipeRead;
+  const substituteRow = await correctionRow('4');
+  await expect(substituteRow.getByText('Source: (customer)')).toHaveCount(0);
+  await swapTo(substituteRow, `Invented Adjuvant ${tag}`);
+  await expect(substituteRow.getByText('Source: (customer)')).toBeVisible();
+  await shot(page, info, '11-correction-restores-planned-product');
 });
 
 /** Types a tank amount into the product row whose plan hint contains `hint` (rows keep the last load's order). */

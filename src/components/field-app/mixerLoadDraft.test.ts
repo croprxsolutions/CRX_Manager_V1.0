@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeProduct, draftFromInputs, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest } from './mixerLoadDraft';
+import { changeProduct, draftFromInputs, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
 import { mixerErrorMessage, type MixInput, type MixableJob, type RecipeLine } from './mixerTabletApi';
 
 const warehouses = [{ id: 'w-main', name: 'Main Warehouse' }, { id: 'w-east', name: 'East Shed' }];
@@ -69,6 +69,13 @@ describe('draftFromInputs', () => {
     expect(toRequest([row])[0]).toEqual({
       product_id: 'p-1', amount: 3, unit: 'gal', warehouse_id: 'w-main', job_id: 'job-1', substitute_for: 'line-1', rate_per_acre: 1, rate_unit: 'pt/ac',
     });
+  });
+
+  it('a corrected substitute picked back to the planned product restores its line and source (Codex App P2)', () => {
+    const [row] = draftFromInputs([input({ product_id: 'p-2', substitute_for: 'line-1', originating_job_chemical_id: 'line-1' })], warehouses);
+    const restored = changeProduct(withPlannedProduct(row, [line({ customer_supplied: true })]), { id: 'p-1', name: 'Herbicide' });
+    expect(restored).toMatchObject({ product_id: 'p-1', job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
+    expect(changeProduct(row, { id: 'p-1', name: 'Herbicide' })).toMatchObject({ substitute_for: 'line-1', job_chemical_id: null });
   });
 });
 

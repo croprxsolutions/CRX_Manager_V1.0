@@ -142,7 +142,7 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
  * A substitute carried over from the last tank remembers its planned line's own product and source, so picking the
  * planned product again (say the customer's product has arrived) restores the line, not a CRX substitute (Sol r3 HIGH 3).
  */
-function withPlannedProduct(row: DraftInput, lines: RecipeLine[]): DraftInput {
+export function withPlannedProduct(row: DraftInput, lines: RecipeLine[]): DraftInput {
   const line = row.substitute_for ? lines.find((l) => l.id === row.substitute_for) : undefined;
   return line ? { ...row, planned_product_id: line.product_id, planned_source_label: line.customer_supplied ? '(customer)' : line.source_label } : row;
 }

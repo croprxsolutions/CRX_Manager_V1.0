@@ -5,8 +5,8 @@ import Button from '../ui/Button';
 import SectionCard from '../ui/SectionCard';
 import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
-import { LEFTOVER_LABELS, currentInputs, draftFromInputs, draftProblems, leftoverGallons, leftoverProblem, toRequest, type DraftInput } from './mixerLoadDraft';
-import type { Choice, FieldLoad, LeftoverDisposition, LoadInputRequest } from './mixerTabletApi';
+import { LEFTOVER_LABELS, currentInputs, draftFromInputs, draftProblems, leftoverGallons, leftoverProblem, toRequest, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
+import { loadRecipe, type Choice, type FieldLoad, type LeftoverDisposition, type LoadInputRequest } from './mixerTabletApi';
 
 interface MixerLoadViewProps {
   load: FieldLoad;
@@ -52,6 +52,11 @@ export default function MixerLoadView({ load, products, warehouses, saving, onBa
     setReason('');
     setTried(null);
     setCorrecting(true);
+    // A substitute's own line is not in the saved input; the plan names it, so picking the planned product again
+    // restores the line and its source (Codex App P2). A plan this login cannot read leaves the rows as they are.
+    loadRecipe(load.jobs.map((job) => job.job_id))
+      .then((lines) => setRows((current) => current.map((row) => withPlannedProduct(row, lines))))
+      .catch(() => undefined);
   }
 
   return (

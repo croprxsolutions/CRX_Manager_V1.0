@@ -3,6 +3,7 @@
 // shortcut: these RPCs are not in the generated Database types yet (types come from staging later); upgrade to
 // typed rpc calls once src/types/supabase.ts is regenerated from staging.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
+import { fetchAllRows } from '../../lib/pagedRead';
 
 export type LeftoverDisposition = 'ran_dry' | 'carried' | 'to_tote' | 'none';
 
@@ -149,7 +150,10 @@ async function loadProductNames(ids: string[]): Promise<Map<string, string>> {
 }
 
 export async function loadProducts(): Promise<Choice[]> {
-  const { data, error } = await supabase.from('products').select('id, product_name').eq('is_active', true).order('product_name');
+  // Read whole, page by page: one request stops silently at the server's row cap (Codex App P2).
+  const { data, error } = await fetchAllRows((from, to) => supabase
+    .from('products').select('id, product_name', { count: 'exact' }).eq('is_active', true)
+    .order('product_name').order('id').range(from, to));
   if (error) throw error;
   return (data ?? []).map((row) => ({ id: row.id, name: row.product_name }));
 }

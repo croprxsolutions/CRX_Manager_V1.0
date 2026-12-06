@@ -120,9 +120,6 @@ import { withMapReadDeadline } from '../lib/mapReadDeadline';
 import SavedCopyBanner from '../components/route/SavedCopyBanner';
 import CrewCustomerContact, { type CrewCustomerContactInfo } from '../components/jobs/CrewCustomerContact';
 
-// The customer embed on a job: contact name, phone, shipping address (every column exists on customers_crew).
-const CUSTOMER_CONTACT_EMBED = (table: 'customers' | 'customers_crew') => `customer:${table}(contact_name, phone, shipping_address)`;
-
 // The Supabase Data API caps a single response at ~1000 rows; page get_dispatched_list
 // via .range() until a short page ends the scan (same pattern as the DispatchBoard's
 // Dispatched List — an applicator with many dispatched locations must not be truncated).
@@ -596,8 +593,8 @@ export default function FieldView() {
       // captured HERE (while online) so a later offline Complete has a value to send.
       // The customer embed carries who to call and where the farm ships to (crew read it through customers_crew).
       const jobQuery = office
-        ? supabase.from('jobs').select(`job_date, updated_at, ${CUSTOMER_CONTACT_EMBED('customers')}`)
-        : supabase.from('jobs_crew').select(`job_date, updated_at, ${CUSTOMER_CONTACT_EMBED('customers_crew')}`);
+        ? supabase.from('jobs').select('job_date, updated_at, customer:customers(contact_name, phone, shipping_address)')
+        : supabase.from('jobs_crew').select('job_date, updated_at, customer:customers_crew(contact_name, phone, shipping_address)');
       const jobRes = await jobQuery
         .eq('id', card.job_id)
         .maybeSingle();

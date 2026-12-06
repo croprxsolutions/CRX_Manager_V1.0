@@ -208,7 +208,7 @@ BEGIN
         AND NOT public._field_work_my_dispatch(p_job_id,jf.field_id,true)) THEN
     RAISE EXCEPTION 'FIELD_WORK_FIELD_SCOPE: This field is not assigned to you on this job.';
   END IF;
-  -- 20270417150000: this transaction's updated_at will be its start time, so a closure that committed on this field after
+  -- 20270418020000: this transaction's updated_at will be its start time, so a closure that committed on this field after
   -- that start (while this waited on the job lock) would sort after the change and look like it settled this report.
   -- Refuse once; the retry starts after the closure and sorts after it.
   IF EXISTS(SELECT 1 FROM public.field_job_acre_closures c WHERE c.job_id=p_job_id
@@ -489,7 +489,7 @@ BEGIN
   SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
   IF v_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before reviewing.'; END IF;
   IF p_decision IN ('kept','clear') THEN
-    -- 20270417150000: this transaction's updated_at will be its start time, so a closure that committed on this field after
+    -- 20270418020000: this transaction's updated_at will be its start time, so a closure that committed on this field after
     -- that start (while this waited on the job lock) would sort after the change and look like it settled this report.
     -- Refuse once; the retry starts after the closure and sorts after it.
     IF EXISTS(SELECT 1 FROM public.field_job_acre_closures c WHERE c.job_id=v_job_id
@@ -572,7 +572,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.job_applied_record_fields WHERE application_record_id=p_record_id AND field_id IS NOT NULL) THEN
     RAISE EXCEPTION 'FIELD_PASS_ALREADY_LINKED: This pass already names a field.';
   END IF;
-  -- 20270417150000: this transaction's updated_at will be its start time, so a closure that committed on this field after
+  -- 20270418020000: this transaction's updated_at will be its start time, so a closure that committed on this field after
   -- that start (while this waited on the job lock) would sort after the change and look like it settled this report.
   -- Refuse once; the retry starts after the closure and sorts after it.
   IF EXISTS(SELECT 1 FROM public.field_job_acre_closures c WHERE c.job_id=v_job_id
@@ -607,21 +607,21 @@ $function$;
 
 DO $postflight$
 BEGIN
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure) IS DISTINCT FROM '6a26813832658176962d54c5a96772a2'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure) IS DISTINCT FROM '8721d2b794c12fd3174d35eebf2678ad'
      OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure) IS DISTINCT FROM current_setting('crx.field_closure_race_meta_0', true)
      OR has_function_privilege('anon', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FIELD_CLOSURE_RACE_POSTFLIGHT: save_field_work_pass body, owner, settings or grants are not as reviewed';
   END IF;
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.review_field_work_pass(uuid,text,text,integer,text)'::regprocedure) IS DISTINCT FROM 'f99fb4e891a621e00681ae0060ae0192'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.review_field_work_pass(uuid,text,text,integer,text)'::regprocedure) IS DISTINCT FROM '4b4e2483bac30dcdc70348d72aa4c3c3'
      OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public.review_field_work_pass(uuid,text,text,integer,text)'::regprocedure) IS DISTINCT FROM current_setting('crx.field_closure_race_meta_1', true)
      OR has_function_privilege('anon', 'public.review_field_work_pass(uuid,text,text,integer,text)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.review_field_work_pass(uuid,text,text,integer,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FIELD_CLOSURE_RACE_POSTFLIGHT: review_field_work_pass body, owner, settings or grants are not as reviewed';
   END IF;
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.link_field_work_pass_field(uuid,uuid,integer,text)'::regprocedure) IS DISTINCT FROM 'fc4c0ed4a169544db2789064f92c447e'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.link_field_work_pass_field(uuid,uuid,integer,text)'::regprocedure) IS DISTINCT FROM '1f5b57f09839f4f112e093553d655ae2'
      OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public.link_field_work_pass_field(uuid,uuid,integer,text)'::regprocedure) IS DISTINCT FROM current_setting('crx.field_closure_race_meta_2', true)
      OR has_function_privilege('anon', 'public.link_field_work_pass_field(uuid,uuid,integer,text)', 'EXECUTE')

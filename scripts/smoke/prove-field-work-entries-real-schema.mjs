@@ -400,7 +400,7 @@ async function prove() {
   }
   applySql(SQL, `2.2 migration ${CANDIDATE}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
-  // Local follow-up migrations to 2.2 (for example 20270417150000) apply after it.
+  // Local follow-up migrations to 2.2 (for example 20270418020000) apply after it.
   for (const name of chain.filter((x) => x > CANDIDATE)) {
     applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', name), 'utf8').replaceAll('\r\n', '\n'), `2.2 follow-up ${name}`);
     say(`FOLLOWUP_APPLY_OK ${name}`);
@@ -1055,7 +1055,7 @@ async function prove() {
     'get_field_job_work lists the restricted-use product blocker; a crew save naming an archived eligible extra refuses FIELD_EXTRA_NOT_ELIGIBLE',
     `rup_blocker=${rupReaderBlocker.slice(0, 200)}; archived_extra=${archivedExtra.slice(0, 200)}`,
     rupReaderBlocker === 'ok|true' && archivedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE'));
-  // 20270417150000: a closure that committed on the field after this save began (stamped later than the save's transaction
+  // 20270418020000: a closure that committed on the field after this save began (stamped later than the save's transaction
   // start) makes the save refuse, so the retry sorts after the closure (rolled back).
   const closureRace = attempt(USERS.admin, `INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by,closed_at)
       VALUES ('${X.correction}','${X.fieldCorrection}',0.1,'race probe','${USERS.admin}',now()+interval '1 second');
@@ -1075,7 +1075,7 @@ async function prove() {
     closureRace.includes('FIELD_PASS_CHANGED: The office just closed acres')
       && reviewRace.includes('FIELD_PASS_CHANGED: Acres on this field were just closed')
       && linkRace.includes('FIELD_PASS_CHANGED: Acres on this field were just closed'));
-  // 20270417160000: the crew work reader lists each field's active restricted-use questions for its state, so a first
+  // 20270418030000: the crew work reader lists each field's active restricted-use questions for its state, so a first
   // pass can answer them (the prompt table itself is admin-read only).
   const crewPromptWork = ok(rpc(FIELD_APP, `public.get_field_job_work('${X.raceClosure}'::uuid)`), 'crew work reader prompts');
   const crewPromptField = crewPromptWork.fields.find((f) => f.field_id === X.fieldRace);
@@ -1683,7 +1683,7 @@ async function prove() {
       && closeFirstFinal === 'completed:1:2:1' && closeFirstNotices[0].startsWith('ok|')
       && closeFirstNotices[1].includes('FIELD_WORK_JOB_CLOSED'));
 
-  // 20270417150000, two real sessions: a crew-side pass save begins its transaction, then an office acre closure on the
+  // 20270418020000, two real sessions: a crew-side pass save begins its transaction, then an office acre closure on the
   // same field takes the job lock, stamps its time and holds; the save then waits on that lock. Once it gets the lock it
   // must refuse (its updated_at would sort before the closure), and its retry must sort after the closure.
   const crPassName = 'fw22-closure-race2-pass';

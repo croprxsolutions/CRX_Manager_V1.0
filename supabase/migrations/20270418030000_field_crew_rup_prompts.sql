@@ -39,7 +39,7 @@ BEGIN
       'state',x.state,'rup_prompts',x.rup_prompts)
       ORDER BY x.field_name) FROM (
       -- Astra r2: an unplanned extra has no planned acres; the catalog acreage would show acres left that were never planned.
-      -- 20270417160000: the field's active restricted-use questions for its state, so a crew can answer them on the first
+      -- 20270418030000: the field's active restricted-use questions for its state, so a crew can answer them on the first
       -- pass (the prompt table is admin-read only).
       SELECT scope.field_id,f.field_name,f.state,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('prompt_id',rp.id,'field_key',rp.field_key,'label',rp.label) ORDER BY rp.sort_order,rp.field_key)
@@ -176,7 +176,7 @@ BEGIN
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   SELECT COALESCE(jsonb_agg(jsonb_build_object('field_id',f.id,'field_name',f.field_name,
     'acres',COALESCE(f.override_acres,f.measured_acres,f.total_acres,0),
-    -- 20270417160000: the field's active restricted-use questions, so a first pass on a new extra can answer them.
+    -- 20270418030000: the field's active restricted-use questions, so a first pass on a new extra can answer them.
     'state',f.state,'rup_prompts',COALESCE((SELECT jsonb_agg(jsonb_build_object('prompt_id',rp.id,'field_key',rp.field_key,'label',rp.label)
       ORDER BY rp.sort_order,rp.field_key) FROM public.restricted_use_state_prompts rp WHERE rp.is_active AND rp.state=f.state),'[]'::jsonb))
     ORDER BY f.field_name),'[]'::jsonb)
@@ -189,12 +189,12 @@ $function$;
 
 DO $postflight$
 BEGIN
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.get_field_job_work(uuid)'::regprocedure) IS DISTINCT FROM '5fc8c1100c512fb2fec13c485ce8a235'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.get_field_job_work(uuid)'::regprocedure) IS DISTINCT FROM 'fefa09ad798dc0e94474adf9678a35ce'
      OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public.get_field_job_work(uuid)'::regprocedure) IS DISTINCT FROM current_setting('crx.field_crew_prompts_meta_0', true) THEN
     RAISE EXCEPTION 'FIELD_CREW_PROMPTS_POSTFLIGHT: get_field_job_work body, owner, settings or grants are not as reviewed';
   END IF;
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.get_field_extra_field_choices(uuid)'::regprocedure) IS DISTINCT FROM 'abd1158b0b2a0c085ee6bbab1b349fc6'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.get_field_extra_field_choices(uuid)'::regprocedure) IS DISTINCT FROM '0f319ca2ac526d5705bbfa74065a2bf2'
      OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public.get_field_extra_field_choices(uuid)'::regprocedure) IS DISTINCT FROM current_setting('crx.field_crew_prompts_meta_1', true) THEN
     RAISE EXCEPTION 'FIELD_CREW_PROMPTS_POSTFLIGHT: get_field_extra_field_choices body, owner, settings or grants are not as reviewed';

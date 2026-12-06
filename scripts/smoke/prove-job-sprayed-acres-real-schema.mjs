@@ -183,9 +183,9 @@ async function main() {
   const one = scenario([[FA, 100]], [{ field_id: FA, acres_applied: 80 }], { service: true });
   assert.equal(one.bills, 'A|80|80|120000|80|40000|80|160000', one.bills);
   assert.equal(one.stock, 80);
-  const pd = scalar(`SELECT e->>'quantity' || '/' || (e->>'planned_quantity') || '/' || (e->>'stock_claim') || '/' || (e->>'stock_unit') || '/' || ar.planned_acres || '/' || ar.sprayed_revision
+  const pd = scalar(`SELECT e->>'quantity' || '/' || (e->>'planned_quantity') || '/' || (e->>'stock_claim') || '/' || (e->>'stock_deducted') || '/' || (e->>'stock_unit') || '/' || ar.planned_acres || '/' || ar.sprayed_revision
     FROM public.application_records ar, jsonb_array_elements(ar.product_data) e WHERE ar.source_type = 'job' AND ar.source_id = '${one.j}';`);
-  assert.equal(pd, '80.000000/100/80.000000/Gal/100/1', 'the record keeps the sprayed and planned quantities and the stock claim');
+  assert.equal(pd, '80.000000/100/80.000000/80.000000/Gal/100/1', 'the record keeps the sprayed and planned quantities and the stock claim');
   console.log(`[case 4] planned 100 sprayed 80: ${one.bills}; stock ${one.stock}; record line ${pd}`);
   // 5. Over the plan.
   const over = scenario([[FA, 100]], [{ field_id: FA, acres_applied: 110 }]);

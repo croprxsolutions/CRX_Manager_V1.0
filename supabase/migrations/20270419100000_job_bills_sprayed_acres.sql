@@ -30,7 +30,7 @@
 --      * stock is taken for the sprayed quantity (same unit conversion, count-once group and flags as before); the
 --        ledger note names the sprayed and planned acres when they differ.
 --      * the record's product_data keeps each line's sprayed quantity (quantity), planned_quantity, job_chemical_id
---        (as at completion), and for a company line its stock_claim and stock_unit (for the later correction action).
+--        (as at completion), and for a company line its stock_claim, stock_deducted and stock_unit (for the later correction action).
 --   3. _transfer_job_to_invoice_intent_impl_20260908 (re-emitted from 20270416213000, md5 pinned), for a job whose record
 --      has sprayed_revision:
 --      * refuses when the record has 0 acres sprayed (NOTHING_SPRAYED), when the job's chemicals no longer match the
@@ -700,14 +700,15 @@ BEGIN
     -- claims, whichever is larger, still need beyond what this job and its tickets already took. Earlier
     -- lines of this completion are already in the ledger and counted.
     v_claim := v_deduct_qty;
-    -- KI-185: keep each line's stock claim (inventory unit) beside its sprayed quantity on the record.
-    v_claims := v_claims || jsonb_build_object(v_chem.jc_id::text, jsonb_build_object(
-      'stock_claim', v_claim, 'stock_unit', CASE WHEN v_unconverted THEN v_chem.unit ELSE v_chem.inv_unit END));
     SELECT g.job_claim, g.ticket_claim, g.taken INTO v_cj, v_ct, v_taken
       FROM public._job_stock_group_20270310(p_job_id, v_chem.product_id) g;
     -- Never more than this line claims: a ticket reversed before this rule could otherwise leave extra.
     v_deduct_qty := LEAST(v_claim, GREATEST(0, GREATEST(v_cj + v_claim, v_ct) - v_taken));
     v_counted := v_claim - v_deduct_qty;
+    -- KI-185: keep each line's stock claim and what this completion actually took (inventory unit) on the record.
+    v_claims := v_claims || jsonb_build_object(v_chem.jc_id::text, jsonb_build_object(
+      'stock_claim', v_claim, 'stock_deducted', v_deduct_qty,
+      'stock_unit', CASE WHEN v_unconverted THEN v_chem.unit ELSE v_chem.inv_unit END));
     IF v_counted > 0 THEN
       v_counted_count := v_counted_count + 1;
     END IF;
@@ -1752,7 +1753,7 @@ BEGIN
   FOR v_fn IN
     SELECT x.sig, x.md5, p.oid, p.prosrc, p.prosecdef, p.proconfig, p.proacl, p.proowner, a.proacl AS old_acl, a.proowner AS old_owner
       FROM (VALUES
-        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '615536fd92af9ead459912e99d9cc8ec'),
+        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '2dbd8f4d0c1433cc4444b67b58d8094b'),
         ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '2143a1c64bb1d604114510640219d4a3')
       ) AS x(sig, md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(x.sig)

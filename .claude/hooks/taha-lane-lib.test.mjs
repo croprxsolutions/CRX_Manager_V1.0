@@ -801,7 +801,8 @@ ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override 
     "DO $$ BEGIN EXECUTE format('CREATE FUNCTION public.%1$I() RETURNS void LANGUAGE sql AS ''SELECT 1''', 'transfer_job_to_invoice'); END $$;",
     "DO $$ DECLARE r regprocedure; BEGIN FOR r IN SELECT oid::regprocedure FROM pg_proc LOOP EXECUTE format('ALTER FUNCTION %s SET search_path = public', r); END LOOP; END $$;",
   ]) ok(tahaLaneProblem({ files: [mig(FIELD_MIG, sql)] }), `the merge gate refuses a built-up writer re-emit: ${sql.slice(0, 70)}`);
-  eq(tahaInvoiceWritersIn("DO $$ BEGIN EXECUTE 'CREATE FUNCTION public.transfer_job_' || 'to_invoice() x'; END $$;"), ["transfer_job_to_invoice"], "the notice sees a writer built from pieces");
+  eq(tahaLaneProblem({ files: [mig(FIELD_MIG, "SELECT format('routine %s', 'x');")] }), null, "a format() string that only mentions a routine is not function DDL (Luna r2)");
+  eq(tahaInvoiceWritersIn("DO $$ BEGIN EXECUTE 'CREATE FUNCTION public.transfer_job_'|| 'to_invoice() x'; END $$;"), ["transfer_job_to_invoice"], "the notice sees a writer built from pieces");
   for (const name of ["20270417075000_save_field_writes_only_changed_details.sql", "20270305190000_field_split_versions.sql"]) {
     eq(tahaLaneProblem({ files: [mig(`supabase/migrations/${name}`, readFileSync(path.join(MIGS, name), "utf8"))] }), null, `field-only ${name} still passes`);
   }

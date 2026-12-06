@@ -2287,6 +2287,12 @@ function substitutionBodies(text) {
         if (c === "\\" && inner !== "'") { end += 1; continue; }
         if (inner) { if (c === inner) inner = ""; continue; }
         if (c === "'" || c === '"') { inner = c; continue; }
+        // A `#` starting a word comments to the line end, so a `)` there does not close the body (Luna r2).
+        if (c === "#" && (end === at + 2 || /[\s;&|(]/.test(text[end - 1]))) {
+          const newline = text.indexOf("\n", end);
+          end = newline < 0 ? text.length : newline;
+          continue;
+        }
         if (c === "(") depth += 1;
         if (c === ")" && !(depth -= 1)) break;
       }

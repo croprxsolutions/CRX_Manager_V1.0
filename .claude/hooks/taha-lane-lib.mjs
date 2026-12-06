@@ -404,7 +404,7 @@ export function isTahaLaneSql(sql, { fieldBilling = false, productUnits = false 
   // (%I / %s / %L) cannot be read, so it counts on sight (Taha's review of #3100, MED 1).
   return [text, joined].some((t) => functionNames(t).some(isLaneFunction) || DYNAMIC_FUNCTION_NAME_RE.test(t));
 }
-const DYNAMIC_FUNCTION_NAME_RE = /\b(?:function|procedure|routine)\s+(?:if\s+exists\s+)?[\w".]*%(?:\d+\$)?[-\d*$]*[IsL]/i; // %I, %1$I, %-10s, %*s
+const DYNAMIC_FUNCTION_NAME_RE = /\b(?:create(?:\s+or\s+replace)?|alter|drop|on)\s+(?:function|procedure|routine)\s+(?:if\s+exists\s+)?[\w".]*%(?:\d+\$)?[-\d*$]*[IsL]/i; // %I, %1$I, %-10s, %*s
 
 // The trigger that keeps recorded below-cost approvals unchangeable is Taha's (Mason, 2026-12-01, #2804 LOW 2):
 // creating, replacing, altering, dropping, enabling or disabling it counts; reading pg_trigger does not.

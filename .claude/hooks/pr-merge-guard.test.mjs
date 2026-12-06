@@ -389,6 +389,8 @@ for (const command of [
   "r=\"$(printf ')'; gh pr $'\\x6derge' 999999)\"",
   "r=\"$(echo \"$(gh pr $v 5)\")\"",
   "bash -c 'r=\"$(gh pr $v 5)\"'",
+  // Luna r2: a `)` inside a comment does not end the substitution.
+  "r=\"$(# )\ngh pr $v 5)\"",
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   ok(r.decision?.permissionDecision === "deny" && /not a plain word/.test(r.decision.permissionDecisionReason),

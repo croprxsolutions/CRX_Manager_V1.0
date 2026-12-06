@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROJECT, STATE_FOLDER, IS_SALES_GAUNTLET, IS_SCREEN_WALK, Refused, assertLocalDockerEndpoint, sameComposePath } from '../target.mjs';
@@ -25,12 +25,21 @@ function localDockerHost(): string {
   return host;
 }
 
-/** Runs SQL in the local test database as its owner, after the target checks, and returns the output. */
-export function localSql(input: string): string {
-  return execFileSync('docker', [
+function localPsqlArgs(): string[] {
+  return [
     '-H', localDockerHost(), 'compose', '-p', PROJECT, '-f', resolve(here, 'compose.yaml'), '--env-file', resolve(here, STATE_FOLDER, 'local.env'),
     'exec', '-T', 'db', 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
-  ], { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim();
+  ];
+}
+
+/** Runs SQL in the local test database as its owner, after the target checks, and returns the output. */
+export function localSql(input: string): string {
+  return execFileSync('docker', localPsqlArgs(), { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim();
+}
+
+/** Keeps a checked, local SQL connection open across a browser action. */
+export function startLocalSql() {
+  return spawn('docker', localPsqlArgs(), { windowsHide: true });
 }
 
 // Deletes test products from the local test database only, by id. The app login cannot: every product

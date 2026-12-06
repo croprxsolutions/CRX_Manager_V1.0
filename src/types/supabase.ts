@@ -15278,6 +15278,19 @@ export type Database = {
         }
         Relationships: []
       }
+      // Source-verified pending 20270417190000 overlay; retain until live type regeneration.
+      customers_crew: {
+        Row: {
+          account_number: string | null
+          contact_name: string | null
+          farm_name: string
+          id: string
+          is_active: boolean
+          phone: string | null
+          shipping_address: string | null
+        }
+        Relationships: []
+      }
       field_billing_defaults_crew: {
         Row: {
           created_at: string
@@ -20844,6 +20857,7 @@ export type Database = {
         Args: { p_customer_id: string; p_product_ids: string[] }
         Returns: Json
       }
+      get_load_out_snapshot: { Args: never; Returns: Json }
       get_loader_worksheet_weights: {
         Args: { p_job_ids?: string[]; p_worksheet_ids?: string[] }
         Returns: Json

@@ -13,6 +13,7 @@
 --      the service whenever a job's service is set or changed (insert trigger on every creation route,
 --      so no quote or booking writer is edited). A later change to the service never moves an old job.
 --      Picking a service whose vehicle_id is set fills the job's rig when the job has none.
+--      Only the job's own rep (created_by) or an admin may change an existing job's service (Mason, 2026-12-06).
 --   4. Read-only, office-only report functions: get_field_season_acres_report and
 --      get_field_blend_report.
 -- NOT CHANGED: commission writers, quotes, bookings, holds, invoice/posting functions, chemical billing.
@@ -95,6 +96,15 @@ GRANT REFERENCES (application_service_bills_customer, application_service_vendor
 -- One-time copy for jobs that already have a service. Every existing service bills (the new column's
 -- default) and has no outside company, so the copy is a constant. Only the jobs updated_at trigger is
 -- paused: no other value on these rows changes, and the copy must not look like an edit to open screens.
+-- Taha LOW 2: refuse to pause it outside one transaction, so a failed copy can never leave it disabled
+-- (earlier statements ran in this transaction, so its start is before this statement's).
+DO $one_transaction$
+BEGIN
+  IF transaction_timestamp() = statement_timestamp() THEN
+    RAISE EXCEPTION 'FIELD_APPLICATION_SERVICES_ONE_TRANSACTION: apply this migration as a single transaction';
+  END IF;
+END
+$one_transaction$;
 ALTER TABLE public.jobs DISABLE TRIGGER set_jobs_updated_at;
 UPDATE public.jobs SET application_service_bills_customer = true
  WHERE application_service_id IS NOT NULL;
@@ -114,6 +124,15 @@ BEGIN
     NEW.application_service_bills_customer := OLD.application_service_bills_customer;
     NEW.application_service_vendor_id := OLD.application_service_vendor_id;
     RETURN NEW;
+  END IF;
+
+  -- Mason 2026-12-06 ("fix it", Sol gate HIGH 1): a sales rep may edit any job, but only the job's own rep
+  -- (jobs.created_by, as 2.2's review step uses) or an admin changes its service, which moves its billing copy
+  -- and can fill its rig. System sessions (no auth.uid()) and inserts are not checked.
+  IF TG_OP = 'UPDATE' AND auth.uid() IS NOT NULL AND NOT public.is_admin() AND public.is_sales_rep()
+     AND OLD.created_by IS DISTINCT FROM auth.uid() THEN
+    RAISE EXCEPTION 'APPLICATION_SERVICE_OWNER_ONLY: only the job''s rep or an admin can change its application service'
+      USING ERRCODE = 'insufficient_privilege';
   END IF;
 
   NEW.application_service_bills_customer := NULL;

@@ -144,6 +144,8 @@ const base = (service, name, key) => `p_service_id => ${service}, p_name => '${n
   p_cost_per_acre_cents => NULL, p_is_active => true, p_sort_order => 9, p_vehicle_id => NULL, p_idempotency_key => '${key}'`;
 // The save refuses "not billed" until the fee change (Mason 2026-12-06); cases that need such a service set it as the owner.
 const unbill = (svc) => `UPDATE public.application_services SET bills_customer = false WHERE id = ${svc};`;
+// Runs a write as the database owner with the signed-in identity (what a SECURITY DEFINER RPC does); t gets the refusal or 'NOT REFUSED'.
+const asDefiner = (stmt) => `BEGIN ${stmt} t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;`;
 const expect = (cond, msg) => `IF (${cond}) IS NOT TRUE THEN RAISE EXCEPTION 'CASE_FAILED: %', ${msg}; END IF;`;
 const newJob = (job, service, vehicle = 'NULL') => `INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status,
   application_service_id, vehicle_id) VALUES ('${job}', 'F23-' || left('${job}', 4) || right('${job}', 4), '${X.grower1}', '2027-04-12', 2027,
@@ -357,6 +359,23 @@ const CASES = [
     ${asUser("r := public.get_field_blend_report(2027);")}
     SELECT count(*) INTO n FROM jsonb_array_elements(r->'rows') e WHERE e->>'load_id' = '${X.load3}';
     ${expect('n = 0', 'n')}` },
+  // save_job is SECURITY DEFINER: its job UPDATE runs as the owner with the caller's identity, as these do.
+  { name: 'R26 only the own rep of a job or an admin changes its service; same-service saves are unaffected', uid: USERS.rep, body: `
+    ${asDefiner(`UPDATE public.jobs SET application_service_id = '${X.svcNoRig}' WHERE id = '${X.jobOld}';`)}
+    ${expect("t LIKE 'APPLICATION_SERVICE_OWNER_ONLY%'", 't')}
+    ${asDefiner(`UPDATE public.jobs SET application_service_id = NULL WHERE id = '${X.jobOld}';`)}
+    ${expect("t LIKE 'APPLICATION_SERVICE_OWNER_ONLY%'", 't')}
+    ${asDefiner(`UPDATE public.jobs SET notes = 'rep edit', application_service_id = '${X.svcBilled}' WHERE id = '${X.jobOld}';`)}
+    ${expect("t = 'NOT REFUSED'", 't')}
+    UPDATE public.jobs SET created_by = '${USERS.rep}' WHERE id = '${X.jobOld}';
+    ${asDefiner(`UPDATE public.jobs SET application_service_id = '${X.svcNoRig}' WHERE id = '${X.jobOld}';`)}
+    ${expect("t = 'NOT REFUSED'", 't')}
+    ${signIn(USERS.admin)}
+    ${asDefiner(`UPDATE public.jobs SET application_service_id = '${X.svcBilled}' WHERE id = '${X.jobShared}';`)}
+    ${expect("t = 'NOT REFUSED'", 't')}
+    SELECT string_agg(coalesce(application_service_id::text, '-') || ':' || coalesce(notes, '-'), ',' ORDER BY job_number) INTO v
+      FROM public.jobs WHERE id IN ('${X.jobOld}', '${X.jobShared}');
+    ${expect(`v = '${X.svcNoRig}:rep edit,${X.svcBilled}:-'`, 'v')}` },
   { name: 'R18 billing settings are part of the edit retry key', uid: USERS.admin, body: `
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + `, p_outside_vendor_id => '${X.vendorOut}'`))}
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + `, p_outside_vendor_id => '${X.vendorOut}'`))}
@@ -418,6 +437,12 @@ try {
   seedFixtures();
   assert.ok(Number(scalar('SELECT count(*) FROM public.products;')) >= 2, 'two products are needed');
 
+  // Taha LOW 2: the trigger pause refuses to run on its own (autocommit), and runs after earlier statements.
+  const guard = SQL.match(/DO \$one_transaction\$[\s\S]*?\$one_transaction\$;/)?.[0];
+  assert.ok(guard, 'the one-transaction guard must be in the migration');
+  const alone = psql(guard, { allowFailure: true });
+  assert.match(`${alone.stdout}${alone.stderr}`, /FIELD_APPLICATION_SERVICES_ONE_TRANSACTION/, 'the guard must refuse a statement run on its own');
+  psql(`BEGIN; SELECT pg_sleep(0.01); ${guard} ROLLBACK;`);
   const before = runCases('before');
   psql(`BEGIN;\n${SQL}\nCOMMIT;`);
   const after = runCases('after');

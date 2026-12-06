@@ -416,9 +416,11 @@ BEGIN
             FROM products p WHERE p.id = (v_chem->>'product_id')::uuid
            FOR SHARE;
         END IF;
-        -- Sol round 1: a gram or milligram line bills from the rate as stored (four places), so reopening
-        -- and saving the draft cannot change its charge. Other units keep their existing behavior.
-        IF lower(btrim(COALESCE(v_inv_unit, ''))) IN ('g', 'gram', 'grams', 'mg', 'milligram', 'milligrams') THEN
+        -- Sol round 1: a product line with a gram or milligram rate or sold unit bills from the rate as stored
+        -- (four places), so reopening and saving the draft cannot change its charge. Other lines keep their behavior.
+        IF (v_chem->>'product_id') IS NOT NULL
+           AND (lower(btrim(COALESCE(v_inv_unit, ''))) IN ('g', 'gram', 'grams', 'mg', 'milligram', 'milligrams')
+             OR lower(btrim(COALESCE(v_ta_unit, ''))) IN ('g', 'gram', 'grams', 'mg', 'milligram', 'milligrams')) THEN
           v_rate := ROUND(v_rate, 4);
         END IF;
 
@@ -836,7 +838,7 @@ DECLARE
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._save_field_app_invoice_impl_20260714(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'))
-     IS DISTINCT FROM 'a1966170832e395fe595c3b28ef33171' THEN
+     IS DISTINCT FROM '7e05587f17d5ef46c784bc4d4751da06' THEN
     RAISE EXCEPTION 'FIELD_APP_UNIT_GAPS_POSTFLIGHT: the installed field application invoice writer does not match the reviewed body';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_helper_oid)

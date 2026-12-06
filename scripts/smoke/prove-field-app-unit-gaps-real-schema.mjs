@@ -157,6 +157,9 @@ try {
   assert.equal(save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.02525 }),
     save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.0253 }),
     'a five-place metric rate bills exactly what its stored four-place rate bills on a re-save');
+  assert.equal(save(BILLED, { ...productLine(products[2]), rate_unit: 'g', rate_per_acre: 0.02525 }),
+    save(BILLED, { ...productLine(products[2]), rate_unit: 'g', rate_per_acre: 0.0253 }),
+    'a gram rate on a product sold in pounds also bills from its stored four-place rate');
   assert.match(save(BILLED, { ...productLine(products[2]), rate_unit: 'MG', rate_per_acre: 100000000 }),
     /^P0001\|FIELD_APP_QUANTITY_TOO_LARGE: The applied amount for "Proof chemical" is too large to record in MG\./,
     'an applied amount that cannot be stored is refused in plain words, not a numeric overflow');

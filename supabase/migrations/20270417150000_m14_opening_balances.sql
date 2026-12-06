@@ -242,6 +242,13 @@ BEGIN
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'record_opening_balance', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL THEN
     IF jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
+    -- The earlier save under this key was voided or deleted since: never report it as recorded now (Sol r5).
+    IF EXISTS (SELECT 1 FROM public.invoices i WHERE i.id = (v_replay -> 'result' ->> 'invoice_id')::uuid
+                AND (i.status = 'voided' OR i.deleted_at IS NOT NULL))
+       OR EXISTS (SELECT 1 FROM public.prepay_credits pc WHERE pc.id = (v_replay -> 'result' ->> 'prepay_credit_id')::uuid
+                   AND pc.original_amount_cents = 0) THEN
+      RAISE EXCEPTION 'OPENING_BALANCE_REPLAY_VOIDED: the earlier save of this entry was voided or deleted since; nothing new was saved';
+    END IF;
     RETURN v_replay -> 'result';
   END IF;
 

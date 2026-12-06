@@ -222,8 +222,10 @@ const CASES = [
     -- Once the earlier ones are voided, the same balance is recorded without confirming.
     ${asUser(`PERFORM public.void_invoice((r2 ->> 'invoice_id')::uuid, 'v', 'm14-c12-v1'); PERFORM public.void_invoice((r3 ->> 'invoice_id')::uuid, 'v', 'm14-c12-v2');`)}
     ${ob(C.c1, 'owed', 80000, NOV, 'NULL', null, 'm14-c12-after-void')}
-    v := v || '|' || (r ->> 'invoice_id' IS NOT NULL);`,
-    'true|true|1|2|true|3|true'],
+    v := v || '|' || (r ->> 'invoice_id' IS NOT NULL);
+    -- The first save's key again, now that its invoice is voided: refused, never reported as recorded.
+    ${refuse(`r3 := public.record_opening_balance('${C.c1}', 'owed', 80000, ${NOV}, NULL, NULL, 'm14-c12');`)} v := v || '|' || (t ~ 'OPENING_BALANCE_REPLAY_VOIDED');`,
+    'true|true|1|2|true|3|true|true'],
   ['13 no commission, tax, discount or early-pay', ADMIN, `
     n := (SELECT earned_cents FROM public._report_commission_cents_20270203(DATE '2026-11-01', DATE '2026-11-30'));
     ${ob(C.c1, 'owed', 80000, NOV)}

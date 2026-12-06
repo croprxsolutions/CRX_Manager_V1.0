@@ -5,8 +5,8 @@
  * Option to link to existing PO (fills in its vendor; the amount is typed from the vendor bill).
  * Uses the create_vendor_bill() RPC. Admin-only.
  */
-import { useEffect, useLayoutEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -22,8 +22,6 @@ import {
   useUncertainMutationIntent,
 } from '../hooks/useUncertainMutationIntent';
 import { useAuth } from '../contexts/AuthContext';
-import { useLoad } from '../hooks/useLoad';
-import { useVendorBillPurchaseOrderPrefill, type BillPurchaseOrder } from '../hooks/useVendorBillPurchaseOrderPrefill';
 import { localToday, parseLocalDate, formatLocalDate } from '../lib/dateUtils';
 import {
   MONEY_PRECISION_MESSAGE,
@@ -35,24 +33,16 @@ import { centsToDollarInput, formatCents as fmt } from '../lib/money';
 import { getIdempotencyMismatchResult } from '../lib/idempotency';
 import PurchaseOrderSearchPicker from '../components/purchase-orders/PurchaseOrderSearchPicker';
 import { purchaseOrderSearchLabel } from '../lib/recordLabels';
-import { BILL_LINKABLE_PO_STATUSES } from '../lib/purchaseOrderBilling';
-import { fetchAllRows } from '../lib/pagedRead';
-import type { Vendor } from '../types';
+import type { Vendor, PurchaseOrder, POStatus } from '../types';
 import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
 
-export default function NewVendorBillPage() {
-  const [params] = useSearchParams();
-  const requestedPo = params.get('purchaseOrder')?.toLowerCase() ?? null;
-  const { profile } = useAuth();
-  const userId = profile?.id ?? '';
-  const saveFlight = useBillSaveFlight(userId);
-  return <NewVendorBill key={JSON.stringify([userId, requestedPo])} requestedPo={requestedPo} saveFlight={saveFlight} userId={userId} />;
-}
+// Purchase orders a bill can be linked to (the PO picker's status filter).
+const LINKABLE_PO_STATUSES: readonly POStatus[] = ['submitted', 'partially_received', 'fully_received', 'closed'];
 
-function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: string | null; saveFlight: ReturnType<typeof useBillSaveFlight>; userId: string }) {
+export default function NewVendorBill() {
   const navigate = useNavigate();
+  const { toast } = useToast();
   const { profile } = useAuth();
-  const { openAfterSave, toast } = useBillSaveFeedback(userId);
   const isAdmin = profile?.role === 'admin';
   const createBillIntent = useUncertainMutationIntent<{
     args: {
@@ -70,10 +60,11 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
     };
   }>({
     operation: 'create_vendor_bill',
-    userId,
+    userId: profile?.id || '',
     surface: 'new-vendor-bill',
     getIntentIdentity: (intent) => intent.args,
   });
+  const [saving, setSaving] = useState(false);
   const [billCleanupFailed, setBillCleanupFailed] = useState(false);
   const [overageMessage, setOverageMessage] = useState<string | null>(null);
   // Separate from overageMessage on purpose. overageMessage OPENS ReasonModal, whose
@@ -85,6 +76,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
   const [overageBlockedMessage, setOverageBlockedMessage] = useState<string | null>(null);
 
   // Lookups
+  const [vendors, setVendors] = useState<Vendor[]>([]);
   // Label of the linked PO; the PO picker searches the database, so no PO list is loaded.
   const [purchaseOrderLabel, setPurchaseOrderLabel] = useState('');
   // A closed-short PO can never be billed past what arrived, overage reason or not (KI-142).
@@ -121,7 +113,18 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
   // editing the page must not mint a fresh key that could create a second bill;
   // the intent-bound RPC will fail closed on changed input under this key.
 
-  const { vendorLoad, vendors, vendorsReady } = useBillVendors(isAdmin);
+  const fetchVendors = useCallback(async () => {
+    const { data } = await supabase
+      .from('vendors')
+      .select('*')
+      .is('deleted_at', null)
+      .order('name');
+    setVendors((data || []) as Vendor[]);
+  }, []);
+
+  useEffect(() => {
+    fetchVendors();
+  }, [fetchVendors]);
 
   // A bill recovered from an unconfirmed save names its PO by id only; read its label.
   useEffect(() => {
@@ -141,36 +144,34 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
     return () => { cancelled = true; };
   }, [purchaseOrderId, purchaseOrderLabel]);
 
-  const selectVendor = useCallback((vendor?: Vendor) => {
-    setVendorId(vendor?.id ?? '');
-    setPaymentTerms(vendor?.default_payment_terms ?? '');
-    setPaymentTermsDays(vendor?.default_payment_terms_days ?? 30);
-  }, []);
+  // When vendor selected, apply default terms
+  useEffect(() => {
+    if (!vendorId || createBillIntent.isIntentLocked) return;
+    const v = vendors.find((x) => x.id === vendorId);
+    if (v) {
+      if (v.default_payment_terms) setPaymentTerms(v.default_payment_terms);
+      if (v.default_payment_terms_days) setPaymentTermsDays(v.default_payment_terms_days);
+    }
+  }, [vendorId, vendors, createBillIntent.isIntentLocked]);
 
   // When PO selected, fill in its vendor. The amount is NOT filled from the PO (KI-143): the admin types the vendor
   // bill's own figure, and the server asks for a reason when it exceeds what was received (plus 5%).
-  const selectPurchaseOrder = useCallback((po: BillPurchaseOrder | null) => {
-    const matchedVendor = po ? findBillVendor(po, vendors) : undefined;
+  const handlePOSelect = (po: PurchaseOrder | null) => {
+    // The server refuses a vendor whose name differs from the PO's vendor text (ignoring case and outer spaces;
+    // Postgres trim() strips spaces only), so a PO naming no vendor on the list is not linked at all.
+    const nameKey = (name: string) => name.replace(/^ +| +$/g, '').toLowerCase();
+    const matchedVendor = po ? vendors.find((v) => nameKey(v.name) === nameKey(po.vendor)) : undefined;
     if (po && !matchedVendor) {
       setPurchaseOrderId('');
       setPurchaseOrderLabel('');
       setVendorId('');
       toast('warning', `This PO's vendor "${po.vendor}" is not on the vendor list, so it cannot be linked to a bill yet.`);
-      return false;
+      return;
     }
     setPurchaseOrderId(po?.id ?? '');
     setPurchaseOrderLabel(po ? purchaseOrderSearchLabel(po) : '');
     setPurchaseOrderClosed(po?.status === 'closed');
-    if (matchedVendor) selectVendor(matchedVendor);
-    return true;
-  }, [selectVendor, toast, vendors]);
-
-  const prefill = useVendorBillPurchaseOrderPrefill({ requestedPo, vendorsReady,
-    intentLocked: createBillIntent.isIntentLocked, selectPurchaseOrder });
-  const handlePOSelect = (po: BillPurchaseOrder | null) => {
-    const accepted = selectPurchaseOrder(po);
-    if (po && accepted) prefill.confirmSelection();
-    return accepted;
+    if (matchedVendor) setVendorId(matchedVendor.id);
   };
 
   const resolveConfirmedBillIntent = async () => {
@@ -189,7 +190,6 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
   };
 
   const handleSave = async (confirmPoOverage = false, poOverageReason = '') => {
-    if (prefill.blocksSave) return;
     if (createBillIntent.isForeignIntentLocked) {
       toast('error', UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE);
       return;
@@ -215,7 +215,6 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
     // adjustment_cents intentionally negative-capable — user may enter "-10" to subtract
     const adjustmentCents = parseDollarsToCentsSigned(adjustmentDollars || '0');
     if (adjustmentCents === null) { toast('error', `Adjustment: ${MONEY_PRECISION_MESSAGE}`); return; }
-    if (!saveFlight.begin()) return;
 
     // Clear the blocking banner only once a real attempt is starting, so it survives
     // a validation bounce and disappears when the retry actually reaches the server.
@@ -223,6 +222,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
     // bounces too, and clearing the banner there would drop the explanation while
     // the pending request that caused it is still unresolved.
     setOverageBlockedMessage(null);
+    setSaving(true);
     try {
 
       // (codex audit F4, 2026-05-10): mirror the backend's `v_total > 0`
@@ -233,6 +233,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
       const totalCents = subtotalCents + adjustmentCents;
       if (totalCents <= 0) {
         toast('error', `Bill total must be positive. Subtotal + adjustment = ${fmt(totalCents)}.`);
+        setSaving(false);
         return;
       }
 
@@ -315,12 +316,14 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
         const receipt = getIdempotencyMismatchResult(error, 'create_vendor_bill');
         if (typeof receipt?.bill_id === 'string') {
           if (!await resolveConfirmedBillIntent()) return;
-          openAfterSave(`/accounts-payable/bills/${receipt.bill_id}`, 'warning', 'The earlier vendor bill already completed. Opening it instead of creating a duplicate.');
+          toast('warning', 'The earlier vendor bill already completed. Opening it instead of creating a duplicate.');
+          navigate(`/accounts-payable/bills/${receipt.bill_id}`);
           return;
         }
         const disposition = await createBillIntent.classifyFailure(error);
         if (disposition === 'resolved') {
-          openAfterSave('/accounts-payable/bills', 'warning', 'This vendor bill completed in another tab. Opening the bill list so you can confirm it.');
+          toast('warning', 'This vendor bill completed in another tab. Opening the bill list so you can confirm it.');
+          navigate('/accounts-payable/bills');
           return;
         }
         if (disposition === 'definitive') {
@@ -332,11 +335,12 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
       const createdBillId = assertRpcResult<string>(data, 'create_vendor_bill');
       if (!await resolveConfirmedBillIntent()) return;
 
-      openAfterSave(`/accounts-payable/bills/${createdBillId}`, 'success', 'Vendor bill created');
+      toast('success', 'Vendor bill created');
+      navigate(`/accounts-payable/bills/${createdBillId}`);
     } catch (err) {
-      toast('error', sanitizeError(err), 'An earlier vendor bill save could not be confirmed. Check Vendor Bills or retry the exact request.');
+      toast('error', sanitizeError(err));
     } finally {
-      saveFlight.end();
+      setSaving(false);
     }
   };
 
@@ -373,13 +377,12 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
           value={purchaseOrderId}
           selectedLabel={purchaseOrderLabel}
           onSelect={handlePOSelect}
-          statuses={BILL_LINKABLE_PO_STATUSES}
+          statuses={LINKABLE_PO_STATUSES}
           isAdmin={isAdmin}
-          disabled={createBillIntent.isIntentLocked || !vendorsReady || prefill.status === 'pending'}
+          disabled={createBillIntent.isIntentLocked}
           placeholder="No linked PO. Search by PO # or vendor..."
           ariaLabel="Link to Purchase Order"
         />
-        <PurchaseOrderPrefillNotice prefill={prefill} vendorLoad={vendorLoad} />
         <p className="text-xs text-secondary mt-1">
           Linking a PO fills in its vendor. Enter the amount from the vendor&apos;s bill; billing more than was received or ordered on the PO (plus 5%) needs a reason; before anything arrives, the ordered total is the limit.
         </p>
@@ -393,8 +396,8 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
             <label className="text-sm font-medium text-nav-dark">Vendor *</label>
             <select
               value={vendorId}
-              onChange={(e) => selectVendor(vendors.find(vendor => vendor.id === e.target.value))}
-              disabled={createBillIntent.isIntentLocked || prefill.status === 'pending'}
+              onChange={(e) => setVendorId(e.target.value)}
+              disabled={createBillIntent.isIntentLocked}
               className="mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             >
               <option value="">Select vendor...</option>
@@ -428,7 +431,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
               <label className="text-sm font-medium text-nav-dark">Payment Terms</label>
               <select
                 value={paymentTerms}
-                disabled={prefill.locksTerms}
+                disabled={createBillIntent.isIntentLocked}
                 onChange={(e) => {
                   setPaymentTerms(e.target.value);
                   const daysMap: Record<string, number> = {
@@ -459,7 +462,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
               type="number"
               value={String(paymentTermsDays)}
               onChange={(e) => setPaymentTermsDays(Number(e.target.value))}
-              disabled={prefill.locksTerms}
+              disabled={createBillIntent.isIntentLocked}
             />
           </div>
 
@@ -534,7 +537,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
         <Button variant="ghost" disabled={createBillIntent.isIntentLocked} onClick={() => navigate('/accounts-payable/bills')}>
           Cancel
         </Button>
-        <Button onClick={() => void handleSave()} loading={saveFlight.saving} disabled={prefill.blocksSave || createBillIntent.isForeignIntentLocked || createBillIntent.isRetryExpired}>
+        <Button onClick={() => void handleSave()} loading={saving} disabled={createBillIntent.isForeignIntentLocked || createBillIntent.isRetryExpired}>
           {createBillIntent.isIntentLocked ? 'Retry Exact Bill' : 'Create Bill'}
         </Button>
       </div>
@@ -550,113 +553,10 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
         message={overageMessage || ''}
         confirmLabel="Create Bill"
         variant="warning"
-        loading={saveFlight.saving}
+        loading={saving}
         placeholder="Why should billing exceed what was received or ordered on this PO?"
         minLength={5}
       />
     </div>
   );
-}
-
-const EMPTY_VENDORS: Vendor[] = [];
-const activeBillSaves = new Set<string>();
-const billSaveListeners = new Set<() => void>();
-
-function updateBillSaveActive(userId: string, active: boolean) {
-  if (active) activeBillSaves.add(userId);
-  else activeBillSaves.delete(userId);
-  billSaveListeners.forEach(listener => listener());
-}
-
-function subscribeToBillSave(listener: () => void) {
-  billSaveListeners.add(listener);
-  return () => { billSaveListeners.delete(listener); };
-}
-
-function useBillSaveFlight(userId: string) {
-  const saving = useSyncExternalStore(subscribeToBillSave, () => activeBillSaves.has(userId));
-  return {
-    saving,
-    begin: () => {
-      if (!userId || activeBillSaves.has(userId)) return false;
-      updateBillSaveActive(userId, true);
-      return true;
-    },
-    end: () => updateBillSaveActive(userId, false),
-  };
-}
-
-function useBillSaveFeedback(userId: string) {
-  const navigate = useNavigate();
-  const { toast: notify } = useToast();
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  const toast = (variant: Parameters<typeof notify>[0], message: string, earlierMessage = `An earlier vendor bill request returned this result. ${message}`) => {
-    if (mounted.current) {
-      notify(variant, message);
-      return;
-    }
-    if (userId) void supabase.auth.getSession().then(({ data }) => {
-      if (data.session?.user.id === userId) notify(variant, earlierMessage);
-    }).catch(() => undefined);
-  };
-  return {
-    toast,
-    openAfterSave: (path: string, variant: 'success' | 'warning', message: string) => {
-      const earlier = variant === 'warning'
-        ? 'The earlier vendor bill was already recorded. Check Vendor Bills before creating another.'
-        : 'The earlier vendor bill was saved. Open it from Vendor Bills.';
-      toast(variant, message, earlier);
-      if (!mounted.current) {
-        return;
-      }
-      navigate(path);
-    },
-  };
-}
-
-function findBillVendor(po: BillPurchaseOrder, vendors: Vendor[]) {
-  if (po.vendor_id) return vendors.find(vendor => vendor.id === po.vendor_id);
-  // Legacy POs without a vendor ID still compare the printed name using PostgreSQL trim semantics.
-  const nameKey = (name: string) => name.replace(/^ +| +$/g, '').toLowerCase();
-  return vendors.find(vendor => nameKey(vendor.name) === nameKey(po.vendor));
-}
-
-function useBillVendors(isAdmin: boolean) {
-  const vendorLoad = useLoad(isAdmin ? 'bill-vendors' : null, async () => {
-    const { data, error } = await fetchAllRows((from, to) => supabase
-      .from('vendors')
-      .select('*', { count: 'exact' })
-      .is('deleted_at', null)
-      .order('name')
-      .order('id')
-      .range(from, to));
-    if (error) throw error;
-    return (data || []) as Vendor[];
-  }, { report: { tags: { source: 'fetch', page: 'new-vendor-bill', action: 'load_vendors' } } });
-  return { vendorLoad, vendors: vendorLoad.status === 'loaded' ? vendorLoad.data : EMPTY_VENDORS, vendorsReady: vendorLoad.status === 'loaded' };
-}
-
-function PurchaseOrderPrefillNotice({ prefill, vendorLoad }: {
-  prefill: ReturnType<typeof useVendorBillPurchaseOrderPrefill>;
-  vendorLoad: ReturnType<typeof useLoad<Vendor[]>>;
-}) {
-  if (vendorLoad.status === 'failed') return (
-    <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-700">
-      Vendors could not be loaded. <Button size="sm" variant="ghost" onClick={() => void vendorLoad.reload()}>Retry vendors</Button>
-    </div>
-  );
-  if (prefill.status === 'failed') return (
-    <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-700">
-      The purchase order could not be loaded. <Button size="sm" variant="ghost" onClick={() => void prefill.retry()}>Retry purchase order</Button>
-    </div>
-  );
-  if (prefill.status === 'pending') return <p role="status" className="mt-2 text-sm text-secondary">Loading the linked purchase order…</p>;
-  if (prefill.status === 'unavailable') return (
-    <p role="alert" className="mt-2 text-sm text-red-700">The purchase order could not be linked. Check the link or select an eligible purchase order above before saving.</p>
-  );
-  return null;
 }

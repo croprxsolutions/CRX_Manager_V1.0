@@ -1,7 +1,7 @@
 -- Full-gauntlet remediation functional proof.
--- Run as postgres/service_role after the three 20260714230xxx migrations are
--- present. Every fixture and business write is inside this DO block, whose
--- terminal SMOKE_PASS_ROLLBACK exception aborts the transaction.
+-- Run as postgres after the three 20260714230xxx migrations are present.
+-- The OCR queue fixture needs the table owner once OCR enqueue is disabled.
+-- Every fixture and business write is rolled back by SMOKE_PASS_ROLLBACK.
 
 DO $smoke$
 DECLARE
@@ -32,6 +32,8 @@ DECLARE
   v_bad_ticket uuid := gen_random_uuid();
   v_numeric_ticket uuid := gen_random_uuid();
   v_ocr_ticket uuid := gen_random_uuid();
+  v_refused_scan_ticket uuid := gen_random_uuid();
+  v_ocr_fixture_ticket uuid;
   v_storage_ticket uuid := gen_random_uuid();
   v_empty_ticket uuid := gen_random_uuid();
   v_billed_ticket uuid := gen_random_uuid();
@@ -753,29 +755,74 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL(blend): product-cap rejection left an orphan ticket';
   END IF;
 
-  v_result := public.create_blend_ticket(
-    v_ocr_ticket,
-    jsonb_build_object('ticket_date', current_date),
-    '[]'::jsonb,
-    jsonb_build_array(jsonb_build_object(
-      'storage_path', v_ocr_ticket::text || '/1.jpg',
-      'file_size', 1,
-      'mime_type', 'image/jpeg',
-      'upload_order', 1
-    )),
-    true,
-    v_admin,
-    v_key_prefix || '-ticket-ocr-valid'
-  );
-  IF COALESCE((v_result->>'success')::boolean, false) IS NOT TRUE
-     OR NOT EXISTS (
-       SELECT 1 FROM public.ocr_processing_queue q
-        WHERE q.blend_ticket_id = v_ocr_ticket
-          AND q.status = 'pending'
-          AND q.lease_token IS NULL
-          AND q.lease_heartbeat_at IS NULL
-     ) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL(blend): valid OCR create did not produce an unleased pending queue row';
+  IF to_regprocedure('public._refuse_blend_ticket_ocr_enqueue()') IS NOT NULL THEN
+    -- Assert that a new scan is refused with the trigger active.
+    BEGIN
+      PERFORM public.create_blend_ticket(
+        v_refused_scan_ticket,
+        jsonb_build_object('ticket_date', current_date),
+        '[]'::jsonb,
+        jsonb_build_array(jsonb_build_object(
+          'storage_path', v_refused_scan_ticket::text || '/1.jpg',
+          'file_size', 1,
+          'mime_type', 'image/jpeg',
+          'upload_order', 1
+        )),
+        true,
+        v_admin,
+        v_key_prefix || '-ticket-ocr-disabled'
+      );
+      RAISE EXCEPTION 'SMOKE_FAIL(blend): OCR create succeeded after retirement';
+    EXCEPTION WHEN invalid_parameter_value THEN
+      IF SQLERRM NOT LIKE 'BLEND_TICKET_OCR_DISABLED:%' THEN
+        RAISE;
+      END IF;
+    END;
+    IF EXISTS (SELECT 1 FROM public.blend_tickets WHERE id = v_refused_scan_ticket)
+       OR EXISTS (SELECT 1 FROM public.blend_ticket_images WHERE blend_ticket_id = v_refused_scan_ticket)
+       OR EXISTS (SELECT 1 FROM public.ocr_processing_queue WHERE blend_ticket_id = v_refused_scan_ticket) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL(blend): disabled OCR create left partial writes';
+    END IF;
+
+    -- Model tickets queued before retirement. Restore the trigger before testing the guards.
+    INSERT INTO public.blend_tickets (id, ticket_number, uploaded_by, ticket_date, status, source)
+    VALUES (v_ocr_ticket, v_key_prefix || '-ocr', v_admin, current_date, 'pending', 'ocr'),
+           (v_bad_ticket, v_key_prefix || '-ocr-delete', v_admin, current_date, 'pending', 'ocr');
+    ALTER TABLE public.ocr_processing_queue DISABLE TRIGGER refuse_blend_ticket_ocr_enqueue;
+    INSERT INTO public.ocr_processing_queue (blend_ticket_id, status)
+    VALUES (v_ocr_ticket, 'pending'), (v_bad_ticket, 'pending');
+    ALTER TABLE public.ocr_processing_queue ENABLE TRIGGER refuse_blend_ticket_ocr_enqueue;
+  ELSE
+    -- Older schema replays still prove successful legacy scan creation.
+    FOREACH v_ocr_fixture_ticket IN ARRAY ARRAY[v_ocr_ticket, v_bad_ticket] LOOP
+      v_result := public.create_blend_ticket(
+        v_ocr_fixture_ticket,
+        jsonb_build_object('ticket_date', current_date),
+        '[]'::jsonb,
+        jsonb_build_array(jsonb_build_object(
+          'storage_path', v_ocr_fixture_ticket::text || '/1.jpg',
+          'file_size', 1,
+          'mime_type', 'image/jpeg',
+          'upload_order', 1
+        )),
+        true,
+        v_admin,
+        v_key_prefix || '-ticket-ocr-' || v_ocr_fixture_ticket::text
+      );
+      IF COALESCE((v_result->>'success')::boolean, false) IS NOT TRUE THEN
+        RAISE EXCEPTION 'SMOKE_FAIL(blend): valid OCR create failed: %', v_result;
+      END IF;
+    END LOOP;
+  END IF;
+
+  IF (
+    SELECT count(DISTINCT q.blend_ticket_id) FROM public.ocr_processing_queue q
+     WHERE q.blend_ticket_id IN (v_ocr_ticket, v_bad_ticket)
+       AND q.status = 'pending'
+       AND q.lease_token IS NULL
+       AND q.lease_heartbeat_at IS NULL
+  ) <> 2 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL(blend): missing unleased pending queue fixtures';
   END IF;
   IF NOT EXISTS (
     SELECT 1 FROM information_schema.columns
@@ -1002,16 +1049,6 @@ BEGIN
     END IF;
   END;
 
-  PERFORM public.create_blend_ticket(
-    v_bad_ticket,
-    jsonb_build_object('ticket_date', current_date),
-    '[]'::jsonb,
-    jsonb_build_array(jsonb_build_object(
-      'storage_path', v_bad_ticket::text || '/1.jpg',
-      'file_size', 1, 'mime_type', 'image/jpeg', 'upload_order', 1
-    )),
-    true, v_admin, v_key_prefix || '-ticket-delete-ocr'
-  );
   SELECT id INTO v_ocr_queue_id FROM public.ocr_processing_queue
    WHERE blend_ticket_id = v_bad_ticket;
   BEGIN

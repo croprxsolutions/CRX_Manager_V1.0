@@ -817,7 +817,15 @@ export function BlendTicketDetail() {
       if (imageLookupError) throw imageLookupError;
       if (!imgs?.length) { toast('error', 'No image found'); setReprocessing(false); return; }
       const resp = await supabase.functions.invoke('process-blend-ticket', { body: { blend_ticket_id: ticket.id, reprocess: true } });
-      if (resp.error) throw resp.error;
+      if (resp.error) {
+        // The function answers 410 once scanned-ticket OCR is turned off (#2563).
+        if ((resp.error as { context?: { status?: number } }).context?.status === 410) {
+          toast('error', 'Scanned-ticket OCR is turned off. Enter this ticket by hand.');
+          setReprocessing(false);
+          return;
+        }
+        throw resp.error;
+      }
       const edgeResult = resp.data as { success?: boolean; status?: string; error?: string } | null;
       if (edgeResult?.status === 'already_processing') {
         toast('info', 'OCR is already processing this ticket.');

@@ -68,7 +68,7 @@ export default function ApplicationRecords() {
   const fetchCustomers = useCallback(async () => {
     const { data, error } = await fetchAllRows<{ id: string; farm_name: string }>((from, to) =>
       supabase
-        .from('customers')
+        .from('customers_crew')
         .select('id, farm_name', { count: 'exact' })
         .eq('is_active', true)
         .order('farm_name')
@@ -99,7 +99,7 @@ export default function ApplicationRecords() {
         .from('application_records')
         .select(`
           *,
-          customer:customers(farm_name),
+          customer:customers_crew(farm_name),
           field:fields(field_name),
           vehicle:vehicles(vehicle_name)
         `, { count: 'exact' });

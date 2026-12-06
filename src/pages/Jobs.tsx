@@ -331,13 +331,11 @@ export default function Jobs() {
     const [custRes, applRes, vehRes, svcRes] = await Promise.all([
       // Every active customer, page by page: the Customers filter is a multi-select
       // over this list, and one read stops silently at the server's 1,000-row cap.
-      fetchAllRows<{ id: string; farm_name: string }>((from, to) => supabase
-        .from('customers')
-        .select('id, farm_name', { count: 'exact' })
-        .eq('is_active', true)
-        .order('farm_name')
-        .order('id')
-        .range(from, to)),
+      office
+        ? fetchAllRows<{ id: string; farm_name: string }>((from, to) => supabase.from('customers').select('id, farm_name', { count: 'exact' })
+          .eq('is_active', true).order('farm_name').order('id').range(from, to))
+        : fetchAllRows<{ id: string; farm_name: string }>((from, to) => supabase.from('customers_crew').select('id, farm_name', { count: 'exact' })
+          .eq('is_active', true).order('farm_name').order('id').range(from, to)),
       // Applicator picker only uses id + full_name; safe via the public profile view.
       supabase.from('profile_public_view').select('id, full_name')
         .in('role', ['applicator', 'admin', 'sales_rep']).eq('is_active', true).order('full_name'),
@@ -358,7 +356,7 @@ export default function Jobs() {
       .filter((a) => a.id).map((a) => ({ id: a.id as string, full_name: a.full_name ?? '—' })));
     setVehicles((vehRes.data || []) as { id: string; vehicle_name: string }[]);
     setAppServices((svcRes.data || []) as { id: string; name: string }[]);
-  }, [toast]);
+  }, [toast, office]);
 
   // Field-app parity #6: ground crews drive the Ground Crew filter + manager.
   const fetchCrews = useCallback(async () => {
@@ -475,7 +473,7 @@ export default function Jobs() {
         `, options)
         : supabase.from('jobs_crew').select(`
           ${JOB_CREW_COLUMNS},
-          customer:customers(farm_name, account_number, phone),
+          customer:customers_crew(farm_name, account_number, phone),
           vehicle:vehicles(vehicle_name),
           job_fields(crop, field:fields(field_name, crop_type, county, state)),
           job_tag_assignments(tag:job_tags(id, name, color, created_by, created_at, updated_at)),

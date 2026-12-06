@@ -1319,6 +1319,13 @@ async function prove() {
      FROM public.field_loads l WHERE l.id='${X.loadRain}' AND i.revision_id=l.current_revision_id;
     v:=(public.end_field_job_unsprayed('${X.unsprayed}'::uuid,'rained out','fw22-rain-unit'))::text;`);
   assert.ok(unsprayedUnit.includes('FIELD_JOB_UNSPRAYED_STOCK_UNIT'), `unsprayed_unit=${unsprayedUnit.slice(0, 300)}`);
+  // Luna r19 MED: an unconverted stocked input on a load no pass sprayed still blocks close (rolled back).
+  const unsprayedLoadBlocker = attempt(USERS.admin, `INSERT INTO public.vendors(id,name) VALUES ('${u('9fb')}','[UNDO] Rain Vendor');
+    UPDATE public.field_load_inputs i SET stock_amount=NULL,conversion_missing=true,source_vendor_id='${u('9fb')}'
+     FROM public.field_loads l WHERE l.id='${X.loadRain}' AND i.revision_id=l.current_revision_id;
+    ${asUser(`SELECT public.get_field_job_work('${X.unsprayed}'::uuid) INTO r;`)}
+    v:=(r->'close_blockers' ? 'A load holds a product with no stock-unit conversion, so no stock was taken: correct that load first.')::text;`);
+  assert.ok(unsprayedLoadBlocker === 'ok|true', `unsprayed_load_blocker=${unsprayedLoadBlocker.slice(0, 300)}`);
   // Luna r18 HIGH: a restricted-use answer for another state's prompt is refused (rolled back); the stored label comes from the prompt.
   const rupOtherState = attempt(USERS.admin, `${asUser(`SELECT ${savePass(X.unsprayed, { ...passPayload({ field: X.fieldClean, acres: 0 }), rup_values: [{ prompt_id: u('9fd'), value: 'x' }] }, 'fw22-rup-other-state')} INTO r;`)} v:='saved';`);
   assert.ok(rupOtherState.includes('FIELD_PASS_RUP_INVALID'), `rup_other_state=${rupOtherState.slice(0, 300)}`);

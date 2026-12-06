@@ -538,7 +538,9 @@ BEGIN
          CASE v_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
                      WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
                      ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
-         p_capture_date, p_source
+         -- Luna r19 HIGH: the catalog price is read today, so the row is dated today; a late paper pass no longer labels
+         -- today's price as the spray day's. The job's first-spray date stays in jobs.field_price_captured_on.
+         (now() AT TIME ZONE 'America/Chicago')::date, p_source
     -- Codex App P2: the recipe plus every product actually on the job's loads, so a loaded product the office later
     -- removed from the recipe still gets its price frozen.
     FROM (SELECT jc.product_id FROM public.job_chemicals jc WHERE jc.job_id = v_job.id
@@ -1112,26 +1114,6 @@ BEGIN
   IF p_pass ? 'rup_values' AND jsonb_typeof(p_pass->'rup_values') IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: Restricted-use answers must be an array.';
   END IF;
-  -- Luna r18 HIGH: each answer must name an active prompt for the field's state (and, if given, a restricted-use
-  -- product), once, with a text value; the stored prompt key and label come from the prompt, not the phone.
-  IF EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(p_pass->'rup_values','[]'::jsonb)) e
-      WHERE jsonb_typeof(e) IS DISTINCT FROM 'object' OR jsonb_typeof(e->'value') IS DISTINCT FROM 'string'
-        OR COALESCE(e->>'prompt_id','') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-        OR (NULLIF(e->>'product_id','') IS NOT NULL AND e->>'product_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')) THEN
-    RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: Each restricted-use answer needs a prompt and a text value.';
-  END IF;
-  SELECT COALESCE(jsonb_agg(jsonb_build_object('prompt_id',rp.id,'field_key',rp.field_key,'label',rp.label,
-      'product_id',NULLIF(x.e->>'product_id','')::uuid,'value',x.e->>'value') ORDER BY x.ord),'[]'::jsonb), count(*)
-    INTO v_rup, v_rup_count
-    FROM jsonb_array_elements(COALESCE(p_pass->'rup_values','[]'::jsonb)) WITH ORDINALITY x(e,ord)
-    JOIN public.fields fld ON fld.id=v_field_id
-    JOIN public.restricted_use_state_prompts rp ON rp.id=(x.e->>'prompt_id')::uuid AND rp.is_active AND rp.state=fld.state
-   WHERE NULLIF(x.e->>'product_id','') IS NULL
-      OR EXISTS(SELECT 1 FROM public.products pr WHERE pr.id=(x.e->>'product_id')::uuid AND pr.is_rup);
-  IF v_rup_count<>jsonb_array_length(COALESCE(p_pass->'rup_values','[]'::jsonb))
-     OR (SELECT count(*) FROM (SELECT DISTINCT e->>'prompt_id',COALESCE(e->>'product_id','') FROM jsonb_array_elements(v_rup) e) d)<>v_rup_count THEN
-    RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: A restricted-use answer names a prompt not active for this field''s state, a product that is not restricted-use, or repeats an answer.';
-  END IF;
 
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id',v_actor,'job_id',p_job_id,'pass',p_pass,'record_id',p_record_id,
@@ -1169,6 +1151,26 @@ BEGIN
   IF NULLIF(p_pass->>'vehicle_id','') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.vehicles v
       WHERE v.id=(p_pass->>'vehicle_id')::uuid AND (v.status='active' OR public._field_work_is_office(v_actor))) THEN
     RAISE EXCEPTION 'FIELD_PASS_RIG_INVALID: Choose an active rig for the pass.';
+  END IF;
+  -- Luna r18 HIGH (checked after the replay lookup, Luna r19 MED, so a retry survives a deactivated prompt): each answer must name an active prompt for the field's state (and, if given, a restricted-use
+  -- product), once, with a text value; the stored prompt key and label come from the prompt, not the phone.
+  IF EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(p_pass->'rup_values','[]'::jsonb)) e
+      WHERE jsonb_typeof(e) IS DISTINCT FROM 'object' OR jsonb_typeof(e->'value') IS DISTINCT FROM 'string'
+        OR COALESCE(e->>'prompt_id','') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        OR (NULLIF(e->>'product_id','') IS NOT NULL AND e->>'product_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')) THEN
+    RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: Each restricted-use answer needs a prompt and a text value.';
+  END IF;
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('prompt_id',rp.id,'field_key',rp.field_key,'label',rp.label,
+      'product_id',NULLIF(x.e->>'product_id','')::uuid,'value',x.e->>'value') ORDER BY x.ord),'[]'::jsonb), count(*)
+    INTO v_rup, v_rup_count
+    FROM jsonb_array_elements(COALESCE(p_pass->'rup_values','[]'::jsonb)) WITH ORDINALITY x(e,ord)
+    JOIN public.fields fld ON fld.id=v_field_id
+    JOIN public.restricted_use_state_prompts rp ON rp.id=(x.e->>'prompt_id')::uuid AND rp.is_active AND rp.state=fld.state
+   WHERE NULLIF(x.e->>'product_id','') IS NULL
+      OR EXISTS(SELECT 1 FROM public.products pr WHERE pr.id=(x.e->>'product_id')::uuid AND pr.is_rup);
+  IF v_rup_count<>jsonb_array_length(COALESCE(p_pass->'rup_values','[]'::jsonb))
+     OR (SELECT count(*) FROM (SELECT DISTINCT e->>'prompt_id',COALESCE(e->>'product_id','') FROM jsonb_array_elements(v_rup) e) d)<>v_rup_count THEN
+    RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: A restricted-use answer names a prompt not active for this field''s state, a product that is not restricted-use, or repeats an answer.';
   END IF;
   -- Astra r2 #8: the tanks upstream in their carry chains too (as close locks them), since this save stamps them.
   PERFORM l.id FROM public.field_loads l WHERE l.id IN (
@@ -1459,6 +1461,8 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'set_field_job_done',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  -- Luna r19 HIGH: the office role is re-checked after the lock wait.
+  IF NOT p_done AND NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_DONE_OFFICE: Only the office can clear Ready for review.'; END IF;
   -- Sol r16 HIGH 1: a split-job crew marks the whole job ready only when every planned field was assigned to it.
   IF NOT public._field_work_is_office(v_actor) AND NOT public._is_job_applicator(p_job_id) AND EXISTS (
       SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND NOT public._field_work_my_dispatch(p_job_id,jf.field_id,false)) THEN
@@ -1500,6 +1504,8 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'review_field_work_pass',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
+  -- Luna r19 HIGH: the office role is re-checked after the lock wait.
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
   PERFORM 1 FROM public.job_applied_records WHERE id=p_record_id AND job_id=v_job_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
   SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
@@ -1563,6 +1569,8 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'link_field_work_pass_field',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
+  -- Luna r19 HIGH: the office role is re-checked after the lock wait.
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_LINK_ROLE: Only the office can link a note-only pass to a field.'; END IF;
   PERFORM 1 FROM public.job_applied_records WHERE id=p_record_id AND job_id=v_job_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
   SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
@@ -1620,6 +1628,8 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_remaining_acres',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  -- Luna r19 HIGH: the office role is re-checked after the lock wait.
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can close reported acres.'; END IF;
   -- Check scope under the job lock: a plan edit may have removed the field while we waited. Astra r3 #12: any field
   -- with an active pass is in scope, as close checks its reported acres even after it left the plan.
   IF NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=p_job_id AND field_id=p_field_id)
@@ -1667,6 +1677,8 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'end_field_job_unsprayed',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  -- Luna r19 HIGH: the office role is re-checked after the lock wait.
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can end an unsprayed batch job.'; END IF;
   PERFORM l.id FROM public.field_loads l JOIN public.field_load_jobs lj ON lj.load_id=l.id
     WHERE lj.job_id=p_job_id ORDER BY l.id FOR UPDATE OF l;
   IF NOT EXISTS(SELECT 1 FROM public.field_load_jobs WHERE job_id=p_job_id) THEN RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_LOAD_REQUIRED: Confirm at least one load before ending this job.'; END IF;
@@ -2006,6 +2018,8 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_job',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  -- Luna r19 HIGH: the office role is re-checked after the lock wait.
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can close a batch job.'; END IF;
   -- Codex App P2 (after Sol r13): lock the job's loads and every tank upstream in their carry chains, in id order, so an
   -- addition to a source tank (add_to_field_load locks that load) waits for this close instead of landing between the
   -- mid-tank-add check and the carried-mix dose.
@@ -2076,13 +2090,12 @@ BEGIN
   END IF;
   -- Astra r2 #3: a load input with no stock-unit conversion drew no stock (2.1); closing would release the job's hold
   -- with that chemical still counted on hand, so close refuses until the load is corrected to a unit that converts.
-  IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
-        WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-          -- Taha review LOW 3: a customer-supplied input draws no stock; upstream chains are checked above.
-          AND EXISTS(SELECT 1 FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
-            WHERE l.id=s.load_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false))) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_STOCK_UNIT: A load this job sprayed holds a product with no stock-unit conversion, so no stock was taken. Correct that load first.';
+  -- Taha review LOW 3: a customer-supplied input draws no stock; upstream chains are checked above.
+  -- Luna r19 MED: every load on the job counts, sprayed or not, since close releases the hold on all of them.
+  IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id
+        JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
+      WHERE lj.job_id=p_job_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false)) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_STOCK_UNIT: A load on this job holds a product with no stock-unit conversion, so no stock was taken. Correct that load first.';
   END IF;
   IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
@@ -2113,6 +2126,30 @@ BEGIN
   PERFORM set_config('crx.field_work_entry',p_job_id::text,true);
   PERFORM public._field_work_capture_prices(p_job_id,(SELECT min(COALESCE(r.spray_date,r.application_date)) FROM public.job_applied_records r
     WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND r.applied_acres>0),'first_spray');
+  -- Luna r19 MED: a product a source-tank correction added to the carried mix after the pass was saved gets its price too.
+  INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
+    tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
+  SELECT DISTINCT ON (p.id) p_job_id, p.id,
+    CASE WHEN p.tier1_price=round(p.tier1_price,2) THEN (p.tier1_price*100)::bigint END,
+    CASE WHEN p.tier2_price=round(p.tier2_price,2) THEN (p.tier2_price*100)::bigint END,
+    CASE WHEN p.tier3_price=round(p.tier3_price,2) THEN (p.tier3_price*100)::bigint END,
+    t.tier,
+    CASE t.tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
+                WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
+                ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
+    (l.confirmed_at AT TIME ZONE 'America/Chicago')::date, 'load_add'
+    FROM public.job_applied_record_fields f
+    JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+    JOIN public.field_loads l ON l.id=s.load_id
+    CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons)) AS c(product_id uuid)
+    JOIN public.products p ON p.id=c.product_id
+    CROSS JOIN LATERAL (SELECT COALESCE((SELECT cu.assigned_tier FROM public.jobs j JOIN public.customers cu ON cu.id=j.customer_id
+                                          WHERE j.id=p_job_id),1) AS tier) t
+    JOIN public.job_applied_records r ON r.id=f.application_record_id
+   WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
+     AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
+   ORDER BY p.id,l.confirmed_at
+  ON CONFLICT (job_id, product_id) DO NOTHING;
   FOR v_record IN SELECT r.id,r.applicator_id,r.vehicle_id,r.spray_date,r.application_date,r.start_at,r.end_at,
         r.notes,r.applied_acres,r.start_weather_time,r.start_temp_f,r.start_wind_direction,r.start_wind_mph,r.start_humidity_pct,
         r.end_weather_time,r.end_temp_f,r.end_wind_direction,r.end_wind_mph,r.end_humidity_pct,r.carrier_rate_gpa,
@@ -2405,11 +2442,9 @@ BEGIN
           AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
           AND public._field_work_carried_unconverted(l.carried_in_from_load_id))
         THEN 'Carried-in mix holds a product with no stock-unit conversion: correct that load first.' END),
-      (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
-        WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-          AND EXISTS(SELECT 1 FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
-            WHERE l.id=s.load_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false)))
+      (CASE WHEN EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id
+          JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
+        WHERE lj.job_id=v_job.id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false))
         THEN 'A load holds a product with no stock-unit conversion, so no stock was taken: correct that load first.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         JOIN public.job_applied_record_segments s ON s.record_field_id=f.id

@@ -61,8 +61,11 @@ describe('service rig fill (mirrors the 2.3 database rule)', () => {
   });
 
   it('reads the service rig and treats an error or a missing row as no rig', async () => {
-    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: 'rig-1' }, error: null }));
+    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: 'rig-1', is_active: true }, error: null }));
     await expect(loadApplicationServiceRigId('svc-1')).resolves.toBe('rig-1');
+    // A retired service fills no rig.
+    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: 'rig-1', is_active: false }, error: null }));
+    await expect(loadApplicationServiceRigId('svc-1')).resolves.toBeNull();
     mockFrom.mockReturnValueOnce(resultChain({ data: null, error: { message: 'denied' } }));
     await expect(loadApplicationServiceRigId('svc-1')).resolves.toBeNull();
     mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: null }, error: null }));

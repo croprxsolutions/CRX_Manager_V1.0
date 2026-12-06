@@ -14,7 +14,8 @@
 --   4. Read-only, office-only report functions: get_field_season_acres_report and
 --      get_field_blend_report.
 -- NOT CHANGED: commission writers, quotes, bookings, holds, invoice/posting functions, chemical billing.
--- ROLLBACK: a forward migration dropping the two report functions, the trigger, the 11-argument
+-- ROLLBACK: a forward migration dropping the two report functions, the trigger, its function
+--   _copy_job_application_service, _field_report_office_caller, the 11-argument
 --   admin_save_application_service and the five columns, then re-creating the 8-argument
 --   admin_save_application_service from 20260729035923. No existing row is rewritten
 --   except the one-time copy of each existing job's service flag (true) onto that job.
@@ -116,13 +117,14 @@ BEGIN
   NEW.application_service_bills_customer := NULL;
   NEW.application_service_vendor_id := NULL;
   IF NEW.application_service_id IS NOT NULL THEN
-    SELECT s.bills_customer, s.outside_vendor_id, s.vehicle_id INTO v_service
+    SELECT s.bills_customer, s.outside_vendor_id, s.vehicle_id, s.is_active INTO v_service
       FROM public.application_services s WHERE s.id = NEW.application_service_id;
     IF FOUND THEN
       NEW.application_service_bills_customer := v_service.bills_customer;
       NEW.application_service_vendor_id := v_service.outside_vendor_id;
-      -- The service's rig fills an empty rig only; an office choice is never replaced.
-      IF NEW.vehicle_id IS NULL AND v_service.vehicle_id IS NOT NULL
+      -- The service's rig fills an empty rig only; an office choice is never replaced. A retired service
+      -- fills nothing (Sol gate r3 HIGH 2).
+      IF NEW.vehicle_id IS NULL AND v_service.vehicle_id IS NOT NULL AND v_service.is_active
          AND EXISTS (SELECT 1 FROM public.vehicles v WHERE v.id = v_service.vehicle_id AND v.status = 'active') THEN
         NEW.vehicle_id := v_service.vehicle_id;
       END IF;
@@ -385,7 +387,7 @@ BEGIN
     -- An older entry with acres only on the record (no per-field rows) is one row with no field (Sol gate r2).
     SELECT jar.id AS record_id, jarf.id AS record_field_id, COALESCE(jar.spray_date, jar.application_date) AS application_date,
            j.id AS job_id, j.job_number, j.customer_id AS grower_id, c.farm_name AS grower_name,
-           jarf.field_id, f.field_name, jarf.extra_field_note AS note, COALESCE(jarf.applied_acres, jar.applied_acres) AS acres,
+           jarf.field_id, f.field_name, jarf.extra_field_note AS note, CASE WHEN jarf.id IS NULL THEN jar.applied_acres ELSE COALESCE(jarf.applied_acres, 0) END AS acres,
            public._field_work_pass_products(jar.id) AS products,
            j.application_service_id, s.name AS application_service_name,
            j.application_service_vendor_id AS outside_vendor_id, vn.name AS outside_vendor_name,
@@ -469,7 +471,7 @@ BEGIN
                 ELSE max(i.source_vendor_name) END AS sourced_from
       FROM load ld
       JOIN public.field_load_inputs i ON i.revision_id = ld.current_revision_id
-     WHERE NOT i.is_carried_in
+     WHERE NOT i.is_carried_in AND i.input_amount > 0 -- a line corrected to zero was not in the tank
      -- grouped by ids, not stored names, so a renamed product or vendor stays one row
      GROUP BY ld.id, ld.load_date, ld.confirmed_at, ld.vehicle_id, ld.vehicle_name, i.product_id,
               i.input_unit, i.source_customer_supplied, i.source_vendor_id

@@ -397,6 +397,25 @@ describe('JobDetail cross-record stale-load guard', () => {
     expect(screen.queryByText('(rig default)')).toBeNull();
   });
 
+  it("a second service's rig never keeps the first rig's default rate when its own lookup fails (Sol gate r3)", async () => {
+    mockRigsAndServices([
+      { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
+      { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
+    ]);
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
+    mockLoadVehicleCarrierDefault.mockImplementation(async (rigId: string) => (
+      rigId === 'rig-r' ? { available: true, defaultGpa: 15 } : { available: false, defaultGpa: null }));
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-2');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    expect(await screen.findByDisplayValue('15')).toBeTruthy();
+    const rigSelect = await selectWithOption('rig-s');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-2' } }); });
+    await waitFor(() => expect(rigSelect.value).toBe('rig-s'));
+    await waitFor(() => expect(screen.queryByDisplayValue('15')).toBeNull());
+  });
+
   it('a rig picked by hand is never replaced by a later service pick', async () => {
     mockRigsAndServices([
       { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },

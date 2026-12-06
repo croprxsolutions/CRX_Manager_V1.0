@@ -26,7 +26,7 @@ const X = {
   jobLegacy: u('d4'), rec3: u('e3'), load3: u('f5'), rev3: u('f6'),
   fieldC: u('cd'), jobBatch: u('d5'), rec4: u('e4'), rec5: u('e5'), rec6: u('e6'),
   rf4: u('e7'), rf5: u('e8'), rf6: u('e9'), load4: u('f7'), rev4: u('f8'),
-  grower3: u('c0'), jobParent: u('d6'), rec7: u('ea'),
+  grower3: u('c0'), jobParent: u('d6'), rec7: u('ea'), svcRetired: u('cf'),
 };
 const PRODUCT_X = `'${u('b1')}'::uuid`;
 const PRODUCT_Z = `'${u('b2')}'::uuid`;
@@ -54,7 +54,8 @@ function seedFixtures() {
   INSERT INTO public.application_services (id, name, vehicle_id, default_rate_per_acre_cents, is_active, sort_order) VALUES
     ('${X.svcBilled}', '[F23] Our sprayer', '${X.rig1}', 700, true, 1),
     ('${X.svcNoRig}', '[F23] Side-dress bar', NULL, 300, true, 2),
-    ('${X.svcInactiveRig}', '[F23] Old rig service', '${X.rigInactive}', 300, true, 3);
+    ('${X.svcInactiveRig}', '[F23] Old rig service', '${X.rigInactive}', 300, true, 3),
+    ('${X.svcRetired}', '[F23] Retired service', '${X.rig2}', 300, false, 4);
   INSERT INTO public.fields (id, customer_id, field_name) VALUES
     ('${X.fieldA}', '${X.grower1}', '[F23] Field A'), ('${X.fieldB}', '${X.grower1}', '[F23] Field B');
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status, application_service_id) VALUES
@@ -341,6 +342,15 @@ const CASES = [
     ${expect("v = '-|40'", 'v')}
     SELECT e->>'acres' INTO v FROM jsonb_array_elements(r->'totals_by_grower') e WHERE e->>'grower_id' = '${X.grower3}';
     ${expect("v = '40'", 'v')}` },
+  { name: 'R23 a retired service fills no rig', uid: USERS.admin, body: `
+    ${newJob(u('d18'), `'${X.svcRetired}'`)}
+    SELECT coalesce(vehicle_id::text, '-') || '|' || coalesce(application_service_bills_customer::text, '-') INTO v FROM public.jobs WHERE id = '${u('d18')}';
+    ${expect("v = '-|true'", 'v')}` },
+  { name: 'R24 blend report leaves out a product line corrected to zero', uid: USERS.admin, body: `
+    UPDATE public.field_load_inputs SET input_amount = 0 WHERE revision_id = '${X.rev3}';
+    ${asUser("r := public.get_field_blend_report(2027);")}
+    SELECT count(*) INTO n FROM jsonb_array_elements(r->'rows') e WHERE e->>'load_id' = '${X.load3}';
+    ${expect('n = 0', 'n')}` },
   { name: 'R18 billing settings are part of the edit retry key', uid: USERS.admin, body: `
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}

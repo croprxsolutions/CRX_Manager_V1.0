@@ -1813,6 +1813,12 @@ export default function JobDetail() {
     if (fill) {
       serviceFilledRigRef.current = fill;
       if (fill !== vehicleIdRef.current) {
+        // The previous rig's default rate never rides onto the new rig (Sol gate r3).
+        if (carrierRateAutoFilledRef.current) {
+          carrierRateAutoFilledRef.current = false;
+          setCarrierRateGpa('');
+          setCarrierRateOrigin(null);
+        }
         carrierDefaultToApplyRef.current = fill;
         setVehicleId(fill);
       }

@@ -46,11 +46,12 @@ export async function loadApplicationServiceRigId(serviceId: string): Promise<st
   try {
     const { data, error } = await supabaseUntyped
       .from('application_services')
-      .select('vehicle_id')
+      .select('vehicle_id, is_active')
       .eq('id', serviceId)
       .maybeSingle();
     const row = record(data);
-    return !error && row && typeof row.vehicle_id === 'string' ? row.vehicle_id : null;
+    // A retired service fills no rig, as in the database trigger.
+    return !error && row && row.is_active === true && typeof row.vehicle_id === 'string' ? row.vehicle_id : null;
   } catch {
     return null;
   }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Disposable real-schema proof for 20270417170000_field_application_services (slice 2.3).
- * Builds the schema from the checked-in baseline plus every earlier migration (no network, no remote
+ * Builds the schema from the checked-in baseline plus every earlier migration (no remote
  * database), seeds fixtures, runs every case BEFORE the candidate (each rule must fail there), applies
  * the candidate, and runs every case again (each must pass). Set F23_REUSE=1 with
  * UNDO_PATHS_CONTAINER=<name> to reuse an already-built container (it is then left running).
@@ -26,6 +26,7 @@ const X = {
   jobLegacy: u('d4'), rec3: u('e3'), load3: u('f5'), rev3: u('f6'),
   fieldC: u('cd'), jobBatch: u('d5'), rec4: u('e4'), rec5: u('e5'), rec6: u('e6'),
   rf4: u('e7'), rf5: u('e8'), rf6: u('e9'), load4: u('f7'), rev4: u('f8'),
+  grower3: u('c0'), jobParent: u('d6'), rec7: u('ea'),
 };
 const PRODUCT_X = `'${u('b1')}'::uuid`;
 const PRODUCT_Z = `'${u('b2')}'::uuid`;
@@ -129,6 +130,11 @@ function seedFixtures() {
     ('${X.rf6}', '${X.rec6}', NULL, 0, 'Ditch by the road');
   INSERT INTO public.job_applied_record_segments (record_field_id, load_id, sprayed_revision_id, applied_acres) VALUES
     ('${X.rf4}', '${X.load4}', '${X.rev4}', 49), ('${X.rf5}', '${X.load4}', '${X.rev4}', 12);
+  -- An older entry that stored its acres on the record only, with no per-field rows.
+  INSERT INTO public.customers (id, farm_name) VALUES ('${X.grower3}', '[F23] Grower 3');
+  INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status) VALUES
+    ('${X.jobParent}', 'F23-1006', '${X.grower3}', '2027-04-22', 2027, 'completed');
+  INSERT INTO public.job_applied_records (id, job_id, application_date, applied_acres) VALUES ('${X.rec7}', '${X.jobParent}', '2027-04-22', 40);
   COMMIT;`);
 }
 
@@ -329,6 +335,12 @@ const CASES = [
     ${expect(`v = '${X.rec4}|2027-04-15|49|[F23] Field C'`, 'v')}
     SELECT count(*) INTO n FROM jsonb_array_elements(r->'rows') e WHERE e->>'load_id' = '${X.load1}' AND e->'work' = '[]'::jsonb;
     ${expect('n = 2', 'n')}` },
+  { name: 'R22 an older entry with acres only on the record is one row with no field', uid: USERS.admin, body: `
+    ${asUser('r := public.get_field_season_acres_report(2027);')}
+    SELECT coalesce(e->>'field_id', '-') || '|' || (e->>'acres') INTO v FROM jsonb_array_elements(r->'rows') e WHERE e->>'job_id' = '${X.jobParent}';
+    ${expect("v = '-|40'", 'v')}
+    SELECT e->>'acres' INTO v FROM jsonb_array_elements(r->'totals_by_grower') e WHERE e->>'grower_id' = '${X.grower3}';
+    ${expect("v = '40'", 'v')}` },
   { name: 'R18 billing settings are part of the edit retry key', uid: USERS.admin, body: `
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}
     ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}

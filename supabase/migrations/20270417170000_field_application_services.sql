@@ -14,8 +14,9 @@
 --   4. Read-only, office-only report functions: get_field_season_acres_report and
 --      get_field_blend_report.
 -- NOT CHANGED: commission writers, quotes, bookings, holds, invoice/posting functions, chemical billing.
--- ROLLBACK: a forward migration dropping the two report functions, the trigger and the five columns,
---   and re-creating admin_save_application_service from 20260729035923. No existing row is rewritten
+-- ROLLBACK: a forward migration dropping the two report functions, the trigger, the 11-argument
+--   admin_save_application_service and the five columns, then re-creating the 8-argument
+--   admin_save_application_service from 20260729035923. No existing row is rewritten
 --   except the one-time copy of each existing job's service flag (true) onto that job.
 -- caller-analysis: admin_save_application_service :: the 8-argument form is replaced by an 11-argument
 --   form whose three new arguments default to NULL, so ApplicationServiceDetail.tsx (named arguments)
@@ -381,15 +382,16 @@ BEGIN
   IF p_season IS NULL THEN RAISE EXCEPTION 'SEASON_REQUIRED'; END IF;
 
   WITH entry AS (
+    -- An older entry with acres only on the record (no per-field rows) is one row with no field (Sol gate r2).
     SELECT jar.id AS record_id, jarf.id AS record_field_id, COALESCE(jar.spray_date, jar.application_date) AS application_date,
            j.id AS job_id, j.job_number, j.customer_id AS grower_id, c.farm_name AS grower_name,
-           jarf.field_id, f.field_name, jarf.extra_field_note AS note, jarf.applied_acres AS acres,
+           jarf.field_id, f.field_name, jarf.extra_field_note AS note, COALESCE(jarf.applied_acres, jar.applied_acres) AS acres,
            public._field_work_pass_products(jar.id) AS products,
            j.application_service_id, s.name AS application_service_name,
            j.application_service_vendor_id AS outside_vendor_id, vn.name AS outside_vendor_name,
            COALESCE(j.application_service_bills_customer, false) AS billed_by_crx  -- no service: no application fee
-      FROM public.job_applied_record_fields jarf
-      JOIN public.job_applied_records jar ON jar.id = jarf.application_record_id
+      FROM public.job_applied_records jar
+      LEFT JOIN public.job_applied_record_fields jarf ON jarf.application_record_id = jar.id
       JOIN public.jobs j ON j.id = jar.job_id
       JOIN public.customers c ON c.id = j.customer_id
       LEFT JOIN public.fields f ON f.id = jarf.field_id
@@ -399,7 +401,8 @@ BEGIN
      WHERE COALESCE(j.season, public.compute_season(COALESCE(j.job_date, j.created_at::date))) = p_season AND j.deleted_at IS NULL AND j.status <> 'cancelled'
        AND (p_application_service_id IS NULL OR j.application_service_id = p_application_service_id)
        AND jar.review_decision IS DISTINCT FROM 'removed'
-       AND (jarf.applied_acres > 0 OR jarf.field_id IS NULL)
+       AND (jarf.applied_acres > 0 OR (jarf.id IS NOT NULL AND jarf.field_id IS NULL)
+            OR (jarf.id IS NULL AND jar.applied_acres > 0))
   )
   SELECT jsonb_build_object(
     'season', p_season,

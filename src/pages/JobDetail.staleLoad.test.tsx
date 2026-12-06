@@ -378,6 +378,25 @@ describe('JobDetail cross-record stale-load guard', () => {
     await waitFor(() => expect(rigSelect.value).toBe('rig-s'));
   });
 
+  it("a service with no rig clears the filled rig and its default rate (Sol gate r2)", async () => {
+    mockRigsAndServices([
+      { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
+      { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
+    ]);
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : null));
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: 15 });
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-2');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    expect(await screen.findByDisplayValue('15')).toBeTruthy();
+    const rigSelect = await selectWithOption('rig-r');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-2' } }); });
+    await waitFor(() => expect(rigSelect.value).toBe(''));
+    expect(screen.queryByDisplayValue('15')).toBeNull();
+    expect(screen.queryByText('(rig default)')).toBeNull();
+  });
+
   it('a rig picked by hand is never replaced by a later service pick', async () => {
     mockRigsAndServices([
       { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },

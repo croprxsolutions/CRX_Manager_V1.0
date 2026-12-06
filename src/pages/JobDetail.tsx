@@ -1819,6 +1819,12 @@ export default function JobDetail() {
     } else if (vehicleIdRef.current) {
       serviceFilledRigRef.current = null;
       carrierDefaultToApplyRef.current = null;
+      // The rig's default rate leaves with the rig, as on a manual clear (Sol gate r2 MED).
+      if (carrierRateAutoFilledRef.current) {
+        carrierRateAutoFilledRef.current = false;
+        setCarrierRateGpa('');
+        setCarrierRateOrigin(null);
+      }
       setVehicleId('');
     }
     // rigIsReplaceable reads refs only.

@@ -1,5 +1,5 @@
 /**
- * M14 opening balances (20270417120000): a customer's Chem Man balance carried into CRX. Owed = a posted invoice of
+ * M14 opening balances (20270417150000): a customer's Chem Man balance carried into CRX. Owed = a posted invoice of
  * type opening_balance; credit = a prepay credit with source_type opening_balance. record_opening_balance is the
  * authority (admin only, open month, keyed); this file holds the dialog's preview rules and the reads behind the
  * Financials line.

@@ -149,6 +149,33 @@ describe('pending pin storage', () => {
     await expect(readPendingMarker('crew-a', placement.field_id)).rejects.toThrow();
   });
 
+  it('keeps both cleanup records when two tabs sign out at the same moment (#2624)', async () => {
+    const sessionC = '55555555-5555-4555-8555-555555555555';
+    vi.resetModules();
+    const lateTab = await import('./fieldMarkerPending');
+    await lateTab.syncPendingMarkerSession(auth('crew-a', sessionB));
+    await syncPendingMarkerSession(null);
+    await syncPendingMarkerSession(auth('crew-a', sessionC));
+    await reservePendingMarker('crew-a', placement);
+    const device = globalThis.indexedDB;
+    vi.stubGlobal('indexedDB', undefined);
+    expect(await syncPendingMarkerSession(null)).toBe(false);
+    vi.stubGlobal('indexedDB', device);
+    // The late tab read the shared record before this tab's sign-out wrote to it.
+    const getItem = Storage.prototype.getItem;
+    let stale = true;
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+      if (stale && key === 'crx_field_marker_clear_required') { stale = false; return null; }
+      return getItem.call(this, key);
+    });
+    await lateTab.syncPendingMarkerSession(null);
+    spy.mockRestore();
+    vi.resetModules();
+    const stillOpen = await import('./fieldMarkerPending');
+    await stillOpen.syncPendingMarkerSession(auth('crew-a', sessionC));
+    expect(await stillOpen.readPendingMarker('crew-a', placement.field_id)).toBeNull();
+  });
+
   it('never re-adds a resumed save another tab finished or discarded (#2623)', async () => {
     expect(await reservePendingMarker('crew-a', placement, true)).toBeNull();
     expect(await readPendingMarker('crew-a', placement.field_id)).toBeNull();

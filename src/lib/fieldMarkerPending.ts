@@ -70,35 +70,46 @@ async function changeStore<T>(work: (
   }
 }
 
+/** Outstanding cleanup entries (key → value), or undefined when storage is unreadable. */
 function cleanupToken() {
-  try { return localStorage.getItem(CLEAR_REQUIRED_KEY); } catch { return undefined; }
+  try {
+    const entries: Record<string, string> = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      const value = key?.startsWith(CLEAR_REQUIRED_KEY) ? localStorage.getItem(key) : null;
+      if (key && value !== null) entries[key] = value;
+    }
+    return entries;
+  } catch { return undefined; }
 }
 
-/** The sign-ins a cleanup token names; empty means every sign-in (also a token from an older version). */
-function cleanupScope(token: string | null | undefined) {
-  return token?.includes(':') ? token.slice(0, token.indexOf(':')).split(',').filter(Boolean) : [];
+/** The sign-ins the legacy shared token names; empty means every sign-in. */
+function cleanupScope(token: string) {
+  return token.includes(':') ? token.slice(0, token.indexOf(':')).split(',').filter(Boolean) : [];
 }
 
-// The token names the sign-ins that ended, so a late sign-out in an old tab spares a newer sign-in's saves (#2624).
-// It adds to an outstanding token rather than replacing it, so two close sign-outs both stay pending.
+// Each ended sign-in gets its own entry, so a late sign-out in an old tab spares a newer sign-in's saves (#2624),
+// and two tabs signing out at once never overwrite each other's entry (no read-then-write).
 function requestCleanup(ended: LocalSession) {
   try {
-    const outstanding = cleanupToken();
-    const scope = outstanding && !cleanupScope(outstanding).length ? [] : [...new Set([...cleanupScope(outstanding), ended.id])];
-    localStorage.setItem(CLEAR_REQUIRED_KEY, `${scope.join(',')}:${crypto.randomUUID()}`);
+    localStorage.setItem(`${CLEAR_REQUIRED_KEY}:${ended.id}`, crypto.randomUUID());
   } catch { /* Try the IndexedDB clear anyway. */ }
 }
 
-/** True when a cleanup token requires clearing this sign-in's saves. */
-function cleanupClears(token: string | null | undefined, session: LocalSession | null | undefined) {
-  if (!token || !session) return false;
-  const scope = cleanupScope(token);
-  return !scope.length || scope.includes(session.id);
+/** True when the outstanding cleanup entries require clearing this sign-in's saves. */
+function cleanupClears(entries: Record<string, string> | undefined, session: LocalSession | null | undefined) {
+  if (!entries || !session) return false;
+  // The bare key is a shared token from an older app version still open in another tab.
+  const legacy = entries[CLEAR_REQUIRED_KEY];
+  const scope = legacy === undefined ? undefined : cleanupScope(legacy);
+  return `${CLEAR_REQUIRED_KEY}:${session.id}` in entries || (scope !== undefined && (!scope.length || scope.includes(session.id)));
 }
 
-function finishCleanup(token: string | null | undefined) {
+function finishCleanup(entries: Record<string, string> | undefined) {
   try {
-    if (token && cleanupToken() === token) localStorage.removeItem(CLEAR_REQUIRED_KEY);
+    for (const [key, value] of Object.entries(entries ?? {})) {
+      if (localStorage.getItem(key) === value) localStorage.removeItem(key);
+    }
   } catch { /* A later sign-in will retry the clear. */ }
 }
 

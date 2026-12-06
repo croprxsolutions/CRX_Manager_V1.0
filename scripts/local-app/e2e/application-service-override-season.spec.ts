@@ -13,9 +13,6 @@ test('the override leave prompt uses the season from when the form opened', asyn
 
   localSql(`INSERT INTO public.application_services (id, name) VALUES ('${serviceId}', 'Invented rollover proof service');`);
   try {
-    await page.addLocatorHandler(page.getByRole('dialog', { name: /what's new/i }), async dialog => {
-      await dialog.getByRole('button', { name: 'Got it' }).click();
-    });
     await page.goto('/login');
     await page.locator('#email').fill(process.env.LOCAL_TEST_EMAIL!);
     await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);

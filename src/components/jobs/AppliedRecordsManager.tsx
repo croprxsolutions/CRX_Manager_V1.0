@@ -827,7 +827,7 @@ export default function AppliedRecordsManager({
                           {locs.map((l) => (
                             <li key={l.id} className="flex items-center gap-1 justify-end">
                               <MapPin className="w-3 h-3" />
-                              <span>{fieldName(l.field_id)}:</span>
+                              <span>{l.field_id ? fieldName(l.field_id) : 'Note-only'}:</span>
                               <span className="tabular-nums">{l.applied_acres.toLocaleString(undefined, { maximumFractionDigits: 2 })} ac</span>
                             </li>
                           ))}

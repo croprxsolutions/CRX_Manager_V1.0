@@ -19,6 +19,7 @@ import {
   Camera, CheckCircle2, ClipboardCheck, Receipt,
 } from 'lucide-react';
 import PhoneHeader from '../components/ui/PhoneHeader';
+import PinnedAction from '../components/ui/PinnedAction';
 import { useLoadBoundSignature } from '../hooks/useLoadBoundSignature';
 import { billSplitCompletion, billSplitFailedMessage } from '../lib/billSplitCompletion';
 import { supabase, assertRpcResult, sanitizeError, checkMutationResult } from '../lib/db';
@@ -847,10 +848,10 @@ export default function FieldStop() {
               <p className="px-4 py-3 text-sm text-secondary">Tap Start Delivery when you arrive.</p>
             )}
           </div>
-          <MainAction onClick={handleArrive} disabled={confirming || !isOnline}>
+          <PinnedAction className={DESKTOP_INLINE} onClick={handleArrive} disabled={confirming || !isOnline}>
             <PlayCircle className="w-6 h-6" aria-hidden="true" />
             {confirming ? 'Starting…' : "I'm Here — Start Delivery"}
-          </MainAction>
+          </PinnedAction>
         </>
       )}
 
@@ -903,10 +904,10 @@ export default function FieldStop() {
           </ul>
           <div className="mt-4"><DeliveryBrandsPanel state={brandState} busy={completing} /></div>
           {!hasAnyQty && <p className="text-sm text-amber-800 mt-3 text-center">At least one item needs a delivered quantity of at least 0.01.</p>}
-          <MainAction disabled={!hasAnyQty} onClick={() => setStep('sign')}>
+          <PinnedAction className={DESKTOP_INLINE} disabled={!hasAnyQty} onClick={() => setStep('sign')}>
             {isPartial ? 'Continue with Partial' : 'All Full — Continue'}
             <ChevronRight className="w-6 h-6" aria-hidden="true" />
-          </MainAction>
+          </PinnedAction>
         </>
       )}
 
@@ -971,9 +972,9 @@ export default function FieldStop() {
             {signedBy.trim() && completionEvidence === 'signature' && !signatureDataUrl && <p>Have the customer sign above to continue.</p>}
             {noOnePresent && !leftPhotoMatchesLoad && <p>Take the drop-location photo to continue.</p>}
           </div>
-          <MainAction disabled={!signedBy.trim() || !evidenceReady} onClick={() => setStep('review')}>
+          <PinnedAction className={DESKTOP_INLINE} disabled={!signedBy.trim() || !evidenceReady} onClick={() => setStep('review')}>
             Continue to Review <ChevronRight className="w-6 h-6" aria-hidden="true" />
-          </MainAction>
+          </PinnedAction>
         </>
       )}
 
@@ -1017,9 +1018,9 @@ export default function FieldStop() {
             </p>
           </div>
 
-          <MainAction disabled={completing} onClick={requestComplete}>
+          <PinnedAction className={DESKTOP_INLINE} disabled={completing} onClick={requestComplete}>
             <ClipboardCheck className="w-6 h-6" aria-hidden="true" /> {completing ? 'Completing…' : 'Complete Delivery'}
-          </MainAction>
+          </PinnedAction>
         </>
       )}
 
@@ -1031,9 +1032,9 @@ export default function FieldStop() {
             <p className="text-sm text-secondary mt-1">Signed by {signedBy}</p>
           </div>
           <DoneBilling billing={doneBilling} />
-          <MainAction onClick={() => void goToNextStop()} disabled={findingNextStop}>
+          <PinnedAction className={DESKTOP_INLINE} onClick={() => void goToNextStop()} disabled={findingNextStop}>
             {findingNextStop ? 'Finding next stop…' : 'Next Stop'} <ChevronRight className="w-6 h-6" aria-hidden="true" />
-          </MainAction>
+          </PinnedAction>
         </>
       )}
 
@@ -1067,6 +1068,8 @@ export default function FieldStop() {
 
 const STEP_LABELS = ['Arrive', 'Items', 'Sign', 'Review', 'Done'];
 const STEPPER_BUTTON = 'flex h-12 w-12 items-center justify-center rounded-xl bg-crx-green-light text-crx-green active:scale-95';
+// The main button of each step is pinned above the phone's bottom navigation; on a desktop-width screen it sits in the page.
+const DESKTOP_INLINE = 'md:static md:mx-0 md:bg-transparent md:px-0 md:backdrop-blur-none';
 const SECONDARY_BUTTON = 'flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-gray-300 bg-white font-semibold text-nav-dark active:scale-[0.99] disabled:opacity-50';
 
 interface DoneBillingResult { numbers: string[]; failed: boolean }
@@ -1087,22 +1090,6 @@ function DoneBilling({ billing }: { billing: DoneBillingResult | null }) {
     <div role="status" className="mt-3 flex items-start gap-2.5 rounded-xl border border-crx-green/25 bg-crx-green-light px-3 py-2.5 text-sm text-crx-green-hover">
       <Receipt className="mt-0.5 h-[18px] w-[18px] shrink-0" aria-hidden="true" />
       <p><strong>Invoices drafted.</strong> The office has {numbers.length} draft invoice{numbers.length > 1 ? 's' : ''} for this delivery ({numbers.join(', ')}).</p>
-    </div>
-  );
-}
-
-/** The one main button of a step: full width, 56px, pinned above the phone's bottom navigation. */
-function MainAction({ onClick, disabled, children }: { onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
-  return (
-    <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 -mx-4 mt-4 bg-cream/95 px-4 py-2 backdrop-blur md:static md:mx-0 md:bg-transparent md:px-0 md:backdrop-blur-none">
-      <button
-        type="button"
-        onClick={onClick}
-        disabled={disabled}
-        className="flex h-14 w-full items-center justify-center gap-2 rounded-xl bg-crx-green font-heading text-xl font-bold text-white hover:bg-crx-green-hover active:scale-[0.99] disabled:opacity-50"
-      >
-        {children}
-      </button>
     </div>
   );
 }

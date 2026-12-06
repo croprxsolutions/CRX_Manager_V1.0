@@ -2,7 +2,7 @@
 // Self-test for pr-readiness's pure helpers with fixture PR views.
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
-import { checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -46,6 +46,34 @@ assert.deepEqual(checkCounts([run("build", "CANCELLED", "B"), run("build", "SUCC
 // The cancelled-then-passed check stays visible in the block.
 assert.match(formatBlock(7, { title: "t", statusCheckRollup: [run("build", "CANCELLED"), run("build", "SUCCESS")] }, { nodes: [] }, "NO SOL NEEDED: x", null),
   /checks: 2 total, 0 pending, 0 bad; 1 cancelled, passed later \(build\)/);
+
+// A cancel newer than a pass (#3029 run 47197982003) still counts bad, but the block names the re-run.
+const url = (id) => `https://github.com/croprxsolutions/CRX_Manager_V1.0/actions/runs/${id}/job/1`;
+const lateCancel = [{ ...run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), detailsUrl: url(111) },
+  { ...run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z"), detailsUrl: url(222) },
+  { ...run("lint", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), detailsUrl: url(111) },
+  { ...run("lint", "CANCELLED", "CI", "2026-12-01T11:00:00Z"), detailsUrl: url(222) }];
+assert.equal(checkCounts(lateCancel).bad.length, 2);
+assert.match(formatBlock(7, { title: "t", statusCheckRollup: lateCancel }, { nodes: [] }, "NO SOL NEEDED: x", null),
+  /checks: 4 total, 0 pending, 2 bad \(build; lint\)\n {2}cancelled after an earlier pass \(not a failure; re-run to clear\): gh run rerun 222 -R croprxsolutions\/CRX_Manager_V1\.0;\n/);
+// A cancel with no pass anywhere, a real failure, or one already excused gets no re-run hint.
+for (const rollup of [[{ ...run("build", "CANCELLED"), detailsUrl: url(222) }],
+  [{ ...run("build", "FAILURE"), detailsUrl: url(222) }, run("build", "SUCCESS")],
+  [{ ...run("build", "CANCELLED"), detailsUrl: url(222) }, run("build", "SUCCESS")],
+  // Terra r1: a failure between the pass and the cancel; unknown or equal start times.
+  [run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), run("build", "FAILURE", "CI", "2026-12-01T11:00:00Z"),
+    { ...run("build", "CANCELLED", "CI", "2026-12-01T12:00:00Z"), detailsUrl: url(222) }],
+  [run("build", "SUCCESS", "CI", null), { ...run("build", "CANCELLED", "CI", null), detailsUrl: url(222) }],
+  [run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), { ...run("build", "CANCELLED", "CI", "2026-12-01T10:00:00Z"), detailsUrl: url(222) }]]) {
+  assert.doesNotMatch(formatBlock(7, { title: "t", statusCheckRollup: rollup }, { nodes: [] }, "NO SOL NEEDED: x", null), /re-run to clear/);
+}
+// The re-run targets the repository in the run's own URL (Terra r1).
+assert.match(rerunLine([run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"),
+  { ...run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z"), detailsUrl: "https://github.com/other/repo/actions/runs/333/job/1" }]),
+/gh run rerun 333 -R other\/repo;/);
+// A missing run id still says what to do.
+assert.match(formatBlock(7, { title: "t", statusCheckRollup: [run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z")] }, { nodes: [] }, "NO SOL NEEDED: x", null),
+  /re-run to clear\): \(a run id is unknown/);
 
 // The Sol line names the list, never "SOL NEEDED".
 assert.equal(solListLine("SOL NEEDED: PR #7 at abc: touches x"), "SOL LIST: yes: PR #7 at abc: touches x");
@@ -108,6 +136,11 @@ assert.match(tahaApprovalLine(7, { ...labelled, reviews: [taha("APPROVED"), taha
 assert.equal(tahaApprovalLine(7, { ...labelled, reviews: [taha("APPROVED"), taha("COMMENTED")] }), "  ready-for-taha: Taha APPROVED the head");
 assert.equal(formatBlock(7, { ...labelled, title: "t", statusCheckRollup: [] }, { nodes: [] }, "NO SOL NEEDED: x", null).split("\n")[3].startsWith("  ready-for-taha: waiting"), true);
 
+// [HOLD FOR MASON] in the title is never ready; no title is unreadable, so also not ready.
+assert.match(ownerHoldLine({ title: "feat: x [hold for mason]" }), /^  owner hold: NOT READY - .*HOLD FOR MASON/);
+assert.match(ownerHoldLine({}), /NOT READY/);
+assert.equal(ownerHoldLine({ title: "feat: x" }), null);
+assert.match(formatBlock(7, { title: "x [HOLD FOR MASON]", statusCheckRollup: [] }, { nodes: [] }, "NO SOL NEEDED: x", null), /\n {2}owner hold: NOT READY/);
 
 // Main CI suite: a head with only Vercel's checks (GitHub dropped the PR event, #2881 on 2026-12-02) is NOT READY.
 const vercelOnly = [
@@ -122,4 +155,13 @@ const withCi = [...vercelOnly, { __typename: "CheckRun", workflowName: "CI -- Li
 assert.equal(mainCiLine(7, withCi), "  main CI run on head: yes");
 const ciBlock = formatBlock(7, { title: "t", statusCheckRollup: vercelOnly }, { nodes: [] }, "NO SOL NEEDED: x", null);
 assert.match(ciBlock, /\n  checks: 2 total, 0 pending, 0 bad\n  main CI run on head: NO - NOT READY/);
+// Bad checks get their run link (links only, never log text); passing ones do not.
+const failRun = { __typename: "CheckRun", workflowName: "CI", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://github.com/o/r/actions/runs/9/job/1" };
+const failStatus = { __typename: "StatusContext", context: "Vercel", state: "FAILURE", targetUrl: "https://vercel.com/x" };
+const okRun = { __typename: "CheckRun", workflowName: "CI", name: "lint", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/o/r/actions/runs/8" };
+assert.equal(badCheckLinks([okRun]), null);
+assert.equal(badCheckLinks([failRun, failStatus, okRun]),
+  "  bad check links:\n    - test: https://github.com/o/r/actions/runs/9/job/1\n    - Vercel: https://vercel.com/x");
+assert.match(formatBlock(7, { title: "t", statusCheckRollup: [failRun] }, { nodes: [] }, "NO SOL NEEDED: x", null),
+  /1 bad \(test\)\n  bad check links:\n    - test: https:\/\/github\.com/);
 console.log("pr-readiness.test: all assertions passed");

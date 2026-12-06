@@ -16,6 +16,7 @@ import { solRiskOnGitHub } from "../.claude/hooks/sol-risk-lib.mjs";
 import { fileURLToPath } from "node:url";
 import { isCodexBotLogin } from "../.claude/hooks/codex-bot-review-lib.mjs";
 import { readTeammateComments } from "../.claude/hooks/teammate-comments-lib.mjs";
+import { ownerHoldProblem } from "../.claude/hooks/pr-owner-hold-lib.mjs";
 import { TAHA_LOGIN } from "../.claude/hooks/migration-landing-gate-lib.mjs";
 
 const REPO = "croprxsolutions/CRX_Manager_V1.0";
@@ -38,7 +39,12 @@ export function codexReviewedHead(view) {
 // later" so nothing disappears (start times and workflow names cannot prove which attempt won; the
 // merge gates decide). A cancel newer than every pass, or with no start time, counts as bad.
 export function checkCounts(rollup = []) {
+  const { badChecks, ...counts } = classifyChecks(rollup);
+  return counts;
+}
+function classifyChecks(rollup = []) {
   const bad = [];
+  const badChecks = [];
   const cancelledPassed = [];
   let pending = 0;
   const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
@@ -49,11 +55,36 @@ export function checkCounts(rollup = []) {
     if (c.status === "COMPLETED" && c.conclusion === "CANCELLED" && passedLater(c)) { cancelledPassed.push(name); continue; }
     if (c.__typename === "StatusContext") {
       if (c.state === "PENDING" || c.state === "EXPECTED") pending++;
-      else if (c.state !== "SUCCESS") bad.push(name);
+      else if (c.state !== "SUCCESS") { bad.push(name); badChecks.push(c); }
     } else if (c.status !== "COMPLETED") pending++;
-    else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion)) bad.push(name);
+    else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion)) { bad.push(name); badChecks.push(c); }
   }
-  return { total: rollup.length, pending, bad, cancelledPassed };
+  return { total: rollup.length, pending, bad, badChecks, cancelledPassed };
+}
+
+// A cancel newer than a pass of the same check still counts bad above (GitHub reads the newest run), but it
+// is no failure: a body edit or `gh pr ready` started a run that was cancelled (#3029, #2802, 12-03).
+// Name the runs to re-run so nobody has to dig.
+export function rerunLine(rollup = []) {
+  const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
+  const at = (c) => Date.parse(c.startedAt ?? "");
+  const runs = new Set();
+  let unknown = false;
+  for (const c of rollup) {
+    if (c.status !== "COMPLETED" || c.conclusion !== "CANCELLED" || !Number.isFinite(at(c))) continue;
+    const same = rollup.filter((p) => p !== c && key(p) === key(c) && p.status === "COMPLETED" && Number.isFinite(at(p)));
+    // A pass that started later: already excused by checkCounts. Otherwise the newest earlier
+    // non-cancelled result must be a pass (a failure in between is a real failure).
+    if (same.some((p) => p.conclusion === "SUCCESS" && at(p) > at(c))) continue;
+    const prior = same.filter((p) => p.conclusion !== "CANCELLED" && at(p) < at(c)).sort((a, b) => at(b) - at(a))[0];
+    if (prior?.conclusion !== "SUCCESS") continue;
+    const m = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)/.exec(c.detailsUrl || "");
+    if (m) runs.add(` gh run rerun ${m[2]} -R ${m[1]};`); else unknown = true;
+  }
+  if (!runs.size && !unknown) return null;
+  return "  cancelled after an earlier pass (not a failure; re-run to clear):"
+    + [...runs].join("")
+    + (unknown ? " (a run id is unknown: re-run the cancelled run from the PR's Checks tab)" : "");
 }
 
 // GitHub can drop a PR's events (Actions outage, 2026-12-02 #2881): then only Vercel's checks show and
@@ -97,10 +128,29 @@ export function tahaApprovalLine(n, view) {
     + ` (after any push: gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
+// [HOLD FOR MASON] in the title (the merge gate's rule): not ready while the marker stays in the title.
+// The lander removes it only after Mason's recorded yes covers the current head (ship.md Step 8).
+export function ownerHoldLine(view) {
+  const problem = ownerHoldProblem(view);
+  return problem ? `  owner hold: NOT READY - ${problem}` : null;
+}
+
 // sol-needed says "SOL NEEDED" for a PR on the Sol list, which reads as "Sol is missing".
 // Here it only means the list: whether a clean Sol proof exists is the merge gate's call.
 export function solListLine(sol) {
   return String(sol).replace(/^NO SOL NEEDED: /, "SOL LIST: no: ").replace(/^SOL NEEDED: /, "SOL LIST: yes: ");
+}
+
+// A link per bad check, so nobody chains `gh pr checks` → `gh run view` by hand (2026-12-06 usage
+// review: ~140 sessions did). Links only, never log text: a CI log can carry private data or
+// instructions into the transcript (Sol, 2026-12-06). Same bad set as checkCounts.
+export function badCheckLinks(rollup = []) {
+  const links = new Set();
+  for (const c of classifyChecks(rollup).badChecks) {
+    const url = c.detailsUrl || c.targetUrl;
+    if (url) links.add(`\n    - ${c.name || c.context || "?"}: ${url}`);
+  }
+  return links.size ? `  bad check links:${[...links].join("")}` : null;
 }
 
 export function formatBlock(n, view, threadsNode, sol, teammates) {
@@ -110,9 +160,12 @@ export function formatBlock(n, view, threadsNode, sol, teammates) {
     `#${n} ${view.title}`,
     `  state=${view.state} head=${view.headRefOid} author=${view.author?.login} draft=${view.isDraft} mergeState=${view.mergeStateStatus}`,
     teammateLines(n, teammates),
+    ...[ownerHoldLine(view)].filter(Boolean),
     ...[tahaApprovalLine(n, view)].filter(Boolean),
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`
       + (cancelledPassed.length ? `; ${cancelledPassed.length} cancelled, passed later (${cancelledPassed.join("; ")})` : ""),
+    ...[rerunLine(view.statusCheckRollup)].filter(Boolean),
+    ...[badCheckLinks(view.statusCheckRollup)].filter(Boolean),
     mainCiLine(n, view.statusCheckRollup),
     `  codex App on head: ${codexReviewedHead(view) ? "yes" : "NO"}`,
     `  open threads: ${threads.length}${threads.map((t) => `\n    - ${t}`).join("")}`,

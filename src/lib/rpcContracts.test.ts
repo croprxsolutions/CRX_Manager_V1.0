@@ -10,10 +10,11 @@
  *   - Frontend passes a number where RPC expects a string
  *   - Missing required parameters
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, expectTypeOf, beforeAll } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import type { Database } from '../types/supabase';
 import { localCandidateMigrationPathsFromHistory } from '../../.claude/hooks/worktree-awareness-lib.mjs';
 import { readCombinedMigrationHistory } from '../../.claude/hooks/migration-records-lib.mjs';
 import { checkPendingMigrations, migrationSlug } from '../../.claude/hooks/migration-pending-lib.mjs';
@@ -207,12 +208,17 @@ interface DuplicateQuoteParams {
   p_performed_by: string;
 }
 
+// The real argument names (#3088): only target_user_id is required; every new_* field left out
+// stays unchanged, and p_expected_updated_at refuses a save from a form opened before a newer edit.
 interface AdminUpdateProfileParams {
-  p_user_id: string;
-  p_full_name: string;
-  p_phone: string | null;
-  p_role: 'admin' | 'sales_rep' | 'driver';
-  p_is_active: boolean;
+  target_user_id: string;
+  new_full_name?: string;
+  new_phone?: string;
+  new_role?: string;
+  new_is_active?: boolean;
+  new_denied_pages?: string[];
+  p_expected_updated_at?: string;
+  p_idempotency_key?: string;
 }
 
 interface DeletePurchaseOrderParams {
@@ -544,27 +550,34 @@ describe('RPC contract: duplicate_quote', () => {
 });
 
 describe('RPC contract: admin_update_profile', () => {
-  it('accepts valid params', () => {
-    const params = assertShape<AdminUpdateProfileParams>({
-      p_user_id: 'user-uuid',
-      p_full_name: 'New Name',
-      p_phone: '555-9999',
-      p_role: 'sales_rep',
-      p_is_active: true,
-    });
-    expect(params.p_role).toBe('sales_rep');
+  it('matches the generated database signature exactly (type check fails on drift)', () => {
+    expectTypeOf<AdminUpdateProfileParams>()
+      .toEqualTypeOf<Database['public']['Functions']['admin_update_profile']['Args']>();
   });
 
-  it('accepts all role values', () => {
-    for (const role of ['admin', 'sales_rep', 'driver'] as const) {
-      const params = assertShape<AdminUpdateProfileParams>({
-        p_user_id: 'user-uuid',
-        p_full_name: 'Test',
-        p_phone: null,
-        p_role: role,
-        p_is_active: true,
-      });
-      expect(params.p_role).toBe(role);
+  it('accepts a full edit with the version the form opened with', () => {
+    const params = assertShape<AdminUpdateProfileParams>({
+      target_user_id: 'user-uuid',
+      new_full_name: 'New Name',
+      new_phone: '555-9999',
+      new_role: 'sales_rep',
+      new_is_active: true,
+      p_expected_updated_at: '2026-12-01T15:00:00.000000+00:00',
+      p_idempotency_key: 'key-1',
+    });
+    expect(params.new_role).toBe('sales_rep');
+    expect(params.p_expected_updated_at).toBeTruthy();
+  });
+
+  it('accepts a change to one field only', () => {
+    const params = assertShape<AdminUpdateProfileParams>({ target_user_id: 'user-uuid', new_is_active: false });
+    expect(Object.keys(params)).toEqual(['target_user_id', 'new_is_active']);
+  });
+
+  it('accepts each role the Users screen offers', () => {
+    for (const role of ['admin', 'sales_rep', 'driver', 'applicator', 'office']) {
+      const params = assertShape<AdminUpdateProfileParams>({ target_user_id: 'user-uuid', new_role: role });
+      expect(params.new_role).toBe(role);
     }
   });
 });
@@ -2942,9 +2955,20 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'add_to_field_load',
   'correct_field_load',
   'record_field_load_leftover',
+  // 20270417120000 (field work entries, local candidate): keyed work-entry RPCs are not in generated live types yet.
+  // Prune each entry once the generated types cover its current signature.
+  'close_field_job',
+  'close_field_remaining_acres',
+  'end_field_job_unsprayed',
+  'link_field_work_pass_field',
+  'review_field_work_pass',
+  'save_field_work_pass',
+  'save_restricted_use_state_prompt',
+  'set_field_job_done',
   // Private batch save implementation shares save_job's keyed receipt across stock paths.
   '_save_job_cost_step2_batch_impl',
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.
+  'split_product_stock', // 20270416060000. Replays from product_stock_splits; saves the receipt. Prune once generated types cover it.
   // 20270119160000 (USE-2, local candidate): admin and sales-rep adjuvant list writer; replays through
   // _product_parent_replay and saves its receipt. Prune once the generated types carry it.
   'set_registration_adjuvants',
@@ -2969,6 +2993,16 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  // 20270417120000 field-work helpers: private capture/status triggers execute only within protected work RPCs;
+  // each helper's API-role EXECUTE is revoked in the candidate migration.
+  _field_work_advance_on_load_link:
+    'private first-load status trigger called by the protected load-link insert; API-role EXECUTE is revoked',
+  _field_work_capture_load_add:
+    'private load-add price-snapshot trigger called by load confirmation; API-role EXECUTE is revoked',
+  _field_work_capture_prices:
+    'private price-snapshot helper called within keyed work mutations; API-role EXECUTE is revoked',
+  bump_cycle_count_item_revision:
+    'BEFORE row trigger on cycle_count_items with API-role EXECUTE revoked; updates the revision in the count writer transaction. PostgreSQL refuses direct calls of a trigger function.',
   _order_create_set_rep_20270412:
     'private helper (local candidate 20270416020000): API-role EXECUTE is revoked; sets the new sale\'s rep only inside the keyed create_direct_order and create_rush_order, and only on their first (non-replayed) call',
   // 20270413210000 field-load helpers: private writes run only under keyed public load RPCs;
@@ -3111,6 +3145,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _invoice_brand_recopy_invoice: 'internal B-1b helper (20270106110000): called only by _invoice_brand_recopy and the backfill; rewrites only the derived brand snapshot on one open draft; every API-role EXECUTE is revoked',
   _sync_invoice_line_brand_captures: 'internal B-1b helper (20270106110000): called only by the _capture_invoice_line_rup trigger to keep one RUP capture per brand on a line; every API-role EXECUTE is revoked',
   _capture_invoice_line_rup: '#2341 re-emit (local candidate 20270303100000): AFTER INSERT OR UPDATE row trigger function on invoice_items; writes the line\'s RUP capture only for the line being written (the line\'s writer owns idempotency); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked. Prune once the candidate is in the generated snapshot',
+  _keep_dash_line_rup_yes: '#2457 (local candidate 20270416213000): AFTER INSERT OR UPDATE row trigger function on invoice_line_rup_captures; remembers a dash line\'s restricted-use Yes for its invoice and product (the capture\'s writer owns idempotency; the upsert is replay-safe); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked. Prune once the candidate is in the generated snapshot',
   // DM-2 private helpers: the keyed weight writers own replay protection and trigger functions are not callable.
   _write_parent_density: 'internal DM-2 helper (20261207100000): called only by the keyed weight writers after their own replay check; every API-role EXECUTE is revoked',
   _write_size_net_weight: 'internal DM-2 helper (20261207100000): called only by the keyed weight writers after their own replay check; every API-role EXECUTE is revoked',
@@ -3234,6 +3269,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   set_field_marker_write_metadata:
     'BEFORE INSERT/UPDATE trigger on field_obstacles; PostgreSQL rejects direct calls and API-role EXECUTE is revoked. Creates use the client marker primary key and a duplicate INSERT rolls back its counter increment.',
   settle_applied_record_acres: 'trigger-only derived-acre recomputation; direct client EXECUTE is revoked',
+  notify_mentioned_users_in_comment:
+    'AFTER INSERT/UPDATE OF mentions trigger on team_note_comments (20270417055000); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; an insert retry hits the primary key and an update notifies only ids not already in OLD.mentions. Prune once the candidate is in the generated snapshot.',
   // trg_recalc_order_totals was listed here only for the pre-apply window: the
   // inventory admits a discovered mutator whose defining migration is still
   // ahead of the registry high-water. 20260809230500 is live and the registry

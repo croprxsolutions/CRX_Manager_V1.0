@@ -23,10 +23,6 @@ function safeConsoleText(value: string) {
 }
 
 async function signIn(page: Page) {
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),
-    async (dialog) => { await dialog.getByRole('button', { name: /close|got it/i }).first().click(); },
-  );
   await page.goto('/login');
   await page.locator('#email').fill(process.env.LOCAL_TEST_EMAIL!);
   await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
@@ -218,9 +214,6 @@ function routeUsdaTileFixture(page: Page) {
 async function exerciseKeylessBoundaryAdoption(page: Page) {
   const key = '-89.5_39.5';
   // A new tab can open the release notes over the map.
-  await page.addLocatorHandler(page.getByRole('dialog', { name: /what's new/i }), async (dialog) => {
-    await dialog.getByRole('button', { name: 'Got it' }).click();
-  });
   await routeUsdaTileFixture(page);
   await page.route('**/csb/manifest.json', (route) => route.fulfill({ json: { tiles: [{ key }] } }));
   await page.route(`**/csb/csb_${key}.json`, (route) => route.fulfill({

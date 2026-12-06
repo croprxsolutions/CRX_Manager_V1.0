@@ -180,7 +180,17 @@ const TAHA_LANE_FUNCTIONS_RE = new RegExp("^_?(?:complete_delivery|start_and_com
   // guard_below_cost_job_transfer and job_transfer_below_cost_* stay Mason's field billing (Taha, 2026-12-01).
   "|below_cost|(?:begin|enforce|raise)_below_cost|guard_below_cost_approval" +
   ")(?=_|$)|^_?get_ar_|accounting_period|credit_memo", "i");
-const isLaneFunction = (name) => TAHA_LANE_FUNCTIONS_RE.test(name) || isLaneName(name);
+// The shared functions that write invoice lines and carry a field word, so isLaneName left them to Mason (Mason,
+// 2026-12-04: field billing is his, but these writers also bill chemicals and are Taha's; a branch re-emitting four
+// of them passed every check). Prefixes, so each one's _impl, _replay_impl and dated versions count too. The other
+// functions that INSERT INTO invoice_items already count by name (save_invoice, complete_delivery, create_quick_delivery…).
+export const TAHA_INVOICE_WRITERS = ["transfer_job_to_invoice", "create_invoice_from_blend_ticket", "save_field_app_invoice",
+  "save_field_app_split_invoice", "preview_field_app_invoice_split"];
+const INVOICE_WRITER_RE = new RegExp(`^_?(?:${TAHA_INVOICE_WRITERS.join("|")})(?=_|$)`, "i");
+const isLaneFunction = (name) => TAHA_LANE_FUNCTIONS_RE.test(name) || INVOICE_WRITER_RE.test(name) || isLaneName(name);
+/** The listed invoice writers this migration SQL creates, replaces, alters, drops or grants on, comments ignored (the commit-time warning). */
+export const tahaInvoiceWritersIn = (sql) =>
+  [...new Set((() => { const t = withoutComments(String(sql ?? "")); return [...functionNames(t), ...functionNames(t.replace(/'\s*\|\|\s*'/g, ""))]; })().filter((n) => INVOICE_WRITER_RE.test(n)).map((n) => n.toLowerCase()))];
 
 // A migration is Taha's when its SQL writes to, locks or changes one of these tables, or creates,
 // replaces, alters or drops a function whose name is in his lane (Taha in Slack, 2026-11-23: #2331
@@ -390,8 +400,11 @@ export function isTahaLaneSql(sql, { fieldBilling = false, productUnits = false 
   if (text.split(";").some((statement) => ROW_LOCK_RE.test(statement) && read.test(statement))) return true;
   if ([text, joined].some((t) => t.split(";").some((statement) =>
     BELOW_COST_APPROVAL_TRIGGER_RE.test(statement) || BELOW_COST_APPROVAL_ALL_TRIGGERS_RE.test(statement)))) return true;
-  return functionNames(text).some(isLaneFunction);
+  // Names built from string pieces count too, and function DDL whose name is a format() placeholder
+  // (%I / %s / %L) cannot be read, so it counts on sight (Taha's review of #3100, MED 1).
+  return [text, joined].some((t) => functionNames(t).some(isLaneFunction) || DYNAMIC_FUNCTION_NAME_RE.test(t));
 }
+const DYNAMIC_FUNCTION_NAME_RE = /\b(?:create(?:\s+or\s+replace)?|alter|drop|on)\s+(?:function|procedure|routine)\s+(?:if\s+exists\s+)?[\w".]*%(?:\d+\$)?[-\d*$]*[IsL]/i; // %I, %1$I, %-10s, %*s
 
 // The trigger that keeps recorded below-cost approvals unchangeable is Taha's (Mason, 2026-12-01, #2804 LOW 2):
 // creating, replacing, altering, dropping, enabling or disabling it counts; reading pg_trigger does not.
@@ -694,12 +707,16 @@ export function issueTahaLaneCode({ dirs, pullRequest, headSha, kind = "merge", 
 
 // The WHOLE message must be the command, naming the PR Mason means (a phone may capitalise it or add a period).
 // An optional `unavailable: <reason>` (one line) records that Mason has said Taha is unavailable.
-const COMMAND_RE = /^\s*taha\s+override\s+#(\d{1,7})\s+(\d{6})(?:\s+unavailable:[ \t]*([^\s\u2028\u2029][^\r\n\u2028\u2029]{0,199}?))?\s*[.!]?\s*$/i;
+// Mason, 2026-12-04: his phone (Remote Control) sends #N as `[#N](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/N)`;
+// that link counts only when it points at this repo's PR with the same N.
+const COMMAND_RE = /^\s*taha\s+override\s+(?:#(\d{1,7})|\[#(\d{1,7})\]\(https:\/\/github\.com\/croprxsolutions\/CRX_Manager_V1\.0\/pull\/(\d{1,7})\/?\))\s+(\d{6})(?:\s+unavailable:[ \t]*([^\s\u2028\u2029][^\r\n\u2028\u2029]{0,199}?))?\s*[.!]?\s*$/i;
 /** { pullRequest, code } (plus `tahaUnavailable` when it says why Taha can't) when the whole message is the command, else null. */
 export const tahaOverrideCommand = (reply) => {
   const m = COMMAND_RE.exec(String(reply ?? ""));
-  if (!m || (m[3] && !/[\p{L}\p{N}]/u.test(m[3]))) return null; // a reason of punctuation alone says nothing (Sol, PR 1)
-  return m[3] ? { pullRequest: Number(m[1]), code: m[2], tahaUnavailable: m[3].trim() } : { pullRequest: Number(m[1]), code: m[2] };
+  if (!m || (m[2] && m[2] !== m[3])) return null; // a link must point at the PR it names
+  if (m[5] && !/[\p{L}\p{N}]/u.test(m[5])) return null; // a reason of punctuation alone says nothing (Sol, PR 1)
+  const pullRequest = Number(m[1] ?? m[2]);
+  return m[5] ? { pullRequest, code: m[4], tahaUnavailable: m[5].trim() } : { pullRequest, code: m[4] };
 };
 /** True when the message mentions the command but is not exactly it. */
 export const tahaOverrideAttempt = (reply) => !tahaOverrideCommand(reply) && /\btaha\s+override\b/i.test(String(reply ?? ""));

@@ -11791,6 +11791,7 @@ export type Database = {
           manufacturer: string | null
           max_label_rate: number | null
           max_label_rate_unit: string | null
+          msrp_cents: number | null
           notes: string | null
           packaging_variant: string | null
           phi_days: number | null
@@ -11844,6 +11845,7 @@ export type Database = {
           manufacturer?: string | null
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
+          msrp_cents?: number | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -11897,6 +11899,7 @@ export type Database = {
           manufacturer?: string | null
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
+          msrp_cents?: number | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -15901,6 +15904,11 @@ export type Database = {
       }
     }
     Functions: {
+      // Source-verified staging overlay from 20270416010000; retain until live type regeneration.
+      _activity_row_hidden_from_caller: {
+        Args: { p_event_type: string; p_related_entity_type: string }
+        Returns: boolean
+      }
       // Source-verified pending 20270110110000 overlay; retain until live type regeneration.
       get_rate_review_workbook: {
         Args: { p_include_inactive?: boolean }
@@ -18058,6 +18066,7 @@ export type Database = {
       }
       _reconcile_negative_inventory_replay_impl_20261015: {
         Args: {
+          p_expected_quantity: number
           p_idempotency_key?: string
           p_inventory_id: string
           p_new_quantity: number
@@ -19120,6 +19129,7 @@ export type Database = {
           new_is_active?: boolean
           new_phone?: string
           new_role?: string
+          p_expected_updated_at?: string
           p_idempotency_key?: string
           target_user_id: string
         }
@@ -22053,6 +22063,7 @@ export type Database = {
       }
       reconcile_negative_inventory: {
         Args: {
+          p_expected_quantity: number
           p_idempotency_key?: string
           p_inventory_id: string
           p_new_quantity: number
@@ -22652,6 +22663,7 @@ export type Database = {
       set_application_record_lots: {
         Args: {
           p_application_record_id: string
+          p_expected_lots: Json
           p_idempotency_key?: string
           p_lots: Json
           p_performed_by: string

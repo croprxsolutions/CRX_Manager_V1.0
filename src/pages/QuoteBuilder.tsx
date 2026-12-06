@@ -70,6 +70,7 @@ import { clearPendingRetry, loadPendingRetry, markPendingRetryForCheck, savePend
 import { logActivity } from '../lib/activityLogger';
 import { PRODUCT_COLUMNS, QUOTE_COLUMNS, QUOTE_ITEM_COLUMNS, fetchAdminCostFields, withAdminCost, withAdminCosts, withAdminNestedCosts } from '../lib/costFields';
 import { formatUSD, formatCents } from '../lib/money';
+import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, validateCommissionSplits } from '../lib/quoteCalc';
@@ -5320,6 +5321,7 @@ export default function QuoteBuilder() {
         type LineFacts = ReturnType<typeof lineFacts>;
 
         const lineProduct = (item: LocalItem, { prod, openPicker, lastChargeText, defaultNote, noteEditing }: LineFacts) => {
+          const inventoryUnit = prod?.inventory_unit?.trim();
           return (
             <div className="min-w-0">
               {prod ? (
@@ -5351,6 +5353,11 @@ export default function QuoteBuilder() {
                 <QuoteLineAdjuvants epaRegistration={prod.epa_registration} rows={lineRegistrations.rows} lookup={lineRegistrations.lookup} />
               )}
               {item.suggested_rate && <p className="mt-0.5 text-xs text-secondary">Suggested {item.suggested_rate}</p>}
+              {prod && !customerView && typeof prod.msrp_cents === 'number' && (
+                <p className="mt-0.5 text-xs text-secondary">
+                  MSRP {formatMsrp(prod.msrp_cents)}{inventoryUnit && ` / ${inventoryUnit}`}
+                </p>
+              )}
               {lastChargeText && <p className="mt-0.5 text-xs text-secondary">{lastChargeText}</p>}
               {noteEditing ? (
                 <div className="mt-1.5">

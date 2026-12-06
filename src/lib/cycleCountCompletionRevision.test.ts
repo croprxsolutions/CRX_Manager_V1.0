@@ -192,35 +192,12 @@ describe('cycle count completion revision contract', () => {
     );
   });
 
-  // CodeRabbit (2026-09-04, PR #535): a successful update_cycle_count_item only
-  // SCHEDULES setActiveCount, but the completion handler awaits the pending writes and
-  // then read its CAPTURED activeCount — so the operator's own just-saved edit left the
-  // reviewed revision on the pre-write value while the server had already advanced, and
-  // the check reported their own edit as a foreign change.
-  //
-  // Pin the two halves as a PAIR: the synchronous write into the ref, and the read of
-  // that ref for reviewedRevision. Pinning only the read would be satisfied by a ref
-  // nothing ever writes to; pinning only the write leaves the completion path free to
-  // go back to reading state.
+  // The component race tests exercise pending saves and prove that only
+  // consecutive acknowledgements can move this synchronous baseline.
   it('takes the reviewed revision from the synchronous ref, not from captured state', () => {
-    expect(page).toContain('latestItemRevisionRef.current.set(item.cycle_count_id, result.item_revision)');
+    expect(page).toContain('latestItemRevisionRef.current.set(item.cycle_count_id, reviewedRevision)');
     expect(page).toContain(
       'latestItemRevisionRef.current.get(activeCount.id) ?? activeCount.item_revision',
-    );
-    // The write must be recorded BEFORE the scheduled state update, which is the whole
-    // point — a ref set after an await would inherit the same staleness.
-    //
-    // Scoped to the item-write success path. `setActiveCount((previousCount) =` is NOT
-    // unique in this file, so comparing raw indexOf positions matched an EARLIER
-    // unrelated call and failed a correct implementation.
-    const writeSuccess = page.slice(
-      page.indexOf('failedItemWritesRef.current.delete(failedItemWriteKey(item.cycle_count_id, itemId));'),
-    );
-    expect(writeSuccess).not.toHaveLength(0);
-    expectBefore(
-      writeSuccess,
-      'latestItemRevisionRef.current.set(item.cycle_count_id, result.item_revision)',
-      'setActiveCount((previousCount) =',
     );
     // Keyed per cycle count: this component outlives the detail modal, so an unkeyed
     // revision would let count A decide count B's completion.
@@ -234,7 +211,9 @@ describe('cycle count completion revision contract', () => {
   // one from the ref and repeats the mismatch — completion wedged until a reload,
   // strictly worse than the single extra click the ref was added to remove.
   //
-  // The pairing therefore has THREE members, not two: write on local save, ADVANCE on
+  // (#2949 retired the local-save member: a save now advances the ref only through a
+  // contiguous run of its own acknowledgements, proven by the component race tests.)
+  // The pairing therefore had THREE members, not two: write on local save, ADVANCE on
   // remote adoption, read at completion. Pinning only the first and last is satisfied
   // by the wedge.
   // THE INVARIANT, not a list of the three sites that have bitten so far.
@@ -265,7 +244,7 @@ describe('cycle count completion revision contract', () => {
       .filter(({ line }) => BASELINE_SITE.test(line));
 
     // The guard must have work to do; a regex that matches nothing always passes.
-    expect(baselineSites.length).toBeGreaterThanOrEqual(3);
+    expect(baselineSites.length).toBeGreaterThanOrEqual(2);
 
     // The paired ref write must carry the SAME revision expression as the baseline it
     // shadows. An earlier version accepted any nearby ref mutation, and a

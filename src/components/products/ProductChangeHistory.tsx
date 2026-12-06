@@ -5,6 +5,7 @@ import { supabase, supabaseUntyped } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { BUSINESS_TIMEZONE } from '../../lib/dateUtils';
+import { formatMsrp } from '../../lib/productMsrp';
 import { useLoad } from '../../hooks/useLoad';
 import type { ProductChangeHistoryEntry } from '../../types';
 
@@ -15,6 +16,7 @@ const FIELD_LABELS: Record<string, string> = {
   product_form: 'Product form', suggested_rate: 'Suggested rate', rate_per_acre: 'Rate per acre',
   rate_unit: 'Rate unit', notes: 'Notes', internal_notes: 'Internal notes', quoting_notes: 'Quoting notes',
   is_active: 'Active', epa_registration: 'EPA registration', is_rup: 'Restricted use',
+  msrp_cents: 'MSRP',
   signal_word: 'Signal word', rei_hours: 'REI hours', phi_days: 'PHI days',
   rei_not_applicable: 'Label gives no REI', phi_not_applicable: 'Label gives no PHI',
   max_label_rate: 'Maximum label rate', max_label_rate_unit: 'Maximum label rate unit',
@@ -72,6 +74,7 @@ function parentPrefix(row: ProductChangeHistoryEntry, names: ReadonlyMap<number,
 }
 
 function displayValue(field: string | null, value: string | null): string {
+  if (field === 'msrp_cents') return value === null || value === '' ? 'blank' : formatMsrp(Number(value));
   if (BOOLEAN_FIELDS.has(field ?? '') && value !== null) return value === 'true' ? 'Yes' : 'No';
   return value === null || value === '' ? 'blank' : value;
 }

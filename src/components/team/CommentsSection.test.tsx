@@ -10,6 +10,7 @@ let commentsData: unknown[] = [];
 let profilesData: unknown[] = [];
 let commentsError: Error | null = null;
 const insertReply = vi.fn();
+const toastMock = vi.fn();
 
 function makeBuilder(resolveWith: () => { data: unknown[] | null; error: Error | null }) {
   const b: Record<string, unknown> = {};
@@ -36,6 +37,7 @@ vi.mock('../../lib/db', () => ({
       }
       // team_note_comments
       const builder = makeBuilder(() => {
+        if ((builder.update as ReturnType<typeof vi.fn>).mock.calls.length > 0) return { data: [{ id: 'saved' }], error: null };
         // The thread read filters on deleted_at = null; the placeholder read asks for deleted rows by id.
         const wantsLive = (builder.is as ReturnType<typeof vi.fn>).mock.calls.length > 0;
         const ids = (builder.in as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as string[] | undefined;
@@ -63,7 +65,7 @@ vi.mock('../../contexts/AuthContext', () => ({
 }));
 
 vi.mock('../ui/Toast', () => ({
-  useToast: () => ({ toast: vi.fn() }),
+  useToast: () => ({ toast: toastMock }),
 }));
 
 vi.mock('../../hooks/useRealtimeSubscription', () => ({
@@ -71,6 +73,13 @@ vi.mock('../../hooks/useRealtimeSubscription', () => ({
 }));
 
 import CommentsSection from './CommentsSection';
+import { supabase } from '../../lib/db';
+
+// The update payload the Save button sent, read from the comment builders the mock handed out.
+function sentUpdate() {
+  const builders = (supabase.from as ReturnType<typeof vi.fn>).mock.results.map((r) => r.value as { update: ReturnType<typeof vi.fn> });
+  return builders.find((b) => b.update.mock.calls.length > 0)?.update.mock.calls[0]?.[0];
+}
 
 describe('CommentsSection', () => {
   beforeEach(() => {
@@ -208,6 +217,26 @@ describe('CommentsSection', () => {
     });
   });
 
+  it('names the comment boxes and buttons for screen readers (#2715)', async () => {
+    const now = new Date().toISOString();
+    commentsData = [{
+      id: 'c1', note_id: 'note-1', parent_id: null, created_by: 'user-1', content: 'Mine',
+      mentions: [], created_at: now, updated_at: now, deleted_at: null,
+    }];
+    profilesData = [{ id: 'user-1', full_name: 'Test User' }];
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    expect(await screen.findByRole('textbox', { name: 'New comment' })).toBeInTheDocument();
+    const remove = await screen.findByRole('button', { name: 'Delete comment' });
+    fireEvent.click(remove);
+    expect(screen.getByRole('button', { name: 'Press again to delete this comment' })).toBeInTheDocument();
+    fireEvent.blur(screen.getByRole('button', { name: 'Press again to delete this comment' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /reply/i }));
+    expect(screen.getByRole('textbox', { name: 'Reply' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit comment' }));
+    expect(screen.getByRole('textbox', { name: 'Edit comment' })).toBeInTheDocument();
+  });
+
   it('shows comment count in heading when comments exist', async () => {
     commentsData = [
       {
@@ -227,6 +256,55 @@ describe('CommentsSection', () => {
     render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
     await waitFor(() => {
       expect(screen.getByText('Comments (1)')).toBeInTheDocument();
+    });
+  });
+
+  describe('editing mentions (#2961)', () => {
+    const own = { id: 'c1', note_id: 'note-1', parent_id: null, created_by: 'user-1', content: 'Hi', mentions: ['user-2'],
+      created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', deleted_at: null };
+
+    async function startEdit(text: string) {
+      render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+      fireEvent.click(await screen.findByTitle('Edit'));
+      fireEvent.change(screen.getByPlaceholderText('Edit your comment...'), { target: { value: text } });
+      fireEvent.click(screen.getByText('Save'));
+    }
+
+    async function editTo(text: string) {
+      await startEdit(text);
+      await waitFor(() => expect(sentUpdate()).toBeDefined());
+    }
+
+    it('saves the mentions found in the edited text', async () => {
+      commentsData = [own];
+      profilesData = [{ id: 'user-2', full_name: 'Jane Doe' }, { id: 'user-3', full_name: 'Bob Smith' }];
+      await editTo('Hi @jane and @bob');
+      expect(sentUpdate()).toEqual({ content: 'Hi @jane and @bob', mentions: ['user-2', 'user-3'] });
+    });
+
+    it('prefers an exact or starting name match over a name that only contains it', async () => {
+      commentsData = [own];
+      profilesData = [{ id: 'user-4', full_name: 'Alex Morgan' }, { id: 'user-5', full_name: 'Morgan Reed' },
+        { id: 'user-6', full_name: 'Sam' }, { id: 'user-7', full_name: 'Samantha Lee' }];
+      await editTo('Ping @morgan and @samantha and @sam');
+      expect(sentUpdate()).toEqual({ content: 'Ping @morgan and @samantha and @sam', mentions: ['user-5', 'user-7', 'user-6'] });
+    });
+
+    it('refuses to save an @name while the team list has not loaded, keeping the draft', async () => {
+      commentsData = [own];
+      profilesData = [];
+      toastMock.mockClear();
+      await startEdit('Hi @jane again');
+      await waitFor(() => expect(toastMock).toHaveBeenCalledWith('error', expect.stringMatching(/team list is still loading/)));
+      expect(sentUpdate()).toBeUndefined();
+      expect(screen.getByPlaceholderText('Edit your comment...')).toHaveValue('Hi @jane again');
+    });
+
+    it('saves a text-only edit with no @name even before the team list loads', async () => {
+      commentsData = [{ ...own, mentions: [] }];
+      profilesData = [];
+      await editTo('Plain words');
+      expect(sentUpdate()).toEqual({ content: 'Plain words', mentions: [] });
     });
   });
 

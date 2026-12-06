@@ -90,6 +90,12 @@ const splitRowsFrom = (version: SplitVersion | null): BillingSplit[] =>
 const splitShape = (rows: BillingSplit[]) =>
   JSON.stringify(rows.map((r) => [r.customer_id, r.productMicro, r.appMicro]).sort());
 
+const normalizeFieldDetail = (value: string | number | boolean | null | undefined) => value === '' ? null : value ?? null;
+// #3095: a field with no stored irrigation value (NULL) is saved as false, so NULL and false are the same value here.
+// Otherwise checking then unchecking Irrigation would send it as changed and undo another user's change.
+const normalizeFieldColumn = (column: string, value: string | number | boolean | null | undefined) =>
+  column === 'irrigation' ? Boolean(value) : normalizeFieldDetail(value);
+
 function fieldPayloadOf(field: Partial<Field>) {
   return {
     customer_id: field.customer_id,
@@ -111,6 +117,12 @@ function fieldPayloadOf(field: Partial<Field>) {
     is_active: field.is_active ?? true,
   };
 }
+
+const readFieldDetails = (id: string) => supabase
+  .from('fields')
+  .select('*, customer:customers!fields_customer_id_fkey(farm_name)')
+  .eq('id', id)
+  .maybeSingle();
 
 const FIELD_CONTEXT_OVERLAY_STORAGE_KEY = 'crx.fieldSetup.showOtherFieldBoundaries';
 const BOUNDS_CHANGE_EPSILON = 0.000001;
@@ -340,8 +352,8 @@ function FieldSetupPage() {
   const loadedFieldRef = useRef<typeof field | null>(null);
   const loadedSplitsRef = useRef<typeof billingSplits | null>(null);
   const skipUnsavedPromptRef = useRef(false);
-  // Set by a save that synced acres: what that save sent (null for a new field, which reloads after create).
-  const adoptSavedBaselineRef = useRef<{ field: typeof field; splits: typeof billingSplits } | null | false>(false);
+  // A create can sync acres before navigating to the saved field. That state update is not an edit.
+  const syncedNewAcresRef = useRef(false);
   const writingMarker = editor.saving && !!(editor.draft || editor.target);
   const writingField = saving || writingMarker;
   const blocker = useUnsavedChanges(isDirty || writingField || !!editor.draft, skipUnsavedPromptRef);
@@ -363,16 +375,10 @@ function FieldSetupPage() {
 
   useEffect(() => {
     if (!initialLoadDone.current) return;
-    const sent = adoptSavedBaselineRef.current;
-    if (sent !== false) {
-      // A save just synced acres back into the form: that is the new clean state, unless the
-      // user changed something while the save was in flight.
-      adoptSavedBaselineRef.current = false;
+    if (syncedNewAcresRef.current) {
+      syncedNewAcresRef.current = false;
       loadedFieldRef.current = field;
       loadedSplitsRef.current = billingSplits;
-      const editedMidSave = sent !== null && (billingSplits !== sent.splits
-        || (Object.keys(field) as Array<keyof typeof field>).some((k) => k !== 'total_acres' && k !== 'measured_acres' && field[k] !== sent.field[k]));
-      if (editedMidSave) setIsDirty(true);
       return;
     }
     const notesSame = payerNoteChanges(notePayerIds, payerNotes, loadedNotesRef.current).length === 0;
@@ -409,11 +415,7 @@ function FieldSetupPage() {
     // would block leaving the page with no unsaved-changes dialog on screen.
     initialLoadDone.current = false;
     setIsDirty(false);
-    const { data, error } = await supabase
-      .from('fields')
-      .select('*, customer:customers!fields_customer_id_fkey(farm_name)')
-      .eq('id', id)
-      .maybeSingle();
+    const { data, error } = await readFieldDetails(id);
     if (superseded()) return false;
 
     if (error) {
@@ -793,6 +795,48 @@ function FieldSetupPage() {
     navigate(`/fields/${fieldId}`, { replace: true });
   };
 
+  const finishSave = async (savedFieldId: string, splitSaved: boolean, savedAcres: Partial<Field> | null, saveSeq: number) => {
+    if (isNew) {
+      if (savedAcres) {
+        syncedNewAcresRef.current = true;
+        setField({ ...field, ...savedAcres });
+      }
+      setIsDirty(false);
+      toast('success', 'Field created');
+      // Defer navigation until isDirty=false commits so the blocker doesn't prompt after a successful create.
+      setPostSaveNavTarget(`/fields/${savedFieldId}`);
+      return;
+    }
+    if (splitSaved) {
+      // Mason 2026-11-24: reload the page after a split save.
+      if (await fetchField(true)) toast('success', 'Field updated');
+      return;
+    }
+
+    let savedField = { ...field, ...savedAcres };
+    try {
+      const { data, error } = await readFieldDetails(savedFieldId);
+      if (saveSeq !== fieldLoadSeqRef.current) return;
+      if (error || !data) throw error ?? new Error('Saved field could not be read');
+      const { customer, ...fieldRow } = data;
+      savedField = fieldRow as Partial<Field>;
+      setOwnerName(customer?.farm_name ?? '');
+      // Another user may have changed the owner (or name); check duplicates against what the re-read returned (#3096).
+      if (savedField.customer_id !== field.customer_id || savedField.field_name !== field.field_name) {
+        void checkDuplicate(savedField.field_name || '', savedField.customer_id || '');
+      }
+      toast('success', 'Field updated');
+    } catch (readError) {
+      if (saveSeq !== fieldLoadSeqRef.current) return;
+      Sentry.captureException(toSentryError(readError), { tags: { source: 'fetch', action: 'reload_field_details_after_save' } });
+      toast('warning', 'Field updated, but the latest details could not be loaded. Reload the page to see changes others made.');
+    }
+    loadedFieldRef.current = savedField;
+    loadedOverrideRef.current = savedField.override_acres ?? null;
+    setField(savedField);
+    setIsDirty(false);
+  };
+
   const handleSave = async (ack?: SaveAck) => {
     if (!field.field_name) {
       toast('error', 'Field name is required');
@@ -822,7 +866,7 @@ function FieldSetupPage() {
     }
 
     setSaving(true);
-    const saveSeq = fieldLoadSeqRef.current; // a warning found after the save must not land on another field's screen
+    const saveSeq = fieldLoadSeqRef.current; // a refresh or warning must not land on another field's screen
     if ((splitChanged || notesChanges.length > 0) && !isNew && id) {
       const seq = fieldLoadSeqRef.current;
       try {
@@ -838,8 +882,14 @@ function FieldSetupPage() {
       }
     }
     try {
-      const fieldPayload = fieldPayloadOf(field);
-      const detailsChanged = isNew || JSON.stringify(fieldPayload) !== JSON.stringify(fieldPayloadOf(loadedFieldRef.current ?? {}));
+      const fullPayload = fieldPayloadOf(field);
+      const changedColumns = (Object.keys(fullPayload) as Array<keyof typeof fullPayload>).filter(
+        (column) => normalizeFieldColumn(column, field[column]) !== normalizeFieldColumn(column, loadedFieldRef.current?.[column]),
+      );
+      // #2930: an edit names the details this user changed; save_field keeps the saved value of the rest, so an
+      // older tab cannot undo another user's change (e.g. of owner). The full payload stays for a database without it.
+      const fieldPayload = isNew ? fullPayload : { ...fullPayload, changed_columns: changedColumns };
+      const detailsChanged = isNew || changedColumns.length > 0;
 
       // The split and notes are saved by set_field_billing_split below: save_field gets none (null = field details
       // only, leave the split and notes alone). Never '[]' on an existing field: that clears the split to the owner.
@@ -994,11 +1044,10 @@ function FieldSetupPage() {
           persistError = true;
           if (!isNew) await refreshSplitBaseline(savedFieldId);
         }
-        if (detailsChanged) loadedFieldRef.current = field; // saved: a retry after a later failure skips save_field
-
-        const savedAcres = acresPatch;
         if (persistError) {
-          if (savedAcres) setField((f) => ({ ...f, ...savedAcres }));
+          // Details and acreage that already saved must not be sent as edits on retry.
+          loadedFieldRef.current = { ...(detailsChanged ? field : loadedFieldRef.current), ...acresPatch };
+          if (acresPatch) setField((f) => ({ ...f, ...acresPatch }));
           if (staleFound && saveSeq === fieldLoadSeqRef.current) setStaleWarning(staleFound);
           // An existing field stays dirty so the user retries. A brand-new field moves to the created
           // record so a retry edits it: Stay on /fields/new would create a second field, so the real
@@ -1011,27 +1060,7 @@ function FieldSetupPage() {
           return;
         }
 
-        if (splitSaved && !isNew) {
-          // Mason 2026-11-24: after a split save the page reloads fresh instead of merging the reply (it is locked meanwhile).
-          if (!(await fetchField(true))) {
-            setSaving(false);
-            return;
-          }
-        } else if (savedAcres) {
-          // the synced acres are saved, not an edit
-          adoptSavedBaselineRef.current = isNew ? null : { field, splits: billingSplits };
-          setField((f) => ({ ...f, ...savedAcres }));
-        }
-        setIsDirty(false);
-        if (isNew) {
-          toast('success', 'Field created');
-          // Deferred: navigating here directly races the unsaved-changes blocker —
-          // it evaluates against the still-committed dirty=true render and shows a
-          // false "Unsaved Changes" prompt after every successful create.
-          setPostSaveNavTarget(`/fields/${data}`);
-        } else {
-          toast('success', 'Field updated');
-        }
+        await finishSave(savedFieldId, splitSaved, acresPatch, saveSeq);
       }
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_field' } });

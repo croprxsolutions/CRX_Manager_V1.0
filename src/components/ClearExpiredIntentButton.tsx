@@ -11,8 +11,8 @@ type ExpiredIntentLock = {
   clearExpiredIntent: (expectedIdempotencyKey: string) => Promise<void>;
 };
 
-// The staff roles retire_uncertain_request accepts (20261110120000).
-const CLEAR_ROLES: readonly string[] = ['admin', 'sales_rep', 'driver', 'applicator'];
+// The staff roles retire_uncertain_request accepts (20261110120000; office since M8, 20270405130000).
+const CLEAR_ROLES: readonly string[] = ['admin', 'sales_rep', 'driver', 'applicator', 'office'];
 
 // KI-27: the only way out of an expired uncertain-mutation lock in this browser.
 export default function ClearExpiredIntentButton({ intent, operation }: {

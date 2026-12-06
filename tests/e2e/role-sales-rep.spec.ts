@@ -12,18 +12,30 @@ const SALES_REP_PASSWORD = process.env.E2E_SALESREP_PASSWORD || 'TestSalesRep123
  *   - Products, Customers, Fields, Quotes, Orders, Invoices
  *   - Inventory, Purchase Orders, Receiving, Blend Tickets, Recipes
  *   - Returns, Deliveries, Jobs, Delivery Remainders, Application Records
- *   - Reports, Compliance, Brand vs Generic, Crop Programs
+ *   - Reports, Compliance, Brand vs Generic, Crop Programs, Rebates
  *   - Payment Allocation
  *
  * Sales Rep should NOT access (admin-only):
  *   - Settings, Payments, AR Aging, Vehicles, Cycle Counts
- *   - Month-End, Commission Payments, Prepayments, Rebates
+ *   - Month-End, Commission Payments, Prepayments
  *   - Customer Transactions
  */
 
 test.describe('Sales Rep Role — Allowed Pages', () => {
   test.beforeEach(async ({ page }) => {
     await login(page, SALES_REP_EMAIL, SALES_REP_PASSWORD);
+  });
+
+  test('shows claim creation and hides administrator claim actions', async ({ page }) => {
+    await page.addLocatorHandler(
+      page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
+      async (dialog) => { await dialog.getByRole('button', { name: 'Close' }).click(); },
+    );
+    await page.goto('/rebates');
+    const main = page.locator('#main-content');
+    await main.getByRole('button', { name: 'Claims', exact: true }).click();
+    await expect(main.getByRole('button', { name: 'New Claim', exact: true })).toBeVisible();
+    await expect(main.getByRole('columnheader', { name: 'Actions', exact: true })).toHaveCount(0);
   });
 
   const allowedRoutes = [
@@ -50,6 +62,7 @@ test.describe('Sales Rep Role — Allowed Pages', () => {
     { path: '/brand-vs-generic', name: 'Brand vs Generic' },
     { path: '/crop-programs', name: 'Crop Programs' },
     { path: '/payments', name: 'Payment Allocation' },
+    { path: '/rebates', name: 'Rebates' },
   ];
 
   for (const route of allowedRoutes) {
@@ -89,7 +102,6 @@ test.describe('Sales Rep Role — Blocked Pages (admin-only, should redirect to 
     { path: '/commission-payments', name: 'Commission Payments' },
     { path: '/prepayments', name: 'Prepayments' },
     { path: '/customer-transactions', name: 'Customer Transactions' },
-    { path: '/rebates', name: 'Rebates' },
   ];
 
   for (const route of blockedRoutes) {

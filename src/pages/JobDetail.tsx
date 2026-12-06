@@ -131,6 +131,7 @@ import RelatedNotes from '../components/team/RelatedNotes';
 import { Sentry } from '../lib/sentry';
 import { fetchAllRows } from '../lib/pagedRead';
 import type { JobStatus, Customer, Product, Field, JobVehicle, Profile, BlendRecipe, BlendRecipeItem, LinkedEntityType, JobNotification, UnitConversion } from '../types';
+
 import type { Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
@@ -157,6 +158,10 @@ import {
   countSentPostNotifications,
   describePostNotificationSend,
 } from '../lib/postNotification';
+
+// Only the customer columns this page uses: crew must never load commission splits or other private fields (Taha audit 30 Nov, MED 1).
+const JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number, assigned_tier, default_application_service_id';
+type JobCustomer = Pick<Customer, 'id' | 'farm_name' | 'account_number' | 'assigned_tier' | 'default_application_service_id'>;
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 
@@ -737,7 +742,7 @@ export default function JobDetail() {
   const blocker = useUnsavedChanges(isDirty, skipUnsavedPromptRef);
 
   // Lookup data
-  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customers, setCustomers] = useState<JobCustomer[]>([]);
   // The customers list has been read (or failed): only then is a customer missing from it read by id.
   const [customersLookupDone, setCustomersLookupDone] = useState(false);
   const [allFields, setAllFields] = useState<Field[]>([]);
@@ -2424,7 +2429,7 @@ export default function JobDetail() {
     // name billed customers, size fields and price chemicals across the page, so
     // one request cut off at the server's row cap would silently drop records.
     const [custResult, fieldResult, prodResult, vehicleResult, appResult, recipeResult] = await Promise.all([
-      fetchAllRows((from, to) => supabase.from('customers').select('*', { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to)),
+      fetchAllRows((from, to) => supabase.from('customers').select(JOB_CUSTOMER_COLUMNS, { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to)),
       fetchAllRows((from, to) => supabase.from('fields').select('*', { count: 'exact' }).order('field_name').order('id').range(from, to)),
       fetchAllRows((from, to) => supabase.from('products').select(`${PRODUCT_COLUMNS}, product_family:product_families(name)`, { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to)),
       supabase.from('vehicles').select('id, vehicle_name, vehicle_type, category, capacity_gallons, capacity_unit, status').eq('status', 'active').order('vehicle_name'),
@@ -2440,7 +2445,7 @@ export default function JobDetail() {
       failures.push('customers');
     }
     // A failed read clears the list: never keep a previous or partial one.
-    setCustomers(custResult.error ? [] : (custResult.data || []) as Customer[]);
+    setCustomers(custResult.error ? [] : (custResult.data || []) as JobCustomer[]);
     setCustomersLookupDone(true);
     if (!fieldResult.error) {
       setAllFields((fieldResult.data || []) as Field[]);

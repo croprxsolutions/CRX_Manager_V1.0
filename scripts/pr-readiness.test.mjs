@@ -2,7 +2,7 @@
 // Self-test for pr-readiness's pure helpers with fixture PR views.
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
-import { checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -155,4 +155,13 @@ const withCi = [...vercelOnly, { __typename: "CheckRun", workflowName: "CI -- Li
 assert.equal(mainCiLine(7, withCi), "  main CI run on head: yes");
 const ciBlock = formatBlock(7, { title: "t", statusCheckRollup: vercelOnly }, { nodes: [] }, "NO SOL NEEDED: x", null);
 assert.match(ciBlock, /\n  checks: 2 total, 0 pending, 0 bad\n  main CI run on head: NO - NOT READY/);
+// Bad checks get their run link (links only, never log text); passing ones do not.
+const failRun = { __typename: "CheckRun", workflowName: "CI", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://github.com/o/r/actions/runs/9/job/1" };
+const failStatus = { __typename: "StatusContext", context: "Vercel", state: "FAILURE", targetUrl: "https://vercel.com/x" };
+const okRun = { __typename: "CheckRun", workflowName: "CI", name: "lint", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/o/r/actions/runs/8" };
+assert.equal(badCheckLinks([okRun]), null);
+assert.equal(badCheckLinks([failRun, failStatus, okRun]),
+  "  bad check links:\n    - test: https://github.com/o/r/actions/runs/9/job/1\n    - Vercel: https://vercel.com/x");
+assert.match(formatBlock(7, { title: "t", statusCheckRollup: [failRun] }, { nodes: [] }, "NO SOL NEEDED: x", null),
+  /1 bad \(test\)\n  bad check links:\n    - test: https:\/\/github\.com/);
 console.log("pr-readiness.test: all assertions passed");

@@ -1899,4 +1899,35 @@ describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('could not be reloaded')));
     expect(mockToast).not.toHaveBeenCalledWith('success', 'Customer updated');
   });
+
+  it('says nothing over customer 2 when the page moved there during the re-read', async () => {
+    setup([eastFarm, westFarm]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return customerQuery(() => original);
+      if (table !== 'customer_addresses') return query({ data: [], error: null });
+      reads += 1;
+      const q = query({ data: [eastFarm, westFarm], error: null });
+      if (reads === 2) {
+        const held = gate.then(() => ({ data: [eastFarm, westFarm], error: null }));
+        q.then = held.then.bind(held);
+      }
+      return q;
+    });
+    renderDetailWithCustomerSwitch();
+    await screen.findByDisplayValue('East Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(reads).toBe(2));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to customer 2' }));
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3));
+    release();
+    await act(async () => { await gate; });
+
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('could not be reloaded'));
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('was kept'));
+  });
 });

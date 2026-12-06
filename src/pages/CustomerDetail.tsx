@@ -1294,6 +1294,8 @@ export default function CustomerDetail() {
           const reread = fetchAddresses();
           // Say plainly when a removed address came back, instead of a bare "Customer updated".
           const kept = removedAddresses.length > 0 ? keptAddresses(removedAddresses, await reread) : [];
+          // Left this customer during the awaited re-read: its notice would land on another customer.
+          if (currentIdRef.current !== id) { setSaving(false); return; }
           if (!kept) toast('warning', 'Customer updated, but the addresses could not be reloaded. Reload the page to check whether a removed address was kept.');
           else if (kept.length > 0) toast('warning', keptAddressesMessage(kept));
           else if (rowVersionResult.kind !== 'recovery') toast('success', 'Customer updated');

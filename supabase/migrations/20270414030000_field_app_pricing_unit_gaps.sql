@@ -52,6 +52,7 @@ BEGIN
 END;
 $fapq$;
 
+ALTER FUNCTION public._field_app_invoice_priced_quantity(numeric,text,text,text) OWNER TO postgres;
 REVOKE EXECUTE ON FUNCTION public._field_app_invoice_priced_quantity(numeric,text,text,text)
   FROM PUBLIC, anon, authenticated, service_role;
 
@@ -841,6 +842,13 @@ BEGIN
     OR has_function_privilege('authenticated', v_helper_oid, 'EXECUTE')
     OR has_function_privilege('service_role', v_helper_oid, 'EXECUTE') THEN
     RAISE EXCEPTION 'FIELD_APP_UNIT_GAPS_POSTFLIGHT: the private converter has an unexpected EXECUTE grant';
+  END IF;
+  -- The SECURITY DEFINER writer calls the converter as its own owner.
+  IF NOT has_function_privilege(
+    (SELECT p.proowner FROM pg_proc p
+      WHERE p.oid = to_regprocedure('public._save_field_app_invoice_impl_20260714(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)')),
+    v_helper_oid, 'EXECUTE') THEN
+    RAISE EXCEPTION 'FIELD_APP_UNIT_GAPS_POSTFLIGHT: the invoice writer owner cannot execute the private converter';
   END IF;
 END;
 $postflight$;

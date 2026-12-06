@@ -384,6 +384,42 @@ describe('FieldSetup — saving an existing field', () => {
     await waitFor(() => expect(leaveWarningArmed()).toBe(false));
   });
 
+  it('rechecks the duplicate name against the owner the post-save read returns (#3096)', async () => {
+    const initial = { ...original, customer: { farm_name: 'Test Farm' }, irrigation: null, notes: '' };
+    const updated = { ...initial, customer_id: 'customer-2', customer: { farm_name: 'Other Farm' }, notes: 'New note' };
+    let saved = false;
+    mockFrom.mockImplementation((table: string) => {
+      const query = chain(table === 'fields' ? (saved ? updated : initial) : null);
+      if (table !== 'fields') return query;
+      // The duplicate lookup: customer-2 already has a "North 80", customer-1 does not.
+      let owner = '';
+      query.eq = (column: string, value: string) => { if (column === 'customer_id') owner = value; return query; };
+      query.limit = () => Promise.resolve({ data: owner === 'customer-2' ? [{ id: 'field-9', field_name: 'North 80' }] : [], error: null });
+      return query;
+    });
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'save_field') {
+        saved = true;
+        return Promise.resolve({ data: 'field-1', error: null });
+      }
+      return Promise.resolve({ data: [], error: null });
+    });
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByLabelText('Selected owner')).toHaveTextContent('Test Farm');
+    const name = screen.getByLabelText(/Field Name/);
+    fireEvent.blur(name);
+    fireEvent.change(screen.getByPlaceholderText('General notes about this field...'), { target: { value: 'New note' } });
+    await waitFor(() => expect(leaveWarningArmed()).toBe(true));
+    expect(screen.queryByText(/already exists for this customer/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(screen.getByLabelText('Selected owner')).toHaveTextContent('Other Farm');
+    // The warning used to stay checked against customer-1 and never showed.
+    expect(await screen.findByText(/A field named "North 80" already exists for this customer/)).toBeInTheDocument();
+  });
+
   it('sends an explicit IL edit on a field with a blank state along with the edited notes', async () => {
     mockFrom.mockImplementation((table: string) => chain(table === 'fields' ? { ...original, state: null } : null));
     const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });

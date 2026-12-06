@@ -20857,6 +20857,7 @@ export type Database = {
         Args: { p_customer_id: string; p_product_ids: string[] }
         Returns: Json
       }
+      get_load_out_snapshot: { Args: never; Returns: Json }
       get_loader_worksheet_weights: {
         Args: { p_job_ids?: string[]; p_worksheet_ids?: string[] }
         Returns: Json

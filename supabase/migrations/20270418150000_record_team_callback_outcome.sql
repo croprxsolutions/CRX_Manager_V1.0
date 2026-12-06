@@ -113,9 +113,9 @@ BEGIN
   -- quote, refuses the save instead of filing the call elsewhere (Sol HIGHs, 2026-12-06).
   IF v_task.linked_entity_type = 'quote' THEN
     SELECT customer_id INTO v_customer_id FROM public.quotes
-    WHERE id = v_task.linked_entity_id AND deleted_at IS NULL;
+    WHERE id = v_task.linked_entity_id AND deleted_at IS NULL FOR SHARE;
   ELSE
-    SELECT id INTO v_customer_id FROM public.customers WHERE id = v_task.linked_entity_id;
+    SELECT id INTO v_customer_id FROM public.customers WHERE id = v_task.linked_entity_id FOR SHARE;
   END IF;
   IF v_customer_id IS NULL THEN
     RAISE EXCEPTION 'CALLBACK_TASK_UNAVAILABLE';
@@ -167,7 +167,7 @@ BEGIN
       role = 'admin' OR (role = 'sales_rep'
         AND NOT COALESCE('customers' = ANY(denied_pages), false)
         AND NOT (v_task.linked_entity_type = 'quote' AND COALESCE('quotes' = ANY(denied_pages), false)))
-    );
+    ) FOR SHARE;
     INSERT INTO public.team_notes (
       title, note_type, priority, assigned_to, due_date, created_by, linked_entity_type, linked_entity_id
     ) VALUES (

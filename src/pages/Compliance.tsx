@@ -278,18 +278,34 @@ export default function Compliance() {
   }, [toast]);
 
   const fetchData = useCallback(async () => {
+    const loads = {
+      licenses: [fetchLicenses, licenseLoadSeq],
+      rup_products: [fetchRUPProducts, rupProductsLoadSeq],
+      rup_sales: [fetchRUPSales, rupLoadSeq],
+      field_listing: [fetchFieldListings, fieldListingSeqRef],
+    } as const;
+    const [load, loadSeq] = loads[tab];
     setLoading(true);
-    if (tab === 'licenses') {
-      await fetchLicenses();
-    } else if (tab === 'rup_products') {
-      await fetchRUPProducts();
-    } else if (tab === 'rup_sales') {
-      await fetchRUPSales();
-    } else if (tab === 'field_listing') {
-      await fetchFieldListings();
+    // Each loader takes its request number before its first await, so this is that read's number.
+    const pending = load();
+    const seq = loadSeq.current;
+    try {
+      await pending;
+    } catch (err) {
+      // A newer read of this tab (new dates, filter or a retry) has started; its result stands.
+      if (seq !== loadSeq.current) return;
+      // A read that throws (for example a register reply in an unexpected shape) shows the tab's
+      // Try again state, never a spinner that never clears or an empty list that looks complete.
+      Sentry.captureException(err);
+      toast('error', 'Failed to load this tab. Try again.');
+      if (tab === 'licenses') setLicensesFailed(true);
+      else if (tab === 'rup_products') setRupProductsFailed(true);
+      else if (tab === 'rup_sales') { setRupLoading(false); setRupFailed(true); }
+      else if (tab === 'field_listing') setFieldsFailed(true);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  }, [tab, fetchLicenses, fetchRUPProducts, fetchRUPSales, fetchFieldListings]);
+  }, [tab, fetchLicenses, fetchRUPProducts, fetchRUPSales, fetchFieldListings, toast]);
 
   useEffect(() => {
     fetchData();

@@ -66,6 +66,7 @@ const CASES = [
   // Product Setup's free-text spellings the field app reads as fluid ounces (Sol r1); a unit it cannot map stays not_checked.
   { name: 'FlozSpelling', size: ['32', 'floz/acre'], status: 'above', winner: 'size' },
   { name: 'FluidOuncesPerAcre', size: ['32', 'Fluid Ounces per acre'], status: 'above', winner: 'size' },
+  { name: 'ZeroWidthInsideFloz', size: ['32', 'fl\u200boz/acre'], status: 'above', winner: 'size' },
   { name: 'LitreNotComparable', size: ['1', 'L/acre'], status: 'not_checked' },
   { name: 'AllSizesCoverEpaGap', size: ['48', 'fl oz/acre'], extraSize: ['1.5', 'qt/acre', true], epa: ['100-13', null], status: 'within' },
 ];

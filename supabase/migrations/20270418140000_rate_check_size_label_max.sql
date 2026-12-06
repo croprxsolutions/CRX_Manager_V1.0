@@ -81,7 +81,8 @@ BEGIN
 
     v_entry := v_entry || jsonb_build_object('max_label_rate', v_limit.max_label_rate,
       'max_label_rate_unit', v_limit.max_label_rate_unit);
-    v_max := public._product_rate_max_unit(v_limit.max_label_rate_unit, v_unit.kind);
+    -- Fold pasted invisible characters first, as Product Setup and the field app do (Sol r2).
+    v_max := public._product_rate_max_unit(public.unit_fold_invisible(v_limit.max_label_rate_unit), v_unit.kind);
     IF v_max->>'basis' IS DISTINCT FROM p_basis THEN
       v_unchecked := v_unchecked || (v_entry || jsonb_build_object('why', 'max_basis_differs'));
       CONTINUE;

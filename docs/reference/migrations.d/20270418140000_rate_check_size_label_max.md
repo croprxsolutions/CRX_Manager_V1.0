@@ -3,12 +3,12 @@
 ## Behavior contract
 
 - The EPA registry side keeps today's parent-wide rule: `_product_rate_epa_numbers` gathers every number linked to the group (parent, any member size including inactive ones, brands, legacy brands), each must have a comparable maximum, and each applies to every size. Mapping registrations to individual sizes is not part of this change (follow-up decision).
-- Product Setup saves `products.max_label_rate` and `products.max_label_rate_unit`. The field application screen reads those same columns and only lists active products. The rate check follows `product_parent_members` and uses the saved maxima of active sizes. Nonpositive size maxima are treated as absent. The saved unit is free text. The parser checks whether it can compare the unit and basis, while the saved maximum's accuracy against the label is unverified.
+- Product Setup saves `products.max_label_rate` and `products.max_label_rate_unit`. The field application screen reads those same columns and only lists active products. The rate check follows `product_parent_members` and uses the saved maxima of active sizes. Nonpositive size maxima are treated as absent. The saved unit is free text; invisible pasted characters are folded with `unit_fold_invisible` first, as Product Setup and the field app do. The parser checks whether it can compare the unit and basis, while the saved maximum's accuracy against the label is unverified.
 - Compare the maxima on the same basis using the existing rate-unit factors. The lowest comparable maximum controls. When at least one size maximum is comparable, an above-limit result lists only the strictest maximum. EPA registry gaps (a missing registration, a registration with no maximum, no registration at all, or an unseeded registry) are dropped only when every active size has a comparable saved maximum; if any active size has none, it rests on the registry alone, so a registry gap keeps the group `not_checked` and the group never reads `within` on a partial size check. An incompatible unit or basis is recorded as unchecked. A confirmed exceedance requires a reason. Otherwise an incompatible recorded maximum leaves the result `not_checked`, and the action can proceed.
 - Rate Review continues to check the highest value in the draft. The switch continues to check the approved default's recommended value. Both keep the existing authorization and their existing action, retry and price logic. The switch still compares the current check with the preview before writing. Its over-label reason uses the same boundary trimming as Rate Review.
 - A previously approved rate can now fail the Rate Review outcome re-check if a size maximum puts it over the limit and it has no saved reason. Reopen the rate and save it with a reason, or lower it, then reapprove it and reconfirm the outcome. A switch to an above-limit approved default requires the switch's own reason.
 
-Claude can prove both action paths in the local Docker database with `node scripts/smoke/prove-rate-check-size-label-max-real-schema.mjs`. Success prints `RATE_CHECK_SIZE_LABEL_MAX_PROOF_PASS (24 cases)`.
+Claude can prove both action paths in the local Docker database with `node scripts/smoke/prove-rate-check-size-label-max-real-schema.mjs`. Success prints `RATE_CHECK_SIZE_LABEL_MAX_PROOF_PASS (25 cases)`.
 
 ## Proof cases
 
@@ -52,7 +52,7 @@ WITH approved_values AS (
      SELECT 1
        FROM public.product_parent_members m
        JOIN public.products p ON p.id = m.product_id
-       CROSS JOIN LATERAL (SELECT public._product_rate_max_unit(p.max_label_rate_unit, r.kind) AS parsed) max_unit
+       CROSS JOIN LATERAL (SELECT public._product_rate_max_unit(public.unit_fold_invisible(p.max_label_rate_unit), r.kind) AS parsed) max_unit
        JOIN public.product_rate_units u ON u.code = max_unit.parsed->>'unit'
       WHERE m.parent_id = r.parent_id AND p.is_active
         AND p.max_label_rate > 0 AND p.max_label_rate < 'Infinity'::numeric

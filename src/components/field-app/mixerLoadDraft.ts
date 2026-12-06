@@ -31,8 +31,8 @@ export function tankUnit(rateUnit: string | null): string {
   return unit.replace(/\s*(\/|\bper\b)\s*(ac|acre|acres|a)\.?$/i, '').trim();
 }
 
-/** Rounds a proposed amount to 2 decimals so the tablet shows a number a person can read. */
-const proposed = (value: number) => String(Math.round(value * 100) / 100);
+/** Rounds a proposed amount to 4 significant digits: readable, and a small dose never rounds to 0 (Luna r2 MED 3). */
+const proposed = (value: number) => String(Number(value.toPrecision(4)));
 
 function warehouseIdFor(name: string | null, warehouses: Choice[]): string {
   const wanted = (name ?? '').trim().toLowerCase() || 'main warehouse';

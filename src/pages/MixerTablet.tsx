@@ -87,9 +87,10 @@ export default function MixerTablet() {
       const recipe = await loadRecipe(picked.map((job) => job.job_id));
       const { rows, noPlan } = proposeRows(picked, recipe, choices.warehouses);
       const note = noPlan.length > 0
-        ? `No plan is visible to you for ${noPlan.join(', ')}. Ask the office to enter its first load, or add each product below (added products are CRX stock and flagged for the office).`
+        ? `No plan is visible to you for ${noPlan.join(', ')}. Its first load must be entered by the office or the job's own applicator.`
         : 'Amounts are sized to the acres left. Change them to what really goes in.';
-      setView({ kind: 'mix', loadId: crypto.randomUUID(), jobs: picked, rows, acres, note });
+      // After a lost reply the next tank reuses that load id: the database keeps one load per id, so stock can never be taken twice.
+      setView({ kind: 'mix', loadId: unsettledLoadId ?? crypto.randomUUID(), jobs: picked, rows, acres, note });
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
     } finally {
@@ -109,7 +110,6 @@ export default function MixerTablet() {
       return true;
     } catch (error) {
       if (!((error as { message?: string } | null)?.message ?? '').startsWith('FIELD_LOAD_NOT_FOUND')) throw error;
-      setUnsettledLoadId(null);
       return false;
     }
   }

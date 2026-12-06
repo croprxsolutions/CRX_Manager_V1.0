@@ -182,21 +182,33 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByLabel(`Mix for ${job2}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
   await expect(page.getByLabel('Tank amount').nth(0)).toHaveValue('500');
-  await pick(page, 'Rig', rig);
-  await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
-  await page.getByLabel('Finished gallons (whole tank)').fill('0');
-  await page.getByLabel('Water gallons').fill('0');
-  await page.getByRole('button', { name: 'None (dry load)' }).click();
-  // The database saves the load but its reply is lost (Luna r1 HIGH 2). Going back and mixing again must show the
-  // saved load, not start a second load that takes the stock again.
-  await page.route('**/rest/v1/rpc/confirm_field_load', async (route) => { await route.fetch(); await route.abort('failed'); }, { times: 1 });
+  const fillDryLoad = async () => {
+    await pick(page, 'Rig', rig);
+    await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
+    await page.getByLabel('Finished gallons (whole tank)').fill('0');
+    await page.getByLabel('Water gallons').fill('0');
+    await page.getByRole('button', { name: 'None (dry load)' }).click();
+  };
+  await fillDryLoad();
+  // Luna r1 HIGH 2 / r2 HIGH 1: the reply is lost while the save is still on its way. The screen finds no load yet,
+  // the save then lands late, and the mixer taps Confirm again: there must still be one load and one stock deduction.
+  let lateSave: { url: string; headers: Record<string, string>; body: string | null } | null = null;
+  await page.route('**/rest/v1/rpc/confirm_field_load', async (route) => {
+    lateSave = { url: route.request().url(), headers: await route.request().allHeaders(), body: route.request().postData() };
+    await route.abort('failed');
+  }, { times: 1 });
   await page.getByRole('button', { name: 'Confirm load' }).click();
   await expect(page.getByText(/The load may not have been confirmed/)).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: 'Back to jobs' }).click();
   await page.getByLabel(`Mix for ${job2}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
-  await expect(page.getByText('Your earlier load was saved. Here it is; nothing was taken twice.')).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText('Leftover: None (dry load)')).toBeVisible();
+  await expect(page.getByLabel('Tank amount').nth(0)).toHaveValue('500');
+  expect(lateSave).not.toBeNull();
+  const late = lateSave!;
+  expect((await page.request.post(late.url, { headers: late.headers, data: late.body ?? '' })).ok()).toBe(true);
+  await fillDryLoad();
+  await page.getByRole('button', { name: 'Confirm load' }).click();
+  await expect(page.getByText('Leftover: None (dry load)')).toBeVisible({ timeout: 20_000 });
   await shot(page, info, '08-office-dry-load-after-lost-reply');
   expect(localSql(`SELECT count(*) FROM public.field_load_jobs WHERE job_id = ${id('j2')}`)).toBe('1');
   expect(stockRows()).toContain(`Invented Granule ${tag} Main Warehouse 500.00`);

@@ -79,6 +79,7 @@ describe('checks before sending', () => {
     const rows = resizeRows([...draftFromRecipe([line()], 10, warehouses), { ...draftFromRecipe([line({ rate_per_acre: null })], 10, warehouses)[0], amount: '5' }], 2,
       [{ job_id: 'job-1', acres_left: 10 }]);
     expect(rows.map((r) => r.amount)).toEqual(['64', '5']);
+    expect(resizeRows([{ ...rows[0], rate_per_acre: 0.004, rate_unit: 'gal/ac' }], 1, [{ job_id: 'job-1', acres_left: 10 }])[0].amount).toBe('0.004');
   });
 
   it('a shared tank gives each job its share of the acres, not the whole tank (Luna r1 HIGH 1)', () => {

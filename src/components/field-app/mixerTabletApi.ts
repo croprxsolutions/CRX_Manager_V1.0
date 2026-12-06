@@ -247,6 +247,7 @@ const REFUSALS: Record<string, string> = {
   RAN_DRY_REQUIRES_ZERO_GALLONS: 'Ran dry means 0 gallons left.',
   LEFTOVER_GALLONS_REQUIRED: 'Enter how many gallons were left.',
   FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: 'You can only change a load you confirmed or one on your own job. Ask the office.',
+  IDEMPOTENCY_ARGUMENT_MISMATCH: 'Your earlier Confirm load may still be saving. Go back to the job list and open the latest load for the job.',
   FIELD_LOAD_NOT_FOUND: 'That load was not found. Refresh the job list.',
   FIELD_LOAD_WAREHOUSE_INVALID: 'Pick an active warehouse for every product.',
   FIELD_LOAD_PRODUCT_NOT_FOUND: 'A product on this load was not found. Pick it again.',

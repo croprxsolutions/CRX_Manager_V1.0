@@ -1131,16 +1131,16 @@ async function prove() {
     UPDATE public.job_applied_records SET review_decision='removed',review_by='${USERS.admin}',review_at=now(),review_reason='astra3' WHERE id=(r2->>'record_id')::uuid;
     ${asUser(`SELECT public.close_field_remaining_acres('${X.correction}'::uuid,'${X.fieldExtraIneligible}'::uuid,5,'astra3 left plan','fw22-astra3-closure') INTO r3;`)}
     v:=((r->>'closure_id')=(r3->>'closure_id'))::text;`);
-  // #15: a same-day pair the office already reviewed (kept after both existed) is not flagged and does not block close;
-  // the same pair kept before the second pass arrived is.
-  const reviewedPair = (reviewAt) => attempt(USERS.admin, `${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0.1, segments: [saveSegment(X.loadCorrection, 0.1)] }), 'fw22-astra3-pair')} INTO r;`)}
+  // #15 / Luna r17 HIGH 1: a same-day pair the office kept both of is not flagged and does not block close; keeping only
+  // the other pass leaves the new one flagged.
+  const reviewedPair = (keepBoth) => attempt(USERS.admin, `${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0.1, segments: [saveSegment(X.loadCorrection, 0.1)] }), 'fw22-astra3-pair')} INTO r;`)}
     PERFORM set_config('crx.field_work_entry','${X.correction}',true);
-    UPDATE public.job_applied_records SET review_decision='kept',review_by='${USERS.admin}',review_at=${reviewAt},review_reason='astra3 pair' WHERE id='${correctionRec}';
+    UPDATE public.job_applied_records SET review_decision='kept',review_by='${USERS.admin}',review_at=now(),review_reason='astra3 pair' WHERE id='${correctionRec}'${keepBoth ? " OR id=(r->>'record_id')::uuid" : ''};
     ${asUser(`SELECT public.get_field_job_work('${X.correction}'::uuid) INTO r2;`)}
     v:=(SELECT p->>'duplicate' FROM jsonb_array_elements(r2->'passes') p WHERE p->>'record_id'=r->>'record_id')||'|'||
       (r2->'close_blockers' ? 'A pass may duplicate another on the same field and date: keep or remove it first.')::text;`);
-  const pairReviewed = reviewedPair('now()');
-  const pairLate = reviewedPair("now()-interval '1 hour'");
+  const pairReviewed = reviewedPair(true);
+  const pairLate = reviewedPair(false);
   // #16: a legacy (non-batch) job's field row must still name its field.
   const legacyField = (field) => attempt(USERS.admin, `INSERT INTO public.job_applied_records(id,job_id,applicator_id,application_date,applied_acres,created_by)
       VALUES ('${u('9f9')}','${u('ef')}','${FIELD_APP}',current_date,1,'${USERS.admin}');
@@ -1158,7 +1158,7 @@ async function prove() {
     UPDATE public.job_applied_records SET review_decision='removed',review_by='${USERS.admin}',review_at=now(),review_reason='astra3' WHERE job_id='${X.clean}';
     v:=((public.correct_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,'no filed dose',${q(JSON.stringify([c(X.productX, 3, 'gal', X.correction)]))}::jsonb,'fw22-astra3-carry-unsprayed')) IS NOT NULL)::text;`);
   caseResult('9f', 'Astra r3 fixes: inactive applicator on office entry, rate repair clears review, zero input freezes no price, field-wise mixer acres, closure on a field off the plan and its retry, reviewed pair, legacy field row, job shares as payers, unfiled carry',
-    'office names a deactivated applicator; a kept pass with no rate re-saved stores 5 and clears the review; a zero input makes no price snapshot and 1 does; mixer shows 15 left; a field off the plan closes and its retry returns the same closure; a reviewed pair is not flagged while a late one is; a legacy field row cannot drop its field; a job share makes the other farm a payer; a source with no filed downstream dose corrects',
+    'office names a deactivated applicator; a kept pass with no rate re-saved stores 5 and clears the review; a zero input makes no price snapshot and 1 does; mixer shows 15 left; a field off the plan closes and its retry returns the same closure; a pair with both kept is not flagged while one with only the other kept is; a legacy field row cannot drop its field; a job share makes the other farm a payer; a source with no filed downstream dose corrects',
     `inactive_app=${inactiveApplicator.slice(0, 160)}; rate_review=${rateRepairReview.slice(0, 160)}; zero_price=${zeroPriceSnap.slice(0, 160)}; zero_control=${zeroPriceControl.slice(0, 160)}; mixer=${mixerFieldWise.slice(0, 160)}; left_plan=${leftPlanClosure.slice(0, 200)}; pair_reviewed=${pairReviewed.slice(0, 160)}; pair_late=${pairLate.slice(0, 160)}; legacy_null=${legacyNullField.slice(0, 160)}; legacy_control=${legacyFieldControl.slice(0, 160)}; job_share=${jobShareEligible.slice(0, 160)}; carry_unfiled=${carryUnsprayedCorrection.slice(0, 200)}`,
     inactiveApplicator === 'ok|saved' && /^ok\|5(\.0+)?:cleared$/.test(rateRepairReview) && zeroPriceSnap === 'ok|0' && zeroPriceControl === 'ok|1'
       && /^ok\|15(\.0+)?$/.test(mixerFieldWise) && leftPlanClosure === 'ok|true' && pairReviewed === 'ok|false|false' && pairLate === 'ok|true|true'
@@ -1311,11 +1311,22 @@ async function prove() {
       VALUES ('FW22-AR-RAIN','blend_ticket','${u('9f5')}','${X.customer}',current_date);
     v:=(public.end_field_job_unsprayed('${X.unsprayed}'::uuid,'rained out','fw22-rain-ticket'))::text;`);
   assert.ok(unsprayedTicket.includes('FIELD_JOB_UNSPRAYED_TICKET_FILED'), `unsprayed_ticket=${unsprayedTicket.slice(0, 300)}`);
+  // Luna r17 HIGH 2: a stocked input with no stock-unit conversion blocks Ended unsprayed (rolled back).
+  const unsprayedUnit = attempt(USERS.admin, `INSERT INTO public.vendors(id,name) VALUES ('${u('9fb')}','[UNDO] Rain Vendor');
+    UPDATE public.field_load_inputs i SET stock_amount=NULL,conversion_missing=true,source_vendor_id='${u('9fb')}'
+     FROM public.field_loads l WHERE l.id='${X.loadRain}' AND i.revision_id=l.current_revision_id;
+    v:=(public.end_field_job_unsprayed('${X.unsprayed}'::uuid,'rained out','fw22-rain-unit'))::text;`);
+  assert.ok(unsprayedUnit.includes('FIELD_JOB_UNSPRAYED_STOCK_UNIT'), `unsprayed_unit=${unsprayedUnit.slice(0, 300)}`);
   const endRain = rpc(USERS.admin, `public.end_field_job_unsprayed('${X.unsprayed}'::uuid,'rained out after mixing','fw22-rain-end')`, { commit: true });
   const rainRev = revision(X.loadRain);
   const rainLeftover = rpc(USERS.admin, `public.record_field_load_leftover('${X.loadRain}'::uuid,'${rainRev}'::uuid,4,'carried','fw22-rain-leftover')`, { commit: true });
   const rainStatus = scalar(`SELECT status||':'||(field_ended_unsprayed_at IS NOT NULL)::text FROM public.jobs WHERE id='${X.unsprayed}';`);
   const noRainRecords = scalar(`SELECT count(*) FROM public.application_records WHERE source_id='${X.unsprayed}' AND source_type='job';`);
+  // Luna r17 MED 9: the customer proof of a job ended unsprayed shows no applied acres.
+  const rainProof = ok(attempt(USERS.admin, `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.unsprayed}','${X.fieldClean}',10,1);
+    ${asUser(`SELECT public.get_job_proof_data('${X.unsprayed}'::uuid,NULL::uuid) INTO r;`)} v:=r::text;`), 'unsprayed proof');
+  assert.ok(rainProof.fields.length > 0 && rainProof.fields.every((fl) => Number(fl.acres) === 0 && fl.acres_source === 'unsprayed'),
+    `unsprayed_proof=${JSON.stringify(rainProof.fields).slice(0, 300)}`);
   const stockUnchanged = scalar(`SELECT count(*) FROM public.inventory_transactions WHERE field_load_id='${X.loadRain}';`);
   const legacyTransfer = refuseRpc(USERS.admin, `public.transfer_job_to_invoice('${X.unsprayed}'::uuid,'${USERS.admin}'::uuid,'fw22-rain-transfer')`, 'BATCH');
   const activeAcres = createPass(X.cancelAcres, X.fieldClean, 1, [], 'fw22-cancel-active-acres');

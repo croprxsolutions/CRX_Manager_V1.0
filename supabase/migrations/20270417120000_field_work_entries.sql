@@ -29,6 +29,12 @@ BEGIN
        WHERE n.nspname = 'public' AND p.proname = 'get_mixable_jobs') <> 1 THEN
     RAISE EXCEPTION 'FIELD_WORK_ENTRIES_PREFLIGHT: a pinned 2.1 RPC has overload drift';
   END IF;
+  -- Luna r17 MED 3: a batch job already holding sprayed passes would have no load segments and could never close.
+  IF EXISTS(SELECT 1 FROM public.jobs j JOIN public.job_applied_records r ON r.job_id=j.id
+       JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+     WHERE j.stock_path='batch' AND f.applied_acres>0) THEN
+    RAISE EXCEPTION 'FIELD_WORK_ENTRIES_PREFLIGHT: a batch job already has sprayed passes from before slice 2.2';
+  END IF;
 END
 $preflight$;
 
@@ -510,6 +516,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_price_cents(numeric) FROM PUBLIC, anon, authenticated, service_role;
+-- Luna r17 MED 6: only the customer's own tier must be whole cents; another tier's fractional price is stored as NULL.
 
 CREATE FUNCTION public._field_work_capture_prices(p_job_id uuid, p_capture_date date, p_source text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
@@ -524,9 +531,9 @@ BEGIN
   INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
     tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
   SELECT v_job.id, p.id,
-         CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END,
-         CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END,
-         CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END,
+         CASE WHEN p.tier1_price=round(p.tier1_price,2) THEN (p.tier1_price*100)::bigint END,
+         CASE WHEN p.tier2_price=round(p.tier2_price,2) THEN (p.tier2_price*100)::bigint END,
+         CASE WHEN p.tier3_price=round(p.tier3_price,2) THEN (p.tier3_price*100)::bigint END,
          v_tier,
          CASE v_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
                      WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
@@ -580,9 +587,9 @@ BEGIN
     INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
       tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
     SELECT v_job.id, p.id,
-      CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END,
-      CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END,
-      CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END,
+      CASE WHEN p.tier1_price=round(p.tier1_price,2) THEN (p.tier1_price*100)::bigint END,
+      CASE WHEN p.tier2_price=round(p.tier2_price,2) THEN (p.tier2_price*100)::bigint END,
+      CASE WHEN p.tier3_price=round(p.tier3_price,2) THEN (p.tier3_price*100)::bigint END,
       v_customer_tier,
       CASE v_customer_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
                            WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
@@ -804,9 +811,8 @@ BEGIN
   IF EXISTS(SELECT 1 FROM jsonb_array_elements(p_inputs) e WHERE (e->>'amount')::numeric<0) THEN RAISE EXCEPTION 'FIELD_LOAD_INPUT_AMOUNT_INVALID'; END IF;
   SELECT l.work_ever_linked_at IS NOT NULL INTO v_linked FROM public.field_loads l WHERE l.id=p_load_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
-  IF v_linked AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.role='admin' AND p.is_active) THEN
-    RAISE EXCEPTION 'FIELD_LOAD_LINKED_CORRECTION_ADMIN: Once a load has work linked, only an admin can correct it.';
-  END IF;
+  -- Luna r17 MED 4: the linked-load admin rule is checked after the lock below, so a retry of a correction that
+  -- committed before a pass linked the load still gets its saved result.
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'load_id',p_load_id,
     'expected_revision_id',p_expected_revision_id,'reason',btrim(p_reason),'inputs',p_inputs));
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'correct_field_load',v_actor,v_fp);
@@ -917,10 +923,12 @@ BEGIN
         'boundary_geojson',rows.boundary_geojson,'harvest_date',rows.harvest_date,'sort_order',rows.sort_order) AS row_data
       FROM (
         SELECT f.id AS field_id,f.field_name,f.county,f.state,
+          -- Luna r17 MED 9: a job ended unsprayed shows no applied acres for a field with no pass.
           CASE WHEN passes.any_pass THEN greatest(COALESCE(passes.active_acres,0),0)
-               WHEN closures.fully_closed THEN 0
+               WHEN closures.fully_closed OR v_job.field_ended_unsprayed_at IS NOT NULL THEN 0
                ELSE greatest(COALESCE(f.override_acres,f.measured_acres,f.total_acres,0),0) END AS acres,
           CASE WHEN passes.any_pass THEN 'applied' WHEN closures.fully_closed THEN 'closed'
+               WHEN v_job.field_ended_unsprayed_at IS NOT NULL THEN 'unsprayed'
                WHEN f.override_acres IS NOT NULL THEN 'override' WHEN f.measured_acres IS NOT NULL THEN 'measured'
                WHEN f.total_acres IS NOT NULL THEN 'total' ELSE NULL END AS acres_source,
           ST_AsGeoJSON(f.centroid)::text AS centroid_geojson,
@@ -1097,7 +1105,10 @@ BEGIN
   v_segments := COALESCE(p_pass->'segments','[]'::jsonb);
   -- An edit that omits segments would otherwise delete the pass's load attribution; require them explicitly.
   IF p_record_id IS NOT NULL AND NOT (p_pass ? 'segments') AND EXISTS(SELECT 1 FROM public.job_applied_record_segments s
-      JOIN public.job_applied_record_fields f ON f.id=s.record_field_id WHERE f.application_record_id=p_record_id) THEN
+      JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+      -- Luna r17 LOW 15: only a pass on this (access-checked) job is probed.
+      JOIN public.job_applied_records r0 ON r0.id=f.application_record_id AND r0.job_id=p_job_id
+      WHERE f.application_record_id=p_record_id) THEN
     RAISE EXCEPTION 'FIELD_PASS_SEGMENTS_REQUIRED: Send this pass''s load segments with the edit.';
   END IF;
   IF jsonb_typeof(v_segments) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'FIELD_PASS_SEGMENTS_INVALID: Segments must be a JSON array.'; END IF;
@@ -1344,6 +1355,14 @@ BEGIN
       (v_gauge_load.leftover_gallons IS DISTINCT FROM v_segment_acres OR v_gauge_load.leftover_disposition IS DISTINCT FROM p_load_finished->>'disposition') THEN
       RAISE EXCEPTION 'FIELD_LOAD_CARRY_ALREADY_TAKEN: A later load already used this carry; leftover details cannot change.';
     END IF;
+    -- Luna r17 MED 11: same shared-load invoice guard as record_field_load_leftover.
+    IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
+                WHERE lj.load_id=v_load_id AND (j.invoice_id IS NOT NULL OR j.status='invoiced'))
+       OR EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.blend_tickets bt ON bt.job_id=lj.job_id
+        JOIN public.invoices i ON i.blend_ticket_id=bt.id
+        WHERE lj.load_id=v_load_id AND i.deleted_at IS NULL AND COALESCE(i.status,'') NOT IN ('voided','cancelled')) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_ALREADY_INVOICED: A job sharing this load is already invoiced, so its leftover cannot change.';
+    END IF;
     v_exceeds := v_segment_acres > v_gauge_load.finished_gallons + v_gauge_load.carried_in_gallons;
     UPDATE public.field_loads SET leftover_gallons=v_segment_acres,leftover_disposition=p_load_finished->>'disposition',
       leftover_recorded_revision_id=v_observed,requires_review=requires_review OR v_exceeds,
@@ -1366,9 +1385,9 @@ BEGIN
     INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
       tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
     SELECT DISTINCT ON (p.id) p_job_id, p.id,
-      CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END,
-      CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END,
-      CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END,
+      CASE WHEN p.tier1_price=round(p.tier1_price,2) THEN (p.tier1_price*100)::bigint END,
+      CASE WHEN p.tier2_price=round(p.tier2_price,2) THEN (p.tier2_price*100)::bigint END,
+      CASE WHEN p.tier3_price=round(p.tier3_price,2) THEN (p.tier3_price*100)::bigint END,
       t.tier,
       CASE t.tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
                   WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
@@ -1593,8 +1612,9 @@ BEGIN
         ORDER BY r.start_at DESC NULLS LAST,r.id DESC LIMIT 1),0)) THEN
     RAISE EXCEPTION 'FIELD_WORK_CLOSURE_TOO_LARGE: Closed acres cannot exceed the field''s planned or reported remaining acres.';
   END IF;
-  INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by)
-    VALUES(p_job_id,p_field_id,p_acres,btrim(p_reason),v_actor) RETURNING id INTO v_id;
+  -- Luna r17 MED 10: stamp after the locks, so a pass edit that committed while this waited sorts before the closure.
+  INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by,closed_at)
+    VALUES(p_job_id,p_field_id,p_acres,btrim(p_reason),v_actor,clock_timestamp()) RETURNING id INTO v_id;
   v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'field_id',p_field_id,'closure_id',v_id,'acres_closed',p_acres);
   PERFORM public.save_idempotency(p_idempotency_key,'close_field_remaining_acres',v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'close_field_remaining_acres',v_fp);
@@ -1633,6 +1653,12 @@ BEGIN
   IF EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed'
        AND COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_record_fields f WHERE f.application_record_id=r.id),0)>0) THEN
     RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_HAS_ACRES: This job has active sprayed acres. Close it through field review.';
+  END IF;
+  -- Luna r17 HIGH 2: an unconverted input took no stock at confirm, so ending the job would release its hold uncounted.
+  IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id
+        JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
+      WHERE lj.job_id=p_job_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false)) THEN
+    RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_STOCK_UNIT: A load on this job holds a product with no stock-unit conversion, so no stock was taken. Correct that load first.';
   END IF;
   PERFORM set_config('crx.field_review_close',p_job_id::text,true);
   -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
@@ -2004,7 +2030,6 @@ BEGIN
   -- Sol r16 HIGH 2: an unreviewed possible duplicate (same field and date, both with acres) would file its acres twice.
   IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
           JOIN public.job_applied_records o ON o.job_id=r.job_id AND o.id<>r.id AND o.review_decision IS DISTINCT FROM 'removed'
-            AND (o.review_decision IS NULL OR o.review_at<r.created_at)
           JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=o.id AND ofl.field_id=f.field_id
         WHERE r.job_id=p_job_id AND r.review_decision IS NULL AND f.applied_acres>0 AND ofl.applied_acres>0
           AND COALESCE(o.spray_date,o.application_date)=COALESCE(r.spray_date,r.application_date)) THEN
@@ -2310,10 +2335,9 @@ BEGIN
       r.review_decision IS NULL AND
       EXISTS(SELECT 1 FROM public.job_applied_records other JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=other.id
         JOIN public.job_applied_record_fields thisf ON thisf.application_record_id=r.id
-        -- Sol r16 HIGH 2 / Astra r3 #15: a late copy of an already-kept pass (entered after that review) stays flagged until
-        -- the office keeps or removes it; a pair the office already reviewed is not. Same rule close applies.
+        -- Sol r16 HIGH 2 / Luna r17 HIGH 1: an undecided pass stays flagged while a live pass shares its field and date;
+        -- keeping the other pass does not clear this one. Same rule close applies.
         WHERE other.job_id=v_job.id AND other.id<>r.id AND other.review_decision IS DISTINCT FROM 'removed'
-          AND (other.review_decision IS NULL OR other.review_at<r.created_at)
           AND thisf.applied_acres>0 AND ofl.applied_acres>0 AND ofl.field_id=thisf.field_id
           AND COALESCE(other.spray_date,other.application_date)=COALESCE(r.spray_date,r.application_date)),
       'field',jsonb_build_object('field_id',f.field_id,'extra_field',f.extra_field,'extra_field_note',f.extra_field_note,
@@ -2369,7 +2393,6 @@ BEGIN
         THEN 'A pass sprayed a load that had product added mid-tank: closing such a job is not supported yet.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
           JOIN public.job_applied_records o ON o.job_id=r.job_id AND o.id<>r.id AND o.review_decision IS DISTINCT FROM 'removed'
-            AND (o.review_decision IS NULL OR o.review_at<r.created_at)
           JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=o.id AND ofl.field_id=f.field_id
         WHERE r.job_id=v_job.id AND r.review_decision IS NULL AND f.applied_acres>0 AND ofl.applied_acres>0
           AND COALESCE(o.spray_date,o.application_date)=COALESCE(r.spray_date,r.application_date))

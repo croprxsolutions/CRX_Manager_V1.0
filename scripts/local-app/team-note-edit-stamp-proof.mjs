@@ -37,9 +37,13 @@ assert.equal(docker(['-H', host, 'inspect', '--format', '{{index .Config.Labels 
 assert(await target.portIsOpen(target.API_PORT), `Local API port ${target.API_PORT} is not open`);
 const gateway = JSON.parse(docker(['-H', host, 'inspect', target.PROJECT + '-gateway-1']))[0];
 const bindings = target.assertWalkthroughGatewayIdentity(gateway, target.PROJECT, path.join(root, 'scripts/local-app/compose.yaml'));
-const listeners = spawnSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8' });
-assert.equal(listeners.status, 0, listeners.stderr || listeners.error?.message);
-target.assertOwnedApiDbListeners(listeners.stdout, bindings);
+// Read IPv6 listeners too, so a database port open on [::] is not missed (#3086).
+const listeners = target.allTcpListeners((family) => {
+  const run = spawnSync('netstat', ['-ano', '-p', family], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr || run.error?.message);
+  return run.stdout;
+});
+target.assertOwnedApiDbListeners(listeners, bindings);
 const psqlArgs = ['-H', host, 'exec', '-i', container, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'];
 const psql = sql => docker(psqlArgs, sql);
 const psqlAsync = sql => new Promise((resolve) => {

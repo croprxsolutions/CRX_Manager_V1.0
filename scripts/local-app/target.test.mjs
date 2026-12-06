@@ -15,7 +15,7 @@ import { commandExitCode, test as runTest, testedRevision, waitForWalkthroughFro
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
   IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT,
-  sameComposePath, assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity,
+  sameComposePath, assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners,
   denyInsideCheckout, fetchSafePort,
 } from './target.mjs';
 import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
@@ -123,6 +123,15 @@ describe('isolated sales profile', () => {
     for (const address of ['0.0.0.0', '192.168.1.5', '[::]']) {
       assert.throws(() => assertOwnedApiDbListeners(`TCP ${address}:${DB_PORT} 0.0.0.0:0 LISTENING 123`, [{ HostIp: '127.0.0.1', HostPort: String(DB_PORT) }]), /open beyond this computer/);
     }
+  });
+  it('reads IPv6 listeners too, so a database port open on [::] is refused (#3086)', () => {
+    const output = { tcp: `TCP 127.0.0.1:${DB_PORT} 0.0.0.0:0 LISTENING 123`, tcpv6: `TCP [::]:${DB_PORT} [::]:0 LISTENING 456` };
+    const asked = [];
+    const listeners = allTcpListeners((family) => { asked.push(family); return output[family]; });
+    assert.deepEqual(asked, ['tcp', 'tcpv6']);
+    const bindings = [{ HostIp: '127.0.0.1', HostPort: String(DB_PORT) }];
+    assert.doesNotThrow(() => assertOwnedApiDbListeners(output.tcp, bindings));
+    assert.throws(() => assertOwnedApiDbListeners(listeners, bindings), /open beyond this computer/);
   });
   it('requires a running gateway from this checkout before trusting its published ports', () => {
     const composeFile = path.join(HERE, 'compose.yaml');

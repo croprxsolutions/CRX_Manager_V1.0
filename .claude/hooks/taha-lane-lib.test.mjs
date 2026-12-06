@@ -798,6 +798,7 @@ ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override 
   for (const sql of [
     "DO $$ BEGIN EXECUTE 'CREATE OR REPLACE FUNCTION public.transfer_job_' || 'to_invoice() RETURNS void LANGUAGE sql AS ''SELECT 1'''; END $$;",
     "DO $$ BEGIN EXECUTE format('CREATE OR REPLACE FUNCTION public.%I() RETURNS void LANGUAGE sql AS ''SELECT 1''', 'transfer_job_to_invoice'); END $$;",
+    "DO $$ BEGIN EXECUTE format('CREATE FUNCTION public.%1$I() RETURNS void LANGUAGE sql AS ''SELECT 1''', 'transfer_job_to_invoice'); END $$;",
     "DO $$ DECLARE r regprocedure; BEGIN FOR r IN SELECT oid::regprocedure FROM pg_proc LOOP EXECUTE format('ALTER FUNCTION %s SET search_path = public', r); END LOOP; END $$;",
   ]) ok(tahaLaneProblem({ files: [mig(FIELD_MIG, sql)] }), `the merge gate refuses a built-up writer re-emit: ${sql.slice(0, 70)}`);
   eq(tahaInvoiceWritersIn("DO $$ BEGIN EXECUTE 'CREATE FUNCTION public.transfer_job_' || 'to_invoice() x'; END $$;"), ["transfer_job_to_invoice"], "the notice sees a writer built from pieces");

@@ -2244,8 +2244,6 @@ export function ghSubcommandNotLiteral(command) {
   if (/^(?:grep|egrep|fgrep|rg|echo|printf|cat|ls|head|tail|wc|findstr|select-string|write-output|write-host)$/i.test(program)) return false;
   return words.some((word, ghIndex) => {
     if (!/(?:^|[\\/])gh(?:\.[^\s'".\\/]*)?$/i.test(word)) return false;
-    // `xargs gh pr` takes its subcommand from stdin, which no parser here can see (Taha's review of #3080, MED 2).
-    if (words.slice(0, ghIndex).some((before) => /(?:^|[\\/])xargs(?:\.[^\s'".\\/]*)?$/i.test(before))) return true;
     const picked = [];
     for (let index = ghIndex + 1; index < words.length && picked.length < 2; index += 1) {
       const next = words[index];
@@ -2256,21 +2254,46 @@ export function ghSubcommandNotLiteral(command) {
       picked.push(next);
       if (next.toLowerCase() !== "pr") break;
     }
-    // `gh pr` with nothing after it is a bare group word: the subcommand comes from elsewhere.
-    return picked.some((next) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(next)) || (picked.length === 1 && picked[0].toLowerCase() === "pr");
+    // `gh pr` with nothing after it is a bare group word, and `xargs gh` with no command word takes it
+    // from stdin: either way the subcommand comes from elsewhere (Taha's review of #3080, MED 2).
+    // `xargs gh pr view` stays allowed: xargs only appends arguments after the literal subcommand.
+    if (picked.length === 1 && picked[0].toLowerCase() === "pr") return true;
+    if (!picked.length && words.slice(0, ghIndex).some((before) => /(?:^|[\\/])xargs(?:\.[^\s'".\\/]*)?$/i.test(before))) return true;
+    return picked.some((next) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(next));
   });
 }
 
-// The text inside each `$(…)` (nesting counted) and each backtick pair, quotes ignored.
-// shortcut: an unbalanced `$(` reads to the end of the text; over-reading only refuses more.
+// The text inside each outermost `$(…)` and backtick pair outside single quotes (single-quoted
+// text is literal). Inside a body, quoted parens do not count; nested bodies are found when the
+// caller reads each body in turn.
+// shortcut: an unclosed body reads to the end of the text; over-reading only refuses more.
 function substitutionBodies(text) {
   const bodies = [];
-  for (let at = text.indexOf("$("); at >= 0; at = text.indexOf("$(", at + 2)) {
-    let depth = 1, end = at + 2;
-    for (; end < text.length && depth; end += 1) depth += text[end] === "(" ? 1 : text[end] === ")" ? -1 : 0;
-    bodies.push(text.slice(at + 2, depth ? end : end - 1));
+  let quote = "";
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (char === "\\" && quote !== "'") { at += 1; continue; }
+    if (quote === "'") { if (char === "'") quote = ""; continue; }
+    if (char === "'" && !quote) { quote = "'"; continue; }
+    if (char === '"') { quote = quote ? "" : '"'; continue; }
+    if (char === "`") {
+      const end = text.indexOf("`", at + 1);
+      bodies.push(text.slice(at + 1, end < 0 ? text.length : end));
+      at = end < 0 ? text.length : end;
+    } else if (char === "$" && text[at + 1] === "(") {
+      let depth = 1, inner = "", end = at + 2;
+      for (; end < text.length; end += 1) {
+        const c = text[end];
+        if (c === "\\" && inner !== "'") { end += 1; continue; }
+        if (inner) { if (c === inner) inner = ""; continue; }
+        if (c === "'" || c === '"') { inner = c; continue; }
+        if (c === "(") depth += 1;
+        if (c === ")" && !(depth -= 1)) break;
+      }
+      bodies.push(text.slice(at + 2, end));
+      at = end;
+    }
   }
-  for (const m of text.matchAll(/`([^`]*)`/g)) bodies.push(m[1]);
   return bodies;
 }
 

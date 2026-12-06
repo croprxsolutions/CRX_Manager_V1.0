@@ -39,7 +39,7 @@ const X = {
   oldPath: u('dc'), cancelPlain: u('dd'), cancelLoad: u('de'), cancelAcres: u('df'),
   raceSaveClose: u('d10'), raceCorrect: u('d11'), raceConfirm: u('d12'), raceLeftover: u('d13'),
   raceDone: u('d14'), raceCancel: u('d15'), raceSharedA: u('d16'), raceSharedB: u('d17'), raceLegacy: u('d18'), raceDelete: u('d21'), raceDeleteFirst: u('d22'),
-  retry: u('d19'), raceSaveClose2: u('d1b'), raceSaveClose3: u('d1e'), raceCarryA: u('d23'), raceCarryB: u('d24'), raceAddA: u('d25'), raceAddB: u('d26'),
+  retry: u('d19'), raceSaveClose2: u('d1b'), raceSaveClose3: u('d1e'), raceCarryA: u('d23'), raceCarryB: u('d24'), raceAddA: u('d25'), raceAddB: u('d26'), raceClosure: u('d27'),
   correction: u('d1c'), cascade: u('d1d'), legacyRollup: u('d20'),
   loadA: u('201'), loadB: u('202'), loadUnsprayed: u('203'), loadGauge: u('204'), loadCancel: u('205'),
   loadRaceCorrect: u('206'), loadRaceLeftover: u('207'), loadRaceDone: u('208'), loadRaceShared: u('209'),
@@ -66,7 +66,8 @@ function say(line) { OUT.push(line); console.log(line); }
 function caseResult(number, name, expected, observed, pass = true) {
   CASES.push({ number, name, expected: String(expected), observed: String(observed), pass });
   say(`CASE ${String(number).padStart(2, '0')} ${pass ? 'PASS' : 'FAIL'} | ${name} | expected=${expected} | observed=${observed}`);
-  assert.ok(pass, `case ${number} failed: ${name}; expected ${expected}; observed ${observed}`);
+  // FW22_KEEP_GOING=1 (fail-before runs only): record a failed case and continue; the run still ends PROOF_FAIL.
+  assert.ok(pass || process.env.FW22_KEEP_GOING === '1', `case ${number} failed: ${name}; expected ${expected}; observed ${observed}`);
 }
 function ok(raw, label) {
   assert.ok(raw.startsWith('ok|'), `${label} failed: ${raw}`);
@@ -229,7 +230,8 @@ function setupUsersAndData() {
       ('${X.raceCarryA}','FW22-039','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
       ('${X.raceCarryB}','FW22-040','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
       ('${X.raceAddA}','FW22-041','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
-      ('${X.raceAddB}','FW22-042','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026);
+      ('${X.raceAddB}','FW22-042','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceClosure}','FW22-043','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026);
     INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
       ('${X.cascade}','FW22-034','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026);
     UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';
@@ -256,7 +258,7 @@ function setupUsersAndData() {
       ('${X.leftoverBlocker}','${X.fieldLeftoverBlocker}',10,0),('${X.raceSaveClose2}','${X.fieldRace}',10,0),
       ('${X.correction}','${X.fieldCorrection}',10,0),('${X.cascade}','${X.fieldCascade}',1,0),
       ('${X.raceSaveClose3}','${X.fieldRace}',10,0),('${X.raceCarryA}','${X.fieldRace}',10,0),('${X.raceCarryB}','${X.fieldRace}',10,0),
-      ('${X.raceAddA}','${X.fieldRace}',10,0),('${X.raceAddB}','${X.fieldRace}',10,0);
+      ('${X.raceAddA}','${X.fieldRace}',10,0),('${X.raceAddB}','${X.fieldRace}',10,0),('${X.raceClosure}','${X.fieldRace}',10,0);
     INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,source_vendor_id,
         cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse) VALUES
       ('${X.lineX}','${X.s4b}','${X.productX}',1,'gal',0.25,'gal',false,NULL,500,4137,0,'${MAIN}'),
@@ -278,7 +280,7 @@ function setupUsersAndData() {
       ('${X.quote}','${X.quoteUnsprayedSection}','${X.productX}',0,23.45,5,5,'gal',10,0.5,'gal'),
       ('${X.quote}','${X.quoteDoneSection}','${X.productX}',0,23.45,5,5,'gal',10,0.5,'gal');
     SET LOCAL session_replication_role=origin;`);
-  const newBatchFixtures = [X.retry,X.leftoverBlocker,X.raceSaveClose2,X.correction,X.raceSaveClose3,X.cascade,X.raceCarryA,X.raceCarryB,X.raceAddA,X.raceAddB];
+  const newBatchFixtures = [X.retry,X.leftoverBlocker,X.raceSaveClose2,X.correction,X.raceSaveClose3,X.cascade,X.raceCarryA,X.raceCarryB,X.raceAddA,X.raceAddB,X.raceClosure];
   assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE stock_path='batch' AND id IN (${newBatchFixtures.map((x) => `'${x}'`).join(',')});`), String(newBatchFixtures.length));
   assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${u('ef')}';`), 'at_completion');
   assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${X.legacyRollup}';`), 'at_completion');
@@ -1062,6 +1064,16 @@ async function prove() {
     'a save behind a closure stamped after its transaction start refuses FIELD_PASS_CHANGED',
     `closure_race=${closureRace.slice(0, 200)}`,
     closureRace.includes('FIELD_PASS_CHANGED: The office just closed acres'));
+  // 20270417160000: the crew work reader lists each field's active restricted-use questions for its state, so a first
+  // pass can answer them (the prompt table itself is admin-read only).
+  const crewPromptWork = ok(rpc(FIELD_APP, `public.get_field_job_work('${X.raceClosure}'::uuid)`), 'crew work reader prompts');
+  const crewPromptField = crewPromptWork.fields.find((f) => f.field_id === X.fieldRace);
+  const crewPromptTable = attempt(FIELD_APP, asUser(`SELECT count(*)::text INTO v FROM public.restricted_use_state_prompts;`));
+  caseResult('22t', 'crew work reader includes the field state restricted-use questions before any pass',
+    'a crew read of a job with no pass lists the active prompt for the planned field; the crew still cannot read the prompt table directly',
+    `prompts=${JSON.stringify(crewPromptField?.rup_prompts)}; direct_table=${crewPromptTable.slice(0, 120)}`,
+    crewPromptWork.passes.length === 0 && (crewPromptField?.rup_prompts ?? []).some((p) => p.prompt_id === u('9fc') && p.field_key && p.label)
+      && !/^ok\|[1-9]/.test(crewPromptTable));
   // An unplanned extra shows no planned acres on the work reader.
   const extraPlanned = extraCloseState.find((f) => f.field_id === X.fieldExtraEligible)?.planned_acres;
   // A closure cannot exceed the field's planned acres less its sprayed acres.
@@ -1209,15 +1221,23 @@ async function prove() {
       && /^ok\|15(\.0+)?$/.test(mixerFieldWise) && leftPlanClosure === 'ok|true' && pairReviewed === 'ok|false|false' && pairLate === 'ok|true|true'
       && legacyNullField.includes('FIELD_WORK_FIELD_REQUIRED') && legacyFieldControl === 'ok|inserted' && jobShareEligible === 'ok|false|true' && carryUnsprayedCorrection === 'ok|true');
   // Taha review fixes (all rolled back). MED 1 (Mason "Up to 5%"): sprayed plus leftover at 104% of the tank closes; 106% does not.
-  const tolerance = (pct) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+  // 20270417160000: the 5% allowance is on gallons used (tank minus leftover). A 300-gallon tank with 200 left used 100,
+  // so passes recording 105 gallons pass and 115 refuse; a leftover above the tank refuses (rolled back). Every active
+  // pass on the tank gets the carrier rate that makes its recorded gallons exactly the target.
+  const tolerance = (sprayed, leftover = 200) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
     UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
-    UPDATE public.field_loads l SET leftover_gallons=(l.finished_gallons+l.carried_in_gallons)*${pct}
-      -COALESCE((SELECT sum(s.applied_acres*r.carrier_rate_gpa) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
-        JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE s.load_id=l.id AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0),0)
-     WHERE l.id='${X.loadCorrection}';
-    v:=public._field_work_load_overdrawn('${X.correction}'::uuid)::text;`);
-  const tolerance104 = tolerance('1.04');
-  const tolerance106 = tolerance('1.06');
+    UPDATE public.job_applied_records r SET carrier_rate_gpa=${sprayed}/(SELECT sum(s.applied_acres) FROM public.job_applied_record_segments s
+        JOIN public.job_applied_record_fields f ON f.id=s.record_field_id JOIN public.job_applied_records r2 ON r2.id=f.application_record_id
+       WHERE s.load_id='${X.loadCorrection}' AND r2.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0)
+     WHERE r.id IN (SELECT f.application_record_id FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+       WHERE s.load_id='${X.loadCorrection}' AND s.applied_acres>0) AND r.review_decision IS DISTINCT FROM 'removed';
+    UPDATE public.field_loads SET finished_gallons=300-carried_in_gallons,leftover_gallons=${leftover} WHERE id='${X.loadCorrection}';
+    v:=(SELECT sum(s.applied_acres*r.carrier_rate_gpa)::text FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+        JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE s.load_id='${X.loadCorrection}' AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0)
+      ||':'||public._field_work_load_overdrawn('${X.correction}'::uuid)::text;`);
+  const tolerance104 = tolerance(105);
+  const tolerance106 = tolerance(115);
+  const leftoverOverTank = tolerance(1, 301);
   // MED 2: a top-up before any pass sprayed the tank does not block close; one after a pass sprayed it does.
   const topUp = (removeFirst) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
     UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
@@ -1285,9 +1305,9 @@ async function prove() {
   const crewCorrectOther = crewCorrect(X.applicator2);
   const crewCorrectOwn = crewCorrect(FIELD_APP);
   caseResult('9g', 'Taha review fixes: 5% overdraw tolerance, a pre-spray top-up does not block close, a customer-supplied input needs no stock unit, crew correction scope',
-    'a tank at 104% is not overdrawn and at 106% is; a top-up after the only pass was removed is not a mid-tank add, one after an active pass sprayed is; a customer-supplied unconverted input shows no stock-unit blocker and a stocked one does',
-    `crew_other=${crewCorrectOther.slice(0, 160)}; crew_own=${crewCorrectOwn.slice(0, 160)}; tol104=${tolerance104.slice(0, 160)}; tol106=${tolerance106.slice(0, 160)}; topup_before=${topUpBeforeSpray.slice(0, 200)}; topup_after=${topUpAfterSpray.slice(0, 200)}; customer=${customerUnitSupplied.slice(0, 160)}; stocked=${customerUnitStocked.slice(0, 160)}`,
-    crewCorrectOther.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE') && crewCorrectOwn === 'ok|corrected' && tolerance104 === 'ok|false' && tolerance106 === 'ok|true' && topUpBeforeSpray.includes('FIELD_LOAD_ADD_BLOCKED') && topUpAfterSpray.includes('FIELD_LOAD_ADD_BLOCKED')
+    'a 300-gallon tank with 200 left (100 used) allows passes recording 105 gallons and refuses 115; a leftover above the tank refuses; a top-up after the only pass was removed is not a mid-tank add, one after an active pass sprayed is; a customer-supplied unconverted input shows no stock-unit blocker and a stocked one does',
+    `crew_other=${crewCorrectOther.slice(0, 160)}; crew_own=${crewCorrectOwn.slice(0, 160)}; tol104=${tolerance104.slice(0, 160)}; tol106=${tolerance106.slice(0, 160)}; leftover_over=${leftoverOverTank.slice(0, 160)}; topup_before=${topUpBeforeSpray.slice(0, 200)}; topup_after=${topUpAfterSpray.slice(0, 200)}; customer=${customerUnitSupplied.slice(0, 160)}; stocked=${customerUnitStocked.slice(0, 160)}`,
+    crewCorrectOther.includes('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE') && crewCorrectOwn === 'ok|corrected' && /^ok\|105(\.0+)?:false$/.test(tolerance104) && /^ok\|115(\.0+)?:true$/.test(tolerance106) && /:true$/.test(leftoverOverTank) && topUpBeforeSpray.includes('FIELD_LOAD_ADD_BLOCKED') && topUpAfterSpray.includes('FIELD_LOAD_ADD_BLOCKED')
       && customerUnitSupplied === 'ok|false' && customerUnitStocked === 'ok|true');
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
@@ -1656,6 +1676,31 @@ async function prove() {
       && saveFirstNotices.every((x) => x.startsWith('ok|')) && saveFirstFinal === 'completed:2:3:2'
       && closeFirstFinal === 'completed:1:2:1' && closeFirstNotices[0].startsWith('ok|')
       && closeFirstNotices[1].includes('FIELD_WORK_JOB_CLOSED'));
+
+  // 20270417150000, two real sessions: a crew-side pass save begins its transaction, then an office acre closure on the
+  // same field takes the job lock, stamps its time and holds; the save then waits on that lock. Once it gets the lock it
+  // must refuse (its updated_at would sort before the closure), and its retry must sort after the closure.
+  const crPassName = 'fw22-closure-race2-pass';
+  const crCloseName = 'fw22-closure-race2-close';
+  const crPassExpr = `SELECT ${savePass(X.raceClosure, passPayload({ field: X.fieldRace, acres: 0 }), 'fw22-closure-race2')} INTO r;`;
+  const crPass = startSql(prepareConcurrentSql(USERS.admin, crPassExpr, crPassName, { beforeMs: 1500 }));
+  const crPassStarted = await waitForDatabaseEvent(crPassName, "wait_event='PgSleep'");
+  const crClose = startSql(prepareConcurrentSql(USERS.admin,
+    `SELECT public.close_field_remaining_acres('${X.raceClosure}'::uuid,'${X.fieldRace}'::uuid,5,'two-session race','fw22-closure-race2-close') INTO r;`,
+    crCloseName, { beforeMs: 0, holdAfterMs: 2500 }));
+  const crCloseHeld = await waitForDatabaseEvent(crCloseName, "wait_event='PgSleep'");
+  const crPassWaited = await waitForDatabaseEvent(crPassName, "wait_event_type='Lock'");
+  const closureRaceResults = await Promise.all([crPass, crClose]);
+  const closureRaceNotices = raceNotices(closureRaceResults);
+  const closureRetry = rpc(USERS.admin, savePass(X.raceClosure, passPayload({ field: X.fieldRace, acres: 0 }), 'fw22-closure-race2-retry'), { commit: true });
+  const closureRetryOrder = scalar(`SELECT (SELECT max(r.updated_at) FROM public.job_applied_records r WHERE r.job_id='${X.raceClosure}')
+    >(SELECT max(c.closed_at) FROM public.field_job_acre_closures c WHERE c.job_id='${X.raceClosure}');`);
+  caseResult('18r', 'two sessions: a pass save that waited behind an office acre closure refuses, and its retry sorts after the closure',
+    'save starts first and waits on the job lock the closure holds; the closure succeeds; the save refuses FIELD_PASS_CHANGED; the retry saves with updated_at after closed_at',
+    `pass_started=${crPassStarted}; close_held=${crCloseHeld}; pass_waited=${crPassWaited}; notices=${closureRaceNotices}; retry=${closureRetry.slice(0, 160)}; retry_after_closure=${closureRetryOrder}`,
+    closureRaceResults.every((x) => x.code === 0) && crPassStarted && crCloseHeld && crPassWaited
+      && closureRaceNotices[0].includes('FIELD_PASS_CHANGED') && closureRaceNotices[1].startsWith('ok|')
+      && closureRetry.startsWith('ok|') && closureRetryOrder === 't');
 
   // Codex App P2 (after Sol r12): a source-load correction and a downstream carry job's close serialize; when the close
   // holds its locks first, the waiting correction sees the job completed and refuses FIELD_LOAD_CARRY_FILED.

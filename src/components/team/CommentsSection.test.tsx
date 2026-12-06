@@ -323,3 +323,50 @@ describe('CommentsSection', () => {
     expect(screen.getByText('Comments (1)')).toBeInTheDocument();
   });
 });
+
+describe('CommentsSection reports its comment count to the board (#2715)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    commentsData = [];
+    profilesData = [];
+    commentsError = null;
+  });
+
+  const comment = (id: string) => {
+    const now = new Date().toISOString();
+    return { id, note_id: 'note-1', parent_id: null, created_by: 'user-1', content: `Text ${id}`, mentions: [], created_at: now, updated_at: now, deleted_at: null };
+  };
+
+  it('reports the new count after a comment is posted', async () => {
+    commentsData = [comment('c1')];
+    const onCountChange = vi.fn();
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" onCountChange={onCountChange} />);
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith('note-1', 1));
+
+    insertReply.mockResolvedValueOnce({ data: [{ id: 'c2' }], error: null });
+    commentsData = [comment('c1'), comment('c2')];
+    fireEvent.change(screen.getByPlaceholderText(/write a comment/i), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith('note-1', 2));
+  });
+
+  it('reports the new count after a comment is deleted', async () => {
+    commentsData = [comment('c1'), comment('c2')];
+    const onCountChange = vi.fn();
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" onCountChange={onCountChange} />);
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith('note-1', 2));
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Delete comment' }))[0]);
+    commentsData = [comment('c2')];
+    fireEvent.click(screen.getByRole('button', { name: 'Press again to delete this comment' }));
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith('note-1', 1));
+  });
+
+  it('reports nothing when the comments could not be read', async () => {
+    commentsError = new Error('Offline');
+    const onCountChange = vi.fn();
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" onCountChange={onCountChange} />);
+    expect(await screen.findByText(/Comments could not load/)).toBeInTheDocument();
+    expect(onCountChange).not.toHaveBeenCalled();
+  });
+});

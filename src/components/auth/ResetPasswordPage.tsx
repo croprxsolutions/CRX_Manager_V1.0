@@ -216,8 +216,10 @@ function RecoveryExpired() {
 }
 
 function RecoveryUnknown() {
-  const { signOut } = useAuth();
+  const { session, signOut } = useAuth();
   const navigate = useNavigate();
+  // Sign out acts on whoever is signed in on this device now, which another tab can change, so name them (#3060).
+  const signedInEmail = session?.user?.email;
   const signOutAndCheck = async () => {
     await signOut();
     navigate('/login', { replace: true });
@@ -228,12 +230,16 @@ function RecoveryUnknown() {
         <img src={logoDark} alt="Crop RX Solutions" className="h-12 w-auto mb-8 mx-auto" />
         <h2 className="text-2xl font-semibold font-heading text-nav-dark mb-2">Check your new password</h2>
         <p className="text-secondary text-sm mb-6">We couldn't confirm whether your password changed. Sign out and sign in with your new password to check. If that fails, request a new link.</p>
+        {signedInEmail && (
+          <p className="text-sm text-nav-dark mb-4">Signed in on this device as <span className="font-medium break-all">{signedInEmail}</span>.</p>
+        )}
         <button
           type="button"
           onClick={() => void signOutAndCheck()}
           className="inline-flex items-center justify-center gap-2 px-4 py-2.5
             bg-crx-green text-white font-medium rounded-lg
             hover:bg-crx-green-hover transition-all duration-150 shadow-sm"
+          aria-label={signedInEmail ? `Sign out ${signedInEmail}` : undefined}
         >
           Sign out
         </button>

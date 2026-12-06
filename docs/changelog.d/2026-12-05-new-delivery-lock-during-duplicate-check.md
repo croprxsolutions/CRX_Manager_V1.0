@@ -1,0 +1,6 @@
+## 2026-12-05 - New Delivery locks the form during the duplicate-delivery check
+
+- `src/pages/NewDelivery.tsx`: pressing Schedule Delivery now locks the form (fieldset disabled, button reads "Scheduling...") before the duplicate-delivery lookup, not after it. On a slow connection, an edit typed during the lookup was shown on screen but not saved. The form unlocks again if the lookup fails or finds an active delivery, so the warning can be answered. A thrown lookup error, a lookup that returns no result, and a lookup that takes longer than 15 seconds all unlock it with "Failed to check for existing deliveries"; none of them counts as "no duplicates".
+- Proof: new `NewDelivery.duplicateCheckLock.test.tsx` (5 cases: 2 tests plus 1 run three ways) holds the lookup open. It checks the lookup asks only about this order's open deliveries with a deadline, the form stays locked until the create request finishes, answering the duplicate warning creates exactly one delivery with the notes typed after the warning, and an error, empty or rejected lookup unlocks the form and creates nothing. The empty-result case fails without the fix. All 12 NewDelivery tests, tsc and eslint pass.
+- Not verified: a real slow network in the browser.
+- Closes #2925.

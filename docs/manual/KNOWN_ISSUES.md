@@ -346,7 +346,7 @@ with visible quantity, saved units, stock and invoice reconciled.
 
 | ID | Sev | Status | What goes wrong | Owner | Plan |
 |---|---|---|---|---|---|
-| #2065 | MED | Fixed on staging, not released | Closing short releases holds and purchasing demand. Mason's rule (2026-11-21): only the booking's rep or an admin closes it short (or as applied). Migration `20270317180000` (on staging, PR #2647 merged 2026-11-30; not in main and not live) adds that rule, and also refuses closing as applied while a spray job is scheduled or in progress (release #1990 Sol r54 HIGH 2). | Taha (to 2026-12-15) | D-01 |
+| #2065 | MED | Fixed, in main and live (re-checked 2026-12-06) | Closing short releases holds and purchasing demand. Mason's rule (2026-11-21): only the booking's rep or an admin closes it short (or as applied). Migration `20270317180000` (PR #2647, now in main and applied live with the v0.2.2 release) adds that rule, and also refuses closing as applied while a spray job is scheduled or in progress (release #1990 Sol r54 HIGH 2). | Taha (to 2026-12-15) | D-01 |
 | #1960 | LOW | Check first | An old retried save may not get section ids back. | Taha (to 2026-12-15) | W3-50 |
 
 ---
@@ -946,7 +946,7 @@ same share. Fix later: enforce the payable rule, per sale and per paid share, in
 
 ### KI-111 — Field-acre billing: the real boundary-file import check is still owed
 
-> **Re-checked 2026-12-02:** bullet 4 (no undo of the last point) is fixed on staging by PR #2752, not in main. The other bullets remain.
+> **Re-checked 2026-12-02:** bullet 4 (no undo of the last point) is fixed by PR #2752, which is now in main (re-checked 2026-12-06). The other bullets remain.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Check first · MED · Mason decision · plan W2-49.
 
@@ -1074,7 +1074,7 @@ product 1,001 and beyond (2026-11-08; live only once the function is redeployed,
 
 ### KI-187 — A blend ticket's app record and its linked job's completion can each take the stock
 
-> **Re-checked 2026-12-02: fixed on staging (PR #2679, merged 2026-12-01), not released.** Migration `20270410150000_job_ticket_stock_count_once` is not in main and not in the live ledger. Keep open until it is released and applied.
+> **Re-checked 2026-12-06: fixed by PR #2679, now in main (v0.2.2 release), and migration `20270410150000_job_ticket_stock_count_once` is applied live (ledger 20261203142237).** Both conditions from the 2026-12-02 note are met; close once a real blend-ticket and job completion is seen not to double the stock (no blend tickets live yet).
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · HIGH · Mason (field-app billing) · plan W1-07 · #2178 (open).
 >
@@ -1298,7 +1298,10 @@ overwrite each other (one settings record). Fix depends on who owns crop program
 
 **HIGH · PARTIAL · security · Mason approval to narrow permissions**
 - `team_notes` admits every active profile, so the Team Board shows field roles every note; Mason decided 2026-10-23 to keep that for now (To-Do row 11.11, `DECISION_LOG.md`).
-- Every active account reads every `customer_addresses` row (To-Do row 11.7). ACCEPTED AS IS by Mason, 2026-11-08: drivers
+- Every active account reads every `customer_addresses` row (To-Do row 11.7). Fix pending (2026-12-06, NOT APPLIED; Mason approved
+  narrowing the acceptance below on 2026-12-06, "yes, narrow the address reads"): `20270417180000_crew_customer_addresses.sql` keeps admin/office/sales rep and
+  gives everyone else only the addresses of deliveries assigned to them, any date, so overdue stops stay readable; applicators
+  read none. ACCEPTED AS IS by Mason, 2026-11-08: drivers
   keep the delivery address (FieldStop) even past the delivery date, and applicators keep theirs; no later change. Taken out of
   part C because tying addresses to `customers_select` would hide it from a driver on an overdue delivery (Sol).
 - DEFERRED (LOW, Sol 2026-11-08, part C): `start_job` and `complete_job` return a matching idempotency result before

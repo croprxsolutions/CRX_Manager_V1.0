@@ -117,7 +117,7 @@ No BLOCKER/HIGH. Its 21 MED notes repeat or extend the earlier ones. New or shar
 
 - No BLOCKER or HIGH. Its 26 MED and 7 LOW notes repeat earlier rounds except these, all switch-on or later-slice work:
   - **MED:** filing locks the job then the ticket, while the existing invoice RPC locks the ticket then the job, so filing and invoicing the same ticket at the same moment can roll one side back for a retry; nothing half-commits
-  - **MED, slice 2.3+:** the dormant source selector (`src/lib/jobSourcedFrom.ts`) treats every vendor-sourced line as free; under the "Normal CRX sale" rule only Customer-vendor lines are $0, so fix it before the selector is turned on
+  - **FIXED by #2886 (merged to staging 2026-12-02), was MED, slice 2.3+:** the dormant source selector (`src/lib/jobSourcedFrom.ts`) treated every vendor-sourced line as free. `customerSuppliedFromSourceVendor` now makes only the Customer vendor $0, matching the "Normal CRX sale" rule; see the RESOLVED note below. Nothing left to do.
   - **MED, mixer screen:** the load converter accepts a rate unit such as `gal/ac` as `gal`; the mixer screen should send total units, and the database should refuse rate units
   - **LOW:** `.claude/schema-registry.json` names the input conversion constraint `field_load_inputs_check1` and omits the water-versus-finished constraint; it is regenerated from the live schema after the apply
   - **LOW:** the stock-sign parity test feeds a `field_load` row with no location, which the database refuses, so its parity loop never compares a valid field-load row

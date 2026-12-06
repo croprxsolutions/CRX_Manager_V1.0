@@ -1247,13 +1247,15 @@ export default function InventoryPage() {
   const BULK_EDITABLE_INVENTORY_FIELDS = new Set(['reorder_point', 'min_stock_level']);
 
   const handleBulkSave = async (changes: Map<string, Record<string, unknown>>) => {
+    // #2955: rows without a stock record have nothing to update; refuse the whole batch before any write.
+    if ([...changes.keys()].some((id) => id.startsWith('virtual-'))) {
+      const message = 'Nothing was saved. Some changes are for products with no stock record yet. Cancel, then set thresholds after the purchase order is received.';
+      toast('error', message);
+      throw new Error(message);
+    }
+
     try {
       for (const [inventoryId, fields] of changes) {
-        // Skip virtual rows (they don't have real DB records)
-        if (inventoryId.startsWith('virtual-')) {
-          continue;
-        }
-
         const unsafeFields = Object.keys(fields).filter((field) => !BULK_EDITABLE_INVENTORY_FIELDS.has(field));
         if (unsafeFields.length > 0) {
           throw new Error(`Inventory inline edit cannot update: ${unsafeFields.join(', ')}`);
@@ -1267,16 +1269,49 @@ export default function InventoryPage() {
         checkMutationResult(result, 'Update inventory item');
       }
 
-      const realChanges = [...changes.keys()].filter((k) => !k.startsWith('virtual-')).length;
-      toast('success', `Updated ${realChanges} inventory item(s)`);
+      const updatedCount = changes.size;
+      toast('success', `Updated ${updatedCount} inventory item(s)`);
       if (profile) {
-        logActivity({ event: 'inventory_bulk_updated', description: `${realChanges} inventory item(s) updated via inline edit`, performedBy: profile.id, entityType: 'inventory' });
+        logActivity({ event: 'inventory_bulk_updated', description: `${updatedCount} inventory item(s) updated via inline edit`, performedBy: profile.id, entityType: 'inventory' });
       }
       fetchInventory();
     } catch (err: unknown) {
       toast('error', sanitizeError(err));
       throw err;
     }
+  };
+
+  const renderThresholdEditor = (
+    row: InventoryRow,
+    field: 'reorder_point' | 'min_stock_level',
+    label: string,
+    getCellValue: (colKey: string) => unknown,
+    setCellValue: (colKey: string, value: unknown) => void,
+  ) => {
+    if (row.id.startsWith('virtual-')) {
+      // One hint per row: the reorder cell explains, the minimum cell stays empty.
+      return field === 'reorder_point'
+        ? <span className="text-xs text-secondary">No stock record yet. Set thresholds after the purchase order is received.</span>
+        : null;
+    }
+    const value = getCellValue(field);
+    return (
+      <input
+        type="number"
+        aria-label={`${label} for ${row.product_name}`}
+        value={value != null ? String(value) : ''}
+        min={0}
+        step="any"
+        onChange={(event) => {
+          const raw = event.target.value;
+          // Both columns are numeric, so decimals are fine; ignore half-typed or negative input. Only an emptied field means 0.
+          if (event.target.validity.badInput || (raw !== '' && !event.target.validity.valid)) return;
+          // Both columns are NOT NULL DEFAULT 0; a cleared cell means 0, which the list shows as '-'.
+          setCellValue(field, raw === '' ? 0 : parseFloat(raw));
+        }}
+        className="w-full px-2 py-1 text-sm text-right font-mono border border-gray-200 rounded focus:outline-none focus:ring-2 focus:ring-crx-green"
+      />
+    );
   };
 
   const columns: EditableColumn<InventoryRow>[] = [
@@ -1405,9 +1440,8 @@ export default function InventoryPage() {
       header: 'Reorder Pt',
       sortable: true,
       editable: isAdmin,
-      editType: 'number',
-      editMin: 0,
-      editStep: '1',
+      editRender: (row, getCellValue, setCellValue) =>
+        renderThresholdEditor(row, 'reorder_point', 'Reorder point', getCellValue, setCellValue),
       render: (row) => (
         <span className={`font-mono text-sm ${row.is_low_stock ? 'text-red-600 font-semibold' : ''}`}>
           {row.reorder_point || '-'}
@@ -1419,9 +1453,8 @@ export default function InventoryPage() {
       header: 'Min Stock',
       sortable: true,
       editable: isAdmin,
-      editType: 'number',
-      editMin: 0,
-      editStep: '1',
+      editRender: (row, getCellValue, setCellValue) =>
+        renderThresholdEditor(row, 'min_stock_level', 'Minimum stock level', getCellValue, setCellValue),
       render: (row) => (
         <span className="font-mono text-sm">{row.min_stock_level || '-'}</span>
       ),

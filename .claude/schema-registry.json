@@ -1380,6 +1380,10 @@
       "no",
       "unknown"
     ],
+    "field_loads.status": [
+      "confirmed",
+      "closed"
+    ],
     "invoice_line_brand_rup_captures.rup_status": [
       "yes",
       "no",
@@ -1587,6 +1591,7 @@
     ]
   },
   "tables_without_updated_at": [
+    "_field_batch_vendor_reuse_scope",
     "active_ingredient_events",
     "activity_feed",
     "application_record_fields",
@@ -1625,6 +1630,9 @@
     "field_app_location_shares",
     "field_app_locations",
     "field_crop_history",
+    "field_load_inputs",
+    "field_load_jobs",
+    "field_load_revisions",
     "field_polygons",
     "finance_charges",
     "financial_audit_log",
@@ -2430,6 +2438,37 @@
         "field_app_billing_lines_line_kind_check"
       ]
     },
+    "field_load_revisions.kind": {
+      "values": [
+        "confirm",
+        "add",
+        "correct"
+      ],
+      "constraints": [
+        "field_load_revisions_kind_check"
+      ]
+    },
+    "field_loads.leftover_disposition": {
+      "values": [
+        "ran_dry",
+        "carried",
+        "to_tote",
+        "none"
+      ],
+      "constraints": [
+        "field_loads_leftover_disposition_check"
+      ],
+      "nullable": true
+    },
+    "field_loads.status": {
+      "values": [
+        "confirmed",
+        "closed"
+      ],
+      "constraints": [
+        "field_loads_status_check"
+      ]
+    },
     "field_obstacles.kind": {
       "values": [
         "oil_well",
@@ -2587,7 +2626,8 @@
         "released",
         "prebook_reconciliation",
         "tote_fill_out",
-        "tote_fill_in"
+        "tote_fill_in",
+        "field_load"
       ],
       "constraints": [
         "inventory_transactions_transaction_type_check"
@@ -2858,6 +2898,15 @@
         "jobs_status_check"
       ]
     },
+    "jobs.stock_path": {
+      "values": [
+        "at_completion",
+        "batch"
+      ],
+      "constraints": [
+        "jobs_stock_path_check"
+      ]
+    },
     "legacy_vendor_resolution.review_status": {
       "values": [
         "pending",
@@ -3054,6 +3103,28 @@
         "product_chemistry_events_event_type_check"
       ]
     },
+    "product_cost_basis_change_rows.basis_type": {
+      "values": [
+        "selected_supplier_price",
+        "actual_purchase",
+        "manual_override"
+      ],
+      "constraints": [
+        "product_cost_basis_change_rows_basis_type_check"
+      ]
+    },
+    "product_cost_basis_change_rows.selection_source": {
+      "values": [
+        "pricing_worksheet",
+        "product_page",
+        "products_inline",
+        "supplier_pricing",
+        "product_detail"
+      ],
+      "constraints": [
+        "product_cost_basis_change_rows_selection_source_check"
+      ]
+    },
     "product_cost_basis.basis_type": {
       "values": [
         "selected_supplier_price",
@@ -3075,28 +3146,6 @@
       ],
       "constraints": [
         "product_cost_basis_selection_source_check"
-      ]
-    },
-    "product_cost_basis_change_rows.basis_type": {
-      "values": [
-        "selected_supplier_price",
-        "actual_purchase",
-        "manual_override"
-      ],
-      "constraints": [
-        "product_cost_basis_change_rows_basis_type_check"
-      ]
-    },
-    "product_cost_basis_change_rows.selection_source": {
-      "values": [
-        "pricing_worksheet",
-        "product_page",
-        "products_inline",
-        "supplier_pricing",
-        "product_detail"
-      ],
-      "constraints": [
-        "product_cost_basis_change_rows_selection_source_check"
       ]
     },
     "product_form_units.product_form": {
@@ -4796,6 +4845,66 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "field_load_inputs",
+      "constraint": "field_load_inputs_source_customer_vendor_check",
+      "def": "CHECK ((NOT source_customer_supplied) OR (source_vendor_id IS NOT NULL))",
+      "reason": "cross-column invariant — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_load_inputs",
+      "constraint": "field_load_inputs_check1",
+      "def": "CHECK (((conversion_missing AND (stock_amount IS NULL)) OR ((NOT conversion_missing) AND (stock_amount IS NOT NULL))))",
+      "reason": "cross-column invariant — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_load_inputs",
+      "constraint": "field_load_inputs_input_amount_check",
+      "def": "CHECK ((input_amount >= (0)::numeric))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_load_inputs",
+      "constraint": "field_load_inputs_stock_amount_check",
+      "def": "CHECK (((stock_amount IS NULL) OR (stock_amount >= (0)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_load_revisions",
+      "constraint": "field_load_revisions_revision_number_check",
+      "def": "CHECK ((revision_number > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_loads",
+      "constraint": "field_loads_carried_in_gallons_check",
+      "def": "CHECK ((carried_in_gallons >= (0)::numeric))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_loads",
+      "constraint": "field_loads_check",
+      "def": "CHECK (((leftover_disposition IS DISTINCT FROM 'none'::text) OR (water_gallons = (0)::numeric)))",
+      "reason": "cross-column invariant — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_loads",
+      "constraint": "field_loads_finished_gallons_check",
+      "def": "CHECK ((finished_gallons >= (0)::numeric))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_loads",
+      "constraint": "field_loads_leftover_gallons_check",
+      "def": "CHECK (((leftover_gallons IS NULL) OR (leftover_gallons >= (0)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_loads",
+      "constraint": "field_loads_water_gallons_check",
+      "def": "CHECK ((water_gallons >= (0)::numeric))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "field_obstacles",
       "constraint": "field_obstacles_point_geojson_check",
       "def": "CHECK ((jsonb_typeof(point_geojson) = 'object'::text))",
@@ -4836,6 +4945,12 @@
       "constraint": "inventory_holds_quantity_check",
       "def": "CHECK ((quantity >= (0)::numeric))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "inventory_transactions",
+      "constraint": "inventory_transactions_field_load_link_check",
+      "def": "CHECK ((((transaction_type = 'field_load'::text) AND (field_load_id IS NOT NULL) AND (field_load_revision_id IS NOT NULL) AND (quantity > (0)::numeric) AND ((from_location IS NULL) <> (to_location IS NULL))) OR ((transaction_type <> 'field_load'::text) AND (field_load_id IS NULL) AND (field_load_revision_id IS NULL))))",
+      "reason": "cross-table link invariant — not an IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "invoice_items",
@@ -6618,7 +6733,8 @@
         "id",
         "product_data",
         "created_at",
-        "updated_at"
+        "updated_at",
+        "stock_deducted"
       ]
     },
     "application_services": {
@@ -7385,6 +7501,65 @@
         "created_at"
       ]
     },
+    "field_load_inputs": {
+      "no_default": [
+        "load_id",
+        "revision_id",
+        "product_id",
+        "product_name",
+        "input_amount",
+        "input_unit"
+      ],
+      "with_default": [
+        "id",
+        "source_customer_supplied",
+        "is_carried_in",
+        "conversion_missing",
+        "review_flags",
+        "created_at"
+      ]
+    },
+    "field_load_jobs": {
+      "no_default": [
+        "load_id",
+        "job_id"
+      ],
+      "with_default": [
+        "linked_at"
+      ]
+    },
+    "field_load_revisions": {
+      "no_default": [
+        "load_id",
+        "revision_number",
+        "kind",
+        "performed_by"
+      ],
+      "with_default": [
+        "id",
+        "created_at"
+      ]
+    },
+    "field_loads": {
+      "no_default": [
+        "id",
+        "vehicle_id",
+        "mixed_by_name",
+        "confirmed_by",
+        "finished_gallons",
+        "confirmation_fingerprint"
+      ],
+      "with_default": [
+        "confirmed_at",
+        "water_gallons",
+        "carried_in_gallons",
+        "status",
+        "requires_review",
+        "review_flags",
+        "created_at",
+        "updated_at"
+      ]
+    },
     "field_obstacles": {
       "no_default": [
         "field_id",
@@ -7934,7 +8109,8 @@
         "created_at",
         "updated_at",
         "priority",
-        "applied_acres"
+        "applied_acres",
+        "stock_path"
       ]
     },
     "label_draft_targets": {
@@ -9390,7 +9566,8 @@
         "name"
       ],
       "with_default": [
-        "id"
+        "id",
+        "is_customer_source"
       ]
     },
     "warehouses": {
@@ -9443,6 +9620,11 @@
     }
   },
   "columns": {
+    "_field_batch_vendor_reuse_scope": [
+      "transaction_id",
+      "job_id",
+      "vendor_id"
+    ],
     "accounting_periods": [
       "id",
       "period_start",
@@ -9576,7 +9758,8 @@
       "created_at",
       "updated_at",
       "applicator_name",
-      "applicator_license_number"
+      "applicator_license_number",
+      "stock_deducted"
     ],
     "application_services": [
       "id",
@@ -10462,6 +10645,69 @@
       "notes",
       "created_at"
     ],
+    "field_load_inputs": [
+      "id",
+      "load_id",
+      "revision_id",
+      "product_id",
+      "product_name",
+      "input_amount",
+      "input_unit",
+      "stock_amount",
+      "stock_unit",
+      "rate_per_acre",
+      "rate_unit",
+      "originating_job_id",
+      "originating_job_chemical_id",
+      "source_customer_supplied",
+      "source_vendor_id",
+      "source_vendor_name",
+      "warehouse_id",
+      "stock_location",
+      "substitute_for",
+      "is_carried_in",
+      "conversion_missing",
+      "review_flags",
+      "created_at"
+    ],
+    "field_load_jobs": [
+      "load_id",
+      "job_id",
+      "linked_at"
+    ],
+    "field_load_revisions": [
+      "id",
+      "load_id",
+      "revision_number",
+      "kind",
+      "corrects_revision_id",
+      "reason",
+      "performed_by",
+      "created_at"
+    ],
+    "field_loads": [
+      "id",
+      "vehicle_id",
+      "mixed_by_name",
+      "mixed_by_profile_id",
+      "confirmed_by",
+      "confirmed_at",
+      "finished_gallons",
+      "water_gallons",
+      "carried_in_from_load_id",
+      "carried_in_gallons",
+      "carried_in_taken_by_load_id",
+      "leftover_gallons",
+      "leftover_disposition",
+      "leftover_recorded_revision_id",
+      "current_revision_id",
+      "status",
+      "requires_review",
+      "review_flags",
+      "confirmation_fingerprint",
+      "created_at",
+      "updated_at"
+    ],
     "field_obstacles": [
       "id",
       "field_id",
@@ -10640,7 +10886,9 @@
       "notes",
       "created_at",
       "requires_review",
-      "job_id"
+      "job_id",
+      "field_load_id",
+      "field_load_revision_id"
     ],
     "invoice_delivery_recovery_capabilities": [
       "transaction_id",
@@ -10952,7 +11200,8 @@
       "warehouse",
       "vendor",
       "customer_supplied",
-      "driver"
+      "driver",
+      "source_vendor_id"
     ],
     "job_dispatch_preservation": [
       "job_id",
@@ -11126,7 +11375,8 @@
       "carrier_rate_gpa",
       "loader_tank_capacity",
       "commission_split",
-      "completed_at"
+      "completed_at",
+      "stock_path"
     ],
     "label_draft_targets": [
       "draft_id",
@@ -12010,7 +12260,8 @@
       "return_policy",
       "packaging_variant",
       "is_full_tote_only",
-      "use_timings"
+      "use_timings",
+      "msrp_cents"
     ],
     "profile_public_directory": [
       "id",
@@ -12642,6 +12893,7 @@
     "vendors": [
       "id",
       "name",
+      "is_customer_source",
       "contact_name",
       "phone",
       "email",

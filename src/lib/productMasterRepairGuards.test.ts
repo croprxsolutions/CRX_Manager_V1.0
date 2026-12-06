@@ -75,11 +75,13 @@ describe('Product Master repair fixes stay in place', () => {
     const add = listAfter('abs\\(t\\.quantity\\)');
     const subtract = listAfter('-abs\\(t\\.quantity\\)');
     const signed = listAfter('t\\.quantity\\b');
+    expect(sql).toMatch(/WHEN t\.transaction_type = 'field_load' AND t\.from_location IS NOT NULL\s+THEN -abs\(t\.quantity\)/);
+    expect(sql).toMatch(/WHEN t\.transaction_type = 'field_load' AND t\.to_location IS NOT NULL\s+THEN abs\(t\.quantity\)/);
     expect(signed.has('returned')).toBe(true);
     const types: InventoryTransactionRow['transaction_type'][] = [
       'received', 'booked', 'delivered', 'returned', 'adjusted', 'transferred', 'job_applied',
       'cancelled_delivery_reversal', 'void_delivery_reversal', 'prebooked', 'released', 'prebook_reconciliation',
-      'tote_fill_out', 'tote_fill_in',
+      'tote_fill_out', 'tote_fill_in', 'field_load',
     ];
     // Both signs: with only -5, "signed" and "subtract" look the same.
     for (const type of types) {
@@ -97,6 +99,22 @@ describe('Product Master repair fixes stay in place', () => {
     // Pins the SQL side alone too (the docker prover is not in npm test).
     expect(signed).toEqual(new Set(['adjusted', 'transferred', 'returned', 'tote_fill_out', 'tote_fill_in']));
     for (const id of PREBOOK_ONLY_ADJUSTMENT_TX_IDS) expect(sql).toContain(`'${id}'::uuid`);
+  });
+
+  it('KI-159: a field-load draw subtracts from its source location', () => {
+    const issues = checkInventoryLedger(
+      [{ id: 'i', product_id: 'p', product_name: 'P', quantity_available: 95 }],
+      [{ product_id: 'p', transaction_type: 'field_load', quantity: 5, from_location: 'Main Warehouse' }],
+    );
+    expect(issues[0]?.expected).toBe(-5);
+  });
+
+  it('KI-159: a field-load credit adds to its destination location', () => {
+    const issues = checkInventoryLedger(
+      [{ id: 'i', product_id: 'p', product_name: 'P', quantity_available: 105 }],
+      [{ product_id: 'p', transaction_type: 'field_load', quantity: 5, to_location: 'Main Warehouse' }],
+    );
+    expect(issues[0]?.expected).toBe(5);
   });
 
   // Prover: scripts/smoke/prove-one-open-count-real-schema.mjs

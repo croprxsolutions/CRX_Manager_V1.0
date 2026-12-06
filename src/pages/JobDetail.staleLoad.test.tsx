@@ -40,6 +40,7 @@ const {
   mockNavigate,
   mockNotifyCreditLimit,
   mockLoadVehicleCarrierDefault,
+  mockBillingReady,
   dirtyStates,
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
@@ -54,6 +55,7 @@ const {
   // has no dedicated DOM of its own, so this is how the third test observes it.
   dirtyStates: [] as boolean[],
   mockLoadVehicleCarrierDefault: vi.fn(),
+  mockBillingReady: { current: false },
 }));
 
 const CHAIN_METHODS = ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'neq',
@@ -158,8 +160,16 @@ vi.mock('../lib/vehicleCarrierDefaults', async (importOriginal) => {
     loadVehicleCarrierDefault: mockLoadVehicleCarrierDefault,
   };
 });
+vi.mock('../lib/jobServiceBillingSummary', async (importOriginal) => {
+  const actual = await (importOriginal() as Promise<Record<string, unknown>>);
+  return {
+    ...actual,
+    get APPLICATION_SERVICE_BILLING_DB_READY() { return mockBillingReady.current; },
+  };
+});
 
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { Sentry } from '../lib/sentry';
 import JobDetail from './JobDetail';
 
 /**
@@ -219,6 +229,7 @@ beforeEach(() => {
   dirtyStates.length = 0;
   mockRpc.mockResolvedValue({ data: null, error: null });
   mockLoadVehicleCarrierDefault.mockResolvedValue({ available: false, defaultGpa: null });
+  mockBillingReady.current = false;
 });
 
 describe('JobDetail cross-record stale-load guard', () => {
@@ -238,6 +249,58 @@ describe('JobDetail cross-record stale-load guard', () => {
     mountAt('/jobs/new');
     await screen.findByRole('button', { name: /Save Job/ });
     expect(batchSettingReads).toBe(0);
+    expect(mockRpc).not.toHaveBeenCalledWith('get_new_job_stock_path');
+    expect(screen.getByText("Adds a per-acre machine fee to this job's invoice.")).toBeTruthy();
+  });
+
+  it('shows the failed rig-default read note and leaves Save enabled', async () => {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'vehicles') {
+        return buildChain({ data: [{ id: 'rig-r', vehicle_name: 'Rig One', vehicle_type: 'sprayer' }], error: null });
+      }
+      return buildChain({ data: [], error: null });
+    });
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: false, defaultGpa: null });
+
+    mountAt('/jobs/new');
+    const vehicleSelect = await waitFor(() => {
+      const select = screen.getAllByRole('combobox').find((candidate) => candidate.querySelector('option[value="rig-r"]'));
+      if (!select) throw new Error('Rig selector did not load');
+      return select;
+    });
+    await act(async () => { fireEvent.change(vehicleSelect, { target: { value: 'rig-r' } }); });
+
+    expect(await screen.findByText("Couldn't load this rig's default rate — enter it by hand.")).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Save Job/ })).toBeEnabled();
+  });
+
+  it('opens the job when the separate billing-column read fails', async () => {
+    mockBillingReady.current = true;
+    const selectedColumns: unknown[] = [];
+    const jobWithService = makeJob({ ...JOB_A, application_service_id: 'service-1' });
+    let jobsReads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'jobs') {
+        jobsReads += 1;
+        const result = jobsReads === 1
+          ? { data: jobWithService, error: null }
+          : { data: null, error: { message: 'column application_service_bills_customer does not exist' } };
+        const chain = buildChain(result);
+        chain.select = (columns: unknown) => { selectedColumns.push(columns); return chain; };
+        return chain;
+      }
+      return buildChain({ data: [], error: null });
+    });
+
+    mountAt('/jobs/job-a');
+
+    expect(await screen.findByRole('heading', { name: 'J-AAAA-1001' })).toBeTruthy();
+    expect(await screen.findByText('Could not load application service billing details.')).toBeTruthy();
+    expect(jobsReads).toBe(2);
+    expect(String(selectedColumns[0])).not.toContain('application_service_bills_customer');
+    expect(selectedColumns[1]).toBe('application_service_bills_customer, application_service_vendor_id');
+    expect(screen.queryByText("Adds a per-acre machine fee to this job's invoice.")).toBeNull();
+    expect(Sentry.captureException).toHaveBeenCalled();
   });
 
   it('starts a carrier-default request for job B with the same rig and ignores job A’s late reply', async () => {

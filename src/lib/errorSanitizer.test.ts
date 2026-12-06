@@ -12,6 +12,42 @@ describe('sanitizeError', () => {
       .toBe('The purchase order line details could not be verified. Reload the purchase order and try again');
   });
 
+  it('explains how to correct mismatched rebate claim links', () => {
+    expect(sanitizeError({ message: 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' }))
+      .toBe('Choose a customer billed on the selected order');
+    expect(sanitizeError({ message: 'REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH' }))
+      .toBe('The selected product does not match this rebate program. Choose the product named in the program');
+  });
+
+  it.each([
+    ['REBATE_CLAIM_ORDER_DELETED', 'The selected order was deleted. Choose another order'],
+    ['REBATE_CLAIM_LINKS_CHANGED_RETRY', 'Nothing was saved. Refresh Rebates and select the claim details again'],
+    ['CLAIM_AMOUNT_INVALID', 'Claim amount must be more than $0.00'],
+    ['PAGE_ACCESS_DENIED', 'You do not have access to this page. Ask an administrator if you need access'],
+  ])('explains the rebate claim refusal %s', (message, expected) => {
+    expect(sanitizeError({ message })).toBe(expected);
+  });
+
+  it('explains a refused customer save without exposing database details', () => {
+    expect(sanitizeError({ code: '42501', message: 'PAGE_ACCESS_DENIED: customers' }))
+      .toBe('You do not have access to Customers. Ask an administrator if you need access');
+    expect(sanitizeError({ code: '42501', message: 'new row violates row-level security policy for table "customer_contacts"' }))
+      .toBe('You do not have permission to save these customer changes');
+    expect(sanitizeError({ code: '23514', message: 'FINANCE_CHARGE_NEGATIVE: finance-charge grace days cannot be negative, and the rate must be zero or a positive number' }))
+      .toBe('Nothing was saved. Finance-charge grace days cannot be negative, and the rate must be zero or a positive number');
+    // An UPDATE whose new row fails the USING clause names it before the table.
+    expect(sanitizeError({ code: '42501', message: 'new row violates row-level security policy (USING expression) for table "customers"' }))
+      .toBe('You do not have permission to save these customer changes');
+    const zeroRows = 'update customer crops failed: no rows were affected. You may not have permission.';
+    expect(sanitizeError(new Error(zeroRows))).toBe(zeroRows);
+  });
+
+  it.each(['PAGE_ACCESS_DENIED: reports', 'PAGE_ACCESS_DENIED: sales-reports', 'PAGE_ACCESS_DENIED: inventory',
+    'PAGE_ACCESS_DENIED: reports, customers'])('explains the page refusal %s', (message) => {
+    expect(sanitizeError({ code: '42501', message }))
+      .toBe('You do not have access to this page. Ask an administrator if you need access');
+  });
+
   it('keeps document-link errors actionable and strips control characters', () => {
     expect(sanitizeError({ message: 'BRAND_DOCUMENT_URL_BLOCKED: Use a manufacturer link.\tChoose another URL.' }))
       .toBe('Use a manufacturer link. Choose another URL.');
@@ -415,6 +451,7 @@ describe('sanitizeError', () => {
   it('maps return-credit and customer-scope tokens to operator guidance', () => {
     expect(sanitizeError('CUSTOMER_SCOPE_DENIED')).toBe('You can only work with customers assigned to you');
     expect(sanitizeError('REP_CANNOT_REASSIGN')).toBe('Only an admin can change which sales rep a customer is assigned to');
+    expect(sanitizeError('OFFICE_CANNOT_ASSIGN_REP')).toBe('Office can create the customer without a sales rep. Ask an admin to assign a rep');
     expect(sanitizeError('PO_COST_REASON_REQUIRED: say why the cost of a received line is changing'))
       .toBe('Say why the cost of a received line is changing');
     expect(sanitizeError('PO_CANCELLED: cannot change cost on a cancelled purchase order'))

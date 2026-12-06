@@ -143,6 +143,30 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     expect(supabase.rpc).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { before: '(blank)', after: '$12.34', cents: 1234 },
+    { before: '$12.34', after: '(blank)', cents: null },
+  ])('shows MSRP $before to $after and confirms only the cents or null', async ({ before, after, cents }) => {
+    const changes = { msrp_cents: cents };
+    const { applyProductSetup } = await vi.importActual<typeof import('../../lib/productSetupWorkbook')>('../../lib/productSetupWorkbook');
+    H.applySetup.mockImplementationOnce(applyProductSetup);
+    H.rpc.mockResolvedValueOnce({ data: { changed_count: 1, rows: [] }, error: null });
+    H.buildSetupPreview.mockReturnValue({ changes: [{ product_id: SIZE, product_name: 'Atrazine 4L 2.5 gal',
+      setup_fingerprint: 'fp', changes, display: [{ field: 'msrp_cents', before, after }] }], stale: [], invalid: [] });
+    await upload(await setupMembershipHash([SIZE], [parent]), []);
+
+    expect(await screen.findByRole('cell', { name: 'MSRP' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: before })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: after })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Setup tab' }));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('apply_product_setup', {
+      p_rows: [{ product_id: SIZE, setup_fingerprint: 'fp', changes }],
+      p_performed_by: 'u1', p_idempotency_key: expect.any(String),
+    }));
+    expect(H.saveRates).not.toHaveBeenCalled();
+    expect(H.setParentRates).not.toHaveBeenCalled();
+  });
+
   it.each(['unavailable links', 'same-name archived product'])('downloads a safe workbook with %s', async (scenario) => {
     const unavailable = scenario === 'unavailable links';
     if (unavailable) H.rpc.mockResolvedValueOnce({ data: null, error: { message: 'Brand Links unavailable' } });

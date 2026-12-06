@@ -7,17 +7,22 @@ import { useToast } from '../ui/Toast';
 import Button from '../ui/Button';
 import ConfirmModal from '../ui/ConfirmModal';
 import { Sentry } from '../../lib/sentry';
-import { activeInvoiceCoversDelivery, fetchActiveInvoiceCoveragePages, fetchDeliveryBillingRemainders, unbilledRemainderLabel, type DeliveryBillingRemainder } from '../../lib/deliveryInvoiceCoverage';
+import { activeInvoiceCoversDelivery, fetchActiveInvoiceCoveragePages, fetchAllReturnedDeliveryIds, fetchDeliveryBillingRemainders, unbilledRemainderLabel, type DeliveryBillingRemainder } from '../../lib/deliveryInvoiceCoverage';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useUnresolvedIntent, UNRESOLVED_INTENT_MESSAGE } from '../../hooks/useUnresolvedIntent';
 import { fetchSplitBillingOrderIds, SPLIT_BILLING_BLOCK_REASON } from '../../lib/deliverySplitBilling';
 import { fetchBilledOutsideCrxDeliveryIds } from '../../lib/deliveryExternalBilling';
 import { fetchAllRows } from '../../lib/pagedRead';
+import { isWholeItemUnit, wholeItemMessage } from '../../lib/units';
+import type { Tables } from '../../types/supabase';
+
+type NegativeInventoryProduct = Pick<Tables<'products'>, 'product_name' | 'inventory_unit' | 'unit_size'>;
 
 interface NegativeInvRow {
   id: string;
   product_id: string;
   product_name: string;
+  stock_unit: string;
   location: string | null;
   quantity_available: number;
   quantity_prebooked: number;
@@ -185,7 +190,7 @@ export default function IntegrityCleanupPanel() {
       const [negSettled, overSettled, unbilledSettled, manufacturedSettled, alertsSettled] = await Promise.allSettled([
         fetchAllRows((from, to) => supabase
           .from('inventory')
-          .select('id, product_id, location, quantity_available, quantity_prebooked, quantity_on_order, product:products(product_name)', { count: 'exact' })
+          .select('id, product_id, location, quantity_available, quantity_prebooked, quantity_on_order, product:products(product_name, inventory_unit, unit_size)', { count: 'exact' })
           .or('quantity_available.lt.0,quantity_prebooked.lt.0,quantity_on_order.lt.0')
           .order('id')
           .range(from, to)),
@@ -266,7 +271,7 @@ export default function IntegrityCleanupPanel() {
           quantity_available: number;
           quantity_prebooked: number;
           quantity_on_order: number;
-          product?: { product_name: string } | { product_name: string }[] | null;
+          product?: NegativeInventoryProduct | NegativeInventoryProduct[] | null;
         }>;
         setNegatives(
           rows.map((r) => {
@@ -279,6 +284,7 @@ export default function IntegrityCleanupPanel() {
               quantity_prebooked: r.quantity_prebooked,
               quantity_on_order: r.quantity_on_order,
               product_name: p?.product_name || 'Unknown',
+              stock_unit: p?.inventory_unit?.trim() || p?.unit_size?.trim() || '',
             };
           }),
         );
@@ -379,13 +385,15 @@ export default function IntegrityCleanupPanel() {
           // customer twice, so it is not listed. If that list cannot be read, hide
           // the section rather than risk showing those rows.
           // A4: a delivery an invoice bills only in part stays listed, with what is left to bill.
-          const [{ data: invoiceRows, error: coverageError }, externalBillingRes, remaindersRes] = await Promise.all([
+          // #2782: a delivery every unit of which was returned before any was billed has nothing left to bill.
+          const [{ data: invoiceRows, error: coverageError }, externalBillingRes, remaindersRes, allReturnedRes] = await Promise.all([
             fetchActiveInvoiceCoveragePages(orderIds),
             fetchBilledOutsideCrxDeliveryIds(),
             fetchDeliveryBillingRemainders(allCompleted.map((d) => d.id)),
+            fetchAllReturnedDeliveryIds(allCompleted.map((d) => d.id)),
           ]);
           if (isStale()) return;
-          const invoiceCoverageError = coverageError ?? externalBillingRes.error ?? remaindersRes.error;
+          const invoiceCoverageError = coverageError ?? externalBillingRes.error ?? remaindersRes.error ?? allReturnedRes.error;
           if (invoiceCoverageError) {
             Sentry.captureException(invoiceCoverageError);
             toast('error', 'Failed to verify invoice coverage. Unbilled delivery results are hidden; refresh to try again.');
@@ -394,7 +402,7 @@ export default function IntegrityCleanupPanel() {
             setSplitBillingOrderIds(new Set());
           } else {
             const invRows = invoiceRows || [];
-            const billedOutsideCrx = externalBillingRes.data ?? new Set<string>();
+            const billedOutsideCrx = new Set([...(externalBillingRes.data ?? []), ...(allReturnedRes.data ?? [])]);
             const remainders = remaindersRes.data ?? new Map<string, DeliveryBillingRemainder>();
             const covered = (d: { id: string; order_id: string }) => invRows.some((invoice) =>
               activeInvoiceCoversDelivery(invoice, d.id, d.order_id));
@@ -486,6 +494,11 @@ export default function IntegrityCleanupPanel() {
       toast('error', 'Enter a non-negative quantity');
       return;
     }
+    const quantityError = wholeItemMessage(row.product_name, row.stock_unit, newQuantity);
+    if (quantityError) {
+      toast('error', quantityError);
+      return;
+    }
     if (!input?.reason?.trim()) {
       toast('error', 'Reason is required');
       return;
@@ -499,7 +512,7 @@ export default function IntegrityCleanupPanel() {
     // p_new_quantity. Keying on the typed string would mint a fresh key for a
     // reformatted retry, bypass the saved receipt, and re-run the correction —
     // overwriting any legitimate stock movement that happened in between.
-    const scope = `reconcile:${row.id}:${newQuantity}:${input.reason.trim()}`;
+    const scope = `reconcile:${row.id}:${row.quantity_available}:${newQuantity}:${input.reason.trim()}`;
     // An edited correction while the previous one is unresolved is refused once per
     // distinct edit: it may already have been applied, and this RPC SETS the level
     // rather than adjusting it. A faithful retry of the same numbers is never
@@ -514,6 +527,7 @@ export default function IntegrityCleanupPanel() {
     try {
       const { data, error } = await supabase.rpc('reconcile_negative_inventory', {
         p_inventory_id: row.id,
+        p_expected_quantity: row.quantity_available,
         p_new_quantity: newQuantity,
         p_reason: input.reason.trim(),
         p_performed_by: profile.id,
@@ -556,6 +570,10 @@ export default function IntegrityCleanupPanel() {
       reconcileUnresolved.markIfUncertain(scope, err);
       // Same non-throwing-Supabase shape as handleBackfillInvoice above.
       toast('error', sanitizeError(err));
+      // The server refused a stale balance (#2957): reload so the row shows the new one.
+      if (String((err as { message?: unknown } | null)?.message ?? '').startsWith('Stock changed since you opened this')) {
+        fetchAll().catch((refreshErr) => Sentry.captureException(toSentryError(refreshErr)));
+      }
     } finally {
       reconcileInFlightRef.current.delete(scope);
       setReconcileInputs((prev) => ({ ...prev, [row.id]: { ...prev[row.id], busy: false } }));
@@ -788,7 +806,7 @@ export default function IntegrityCleanupPanel() {
                       <td className="px-3 py-2">
                         <input
                           type="number"
-                          step="any"
+                          step={isWholeItemUnit(row.stock_unit) ? 1 : 'any'}
                           min="0"
                           value={input.qty}
                           onChange={(e) =>

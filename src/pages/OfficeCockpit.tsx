@@ -80,7 +80,7 @@ import { useAuth } from '../contexts/AuthContext';
 import FinanceSnapshotCard from '../components/dashboard/FinanceSnapshotCard';
 import SalesFollowUps from '../components/dashboard/SalesFollowUps';
 import { hasPageAccess } from '../lib/pagePermissions';
-import { activeInvoiceCoversDelivery, fetchActiveInvoiceCoveragePages, fetchDeliveryBillingRemainders, unbilledRemainderLabel, type DeliveryInvoiceCoverage } from '../lib/deliveryInvoiceCoverage';
+import { activeInvoiceCoversDelivery, fetchActiveInvoiceCoveragePages, fetchAllReturnedDeliveryIds, fetchDeliveryBillingRemainders, unbilledRemainderLabel, type DeliveryInvoiceCoverage } from '../lib/deliveryInvoiceCoverage';
 import { requirePostVersion } from '../lib/invoicePostVersion';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -382,6 +382,20 @@ type CompletedOrderDelivery = RawCompletedDelivery & { order_id: string; unbille
  * limit, so a page of covered or Chem-Man-billed deliveries cannot hide an older unbilled one.
  * `hitLimit` means more may exist than were checked or shown.
  */
+/**
+ * The deliveries "Delivered, not invoiced" never lists: billed outside CRX (delivery_external_billings, readable by
+ * admins and sales reps; other roles read no rows), or every unit returned before any was billed (#2782: nothing left
+ * to bill, so off either arm; an invoice a rep cannot see only makes units look unbilled, so for a rep it fails safe).
+ */
+async function fetchNotToListDeliveryIds(deliveryIds: string[]) {
+  const [external, allReturned] = await Promise.all([
+    supabaseUntyped.from('delivery_external_billings').select('delivery_id').in('delivery_id', deliveryIds),
+    fetchAllReturnedDeliveryIds(deliveryIds),
+  ]);
+  const ids = ((external.data ?? []) as Array<{ delivery_id: string }>).map((r) => r.delivery_id);
+  return { data: new Set([...ids, ...(allReturned.data ?? [])]), error: external.error ?? allReturned.error };
+}
+
 // A4: only an admin reads remainders; other roles may not see every invoice, so theirs could show billed units as unbilled.
 async function loadDeliveredNotInvoiced(isAdmin: boolean): Promise<{
   rows: CompletedOrderDelivery[];
@@ -404,21 +418,15 @@ async function loadDeliveredNotInvoiced(isAdmin: boolean): Promise<{
     const candidates = raw.filter((row): row is CompletedOrderDelivery => row.order_id != null);
 
     if (candidates.length > 0) {
-      // delivery_external_billings is readable by admins and sales reps; other roles read no rows.
       const [invoiceCoverageRes, externalBillingRes, remaindersRes] = await Promise.all([
         fetchActiveInvoiceCoveragePages([...new Set(candidates.map((row) => row.order_id))]),
-        supabaseUntyped
-          .from('delivery_external_billings')
-          .select('delivery_id')
-          .in('delivery_id', candidates.map((row) => row.id)),
+        fetchNotToListDeliveryIds(candidates.map((row) => row.id)),
         isAdmin ? fetchDeliveryBillingRemainders(candidates.map((row) => row.id)) : Promise.resolve({ data: null, error: null }),
       ]);
       const coverageError = invoiceCoverageRes.error ?? externalBillingRes.error ?? remaindersRes.error;
       if (coverageError) return { rows: [], hitLimit: false, error: coverageError };
       const activeInvoices = (invoiceCoverageRes.data || []) as DeliveryInvoiceCoverage[];
-      const billedOutsideCrx = new Set(
-        ((externalBillingRes.data ?? []) as Array<{ delivery_id: string }>).map((r) => r.delivery_id),
-      );
+      const billedOutsideCrx = externalBillingRes.data;
       for (const row of candidates) {
         if (billedOutsideCrx.has(row.id)) continue;
         const covered = activeInvoices.some((invoiceRow) => activeInvoiceCoversDelivery(invoiceRow, row.id, row.order_id));

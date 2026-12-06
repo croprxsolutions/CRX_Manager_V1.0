@@ -14,7 +14,7 @@
 // When adding those, render their fields inside the add/edit modal below and
 // extend AppliedRecordDraft/buildAppliedRecordPatch in appliedRecords.ts.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Pencil, Trash2, Truck, User, CalendarDays, MapPin, AlertTriangle, X, CloudSun, Clock, Wind, Thermometer, Droplets, Gauge, Users, Filter } from 'lucide-react';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
@@ -123,9 +123,15 @@ export default function AppliedRecordsManager({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<AppliedRecordDraft>(emptyAppliedRecordDraft());
-  // #19: which weather set (if any) is currently auto-pulling, to show a spinner
-  // on the right Get Weather button without blocking the other.
+  // Track the pending lookup so an old reply cannot fill a reopened form.
   const [fetchingWeather, setFetchingWeather] = useState<null | 'start' | 'end'>(null);
+  const weatherRequestRef = useRef<symbol | null>(null);
+  const fieldLat = fieldCentroid?.lat;
+  const fieldLng = fieldCentroid?.lng;
+  useLayoutEffect(() => {
+    setFetchingWeather(null);
+    return () => { weatherRequestRef.current = null; };
+  }, [modalOpen, editingId, jobId, draft.application_date, fieldLat, fieldLng]);
 
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -487,6 +493,10 @@ export default function AppliedRecordsManager({
   // Edit one field of a weather set. Any manual edit flips source -> 'manual' so
   // the badge reflects that the crew corrected the value (legal record integrity).
   function updateWeather(set: 'start' | 'end', key: keyof WeatherSetDraft, value: string) {
+    if (fetchingWeather === set) {
+      weatherRequestRef.current = null;
+      setFetchingWeather(null);
+    }
     setDraft((d) => {
       const cur = set === 'start' ? d.startWeather : d.endWeather;
       const next: WeatherSetDraft = { ...cur, [key]: value, source: 'manual' };
@@ -516,8 +526,12 @@ export default function AppliedRecordsManager({
       return;
     }
     const cur = set === 'start' ? draft.startWeather : draft.endWeather;
+    const request = Symbol();
+    weatherRequestRef.current = request;
     setFetchingWeather(set);
     const w = await fetchWeatherForDateTime(fieldCentroid.lat, fieldCentroid.lng, draft.application_date, cur.time || null);
+    if (weatherRequestRef.current !== request) return;
+    weatherRequestRef.current = null;
     setFetchingWeather(null);
     if (!w) {
       toast('error', 'Could not fetch weather — enter conditions manually.');
@@ -813,7 +827,7 @@ export default function AppliedRecordsManager({
                           {locs.map((l) => (
                             <li key={l.id} className="flex items-center gap-1 justify-end">
                               <MapPin className="w-3 h-3" />
-                              <span>{fieldName(l.field_id)}:</span>
+                              <span>{l.field_id ? fieldName(l.field_id) : 'Note-only'}:</span>
                               <span className="tabular-nums">{l.applied_acres.toLocaleString(undefined, { maximumFractionDigits: 2 })} ac</span>
                             </li>
                           ))}

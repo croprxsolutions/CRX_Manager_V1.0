@@ -1,0 +1,9 @@
+# Lot editor stale saves (#2951)
+
+An admin or sales rep can replace the lots on an application record only if the lots still match what the editor loaded. The save sends a JSON object keyed by lot row ID with its source receipt ID or `null`. The empty object means the record had no lots. A normal save replaces the rows with freshly generated IDs. Receipt reversal can clear a source link in place through `ON DELETE SET NULL`, so the version includes the link too.
+
+The public save function checks the existing actor and role rules, locks the application record, and checks for an exact replay. The replay fingerprint includes the loaded version. A new request then locks and compares the existing lot rows before calling the current private save implementation. Its validation and audit entry still apply. On a conflict the transaction leaves the latest lots intact. The editor explains what happened, reloads, and waits for the user to check the list and save again with a fresh key. A failed reload blocks saving. A timed-out save can be retried with the same key and input.
+
+Existing rows need no conversion. The new function signature replaces the old one in the same transaction, so a future release needs a coordinated app and database cutover. Older tabs need a refresh to save. This issue delivers the migration and caller together on the local branch. Recovery after a release requires a reviewed migration and matching app rollback or forward fix.
+
+The disposable PostgreSQL proof compares the old and new RPCs with two editors. It checks that the old save loses lot B, the new stale save preserves B, a fresh save and a first save succeed, a replay returns its first result, a changed version cannot reuse its key, receipt unlinking invalidates the snapshot, and the old signature is gone. The editor test checks the loaded version, warning, reload, and second explicit save.

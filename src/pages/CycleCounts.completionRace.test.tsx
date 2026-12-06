@@ -61,6 +61,10 @@ const baseItems: Record<string, Array<Record<string, unknown>>> = {
     id: 'item-a', cycle_count_id: COUNT_A, product_id: 'p-a', expected_qty: 10,
     counted_qty: 10, variance: 0, is_counted: true,
     product: { product_name: 'ALPHA PRODUCT' },
+  }, {
+    id: 'item-a2', cycle_count_id: COUNT_A, product_id: 'p-a2', expected_qty: 20,
+    counted_qty: 20, variance: 0, is_counted: true,
+    product: { product_name: 'SECOND PRODUCT' },
   }],
   [COUNT_B]: [{
     id: 'item-b', cycle_count_id: COUNT_B, product_id: 'p-b', expected_qty: 20,
@@ -69,6 +73,7 @@ const baseItems: Record<string, Array<Record<string, unknown>>> = {
   }],
 };
 let itemsFor = structuredClone(baseItems);
+let countARevision = 1;
 
 // Item queries are held open IN ORDER so the test controls resolution. A single
 // count is loaded more than once here (open, then the completion refresh), so
@@ -106,7 +111,7 @@ vi.mock('../lib/db', async (importOriginal) => {
               // authoritative revision read; status must be in_progress or
               // completion stops before it ever reaches refreshCountItems.
               return Promise.resolve({
-                data: { item_revision: 1, status: 'in_progress' },
+                data: { item_revision: scopedId === COUNT_A ? countARevision : 1, status: 'in_progress' },
                 error: null,
               });
             }
@@ -173,7 +178,7 @@ function expectDrawsOnTop(top: Element, under: Element) {
 }
 
 async function openCount(number: string, product: string, heldIndex: number) {
-  fireEvent.click(screen.getByText(number));
+  fireEvent.click(await screen.findByText(number));
   await waitFor(() => expect(heldItemQueries.length).toBe(heldIndex + 1));
   await release(heldIndex);
   await waitFor(() => expect(screen.getByText(product)).toBeTruthy());
@@ -186,15 +191,161 @@ async function release(index: number) {
   await act(async () => { held.release(null); });
 }
 
+function quantityInput(product: string) {
+  return screen.getByRole('textbox', { name: `Counted quantity for ${product}` });
+}
+
+function changeQuantity(product: string, value: string) {
+  const input = quantityInput(product);
+  fireEvent.change(input, { target: { value } });
+  fireEvent.blur(input);
+}
+
+function storedQuantity(index: number, quantity: number) {
+  itemsFor[COUNT_A][index] = { ...itemsFor[COUNT_A][index], counted_qty: quantity };
+}
+
+async function clickCompleteAndRefresh(heldIndex: number) {
+  fireEvent.click(screen.getByRole('button', { name: /Complete & Apply Adjustments/ }));
+  await waitFor(() => expect(heldItemQueries.length).toBe(heldIndex + 1));
+  await release(heldIndex);
+}
+
+function completionCalls() {
+  return H.rpc.mock.calls.filter(([name]) => name === 'complete_cycle_count');
+}
+
 describe('CycleCounts completion race', () => {
   beforeEach(() => {
     heldItemQueries = [];
     itemsFor = structuredClone(baseItems);
+    countARevision = 1;
     H.toast.mockReset();
     H.rpc.mockReset();
     H.rpc.mockResolvedValue({ data: null, error: null });
   });
   afterEach(() => cleanup());
+
+  it('refreshes an unseen edit to another line before allowing completion', async () => {
+    render(<CycleCounts />);
+    await openCount('CC-1001', 'ALPHA PRODUCT', 0);
+
+    storedQuantity(0, 100); // Another tab owns revision 2.
+    countARevision = 2;
+    expect(quantityInput('ALPHA PRODUCT')).toHaveDisplayValue('10');
+
+    H.rpc.mockImplementationOnce(async () => {
+      storedQuantity(1, 25);
+      return { data: { item_revision: ++countARevision, variance: 5 }, error: null };
+    });
+    await act(async () => { changeQuantity('SECOND PRODUCT', '25'); });
+    expect(H.rpc).toHaveBeenCalledWith('update_cycle_count_item', expect.objectContaining({ p_item_id: 'item-a2' }));
+    expect(quantityInput('ALPHA PRODUCT')).toHaveDisplayValue('10');
+
+    await clickCompleteAndRefresh(1);
+    expect(completionCalls()).toHaveLength(0);
+    expect(quantityInput('ALPHA PRODUCT')).toHaveDisplayValue('100');
+    expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('review the updated quantities'));
+
+    H.rpc.mockReturnValueOnce({ throwOnError: async () => undefined });
+    await clickCompleteAndRefresh(2);
+    expect(completionCalls()).toEqual([['complete_cycle_count', expect.objectContaining({ p_expected_item_revision: 3 })]]);
+  });
+
+  it.each([
+    { scenario: 'one save', writes: [2], replyOrder: [0], revision: 2 },
+    { scenario: 'a save without a revision bump', writes: [1], replyOrder: [0], revision: 1 },
+    { scenario: 'two in-order acknowledgements', writes: [2, 3], replyOrder: [0, 1], revision: 3 },
+    { scenario: 'two out-of-order acknowledgements', writes: [2, 3], replyOrder: [1, 0], revision: 3 },
+  ])('completes on the first click after $scenario', async ({ writes, replyOrder, revision }) => {
+    render(<CycleCounts />);
+    await openCount('CC-1001', 'ALPHA PRODUCT', 0);
+
+    const acknowledge: Array<() => void> = [];
+    writes.forEach((itemRevision, index) => {
+      H.rpc.mockImplementationOnce(() => new Promise((resolve) => {
+        const quantity = itemRevision === 1 ? 10 : 25 + index;
+        const variance = quantity - (index === 0 ? 10 : 20);
+        countARevision = itemRevision;
+        storedQuantity(index, quantity);
+        acknowledge.push(() => resolve({ data: { item_revision: itemRevision, variance }, error: null }));
+      }));
+    });
+    await act(async () => {
+      changeQuantity('ALPHA PRODUCT', revision === 1 ? '10.0' : '25');
+      if (writes.length === 2) changeQuantity('SECOND PRODUCT', '26');
+    });
+    await waitFor(() => expect(acknowledge).toHaveLength(writes.length));
+
+    H.rpc.mockReturnValueOnce({ throwOnError: async () => undefined });
+    fireEvent.click(screen.getByRole('button', { name: /Complete & Apply Adjustments/ }));
+    expect(heldItemQueries).toHaveLength(1);
+    for (const index of replyOrder) await act(async () => { acknowledge[index](); });
+    await waitFor(() => expect(heldItemQueries).toHaveLength(2));
+    await release(1);
+    expect(completionCalls()).toEqual([['complete_cycle_count', expect.objectContaining({ p_expected_item_revision: revision })]]);
+  });
+
+  it('ignores a save reply from before the same count was reopened', async () => {
+    render(<CycleCounts />);
+    await openCount('CC-1001', 'ALPHA PRODUCT', 0);
+
+    let acknowledge!: () => void;
+    H.rpc.mockImplementationOnce(() => new Promise((resolve) => {
+      storedQuantity(0, 25);
+      countARevision = 2;
+      acknowledge = () => resolve({ data: { item_revision: 2, variance: 15 }, error: null });
+    }));
+    await act(async () => { changeQuantity('ALPHA PRODUCT', '25'); });
+
+    fireEvent.click(screen.getByLabelText('Close'));
+    storedQuantity(0, 100);
+    countARevision = 3;
+    await openCount('CC-1001', 'ALPHA PRODUCT', 1);
+    await act(async () => { acknowledge(); });
+    expect(quantityInput('ALPHA PRODUCT')).toHaveDisplayValue('100');
+
+    H.rpc.mockReturnValueOnce({ throwOnError: async () => undefined });
+    await clickCompleteAndRefresh(2);
+    expect(completionCalls()).toEqual([['complete_cycle_count', expect.objectContaining({ p_expected_item_revision: 3 })]]);
+  });
+
+  it('refuses a replayed older save instead of treating the re-entered value as saved', async () => {
+    countARevision = 6; // Another admin changed the line after this operator's lost-reply save (revision 5).
+    storedQuantity(0, 100);
+    render(<CycleCounts />);
+    await openCount('CC-1001', 'ALPHA PRODUCT', 0);
+
+    H.rpc.mockResolvedValueOnce({ data: { item_revision: 5, variance: 15 }, error: null }); // The old receipt replays.
+    await act(async () => { changeQuantity('ALPHA PRODUCT', '25'); });
+    expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('could not confirm your entry was saved'));
+
+    fireEvent.click(screen.getByRole('button', { name: /Complete & Apply Adjustments/ }));
+    expect(completionCalls()).toHaveLength(0);
+  });
+
+  it('shows the refreshed quantity even if Complete is clicked before a saved draft blurs', async () => {
+    render(<CycleCounts />);
+    await openCount('CC-1001', 'ALPHA PRODUCT', 0);
+
+    H.rpc.mockImplementationOnce(async () => {
+      storedQuantity(0, 25);
+      return { data: { item_revision: ++countARevision, variance: 15 }, error: null };
+    });
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(quantityInput('ALPHA PRODUCT'), { target: { value: '25' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    } finally {
+      vi.useRealTimers();
+    }
+    storedQuantity(0, 100);
+    countARevision = 3;
+
+    await clickCompleteAndRefresh(1);
+    expect(completionCalls()).toHaveLength(0);
+    expect(quantityInput('ALPHA PRODUCT')).toHaveDisplayValue('100');
+  });
 
   it('does not paint a closed count rows when its completion refresh resolves last', async () => {
     render(<CycleCounts />);

@@ -105,7 +105,7 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
   const [ticketDate, setTicketDate] = useState<string>(localToday());
   const [driverName, setDriverName] = useState('');
   const [tankNumber, setTankNumber] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; role: 'alert' | 'status' } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -150,7 +150,7 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
       setTankNumber('');
       setAttemptUncertain(false);
       setUploadProgress(0);
-      setError(null);
+      setMessage(null);
     }
     if (!userId) return;
     const persisted = readPersistedUncertainUpload(userId);
@@ -163,7 +163,7 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
     setDriverName(persisted.ticketPayload.driver_name || '');
     setTankNumber(persisted.ticketPayload.tank_number || '');
     setAttemptUncertain(true);
-    setError('A previous upload may have completed. Check its status before starting another upload.');
+    setMessage({ role: 'alert', text: 'A previous upload may have completed. Check its status before starting another upload.' });
   }, [profile?.id, resetUploadKey]);
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -195,20 +195,22 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
 
   const handleFiles = (files: File[]) => {
     if (isUploading || attemptUncertain) return;
+    const warnings = new Set<string>();
     const validFiles = files.filter(file => {
       if (!ALLOWED_TYPES.includes(file.type)) {
-        setError('Only JPEG, PNG, and WebP images are allowed');
+        warnings.add('Only JPEG, PNG, and WebP images are allowed');
         return false;
       }
       if (file.size > 10 * 1024 * 1024) {
-        setError('Files must be smaller than 10MB');
+        warnings.add('Files must be smaller than 10MB');
         return false;
       }
       return true;
     });
 
     if (images.length + validFiles.length > MAX_IMAGES) {
-      setError(`Maximum ${MAX_IMAGES} images per upload. You have ${images.length} selected and tried to add ${validFiles.length} more.`);
+      warnings.add(`Maximum ${MAX_IMAGES} images per upload. You have ${images.length} selected and tried to add ${validFiles.length} more.`);
+      setMessage({ role: 'status', text: [...warnings].join(' ') });
       return;
     }
 
@@ -219,7 +221,7 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
     }));
 
     setImages(prev => [...prev, ...newImages]);
-    setError(null);
+    setMessage(warnings.size > 0 ? { role: 'status', text: [...warnings].join(' ') } : null);
   };
 
   const removeImage = (id: string) => {
@@ -264,18 +266,18 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
     setTankNumber('');
     setUploadProgress(0);
     onUploadComplete();
-    setError(null);
+    setMessage(null);
   };
 
   const handleUpload = async () => {
     const restoredAttempt = persistedAttemptRef.current;
     if (images.length === 0 && !restoredAttempt) {
-      setError('Please select at least one image');
+      setMessage({ role: 'alert', text: 'Please select at least one image' });
       return;
     }
 
     if (!profile) {
-      setError('You must be logged in to upload');
+      setMessage({ role: 'alert', text: 'You must be logged in to upload' });
       return;
     }
 
@@ -283,34 +285,8 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
     ticketAttemptIdRef.current = ticketId;
 
     setIsUploading(true);
-    setError(null);
+    setMessage(null);
     setUploadProgress(0);
-
-    // An earlier lost RPC + lookup response is indeterminate. Reconcile before
-    // uploading any bytes again: a committed ticket must keep its canonical
-    // objects unchanged, while a proven absence may safely retry the frozen
-    // intent with the same UUID and idempotency key.
-    if (commitMayHaveOccurredRef.current) {
-      const priorLookup = await supabase
-        .from('blend_tickets')
-        .select('id, ticket_number')
-        .eq('id', ticketId)
-        .maybeSingle();
-      if (priorLookup.error) {
-        setAttemptUncertain(true);
-        setError('Upload status is still uncertain. No files were changed; retry to check again.');
-        setIsUploading(false);
-        return;
-      }
-      if (priorLookup.data) {
-        setUploadProgress(100);
-        finishCommittedUpload(ticketId);
-        setIsUploading(false);
-        return;
-      }
-      commitMayHaveOccurredRef.current = false;
-      setAttemptUncertain(false);
-    }
 
     // The object prefix is derived only from the stable ticket UUID so a retry
     // across midnight/month-end cannot upload into a second orphan folder.
@@ -340,6 +316,24 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
     };
 
     try {
+      // Reconcile a lost response before uploading bytes or replaying the frozen intent.
+      if (commitMayHaveOccurredRef.current) {
+        const priorLookup = await supabase
+          .from('blend_tickets')
+          .select('id, ticket_number')
+          .eq('id', ticketId)
+          .maybeSingle();
+        if (priorLookup.error) throw priorLookup.error;
+        if (priorLookup.data) {
+          setUploadProgress(100);
+          finishCommittedUpload(ticketId);
+          return;
+        }
+        commitMayHaveOccurredRef.current = false;
+        definiteRollback = true;
+        setAttemptUncertain(false);
+      }
+
       const imageMetadata: Array<{
         storage_path: string;
         file_size: number;
@@ -471,9 +465,12 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
         toSentryError(err),
         { extra: { context: 'Upload error', ticketId, definiteRollback } },
       );
-      setError(commitStatusUncertain
-        ? 'Upload status is uncertain. No files were changed; retry to check again.'
-        : err instanceof Error ? err.message : 'Failed to upload images');
+      setMessage({
+        role: 'alert',
+        text: commitStatusUncertain
+          ? 'Upload status is uncertain. No files were changed; retry to check again.'
+          : err instanceof Error ? err.message : 'Failed to upload images',
+      });
     } finally {
       setIsUploading(false);
     }
@@ -643,10 +640,10 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
           </div>
         )}
 
-        {error && (
-          <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
+        {message && (
+          <div role={message.role} className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
             <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            <span>{message.text}</span>
           </div>
         )}
 
@@ -659,7 +656,7 @@ export function BulkTicketUpload({ customers, onUploadComplete }: BulkTicketUplo
               clearPersistedAttempt();
               ticketAttemptIdRef.current = null;
               commitMayHaveOccurredRef.current = false;
-              setError(null);
+              setMessage(null);
             }}
             disabled={intentLocked || images.length === 0}
           >

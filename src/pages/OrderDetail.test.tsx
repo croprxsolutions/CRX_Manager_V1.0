@@ -2,8 +2,8 @@
  * OrderDetail.test.tsx — Tests for the order detail page
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 
 const {
   mockFrom, mockRpc, mockToast, mockNavigate,
@@ -16,6 +16,7 @@ const {
   mockLogActivity: vi.fn(),
   mockSanitizeError: vi.fn((e: unknown) => (e as Error)?.message || 'Error'),
 }));
+const authState = vi.hoisted(() => ({ id: 'user-1', role: 'admin', full_name: 'Test Admin' }));
 
 function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {
   const self: Record<string, unknown> = {};
@@ -52,6 +53,7 @@ function buildPendingChain(): Record<string, unknown> {
 vi.mock('../lib/db', () => ({
   // The version-bearing reads use the invoices_postable view (20261022090000): same rows as invoices here.
   supabase: { from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table), rpc: mockRpc },
+  supabaseUntyped: { from: (table: string) => mockFrom(table), rpc: mockRpc },
   checkMutationResult: vi.fn(),
   assertRpcResult: vi.fn((d) => d),
   describePostInvoiceBlock: vi.fn(() => null),
@@ -59,7 +61,7 @@ vi.mock('../lib/db', () => ({
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: 'admin', full_name: 'Test Admin' }, role: 'admin' }),
+  useAuth: () => ({ profile: { ...authState }, role: authState.role }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -72,7 +74,7 @@ vi.mock('react-router-dom', async () => {
 });
 
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn() }),
+  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn(), getKeyFor: () => 'test-idem-key', resetKeyFor: vi.fn() }),
 }));
 
 vi.mock('../lib/activityLogger', () => ({ logActivity: mockLogActivity }));
@@ -92,6 +94,7 @@ vi.mock('../components/customers/CustomerSearchPicker', () => ({
 }));
 
 import OrderDetail from './OrderDetail';
+import { SalesRepDialog } from '../components/orders/SaleRep';
 import { checkMutationResult } from '../lib/db';
 
 // A query whose answer depends on what was asked (an insert, a delete or a read), decided when it is awaited.
@@ -469,7 +472,7 @@ describe('OrderDetail', () => {
         if (table === 'orders') return buildChain({ data: { ...saleOrder, ...over.order }, error: null });
         if (table === 'customers') return buildChain({ data: { id: 'cust-1', farm_name: 'Maple Hollow Farms', ...over.customer }, error: null });
         if (table === 'invoices') return buildChain({ data: over.invoices ?? [], error: null });
-        if (table === 'profile_public_view') return buildChain({ data: [{ id: 'rep-9', full_name: 'Test Rep' }], error: null });
+        if (table === 'profile_public_view') return buildChain({ data: [{ id: 'rep-9', full_name: 'Test Rep' }, { id: 'rep-2', full_name: 'Test Rep Two' }], error: null });
         if (table === 'app_settings') return buildChain(over.taxRate === undefined ? { data: { setting_value: '6.25' }, error: null } : over.taxRate as { data: unknown; error: unknown });
         return buildChain({ data: [], error: null });
       });
@@ -481,8 +484,156 @@ describe('OrderDetail', () => {
       const h1 = await screen.findByRole('heading', { level: 1, name: 'ORD-0099' });
       expect(h1).toBeInTheDocument();
       expect(screen.getAllByRole('heading', { name: 'ORD-0099' })).toHaveLength(1);
-      expect(await screen.findByText(/Maple Hollow Farms · PO 4471 · Ordered .* · Sales: Test Rep/)).toBeInTheDocument();
+      expect(await screen.findByText(/Maple Hollow Farms · PO 4471 · Ordered /)).toBeInTheDocument();
+      expect(await repLine('Sales rep: Test Rep')).toBeInTheDocument();
       expect(screen.getByText('Confirmed')).toBeInTheDocument();
+    });
+
+    // Week 4 item 5 screens (design approved 18 Nov), on #2771's set_order_salesman(order, rep, row_version, key).
+    const repLine = (text: string) => screen.findByText((_, el) => el?.tagName === 'SPAN' && el.textContent === text);
+    const draftInvoice = { id: 'inv-8', invoice_number: 'CS-2026-0098', status: 'draft', invoice_type: 'chemical_sale', invoice_date: '2026-03-15', due_date: null, total_amount_cents: 50000, balance_cents: 50000 };
+    async function pickRepTwo() {
+      fireEvent.click(await screen.findByRole('button', { name: 'Change' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Change sales rep' });
+      fireEvent.click(await within(dialog).findByRole('button', { name: /Sales rep/ }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Test Rep Two' }));
+      return dialog;
+    }
+
+    it('an admin changes the rep with the row_version the page loaded; the page reloads and shows the new rep', async () => {
+      const live = { salesman_id: 'rep-9', row_version: 4 };
+      mockSale({ order: live });
+      mockRpc.mockImplementation((name: string) => {
+        if (name !== 'set_order_salesman') return Promise.resolve({ data: null, error: null });
+        Object.assign(live, { salesman_id: 'rep-2', row_version: 5 });
+        return Promise.resolve({ data: { order_id: 'ord-123', salesman_id: 'rep-2', changed: true, row_version: 5 }, error: null });
+      });
+      renderOrderDetail();
+      expect(await repLine('Sales rep: Test Rep')).toBeInTheDocument();
+      const dialog = await pickRepTwo();
+      expect(dialog).toHaveTextContent('Was Test Rep.');
+      expect(dialog).toHaveTextContent('ORD-0099 · Maple Hollow Farms');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Change rep' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_order_salesman', {
+        p_order_id: 'ord-123', p_salesman_id: 'rep-2', p_expected_row_version: 4, p_idempotency_key: expect.any(String),
+      }));
+      expect(await repLine('Sales rep: Test Rep Two')).toBeInTheDocument();
+      expect(mockToast).toHaveBeenCalledWith('success', 'Sales rep changed to Test Rep Two.');
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    });
+
+    it('a stale screen is refused: the dialog says to reload and stays open, the rep is unchanged', async () => {
+      mockSale();
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'set_order_salesman'
+        ? { data: null, error: { message: 'ORDER_REP_STALE: this sale changed since you opened it. Reload it, then change the rep' } }
+        : { data: null, error: null }));
+      renderOrderDetail();
+      expect(await repLine('Sales rep: Test Rep')).toBeInTheDocument();
+      const dialog = await pickRepTwo();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Change rep' }));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('This sale changed since you opened it. Reload it, then change the rep');
+      expect(screen.getByRole('alertdialog', { name: 'Change sales rep' })).toBeInTheDocument();
+      expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('Sales rep'));
+    });
+
+    // Sol screens r1 MED 3: a reply that lands after the route moved to another sale doesn't touch that page.
+    it('a rep change answered after moving to another sale shows nothing on the new one', async () => {
+      mockSale();
+      let answer: (v: unknown) => void = () => {};
+      mockRpc.mockImplementation((name: string) => (name === 'set_order_salesman'
+        ? new Promise((resolve) => { answer = resolve; })
+        : Promise.resolve({ data: null, error: null })));
+      render(
+        <MemoryRouter initialEntries={['/orders/ord-123']}>
+          <Link to="/orders/ord-456">Next sale</Link>
+          <Routes><Route path="/orders/:id" element={<OrderDetail />} /></Routes>
+        </MemoryRouter>,
+      );
+      expect(await repLine('Sales rep: Test Rep')).toBeInTheDocument();
+      const dialog = await pickRepTwo();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Change rep' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_order_salesman', expect.anything()));
+      fireEvent.click(screen.getByRole('link', { name: 'Next sale' }));
+      answer({ data: { order_id: 'ord-123', salesman_id: 'rep-2', changed: true, row_version: 5 }, error: null });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('Sales rep'));
+    });
+
+    // Sol screens r1 MED 4: Save sends the version the pick was made on, not a newer one loaded under the dialog.
+    it('the dialog sends the row_version the pick was made on', async () => {
+      mockSale();
+      mockRpc.mockResolvedValue({ data: null, error: { message: 'ORDER_REP_STALE: this sale changed since you opened it. Reload it, then change the rep' } });
+      const props = { open: true, orderId: 'ord-123', orderLabel: 'ORD-0099', currentId: 'rep-9', currentName: 'Test Rep', hasDrafts: false, onClose: vi.fn(), onSaved: vi.fn() };
+      const { rerender } = render(<SalesRepDialog {...props} rowVersion={7} />);
+      const dialog = await screen.findByRole('alertdialog', { name: 'Change sales rep' });
+      fireEvent.click(await within(dialog).findByRole('button', { name: /Sales rep/ }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Test Rep Two' }));
+      rerender(<SalesRepDialog {...props} rowVersion={8} />);
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Change rep' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_order_salesman', expect.objectContaining({ p_expected_row_version: 7 })));
+    });
+
+    // Sol screens r2 MED 6 / 7: a pick made with no known version stays unversioned; a refresh that changes the
+    // current rep keeps the pick (the database then refuses the stale version).
+    it('a pick with no known version is refused as stale, and a refresh with a new current rep keeps the pick', async () => {
+      mockSale();
+      mockRpc.mockResolvedValue({ data: null, error: { message: 'ORDER_REP_STALE: this sale changed since you opened it. Reload it, then change the rep' } });
+      const props = { open: true, orderId: 'ord-123', orderLabel: 'ORD-0099', currentName: 'Test Rep', hasDrafts: false, onClose: vi.fn(), onSaved: vi.fn() };
+      const { rerender } = render(<SalesRepDialog {...props} currentId="rep-9" rowVersion={null} />);
+      const dialog = await screen.findByRole('alertdialog', { name: 'Change sales rep' });
+      fireEvent.click(await within(dialog).findByRole('button', { name: /Sales rep/ }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Test Rep Two' }));
+      rerender(<SalesRepDialog {...props} currentId={null} rowVersion={8} />);
+      expect(within(screen.getByRole('alertdialog')).getByRole('button', { name: /Sales rep/ })).toHaveTextContent('Test Rep Two');
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Change rep' }));
+      expect(await within(screen.getByRole('alertdialog')).findByRole('alert')).toHaveTextContent(/Reload/);
+      expect(mockRpc).not.toHaveBeenCalledWith('set_order_salesman', expect.anything());
+    });
+
+    it('a sale with an open draft invoice says to void the drafts first and offers no save', async () => {
+      mockSale({ invoices: [draftInvoice] });
+      renderOrderDetail();
+      expect(await repLine('Sales rep: Test Rep')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Change sales rep' });
+      expect(within(dialog).getByRole('alert')).toHaveTextContent("Void this sale's draft invoices first, then change the rep.");
+      expect(within(dialog).getByRole('button', { name: 'Change rep' })).toBeDisabled();
+    });
+
+    it('a billed sale shows its rep read-only (Taha: the rep changes only before billing)', async () => {
+      mockSale({ invoices: [{ ...draftInvoice, id: 'inv-9', status: 'posted' }] });
+      renderOrderDetail();
+      expect(await repLine('Sales rep: Test Rep')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Change' })).not.toBeInTheDocument();
+    });
+
+    it('a sale with no rep shows "No sales rep" and an admin can set one', async () => {
+      mockSale({ order: { salesman_id: null } });
+      renderOrderDetail();
+      expect(await screen.findByText('No sales rep')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Set rep' })).toBeInTheDocument();
+    });
+
+    it('a cancelled sale shows its rep with no Change', async () => {
+      mockSale({ order: { status: 'cancelled' } });
+      renderOrderDetail();
+      expect(await repLine('Sales rep: Test Rep')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Change' })).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ['sales_rep', 'rep-9', 'Sales rep: You'],
+      ['office', 'office-1', 'Sales rep: Test Rep'],
+    ])('a %s sees the rep read-only (set_order_salesman is admin-only)', async (role, id, text) => {
+      Object.assign(authState, { role, id, full_name: 'Someone' });
+      try {
+        mockSale();
+        renderOrderDetail();
+        expect(await repLine(text)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Change' })).not.toBeInTheDocument();
+      } finally {
+        Object.assign(authState, { role: 'admin', id: 'user-1', full_name: 'Test Admin' });
+      }
     });
 
     it('Print opens a menu with the order summary and pick list', async () => {

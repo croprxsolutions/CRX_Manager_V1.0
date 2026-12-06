@@ -1,8 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Activity, CheckCircle2, XCircle, Edit, MessageCircle, UserPlus, Plus, Trash } from 'lucide-react';
 import { supabase } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 import { useRealtimeActivity } from '../../hooks/useRealtimeSubscription';
+import { LoadFailedState } from '../ui/EmptyState';
+import { toSentryError } from '../../lib/sentryError';
 
 interface ActivityEntry {
   id: string;
@@ -21,74 +23,112 @@ interface ActivityFeedProps {
   limit?: number;
 }
 
+// Pure display helpers, kept outside the component so it stays under the function-size limit.
+function getActionIcon(actionType: string) {
+  switch (actionType) {
+    case 'created':
+      return <Plus className="w-4 h-4 text-blue-500" />;
+    case 'completed':
+      return <CheckCircle2 className="w-4 h-4 text-green-500" />;
+    case 'reopened':
+      return <XCircle className="w-4 h-4 text-amber-500" />;
+    case 'updated':
+      return <Edit className="w-4 h-4 text-gray-500" />;
+    case 'commented':
+      return <MessageCircle className="w-4 h-4 text-purple-500" />;
+    case 'assigned':
+      return <UserPlus className="w-4 h-4 text-cyan-500" />;
+    case 'deleted':
+      return <Trash className="w-4 h-4 text-red-500" />;
+    default:
+      return <Activity className="w-4 h-4 text-gray-400" />;
+  }
+}
+
+function formatTime(timestamp: string) {
+  const date = new Date(timestamp);
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  const diffMins = Math.floor(diffMs / 60000);
+  const diffHours = Math.floor(diffMs / 3600000);
+  const diffDays = Math.floor(diffMs / 86400000);
+
+  if (diffMins < 1) return 'just now';
+  if (diffMins < 60) return `${diffMins}m ago`;
+  if (diffHours < 24) return `${diffHours}h ago`;
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return date.toLocaleDateString();
+}
+
 export default function ActivityFeed({ noteId, limit = 20 }: ActivityFeedProps) {
   const [activities, setActivities] = useState<ActivityEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  // #2715: a failed read shows a retry, not "No activity yet".
+  const [loadFailed, setLoadFailed] = useState(false);
+  const requestSeq = useRef(0);
 
   const fetchActivities = useCallback(async () => {
-    let query = supabase
-      .from('note_activity_log')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(limit);
+    const seq = ++requestSeq.current;
+    const isCurrent = () => seq === requestSeq.current;
+    try {
+      let query = supabase
+        .from('note_activity_log')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(limit);
 
-    if (noteId) {
-      query = query.eq('note_id', noteId);
-    }
+      if (noteId) {
+        query = query.eq('note_id', noteId);
+      }
 
-    const { data, error } = await query;
-    if (error) {
-      Sentry.captureException(new Error(`Failed to load activity feed: ${error.message}`));
+      const { data, error } = await query;
+      if (!isCurrent()) return;
+      if (error) {
+        Sentry.captureException(new Error(`Failed to load activity feed: ${error.message}`));
+        setLoadFailed(true);
+        setLoading(false);
+        return;
+      }
+      const rows = (data || []) as ActivityEntry[];
+
+      // PR-07 follow-up: resolve actor names via profile_public_view (safe columns
+      // only) so the activity feed keeps showing names after profiles_select
+      // tightens to admin-or-self.
+      const userIds = [...new Set(rows.map((r) => r.user_id).filter(Boolean))];
+      const userMap: Record<string, { full_name: string }> = {};
+      if (userIds.length > 0) {
+        const { data: profiles } = await supabase
+          .from('profile_public_view')
+          .select('id, full_name')
+          .in('id', userIds);
+        (profiles || []).forEach((p: { id: string | null; full_name: string | null }) => {
+          if (p.id) userMap[p.id] = { full_name: p.full_name ?? '' };
+        });
+      }
+      if (!isCurrent()) return;
+
+      setActivities(rows.map((r) => ({ ...r, user: userMap[r.user_id] })));
+      setLoadFailed(false);
       setLoading(false);
-      return;
+    } catch (err: unknown) {
+      // A thrown read used to leave the loading skeleton up for good.
+      if (!isCurrent()) return;
+      Sentry.captureException(toSentryError(err), { extra: { context: 'ActivityFeed.fetchActivities' } });
+      setLoadFailed(true);
+      setLoading(false);
     }
-    const rows = (data || []) as ActivityEntry[];
-
-    // PR-07 follow-up: resolve actor names via profile_public_view (safe columns
-    // only) so the activity feed keeps showing names after profiles_select
-    // tightens to admin-or-self.
-    const userIds = [...new Set(rows.map((r) => r.user_id).filter(Boolean))];
-    const userMap: Record<string, { full_name: string }> = {};
-    if (userIds.length > 0) {
-      const { data: profiles } = await supabase
-        .from('profile_public_view')
-        .select('id, full_name')
-        .in('id', userIds);
-      (profiles || []).forEach((p: { id: string | null; full_name: string | null }) => {
-        if (p.id) userMap[p.id] = { full_name: p.full_name ?? '' };
-      });
-    }
-
-    setActivities(rows.map((r) => ({ ...r, user: userMap[r.user_id] })));
-    setLoading(false);
   }, [noteId, limit]);
+
+  const retry = () => {
+    setLoading(true);
+    void fetchActivities();
+  };
 
   useEffect(() => {
     fetchActivities();
   }, [fetchActivities]);
 
   useRealtimeActivity(noteId, fetchActivities);
-
-  const getActionIcon = (actionType: string) => {
-    switch (actionType) {
-      case 'created':
-        return <Plus className="w-4 h-4 text-blue-500" />;
-      case 'completed':
-        return <CheckCircle2 className="w-4 h-4 text-green-500" />;
-      case 'reopened':
-        return <XCircle className="w-4 h-4 text-amber-500" />;
-      case 'updated':
-        return <Edit className="w-4 h-4 text-gray-500" />;
-      case 'commented':
-        return <MessageCircle className="w-4 h-4 text-purple-500" />;
-      case 'assigned':
-        return <UserPlus className="w-4 h-4 text-cyan-500" />;
-      case 'deleted':
-        return <Trash className="w-4 h-4 text-red-500" />;
-      default:
-        return <Activity className="w-4 h-4 text-gray-400" />;
-    }
-  };
 
   const getActionText = (activity: ActivityEntry) => {
     const userName = activity.user?.full_name || 'Someone';
@@ -174,21 +214,6 @@ export default function ActivityFeed({ noteId, limit = 20 }: ActivityFeedProps) 
     }
   };
 
-  const formatTime = (timestamp: string) => {
-    const date = new Date(timestamp);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMs / 3600000);
-    const diffDays = Math.floor(diffMs / 86400000);
-
-    if (diffMins < 1) return 'just now';
-    if (diffMins < 60) return `${diffMins}m ago`;
-    if (diffHours < 24) return `${diffHours}h ago`;
-    if (diffDays < 7) return `${diffDays}d ago`;
-    return date.toLocaleDateString();
-  };
-
   if (loading) {
     return (
       <div className="p-6 space-y-3">
@@ -212,7 +237,9 @@ export default function ActivityFeed({ noteId, limit = 20 }: ActivityFeedProps) 
         <h3 className="font-semibold text-nav-dark">Activity</h3>
       </div>
 
-      {activities.length === 0 ? (
+      {loadFailed ? (
+        <LoadFailedState title="Activity could not be loaded" onRetry={retry} />
+      ) : activities.length === 0 ? (
         <div className="text-center py-8">
           <Activity className="w-12 h-12 text-gray-300 mx-auto mb-2" />
           <p className="text-sm text-secondary">No activity yet</p>

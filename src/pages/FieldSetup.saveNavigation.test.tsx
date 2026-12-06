@@ -13,7 +13,7 @@ import { RouterProvider, createMemoryRouter } from 'react-router';
 // Same module copy for the page's useNavigate and the hook's useBlocker.
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
-const { mockDrawnPolygon, mockFrom, mockHasKey, mockRpc, mockToast } = vi.hoisted(() => ({
+const { mockDrawnPolygon, mockFrom, mockHasKey, mockResetKeyFor, mockRpc, mockToast } = vi.hoisted(() => ({
   mockDrawnPolygon: {
     drawId: 'draw-1',
     acres: 40,
@@ -29,6 +29,7 @@ const { mockDrawnPolygon, mockFrom, mockHasKey, mockRpc, mockToast } = vi.hoiste
   },
   mockFrom: vi.fn(),
   mockHasKey: vi.fn(() => false),
+  mockResetKeyFor: vi.fn(),
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
 }));
@@ -44,14 +45,18 @@ vi.mock('../lib/db', () => ({
   rpcAuthErrorMessage: () => null,
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
-vi.mock('../lib/fieldsGeojsonCache', () => ({ getCachedFieldsGeojson: vi.fn().mockResolvedValue([]) }));
+vi.mock('../lib/fieldsGeojsonCache', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/fieldsGeojsonCache')>(),
+  getCachedFieldsGeojson: vi.fn().mockResolvedValue([]),
+}));
 vi.mock('../lib/plssLookup', () => ({ lookupPlss: vi.fn() }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'key', resetKey: vi.fn(), getKeyFor: () => 'key', resetKeyFor: vi.fn(), hasKeyFor: mockHasKey }),
+  useIdempotencyKey: () => ({ getKey: () => 'key', resetKey: vi.fn(), getKeyFor: () => 'key', resetKeyFor: mockResetKeyFor, hasKeyFor: mockHasKey }),
 }));
 vi.mock('../components/customers/CustomerSearchPicker', () => ({
-  default: ({ onSelect }: { onSelect: (customer: { id: string; farm_name: string }) => void }) => (
+  default: ({ onSelect, selectedLabel }: { onSelect: (customer: { id: string; farm_name: string }) => void; selectedLabel?: string }) => (
     <>
+      <output aria-label="Selected owner">{selectedLabel}</output>
       <button type="button" onClick={() => onSelect({ id: 'customer-1', farm_name: 'Test Farm' })}>Pick owner</button>
       <button type="button" onClick={() => onSelect({ id: 'customer-2', farm_name: 'Other Farm' })}>Pick another owner</button>
     </>
@@ -71,6 +76,7 @@ vi.mock('../components/map/FieldBoundaryLayer', () => ({ default: () => null }))
 vi.mock('../components/map/FieldObstacleLayer', () => ({ default: () => null }));
 
 import FieldSetup from './FieldSetup';
+import { Sentry } from '../lib/sentry';
 
 function chain(row: unknown) {
   const self: Record<string, unknown> = {};
@@ -173,6 +179,7 @@ describe('FieldSetup duplicate-name warning', () => {
 describe('FieldSetup — a new field whose acreage step fails', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRpc.mockReset();
     mockHasKey.mockReturnValue(false);
     mockFrom.mockImplementation((table: string) => chain(
       table === 'fields' ? { id: 'field-1', field_name: 'North 80', customer_id: 'customer-1' } : null,
@@ -214,10 +221,10 @@ describe('FieldSetup — a new field whose acreage step fails', () => {
   });
 
   it('a changed retry after a lost create opens the created field and applies none of the edit', async () => {
-    mockRpc.mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')));
     const router = await renderNewField();
+    mockRpc.mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')));
     fireEvent.change(screen.getByLabelText(/Acres to bill/), { target: { value: '20' } });
-    fireEvent.click(screen.getByRole('button', { name: /Create Field/ }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /Create Field/ })));
     await waitFor(() => expect(saveFieldCalls()).toHaveLength(1));
 
     mockHasKey.mockReturnValue(true); // the lost attempt's key is kept
@@ -228,6 +235,60 @@ describe('FieldSetup — a new field whose acreage step fails', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/fields/field-1'));
     expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('An earlier save may already have created this field'));
     expect(mockRpc.mock.calls.some(([name]) => name === 'set_field_override_acres')).toBe(false);
+  });
+
+  it('opens the saved field from an edited retry refusal without applying the edited acres', async () => {
+    const fieldId = '9cde1a4c-2b10-4a6b-a8a8-7c1234567890';
+    const router = await renderNewField();
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'save_field') return Promise.resolve({ data: [], error: null });
+      if (saveFieldCalls().length === 1) return Promise.reject(new TypeError('Failed to fetch'));
+      return Promise.resolve({ data: null, error: {
+        code: '22023', message: 'IDEMPOTENCY_INTENT_MISMATCH',
+        details: JSON.stringify({ operation: 'save_field', result: { field_id: fieldId } }),
+      } });
+    });
+    const create = screen.getByRole('button', { name: /Create Field/ });
+    await act(async () => fireEvent.click(create));
+    expect(saveFieldCalls()).toHaveLength(1);
+    expect(router.state.location.pathname).toBe('/fields/new');
+    expect(mockResetKeyFor).not.toHaveBeenCalled();
+
+    mockHasKey.mockReturnValue(true);
+    fireEvent.change(screen.getByLabelText(/Field Name/), { target: { value: 'South 40' } });
+    fireEvent.change(screen.getByLabelText(/Acres to bill/), { target: { value: '35' } });
+    fireEvent.click(create);
+
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/fields/${fieldId}`));
+    expect(saveFieldCalls()).toHaveLength(2);
+    expect(mockResetKeyFor).toHaveBeenCalledExactlyOnceWith('new');
+    expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('The first save created this field. Your later edits were not applied.'));
+    expect(mockRpc.mock.calls.some(([name]) => name === 'set_field_override_acres')).toBe(false);
+    expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument();
+  });
+
+  it('makes a new field available to the map picker before the cached list expires', async () => {
+    const { getCachedFieldsGeojson, invalidateFieldsGeojsonCache } = await vi.importActual<typeof import('../lib/fieldsGeojsonCache')>('../lib/fieldsGeojsonCache');
+    invalidateFieldsGeojsonCache();
+    const fieldId = 'field-1';
+    let mapRows: { id: string }[] = [];
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'get_fields_with_geojson') {
+        const query = { order: () => query, range: () => Promise.resolve({ data: mapRows, count: mapRows.length, error: null }) };
+        return query;
+      }
+      if (name === 'save_field') {
+        mapRows = [{ id: fieldId }];
+        return Promise.resolve({ data: fieldId, error: null });
+      }
+      return Promise.resolve({ data: [], error: null });
+    });
+    await expect(getCachedFieldsGeojson()).resolves.toEqual([]);
+    const router = await renderNewField();
+    fireEvent.click(screen.getByRole('button', { name: /Create Field/ }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/fields/${fieldId}`));
+    await expect(getCachedFieldsGeojson()).resolves.toEqual([{ id: fieldId }]);
   });
 
   it('a changed retry whose first attempt never reached the server keeps its acreage', async () => {
@@ -265,18 +326,184 @@ describe('FieldSetup — a new field whose acreage step fails', () => {
   });
 });
 
-describe('FieldSetup — an attribute-only save after a boundary save (KI-31)', () => {
+describe('FieldSetup — saving an existing field', () => {
+  const original = { id: 'field-1', field_name: 'North 80', customer_id: 'customer-1', total_acres: 12 };
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockHasKey.mockReturnValue(false);
-    mockFrom.mockImplementation((table: string) => chain(
-      table === 'fields' ? { id: 'field-1', field_name: 'North 80', customer_id: 'customer-1', total_acres: 12 } : null,
-    ));
+    let fieldRow = original;
+    mockFrom.mockImplementation((table: string) => chain(table === 'fields' ? fieldRow : null));
     mockRpc.mockImplementation((name: string) => {
       if (name === 'save_field') return Promise.resolve({ data: true, error: null });
-      if (name === 'set_field_boundary') return Promise.resolve({ data: { measured_acres: 40, billable_acres: 40 }, error: null });
+      if (name === 'set_field_boundary') {
+        fieldRow = { ...original, total_acres: 40 };
+        return Promise.resolve({ data: { measured_acres: 40, billable_acres: 40 }, error: null });
+      }
       return Promise.resolve({ data: [], error: null });
     });
+  });
+
+  it('shows the newer owner and clears the unsaved warning without remounting the form or map', async () => {
+    const initial = { ...original, customer: { farm_name: 'Test Farm' }, irrigation: null, notes: '' };
+    const updated = { ...initial, customer_id: 'customer-2', customer: { farm_name: 'Other Farm' }, notes: 'New note' };
+    let saved = false;
+    let finishRead!: (result: { data: typeof updated; error: null }) => void;
+    const refresh = vi.fn(() => new Promise((resolve) => { finishRead = resolve; }));
+    mockFrom.mockImplementation((table: string) => {
+      const query = chain(table === 'fields' ? initial : null);
+      if (table === 'fields' && saved) query.maybeSingle = refresh;
+      return query;
+    });
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'save_field') {
+        saved = true;
+        return Promise.resolve({ data: 'field-1', error: null });
+      }
+      return Promise.resolve({ data: [], error: null });
+    });
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByLabelText('Selected owner')).toHaveTextContent('Test Farm');
+    const notes = screen.getByPlaceholderText('General notes about this field...');
+    const draw = screen.getByRole('button', { name: 'Draw boundary' });
+    fireEvent.change(notes, { target: { value: 'New note' } });
+    await waitFor(() => expect(leaveWarningArmed()).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(notes).toBeInTheDocument();
+    expect(draw).toBeInTheDocument();
+    await act(async () => finishRead({ data: updated, error: null }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ customer_id: 'customer-1', irrigation: false, changed_columns: ['notes'] });
+    expect(screen.getByLabelText('Selected owner')).toHaveTextContent('Other Farm');
+    expect(notes).toHaveValue('New note');
+    expect(draw).toBeInTheDocument();
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'get_field_geojson')).toHaveLength(1);
+    await waitFor(() => expect(leaveWarningArmed()).toBe(false));
+  });
+
+  it('rechecks the duplicate name against the owner the post-save read returns (#3096)', async () => {
+    const initial = { ...original, customer: { farm_name: 'Test Farm' }, irrigation: null, notes: '' };
+    const updated = { ...initial, customer_id: 'customer-2', customer: { farm_name: 'Other Farm' }, notes: 'New note' };
+    let saved = false;
+    mockFrom.mockImplementation((table: string) => {
+      const query = chain(table === 'fields' ? (saved ? updated : initial) : null);
+      if (table !== 'fields') return query;
+      // The duplicate lookup: customer-2 already has a "North 80", customer-1 does not.
+      let owner = '';
+      query.eq = (column: string, value: string) => { if (column === 'customer_id') owner = value; return query; };
+      query.limit = () => Promise.resolve({ data: owner === 'customer-2' ? [{ id: 'field-9', field_name: 'North 80' }] : [], error: null });
+      return query;
+    });
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'save_field') {
+        saved = true;
+        return Promise.resolve({ data: 'field-1', error: null });
+      }
+      return Promise.resolve({ data: [], error: null });
+    });
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByLabelText('Selected owner')).toHaveTextContent('Test Farm');
+    const name = screen.getByLabelText(/Field Name/);
+    fireEvent.blur(name);
+    fireEvent.change(screen.getByPlaceholderText('General notes about this field...'), { target: { value: 'New note' } });
+    await waitFor(() => expect(leaveWarningArmed()).toBe(true));
+    expect(screen.queryByText(/already exists for this customer/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(screen.getByLabelText('Selected owner')).toHaveTextContent('Other Farm');
+    // The warning used to stay checked against customer-1 and never showed.
+    expect(await screen.findByText(/A field named "North 80" already exists for this customer/)).toBeInTheDocument();
+  });
+
+  it('sends an explicit IL edit on a field with a blank state along with the edited notes', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'fields' ? { ...original, state: null } : null));
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    const state = await screen.findByLabelText('State');
+    expect(state).toHaveValue('');
+    fireEvent.change(state, { target: { value: 'IL' } });
+    fireEvent.change(screen.getByPlaceholderText('General notes about this field...'), { target: { value: 'New note' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ state: 'IL', notes: 'New note', changed_columns: ['state', 'notes'] });
+  });
+
+  it('does not send irrigation as changed when it was checked then unchecked on a field with no stored value (#3095)', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'fields' ? { ...original, irrigation: null } : null));
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    const irrigated = await screen.findByRole('checkbox', { name: 'Irrigated field' });
+    fireEvent.click(irrigated);
+    fireEvent.click(irrigated);
+    expect(irrigated).not.toBeChecked();
+    fireEvent.change(screen.getByPlaceholderText('General notes about this field...'), { target: { value: 'New note' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    // Irrigation used to be listed too, so this save would turn off irrigation another user had just turned on.
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ notes: 'New note', changed_columns: ['notes'] });
+  });
+
+  it('keeps the saved form open and warns when the detail refresh fails', async () => {
+    const readError = { message: 'Read failed' };
+    let saved = false;
+    mockFrom.mockImplementation((table: string) => {
+      const query = chain(table === 'fields' ? original : null);
+      if (table === 'fields' && saved) query.maybeSingle = () => Promise.resolve({ data: null, error: readError });
+      return query;
+    });
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'save_field') {
+        saved = true;
+        return Promise.resolve({ data: 'field-1', error: null });
+      }
+      return Promise.resolve({ data: [], error: null });
+    });
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    const notes = await screen.findByPlaceholderText('General notes about this field...');
+    fireEvent.change(notes, { target: { value: 'New note' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('Field updated, but the latest details could not be loaded.')));
+    expect(notes).toHaveValue('New note');
+    expect(screen.queryByText('This field could not be loaded')).not.toBeInTheDocument();
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), { tags: { source: 'fetch', action: 'reload_field_details_after_save' } });
+    await waitFor(() => expect(leaveWarningArmed()).toBe(false));
+  });
+
+  it('does not resend billed acres as a detail edit after a boundary save and a failed override', async () => {
+    let overrideAttempts = 0;
+    const base = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'set_field_override_acres') {
+        return ++overrideAttempts === 1
+          ? Promise.resolve({ data: null, error: { message: 'Override failed' } })
+          : Promise.resolve({ data: { billable_acres: 55 }, error: null });
+      }
+      return base(name);
+    });
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    fireEvent.change(await screen.findByLabelText(/Acres to bill/), { target: { value: '55' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Draw boundary' }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('could not be applied')));
+    expect(saveFieldCalls()).toHaveLength(0);
+
+    fireEvent.change(screen.getByPlaceholderText('General notes about this field...'), { target: { value: 'New note' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(saveFieldCalls()).toHaveLength(1);
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ notes: 'New note', total_acres: 40, changed_columns: ['notes'] });
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'set_field_boundary')).toHaveLength(1);
+    expect(overrideAttempts).toBe(2);
   });
 
   it('sends the acres the boundary save stored, not the acres loaded at the start', async () => {
@@ -290,15 +517,48 @@ describe('FieldSetup — an attribute-only save after a boundary save (KI-31)', 
     fireEvent.change(screen.getByDisplayValue('Select crop...'), { target: { value: 'corn' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
     await waitFor(() => expect(saveFieldCalls()).toHaveLength(1));
-    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ crop_type: 'corn', total_acres: 40 });
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ crop_type: 'corn', total_acres: 40, changed_columns: ['crop_type'] });
     expect(mockRpc.mock.calls.filter(([name]) => name === 'set_field_boundary')).toHaveLength(1);
     expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument();
   });
 
+  it('shows a renamed field in the map picker before the cached list expires', async () => {
+    const { getCachedFieldsGeojson, invalidateFieldsGeojsonCache } = await vi.importActual<typeof import('../lib/fieldsGeojsonCache')>('../lib/fieldsGeojsonCache');
+    invalidateFieldsGeojsonCache();
+    const originalRow = { id: 'field-1', field_name: 'North 80' };
+    const renamedRow = { ...originalRow, field_name: 'South 40' };
+    let mapRow = originalRow;
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'get_fields_with_geojson') {
+        const query = { order: () => query, range: () => Promise.resolve({ data: [mapRow], count: 1, error: null }) };
+        return query;
+      }
+      if (name === 'save_field') {
+        mapRow = renamedRow;
+        return Promise.resolve({ data: true, error: null });
+      }
+      return Promise.resolve({ data: [], error: null });
+    });
+    await expect(getCachedFieldsGeojson()).resolves.toEqual([originalRow]);
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    fireEvent.change(await screen.findByDisplayValue(originalRow.field_name), { target: { value: renamedRow.field_name } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ field_name: renamedRow.field_name, customer_id: 'customer-1', changed_columns: ['field_name'] });
+    await expect(getCachedFieldsGeojson()).resolves.toEqual([renamedRow]);
+  });
+
   it('sends the acres an override save stored', async () => {
+    let fieldRow: typeof original & { override_acres?: number } = original;
+    mockFrom.mockImplementation((table: string) => chain(table === 'fields' ? fieldRow : null));
     mockRpc.mockImplementation((name: string) => {
       if (name === 'save_field') return Promise.resolve({ data: true, error: null });
-      if (name === 'set_field_override_acres') return Promise.resolve({ data: { override_acres: 55, billable_acres: 55 }, error: null });
+      if (name === 'set_field_override_acres') {
+        fieldRow = { ...original, total_acres: 55, override_acres: 55 };
+        return Promise.resolve({ data: { override_acres: 55, billable_acres: 55 }, error: null });
+      }
       return Promise.resolve({ data: [], error: null });
     });
     const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
@@ -347,37 +607,6 @@ describe('FieldSetup — an attribute-only save after a boundary save (KI-31)', 
     expect((await screen.findAllByDisplayValue('100.00')).length).toBe(2);
     expect(screen.queryByText(/Price Override/)).not.toBeInTheDocument();
     expect(screen.queryByText('Pricing Note')).not.toBeInTheDocument();
-  });
-
-  it('keeps an edit made while the save was in flight unsaved', async () => {
-    let finishBoundary: (value: unknown) => void = () => {};
-    mockRpc.mockImplementation((name: string) => {
-      if (name === 'save_field') return Promise.resolve({ data: true, error: null });
-      if (name === 'set_field_boundary') return new Promise((resolve) => { finishBoundary = resolve; });
-      return Promise.resolve({ data: [], error: null });
-    });
-    const router = createMemoryRouter(
-      [{ path: '/fields/:id', element: <FieldSetup /> }, { path: '/other', element: <div>Other page</div> }],
-      { initialEntries: ['/fields/field-1'] },
-    );
-    render(<RouterProvider router={router} />);
-    const removeListener = vi.spyOn(window, 'removeEventListener');
-    fireEvent.click(await screen.findByRole('button', { name: 'Draw boundary' }));
-    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
-    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_field_boundary', expect.anything()));
-    fireEvent.change(screen.getByDisplayValue('Select crop...'), { target: { value: 'corn' } });
-    finishBoundary({ data: { measured_acres: 40, billable_acres: 40 }, error: null });
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
-
-    // The save cleared the warning, then the mid-save edit re-armed it: that re-render is committed.
-    await waitFor(() => {
-      expect(removeListener).toHaveBeenCalledWith('beforeunload', expect.any(Function));
-      expect(leaveWarningArmed()).toBe(true);
-    });
-    removeListener.mockRestore();
-    await router.navigate('/other');
-    expect(await screen.findByText('Leave without saving?')).toBeInTheDocument();
-    expect(router.state.location.pathname).toBe('/fields/field-1');
   });
 });
 

@@ -39,7 +39,12 @@ export function codexReviewedHead(view) {
 // later" so nothing disappears (start times and workflow names cannot prove which attempt won; the
 // merge gates decide). A cancel newer than every pass, or with no start time, counts as bad.
 export function checkCounts(rollup = []) {
+  const { badChecks, ...counts } = classifyChecks(rollup);
+  return counts;
+}
+function classifyChecks(rollup = []) {
   const bad = [];
+  const badChecks = [];
   const cancelledPassed = [];
   let pending = 0;
   const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
@@ -50,11 +55,11 @@ export function checkCounts(rollup = []) {
     if (c.status === "COMPLETED" && c.conclusion === "CANCELLED" && passedLater(c)) { cancelledPassed.push(name); continue; }
     if (c.__typename === "StatusContext") {
       if (c.state === "PENDING" || c.state === "EXPECTED") pending++;
-      else if (c.state !== "SUCCESS") bad.push(name);
+      else if (c.state !== "SUCCESS") { bad.push(name); badChecks.push(c); }
     } else if (c.status !== "COMPLETED") pending++;
-    else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion)) bad.push(name);
+    else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion)) { bad.push(name); badChecks.push(c); }
   }
-  return { total: rollup.length, pending, bad, cancelledPassed };
+  return { total: rollup.length, pending, bad, badChecks, cancelledPassed };
 }
 
 // A cancel newer than a pass of the same check still counts bad above (GitHub reads the newest run), but it
@@ -136,6 +141,18 @@ export function solListLine(sol) {
   return String(sol).replace(/^NO SOL NEEDED: /, "SOL LIST: no: ").replace(/^SOL NEEDED: /, "SOL LIST: yes: ");
 }
 
+// A link per bad check, so nobody chains `gh pr checks` → `gh run view` by hand (2026-12-06 usage
+// review: ~140 sessions did). Links only, never log text: a CI log can carry private data or
+// instructions into the transcript (Sol, 2026-12-06). Same bad set as checkCounts.
+export function badCheckLinks(rollup = []) {
+  const links = new Set();
+  for (const c of classifyChecks(rollup).badChecks) {
+    const url = c.detailsUrl || c.targetUrl;
+    if (url) links.add(`\n    - ${c.name || c.context || "?"}: ${url}`);
+  }
+  return links.size ? `  bad check links:${[...links].join("")}` : null;
+}
+
 export function formatBlock(n, view, threadsNode, sol, teammates) {
   const { total, pending, bad, cancelledPassed } = checkCounts(view.statusCheckRollup);
   const threads = openThreads(threadsNode);
@@ -148,6 +165,7 @@ export function formatBlock(n, view, threadsNode, sol, teammates) {
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`
       + (cancelledPassed.length ? `; ${cancelledPassed.length} cancelled, passed later (${cancelledPassed.join("; ")})` : ""),
     ...[rerunLine(view.statusCheckRollup)].filter(Boolean),
+    ...[badCheckLinks(view.statusCheckRollup)].filter(Boolean),
     mainCiLine(n, view.statusCheckRollup),
     `  codex App on head: ${codexReviewedHead(view) ? "yes" : "NO"}`,
     `  open threads: ${threads.length}${threads.map((t) => `\n    - ${t}`).join("")}`,

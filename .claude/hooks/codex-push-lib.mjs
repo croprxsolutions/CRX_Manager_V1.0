@@ -492,6 +492,20 @@ export function pushContextIsAmbiguous(cmd) {
     /(?:\$env:|\benv\s+|\bset\s+|^|[;&|\r\n][^\S\r\n]*)(?:GIT_DIR|GIT_WORK_TREE)\s*=/i.test(text);
 }
 
+// The ready-to-paste form for the one shape agents keep sending (2026-12-06 usage
+// review: ~150 refusals in two weeks, many retried unchanged): `cd <dir> && git push …`
+// and nothing else. `;` is left out on purpose: after a failed `cd` the shell runs the
+// push in the original folder, so the two are not the same command (Sol, 2026-12-06).
+// Anything with quotes inside, variables, or more commands gets no hint, and neither
+// does a relative folder: `CDPATH` can send `cd project` somewhere `git -C project`
+// would not go (Terra, 2026-12-06), so only an absolute path is offered.
+export function pushRewriteHint(cmd) {
+  const m = String(cmd || "").match(/^\s*cd\s+("[^"$`\\]*"|'[^']*'|[^\s;&|$`"'\\()<>]+)\s*&&\s*git\s+push((?:\s+[^\s;&|$`"'\\()<>]+)*)\s*$/);
+  // A `.`/`..` step is resolved logically by cd but through symlinks by git (Terra round 3).
+  if (!m || !/^["']?(?:[A-Za-z]:[\\/]|\/)/.test(m[1]) || /(?:^|[\\/])\.{1,2}(?:[\\/]|["']?$)/.test(m[1])) return "";
+  return ` Ready to use: git -C ${m[1]} push${m[2]}`;
+}
+
 export function reviewProofPathMentioned(value) {
   const text = String(value || "").replace(/\\/g, "/");
   // Match both full paths and bare basenames. The latter matters when a shell

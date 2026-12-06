@@ -1193,6 +1193,14 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expectEstimate('$227.93');
 
     openLocations();
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } });
+    expectEstimate('$0.00');
+
+    openLocations();
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '80' } });
+    expectEstimate('$227.93');
+
+    openLocations();
     fireEvent.click(screen.getByRole('button', { name: /Change Locations/i }));
     fireEvent.click(await screen.findByTestId('mock-select-two-fields'));
     expectEstimate('$170.95'); // Selecting the fields sets their default acreages to 40 + 20.

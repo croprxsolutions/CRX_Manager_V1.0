@@ -251,10 +251,12 @@ const METRIC_DRY_OZ = new Map([
 
 function estimateMetricLine(line: ChemicalLine, appliedAcres: ExactDecimal | null): number | null {
   const rate = line.rate_per_acre ?? 0;
-  if (line.product_form !== 'dry' || !line.product_id || rate <= 0 || !appliedAcres || appliedAcres.coefficient <= 0n) return null;
+  if (line.product_form !== 'dry' || !line.product_id || rate <= 0) return null;
   const rateUnit = line.rate_unit.replace(/^ +| +$/g, '').toLowerCase();
   const soldUnit = (line.unit || line.rate_unit).replace(/^ +| +$/g, '').toLowerCase();
   if (rateUnit === soldUnit || (!METRIC_DRY_OZ.has(rateUnit) && !METRIC_DRY_OZ.has(soldUnit))) return null;
+  // No applied acres means nothing is billed yet; never leave the previous acreage's estimate showing.
+  if (!appliedAcres || appliedAcres.coefficient <= 0n) return 0;
 
   const rateFactor = METRIC_DRY_OZ.get(rateUnit) ?? fieldAppPricedQuantity(1, rateUnit, 'oz', 'dry');
   const soldFactor = METRIC_DRY_OZ.get(soldUnit) ?? fieldAppPricedQuantity(1, soldUnit, 'oz', 'dry');

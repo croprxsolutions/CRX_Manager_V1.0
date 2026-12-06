@@ -114,7 +114,7 @@ export default function MixerLoadView({ load, products, warehouses, saving, onBa
         <section aria-labelledby="correct-heading" className="space-y-4">
           <h2 id="correct-heading" className="font-heading text-xl font-bold">Correct this load</h2>
           <p className="text-sm text-gray-600">Fix what really went in. Set a product to 0 if it was never added. Stock is put back or taken to match.</p>
-          <MixerInputRows rows={rows} onChange={setRows} products={products} warehouses={warehouses} jobLabel={jobLabel} disabled={saving} />
+          <MixerInputRows rows={rows} onChange={setRows} products={products} warehouses={warehouses} jobLabel={jobLabel} disabled={saving} allowAdd={false} />
           <label className="block text-sm font-medium text-secondary">
             Reason for the correction
             <textarea value={reason} onChange={(e) => setReason(e.target.value)} disabled={saving} rows={2}

@@ -119,12 +119,14 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
   const rows: DraftInput[] = [];
   const noPlan: string[] = [];
   for (const job of jobs) {
-    const lines = recipe.filter((line) => line.job_id === job.job_id);
-    const fromLast = lines.length === 0 && job.rig_last_load
+    // The last confirmed mix wins over the original plan, so a substitute the crew switched to carries on (Sol r2
+    // HIGH 6); the plan is only for a job's first load.
+    const fromLast = job.rig_last_load
       ? draftFromInputs(currentInputs(job.rig_last_load), warehouses, [job.job_id], job.acres_left)
       : [];
-    if (lines.length > 0) rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
-    else if (fromLast.length > 0) rows.push(...fromLast);
+    const lines = recipe.filter((line) => line.job_id === job.job_id);
+    if (fromLast.length > 0) rows.push(...fromLast);
+    else if (lines.length > 0) rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
     else noPlan.push(job.job_number);
   }
   return { rows, noPlan };

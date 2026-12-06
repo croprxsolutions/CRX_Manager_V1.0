@@ -192,6 +192,7 @@ export default function MixerTablet() {
           key={view.loadId}
           loadId={view.loadId}
           jobs={view.jobs}
+          allJobs={jobs}
           initialRows={view.rows}
           proposalNote={view.note}
           acres={view.acres}

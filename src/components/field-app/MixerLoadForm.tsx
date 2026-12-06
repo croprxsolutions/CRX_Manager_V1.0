@@ -13,6 +13,8 @@ import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob } from
 interface MixerLoadFormProps {
   loadId: string;
   jobs: MixableJob[];
+  /** Every open job, to find the carry-over on whichever rig is picked. */
+  allJobs: MixableJob[];
   initialRows: DraftInput[];
   proposalNote: string | null;
   acres: number;
@@ -42,12 +44,12 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
     const job = jobs.find((j) => j.job_id === jobId);
     return job ? `${job.job_number} · ${job.customer_name}` : 'Job';
   };
-  const assignedRigs = [...new Set(jobs.map((j) => j.rig_name).filter((name): name is string => !!name))];
-  const carriedIn = jobs.find((j) => j.rig_id === rigId && (j.carried_leftover_gallons ?? 0) > 0)?.carried_leftover_gallons ?? null;
+  // Compare the proposed mix per job, so two first loads with different plans warn too (Sol r2 HIGH 5).
   const mixesDiffer = useMemo(() => {
-    const signature = (job: MixableJob) => job.latest_mix.map((m) => `${m.product_id}:${m.rate_per_acre}:${m.rate_unit}`).sort().join('|');
-    return jobs.length > 1 && new Set(jobs.map(signature)).size > 1;
-  }, [jobs]);
+    const signature = (jobId: string) => props.initialRows.filter((r) => r.job_id === jobId)
+      .map((r) => `${r.planned_product_id ?? r.product_id}:${r.rate_per_acre}:${r.rate_unit}`).sort().join('|');
+    return jobs.length > 1 && new Set(jobs.map((j) => signature(j.job_id))).size > 1;
+  }, [jobs, props.initialRows]);
 
   const problems = [
     ...(rigId ? [] : ['Pick the rig this tank is on.']),
@@ -90,16 +92,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
             <Dropdown label="Rig" value={rigId || null} onChange={setRigId} options={rigs.map((r) => ({ value: r.id, label: r.name }))} placeholder="Pick the rig" disabled={saving} />
             <Dropdown label="Mixed by" value={mixer || null} onChange={setMixer} options={mixerNames.map((n) => ({ value: n, label: n }))} placeholder="Tap your name" disabled={saving} />
           </div>
-          {assignedRigs.length > 1 && (
-            <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-              These jobs are assigned to different rigs ({assignedRigs.join(', ')}). The load is recorded on the rig you pick.
-            </p>
-          )}
-          {carriedIn != null && (
-            <p role="status" className="rounded-lg bg-sky-50 p-3 text-sm text-sky-900">
-              This rig has {carriedIn} gal carried in from its last load. It is added to this load when you confirm; put that much less in.
-            </p>
-          )}
+          <RigNotes jobs={jobs} allJobs={props.allJobs} rigId={rigId} />
           <div className="flex flex-wrap items-end gap-3">
             <MixerField label="Acres this tank covers" width="w-40" numeric value={acresText} onChange={setAcresText} disabled={saving} />
             <Button variant="secondary" size="lg" disabled={saving || !(Number(acresText) > 0)} onClick={() => setRows(resizeRows(rows, Number(acresText), jobs))}>
@@ -148,4 +141,32 @@ function gallonProblems(finished: string, water: string): string[] {
   if (water.trim() === '' || !Number.isFinite(w) || w < 0) problems.push('Enter the water gallons (0 for a dry load).');
   else if (Number.isFinite(f) && w > f) problems.push('Water cannot be more than the finished gallons.');
   return problems;
+}
+
+/** Warnings about the picked rig: jobs on other rigs, and the leftover it carries in. */
+function RigNotes({ jobs, allJobs, rigId }: { jobs: MixableJob[]; allJobs: MixableJob[]; rigId: string }) {
+  const assignedRigs = [...new Set(jobs.map((j) => j.rig_name).filter((name): name is string => !!name))];
+  // Carry-over belongs to the rig, so look across every open job on the picked rig (Sol r2 HIGH 4).
+  const rigJobs = allJobs.filter((j) => j.rig_id === rigId);
+  const carriedIn = rigJobs.find((j) => (j.carried_leftover_gallons ?? 0) > 0)?.carried_leftover_gallons ?? null;
+  const rigCarryUnknown = rigId !== '' && rigJobs.length === 0;
+  return (
+    <>
+      {assignedRigs.length > 1 && (
+        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+          These jobs are assigned to different rigs ({assignedRigs.join(', ')}). The load is recorded on the rig you pick.
+        </p>
+      )}
+      {carriedIn != null && (
+        <p role="status" className="rounded-lg bg-sky-50 p-3 text-sm text-sky-900">
+          This rig has {carriedIn} gal carried in from its last load. It is added to this load when you confirm; put that much less in.
+        </p>
+      )}
+      {rigCarryUnknown && (
+        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+          This rig has no open job, so its leftover is not shown here. Any leftover it carries is added to this load when you confirm; check the tank first.
+        </p>
+      )}
+    </>
+  );
 }

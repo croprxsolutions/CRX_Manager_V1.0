@@ -131,4 +131,13 @@ describe('proposeRows', () => {
     expect(rows.map((r) => r.job_chemical_id)).toEqual(['line-1']);
     expect(noPlan).toEqual(['J-2']);
   });
+
+  it('reuses the last confirmed mix over the plan (Sol r2 HIGH 6)', () => {
+    const lastLoad = { current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
+      product_id: 'p-sub', product_name: 'Substitute', rate_per_acre: 1, rate_unit: 'gal/ac', amount: 10, unit: 'gal', source_label: null,
+      customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
+      originating_job_chemical_id: null, substitute_for: 'line-1' }] }] } as unknown as MixableJob['rig_last_load'];
+    const { rows } = proposeRows([job({ rig_last_load: lastLoad })], [line()], warehouses);
+    expect(rows.map((r) => [r.product_id, r.substitute_for, r.amount])).toEqual([['p-sub', 'line-1', '10']]);
+  });
 });

@@ -13,10 +13,12 @@ interface MixerInputRowsProps {
   warehouses: Choice[];
   jobLabel: (jobId: string | null) => string;
   disabled?: boolean;
+  /** Off in a correction: a product added mid-tank is a new tank, never a rewrite of what earlier passes got (Sol r2 HIGH 3). */
+  allowAdd?: boolean;
 }
 
 /** The tank contents: one row per product, with amount, unit and the warehouse it came from. */
-export default function MixerInputRows({ rows, onChange, products, warehouses, jobLabel, disabled }: MixerInputRowsProps) {
+export default function MixerInputRows({ rows, onChange, products, warehouses, jobLabel, disabled, allowAdd = true }: MixerInputRowsProps) {
   const productOptions = products.map((p) => ({ value: p.id, label: p.name }));
   const warehouseOptions = warehouses.map((w) => ({ value: w.id, label: w.name }));
   const update = (key: string, patch: (row: DraftInput) => DraftInput) =>
@@ -83,9 +85,11 @@ export default function MixerInputRows({ rows, onChange, products, warehouses, j
           );
         })}
       </ul>
-      <Button variant="secondary" size="lg" icon={<Plus className="h-5 w-5" />} onClick={() => onChange([...rows, unplannedInput(warehouses)])} disabled={disabled}>
-        Add a product
-      </Button>
+      {allowAdd && (
+        <Button variant="secondary" size="lg" icon={<Plus className="h-5 w-5" />} onClick={() => onChange([...rows, unplannedInput(warehouses)])} disabled={disabled}>
+          Add a product
+        </Button>
+      )}
     </div>
   );
 }

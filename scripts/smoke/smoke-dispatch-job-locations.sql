@@ -361,12 +361,20 @@ BEGIN
 
   -- ============================================ 17) PER-LOCATION ASSIGNEE READS customer (Codex re-review-4 P2)
   -- v_jf_c is dispatched to v_crew; v_app1 is a member. The board embeds
-  -- customer:customers(farm_name) — confirm v_app1 can read the job's customer row.
+  -- the job's customer — confirm v_app1 can read the job's customer row. After 20270417130000 crew read it through
+  -- customers_crew (EXECUTE: the view does not exist on older replays) and the base customers table gives them nothing.
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_app1, 'role', 'authenticated')::text, true);
   PERFORM set_config('role', 'authenticated', true);
-  SELECT count(*) INTO v_seen FROM customers WHERE id = v_cust;
-  IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 17: per-location assignee cannot read the job customer (saw %)', v_seen; END IF;
+  IF to_regclass('public.customers_crew') IS NOT NULL THEN
+    EXECUTE 'SELECT count(*) FROM public.customers_crew WHERE id = $1' INTO v_seen USING v_cust;
+    IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 17: per-location assignee cannot read the job customer via customers_crew (saw %)', v_seen; END IF;
+    SELECT count(*) INTO v_seen FROM customers WHERE id = v_cust;
+    IF v_seen <> 0 THEN RAISE EXCEPTION 'FAIL 17: per-location assignee still reads the customers base table (saw %)', v_seen; END IF;
+  ELSE
+    SELECT count(*) INTO v_seen FROM customers WHERE id = v_cust;
+    IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 17: per-location assignee cannot read the job customer (saw %)', v_seen; END IF;
+  END IF;
   RESET role;
 
   -- ============================================ 19) DEACTIVATED CREW LOSES VISIBILITY (Codex re-review-9 P2)

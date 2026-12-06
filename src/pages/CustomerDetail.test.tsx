@@ -1848,6 +1848,7 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
 
 describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
   const eastFarm = { id: 'addr-1', customer_id: 'customer-1', label: 'East Farm', address_line: '1 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
+  const northFarm = { id: 'addr-9', customer_id: 'customer-2', label: 'North Farm', address_line: '9 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
   const westFarm = { id: 'addr-2', customer_id: 'customer-1', label: 'West Farm', address_line: '2 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
 
   function setup(addressesAfterSave: unknown[] | null, afterSaveError: unknown = null) {
@@ -1909,7 +1910,8 @@ describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
       if (table === 'customers') return customerQuery(() => original);
       if (table !== 'customer_addresses') return query({ data: [], error: null });
       reads += 1;
-      const q = query({ data: [eastFarm, westFarm], error: null });
+      // Read 1 loads customer 1; read 2 is its held post-save re-read; later reads load customer 2.
+      const q = query({ data: reads > 2 ? [northFarm] : [eastFarm, westFarm], error: null });
       if (reads === 2) {
         const held = gate.then(() => ({ data: [eastFarm, westFarm], error: null }));
         q.then = held.then.bind(held);
@@ -1923,9 +1925,13 @@ describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
     await waitFor(() => expect(reads).toBe(2));
 
     fireEvent.click(screen.getByRole('button', { name: 'Jump to customer 2' }));
-    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3));
+    await screen.findByDisplayValue('North Farm');
     release();
     await act(async () => { await gate; });
+
+    // Customer 1's late re-read must not land in customer 2's form.
+    expect(screen.getByDisplayValue('North Farm')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('East Farm')).not.toBeInTheDocument();
 
     expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('could not be reloaded'));
     expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('was kept'));

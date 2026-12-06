@@ -65,7 +65,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
     await expect(page.getByRole('heading', { name: "Today's work entry" })).toBeVisible();
     await page.getByLabel('Load and revision 1').click();
     await page.getByRole('option', { name: /Load 1/ }).click();
-    await page.getByLabel('Acres', { exact: true }).fill('40');
+    await page.getByLabel('Acres for load 1', { exact: true }).fill('40');
     await page.getByLabel('When this load finished').click();
     await page.getByRole('option', { name: 'Ran dry' }).click();
     await page.getByLabel('Wind speed (mph)').fill('6');

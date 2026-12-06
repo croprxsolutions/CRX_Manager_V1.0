@@ -94,7 +94,7 @@ export function LoadSegmentsSection({
               helper={helperFor(loadsState, 'Select the load revision used on this field.', 'Load choices are not connected yet.', 'Load choices could not be loaded.')}
             />
             <Input
-              label="Acres"
+              label={`Acres for load ${index + 1}`}
               type="number"
               inputMode="decimal"
               step="any"

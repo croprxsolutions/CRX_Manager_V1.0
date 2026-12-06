@@ -64,7 +64,7 @@ async function chooseLoad() {
   await waitFor(() => expect(loadSelect).not.toBeDisabled());
   fireEvent.click(loadSelect);
   fireEvent.click(await screen.findByRole('option', { name: /Load 1/ }));
-  fireEvent.change(screen.getAllByLabelText('Acres')[0], { target: { value: '18' } });
+  fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '18' } });
 }
 
 describe('ApplicatorPhone', () => {
@@ -157,7 +157,7 @@ describe('ApplicatorPhone', () => {
     expect(screen.queryByRole('button', { name: 'Job done' })).not.toBeInTheDocument();
     await chooseLoad();
     fireEvent.click(screen.getByRole('button', { name: 'Save work entry' }));
-    await waitFor(() => expect(screen.getAllByLabelText('Acres')[0]).toBeDisabled());
+    await waitFor(() => expect(screen.getByLabelText('Acres for load 1')).toBeDisabled());
     expect(screen.getByLabelText('Certification number')).toBeDisabled();
     // No way back to the job (and its Job done) until the save answers.
     expect(screen.queryByRole('button', { name: /Fields/ })).not.toBeInTheDocument();
@@ -177,7 +177,7 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(save).not.toBeDisabled());
-    fireEvent.change(screen.getAllByLabelText('Acres')[0], { target: { value: '19' } });
+    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '19' } });
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(3));
     const keys = mocks.saveApplicatorWorkEntry.mock.calls.map((call) => call[1]);
@@ -219,6 +219,8 @@ describe('ApplicatorPhone', () => {
     await chooseLoad();
     expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
     expect(screen.getByText(/questions for this field's state could not be read/)).toBeInTheDocument();
+    // Opening the field read the questions again.
+    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2);
   });
 
   it('says so when a job\'s fields could not be loaded', async () => {
@@ -258,5 +260,14 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Job done' }));
     expect(await screen.findByText('Other fields on this job belong to another crew. Ask the office to mark it ready.')).toBeInTheDocument();
+  });
+
+  it('does not claim nothing changed when Job done fails unclearly, and reloads the list', async () => {
+    mocks.markApplicatorJobDone.mockRejectedValue(new Error('network dropped'));
+    renderPhone();
+    fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Job done' }));
+    expect(await screen.findByText(/Could not confirm the job was marked ready/)).toBeInTheDocument();
+    await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2));
   });
 });

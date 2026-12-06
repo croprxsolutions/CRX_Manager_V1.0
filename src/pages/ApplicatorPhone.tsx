@@ -63,7 +63,8 @@ export default function ApplicatorPhone() {
       toast('success', `${job.jobNumber ?? 'Job'} marked ready for review.`);
       await reloadJobs();
     } catch (error) {
-      toast('warning', applicatorErrorMessage(error, 'Job status could not be changed. Nothing was changed.'));
+      toast('warning', applicatorErrorMessage(error, 'Could not confirm the job was marked ready. Check its status after the list reloads before trying again.'));
+      await reloadJobs();
     } finally {
       setMarkingDoneJobId(null);
     }
@@ -78,6 +79,8 @@ export default function ApplicatorPhone() {
 
   function openField(field: ApplicatorPhoneField) {
     setSelectedFieldId(field.fieldId);
+    // Unreadable restricted-use questions keep saving closed; read them again when the field is opened.
+    if (field.restrictedUsePrompts === null) void reloadJobs();
   }
 
   return (

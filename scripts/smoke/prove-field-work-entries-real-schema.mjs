@@ -1069,10 +1069,13 @@ async function prove() {
   const crewPromptWork = ok(rpc(FIELD_APP, `public.get_field_job_work('${X.raceClosure}'::uuid)`), 'crew work reader prompts');
   const crewPromptField = crewPromptWork.fields.find((f) => f.field_id === X.fieldRace);
   const crewPromptTable = attempt(FIELD_APP, asUser(`SELECT count(*)::text INTO v FROM public.restricted_use_state_prompts;`));
-  caseResult('22t', 'crew work reader includes the field state restricted-use questions before any pass',
-    'a crew read of a job with no pass lists the active prompt for the planned field; the crew still cannot read the prompt table directly',
-    `prompts=${JSON.stringify(crewPromptField?.rup_prompts)}; direct_table=${crewPromptTable.slice(0, 120)}`,
+  // Luna r2 on #3145: the extra-field picker (read in case 8, as the crew) carries the same questions for a new extra.
+  const pickerPrompts = extraChoices.find((v) => v.field_id === X.fieldExtraEligible)?.rup_prompts;
+  caseResult('22t', 'crew work reader and extra-field picker include the field state restricted-use questions before any pass',
+    'a crew read of a job with no pass lists the active prompt for the planned field; the picker lists it for an eligible extra; the crew still cannot read the prompt table directly',
+    `prompts=${JSON.stringify(crewPromptField?.rup_prompts)}; picker_prompts=${JSON.stringify(pickerPrompts)}; direct_table=${crewPromptTable.slice(0, 120)}`,
     crewPromptWork.passes.length === 0 && (crewPromptField?.rup_prompts ?? []).some((p) => p.prompt_id === u('9fc') && p.field_key && p.label)
+      && (pickerPrompts ?? []).some((p) => p.prompt_id === u('9fc') && p.field_key && p.label)
       && !/^ok\|[1-9]/.test(crewPromptTable));
   // An unplanned extra shows no planned acres on the work reader.
   const extraPlanned = extraCloseState.find((f) => f.field_id === X.fieldExtraEligible)?.planned_acres;

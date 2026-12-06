@@ -2,9 +2,10 @@
 -- 1. The tank overdraw checks (_field_work_load_overdrawn, _field_work_filed_tank_overdrawn) applied Mason's 5% allowance
 --    to the full tank, so a large leftover let the filed spray record overstate the chemical used by far more than 5%.
 --    The 5% is now measured on gallons used (tank minus leftover), and a leftover above the tank is still refused.
--- 2. get_field_job_work returns each field's state and its active restricted-use questions, so a crew can answer them on
---    a first pass (restricted_use_state_prompts stays admin-read only).
--- Re-emits the three functions from 20270417120000 (md5 pinned before and after; owner, settings and grants unchanged).
+-- 2. get_field_job_work and get_field_extra_field_choices return each field's state and its active restricted-use
+--    questions, so a crew can answer them on a first pass, extras included (restricted_use_state_prompts stays
+--    admin-read only).
+-- Re-emits the four functions from 20270417120000 (md5 pinned before and after; owner, settings and grants unchanged).
 -- No schema, row, grant or money change.
 
 DO $preflight$
@@ -24,6 +25,11 @@ BEGIN
   END IF;
   PERFORM set_config('crx.field_used_gallons_meta_2', (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public.get_field_job_work(uuid)'::regprocedure), true);
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.get_field_extra_field_choices(uuid)'::regprocedure) IS DISTINCT FROM 'c4486905d4fc3a4e53a03e4861bda517' THEN
+    RAISE EXCEPTION 'FIELD_USED_GALLONS_PREFLIGHT: get_field_extra_field_choices is not the reviewed 20270417120000 body';
+  END IF;
+  PERFORM set_config('crx.field_used_gallons_meta_3', (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
+    FROM pg_proc p WHERE p.oid = 'public.get_field_extra_field_choices(uuid)'::regprocedure), true);
 END;
 $preflight$;
 
@@ -46,7 +52,7 @@ AS $function$
   )
   SELECT EXISTS(SELECT 1 FROM public.field_loads l LEFT JOIN used u ON u.load_id=l.id
     WHERE l.id IN (SELECT id FROM tanks)
-      -- Taha review MED 1 (Mason "Up to 5%"): calibration drift up to 5% over what the tank held is accepted.
+      -- Taha review MED 1 (Mason "Up to 5%"): calibration drift up to 5% over the gallons used (tank minus leftover) is accepted.
       AND (COALESCE(u.unrated,false) OR COALESCE(l.leftover_gallons,0) > l.finished_gallons+l.carried_in_gallons
         -- 20270417160000: Mason's 5% is measured on the gallons that left the tank (tank minus leftover), not the full tank.
         OR COALESCE(u.sprayed,0) > (l.finished_gallons+l.carried_in_gallons-COALESCE(l.leftover_gallons,0))*1.05))
@@ -224,9 +230,29 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.get_field_extra_field_choices(p_job_id uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_result jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in to view eligible fields.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('field_id',f.id,'field_name',f.field_name,
+    'acres',COALESCE(f.override_acres,f.measured_acres,f.total_acres,0),
+    -- 20270417160000: the field's active restricted-use questions, so a first pass on a new extra can answer them.
+    'state',f.state,'rup_prompts',COALESCE((SELECT jsonb_agg(jsonb_build_object('prompt_id',rp.id,'field_key',rp.field_key,'label',rp.label)
+      ORDER BY rp.sort_order,rp.field_key) FROM public.restricted_use_state_prompts rp WHERE rp.is_active AND rp.state=f.state),'[]'::jsonb))
+    ORDER BY f.field_name),'[]'::jsonb)
+    INTO v_result FROM public.fields f WHERE f.is_active
+      AND NOT EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id AND jf.field_id=f.id)
+      AND public._field_work_extra_eligible(p_job_id,f.id,(now() AT TIME ZONE 'America/Chicago')::date);
+  RETURN v_result;
+END;
+$function$;
+
 DO $postflight$
 BEGIN
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public._field_work_load_overdrawn(uuid)'::regprocedure) IS DISTINCT FROM '8223a9f29973b3dbc4d1e7c77299fc9d'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public._field_work_load_overdrawn(uuid)'::regprocedure) IS DISTINCT FROM '7b10ef1d78481919e06af8932879a40f'
      OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public._field_work_load_overdrawn(uuid)'::regprocedure) IS DISTINCT FROM current_setting('crx.field_used_gallons_meta_0', true) THEN
     RAISE EXCEPTION 'FIELD_USED_GALLONS_POSTFLIGHT: _field_work_load_overdrawn body, owner, settings or grants are not as reviewed';
@@ -241,8 +267,15 @@ BEGIN
     FROM pg_proc p WHERE p.oid = 'public.get_field_job_work(uuid)'::regprocedure) IS DISTINCT FROM current_setting('crx.field_used_gallons_meta_2', true) THEN
     RAISE EXCEPTION 'FIELD_USED_GALLONS_POSTFLIGHT: get_field_job_work body, owner, settings or grants are not as reviewed';
   END IF;
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.get_field_extra_field_choices(uuid)'::regprocedure) IS DISTINCT FROM 'abd1158b0b2a0c085ee6bbab1b349fc6'
+     OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
+    FROM pg_proc p WHERE p.oid = 'public.get_field_extra_field_choices(uuid)'::regprocedure) IS DISTINCT FROM current_setting('crx.field_used_gallons_meta_3', true) THEN
+    RAISE EXCEPTION 'FIELD_USED_GALLONS_POSTFLIGHT: get_field_extra_field_choices body, owner, settings or grants are not as reviewed';
+  END IF;
   IF has_function_privilege('anon', 'public.get_field_job_work(uuid)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.get_field_job_work(uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.get_field_extra_field_choices(uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.get_field_extra_field_choices(uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public._field_work_load_overdrawn(uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public._field_work_filed_tank_overdrawn(uuid[])', 'EXECUTE') THEN
     RAISE EXCEPTION 'FIELD_USED_GALLONS_POSTFLIGHT: grants are not as reviewed';

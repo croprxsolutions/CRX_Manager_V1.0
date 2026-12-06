@@ -6,3 +6,7 @@ Rebuilt on staging `97359cd85` from the 2026-12-03 branch `claude/field-setup-db
 - Grouping keeps the single-level rule. `link_fields_to_parent` locks the parent and selected rows in ID order, then refuses the whole change (`FIELD_GROUP_CHILD_HAS_SUBFIELDS`) if any proposed child already has sub-fields. Ordinary grouping and exact retries keep working. No existing field links are rewritten. The list offers only valid parents, explains a selection with none, refreshes after a refusal, and can expand existing nested groups.
 
 Both migrations are compatible with today's screens and can reach the database before the updated list. Grants and role checks are unchanged. The real-schema prover shows both bugs before the migrations, the fixed behavior after, the actor-forgery sweep clean for both functions, and the bugs back after the reverse scripts.
+
+## Settled for Luna
+
+- Luna round 2 HIGH (a sub-field used as the parent still nests): refuted. `link_fields_to_parent` calls `_link_fields_to_parent_replay_impl_20261015`, the original body renamed unchanged in `20261114200000`, which raises `Cannot use a child field as a parent` after the new row lock; the prover asserts this refusal.

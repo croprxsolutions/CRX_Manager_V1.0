@@ -94,6 +94,11 @@ try {
 
   assert.equal(nestedGroupAttempt(), 'ok|FIELD_GROUP_CHILD_HAS_SUBFIELDS|0');
   assert.equal(scalar(`SELECT parent_field_id FROM public.fields WHERE id = '${child}';`), branch);
+  // The other nesting direction: the pinned inner writer refuses an existing sub-field as the parent.
+  assert.equal(attempt(USERS.admin, `
+    ${refuse(group(child, [leaf], 'field-proof-child-as-parent'))}
+    SELECT t || '|' || count(*) INTO v FROM public.fields WHERE id = '${leaf}' AND parent_field_id = '${child}';`),
+    'ok|Cannot use a child field as a parent|0');
   assert.equal(attempt(USERS.admin, `
     ${asUser(group(branch, [branch, leaf], 'field-proof-parent-in-children'))}
     SELECT count(*) INTO v FROM public.fields

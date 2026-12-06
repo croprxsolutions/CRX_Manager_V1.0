@@ -635,13 +635,14 @@ export default function FieldAppSplitInvoiceEditor() {
     const retryingSamePayload = pending.candidates.has(fingerprint);
     pending.candidates.set(fingerprint, payload);
 
-    const send = (args: typeof payload) => {
+    const send = async (args: typeof payload) => {
       // The server expires receipts after 24 hours. A create with an expired key
       // can create a second draft, so stop and have the user check saved drafts.
       if (!args.p_billing_set_id && Date.now() - pending.startedAt >= 24 * 60 * 60 * 1000) {
         throw new Error('The earlier save could not be confirmed. Check the saved split drafts before starting another.');
       }
-      return supabaseUntyped.rpc('save_field_app_split_invoice', { ...args, p_idempotency_key: key });
+      const response = await supabaseUntyped.rpc('save_field_app_split_invoice', { ...args, p_idempotency_key: key });
+      return response;
     };
 
     let reply = await send(payload);

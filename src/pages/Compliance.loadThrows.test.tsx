@@ -4,7 +4,7 @@
  * loading flag never cleared and the register table spun forever.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { pagedRpcReply } from '../test-utils/inMemoryQuery';
@@ -78,5 +78,30 @@ describe('Compliance tab read that throws', () => {
     expect(await screen.findByText('The RUP sales register could not be loaded')).toBeInTheDocument();
     expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load this tab. Try again.');
     expect(registerCalls().length).toBeGreaterThan(0);
+  });
+
+  it('ignores an older register read that fails after a newer one has loaded', async () => {
+    let rejectOlder: (err: Error) => void = () => {};
+    let registerReads = 0;
+    H.rpc.mockImplementation((name: string) => {
+      if (name !== 'get_rup_sales_register') return Promise.resolve({ data: [], error: null });
+      registerReads += 1;
+      // The first read hangs until the test fails it; every later read loads an empty register.
+      if (registerReads === 1) return new Promise((_resolve, reject) => { rejectOlder = reject; });
+      return Promise.resolve({ data: [], error: null });
+    });
+    const { container } = await renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /RUP Sales Register/ }));
+    await waitFor(() => expect(registerCalls().length).toBe(1));
+
+    // New dates start a newer read, which loads.
+    fireEvent.change(container.querySelectorAll('input[type="date"]')[0], { target: { value: '2026-01-01' } });
+    await waitFor(() => expect(registerCalls().length).toBe(2));
+    await act(async () => { await Promise.resolve(); });
+
+    // Only now does the older read fail; the newer register must stay up.
+    await act(async () => { rejectOlder(new Error('socket hang up')); await Promise.resolve(); });
+    expect(screen.queryByText('The RUP sales register could not be loaded')).not.toBeInTheDocument();
+    expect(H.toast).not.toHaveBeenCalledWith('error', 'Failed to load this tab. Try again.');
   });
 });

@@ -33,7 +33,6 @@ export default function ApplicatorPhone() {
       if (read !== latestRead.current) return;
       setJobs(rows);
       setSelectedJobId((current) => current && rows.some((job) => job.id === current) ? current : null);
-      setSelectedFieldId(null);
     } catch {
       if (read !== latestRead.current) return;
       setLoadError(true);
@@ -91,7 +90,11 @@ export default function ApplicatorPhone() {
       onOpenField={openField}
       onBackToJobs={() => { setSelectedJobId(null); setSelectedFieldId(null); }}
       onBackToFields={() => setSelectedFieldId(null)}
-      onSaved={() => void reloadJobs()}
+      onSaved={(savedFieldId) => {
+        // Back to the field list only if the applicator is still on the field that was saved.
+        setSelectedFieldId((current) => current === savedFieldId ? null : current);
+        void reloadJobs();
+      }}
     />
   );
 }

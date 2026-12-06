@@ -154,13 +154,15 @@ function parseCrewJob(value: Row): CrewJobRow | null {
   };
 }
 
+// Any unreadable prompt row makes the whole list unknown (null), so saving stays closed instead of skipping a question.
 function parsePrompts(value: unknown): RestrictedUseFieldDefinition[] | null {
   if (!Array.isArray(value)) return null;
-  return rowsFrom(value).flatMap((prompt) => (
-    typeof prompt.prompt_id === 'string' && typeof prompt.label === 'string'
-      ? [{ promptId: prompt.prompt_id, key: nullableString(prompt.field_key) ?? prompt.prompt_id, label: prompt.label }]
-      : []
-  ));
+  const prompts: RestrictedUseFieldDefinition[] = [];
+  for (const prompt of value) {
+    if (!isRow(prompt) || typeof prompt.prompt_id !== 'string' || typeof prompt.label !== 'string') return null;
+    prompts.push({ promptId: prompt.prompt_id, key: nullableString(prompt.field_key) ?? prompt.prompt_id, label: prompt.label });
+  }
+  return prompts;
 }
 
 /** Parses get_field_job_work's jsonb (same shape as FieldWorkJobView, plus #3145's per-field state and prompts). */

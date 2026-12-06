@@ -20,6 +20,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
   const jobNumber = `AP-${tag}`;
   const fieldName = `Phone Test Field ${tag}`;
   const answer = `IA-${tag}`;
+  const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
   try {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.customer}','Phone Test Farm ${tag} (invented)',true,1);
@@ -93,6 +94,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
     expect(localSql(`SELECT field_work_done_at IS NOT NULL FROM public.jobs WHERE id='${id.job}';`)).toBe('t');
     await page.screenshot({ path: test.info().outputPath('applicator-phone-ready.png'), fullPage: true });
   } finally {
-    localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.profiles SET role = 'admin' WHERE id = '${actor}'; COMMIT;`);
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.profiles SET role = 'admin' WHERE id = '${actor}'; COMMIT;
+      UPDATE public.app_settings SET setting_value='${batchSwitch.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
   }
 });

@@ -115,6 +115,13 @@ describe('applicatorPhoneApi', () => {
     expect(job.fields?.[0]).toMatchObject({ state: null, restrictedUsePrompts: null });
   });
 
+  it('treats an unreadable restricted-use prompt as unknown questions, so saving stays closed', async () => {
+    mocks.untypedRpc.mockResolvedValue({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0],
+      rup_prompts: [{ prompt_id: 'prompt-1', label: 'Certification number' }, { label: 'No id' }] }] }, error: null });
+    const [job] = await loadApplicatorPhoneJobs();
+    expect(job.fields?.[0].restrictedUsePrompts).toBeNull();
+  });
+
   it('still lists a job when its field work or grower lookup fails', async () => {
     mocks.rpc.mockResolvedValue({ data: null, error: new Error('dropped') });
     mocks.untypedRpc.mockResolvedValue({ data: null, error: new Error('FIELD_WORK_AUTH: Sign in to view field work.') });

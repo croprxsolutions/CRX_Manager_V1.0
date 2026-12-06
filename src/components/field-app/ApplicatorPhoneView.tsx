@@ -17,7 +17,7 @@ interface ApplicatorPhoneViewProps {
   onOpenField: (field: ApplicatorPhoneField) => void;
   onBackToJobs: () => void;
   onBackToFields: () => void;
-  onSaved: () => void;
+  onSaved: (fieldId: string) => void;
 }
 
 function acresLabel(value: number | null, label: string): string {
@@ -39,7 +39,7 @@ function dateLabel(date: string | null): string {
 
 function LoadingFieldWork() {
   return (
-    <div className="space-y-3" aria-label="Loading field work">
+    <div className="space-y-3" role="status" aria-label="Loading field work">
       {[0, 1, 2].map((row) => <div key={row} className="h-24 animate-pulse rounded-xl bg-white shadow-sm" />)}
     </div>
   );
@@ -165,7 +165,7 @@ function SelectedJobContent({ job, field, markingDoneJobId, onMarkJobDone, onOpe
   markingDoneJobId: string | null;
   onMarkJobDone: (job: ApplicatorPhoneJob) => void;
   onOpenField: (field: ApplicatorPhoneField) => void;
-  onSaved: () => void;
+  onSaved: (fieldId: string) => void;
 }) {
   return (
     <>
@@ -193,7 +193,8 @@ function ApplicatorPhoneBody({
   onOpenField,
   onSaved,
 }: Pick<ApplicatorPhoneViewProps, 'jobs' | 'loading' | 'loadError' | 'selectedJob' | 'selectedField' | 'markingDoneJobId' | 'onRetry' | 'onMarkJobDone' | 'onOpenJob' | 'onOpenField' | 'onSaved'>) {
-  if (loading) return <LoadingFieldWork />;
+  // A refresh keeps the screen (and any open draft); only the first read shows the skeleton.
+  if (loading && jobs.length === 0) return <LoadingFieldWork />;
   if (loadError) return <FailedFieldWork onRetry={onRetry} />;
   if (selectedJob) {
     return <SelectedJobContent job={selectedJob} field={selectedField} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} onOpenField={onOpenField} onSaved={onSaved} />;

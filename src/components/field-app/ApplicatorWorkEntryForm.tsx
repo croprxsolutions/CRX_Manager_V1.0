@@ -72,7 +72,7 @@ export default function ApplicatorWorkEntryForm({
 }: {
   job: ApplicatorPhoneJob;
   field: ApplicatorPhoneField;
-  onSaved: () => void;
+  onSaved: (fieldId: string) => void;
 }) {
   const { profile } = useAuth();
   const { toast } = useToast();
@@ -146,7 +146,7 @@ export default function ApplicatorWorkEntryForm({
       } else {
         toast('success', 'Work entry saved.');
       }
-      onSaved();
+      onSaved(field.fieldId);
     } catch (error) {
       toast('warning', applicatorErrorMessage(error, 'Work entry could not be saved. Nothing was saved.'));
     } finally {

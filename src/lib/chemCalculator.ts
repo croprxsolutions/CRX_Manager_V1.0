@@ -517,6 +517,15 @@ export function fieldAppPricedQuantity(
   return (appliedQty * sr) / si;
 }
 
+/** Round half away from zero to `scale` places, like PostgreSQL round(numeric, scale). */
+function roundExactDecimal(value: ExactDecimal | null, scale: number): ExactDecimal | null {
+  if (!value || value.scale <= scale) return value;
+  const divisor = 10n ** BigInt(value.scale - scale);
+  const magnitude = value.coefficient < 0n ? -value.coefficient : value.coefficient;
+  const rounded = magnitude / divisor + (2n * (magnitude % divisor) >= divisor ? 1n : 0n);
+  return { coefficient: value.coefficient < 0n ? -rounded : rounded, scale };
+}
+
 /** Convert rate × acres and round to the four decimal places stored by field-app Save. */
 export function fieldAppRoundedPricedQuantity(
   rate: number,
@@ -524,7 +533,8 @@ export function fieldAppRoundedPricedQuantity(
   rateFactor: number,
   soldFactor: number,
 ): string | null {
-  const exactRate = exactDecimal(rate);
+  // Save bills a gram or milligram line from its rate as stored at four places (Sol round 1).
+  const exactRate = roundExactDecimal(exactDecimal(rate), 4);
   const source = exactDecimal(rateFactor);
   const target = exactDecimal(soldFactor);
   if (!exactRate || !source || !target || target.coefficient <= 0n) return null;

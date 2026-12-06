@@ -1143,14 +1143,14 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(byName('Hand-typed line')).toMatchObject({ rate_unit: 'oz', unit_size: 'oz' });
   });
 
-  async function openMetricChemical(unit: string, unitPrice: number) {
+  async function openMetricChemical(unit: string, unitPrice: number, saved: Record<string, unknown> = {}) {
     const existingFrom = mockFrom.getMockImplementation()!;
     const linesFrom = makeFromMock({
       products: { data: [{ id: 'metric-product', inventory_unit: unit }] },
       invoice_items: { data: [{
         id: 'metric-chemical', product_id: 'metric-product', description: 'Dry metric chemical',
         rate_per_acre: 1, rate_unit: 'Dry oz', quantity: 1, unit_size: unit, product_form: 'dry',
-        unit_price_cents: unitPrice, extended_cents: 0, cost_cents: 0, sort_order: 0,
+        unit_price_cents: unitPrice, extended_cents: 0, cost_cents: 0, sort_order: 0, ...saved,
       }] },
     });
     mockFrom.mockImplementation((table: string) =>
@@ -1211,12 +1211,24 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expectEstimate('$113.96');
   });
 
-  it('rounds a metric quantity halfway between four-place decimals before rounding cents', async () => {
-    const row = await openMetricChemical('g', 402);
-    // 0.00011080432685 × 40 / 0.03527396 is exactly 0.12565 grams.
-    // Save rounds to 0.1257 g (51¢). Binary float rounds down to 0.1256 g (50¢).
-    fireEvent.change(within(row).getAllByRole('spinbutton')[0], { target: { value: '0.00011080432685' } });
-    expect(within(row).getByText('$0.51')).toBeInTheDocument();
+  it('estimates a metric line from the rate rounded to the four places Save stores (Sol round 1)', async () => {
+    const row = await openMetricChemical('MG', 3);
+    const [rate] = within(row).getAllByRole('spinbutton');
+    fireEvent.change(rate, { target: { value: '0.0253' } });
+    const stored = within(row).getByText(/^\$[\d,]+\.\d\d$/).textContent;
+    fireEvent.change(rate, { target: { value: '0.02525' } }); // rounds half away from zero to 0.0253, as Save does
+    expect(within(row).getByText(stored!)).toBeInTheDocument();
+    fireEvent.change(rate, { target: { value: '0.02524' } });
+    expect(within(row).queryByText(stored!)).not.toBeInTheDocument();
+  });
+
+  it('shows a reopened metric line Total Applied in its rate unit, not its gram quantity (Sol round 1)', async () => {
+    // Saved at 0.1 dry oz/acre on 40 acres: 4 dry oz applied, billed as 113.3981 g.
+    const row = await openMetricChemical('g', 402, {
+      rate_per_acre: 0.1, quantity: 113.3981, total_applied: 4, total_applied_unit: 'Dry oz',
+    });
+    expect(within(row).getByText(/^4\.00/)).toBeInTheDocument();
+    expect(within(row).queryByText(/^113\.40/)).not.toBeInTheDocument();
   });
 
   it('counts unpriced metric lines beside the Preview totals', async () => {
@@ -1227,6 +1239,7 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
       { id: 'pounds', unit: 'Lb', rateUnit: 'Dry oz', qty: 0.0625, price: 1600 },
       { id: 'gram-rate', unit: 'g', rateUnit: 'g', qty: 1, price: 400 },
       { id: 'zero-rate-grams', unit: 'g', rateUnit: 'oz', qty: 0, price: 402, rate: 0 },
+      { id: 'pound-rate-grams', unit: 'g', rateUnit: 'lb', qty: 453.5924, price: 402 },
     ];
     const linesFrom = makeFromMock({
       products: { data: lines.map(({ id, unit }) => ({ id, inventory_unit: unit })) },
@@ -1258,7 +1271,7 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(screen.queryByText(/will be priced on Save/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
-    expect(await screen.findByText('2 lines in g/mg will be priced on Save.')).toBeVisible();
+    expect(await screen.findByText('3 lines in g/mg will be priced on Save.')).toBeVisible();
     expect(screen.getByText(/Grand Total:/)).toHaveTextContent('$5.00');
 
     const dateInput = screen.getByText('Transaction Date').parentElement?.querySelector('input[type="date"]');

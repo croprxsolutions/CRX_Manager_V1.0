@@ -249,18 +249,24 @@ const METRIC_DRY_OZ = new Map([
   ['mg', 0.00003527396], ['milligram', 0.00003527396], ['milligrams', 0.00003527396],
 ]);
 
-function estimateMetricLine(line: ChemicalLine, appliedAcres: ExactDecimal | null): number | null {
-  const rate = line.rate_per_acre ?? 0;
-  if (line.product_form !== 'dry' || !line.product_id || rate <= 0) return null;
+/** Dry-ounce factors for a product line that Save prices through gram or milligram units, else null. */
+function metricLineFactors(line: ChemicalLine): { rateFactor: number; soldFactor: number } | null {
+  if (line.product_form !== 'dry' || !line.product_id || (line.rate_per_acre ?? 0) <= 0) return null;
   const rateUnit = line.rate_unit.replace(/^ +| +$/g, '').toLowerCase();
   const soldUnit = (line.unit || line.rate_unit).replace(/^ +| +$/g, '').toLowerCase();
   if (rateUnit === soldUnit || (!METRIC_DRY_OZ.has(rateUnit) && !METRIC_DRY_OZ.has(soldUnit))) return null;
-  // No applied acres means nothing is billed yet; never leave the previous acreage's estimate showing.
-  if (!appliedAcres || appliedAcres.coefficient <= 0n) return 0;
-
   const rateFactor = METRIC_DRY_OZ.get(rateUnit) ?? fieldAppPricedQuantity(1, rateUnit, 'oz', 'dry');
   const soldFactor = METRIC_DRY_OZ.get(soldUnit) ?? fieldAppPricedQuantity(1, soldUnit, 'oz', 'dry');
-  if (rateFactor == null || soldFactor == null) return null;
+  return rateFactor == null || soldFactor == null ? null : { rateFactor, soldFactor };
+}
+
+function estimateMetricLine(line: ChemicalLine, appliedAcres: ExactDecimal | null): number | null {
+  const factors = metricLineFactors(line);
+  if (!factors) return null;
+  // No applied acres means nothing is billed yet; never leave the previous acreage's estimate showing.
+  if (!appliedAcres || appliedAcres.coefficient <= 0n) return 0;
+  const { rateFactor, soldFactor } = factors;
+  const rate = line.rate_per_acre ?? 0;
 
   // A loaded line's quantity can already be in the sold unit. Save starts from rate × acres.
   const roundedQty = fieldAppRoundedPricedQuantity(rate, appliedAcres, rateFactor, soldFactor);
@@ -274,18 +280,10 @@ function withMetricLineEstimate(line: ChemicalLine, appliedAcres: ExactDecimal |
   return estimate == null || estimate === line.extended_cents ? line : { ...line, extended_cents: estimate };
 }
 
+// Preview's shared converter has no gram factors, so it shows $0 for every line Save prices through grams.
 function countPreviewMetricOmissions(chemicals: ChemicalLine[], appliedAcres: number): number {
   if (appliedAcres <= 0) return 0;
-
-  let count = 0;
-  for (const line of chemicals) {
-    if (line.product_form !== 'dry' || !line.product_id || (line.rate_per_acre ?? 0) <= 0) continue;
-    const soldUnit = line.unit.replace(/^ +| +$/g, '').toLowerCase();
-    if (METRIC_DRY_OZ.has(soldUnit) && fieldAppPricedQuantity(1, line.rate_unit, 'oz', 'dry') === 1) {
-      count += 1;
-    }
-  }
-  return count;
+  return chemicals.filter((line) => metricLineFactors(line) != null).length;
 }
 
 function fieldAppPricingError(err: unknown): string | null {
@@ -1470,7 +1468,11 @@ export default function FieldApplicationInvoice() {
           product_name: (it.description as string) || '',
           rate_per_acre: it.rate_per_acre as number | null,
           rate_unit: (it.rate_unit as string) || 'oz',
-          quantity: (it.quantity as number) || 0,
+          // Total Applied is in the rate unit. A converted line stores its quantity in the sold unit, so read
+          // the applied amount the writer stored in the rate unit (Sol round 1: grams shown as ounces).
+          quantity: (it.total_applied != null && typeof it.total_applied_unit === 'string'
+            && it.total_applied_unit.trim().toLowerCase() === ((it.rate_unit as string) || 'oz').trim().toLowerCase()
+            ? Number(it.total_applied) : (it.quantity as number)) || 0,
           unit: (it.unit_size as string) || soldUnit,
           unit_price_cents: (it.unit_price_cents as number) || 0,
           price_unit: (it.unit_size as string) || soldUnit,

@@ -416,6 +416,11 @@ BEGIN
             FROM products p WHERE p.id = (v_chem->>'product_id')::uuid
            FOR SHARE;
         END IF;
+        -- Sol round 1: a gram or milligram line bills from the rate as stored (four places), so reopening
+        -- and saving the draft cannot change its charge. Other units keep their existing behavior.
+        IF lower(btrim(COALESCE(v_inv_unit, ''))) IN ('g', 'gram', 'grams', 'mg', 'milligram', 'milligrams') THEN
+          v_rate := ROUND(v_rate, 4);
+        END IF;
 
         FOR v_share_row IN
           SELECT * FROM jsonb_array_elements(v_shares -> 'rows') AS value
@@ -431,6 +436,10 @@ BEGIN
 
         IF COALESCE(v_chem_qty_a, 0) <= 0 AND COALESCE(v_chem_qty_b, 0) <= 0 THEN
           CONTINUE;
+        END IF;
+        -- The applied amount is stored in the rate unit at four places; refuse in plain words before it overflows.
+        IF GREATEST(ROUND(COALESCE(v_chem_qty_a, 0), 4), ROUND(COALESCE(v_chem_qty_b, 0), 4)) >= 100000000 THEN
+          RAISE EXCEPTION 'FIELD_APP_QUANTITY_TOO_LARGE: The applied amount for "%" is too large to record in %. Check the applied rate and acres.', v_line_name, COALESCE(NULLIF(btrim(v_ta_unit), ''), 'the rate unit');
         END IF;
 
         v_metric_unit := lower(btrim(COALESCE(v_inv_unit, v_ta_unit)))
@@ -827,7 +836,7 @@ DECLARE
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._save_field_app_invoice_impl_20260714(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'))
-     IS DISTINCT FROM '07e1e9e376e0323316050e3fa98b3eb0' THEN
+     IS DISTINCT FROM 'a1966170832e395fe595c3b28ef33171' THEN
     RAISE EXCEPTION 'FIELD_APP_UNIT_GAPS_POSTFLIGHT: the installed field application invoice writer does not match the reviewed body';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_helper_oid)

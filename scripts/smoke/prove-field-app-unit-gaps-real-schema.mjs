@@ -147,9 +147,19 @@ try {
   compareSaves(BILLED);
   assertDistinctSaves();
   assert.equal(previewChemicalTotals(), 'ok|0|0|163', 'Preview still omits the g and MG charges once Save bills them');
-  assert.equal(save(BILLED, { ...productLine(products[1]), rate_per_acre: 3527.39599999 }),
-    'ok|99999999.9997|MG|3|300000000|2|3527.3960|oz|200000000|300000000',
+  assert.equal(save(BILLED, { ...productLine(products[1]), rate_per_acre: 3527.3959 }),
+    'ok|99999997.1650|MG|3|299999991|2|3527.3959|oz|199999994|299999991',
     'a converted quantity just below the limit still saves');
+  // Sol round 1: a metric line bills from the rate as stored (four places), so reopening and saving
+  // cannot change its charge. A rate that rounds up to the limit is refused.
+  assert.match(save(BILLED, { ...productLine(products[1]), rate_per_acre: 3527.39599999 }),
+    /^P0001\|FIELD_APP_QUANTITY_TOO_LARGE:/, 'a metric rate that rounds up to the limit is refused');
+  assert.equal(save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.02525 }),
+    save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.0253 }),
+    'a five-place metric rate bills exactly what its stored four-place rate bills on a re-save');
+  assert.match(save(BILLED, { ...productLine(products[2]), rate_unit: 'MG', rate_per_acre: 100000000 }),
+    /^P0001\|FIELD_APP_QUANTITY_TOO_LARGE: The applied amount for "Proof chemical" is too large to record in MG\./,
+    'an applied amount that cannot be stored is refused in plain words, not a numeric overflow');
   assert.match(save(BILLED, { ...productLine(products[1]), manual_override: true, unit_price_cents: 0.4 }),
     subcent, 'a positive sub-cent price refuses through the authenticated writer');
   assert.match(save(BILLED, { ...productLine(products[1]), cost_cents: 0.4 }),

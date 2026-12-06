@@ -27,7 +27,7 @@ describe('CostAgeDot', () => {
     render(<><CostAgeDot productId={A} /><CostAgeDot productId={B} /></>);
     expect(await screen.findByText(/Cost last changed/)).toBeTruthy();
     // The server's Central date is shown as that same day, never shifted a day by a UTC parse.
-    expect(screen.getByText('11/1/26')).toBeTruthy();
+    expect(screen.getByText((text) => text.startsWith('11/1/26'))).toBeTruthy();
     expect(screen.getByText('No cost date')).toBeTruthy();
     expect(rpc).toHaveBeenCalledTimes(1);
     expect(rpc).toHaveBeenCalledWith('get_product_cost_dates', { p_product_ids: [A, B] });

@@ -1,4 +1,4 @@
--- 20270417170000: field application slice 2.3, application services.
+-- 20270419110000: field application slice 2.3, application services.
 -- Plan: docs/plans/field-application/BUILD-PLAN.md (Application services row), SPEC.md stage 1.8,
 -- CONTRACT-field-billing.md B15, SCENARIOS.md S32-S34.
 -- WHAT:
@@ -79,7 +79,7 @@ ALTER TABLE public.application_services
 CREATE INDEX application_services_outside_vendor_idx
   ON public.application_services (outside_vendor_id) WHERE outside_vendor_id IS NOT NULL;
 COMMENT ON COLUMN public.application_services.bills_customer IS
-  'Whether CRX bills the customer for this service. Copied onto a job when the service is picked (20270417170000).';
+  'Whether CRX bills the customer for this service. Copied onto a job when the service is picked (20270419110000).';
 COMMENT ON COLUMN public.application_services.outside_vendor_id IS
   'The outside company (an existing vendor) that does the work for a custom applicator service. Copied onto a job when picked.';
 

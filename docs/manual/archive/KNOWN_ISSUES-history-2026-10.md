@@ -7235,7 +7235,7 @@ No bug found. `main`'s live-dump `scripts/smoke/verify-return-credit-real-schema
 Original text:
 
 ### KI-112 — A draft return-credit prover failed just after midnight UTC
-**LOW · PARTLY CHECKED (main's version passes in the daytime, 2026-11-10; the after-midnight-UTC run is still owed) · tooling-tests · source: [branch salvage](../audits/2026-11-08-abandoned-branch-salvage.md)**
+**LOW · PARTLY CHECKED (main's version passes in the daytime, 2026-11-10; the after-midnight-UTC run is still owed) · tooling-tests · source: [branch salvage](../../audits/2026-11-08-abandoned-branch-salvage.md)**
 The baseline-replay version of `scripts/smoke/verify-return-credit-real-schema.mjs` (closed PR #1319) failed just
 after midnight UTC with "fractional credit A PNL COGS delta=-1251"; it fits the known pattern of live checks that
 fail between 6 PM and midnight Central. On 2026-11-10 at 2:15 PM Central (8:15 PM UTC, the same date in both
@@ -7368,21 +7368,21 @@ Mason accepted this on 2026-11-02 when choosing how KI-97 would ship (`DECISION_
   - Both calls returned 200 with no function errors logged.
 
 ### KI-121 — The last active admin can remove their own admin role
-**LOW · FIXED LIVE (`20270127130000`, PR #1981, released in #1990; checked live 2026-11-21: `trg_guard_last_active_admin` is BEFORE UPDATE OF is_active, role) · security · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 2 #7) · Claude**
+**LOW · FIXED LIVE (`20270127130000`, PR #1981, released in #1990; checked live 2026-11-21: `trg_guard_last_active_admin` is BEFORE UPDATE OF is_active, role) · security · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 2 #7) · Claude**
 `_guard_last_active_admin` fires only on deactivation, not a role change, so the last admin can demote themselves and
 nobody can reach Settings without database access. 5 active admins today; the screen warns. Fix: extend the guard to
 role changes. Fixed live: `20270127130000_security_batch_ki121_ki123` (the guard also refuses a role change, and two
 admins removing each other at once cannot both succeed).
 
 ### KI-123 — The signed-out role keeps read grants it does not need
-**LOW (defence in depth) · FIX IN REVIEW (not live) · security · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 3 #11) · Claude**
+**LOW (defence in depth) · FIX IN REVIEW (not live) · security · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 3 #11) · Claude**
 Row security blocks every signed-out read today (all public tables have RLS and policies), but table read grants to
 the signed-out role remain, so one future policy mistake would expose data. Fix: one migration revoking those grants on
 tables the login page does not need. Table list held privately. Fix in review: `20270127130000_security_batch_ki121_ki123`
 removes every signed-out read and sequence right in `public` and the default for new tables.
 
 ### KI-124 — The public (anon) key is hard-coded in 5 end-to-end test files
-**LOW (informational) · FIX IN REVIEW · security/tooling · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 2 #12) · Claude**
+**LOW (informational) · FIX IN REVIEW · security/tooling · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 2 #12) · Claude**
 The key is meant to be public, but rotating it would silently break `tests/e2e/golive/utils/supabase-helpers.ts`,
 `tests/e2e/workflow-financial-operations.spec.ts`, `workflow-job-lifecycle.spec.ts`, `workflow-schema-regression.spec.ts`
 and `comprehensive-ui-workflow.spec.ts`. No secret keys were found. Fix: read it from `process.env`. Fix in review: the 5
@@ -7515,7 +7515,7 @@ invoice (`_save_field_app_invoice_impl_20260714`, `resolve_field_app_chemical_pr
 line on the field with no status, customer or deleted filter). After a revision that changed a price and was not
 re-sent, either can bill the unsent price (with `20261029120000`, PR #1203, in the live ledger as version `20261031130629`, a price change recorded by `save_quote` is the agreed price and needs no re-send); the field-application lookup can also take a draft, declined or deleted
 quote's price. Fix: read the price from the version last sent (or refuse like the lock), with a real-schema proof.
-Narrowed and widened 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md), Codex F3 and
+Narrowed and widened 2026-11-13 ([Product Master review](../../audits/2026-11-13-product-master-review.md), Codex F3 and
 Claude C-9). With `20261029120000`, a logged approved price change needs no re-send. A hard-deleted quote probably
 cascades away. But the field-app lookup is `ORDER BY qi.id LIMIT 1` over UUIDs, so it is effectively random, not
 "first". It also has no season filter: last season's quote, or another grower's quote on the same field, can price
@@ -7547,7 +7547,7 @@ not in the balance. It flags, never shows a wrong amount, and before this fix it
 unrebuildable on a current-date report. Neither payment screen sends a date. Proof: the KI-19 prover above.
 
 ### KI-156 — A field-application invoice books the grower-share chemical's cost in the wrong unit
-**MED · FIX IN REVIEW (branch `claude/pm-grower-share-cost`, migrations `20270120140000` and `20270120150000`, not applied) · money/field-app billing · found 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md) C-1)**
+**MED · FIX IN REVIEW (branch `claude/pm-grower-share-cost`, migrations `20270120140000` and `20270120150000`, not applied) · money/field-app billing · found 2026-11-13 ([Product Master review](../../audits/2026-11-13-product-master-review.md) C-1)**
 In `_save_field_app_invoice_impl_20260714` (latest body `20260904180000_invoice_season_follows_invoice_date.sql`), the
 `v_chem_qty_a > 0` branch (chemical included in the grower's share) adds `safe_cents_qty(v_qa_unit_cost, v_chem_qty_a)`.
 That multiplies the cost per sold unit by a quantity in the rate unit, with no conversion. Example: 16 oz/ac × 100 ac
@@ -7664,12 +7664,12 @@ the route wrapper `src/components/ProductDetailRoute.tsx` shows "Product not fou
 `new` nor a uuid, before the page asks the database (`ProductDetailRoute.test.tsx`).
 
 ### KI-136 — Receiving adds the typed number whatever unit the PO line is in
-**MED · FIXED LIVE (`20270121110000` + `20270121120000`, PR #1896, released in #1990; checked live 2026-11-21: `a1_line_unit_is_stock_unit` on PO, order and delivery lines, no open PO line in another unit) · inventory/purchasing · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 1 #4) · Claude**
+**MED · FIXED LIVE (`20270121110000` + `20270121120000`, PR #1896, released in #1990; checked live 2026-11-21: `a1_line_unit_is_stock_unit` on PO, order and delivery lines, no open PO line in another unit) · inventory/purchasing · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 1 #4) · Claude**
 `receive_po_items` adds quantity straight to stock without checking the line unit against the stock unit, and new PO
 lines take `products.unit_size`, not the stock unit (`PurchaseOrderDetail.tsx` ~L2154). Live: 4 of 102 received lines
 were in a different unit and 44 had a blank unit. D12 moves purchasing back into CRX before the season. Fix: fill a
 blank unit from the stock unit, refuse a mismatch with no conversion, default new lines to `inventory_unit`.
-Widened 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md), C-3 and Codex F1): 43
+Widened 2026-11-13 ([Product Master review](../../audits/2026-11-13-product-master-review.md), C-3 and Codex F1): 43
 blank and 4 different of 102 received lines (re-counted live), and **4 open PO lines** still carry a different unit.
 These include 9,000 "Dry oz" on the "MG" product (Mason: the quantity is right and the label is wrong) and an EA line
 on a KI-137 product. Receiving them today adds the typed number. The on-order recompute
@@ -7686,7 +7686,7 @@ relabelled first by `20270121100000` (KI-137). Still open after this: a fully re
 admin over-receive (re-enter it on a new line).
 
 ### KI-137 — Two seed-treatment products are stocked and priced per Lb at per-jug money
-**MED (data) · FIXED LIVE (`20270121100000`, PR #1896, released in #1990) · inventory/pricing data · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 1 #5) · Claude**
+**MED (data) · FIXED LIVE (`20270121100000`, PR #1896, released in #1990) · inventory/pricing data · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 1 #5) · Claude**
 Products `0b2e713b` and `17ccc5ba` have stock and rate unit Lb and container unit Ea, with cost and Tier 1 equal to a
 jug's money; their purchases were "EA". Selling or receiving by the pound would be wildly wrong. On-hand 0, one order
 line each. May already be on Mason's private unit-mismatch list (KI-30). Fix: Mason confirms the sales unit (To-Do
@@ -7700,24 +7700,24 @@ and relabels Piksi Dust Plus's stock row and open PO, order and delivery lines "
 do not change. Applied live 2026-11-21 (release #1990).
 
 ### KI-139 — "Reconcile negative inventory" can overwrite any row, not just negative ones
-**LOW · OPEN · inventory · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 1 #7) · unassigned**
+**LOW · OPEN · inventory · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 1 #7) · unassigned**
 **Fix pending 2026-11-16:** `20270113100000_stock_checks_negative_onorder_chicago` (repair step 5, part 1; not applied live) refuses a row that is not below zero, and NaN/Infinity. C-13 (Mason chose "toward zero", 2026-11-16): the same migration lets `adjust_inventory` accept any increase, so a −10 row can be partly fixed by +5; a decrease still may not end below zero.
 `_reconcile_negative_inventory_replay_impl_20261015` sets any row to any number of 0 or more with no count behind it,
 against "negatives fixed only from the count". Admin-only and logged. Fix: refuse when on-hand is not below zero, or
 require a completed count line.
-Also (2026-11-13 [Product Master review](../audits/2026-11-13-product-master-review.md) C-13): `adjust_inventory`
+Also (2026-11-13 [Product Master review](../../audits/2026-11-13-product-master-review.md) C-13): `adjust_inventory`
 refuses any result below zero, so a −10 row cannot be partly fixed by +5. That pushes staff to this looser tool. Fix
 both together.
 
 ### KI-141 — Retiring an inventory row ignores open purchase orders
-**LOW · OPEN · inventory/purchasing · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 1 #9) · unassigned**
+**LOW · OPEN · inventory/purchasing · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 1 #9) · unassigned**
 **Fix pending 2026-11-16:** `20270113100000_stock_checks_negative_onorder_chicago` (repair step 5, part 1; not applied live) refuses while the row has stock on order. It tries the on-order recompute's lock and never waits for it, so a PO saved at the same moment cannot slip past.
 `_retire_inventory_item_replay_impl_20261015` deletes the row without checking `quantity_on_order`; the on-order
 recompute then recreates a zero row and the PO still points at retired stock. Fix: refuse while open PO quantity is
 above 0.
 
 ### KI-158 — Orders and deliveries move stock without checking units
-**MED · FIXED LIVE (`20270121110000`, PR #1896, released in #1990; checked live 2026-11-21: 0 open order or delivery lines in another unit) · inventory/units · found 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md) C-4, C-16) · Claude**
+**MED · FIXED LIVE (`20270121110000`, PR #1896, released in #1990; checked live 2026-11-21: 0 open order or delivery lines in another unit) · inventory/units · found 2026-11-13 ([Product Master review](../../audits/2026-11-13-product-master-review.md) C-4, C-16) · Claude**
 The order-side twin of KI-136. New order lines default to `products.unit_size`, not `inventory_unit`
 (`_fill_order_line_unit`, `20270106100000`; the quote-to-order prebook copies the same). Delivery completion subtracts
 `delivery_items.quantity` with no unit check. So a product sold per case or each but stocked per gallon or pound loses
@@ -7730,7 +7730,7 @@ replaces `_fill_order_line_unit` (it filled from `unit_size`). Existing closed l
 edits that do not touch the unit.
 
 ### KI-159 — Cancelling a received return writes a history row both stock checks read with the wrong sign
-**MED (latent) · FIX IN REVIEW (branch `claude/pm-stock-history`, PR B of To-Do 0.17; not live) · inventory/returns · found 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md) C-5) · Claude**
+**MED (latent) · FIX IN REVIEW (branch `claude/pm-stock-history`, PR B of To-Do 0.17; not live) · inventory/returns · found 2026-11-13 ([Product Master review](../../audits/2026-11-13-product-master-review.md) C-5) · Claude**
 `_cancel_return_intent_impl_20260812` (in `20260827041500…`) writes `'returned', -restocked_quantity`. Both
 "stock matches history" checks (`src/lib/reconciliation.ts` ~L174-195 and the KI-108 SQL in `20270103150000`, plus
 `scripts/smoke/prove-ki108-…`) take `abs()` of `returned` rows. Example: a return restocks 10 and is then cancelled.
@@ -7747,7 +7747,7 @@ checked; a product with history but no stock row left counts as stock 0, 0 such 
 signed rule.
 
 ### KI-161 — Delivery editing does not re-check the edited line against its order line
-**MED · OPEN · deliveries · found 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md) C-7) · unassigned**
+**MED · OPEN · deliveries · found 2026-11-13 ([Product Master review](../../audits/2026-11-13-product-master-review.md) C-7) · unassigned**
 **Fix pending 2026-11-17:** `20270126110000_inventory_cleanup_ki161_163_150` (repair step 5, part 2; not applied live): the database checks every delivery line against its order line for every writer, an order line appears once per delivery, a delivery with lines keeps its order, and signed-in users no longer write delivery lines directly (the delivery functions still do).
 When a delivery is edited, the database does not confirm that each line still matches the product and unit of the
 order line it fills, or that an order line is used once. The normal screens send consistent lines, so this is not
@@ -7756,14 +7756,14 @@ reachable from the app UI. Live 2026-11-13: 0 affected delivery lines. Detail is
 path and tighten direct line writes, in a new migration. Repair step 5 (To-Do 0.17).
 
 ### KI-162 — The Receiving Log filters by UTC date
-**LOW · OPEN · purchasing/reports · found 2026-11-13 ([Product Master review](../audits/2026-11-13-product-master-review.md) C-11) · unassigned**
+**LOW · OPEN · purchasing/reports · found 2026-11-13 ([Product Master review](../../audits/2026-11-13-product-master-review.md) C-11) · unassigned**
 **Fix pending 2026-11-16:** `20270113100000_stock_checks_negative_onorder_chicago` (repair step 5, part 1; not applied live) filters on Chicago business-day bounds.
 `get_receiving_log` (`20261113110000` ~L99-100) compares `received_at::date`. The database runs in UTC and the function
 sets no zone (live-verified), so a receipt after about 6-7 PM Central files under the next day. The KI-18 batches
 missed it. Fix: use the Chicago date, as KI-18 did. Repair step 5 (To-Do 0.17).
 
 ### KI-145 — Bulk Customer Import fails for every rep and misreads some files silently
-**MED · FIX IN REVIEW (Claude, screen-only, PR #1993 to staging; [contract](../plans/2026-11-18-ki145-bulk-customer-import-CONTRACT.md)) · customers/imports · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 2 #4)**
+**MED · FIX IN REVIEW (Claude, screen-only, PR #1993 to staging; [contract](../../plans/2026-11-18-ki145-bulk-customer-import-CONTRACT.md)) · customers/imports · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 2 #4)**
 The button shows for reps, but the direct insert never sets `assigned_sales_rep`, which the insert policy requires of
 reps, so every row fails with a generic error (inferred from live policy; not clicked through). For admins, "1,200"
 acres saves as 1, and rows with a blank first cell vanish uncounted. It also skips `save_customer` (no activity row).
@@ -7777,7 +7777,7 @@ insert as a rep fails RLS, the new path saves with the rep and one activity row,
 Not fixed here: duplicate check on re-import (KI-77), quoted values spanning lines, in-place retry of unanswered rows.
 
 ### KI-146 — Farm groups (parent customer) can form a loop, and grandchildren are left out
-**LOW-MED · FIXED ON STAGING (PR #1991, merged 2026-11-19; live with the next release) · customers · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 2 #5) · Claude**
+**LOW-MED · FIXED ON STAGING (PR #1991, merged 2026-11-19; live with the next release) · customers · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 2 #5) · Claude**
 `get_customer_farm_group` recurses with no loop guard and returns only the top parent's direct children; the picker and
 `save_customer` accept any parent. A loop makes the Sales Reports farm-group view time out. Live data is clean. Fix:
 `20270127200000_ki146_farm_group_no_loops.sql`: a trigger on `customers` refuses a parent that is the customer itself or
@@ -7786,7 +7786,7 @@ below it (every write path); the read walks distinct ids with `UNION` and return
 #1995 (Orders/Deliveries lists show the top parent), #1996 (Sales Reports stale farm-group responses).
 
 ### KI-148 — Deactivating a customer doesn't check open orders, deliveries, holds or quotes
-**LOW · FIXED ON STAGING (PR #1997, merged 2026-11-19; live with the next release) · customers · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 2 #8) · Claude**
+**LOW · FIXED ON STAGING (PR #1997, merged 2026-11-19; live with the next release) · customers · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 2 #8) · Claude**
 `guard_customer_rep_edit_20261013` checks only posted/overdue invoices, and only for reps (admins skip it: To-Do
 decision 20); the Customers bulk Deactivate checks invoices only. Live: 1 inactive customer (deactivated 2026-02-06)
 still has 2 confirmed orders (To-Do decision 23). Fix: a new trigger refuses switching a customer from active to
@@ -7807,7 +7807,7 @@ through their blend ticket, split-billing payers, billing runs that skip inactiv
 Reversing a receipt locks the PO line before the PO; creating or editing a vendor bill locks the vendor, then the PO.
 Two people doing both at once on the same PO could make one of them wait and fail with a retryable error. Fix: take
 the PO lock first in the reversal path, in a new migration.
-Same class (2026-11-13 [Product Master review](../audits/2026-11-13-product-master-review.md) C-12): delivery and job
+Same class (2026-11-13 [Product Master review](../../audits/2026-11-13-product-master-review.md) C-12): delivery and job
 completion (`_complete_delivery_authorized_impl`, `_complete_job_replay_impl_20261015`) lock stock rows in no fixed
 order. Two multi-product completions at once can deadlock, and one retries. Fix: lock in product-id order.
 
@@ -7952,12 +7952,12 @@ Closed 2026-11-22 (triage): KI-76 bullets. The Chicago season and commission-dat
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Agent (unassigned) · plan W3-27.
 
-**LOW · OPEN · inventory/reports · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 1 #3) · unassigned**
+**LOW · OPEN · inventory/reports · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 1 #3) · unassigned**
 The value bug itself is fixed (closed list, item 21). What remains is D12 item 7: label the Inventory page card and the
 Reports Inventory Cost total as a value at price-list cost, not a book or accounting value. The same applies to margin
 and profit figures built on the saved pricing cost: label them "margin at saved pricing cost", since that cost is not
-necessarily what the supplier bill said ([business logic review](../audits/2026-11-11-business-logic-review.md) finding 7).
-Also (2026-11-13 [Product Master review](../audits/2026-11-13-product-master-review.md) C-10): the per-row Inventory Cost
+necessarily what the supplier bill said ([business logic review](../../audits/2026-11-11-business-logic-review.md) finding 7).
+Also (2026-11-13 [Product Master review](../../audits/2026-11-13-product-master-review.md) C-10): the per-row Inventory Cost
 report and its CSV (`_get_inventory_cost_report_cost_impl_20261019`, `Reports.tsx`) still list negative and $0-cost
 rows, so summing the CSV reproduces the old wrong total. Fix: match the rows to the summary's exclusions, or mark them.
 
@@ -7970,7 +7970,7 @@ rows, so summing the CSV reproduces the old wrong total. Fix: match the rows to 
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · LOW · Agent (unassigned) · plan W3-26.
 
-**LOW · OPEN · money/reports · found 2026-11-10 ([2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) sweep 1 decision conflicts) · unassigned**
+**LOW · OPEN · money/reports · found 2026-11-10 ([2026-11-10 sweeps](../sweeps/bug-sweeps-2026-11-10.md) sweep 1 decision conflicts) · unassigned**
 Both sum confirmed and partly fulfilled order lines, so undelivered value counts as revenue and profit and credits are
 not subtracted, while Bottom Line P&L uses posted invoices. The order basis is recorded intent (sales-reports build
 sheet, "roadmap area 2"), but the screens don't say "booked". The two also differ on drafts (Gross Sales includes

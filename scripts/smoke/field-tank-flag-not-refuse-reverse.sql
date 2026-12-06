@@ -51,4 +51,6 @@ DROP FUNCTION public.accept_field_tank_mismatch(uuid,uuid,text,text);
 DROP FUNCTION public.get_field_job_tank_flags(uuid);
 DROP FUNCTION public._field_work_tank_state(uuid);
 DROP TABLE public.field_tank_mismatch_acceptances;
+-- Retry receipts for the dropped accept RPC would replay success for an acceptance that no longer exists.
+DELETE FROM public.idempotency_keys WHERE operation='accept_field_tank_mismatch';
 COMMIT;

@@ -50,7 +50,7 @@ CREATE TRIGGER set_field_tank_mismatch_acceptances_updated_at BEFORE UPDATE ON p
 -- One tank per row for a job: the tanks its active passes sprayed plus every tank upstream in their carry chains (the
 -- same scope the 120000 close test used). used = gallons that left the tank (held less leftover); sprayed = acres x
 -- carrier rate over every job's active passes on it. A tank is a mismatch when known spray is more than 10% over used
--- (Mason 2026-12-06), or any active pass on it has no carrier rate so its use is unknown. state_hash identifies the
+-- (Mason 2026-12-06), or any active pass on it has no carrier rate so its use is unknown, or its leftover is more than it held (used below zero: gallons that cannot exist). state_hash identifies the
 -- exact inputs (never row ids), so an acceptance only counts for the state the office saw.
 CREATE FUNCTION public._field_work_tank_state(p_job_id uuid)
 RETURNS TABLE(load_id uuid, held_gallons numeric, carried_in_gallons numeric, leftover_gallons numeric, used_gallons numeric,
@@ -81,7 +81,7 @@ AS $function$
       FROM public.field_loads l LEFT JOIN used u ON u.id=l.id WHERE l.id IN (SELECT id FROM tanks)
   )
   SELECT c.id,c.held,c.carried,c.leftover,c.used_g,c.sprayed_g,c.unrated_g,c.h,
-         (c.unrated_g OR (c.sprayed_g>0 AND c.sprayed_g>c.used_g*1.10))
+         (c.unrated_g OR c.used_g<0 OR (c.sprayed_g>0 AND c.sprayed_g>c.used_g*1.10))
     FROM calc c
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_tank_state(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -144,6 +144,9 @@ BEGIN
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can accept a tank mismatch.'; END IF;
   -- Lock the job's tanks in id order (as close does), then read the state: it is what the office is accepting.
   PERFORM l.id FROM public.field_loads l WHERE l.id IN (SELECT load_id FROM public._field_work_tank_state(p_job_id)) ORDER BY l.id FOR UPDATE;
+  -- Access can be revoked while waiting on the locks above: check again now that they are held.
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can accept a tank mismatch.'; END IF;
   SELECT * INTO v_t FROM public._field_work_tank_state(p_job_id) t WHERE t.load_id=p_load_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_TANK_NOT_ON_JOB: This tank is not part of this job.'; END IF;
   IF v_t.state_hash IS DISTINCT FROM p_state_hash THEN

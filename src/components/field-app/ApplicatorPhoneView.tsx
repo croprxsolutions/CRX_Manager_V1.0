@@ -24,11 +24,11 @@ function acresLabel(value: number | null, label: string): string {
   return value === null ? `${label} not set` : `${value} ${label}`;
 }
 
-function statusLabel(status: string): string {
-  if (status === 'ready_for_review') return 'Ready for review';
-  if (status === 'in_progress') return 'In progress';
-  if (status === 'scheduled') return 'Scheduled';
-  return status.replaceAll('_', ' ');
+function statusLabel(job: ApplicatorPhoneJob): string {
+  if (job.readyForReview) return 'Ready for review';
+  if (job.status === 'in_progress') return 'In progress';
+  if (job.status === 'scheduled') return 'Scheduled';
+  return job.status.replaceAll('_', ' ');
 }
 
 function dateLabel(date: string | null): string {
@@ -79,7 +79,7 @@ function JobList({ jobs, onOpenJob }: { jobs: ApplicatorPhoneJob[]; onOpenJob: (
               <span className="min-w-0">
                 <span className="block truncate font-heading text-lg font-bold text-nav-dark">{job.jobNumber ?? 'Field job'}</span>
                 <span className="mt-0.5 block truncate text-sm text-secondary">{job.billedCustomerNames.join(', ') || 'Grower not available'} · {dateLabel(job.jobDate)}</span>
-                <span className="mt-1 block text-xs font-semibold text-gray-600">{statusLabel(job.status)} · {job.fields === null ? 'fields pending' : `${job.fields.length} field${job.fields.length === 1 ? '' : 's'}`}</span>
+                <span className="mt-1 block text-xs font-semibold text-gray-600">{statusLabel(job)} · {job.fields === null ? 'fields not loaded' : `${job.fields.length} field${job.fields.length === 1 ? '' : 's'}`}</span>
               </span>
               <ChevronRight className="h-5 w-5 shrink-0 text-gray-500" aria-hidden="true" />
             </button>
@@ -108,9 +108,9 @@ function JobSummary({ job, markingDoneJobId, onMarkJobDone }: {
             {job.remainingAcres !== null ? ` · ${job.remainingAcres} remaining` : ''}
           </p>
         </div>
-        <span className="shrink-0 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-semibold text-nav-dark">{statusLabel(job.status)}</span>
+        <span className="shrink-0 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-semibold text-nav-dark">{statusLabel(job)}</span>
       </div>
-      {job.status !== 'ready_for_review' && (
+      {!job.readyForReview && (
         <Button
           variant="secondary"
           className="mt-4 min-h-11 w-full"
@@ -132,13 +132,13 @@ function FieldList({ fields, onOpenField }: {
     <section className="overflow-hidden rounded-xl border border-gray-200 bg-white" aria-labelledby="field-list-heading">
       <h2 id="field-list-heading" className="bg-cream-dark px-4 py-3 font-heading text-xl font-bold text-nav-dark">Fields</h2>
       {fields === null ? (
-        <p className="px-4 py-5 text-sm text-amber-800" role="status">Assigned fields are waiting for the safe crew-view field columns; this phone cannot read field assignments from another table.</p>
+        <p className="px-4 py-5 text-sm text-amber-800" role="status">This job's fields could not be loaded. Go back to Jobs and try again.</p>
       ) : fields.length === 0 ? (
         <p className="px-4 py-5 text-sm text-secondary">No fields are assigned to this job.</p>
       ) : (
         <ul className="divide-y divide-gray-100">
           {fields.map((field) => (
-            <li key={field.jobFieldId}>
+            <li key={field.fieldId}>
               <button
                 type="button"
                 onClick={() => onOpenField(field)}
@@ -170,7 +170,7 @@ function SelectedJobContent({ job, field, markingDoneJobId, onMarkJobDone, onOpe
     <>
       <JobSummary job={job} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} />
       {field ? (
-        <ApplicatorWorkEntryForm key={`${job.id}:${field.jobFieldId}`} job={job} field={field} onSaved={onSaved} />
+        <ApplicatorWorkEntryForm key={`${job.id}:${field.fieldId}`} job={job} field={field} onSaved={onSaved} />
       ) : (
         <FieldList fields={job.fields} onOpenField={onOpenField} />
       )}
@@ -203,7 +203,7 @@ function ApplicatorPhoneBody({
 export default function ApplicatorPhoneView(props: ApplicatorPhoneViewProps) {
   const { selectedJob, selectedField } = props;
   const pageTitle = selectedField?.fieldName ?? selectedJob?.jobNumber ?? 'My field work';
-  const eyebrow = selectedJob ? `${selectedJob.jobNumber ?? 'Job'} · ${statusLabel(selectedJob.status)}` : new Date().toLocaleDateString();
+  const eyebrow = selectedJob ? `${selectedJob.jobNumber ?? 'Job'} · ${statusLabel(selectedJob)}` : new Date().toLocaleDateString();
   const backAction = selectedField
     ? { label: 'Fields', onClick: props.onBackToFields }
     : selectedJob

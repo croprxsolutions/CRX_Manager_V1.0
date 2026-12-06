@@ -1,4 +1,3 @@
-import { ApplicatorPhoneContractPendingError } from './applicatorPhoneApi';
 import type {
   ApplicatorLoadChoice,
   WorkEntrySegmentDraft,
@@ -35,14 +34,6 @@ export function formatDate(date: string): string {
   return year && month && day ? `${month}/${day}/${year}` : date;
 }
 
-export function displayError(error: unknown, fallback: string): string {
-  return error instanceof ApplicatorPhoneContractPendingError ? error.message : fallback;
-}
-
-export function errorState(error: unknown): ResourceState {
-  return error instanceof ApplicatorPhoneContractPendingError ? 'pending' : 'failed';
-}
-
 export function helperFor(state: ResourceState, readyText: string, pendingText: string, failedText: string): string {
   if (state === 'ready') return readyText;
   if (state === 'pending') return pendingText;
@@ -59,14 +50,15 @@ export function formatSegmentAcres(segments: SegmentInput[]): string | null {
 export function areSegmentsReady(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): boolean {
   return segments.length > 0 && segments.every((segment) => {
     const choiceIndex = Number(segment.choiceIndex);
-    return segment.choiceIndex !== '' && Number.isInteger(choiceIndex) && Boolean(loadChoices[choiceIndex]) && segment.acres.trim() !== '';
+    const acres = Number(segment.acres);
+    return segment.choiceIndex !== '' && Number.isInteger(choiceIndex) && Boolean(loadChoices[choiceIndex])
+      && segment.acres.trim() !== '' && Number.isFinite(acres) && acres > 0;
   });
 }
 
 export function getSegmentDrafts(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): WorkEntrySegmentDraft[] {
   return segments.flatMap((segment) => {
-    const choiceIndex = Number(segment.choiceIndex);
-    const choice = loadChoices[choiceIndex];
-    return choice ? [{ loadId: choice.loadId, revisionId: choice.revisionId, acres: segment.acres }] : [];
+    const choice = loadChoices[Number(segment.choiceIndex)];
+    return choice ? [{ loadId: choice.loadId, revisionId: choice.revisionId, vehicleId: choice.vehicleId, acres: segment.acres }] : [];
   });
 }

@@ -133,12 +133,16 @@ export function GaugeSection({ gaugeOutcome, gallonsLeft, onGaugeOutcomeChange, 
       <Dropdown
         label="When this load finished"
         value={gaugeOutcome || null}
-        options={[{ value: 'ran_dry', label: 'Ran dry' }, { value: 'gallons_left', label: 'Gallons left' }]}
+        options={[
+          { value: 'ran_dry', label: 'Ran dry' },
+          { value: 'carried', label: 'Gallons left, staying in the tank' },
+          { value: 'to_tote', label: 'Gallons left, moved to a tote' },
+        ]}
         onChange={onGaugeOutcomeChange}
-        placeholder="Choose a reading"
-        helper="Record this when a load finishes or the sprayer empties."
+        placeholder="Load not finished yet"
+        helper="Record this on the pass that finishes the last load you chose above."
       />
-      {gaugeOutcome === 'gallons_left' && (
+      {(gaugeOutcome === 'carried' || gaugeOutcome === 'to_tote') && (
         <Input label="Gallons left" type="number" inputMode="decimal" step="any" value={gallonsLeft} onChange={(event) => onGallonsLeftChange(event.target.value)} className="mt-3 h-11 text-base" />
       )}
     </section>
@@ -158,7 +162,7 @@ export function WeatherSection({ weather, onWeatherChange }: {
         <Input label="Temperature (°F)" type="number" inputMode="decimal" step="any" value={weather.temperatureF} onChange={(event) => onWeatherChange('temperatureF', event.target.value)} className="h-11 text-base" />
         <Input label="Humidity (%)" type="number" inputMode="decimal" step="any" value={weather.humidityPercent} onChange={(event) => onWeatherChange('humidityPercent', event.target.value)} className="h-11 text-base" />
       </div>
-      <p className="mt-2 text-xs text-gray-500">Weather can be edited. Automatic fill for the start time is awaiting its data contract.</p>
+      <p className="mt-2 text-xs text-gray-500">Enter what you read at the start. Leave it blank if you have no reading.</p>
     </section>
   );
 }
@@ -177,12 +181,12 @@ export function RestrictedUseSection({ field, restrictedState, restrictedFields,
       {restrictedState === 'ready' && restrictedFields.length > 0 ? (
         <div className="space-y-3">
           {restrictedFields.map((definition) => (
-            <Input key={definition.key} label={definition.label} value={values[definition.key] ?? ''} onChange={(event) => onValueChange(definition.key, event.target.value)} className="h-11 text-base" />
+            <Input key={definition.promptId} label={definition.label} value={values[definition.promptId] ?? ''} onChange={(event) => onValueChange(definition.promptId, event.target.value)} className="h-11 text-base" />
           ))}
         </div>
       ) : (
-        <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-          {helperFor(restrictedState, 'No extra restricted-use fields are set for this state.', 'State-specific fields are not connected yet, so this entry cannot be saved.', 'State-specific fields could not be loaded.')}
+        <p className={`rounded-lg p-3 text-sm ${restrictedState === 'ready' ? 'bg-gray-50 text-secondary' : 'bg-amber-50 text-amber-800'}`}>
+          {helperFor(restrictedState, 'No extra restricted-use questions are set for this state.', "The restricted-use questions for this field's state could not be read, so this entry cannot be saved yet.", "The restricted-use questions for this field's state could not be read.")}
         </p>
       )}
     </section>
@@ -245,10 +249,9 @@ export function PauseFieldSection({ paused, acresLeft, resumeNote, onToggle, onA
   );
 }
 
-export function NextLoadProposalSection({ proposalLabel, proposalNote, proposalState }: {
+export function NextLoadProposalSection({ proposalLabel, proposalNote }: {
   proposalLabel: string | null;
   proposalNote: string | null;
-  proposalState: ResourceState;
 }) {
   return (
     <section className="rounded-xl border border-gray-200 bg-white p-4" aria-labelledby="next-load-heading">
@@ -259,18 +262,15 @@ export function NextLoadProposalSection({ proposalLabel, proposalNote, proposalS
           {proposalNote && <p className="mt-1 text-sm text-nav-dark">Resume note: {proposalNote}</p>}
         </div>
       ) : (
-        <p className="mt-2 text-sm text-secondary">
-          {helperFor(proposalState, 'No remaining acres are proposed for another load.', 'The next-load proposal will appear when work entries are connected.', 'The next-load proposal could not be loaded.')}
-        </p>
+        <p className="mt-2 text-sm text-secondary">No acres are left on this field from earlier passes.</p>
       )}
     </section>
   );
 }
 
-export function SavedWorkEntriesSection({ entries, matchingEntries, entriesState, sprayDate }: {
+export function SavedWorkEntriesSection({ entries, matchingEntries, sprayDate }: {
   entries: ApplicatorWorkEntrySummary[];
   matchingEntries: ApplicatorWorkEntrySummary[];
-  entriesState: ResourceState;
   sprayDate: string | null;
 }) {
   return (
@@ -278,7 +278,7 @@ export function SavedWorkEntriesSection({ entries, matchingEntries, entriesState
       <div className="bg-cream-dark px-4 py-3">
         <h2 id="saved-work-heading" className="font-heading text-xl font-bold text-nav-dark">Saved work entries</h2>
       </div>
-      {entriesState === 'ready' && entries.length > 0 ? (
+      {entries.length > 0 ? (
         <ul className="divide-y divide-gray-100">
           {entries.map((entry) => (
             <li key={entry.id} className="px-4 py-3">
@@ -288,9 +288,7 @@ export function SavedWorkEntriesSection({ entries, matchingEntries, entriesState
           ))}
         </ul>
       ) : (
-        <p className="px-4 py-3 text-sm text-secondary">
-          {helperFor(entriesState, 'No saved work entries for this field yet.', 'Saved work entries and same-day duplicate warnings are not connected yet.', 'Saved work entries could not be loaded.')}
-        </p>
+        <p className="px-4 py-3 text-sm text-secondary">No saved work entries for this field yet.</p>
       )}
       {matchingEntries.length > 0 && (
         <p role="alert" className="border-t-4 border-amber-500 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">

@@ -4,18 +4,8 @@ import { ToastProvider } from '../components/ui/Toast';
 import ApplicatorPhone from './ApplicatorPhone';
 
 const mocks = vi.hoisted(() => ({
-  ContractPendingError: class extends Error {
-    todo: string;
-    constructor(todo: string, action: string) {
-      super(`${action} is waiting for the field-application database contract. Nothing was saved.`);
-      this.todo = todo;
-    }
-  },
   loadApplicatorPhoneJobs: vi.fn(),
-  loadApplicatorWorkEntries: vi.fn(),
   loadApplicatorLoadChoices: vi.fn(),
-  loadRestrictedUseFieldDefinitions: vi.fn(),
-  loadNextLoadProposal: vi.fn(),
   saveApplicatorWorkEntry: vi.fn(),
   markApplicatorJobDone: vi.fn(),
 }));
@@ -24,28 +14,40 @@ vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ profile: { id: 'applicator-1' }, role: 'applicator' }),
 }));
 
-vi.mock('../components/field-app/applicatorPhoneApi', () => ({
-  ApplicatorPhoneContractPendingError: mocks.ContractPendingError,
+vi.mock('../components/field-app/applicatorPhoneApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../components/field-app/applicatorPhoneApi')>()),
   loadApplicatorPhoneJobs: mocks.loadApplicatorPhoneJobs,
-  loadApplicatorWorkEntries: mocks.loadApplicatorWorkEntries,
   loadApplicatorLoadChoices: mocks.loadApplicatorLoadChoices,
-  loadRestrictedUseFieldDefinitions: mocks.loadRestrictedUseFieldDefinitions,
-  loadNextLoadProposal: mocks.loadNextLoadProposal,
   saveApplicatorWorkEntry: mocks.saveApplicatorWorkEntry,
   markApplicatorJobDone: mocks.markApplicatorJobDone,
 }));
+
+function todayInCentralTime(): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date());
+  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
+  return `${value('year')}-${value('month')}-${value('day')}`;
+}
+
+const field = {
+  fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 0,
+  restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
+};
 
 const job = {
   id: 'job-1',
   jobNumber: 'J-101',
   status: 'in_progress',
+  readyForReview: false,
   jobDate: '2026-11-25',
   scheduledTime: null,
   plannedAcres: 40,
   appliedAcres: 0,
   remainingAcres: 40,
   billedCustomerNames: ['Acme Farm'],
-  fields: [{ jobFieldId: 'jf-1', fieldId: 'field-1', fieldName: 'North 40', state: 'Iowa', plannedAcres: 40 }],
+  fields: [field],
+  entries: [],
 };
 
 function renderPhone() {
@@ -57,28 +59,24 @@ async function openField() {
   fireEvent.click(screen.getByRole('button', { name: /North 40/ }));
 }
 
-function todayInCentralTime(): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date());
-  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
-  return `${value('year')}-${value('month')}-${value('day')}`;
+async function chooseLoad() {
+  const loadSelect = await screen.findByLabelText('Load and revision 1');
+  await waitFor(() => expect(loadSelect).not.toBeDisabled());
+  fireEvent.click(loadSelect);
+  fireEvent.click(await screen.findByRole('option', { name: /Load 1/ }));
+  fireEvent.change(screen.getAllByLabelText('Acres')[0], { target: { value: '18' } });
 }
 
 describe('ApplicatorPhone', () => {
   beforeEach(() => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([job]);
-    mocks.loadApplicatorWorkEntries.mockRejectedValue(new mocks.ContractPendingError('TODO_WORK_ENTRY_READ_RPC', 'Reading work entries'));
-    mocks.loadApplicatorLoadChoices.mockRejectedValue(new mocks.ContractPendingError('TODO_LOAD_REVISION_READ_PATH', 'Reading load revisions'));
-    mocks.loadRestrictedUseFieldDefinitions.mockRejectedValue(new mocks.ContractPendingError('TODO_RESTRICTED_USE_FIELDS', 'Reading restricted-use fields'));
-    mocks.loadNextLoadProposal.mockRejectedValue(new mocks.ContractPendingError('TODO_NEXT_LOAD_PROPOSAL', 'Loading the next-load proposal'));
-    mocks.saveApplicatorWorkEntry.mockRejectedValue(new mocks.ContractPendingError('TODO_WORK_ENTRY_WRITE_RPC', 'Saving a work entry'));
-    mocks.markApplicatorJobDone.mockRejectedValue(new mocks.ContractPendingError('TODO_READY_FOR_REVIEW_RPC', 'Marking the job done'));
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' }]);
+    mocks.saveApplicatorWorkEntry.mockResolvedValue({ recordId: 'pass-1', duplicate: false });
+    mocks.markApplicatorJobDone.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     cleanup();
-    vi.useRealTimers();
     vi.clearAllMocks();
   });
 
@@ -100,41 +98,82 @@ describe('ApplicatorPhone', () => {
     expect(screen.getByText('Resume note: Finish the north edge after lunch.')).toBeInTheDocument();
   });
 
-  it('does not read field assignments from direct tables when the safe crew-view contract omits them', async () => {
+  it('saves a pass with the chosen load, the applicator, and the restricted-use answer', async () => {
+    renderPhone();
+    await openField();
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(save);
+
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
+    expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({
+      jobId: 'job-1',
+      fieldId: 'field-1',
+      applicatorId: 'applicator-1',
+      segments: [{ loadId: 'load-1', revisionId: 'rev-1', vehicleId: 'rig-1', acres: '18' }],
+      restrictedUseValues: { 'prompt-1': 'IA-123' },
+      gauge: null,
+    }), expect.any(String));
+    expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
+  });
+
+  it('shows the database refusal sentence when a save is refused', async () => {
+    mocks.saveApplicatorWorkEntry.mockRejectedValue({ message: 'FIELD_LOAD_CHANGED: This load changed. Reload its current mix before saving.' });
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.click(screen.getByRole('button', { name: 'Save work entry' }));
+    expect(await screen.findByText('This load changed. Reload its current mix before saving.')).toBeInTheDocument();
+  });
+
+  it('keeps saving closed when the field\'s restricted-use questions cannot be read', async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [{ ...field, state: null, restrictedUsePrompts: null }] }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+    expect(screen.getByText(/questions for this field's state could not be read/)).toBeInTheDocument();
+  });
+
+  it('says so when a job\'s fields could not be loaded', async () => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: null }]);
     renderPhone();
     fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
-    expect(await screen.findByText(/waiting for the safe crew-view field columns/)).toBeInTheDocument();
+    expect(await screen.findByText(/fields could not be loaded/)).toBeInTheDocument();
   });
 
-  it('keeps saving disabled until the work-entry, load-revision, and state-field reads are available', async () => {
-    renderPhone();
-    await openField();
-    expect(await screen.findByRole('button', { name: 'Save work entry' })).toBeDisabled();
-    expect(await screen.findByText(/Saved work entries and same-day duplicate warnings are not connected yet/)).toBeInTheDocument();
-    expect(screen.getByText(/State-specific fields are not connected yet/)).toBeInTheDocument();
-  });
-
-  it('warns about a same-field, same-day duplicate and shows the next-load proposal with its resume note', async () => {
-    mocks.loadApplicatorWorkEntries.mockResolvedValue([{
-      id: 'entry-1', fieldId: 'field-1', sprayDateCentral: todayInCentralTime(), acresSprayed: 18, resumeNote: null,
+  it('warns about a same-field, same-day entry and shows the next-load proposal with its resume note', async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{
+      ...job,
+      fields: [{ ...field, reportedAcresLeft: 22 }],
+      entries: [{ id: 'entry-1', fieldId: 'field-1', sprayDateCentral: todayInCentralTime(), startAt: null, acresSprayed: 18, resumeNote: 'Start on the north edge.' }],
     }]);
-    mocks.loadNextLoadProposal.mockResolvedValue({
-      fieldId: 'field-1', fieldName: 'North 40', acresToFinish: 22, resumeNote: 'Start on the north edge.',
-    });
     renderPhone();
     await openField();
     expect(await screen.findByRole('alert')).toHaveTextContent(`A work entry already exists for this field on ${todayInCentralTime()}.`);
     expect(screen.getByText('22 acres to finish on field North 40')).toBeInTheDocument();
-    expect(screen.getByText('Resume note: Start on the north edge.')).toBeInTheDocument();
+    expect(screen.getAllByText('Resume note: Start on the north edge.').length).toBeGreaterThan(0);
   });
 
-  it('does not change the job status when the database contract is pending', async () => {
+  it('marks the job ready for review and hides Job done afterwards', async () => {
+    mocks.loadApplicatorPhoneJobs
+      .mockResolvedValueOnce([job])
+      .mockResolvedValue([{ ...job, readyForReview: true }]);
     renderPhone();
     fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Job done' }));
-    expect(await screen.findByText(/waiting for the field-application database contract/)).toBeInTheDocument();
-    expect(mocks.markApplicatorJobDone).toHaveBeenCalledWith('job-1', expect.any(String));
-    await waitFor(() => expect(screen.getByText('In progress')).toBeInTheDocument());
+    await waitFor(() => expect(mocks.markApplicatorJobDone).toHaveBeenCalledWith('job-1', expect.any(String)));
+    expect(await screen.findByText('J-101 marked ready for review.')).toBeInTheDocument();
+  });
+
+  it('shows the database refusal when Job done is refused', async () => {
+    mocks.markApplicatorJobDone.mockRejectedValue({ message: 'FIELD_WORK_DONE_SCOPE: Other fields on this job belong to another crew. Ask the office to mark it ready.' });
+    renderPhone();
+    fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Job done' }));
+    expect(await screen.findByText('Other fields on this job belong to another crew. Ask the office to mark it ready.')).toBeInTheDocument();
   });
 });

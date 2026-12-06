@@ -1,36 +1,55 @@
-// shortcut: built ahead of the slice 2 database PRs; re-check names/types against the merged migrations and the regenerated registry before merge.
+// Applicator phone reads and writes through the slice 2 field-work RPCs (20270413210000, 20270417120000).
+// Never select price, cost, memo, commission or split columns here: applicators must not see them.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
+import type { FieldWorkPassSaveResult } from '../../types';
+
+export interface RestrictedUseFieldDefinition {
+  promptId: string;
+  key: string;
+  label: string;
+}
 
 export interface ApplicatorPhoneField {
-  jobFieldId: string;
   fieldId: string;
   fieldName: string;
   state: string | null;
   plannedAcres: number | null;
+  /** The latest pass's reported acres left on this field. */
+  reportedAcresLeft: number;
+  /** Null when the reader does not return the field's restricted-use questions (before #3145). */
+  restrictedUsePrompts: RestrictedUseFieldDefinition[] | null;
+}
+
+export interface ApplicatorWorkEntrySummary {
+  id: string;
+  fieldId: string;
+  sprayDateCentral: string;
+  startAt: string | null;
+  acresSprayed: number;
+  resumeNote: string | null;
 }
 
 export interface ApplicatorPhoneJob {
   id: string;
   jobNumber: string | null;
   status: string;
+  readyForReview: boolean;
   jobDate: string | null;
   scheduledTime: string | null;
   plannedAcres: number | null;
   appliedAcres: number | null;
   remainingAcres: number | null;
   billedCustomerNames: string[];
+  /** Null when the job's field work could not be read. */
   fields: ApplicatorPhoneField[] | null;
+  entries: ApplicatorWorkEntrySummary[];
 }
 
 export interface ApplicatorLoadChoice {
   loadId: string;
   revisionId: string;
-  label: string;
-}
-
-export interface RestrictedUseFieldDefinition {
-  key: string;
+  vehicleId: string | null;
   label: string;
 }
 
@@ -41,37 +60,35 @@ export interface WorkEntryWeatherDraft {
   humidityPercent: string;
 }
 
+export type GaugeDisposition = 'ran_dry' | 'carried' | 'to_tote';
+
 export interface WorkEntryGaugeDraft {
-  outcome: 'ran_dry' | 'gallons_left';
+  disposition: GaugeDisposition;
   gallonsLeft: string;
 }
 
 export interface WorkEntrySegmentDraft {
   loadId: string;
   revisionId: string;
+  vehicleId: string | null;
   acres: string;
 }
 
 export interface ApplicatorWorkEntryDraft {
   jobId: string;
   fieldId: string;
+  applicatorId: string;
+  /** datetime-local value (phone time). */
   startedAt: string;
   finishedAt: string;
   acresSprayed: string;
   segments: WorkEntrySegmentDraft[];
   gauge: WorkEntryGaugeDraft | null;
   weather: WorkEntryWeatherDraft;
+  /** Answers keyed by restricted-use prompt id. */
   restrictedUseValues: Record<string, string>;
   notes: string;
   pause: { acresLeft: string; resumeNote: string } | null;
-}
-
-export interface ApplicatorWorkEntrySummary {
-  id: string;
-  fieldId: string;
-  sprayDateCentral: string;
-  acresSprayed: number;
-  resumeNote: string | null;
 }
 
 export interface NextLoadProposal {
@@ -80,17 +97,6 @@ export interface NextLoadProposal {
   acresToFinish: number;
   resumeNote: string | null;
 }
-
-const APPLICATOR_PHONE_CONTRACT_TODOS = {
-  workEntryRead: 'TODO_WORK_ENTRY_READ_RPC: the safe read function, arguments, returned columns, and duplicate-warning result are not named.',
-  loadRevisionRead: 'TODO_LOAD_REVISION_READ_PATH: the applicator load/revision choice path and returned columns are not named.',
-  workEntryWrite: 'TODO_WORK_ENTRY_WRITE_RPC: the save function and exact argument names for entries, segments, gauge, weather, restricted-use values, and pause are not named.',
-  jobDoneWrite: 'TODO_READY_FOR_REVIEW_RPC: the Job done function and exact argument names are not named.',
-  fieldAssignments: 'TODO_FIELD_ASSIGNMENTS_READ_PATH: the safe crew-view columns or safe function for assigned field names, states, order, and acres are not named.',
-  restrictedUseFields: 'TODO_RESTRICTED_USE_FIELDS: the per-state configuration source, field names, and value rules are not named.',
-  weatherLookup: 'TODO_WEATHER_LOOKUP: the data source and exact field/time lookup contract are not named.',
-  nextLoadProposal: 'TODO_NEXT_LOAD_PROPOSAL: the read path and exact acres-left/resume-note columns are not named.',
-} as const;
 
 interface CrewJobRow {
   id: string;
@@ -111,15 +117,13 @@ interface BilledCustomerRpcRow {
   is_primary: boolean;
 }
 
-export class ApplicatorPhoneContractPendingError extends Error {
-  readonly todo: string;
-
-  constructor(todo: string, action: string) {
-    super(`${action} is waiting for the field-application database contract. Nothing was saved.`);
-    this.name = 'ApplicatorPhoneContractPendingError';
-    this.todo = todo;
-  }
+interface FieldJobWork {
+  readyForReview: boolean;
+  fields: ApplicatorPhoneField[];
+  entries: ApplicatorWorkEntrySummary[];
 }
+
+type Row = Record<string, unknown>;
 
 function nullableNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -129,13 +133,15 @@ function nullableString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-function rowsFrom(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter((row): row is Record<string, unknown> => row !== null && typeof row === 'object')
-    : [];
+function isRow(value: unknown): value is Row {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function parseCrewJob(value: Record<string, unknown>): CrewJobRow | null {
+function rowsFrom(value: unknown): Row[] {
+  return Array.isArray(value) ? value.filter(isRow) : [];
+}
+
+function parseCrewJob(value: Row): CrewJobRow | null {
   if (typeof value.id !== 'string' || typeof value.status !== 'string') return null;
   return {
     id: value.id,
@@ -147,6 +153,51 @@ function parseCrewJob(value: Record<string, unknown>): CrewJobRow | null {
     applied_acres: nullableNumber(value.applied_acres),
     remaining_acres: nullableNumber(value.remaining_acres),
   };
+}
+
+function parsePrompts(value: unknown): RestrictedUseFieldDefinition[] | null {
+  if (!Array.isArray(value)) return null;
+  return rowsFrom(value).flatMap((prompt) => (
+    typeof prompt.prompt_id === 'string' && typeof prompt.label === 'string'
+      ? [{ promptId: prompt.prompt_id, key: nullableString(prompt.field_key) ?? prompt.prompt_id, label: prompt.label }]
+      : []
+  ));
+}
+
+/** Parses get_field_job_work's jsonb (same shape as FieldWorkJobView, plus #3145's per-field state and prompts). */
+export function parseFieldJobWork(value: unknown): FieldJobWork {
+  if (!isRow(value)) throw new Error('get_field_job_work returned no job.');
+  const fields = rowsFrom(value.fields).flatMap((field): ApplicatorPhoneField[] => (
+    typeof field.field_id === 'string' ? [{
+      fieldId: field.field_id,
+      fieldName: nullableString(field.field_name) ?? 'Unnamed field',
+      state: nullableString(field.state),
+      plannedAcres: nullableNumber(field.planned_acres),
+      reportedAcresLeft: nullableNumber(field.reported_acres_left) ?? 0,
+      restrictedUsePrompts: parsePrompts(field.rup_prompts),
+    }] : []
+  ));
+  const entries = rowsFrom(value.passes).flatMap((pass): ApplicatorWorkEntrySummary[] => {
+    const passField = isRow(pass.field) ? pass.field : null;
+    const fieldId = nullableString(passField?.field_id);
+    const sprayDate = nullableString(pass.spray_date);
+    if (typeof pass.record_id !== 'string' || !fieldId || !sprayDate || pass.review_decision === 'removed') return [];
+    return [{
+      id: pass.record_id,
+      fieldId,
+      sprayDateCentral: sprayDate,
+      startAt: nullableString(pass.start_at),
+      acresSprayed: nullableNumber(pass.applied_acres) ?? 0,
+      resumeNote: nullableString(passField?.resume_note),
+    }];
+  });
+  return { readyForReview: value.ready_for_review === true, fields, entries };
+}
+
+async function loadFieldJobWork(jobId: string): Promise<FieldJobWork> {
+  const { data, error } = await supabaseUntyped.rpc('get_field_job_work', { p_job_id: jobId });
+  if (error) throw error;
+  return parseFieldJobWork(assertRpcResult<unknown>(data, 'get_field_job_work'));
 }
 
 // One batch call; it skips a job the caller can't view instead of raising (Taha, #2620 LOW 3).
@@ -171,62 +222,171 @@ async function loadBilledCustomerNames(jobIds: string[]): Promise<Map<string, st
 }
 
 export async function loadApplicatorPhoneJobs(): Promise<ApplicatorPhoneJob[]> {
+  // "Ready for review" is in_progress plus field_work_done_at (2.2 contract D5c), not a stored status.
   const { data, error } = await supabaseUntyped
     .from('jobs_crew')
     .select('id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres')
-    .in('status', ['scheduled', 'in_progress', 'ready_for_review'])
+    .in('status', ['scheduled', 'in_progress'])
     .order('job_date', { ascending: true, nullsFirst: true });
   if (error) throw error;
 
   const jobs = rowsFrom(data).map(parseCrewJob).filter((job): job is CrewJobRow => job !== null);
-  const namesByJob = await loadBilledCustomerNames(jobs.map((job) => job.id));
-  return jobs.map((job) => {
-    const billedCustomerNames = namesByJob.get(job.id) ?? [];
+  const [namesByJob, workResults] = await Promise.all([
+    loadBilledCustomerNames(jobs.map((job) => job.id)),
+    Promise.allSettled(jobs.map((job) => loadFieldJobWork(job.id))),
+  ]);
+  return jobs.map((job, index) => {
+    const result = workResults[index];
+    const work = result?.status === 'fulfilled' ? result.value : null;
+    if (result?.status === 'rejected') {
+      Sentry.captureException(result.reason, { tags: { source: 'fetch', action: 'applicator_phone_field_work' } });
+    }
     return {
       id: job.id,
       jobNumber: job.job_number,
       status: job.status,
+      readyForReview: work?.readyForReview ?? false,
       jobDate: job.job_date,
       scheduledTime: job.scheduled_time,
       plannedAcres: job.total_acres,
       appliedAcres: job.applied_acres,
       remainingAcres: job.remaining_acres,
-      billedCustomerNames,
-      fields: null,
+      billedCustomerNames: namesByJob.get(job.id) ?? [],
+      fields: work?.fields ?? null,
+      entries: work?.entries ?? [],
     };
   });
 }
 
-function pendingContract<T>(todo: string, action: string): Promise<T> {
-  return Promise.reject(new ApplicatorPhoneContractPendingError(todo, action));
+function shortTime(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-export function loadApplicatorWorkEntries(
-  _jobId: string,
-  _fieldId: string,
-): Promise<ApplicatorWorkEntrySummary[]> {
-  return pendingContract(APPLICATOR_PHONE_CONTRACT_TODOS.workEntryRead, 'Saved work entries');
+/** Each load linked to the job, at its current revision (a pass must name the revision it observed). */
+export async function loadApplicatorLoadChoices(jobId: string): Promise<ApplicatorLoadChoice[]> {
+  const { data, error } = await supabaseUntyped.rpc('get_job_field_loads', { p_job_id: jobId });
+  if (error) throw error;
+  return rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads')).flatMap((load, index) => {
+    const revisionId = nullableString(load.current_revision_id);
+    if (typeof load.load_id !== 'string' || !revisionId) return [];
+    const revision = rowsFrom(load.revisions).find((row) => row.revision_id === revisionId);
+    const revisionNumber = nullableNumber(revision?.revision_number);
+    const products = rowsFrom(revision?.inputs).map((input) => nullableString(input.product_name)).filter(Boolean).join(', ');
+    const label = [
+      `Load ${index + 1}`,
+      shortTime(load.confirmed_at),
+      revisionNumber !== null && revisionNumber > 1 ? `corrected (rev ${revisionNumber})` : null,
+      products || null,
+    ].filter(Boolean).join(' · ');
+    return [{ loadId: load.load_id, revisionId, vehicleId: nullableString(load.vehicle_id), label }];
+  });
 }
 
-export function loadApplicatorLoadChoices(_jobId: string): Promise<ApplicatorLoadChoice[]> {
-  return pendingContract(APPLICATOR_PHONE_CONTRACT_TODOS.loadRevisionRead, 'Load and revision choices');
+export function nextLoadProposalFor(job: ApplicatorPhoneJob, field: ApplicatorPhoneField): NextLoadProposal | null {
+  if (field.reportedAcresLeft <= 0) return null;
+  const latest = job.entries
+    .filter((entry) => entry.fieldId === field.fieldId)
+    .sort((a, b) => (a.startAt ?? '').localeCompare(b.startAt ?? ''))
+    .slice(-1)[0];
+  return { fieldId: field.fieldId, fieldName: field.fieldName, acresToFinish: field.reportedAcresLeft, resumeNote: latest?.resumeNote ?? null };
 }
 
-export function loadRestrictedUseFieldDefinitions(_state: string | null): Promise<RestrictedUseFieldDefinition[]> {
-  return pendingContract(APPLICATOR_PHONE_CONTRACT_TODOS.restrictedUseFields, 'State-specific restricted-use fields');
+function isoFromLocal(value: string, label: string): string {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) throw new ApplicatorEntryInvalidError(`Enter a valid ${label}.`);
+  return date.toISOString();
 }
 
-export function loadNextLoadProposal(_jobId: string, _fieldId: string): Promise<NextLoadProposal | null> {
-  return pendingContract(APPLICATOR_PHONE_CONTRACT_TODOS.nextLoadProposal, 'The next-load proposal');
+function trimmedOrNull(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
 }
 
-export function saveApplicatorWorkEntry(
-  _draft: ApplicatorWorkEntryDraft,
-  _idempotencyKey: string,
-): Promise<{ recordId: string }> {
-  return pendingContract(APPLICATOR_PHONE_CONTRACT_TODOS.workEntryWrite, 'Saving this work entry');
+/** A draft the phone refuses before sending; its message is safe to show. */
+export class ApplicatorEntryInvalidError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApplicatorEntryInvalidError';
+  }
 }
 
-export function markApplicatorJobDone(_jobId: string, _idempotencyKey: string): Promise<void> {
-  return pendingContract(APPLICATOR_PHONE_CONTRACT_TODOS.jobDoneWrite, 'Marking this job done');
+export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
+  if (draft.segments.length === 0) throw new ApplicatorEntryInvalidError('Choose the load you sprayed.');
+  const gaugeSegment = draft.segments[draft.segments.length - 1];
+  const weather = draft.weather;
+  const hasWeather = [weather.windSpeedMph, weather.windDirection, weather.temperatureF, weather.humidityPercent].some((v) => v.trim() !== '');
+  const pass = {
+    applicator_id: draft.applicatorId,
+    // The gauge must be on a load this pass's rig carried, so the pass takes that load's rig.
+    vehicle_id: gaugeSegment.vehicleId,
+    field_id: draft.fieldId,
+    start_at: isoFromLocal(draft.startedAt, 'start time'),
+    end_at: draft.finishedAt ? isoFromLocal(draft.finishedAt, 'finish time') : null,
+    applied_acres: trimmedOrNull(draft.acresSprayed),
+    acres_left: draft.pause ? trimmedOrNull(draft.pause.acresLeft) : null,
+    resume_note: draft.pause ? trimmedOrNull(draft.pause.resumeNote) : null,
+    notes: trimmedOrNull(draft.notes),
+    segments: draft.segments.map((segment) => ({
+      load_id: segment.loadId,
+      sprayed_revision_id: segment.revisionId,
+      observed_revision_id: segment.revisionId,
+      applied_acres: segment.acres.trim(),
+    })),
+    rup_values: Object.entries(draft.restrictedUseValues)
+      .filter(([, value]) => value.trim() !== '')
+      .map(([promptId, value]) => ({ prompt_id: promptId, value: value.trim() })),
+    start_weather: hasWeather ? {
+      time: draft.startedAt.slice(11, 16),
+      temp_f: trimmedOrNull(weather.temperatureF),
+      wind_direction: trimmedOrNull(weather.windDirection),
+      wind_mph: trimmedOrNull(weather.windSpeedMph),
+      humidity_pct: trimmedOrNull(weather.humidityPercent),
+      source: 'manual',
+    } : null,
+  };
+  const loadFinished = draft.gauge ? {
+    load_id: gaugeSegment.loadId,
+    observed_revision_id: gaugeSegment.revisionId,
+    leftover_gallons: draft.gauge.disposition === 'ran_dry' ? '0' : draft.gauge.gallonsLeft.trim(),
+    disposition: draft.gauge.disposition,
+  } : null;
+  return { pass, loadFinished };
+}
+
+export async function saveApplicatorWorkEntry(
+  draft: ApplicatorWorkEntryDraft,
+  idempotencyKey: string,
+): Promise<{ recordId: string; duplicate: boolean }> {
+  const { pass, loadFinished } = buildWorkPassPayload(draft);
+  const { data, error } = await supabaseUntyped.rpc('save_field_work_pass', {
+    p_job_id: draft.jobId,
+    p_pass: pass,
+    p_record_id: null,
+    p_expected_version: null,
+    p_load_finished: loadFinished,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (error) throw error;
+  const result = assertRpcResult<FieldWorkPassSaveResult>(data, 'save_field_work_pass');
+  return { recordId: result.record_id, duplicate: result.duplicate === true };
+}
+
+export async function markApplicatorJobDone(jobId: string, idempotencyKey: string): Promise<void> {
+  const { data, error } = await supabaseUntyped.rpc('set_field_job_done', {
+    p_job_id: jobId,
+    p_done: true,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (error) throw error;
+  assertRpcResult(data, 'set_field_job_done');
+}
+
+/** The database's own sentence from a FIELD_* refusal ("FIELD_LOAD_CHANGED: This load changed..."), else the fallback. */
+export function applicatorErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApplicatorEntryInvalidError) return error.message;
+  const message = isRow(error) && typeof error.message === 'string' ? error.message : '';
+  const match = /^(?:FIELD_[A-Z_]+|JOB_[A-Z_]+):\s*(.+)$/s.exec(message);
+  return match ? match[1] : fallback;
 }

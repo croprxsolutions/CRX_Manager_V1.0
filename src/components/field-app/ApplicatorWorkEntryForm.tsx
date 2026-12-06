@@ -6,9 +6,11 @@ import { useToast } from '../ui/Toast';
 import Button from '../ui/Button';
 import { type DropdownOption } from '../ui/Dropdown';
 import {
+  applicatorErrorMessage,
   saveApplicatorWorkEntry,
   type ApplicatorPhoneField,
   type ApplicatorPhoneJob,
+  type GaugeDisposition,
   type WorkEntryWeatherDraft,
 } from './applicatorPhoneApi';
 import {
@@ -26,12 +28,15 @@ import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
 import {
   areSegmentsReady,
   centralSprayDate,
-  displayError,
   formatSegmentAcres,
   getSegmentDrafts,
   localDateTimeValue,
   type SegmentInput,
 } from './applicatorPhoneFormUtils';
+
+function isGaugeDisposition(value: string): value is GaugeDisposition {
+  return value === 'ran_dry' || value === 'carried' || value === 'to_tote';
+}
 
 export default function ApplicatorWorkEntryForm({
   job,
@@ -63,10 +68,8 @@ export default function ApplicatorWorkEntryForm({
     loadChoices,
     restrictedFields,
     nextLoadProposal,
-    entriesState,
     loadsState,
     restrictedState,
-    proposalState,
   } = useApplicatorWorkEntryResources(job, field);
 
   const loadOptions: DropdownOption[] = useMemo(
@@ -75,8 +78,8 @@ export default function ApplicatorWorkEntryForm({
   );
   const sprayDate = centralSprayDate(startedAt);
   const matchingEntries = useMemo(
-    () => savedEntries.filter((entry) => entry.fieldId === field.fieldId && entry.sprayDateCentral === sprayDate),
-    [field.fieldId, savedEntries, sprayDate],
+    () => savedEntries.filter((entry) => entry.sprayDateCentral === sprayDate),
+    [savedEntries, sprayDate],
   );
   const segmentAcresDisplay = useMemo(() => formatSegmentAcres(segments), [segments]);
   const proposalAcres = pauseField && acresLeft.trim() !== '' ? Number(acresLeft) : null;
@@ -86,10 +89,13 @@ export default function ApplicatorWorkEntryForm({
       ? `${nextLoadProposal.acresToFinish} acres to finish on field ${nextLoadProposal.fieldName}`
       : null;
   const proposalNote = pauseField ? resumeNote.trim() || null : nextLoadProposal?.resumeNote ?? null;
-  const canSave = entriesState === 'ready'
-    && loadsState === 'ready'
+  const gaugeReady = gaugeOutcome === '' || gaugeOutcome === 'ran_dry'
+    || (isGaugeDisposition(gaugeOutcome) && Number(gallonsLeft) > 0);
+  const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
+    && gaugeReady
+    && Boolean(profile?.id)
     && !saving;
   const keyScope = `${job.id}:${field.fieldId}:${sprayDate ?? 'unknown-day'}`;
 
@@ -98,30 +104,33 @@ export default function ApplicatorWorkEntryForm({
   }
 
   async function saveEntry() {
-    if (!canSave) return;
+    if (!canSave || !profile?.id) return;
     const idempotencyKey = getKeyFor(keyScope);
     setSaving(true);
     try {
-      await saveApplicatorWorkEntry({
+      const result = await saveApplicatorWorkEntry({
         jobId: job.id,
         fieldId: field.fieldId,
+        applicatorId: profile.id,
         startedAt,
         finishedAt,
         acresSprayed,
         segments: getSegmentDrafts(segments, loadChoices),
-        gauge: gaugeOutcome === 'ran_dry' || gaugeOutcome === 'gallons_left'
-          ? { outcome: gaugeOutcome, gallonsLeft: gaugeOutcome === 'gallons_left' ? gallonsLeft : '' }
-          : null,
+        gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
         weather,
         restrictedUseValues,
         notes,
         pause: pauseField ? { acresLeft, resumeNote } : null,
       }, idempotencyKey);
       resetKeyFor(keyScope);
-      toast('success', 'Work entry saved.');
+      if (result.duplicate) {
+        toast('warning', 'Work entry saved. Another entry exists for this field today, so the office will review both.');
+      } else {
+        toast('success', 'Work entry saved.');
+      }
       onSaved();
     } catch (error) {
-      toast('warning', displayError(error, 'Work entry could not be saved. Nothing was saved.'));
+      toast('warning', applicatorErrorMessage(error, 'Work entry could not be saved. Nothing was saved.'));
     } finally {
       setSaving(false);
     }
@@ -158,7 +167,7 @@ export default function ApplicatorWorkEntryForm({
         restrictedState={restrictedState}
         restrictedFields={restrictedFields}
         values={restrictedUseValues}
-        onValueChange={(key, value) => setRestrictedUseValues((current) => ({ ...current, [key]: value }))}
+        onValueChange={(promptId, value) => setRestrictedUseValues((current) => ({ ...current, [promptId]: value }))}
       />
       <NotesSection notes={notes} onNotesChange={setNotes} />
       <PauseFieldSection
@@ -169,8 +178,8 @@ export default function ApplicatorWorkEntryForm({
         onAcresLeftChange={setAcresLeft}
         onResumeNoteChange={setResumeNote}
       />
-      <NextLoadProposalSection proposalLabel={proposalLabel} proposalNote={proposalNote} proposalState={proposalState} />
-      <SavedWorkEntriesSection entries={savedEntries} matchingEntries={matchingEntries} entriesState={entriesState} sprayDate={sprayDate} />
+      <NextLoadProposalSection proposalLabel={proposalLabel} proposalNote={proposalNote} />
+      <SavedWorkEntriesSection entries={savedEntries} matchingEntries={matchingEntries} sprayDate={sprayDate} />
       <div className="fixed inset-x-0 bottom-14 z-20 border-t border-gray-200 bg-white p-3 md:static md:border-0 md:bg-transparent md:p-0">
         <Button
           className="h-14 w-full font-heading text-lg font-bold"
@@ -179,7 +188,7 @@ export default function ApplicatorWorkEntryForm({
           disabled={!canSave}
           onClick={() => void saveEntry()}
         >Save work entry</Button>
-        {!canSave && <p className="mt-1 text-center text-xs text-secondary">Saving opens when today's entries, load revisions, and state fields are available.</p>}
+        {!canSave && !saving && <p className="mt-1 text-center text-xs text-secondary">Choose a load and its acres to save. Saving also needs this field's restricted-use questions to load.</p>}
       </div>
     </div>
   );

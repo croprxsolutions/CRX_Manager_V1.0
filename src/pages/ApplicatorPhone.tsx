@@ -4,17 +4,12 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useToast } from '../components/ui/Toast';
 import ApplicatorPhoneView from '../components/field-app/ApplicatorPhoneView';
 import {
-  ApplicatorPhoneContractPendingError,
+  applicatorErrorMessage,
   loadApplicatorPhoneJobs,
   markApplicatorJobDone,
   type ApplicatorPhoneField,
   type ApplicatorPhoneJob,
 } from '../components/field-app/applicatorPhoneApi';
-
-function pendingMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApplicatorPhoneContractPendingError) return error.message;
-  return fallback;
-}
 
 export default function ApplicatorPhone() {
   const { profile } = useAuth();
@@ -77,7 +72,7 @@ export default function ApplicatorPhone() {
       toast('success', `${job.jobNumber ?? 'Job'} marked ready for review.`);
       await reloadJobs();
     } catch (error) {
-      toast('warning', pendingMessage(error, 'Job status could not be changed. Nothing was changed.'));
+      toast('warning', applicatorErrorMessage(error, 'Job status could not be changed. Nothing was changed.'));
     } finally {
       setMarkingDoneJobId(null);
     }

@@ -1,19 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  applicatorErrorMessage,
+  buildWorkPassPayload,
+  loadApplicatorLoadChoices,
   loadApplicatorPhoneJobs,
-  loadApplicatorWorkEntries,
+  markApplicatorJobDone,
+  nextLoadProposalFor,
   saveApplicatorWorkEntry,
+  type ApplicatorWorkEntryDraft,
 } from './applicatorPhoneApi';
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   rpc: vi.fn(),
+  untypedRpc: vi.fn(),
   assertRpcResult: vi.fn((data: unknown) => data),
 }));
 
 vi.mock('../../lib/db', () => ({
   supabase: { from: mocks.from, rpc: mocks.rpc },
-  supabaseUntyped: { from: mocks.from },
+  supabaseUntyped: { from: mocks.from, rpc: mocks.untypedRpc },
   assertRpcResult: mocks.assertRpcResult,
 }));
 
@@ -25,8 +31,6 @@ interface QueryResult {
 class MockQueryBuilder implements PromiseLike<QueryResult> {
   readonly select = vi.fn((_columns: string) => this);
   readonly in = vi.fn((_column: string, _values: string[]) => this);
-  readonly is = vi.fn((_column: string, _value: null) => this);
-  readonly eq = vi.fn((_column: string, _value: string) => this);
   readonly order = vi.fn((_column: string, _options: { ascending: boolean; nullsFirst?: boolean }) => this);
 
   constructor(private readonly result: QueryResult) {}
@@ -39,59 +43,168 @@ class MockQueryBuilder implements PromiseLike<QueryResult> {
   }
 }
 
+// get_field_job_work as #3145 returns it: each field carries its state and active restricted-use questions.
+const fieldWork = {
+  job_id: 'job-1', job_number: 'J-101', status: 'in_progress', ready_for_review: false,
+  fields: [{
+    field_id: 'field-1', field_name: 'North 40', planned_acres: 40, sprayed_acres: 18, closed_acres: 0,
+    acres_left: 22, reported_acres_left: 22, state: 'IA',
+    rup_prompts: [{ prompt_id: 'prompt-1', field_key: 'certification', label: 'Certification number' }],
+  }],
+  passes: [
+    { record_id: 'pass-1', spray_date: '2026-11-25', start_at: '2026-11-25T14:00:00Z', applied_acres: 18, review_decision: null,
+      field: { field_id: 'field-1', resume_note: 'Start on the north edge.' } },
+    { record_id: 'pass-removed', spray_date: '2026-11-25', start_at: '2026-11-25T15:00:00Z', applied_acres: 5, review_decision: 'removed',
+      field: { field_id: 'field-1', resume_note: 'Removed pass note' } },
+  ],
+};
+
+const draft: ApplicatorWorkEntryDraft = {
+  jobId: 'job-1',
+  fieldId: 'field-1',
+  applicatorId: 'applicator-1',
+  startedAt: '2026-11-25T08:00',
+  finishedAt: '',
+  acresSprayed: '18',
+  segments: [{ loadId: 'load-1', revisionId: 'rev-1', vehicleId: 'rig-1', acres: '18' }],
+  gauge: { disposition: 'carried', gallonsLeft: ' 40 ' },
+  weather: { windSpeedMph: '6', windDirection: 'NW', temperatureF: '', humidityPercent: '' },
+  restrictedUseValues: { 'prompt-1': ' IA-123 ', 'prompt-2': '  ' },
+  notes: '',
+  pause: { acresLeft: '22', resumeNote: 'Start on the north edge.' },
+};
+
 describe('applicatorPhoneApi', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    const builders = {
-      jobs_crew: new MockQueryBuilder({
-        data: [{
-          id: 'job-1', job_number: 'J-101', status: 'in_progress', job_date: '2026-11-25',
-          scheduled_time: null, total_acres: 40, applied_acres: 0, remaining_acres: 40,
-        }],
-        error: null,
-      }),
-    };
-    mocks.from.mockImplementation((table: keyof typeof builders) => builders[table]);
+    const jobsCrew = new MockQueryBuilder({
+      data: [{
+        id: 'job-1', job_number: 'J-101', status: 'in_progress', job_date: '2026-11-25',
+        scheduled_time: null, total_acres: 40, applied_acres: 18, remaining_acres: 22,
+      }],
+      error: null,
+    });
+    mocks.from.mockReturnValue(jobsCrew);
     mocks.rpc.mockResolvedValue({ data: [{ job_id: 'job-1', customer_id: 'cust-1', farm_name: 'Acme Farm', account_number: 'A-1', is_primary: true }], error: null });
+    mocks.untypedRpc.mockResolvedValue({ data: fieldWork, error: null });
   });
 
-  it('reads jobs through the crew view and gets grower names through the safe billed-customer RPC', async () => {
+  it('reads jobs through the crew view and each job\'s fields and passes through get_field_job_work', async () => {
     const jobs = await loadApplicatorPhoneJobs();
 
     expect(mocks.from).toHaveBeenCalledWith('jobs_crew');
-    expect(mocks.from).not.toHaveBeenCalledWith('jobs');
-    expect(mocks.from).not.toHaveBeenCalledWith('job_chemicals');
-    expect(mocks.from).not.toHaveBeenCalledWith('job_fields');
-    expect(mocks.from).not.toHaveBeenCalledWith('fields');
     expect(mocks.from).toHaveBeenCalledTimes(1);
-    expect(mocks.rpc).toHaveBeenCalledTimes(1);
     expect(mocks.rpc).toHaveBeenCalledWith('get_jobs_billed_customers', { p_job_ids: ['job-1'] });
-    expect(mocks.assertRpcResult).toHaveBeenCalledWith(
-      [{ job_id: 'job-1', customer_id: 'cust-1', farm_name: 'Acme Farm', account_number: 'A-1', is_primary: true }],
-      'get_jobs_billed_customers',
-    );
+    expect(mocks.untypedRpc).toHaveBeenCalledWith('get_field_job_work', { p_job_id: 'job-1' });
     expect(jobs[0]).toMatchObject({
       jobNumber: 'J-101',
       billedCustomerNames: ['Acme Farm'],
-      fields: null,
+      readyForReview: false,
+      fields: [{
+        fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 22,
+        restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
+      }],
     });
+    // A pass the office removed is not shown and does not trigger the duplicate warning.
+    expect(jobs[0].entries.map((entry) => entry.id)).toEqual(['pass-1']);
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
   });
 
-  it('still lists the jobs when the grower lookup fails', async () => {
-    mocks.rpc.mockResolvedValue({ data: null, error: new Error('dropped') });
-    const jobs = await loadApplicatorPhoneJobs();
-    expect(jobs).toHaveLength(1);
-    expect(jobs[0]).toMatchObject({ jobNumber: 'J-101', billedCustomerNames: [] });
+  it('keeps restricted-use prompts null when the reader predates the per-field prompts, so saving stays closed', async () => {
+    mocks.untypedRpc.mockResolvedValue({ data: { ...fieldWork, fields: [{ field_id: 'field-1', field_name: 'North 40', planned_acres: 40 }] }, error: null });
+    const [job] = await loadApplicatorPhoneJobs();
+    expect(job.fields?.[0]).toMatchObject({ state: null, restrictedUsePrompts: null });
   });
 
-  it('fails closed for work-entry reads and writes while their RPC contract is unnamed', async () => {
-    await expect(loadApplicatorWorkEntries('job-1', 'field-1')).rejects.toMatchObject({
-      todo: expect.stringContaining('TODO_WORK_ENTRY_READ_RPC'),
+  it('still lists a job when its field work or grower lookup fails', async () => {
+    mocks.rpc.mockResolvedValue({ data: null, error: new Error('dropped') });
+    mocks.untypedRpc.mockResolvedValue({ data: null, error: new Error('FIELD_WORK_AUTH: Sign in to view field work.') });
+    const jobs = await loadApplicatorPhoneJobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ jobNumber: 'J-101', billedCustomerNames: [], fields: null, entries: [] });
+  });
+
+  it('offers each linked load at its current revision with its rig', async () => {
+    mocks.untypedRpc.mockResolvedValue({
+      data: [
+        { load_id: 'load-1', vehicle_id: 'rig-1', confirmed_at: '2026-11-25T13:00:00Z', current_revision_id: 'rev-2',
+          revisions: [
+            { revision_id: 'rev-1', revision_number: 1, inputs: [] },
+            { revision_id: 'rev-2', revision_number: 2, inputs: [{ product_name: 'Roundup' }, { product_name: 'AMS' }] },
+          ] },
+        { load_id: 'load-unconfirmed', vehicle_id: 'rig-1', current_revision_id: null, revisions: [] },
+      ],
+      error: null,
     });
-    await expect(saveApplicatorWorkEntry({} as never, 'retry-key')).rejects.toMatchObject({
-      todo: expect.stringContaining('TODO_WORK_ENTRY_WRITE_RPC'),
+    const choices = await loadApplicatorLoadChoices('job-1');
+    expect(mocks.untypedRpc).toHaveBeenCalledWith('get_job_field_loads', { p_job_id: 'job-1' });
+    expect(choices).toHaveLength(1);
+    expect(choices[0]).toMatchObject({ loadId: 'load-1', revisionId: 'rev-2', vehicleId: 'rig-1' });
+    expect(choices[0].label).toContain('Roundup, AMS');
+    expect(choices[0].label).toContain('rev 2');
+  });
+
+  it('builds the save_field_work_pass payload the database checks', () => {
+    const { pass, loadFinished } = buildWorkPassPayload(draft);
+    expect(pass).toMatchObject({
+      applicator_id: 'applicator-1',
+      vehicle_id: 'rig-1',
+      field_id: 'field-1',
+      start_at: new Date('2026-11-25T08:00').toISOString(),
+      end_at: null,
+      applied_acres: '18',
+      acres_left: '22',
+      resume_note: 'Start on the north edge.',
+      notes: null,
+      segments: [{ load_id: 'load-1', sprayed_revision_id: 'rev-1', observed_revision_id: 'rev-1', applied_acres: '18' }],
+      rup_values: [{ prompt_id: 'prompt-1', value: 'IA-123' }],
+      start_weather: { time: '08:00', wind_mph: '6', wind_direction: 'NW', temp_f: null, humidity_pct: null, source: 'manual' },
     });
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    // The database's start-time check needs an explicit UTC offset.
+    expect(pass.start_at).toMatch(/Z$/);
+    expect(loadFinished).toEqual({ load_id: 'load-1', observed_revision_id: 'rev-1', leftover_gallons: '40', disposition: 'carried' });
+    expect(buildWorkPassPayload({ ...draft, gauge: { disposition: 'ran_dry', gallonsLeft: '12' } }).loadFinished)
+      .toMatchObject({ leftover_gallons: '0', disposition: 'ran_dry' });
+    expect(buildWorkPassPayload({ ...draft, gauge: null, weather: { windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' } }))
+      .toMatchObject({ loadFinished: null, pass: { start_weather: null } });
+  });
+
+  it('refuses a draft with no load or no valid start time before calling the database', () => {
+    expect(() => buildWorkPassPayload({ ...draft, segments: [] })).toThrow('Choose the load you sprayed.');
+    expect(() => buildWorkPassPayload({ ...draft, startedAt: '' })).toThrow('Enter a valid start time.');
+  });
+
+  it('saves a new pass with its retry key and reports a duplicate', async () => {
+    mocks.untypedRpc.mockResolvedValue({ data: { success: true, record_id: 'pass-9', duplicate: true }, error: null });
+    await expect(saveApplicatorWorkEntry(draft, 'retry-key')).resolves.toEqual({ recordId: 'pass-9', duplicate: true });
+    expect(mocks.untypedRpc).toHaveBeenCalledWith('save_field_work_pass', expect.objectContaining({
+      p_job_id: 'job-1', p_record_id: null, p_expected_version: null, p_idempotency_key: 'retry-key',
+    }));
+  });
+
+  it('marks the job done through set_field_job_done with its retry key', async () => {
+    mocks.untypedRpc.mockResolvedValue({ data: { success: true, job_id: 'job-1' }, error: null });
+    await markApplicatorJobDone('job-1', 'done-key');
+    expect(mocks.untypedRpc).toHaveBeenCalledWith('set_field_job_done', { p_job_id: 'job-1', p_done: true, p_idempotency_key: 'done-key' });
+  });
+
+  it('shows the database sentence of a field-work refusal and hides anything else', () => {
+    expect(applicatorErrorMessage({ message: 'FIELD_LOAD_CHANGED: This load changed. Reload its current mix before saving.' }, 'fallback'))
+      .toBe('This load changed. Reload its current mix before saving.');
+    expect(applicatorErrorMessage(new Error('permission denied for table jobs'), 'fallback')).toBe('fallback');
+  });
+
+  it('proposes the reported acres left with the latest pass note', () => {
+    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 22, restrictedUsePrompts: [] };
+    const job = {
+      id: 'job-1', jobNumber: 'J-101', status: 'in_progress', readyForReview: false, jobDate: null, scheduledTime: null,
+      plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, billedCustomerNames: [], fields: [field],
+      entries: [
+        { id: 'a', fieldId: 'field-1', sprayDateCentral: '2026-11-24', startAt: '2026-11-24T14:00:00Z', acresSprayed: 9, resumeNote: 'old' },
+        { id: 'b', fieldId: 'field-1', sprayDateCentral: '2026-11-25', startAt: '2026-11-25T14:00:00Z', acresSprayed: 9, resumeNote: 'newest' },
+      ],
+    };
+    expect(nextLoadProposalFor(job, field)).toEqual({ fieldId: 'field-1', fieldName: 'North 40', acresToFinish: 22, resumeNote: 'newest' });
+    expect(nextLoadProposalFor(job, { ...field, reportedAcresLeft: 0 })).toBeNull();
   });
 });

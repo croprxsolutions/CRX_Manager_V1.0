@@ -1,72 +1,38 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useState } from 'react';
 import {
   loadApplicatorLoadChoices,
-  loadApplicatorWorkEntries,
-  loadNextLoadProposal,
-  loadRestrictedUseFieldDefinitions,
+  nextLoadProposalFor,
   type ApplicatorLoadChoice,
   type ApplicatorPhoneField,
   type ApplicatorPhoneJob,
-  type ApplicatorWorkEntrySummary,
-  type NextLoadProposal,
-  type RestrictedUseFieldDefinition,
 } from './applicatorPhoneApi';
-import { errorState, type ResourceState } from './applicatorPhoneFormUtils';
-
-function updateResource<T>(
-  result: PromiseSettledResult<T>,
-  setValue: Dispatch<SetStateAction<T>>,
-  setState: Dispatch<SetStateAction<ResourceState>>,
-) {
-  if (result.status === 'fulfilled') {
-    setValue(result.value);
-    setState('ready');
-    return;
-  }
-  setState(errorState(result.reason));
-}
+import type { ResourceState } from './applicatorPhoneFormUtils';
 
 export default function useApplicatorWorkEntryResources(job: ApplicatorPhoneJob, field: ApplicatorPhoneField) {
-  const [savedEntries, setSavedEntries] = useState<ApplicatorWorkEntrySummary[]>([]);
   const [loadChoices, setLoadChoices] = useState<ApplicatorLoadChoice[]>([]);
-  const [restrictedFields, setRestrictedFields] = useState<RestrictedUseFieldDefinition[]>([]);
-  const [nextLoadProposal, setNextLoadProposal] = useState<NextLoadProposal | null>(null);
-  const [entriesState, setEntriesState] = useState<ResourceState>('loading');
   const [loadsState, setLoadsState] = useState<ResourceState>('loading');
-  const [restrictedState, setRestrictedState] = useState<ResourceState>('loading');
-  const [proposalState, setProposalState] = useState<ResourceState>('loading');
 
   useEffect(() => {
     let active = true;
-    setEntriesState('loading');
     setLoadsState('loading');
-    setRestrictedState('loading');
-    setProposalState('loading');
-
-    void Promise.allSettled([
-      loadApplicatorWorkEntries(job.id, field.fieldId),
-      loadApplicatorLoadChoices(job.id),
-      loadRestrictedUseFieldDefinitions(field.state),
-      loadNextLoadProposal(job.id, field.fieldId),
-    ]).then(([entriesResult, loadsResult, restrictedResult, proposalResult]) => {
+    loadApplicatorLoadChoices(job.id).then((choices) => {
       if (!active) return;
-      updateResource(entriesResult, setSavedEntries, setEntriesState);
-      updateResource(loadsResult, setLoadChoices, setLoadsState);
-      updateResource(restrictedResult, setRestrictedFields, setRestrictedState);
-      updateResource(proposalResult, setNextLoadProposal, setProposalState);
+      setLoadChoices(choices);
+      setLoadsState('ready');
+    }, () => {
+      if (active) setLoadsState('failed');
     });
-
     return () => { active = false; };
-  }, [field.fieldId, field.state, job.id]);
+  }, [job.id]);
 
   return {
-    savedEntries,
+    // Saved entries, prompts and the proposal come with the job's field work, read when the job list loads.
+    savedEntries: job.entries.filter((entry) => entry.fieldId === field.fieldId),
+    restrictedFields: field.restrictedUsePrompts ?? [],
+    // Null prompts mean the reader cannot say which questions this state asks, so saving stays closed.
+    restrictedState: (field.restrictedUsePrompts === null ? 'pending' : 'ready') as ResourceState,
+    nextLoadProposal: nextLoadProposalFor(job, field),
     loadChoices,
-    restrictedFields,
-    nextLoadProposal,
-    entriesState,
     loadsState,
-    restrictedState,
-    proposalState,
   };
 }

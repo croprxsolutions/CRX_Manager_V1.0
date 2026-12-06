@@ -2233,6 +2233,9 @@ export const GH_NON_LITERAL_SUBCOMMAND_REASON =
   "cannot tell what it does. Spell the gh subcommand out, e.g. `gh pr view 5`.";
 export function ghSubcommandNotLiteral(command) {
   const text = String(command || "");
+  // A gh call inside "$(…)" or backticks sits in quoted text the word split never opens, so
+  // each substitution body is read as a command of its own (Taha's review of #3080, MED 1).
+  for (const body of substitutionBodies(text)) if (ghSubcommandNotLiteral(body)) return true;
   if (!ghBinaryMentioned(text)) return false;
   const words = splitShellArgv(text);
   // Every gh word counts, behind any wrapper (`env -- gh`, `timeout 30 gh`), except
@@ -2241,6 +2244,8 @@ export function ghSubcommandNotLiteral(command) {
   if (/^(?:grep|egrep|fgrep|rg|echo|printf|cat|ls|head|tail|wc|findstr|select-string|write-output|write-host)$/i.test(program)) return false;
   return words.some((word, ghIndex) => {
     if (!/(?:^|[\\/])gh(?:\.[^\s'".\\/]*)?$/i.test(word)) return false;
+    // `xargs gh pr` takes its subcommand from stdin, which no parser here can see (Taha's review of #3080, MED 2).
+    if (words.slice(0, ghIndex).some((before) => /(?:^|[\\/])xargs(?:\.[^\s'".\\/]*)?$/i.test(before))) return true;
     const picked = [];
     for (let index = ghIndex + 1; index < words.length && picked.length < 2; index += 1) {
       const next = words[index];
@@ -2251,8 +2256,22 @@ export function ghSubcommandNotLiteral(command) {
       picked.push(next);
       if (next.toLowerCase() !== "pr") break;
     }
-    return picked.some((next) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(next));
+    // `gh pr` with nothing after it is a bare group word: the subcommand comes from elsewhere.
+    return picked.some((next) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(next)) || (picked.length === 1 && picked[0].toLowerCase() === "pr");
   });
+}
+
+// The text inside each `$(…)` (nesting counted) and each backtick pair, quotes ignored.
+// shortcut: an unbalanced `$(` reads to the end of the text; over-reading only refuses more.
+function substitutionBodies(text) {
+  const bodies = [];
+  for (let at = text.indexOf("$("); at >= 0; at = text.indexOf("$(", at + 2)) {
+    let depth = 1, end = at + 2;
+    for (; end < text.length && depth; end += 1) depth += text[end] === "(" ? 1 : text[end] === ")" ? -1 : 0;
+    bodies.push(text.slice(at + 2, depth ? end : end - 1));
+  }
+  for (const m of text.matchAll(/`([^`]*)`/g)) bodies.push(m[1]);
+  return bodies;
 }
 
 // `gh pr merge` with global flags possibly between words (`gh -R o/r pr merge`).

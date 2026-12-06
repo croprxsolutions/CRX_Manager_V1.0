@@ -1,7 +1,8 @@
 -- Field 2.2 follow-up review fixes (PR #3027 merged on 687e53958; batch switch field_batch_stock_enabled stays off).
 -- 1. The tank overdraw checks (_field_work_load_overdrawn, _field_work_filed_tank_overdrawn) applied Mason's 5% allowance
 --    to the full tank, so a large leftover let the filed spray record overstate the chemical used by far more than 5%.
---    The 5% is now measured on gallons used (tank minus leftover), and a leftover above the tank is still refused.
+--    The 5% is now measured on gallons used (tank minus leftover). New: a leftover above the tank is refused (the old check
+--    let a leftover up to 5% over the tank pass). These checks gate pass save, office restore, close and the work reader.
 -- 2. get_field_job_work and get_field_extra_field_choices return each field's state and its active restricted-use
 --    questions, so a crew can answer them on a first pass, extras included (restricted_use_state_prompts stays
 --    admin-read only).

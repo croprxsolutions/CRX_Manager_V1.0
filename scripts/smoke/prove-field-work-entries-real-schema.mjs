@@ -1060,10 +1060,21 @@ async function prove() {
   const closureRace = attempt(USERS.admin, `INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by,closed_at)
       VALUES ('${X.correction}','${X.fieldCorrection}',0.1,'race probe','${USERS.admin}',now()+interval '1 second');
     ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0 }), 'fw22-closure-race')} INTO r;`)} v:=r::text;`);
-  caseResult('22s', 'a pass save racing an office acre closure on its field refuses once',
-    'a save behind a closure stamped after its transaction start refuses FIELD_PASS_CHANGED',
-    `closure_race=${closureRace.slice(0, 200)}`,
-    closureRace.includes('FIELD_PASS_CHANGED: The office just closed acres'));
+  // Taha LOW 1 on #3145: an office restore/clear and an office note link behind such a closure refuse the same way (rolled back).
+  const raceClosureSql = `INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by,closed_at)
+      VALUES ('${X.correction}','${X.fieldCorrection}',0.1,'race probe','${USERS.admin}',now()+interval '1 second');`;
+  const reviewRace = attempt(USERS.admin, `${raceClosureSql}
+    v:=(SELECT entry_version::text FROM public.job_applied_records WHERE id='${correctionRec}');
+    ${asUser(`SELECT public.review_field_work_pass('${correctionRec}'::uuid,'clear',NULL,v::integer,'fw22-review-race') INTO r;`)} v:=r::text;`);
+  const linkRace = attempt(USERS.admin, `${raceClosureSql}
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: null, acres: 0, note: 'race note' }), 'fw22-link-race-note')} INTO r;
+      SELECT public.link_field_work_pass_field((r->>'record_id')::uuid,'${X.fieldCorrection}'::uuid,1,'fw22-link-race') INTO r;`)} v:=r::text;`);
+  caseResult('22s', 'a pass save, office restore and office note link racing an office acre closure on the field refuse once',
+    'each, behind a closure stamped after its transaction start, refuses FIELD_PASS_CHANGED',
+    `closure_race=${closureRace.slice(0, 200)}; review_race=${reviewRace.slice(0, 200)}; link_race=${linkRace.slice(0, 200)}`,
+    closureRace.includes('FIELD_PASS_CHANGED: The office just closed acres')
+      && reviewRace.includes('FIELD_PASS_CHANGED: Acres on this field were just closed')
+      && linkRace.includes('FIELD_PASS_CHANGED: Acres on this field were just closed'));
   // 20270417160000: the crew work reader lists each field's active restricted-use questions for its state, so a first
   // pass can answer them (the prompt table itself is admin-read only).
   const crewPromptWork = ok(rpc(FIELD_APP, `public.get_field_job_work('${X.raceClosure}'::uuid)`), 'crew work reader prompts');

@@ -43,11 +43,9 @@ export default function MixerTablet() {
   const [unsettledLoadId, setUnsettledLoadId] = useUnsettledLoadId(profile?.id);
 
   function toggle(jobId: string) {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(jobId)) next.delete(jobId); else next.add(jobId);
-      return next;
-    });
+    setSelected((current) => (current.has(jobId)
+      ? new Set([...current].filter((id) => id !== jobId))
+      : new Set([...current, jobId])));
   }
 
   async function startMix() {
